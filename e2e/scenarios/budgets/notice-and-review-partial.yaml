@@ -1,0 +1,100 @@
+# Review gets the notice at 80% of its budget, then the wrap-up at its reserve, and reports
+# `partial`, which its next run gets as notes (docs/runs/agent.md, "The notice" and "Wrap-up").
+#
+# On OpenRouter, the fake bills US$ 0.000001 a prompt token, so the review's script sets what it
+# spends: the earlier stages' turns cost next to nothing, and review's limit is what remains of
+# US$ 1, US$ 0.95 to 0.99. Its first two turns spend US$ 0.81, past 80% and short of 90%; its
+# next turn waits 45 seconds, longer than the watch's 30, which reads the key's usage and
+# interrupts the agent with the notice. The agent writes a provisional output, spends US$ 0.09
+# more, past 90%, and waits again: Codeman stops it and resumes its session with the wrap-up,
+# where review reports `partial` with what it checked. The task stays in review; less than the
+# US$ 0.10 a run needs is left, so the next run blocks it. A maintainer raises the budget and
+# continues: the next review run finds review's notes in its task file, and passes.
+name: Review gets the notice and a wrap-up at its budget reserve, and its partial becomes notes
+tags: [budgets, openrouter]
+runner: simulator
+timeout: 25m
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 1 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - usage: { prompt: 10, completion: 10 }
+        steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    route:
+      - usage: { prompt: 10, completion: 10 }
+        steps:
+          - output:
+              summary: Code, then review.
+              route: [{ stage: code, brief: Add the route. }, { stage: review, brief: Check it. }]
+              skipped: [{ stage: web, reason: No docs. }, { stage: design, reason: Settled. }, { stage: test, reason: Too small. }]
+    code:
+      - usage: { prompt: 10, completion: 10 }
+        steps:
+          - write: { path: src/health.ts, content: "export const ok = true;\n" }
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+    review:
+      - usage: { prompt: 10, completion: 10 }
+        steps:
+          - usage: { prompt: 400000, completion: 0 }
+          - bash: git diff --stat origin/main...HEAD
+          - usage: { prompt: 410000, completion: 0 }
+          - bash: ls src
+          - delay: 45000
+          - bash: ls
+          - output: { status: done, summary: Not reached. }
+        # After the notice: a provisional output, then US$ 0.09 past the reserve, and a wait.
+        notice:
+          - output: { status: partial, summary: Checked the route's code so far. }
+          - usage: { prompt: 90000, completion: 0 }
+          - bash: cat src/health.ts
+          - delay: 45000
+          - bash: ls
+          - output: { status: done, summary: Not reached either. }
+        wrap-up:
+          - output: { status: partial, summary: "Checked the route's code; its tests are left to check." }
+      # The next review run starts from review's notes, which only its task file's notes hold.
+      - usage: { prompt: 10, completion: 10 }
+        steps:
+          - bash: grep -A2 '<<<REVIEW NOTES' .codeman/task.md | grep -q 'its tests are left to check' && echo found-notes
+          - output: { status: done, summary: The route and its tests are right. }
+actions:
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - run: { event: issues.labeled }
+  - expect:
+      issue: i1
+      labels: [codeman:blocked]
+      comments:
+        - kind: run
+          contains:
+            - Review did not finish. What it checked is below, and the next review run starts from it.
+            - Checked the route's code; its tests are left to check.
+        - kind: status
+          contains: A maintainer can raise it with `/codeman set task-budget <usd>`, then comment `/codeman continue`.
+      fakes:
+        llm:
+          # The notice came once, and its steps ran until the wrap-up stopped them.
+          turns: { where: { stage: review, round: 0, phase: notice, kind: step }, count: { at-least: 2 } }
+  - expect:
+      fakes:
+        llm:
+          turns: { where: { stage: review, round: 0, phase: wrap-up, kind: step }, count: 1 }
+        openrouter:
+          # The review's key was never refused: the wrap-up spent part of its reserve.
+          requests: { where: { method: POST, status: 402 }, count: 0 }
+      violations: none
+  - comment: { issue: i1, as: alice, body: /codeman set task-budget 2 }
+  - comment: { issue: i1, as: alice, body: /codeman continue }
+  - advance: { until: { issue: i1, labels: [codeman:done] }, max-runs: 3 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      fakes:
+        llm:
+          turns: { where: { stage: review, round: 1, lastResult: { contains: found-notes } }, count: 1 }
+      violations: none
