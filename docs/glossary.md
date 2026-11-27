@@ -269,7 +269,7 @@ The pool's documents of its pods in the backend: each pod's settings, capacity, 
 
 ### Pod settings
 
-The hash of what a pod serves: its model, GPU type, image and `pod-reuse`, its `hosts` and `priority` when not the provider's defaults, its engine's settings with their derived values, and what its [bootstrap](#bootstrap) downloads. Tasks share a pod only when their pod settings are the same. See [pods](inference/pods.md).
+The hash of what a pod serves: its model, GPU type, image and `pod-reuse`, its `hosts`, `priority` and `fit-margin` when not the provider's defaults, its engine's settings with their derived values, and what its [bootstrap](#bootstrap) downloads. Tasks share a pod only when their pod settings are the same. See [pods](inference/pods.md).
 
 ### Pool
 
@@ -293,7 +293,7 @@ Always qualified: an [inference provider](#inference-provider), in the settings,
 
 ### Provider settings
 
-The settings that only some [inference providers](#inference-provider) take: `engine`, `gpu`, `endpoint`, `pod-reuse`, `hosts` and `priority`, and the [engine blocks](#engine-block). A layer or profile that names another provider keeps none of the inherited ones. See [provider settings across layers](settings/provider-settings-across-layers.md).
+The settings that only some [inference providers](#inference-provider) take: `engine`, `gpu`, `endpoint`, `pod-reuse`, `hosts`, `priority` and `fit-margin`, and the [engine blocks](#engine-block). A layer or profile that names another provider keeps none of the inherited ones. See [provider settings across layers](settings/provider-settings-across-layers.md).
 
 ## R
 

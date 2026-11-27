@@ -149,7 +149,7 @@ The `resolution` of a pod's document records, for audits, what its [bootstrap](.
 
 ### Cache of fits
 
-`contexts/{key}`: one combination of a pod's image, model, GPU type and engine settings, by their hash (`fitKey` in [`src/inference/selfhosted.ts`](../../src/inference/selfhosted.ts)). It holds the context that fitted it, and no secret ([Ollama's memory](../settings/ollama.md#memory)).
+`contexts/{key}`: one combination of a pod's image, model, GPU type and engine settings, by their hash (`fitKey` in [`src/inference/selfhosted.ts`](../../src/inference/selfhosted.ts)). It holds the context that fitted it, and no secret ([Ollama's memory](../settings/ollama.md#memory)). A record without `modelContextLength` counts as bounded by the GPU's memory ([the margin](../settings/pod-engines.md#the-margin)).
 
 | Field | Ollama | vLLM |
 | --- | --- | --- |

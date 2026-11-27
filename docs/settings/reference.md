@@ -88,7 +88,7 @@ Settings from .codeman/settings.yml: model=deepseek/deepseek-v4.1-flash, monthly
 Settings from the `settings` input (organization variable CODEMAN_SETTINGS): language=pt-BR.
 ```
 
-When a profile applies, another line names it, such as "Profile `planner` applies to this run." The values that no line names come from that profile, from the provider's defaults (`engine`, `pod-reuse`, `hosts`, `priority`) or from Codeman's defaults.
+When a profile applies, another line names it, such as "Profile `planner` applies to this run." The values that no line names come from that profile, from the provider's defaults (`engine`, `pod-reuse`, `hosts`, `priority`, `fit-margin`) or from Codeman's defaults.
 
 > [!NOTE]
 > These lines show what each layer sets, not what the run uses. A provider setting that a change of provider drops is still listed under the layer that set it, such as the organization's `gpu` when a repository's file names `openrouter`.
@@ -106,6 +106,7 @@ No setting is required. A provider may require some of its own settings ([provid
 | `engine`, `gpu`, `endpoint`, `pod-reuse`, `ollama`, `vllm` | By provider | The provider's | The provider's | The provider's settings, accepted only by some providers. See [providers](providers.md), [Ollama settings](ollama.md) and [vLLM settings](vllm.md) |
 | `hosts` | List of kinds | `[secure]` | `secure`, `community`, each once, by preference | The [kinds of host](providers.md#hosts) a pod may run on, on `runpod-pod` and `salad-pod`. Only the settings files set it |
 | `priority` | Choice | The provider's highest | The provider's: `on-demand` on Runpod; `high`, `medium`, `low`, `batch` on Salad | A pod's [priority](providers.md#priority), on `runpod-pod` and `salad-pod` |
+| `fit-margin` | Whole number, percent | `10` | `0`, or 1 to 50 | How far below a context from the cache of fits that the GPU's memory bounded a pod starts, on `runpod-pod` and `salad-pod`. `0` turns it off. See [the margin](pod-engines.md#the-margin) |
 | `profiles` | List of profiles | None | See [profiles](profiles.md) | A provider, a model and that provider's settings for some agent runs, with conditions: the [stages](../glossary.md#stage) and the [batch's](../glossary.md#batch) [count](../glossary.md#count) of tasks. The counts also decide how many tasks a workflow run takes, one without them |
 | `pool` | List of logins | None: the organization alone | 1 to 10 logins, each once in any case, this organization included | The organizations whose repositories batch tasks on shared pods, such as `[organization-a, organization-b]`. Only the organization's settings set it. See [pools](../runs/batches.md#pools) |
 
@@ -189,7 +190,7 @@ These limits are what the agent is told: the characters as targets, the decision
 | Setting | Organization's settings | `.codeman/settings.yml` | Profile | Manual run's input | `/codeman set` |
 | --- | --- | --- | --- | --- | --- |
 | `model` | Yes | Yes | Yes | Yes | Yes, for the top level's provider |
-| `provider`, `engine`, `endpoint`, `pod-reuse`, `priority`, `ollama`, `vllm` | Yes | Yes | Yes | No | No |
+| `provider`, `engine`, `endpoint`, `pod-reuse`, `priority`, `fit-margin`, `ollama`, `vllm` | Yes | Yes | Yes | No | No |
 | `hosts` | Yes | Yes | Yes | No | No: refused, since it decides whose machines get the code |
 | `gpu` | Yes | Yes | Yes | No | Yes, for the runs whose provider accepts it |
 | `profiles` | Yes, the whole list | Yes, the whole list | Error | No | No |

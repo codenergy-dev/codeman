@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolveSettings, type Settings } from "../settings.ts";
+import { LAYOUT } from "../store/layout.ts";
 import { MemoryStore } from "../store/memory.ts";
 import { FakeGateways, FakeGpu } from "../testing/fake-gpu.ts";
 import { fakeReleases } from "../testing/fake-releases.ts";
@@ -17,6 +18,8 @@ import {
   providerAccounts,
   selfHosted,
 } from "./index.ts";
+import { fitKey } from "./selfhosted.ts";
+import { vllm } from "./vllm.ts";
 
 /** The settings of a repository's file that sets `layer`. */
 function settings(layer: Partial<Settings>): Settings {
@@ -357,4 +360,78 @@ test("a pod's choice carries its kinds of host and its priority, only when not t
     () => parseInferenceChoice(JSON.stringify({ ...community, priority: "spot" })),
     /not a valid choice/,
   );
+});
+
+test("a pod's fit margin reaches its pod: 0 gives it the cached context as it is", async () => {
+  const model = "unsloth/Qwen3.8-27B-NVFP4";
+  const image = "ghcr.io/o/codeman-vllm@sha256:2";
+  const choice = inferenceChoice(
+    settings({
+      provider: "runpod-pod",
+      engine: "vllm",
+      model,
+      gpu: "GPU-A",
+      vllm: { "tool-call-parser": "qwen3_xml" },
+      "fit-margin": 0,
+    }),
+    null,
+    { parallel: 3 },
+  );
+  if (choice.provider !== "runpod-pod") throw new Error("a pod's choice");
+  const store = new MemoryStore();
+  const values = { "max-num-seqs": "3", "tool-call-parser": "qwen3_xml" };
+  const key = fitKey({ model, gpuType: "GPU-A", image, ollama: {}, engine: vllm, vllm: values });
+  await store.write([
+    {
+      op: "set",
+      path: LAYOUT.context(key),
+      fields: { contextLength: 131200, modelContextLength: 262144 },
+    },
+  ]);
+  const gpu = new FakeGpu();
+  const gateways = new FakeGateways(gpu, { real: true });
+  try {
+    const provider = selfHosted(
+      choice,
+      { owner: "o", name: "r" },
+      {
+        account: { key: "k" },
+        image,
+        usage: "",
+        store: () => store,
+        gpu,
+        fetch: gateways.fetch,
+        hub: { model: async (id) => ({ id, weightsBytes: 1e9 }), vision: async () => false },
+        releases: fakeReleases(),
+      },
+    );
+    await provider.open(
+      { task: "7", runId: "300", limit: 1, reservationMs: 2 * 3_600_000 },
+      new FakeRuntime(),
+    );
+    assert.equal(gpu.created[0]?.env.CODEMAN_FIT, '{"contextLength":131200}');
+  } finally {
+    gateways.close();
+  }
+});
+
+test("a pod's choice carries its fit margin, only when not the default", () => {
+  const pod = (layer: Partial<Settings>) =>
+    inferenceChoice(
+      settings({ provider: "salad-pod", model: "qwen3-coder:30b", gpu: "GPU A", ...layer }),
+      null,
+    );
+  assert.equal("fitMargin" in pod({}), false);
+  assert.equal("fitMargin" in pod({ "fit-margin": 10 }), false);
+  const none = pod({ "fit-margin": 0 });
+  assert.ok(none.provider === "salad-pod");
+  assert.equal(none.fitMargin, 0);
+  assert.deepEqual(parseInferenceChoice(JSON.stringify(none)), none);
+  for (const fitMargin of [-1, 51, 12.5, "20"]) {
+    assert.throws(
+      () => parseInferenceChoice(JSON.stringify({ ...none, fitMargin })),
+      /not a valid choice/,
+      JSON.stringify(fitMargin),
+    );
+  }
 });

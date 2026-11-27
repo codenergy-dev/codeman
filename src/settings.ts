@@ -14,7 +14,6 @@ import {
   PROVIDERS,
   type ProviderBlockName,
   type ProviderName,
-  type ProviderSettingName,
   providerProblem,
   settingValues,
   withProviderDefaults,
@@ -119,6 +118,11 @@ export interface Settings {
   /** A pod's priority, as its provider names it, such as `on-demand` on Runpod. */
   priority?: string | undefined;
   /**
+   * The whole percentage a pod starts below a cached context that the GPU's memory bounded; 0
+   * turns it off. See docs/settings/pod-engines.md#the-margin.
+   */
+  "fit-margin"?: number | undefined;
+  /**
    * The pod's Ollama settings, by key, such as `{ "num-parallel": "4" }`: each becomes a variable
    * of its Ollama server (`OLLAMA_SETTINGS` in `src/inference/ollama.ts`).
    */
@@ -184,6 +188,7 @@ export const LIMIT_BOUNDS: Readonly<Partial<Record<SettingName, { min: number; m
   "agent-minutes": { min: 5, max: 300 },
   "wrap-up-minutes": { min: 2, max: 30 },
   "budget-reserve": { min: 1, max: 50 },
+  "fit-margin": { min: 1, max: 50 },
   concurrency: { min: 1, max: MAX_TASKS },
 };
 
@@ -379,6 +384,7 @@ export function parseSetting(name: SettingName, text: string): Parsed<string | n
 const ZERO_MEANS: Readonly<Partial<Record<SettingName, string>>> = {
   "wrap-up-minutes": "turns the wrap-up off",
   "budget-reserve": "turns the reserve off",
+  "fit-margin": "turns the margin off",
   "max-attachments": "turns downloads off",
   "max-extracted-bytes": "turns extraction off",
 };
@@ -1080,12 +1086,16 @@ export function batchKey(
     // Only when they are not their provider's defaults, so that batch keys from before them stay.
     ...nonDefault(settings, "hosts"),
     ...nonDefault(settings, "priority"),
+    ...nonDefault(settings, "fit-margin"),
   };
   return createHash("sha256").update(JSON.stringify(serving)).digest("hex").slice(0, 16);
 }
 
 /** `{ [name]: value }` when the setting is not its provider's default; `{}` otherwise. */
-function nonDefault(settings: Settings, name: "hosts" | "priority"): Partial<Settings> {
+function nonDefault(
+  settings: Settings,
+  name: "hosts" | "priority" | "fit-margin",
+): Partial<Settings> {
   const value = settings[name];
   const spec = PROVIDERS[settings.provider]?.settings[name];
   return value === undefined || value === spec?.default ? {} : { [name]: value };
@@ -1146,7 +1156,8 @@ function serving(
 /** The engine settings name, or their provider's default one. */
 function engineOf(settings: PartialSettings): string | undefined {
   const provider = settings.provider ?? DEFAULTS.provider;
-  return settings.engine ?? PROVIDERS[provider]?.settings.engine?.default;
+  const engine = PROVIDERS[provider]?.settings.engine?.default;
+  return settings.engine ?? (typeof engine === "string" ? engine : undefined);
 }
 
 /** How errors name the layer at `index` of `resolveSettings`: where it comes from, capitalized. */
@@ -1210,7 +1221,7 @@ export function settingSources(layers: readonly SettingsLayer[]): string[] {
  * plan for profiles that pick the tasks).
  */
 function settingsProblem(settings: PartialSettings): string | undefined {
-  const values = pick(settings, PROVIDER_SETTINGS) as Partial<Record<ProviderSettingName, string>>;
+  const values = pick(settings, PROVIDER_SETTINGS);
   const model = settings.model ?? "";
   return providerProblem(
     {

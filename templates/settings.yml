@@ -40,6 +40,10 @@ provider: openrouter
 # hosts: [secure]
 # The pod's priority: on-demand, the only one Runpod offers.
 # priority: on-demand
+# The percent a pod starts below a context from the cache of fits that the GPU's memory
+# bounded, so that a host with a little less free memory serves at once (0, which turns it
+# off, or 1 to 50).
+# fit-margin: 10
 # The engine: ollama (the default), or vllm, which serves a Hugging Face model ID, such as
 # unsloth/Qwen3.8-27B-NVFP4, and needs the model's tool-call-parser in its block below.
 # engine: ollama
@@ -80,6 +84,8 @@ provider: openrouter
 # The pod's priority: high (the default), medium, low or batch. Below high, other workloads may
 # take the pod's machine, and its tasks fail.
 # priority: high
+# The percent a pod starts below a cached context the GPU's memory bounded, as on runpod-pod.
+# fit-margin: 10
 # The engine: ollama (the default), or vllm, with its block as for runpod-pod.
 # engine: ollama
 # ollama:

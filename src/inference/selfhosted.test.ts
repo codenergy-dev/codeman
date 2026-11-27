@@ -7,6 +7,7 @@ import type { FitReport } from "../gateway/pod.ts";
 import { closeKey, openKey } from "../steps/keys.ts";
 import { LAYOUT } from "../store/layout.ts";
 import { MemoryStore } from "../store/memory.ts";
+import type { Fields } from "../store/store.ts";
 import { FakeGateways, FakeGpu } from "../testing/fake-gpu.ts";
 import { FakePlatform, fakeServices } from "../testing/fake-platform.ts";
 import {
@@ -1166,7 +1167,8 @@ test("the cache of fits: written after a search by the pod's creator, read into 
   // The next pod of these settings starts from the cached context; nothing is written again.
   gpu.setStatus("pod1", "terminated");
   const { runtime } = await open("9", "301", { parallel: 4 });
-  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":65536,"digest":"digest-1"}');
+  // 10% below 65536 is under the floor: the pod starts with the floor.
+  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":64000,"digest":"digest-1"}');
   assert.ok(
     runtime
       .logged("info")
@@ -1604,13 +1606,99 @@ test("vLLM's cache of fits: written after the creator's search, read into the ne
   assert.ok(recordedAt instanceof Date);
   gpu.setStatus("pod1", "terminated");
   const { runtime } = await open("8", "301", onVllm);
-  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":131072}');
+  // 10% below 131072, the margin's default, in multiples of 1024.
+  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":117760}');
   assert.ok(runtime.logged("info").some((line) => line.includes("; from the cache of fits.")));
   assert.equal((await store.get(LAYOUT.context(key)))?.version, cached?.version);
   // An explicit context needs no cache, and writes none.
   await open("9", "302", { ...onVllm, vllm: { ...onVllm.vllm, "max-model-len": "65536" } });
   assert.equal(gpu.created[2]?.env.CODEMAN_FIT, undefined);
   assert.equal((await store.query(LAYOUT.contexts())).length, 1);
+});
+
+/** Records a fit in the cache of fits, as a pod of `pod`'s settings found it. */
+async function recordFit(store: MemoryStore, pod: Parameters<typeof fitKey>[0], fields: Fields) {
+  await store.write([{ op: "set", path: LAYOUT.context(fitKey(pod)), fields }]);
+}
+
+test("a cached fit the GPU's memory bounded starts below it, by the margin", async () => {
+  const { gpu, store, open } = vllmSetup();
+  const values = { "kv-cache-dtype": "fp8", "max-num-seqs": "4", "tool-call-parser": "qwen3_xml" };
+  const pod = { ...settings, ...onVllm, image: VLLM_IMAGE, ollama: {}, vllm: values };
+  await recordFit(store, pod, { contextLength: 131200, modelContextLength: 262144 });
+  const { runtime } = await open("7", "300", onVllm);
+  assert.equal(gpu.created[0]?.env.CODEMAN_FIT, '{"contextLength":117760}');
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "The cache of fits gives these settings a context of 131200 tokens; with the margin of 10% (`fit-margin`), the pod starts with 117760.",
+      ),
+  );
+  assert.ok(runtime.logged("info").some((line) => line.includes("; from the cache of fits.")));
+  // A cached start writes nothing: the next pod starts from the same record.
+  assert.equal((await store.get(LAYOUT.context(fitKey(pod))))?.fields.contextLength, 131200);
+
+  await open("8", "300", { ...onVllm, fitMargin: 20 });
+  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":104448}');
+  const off = await open("9", "300", { ...onVllm, fitMargin: 0 });
+  assert.equal(gpu.created[2]?.env.CODEMAN_FIT, '{"contextLength":131200}');
+  assert.ok(
+    off.runtime
+      .logged("info")
+      .includes("The cache of fits gives these settings a context of 131200 tokens."),
+  );
+});
+
+test("a cached fit without the model's own context counts as bounded", async () => {
+  const { gpu, store, open } = vllmSetup();
+  const values = { "kv-cache-dtype": "fp8", "max-num-seqs": "4", "tool-call-parser": "qwen3_xml" };
+  const pod = { ...settings, ...onVllm, image: VLLM_IMAGE, ollama: {}, vllm: values };
+  await recordFit(store, pod, { contextLength: 131200 });
+  await open("7", "300", onVllm);
+  assert.equal(gpu.created[0]?.env.CODEMAN_FIT, '{"contextLength":117760}');
+});
+
+test("a cached fit at the model's own context, or at the floor, starts as it is", async () => {
+  const { gpu, store, open } = setup({ real: true, image: SHARED_IMAGE });
+  const variables = { OLLAMA_NUM_PARALLEL: "4" };
+  const pod = { ...settings, image: SHARED_IMAGE, ollama: variables };
+  const fit = { digest: "digest-1", modelContextLength: 262144 };
+  await recordFit(store, pod, { ...fit, contextLength: 262144 });
+  const own = await open("7", "300", { parallel: 4 });
+  assert.equal(gpu.created[0]?.env.CODEMAN_FIT, '{"contextLength":262144,"digest":"digest-1"}');
+  assert.ok(
+    own.runtime
+      .logged("info")
+      .includes(
+        "The cache of fits gives these settings a context of 262144 tokens, the model's own: the pod starts with it.",
+      ),
+  );
+  // 10% below 65536 would be under the floor of 64000: the floor.
+  gpu.setStatus("pod1", "terminated");
+  await recordFit(store, pod, { ...fit, contextLength: 65536 });
+  const floor = await open("8", "301", { parallel: 4 });
+  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":64000,"digest":"digest-1"}');
+  assert.ok(
+    floor.runtime
+      .logged("info")
+      .includes(
+        "The cache of fits gives these settings a context of 65536 tokens; with the margin of 10% (`fit-margin`), the pod starts with 64000, the floor.",
+      ),
+  );
+  // At the floor, or below it for an older record that does not say the model's own, it stays.
+  for (const [contextLength, task] of [
+    [64000, "9"],
+    [32768, "10"],
+  ] as const) {
+    gpu.setStatus(`pod${Number(task) - 7}`, "terminated");
+    await recordFit(store, pod, { digest: "digest-1", contextLength });
+    await open(task, "302", { parallel: 4 });
+    assert.equal(
+      gpu.created.at(-1)?.env.CODEMAN_FIT,
+      `{"contextLength":${contextLength},"digest":"digest-1"}`,
+    );
+  }
 });
 
 test("a vLLM search from the cache keeps the model's own context the record had", async () => {
@@ -1806,6 +1894,15 @@ test("kinds of host and a priority are part of a pod's settings, only when not t
     community,
   );
   assert.notEqual(podSettingsKey({ ...shared, priority: "low" }, "o/r#7"), before);
+});
+
+test("the fit margin is part of a pod's settings, only when not the default", () => {
+  const shared = { ...settings, image: SHARED_IMAGE };
+  const before = podSettingsKey(shared, "o/r#7");
+  assert.equal(podSettingsKey({ ...shared, fitMargin: 10 }, "o/r#7"), before);
+  const none = podSettingsKey({ ...shared, fitMargin: 0 }, "o/r#7");
+  assert.notEqual(none, before);
+  assert.notEqual(podSettingsKey({ ...shared, fitMargin: 20 }, "o/r#7"), none);
 });
 
 /** The catalog's Ollama image in tests, which the release policy checks. */
