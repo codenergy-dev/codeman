@@ -38,6 +38,21 @@ A run whose provider fails to open it costs nothing, and its reservation ends.
 
 `open-key`'s log shows the task's total, the repository's month and what its open runs reserve of it, and the organization's month.
 
+## When a run's budget runs low
+
+A run's limit is what remained of the task's budget when it opened. Its provider refuses its requests once it is spent: a pod's gateway with `402` ([the budget cut-off](../inference/self-hosted.md#the-budget-cut-off)), OpenRouter at the key's limit. So that a run stopped by its budget still leaves its work, the agent job [watches](../runs/agent.md#the-watch) its spend while the agent works:
+
+| Spent of the run's limit | What happens |
+| --- | --- |
+| 80% | The agent gets a [notice](../runs/agent.md#the-notice): it saves its work and its output, then goes on |
+| `100 - budget-reserve` percent, 90% by default | A routed stage's agent is stopped and [wraps up](../runs/agent.md#wrap-up) on the reserve. Planning and routing go on to their limit |
+| 100% | The provider refuses the run. The job skips the fix pass, and the run is reported out of budget |
+
+- `budget-reserve` is a percentage of the run's limit, 10 by default, from 1 to 50, or 0 to turn the reserve off ([agent time](../settings/reference.md#agent-time)).
+- The reserve is no extra money: it is part of the run's limit, and the provider's limit stays the run's hard limit.
+- On a pod, a run's spend includes the pod's start ([spend](spend.md#self-hosted-runs)), so a run that starts late may begin with its notice, or with its wrap-up.
+- A task whose run wrapped up has little budget left: its next run is usually refused with `task-budget-spent`, and a maintainer [raises the budget](#outcomes-of-open-key) to go on.
+
 ## Secrets
 
 `open-key` needs the key of the run's [inference provider](../glossary.md#inference-provider)'s account ([providers](../settings/providers.md)). With an organization's budget, it also needs Runpod's account key, to read its billing, when:

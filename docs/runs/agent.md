@@ -88,6 +88,7 @@ flowchart LR
 ### Time limit
 
 - The agent has the run's `agent-minutes` ([agent time](../settings/reference.md#agent-time)): 50 by default. Codeman then stops the harness: it sends SIGTERM to every process of `codeman-agent`, then SIGKILL after 10 seconds.
+- That time starts when the job writes the task file, which gives the agent its end in UTC.
 - The `agent` job's timeout is `agent-minutes` plus `wrap-up-minutes` plus 10 minutes, which `select` computes for each task: the job's own steps fit in those 10.
 - The fix pass of the [agent output](#agent-output) gets what is left of that time, and runs only when at least 2 minutes are.
 - A routed stage's run that runs out of time, or whose spend reaches its budget reserve, gets a [wrap-up](#wrap-up), of `wrap-up-minutes`.
@@ -103,7 +104,7 @@ While the agent works, Codeman's step watches the run, outside the sandbox, ever
 | On OpenRouter: the key's usage and limit | `GET /api/v1/key`, with the run's key ([OpenRouter](../web/openrouter/get-current-api-key.md)) |
 
 - The watch uses the run's own credential, which the agent already holds: the agent gets no new credential, and nothing that changes its limit. The gateway's limit, or the key's, stays the run's hard limit.
-- When the spend cannot be read, the watch goes on with the time alone. A gateway from before `GET /run` answers 404, and the job logs it once. OpenRouter's usage may lag behind the run's requests ([OpenRouter](../inference/openrouter.md)), so its notice may come late.
+- When the spend cannot be read, the watch goes on with the time alone. A gateway from before `GET /run` answers 404, and the job logs it once. OpenRouter may count a key's usage after its requests ([refreshing earlier runs](../inference/openrouter.md#refreshing-earlier-runs)), so its notice may come late.
 - On a pod, the run's spend includes the pod's start ([spend](../budget/spend.md#self-hosted-runs)). A run that starts past a threshold gets the notice with its first prompt, or goes straight to the wrap-up.
 
 ### The notice
@@ -114,7 +115,7 @@ Once 80% of the time or of the budget is used, whichever comes first, Codeman in
 2. The notice says what runs low, when the agent's time ends in UTC, and when Codeman will wrap up. It asks the agent to finish the step it is on, update the plan's progress notes, and write its output as it is now, then go on.
 3. The job logs it as "Notice to the agent".
 
-A harness that cannot resume a session gets no notice. Planning and routing get it too: they write their output early.
+A harness that cannot resume a session gets no notice. Planning and routing get it too, and write their output as it is.
 
 ### Wrap-up
 
