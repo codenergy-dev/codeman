@@ -316,12 +316,56 @@ test("every agent learns that the harness allows only its temporary directories 
 test("the time rule tells review it commits nothing, and the other stages that work is kept", () => {
   const prompt = (stage: "code" | "review") =>
     stagePrompt({ ...task, action: "implement", stage }, 45, GITHUB);
-  assert.match(prompt("review"), /Review commits nothing, so a run that does not finish in time/);
+  assert.match(prompt("review"), /review commits nothing, so only your output is kept/);
   assert.ok(
     !prompt("review").includes("Unfinished work is committed"),
     "review is not told its work is committed",
   );
   assert.match(prompt("code"), /Unfinished work is committed and the next run of this stage/);
+});
+
+test("every agent gets its deadline in UTC, and hears of the notice; routed stages of the wrap-up", () => {
+  const deadline = new Date("2026-11-27T17:05:30Z");
+  const code = stagePrompt({ ...task, action: "implement", stage: "code" }, 45, GITHUB, deadline);
+  assert.match(
+    code,
+    /You have about 45 minutes, until 2026-11-27 17:05 UTC \(`date -u` gives the time now\)/,
+  );
+  assert.match(
+    code,
+    /When 80% of your time or of this run's budget is used, Codeman interrupts you once/,
+  );
+  assert.match(code, /Codeman stops you and asks you to wrap up/);
+  const plan = planPrompt(task, GITHUB, { minutes: 30, deadline });
+  assert.match(plan, /You have about 30 minutes, until 2026-11-27 17:05 UTC/);
+  assert.match(plan, /Codeman interrupts you once with a notice/);
+  assert.doesNotMatch(plan, /wrap up/);
+  const route = routePrompt({ ...task, action: "route" }, GITHUB, { minutes: 30, deadline });
+  assert.match(route, /You have about 30 minutes, until 2026-11-27 17:05 UTC/);
+  assert.doesNotMatch(planPrompt(task, GITHUB), /You have about/, "without a clock, nothing");
+  assert.doesNotMatch(
+    stagePrompt({ ...task, action: "implement", stage: "code" }, 45, GITHUB),
+    /until .* UTC/,
+  );
+});
+
+test("routed stages write a provisional output early, and work in small, finished steps", () => {
+  const prompt = (stage: "code" | "review") =>
+    stagePrompt({ ...task, action: "implement", stage }, 45, GITHUB);
+  assert.match(
+    prompt("code"),
+    /Write `\.codeman\/output\.json` early, with `status` `partial`, and keep it current as you go/,
+  );
+  assert.match(prompt("code"), /Work in small, finished steps: finish and verify each one/);
+  assert.match(
+    prompt("code"),
+    /report `partial` with what is left rather than attempt everything at once/,
+  );
+  assert.match(
+    prompt("review"),
+    /Write `\.codeman\/output\.json` early, with `status` `partial` and what you checked so far, or `changes`/,
+  );
+  assert.match(prompt("review"), /Review in small steps/);
 });
 
 test("the next stage gets the notes of the previous one", () => {

@@ -131,6 +131,9 @@ The web stage never runs in this order.
 - Every agent, planning and routing included, is told that outside the working tree the harness allows its tools only `/tmp`, `/var/tmp` and `/dev/shm` ([agent sandbox](../runs/agent.md#the-jail)), so it does not try other paths.
 - So that a run cut short still leaves a record, the agents of the stages that commit (all but review) keep a `## Progress` section at the end of the plan as they go. It says what they tried, what failed, what worked and what is left.
 - The progress section is committed with the partial work, and the next run starts from it. Progress notes do not change the plan's scope or decisions.
+- They work in small, finished steps, each verified before the next, and report `partial` with what is left rather than attempt everything at once.
+- Every routed stage writes `.codeman/output.json` early, with `partial` (review: `partial` with what it checked, or `changes` with what it found), and keeps it current. A run cut short, even one the wrap-up could not save, still has an output `apply` can use.
+- Every agent is told when its time ends, in UTC, and that Codeman will interrupt it once with a [notice](../runs/agent.md#the-notice) when its time or budget runs low.
 - A run that runs out of time or reaches its budget reserve gets a [wrap-up](../runs/agent.md#wrap-up) first: a short part of its session that leaves the work consistent and updates the progress section. Review's wrap-up reports what it found so far.
 
 ### Statuses by stage

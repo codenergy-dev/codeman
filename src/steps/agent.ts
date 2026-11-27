@@ -143,12 +143,15 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
           },
         }
       : task;
+  // The agent's time ends here, which its prompt gives in UTC: the harness starts moments later.
+  const deadline = Date.now() + minutes * 60_000;
+  const clock = { minutes, deadline: new Date(deadline) };
   const prompt =
     told.action === "implement"
-      ? stagePrompt(told, minutes, conventions)
+      ? stagePrompt(told, minutes, conventions, clock.deadline)
       : told.action === "route"
-        ? routePrompt(told, conventions)
-        : planPrompt(told, conventions);
+        ? routePrompt(told, conventions, clock)
+        : planPrompt(told, conventions, clock);
   writeAsAgent(`${worktree}/${TASK_FILE}`, prompt);
   if (task.action === "implement" && task.stage === "web") {
     writeAsAgent(`${worktree}/${WEB_TOOL_PATH}`, readFileSync(GENERIC_TOOL, "utf8"));
@@ -168,7 +171,6 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   try {
     runtime.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
-    const deadline = started + minutes * 60_000;
     const options = {
       executable,
       model: task.model,

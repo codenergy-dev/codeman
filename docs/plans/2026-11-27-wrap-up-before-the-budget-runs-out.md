@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-27T15:05:00-03:00
-updated_at: 2026-11-27T17:35:00-03:00
+updated_at: 2026-11-27T17:50:00-03:00
 commit: 7cffbde
 ---
 
@@ -115,6 +115,9 @@ A review run on a pod had US$ 0.67 left of its task's budget.
    - one sentence on the notice and the wrap-up.
 
    Tests in `src/prompt.test.ts`. Done when they pass.
+   - **Done on 2026-11-27,** in the commit "Tell the agent its deadline and to save its work early". The agent job fixes the deadline when it writes the task file, and the harness's time ends there.
+   - **Design choice: the provisional output.** Only the routed stages are asked for one: `apply` reads a planning or routing output only from a run that finished, so theirs would never be used. Planning and routing get the deadline and the sentence on the notice, which asks them to write their output as it is.
+   - Review gets its own rule for small steps: it adds what it checked and found to its output as it goes.
 7. **Docs.** `docs/runs/agent.md` (time limit, wrap-up, fix pass), `docs/settings/reference.md` (agent time), `docs/budget/budget.md`, `docs/tasks/stages.md` for review's `partial`, and an entry in `docs/installation/upgrading.md` if the templates change. Done when `npm run check` passes.
 8. **Check on a real run.** The responsible person runs a task with a small `task-budget` on a pod and on OpenRouter. Done when both runs show the notice, the wrap-up and a committed `partial`.
 

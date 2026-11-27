@@ -308,8 +308,29 @@ function outputLanguage(task: TaskContext): string {
   return `Write \`summary\`, \`reason\` and any decisions in \`${OUTPUT_FILE}\` in ${languageName(tag)} (\`${tag}\`), the language of the conversation with the maintainers. Files, including the plan, code, comments and \`commitMessage\`, follow the rules for their own language.`;
 }
 
+/** The agent's time: its minutes, and when they end. */
+export interface Clock {
+  minutes: number;
+  deadline: Date;
+}
+
+/** When the agent's time ends, in UTC, for it to tell how much is left. */
+function untilText(deadline: Date | undefined): string {
+  return deadline ? `, until ${utcText(deadline)} (\`date -u\` gives the time now)` : "";
+}
+
+/** What Codeman does as the time or the budget runs low (docs/runs/agent.md, "The notice"). */
+const NOTICE_RULE =
+  "When 80% of your time or of this run's budget is used, Codeman interrupts you once with a notice: save your work as it says, then go on.";
+
+/** For planning and routing, which get the notice but no wrap-up. */
+function clockRule(clock: Clock | undefined): string {
+  if (!clock) return "";
+  return `\n- You have about ${clock.minutes} minutes${untilText(clock.deadline)}. ${NOTICE_RULE}`;
+}
+
 /** The planning task. */
-export function planPrompt(task: TaskContext, conventions: Conventions): string {
+export function planPrompt(task: TaskContext, conventions: Conventions, clock?: Clock): string {
   const limits = outputLimits(task.settings);
   // After every decision the task had, so a settled decision's number is never reused.
   const first = nextDecisionId(task.record);
@@ -350,7 +371,7 @@ You are Codeman, an agent that plans work on the repository in the current direc
 ${RULES_RULE}
 ${untrustedRule(conventions)}
 - Never write secrets or environment variable values into any file.
-${SCRATCH_RULE}
+${SCRATCH_RULE}${clockRule(clock)}
 - Write the plan in the language the rules set for documentation: English, unless the repository's rules say otherwise.
 
 ## Steps
@@ -412,7 +433,7 @@ const TRIGGERS: Record<RouteTrigger, string> = {
 };
 
 /** The routing stage's task: choose the routed stages that run next, each with a brief. */
-export function routePrompt(task: TaskContext, conventions: Conventions): string {
+export function routePrompt(task: TaskContext, conventions: Conventions, clock?: Clock): string {
   const limits = outputLimits(task.settings);
   const quote = quoter();
   const trigger = task.route?.trigger ?? "decisions";
@@ -432,7 +453,7 @@ The plan at \`${task.planPath}\` is approved: its decisions are answered in its 
 ${RULES_RULE}
 ${untrustedRule(conventions)}
 - Never write secrets or environment variable values into any file.
-${SCRATCH_RULE}
+${SCRATCH_RULE}${clockRule(clock)}
 
 ## The routed stages
 
@@ -565,10 +586,18 @@ ${limitsText(limits, stage)}`;
  * budget still leaves one for the next.
  */
 const PROGRESS_RULE =
-  "Keep the plan current as you work: mark the steps you finish, and keep a `## Progress` section at its end (or the progress section it already has) with what you tried, what failed, what worked and what is left. Update it after each step that matters, not only at the end: if the run is cut short, it is committed with your work, and the next run starts from it. Progress notes do not change the plan's scope or decisions, which stay as approved.";
+  "Keep the plan current as you work: mark the steps you finish, and keep a `## Progress` section at its end (or the progress section it already has) with what you tried, what failed, what worked and what is left. Update it after each step that matters, not only at the end: if the run is cut short, it is committed with your work, and the next run starts from it. Progress notes do not change the plan's scope or decisions, which stay as approved.\n\nWork in small, finished steps: finish and verify each one, with its tests where it has any, before you start the next, and update the progress notes after each. If the work does not fit in this run, report `partial` with what is left rather than attempt everything at once: a run cut short then still leaves finished work.";
+
+/** Review's counterpart: its output is all it leaves. */
+const REVIEW_STEPS_RULE = `Review in small steps: check one part of the change at a time, and add what you checked and found to \`${OUTPUT_FILE}\` as you go.`;
 
 /** A routed stage's task: web, design, code, test or review, on the task branch. */
-export function stagePrompt(task: TaskContext, minutes: number, conventions: Conventions): string {
+export function stagePrompt(
+  task: TaskContext,
+  minutes: number,
+  conventions: Conventions,
+  deadline?: Date,
+): string {
   const stage = task.stage ?? "code";
   const quote = quoter();
   const rules = task.ignore ?? defaultIgnore(conventions.workflows);
@@ -600,11 +629,17 @@ ${untrustedRule(conventions)}
 - Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.
 - Never write secrets or environment variable values into any file.
 ${conventions.workflows.agentRules(task.branch, staged)}
-- You have about ${minutes} minutes. Well before that, ${
+- You have about ${minutes} minutes${untilText(deadline)}. Well before that, ${
     stage === "review"
-      ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict. Review commits nothing, so a run that does not finish in time leaves no result`
+      ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict: review commits nothing, so only your output is kept`
       : `leave the work in a consistent state, update the plan's progress notes and write \`${OUTPUT_FILE}\`. Unfinished work is committed and the next run of this stage continues it`
   }.
+- ${
+    stage === "review"
+      ? `Write \`${OUTPUT_FILE}\` early, with \`status\` \`partial\` and what you checked so far, or \`changes\` with what you found`
+      : `Write \`${OUTPUT_FILE}\` early, with \`status\` \`partial\``
+  }, and keep it current as you go: if the run is cut short, Codeman reads its last version.
+- ${NOTICE_RULE} When either runs out, Codeman stops you and asks you to wrap up.
 
 Protected paths (\`.gitignore\` syntax):
 
@@ -618,7 +653,9 @@ Read the plan, then the issue, the maintainer comments${requests ? ", the reques
 
 ${STAGE_WORK[stage](task, conventions)}
 
-${stage === "review" ? "" : `${PROGRESS_RULE}\n\n`}${outputLanguage(task)}
+${stage === "review" ? REVIEW_STEPS_RULE : PROGRESS_RULE}
+
+${outputLanguage(task)}
 
 ${outputShape(stage, outputLimits(task.settings), conventions.workflows)}
 

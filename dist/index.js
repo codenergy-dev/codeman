@@ -36450,7 +36450,16 @@ function outputLanguage(task) {
   const tag = taskLanguage(task.settings.language, task.record?.language);
   return `Write \`summary\`, \`reason\` and any decisions in \`${OUTPUT_FILE}\` in ${languageName(tag)} (\`${tag}\`), the language of the conversation with the maintainers. Files, including the plan, code, comments and \`commitMessage\`, follow the rules for their own language.`;
 }
-function planPrompt(task, conventions) {
+function untilText(deadline) {
+  return deadline ? `, until ${utcText(deadline)} (\`date -u\` gives the time now)` : "";
+}
+var NOTICE_RULE = "When 80% of your time or of this run's budget is used, Codeman interrupts you once with a notice: save your work as it says, then go on.";
+function clockRule(clock) {
+  if (!clock) return "";
+  return `
+- You have about ${clock.minutes} minutes${untilText(clock.deadline)}. ${NOTICE_RULE}`;
+}
+function planPrompt(task, conventions, clock) {
   const limits = outputLimits(task.settings);
   const first = nextDecisionId(task.record);
   const quote = quoter();
@@ -36484,7 +36493,7 @@ You are Codeman, an agent that plans work on the repository in the current direc
 ${RULES_RULE}
 ${untrustedRule(conventions)}
 - Never write secrets or environment variable values into any file.
-${SCRATCH_RULE}
+${SCRATCH_RULE}${clockRule(clock)}
 - Write the plan in the language the rules set for documentation: English, unless the repository's rules say otherwise.
 
 ## Steps
@@ -36535,7 +36544,7 @@ var TRIGGERS = {
   changes: "The review stage asked for changes; its report is under the notes from the review stage. Choose the stages that address them.",
   continue: "The task was blocked, and a maintainer asked to go on; their guidance is under Requests. Choose again."
 };
-function routePrompt(task, conventions) {
+function routePrompt(task, conventions, clock) {
   const limits = outputLimits(task.settings);
   const quote = quoter();
   const trigger = task.route?.trigger ?? "decisions";
@@ -36557,7 +36566,7 @@ The plan at \`${task.planPath}\` is approved: its decisions are answered in its 
 ${RULES_RULE}
 ${untrustedRule(conventions)}
 - Never write secrets or environment variable values into any file.
-${SCRATCH_RULE}
+${SCRATCH_RULE}${clockRule(clock)}
 
 ## The routed stages
 
@@ -36667,8 +36676,9 @@ function outputShape(stage, limits, workflows) {
 
 ${limitsText(limits, stage)}`;
 }
-var PROGRESS_RULE = "Keep the plan current as you work: mark the steps you finish, and keep a `## Progress` section at its end (or the progress section it already has) with what you tried, what failed, what worked and what is left. Update it after each step that matters, not only at the end: if the run is cut short, it is committed with your work, and the next run starts from it. Progress notes do not change the plan's scope or decisions, which stay as approved.";
-function stagePrompt(task, minutes, conventions) {
+var PROGRESS_RULE = "Keep the plan current as you work: mark the steps you finish, and keep a `## Progress` section at its end (or the progress section it already has) with what you tried, what failed, what worked and what is left. Update it after each step that matters, not only at the end: if the run is cut short, it is committed with your work, and the next run starts from it. Progress notes do not change the plan's scope or decisions, which stay as approved.\n\nWork in small, finished steps: finish and verify each one, with its tests where it has any, before you start the next, and update the progress notes after each. If the work does not fit in this run, report `partial` with what is left rather than attempt everything at once: a run cut short then still leaves finished work.";
+var REVIEW_STEPS_RULE = `Review in small steps: check one part of the change at a time, and add what you checked and found to \`${OUTPUT_FILE}\` as you go.`;
+function stagePrompt(task, minutes, conventions, deadline) {
   const stage = task.stage ?? "code";
   const quote = quoter();
   const rules = task.ignore ?? defaultIgnore(conventions.workflows);
@@ -36707,7 +36717,9 @@ ${untrustedRule(conventions)}
 - Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.
 - Never write secrets or environment variable values into any file.
 ${conventions.workflows.agentRules(task.branch, staged)}
-- You have about ${minutes} minutes. Well before that, ${stage === "review" ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict. Review commits nothing, so a run that does not finish in time leaves no result` : `leave the work in a consistent state, update the plan's progress notes and write \`${OUTPUT_FILE}\`. Unfinished work is committed and the next run of this stage continues it`}.
+- You have about ${minutes} minutes${untilText(deadline)}. Well before that, ${stage === "review" ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict: review commits nothing, so only your output is kept` : `leave the work in a consistent state, update the plan's progress notes and write \`${OUTPUT_FILE}\`. Unfinished work is committed and the next run of this stage continues it`}.
+- ${stage === "review" ? `Write \`${OUTPUT_FILE}\` early, with \`status\` \`partial\` and what you checked so far, or \`changes\` with what you found` : `Write \`${OUTPUT_FILE}\` early, with \`status\` \`partial\``}, and keep it current as you go: if the run is cut short, Codeman reads its last version.
+- ${NOTICE_RULE} When either runs out, Codeman stops you and asks you to wrap up.
 
 Protected paths (\`.gitignore\` syntax):
 
@@ -36721,9 +36733,9 @@ Read the plan, then the issue, the maintainer comments${requests2 ? ", the reque
 
 ${STAGE_WORK[stage](task, conventions)}
 
-${stage === "review" ? "" : `${PROGRESS_RULE}
+${stage === "review" ? REVIEW_STEPS_RULE : PROGRESS_RULE}
 
-`}${outputLanguage(task)}
+${outputLanguage(task)}
 
 ${outputShape(stage, outputLimits(task.settings), conventions.workflows)}
 
@@ -36993,7 +37005,9 @@ async function agentJob(services, reached) {
       missing: missing.length
     }
   } : task;
-  const prompt = told.action === "implement" ? stagePrompt(told, minutes, conventions) : told.action === "route" ? routePrompt(told, conventions) : planPrompt(told, conventions);
+  const deadline = Date.now() + minutes * 6e4;
+  const clock = { minutes, deadline: new Date(deadline) };
+  const prompt = told.action === "implement" ? stagePrompt(told, minutes, conventions, clock.deadline) : told.action === "route" ? routePrompt(told, conventions, clock) : planPrompt(told, conventions, clock);
   writeAsAgent(`${worktree}/${TASK_FILE}`, prompt);
   if (task.action === "implement" && task.stage === "web") {
     writeAsAgent(`${worktree}/${WEB_TOOL_PATH}`, readFileSync5(GENERIC_TOOL, "utf8"));
@@ -37012,7 +37026,6 @@ async function agentJob(services, reached) {
   try {
     runtime2.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
-    const deadline = started + minutes * 6e4;
     const options = {
       executable,
       model: task.model,
