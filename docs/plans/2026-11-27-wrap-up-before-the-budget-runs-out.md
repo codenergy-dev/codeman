@@ -1,7 +1,7 @@
 ---
-status: pending
+status: in progress
 created_at: 2026-11-27T15:05:00-03:00
-updated_at: 2026-11-27T17:10:00-03:00
+updated_at: 2026-11-27T16:10:00-03:00
 commit: 7cffbde
 ---
 
@@ -76,6 +76,8 @@ A review run on a pod had US$ 0.67 left of its task's budget.
 ## Steps
 
 1. **Third-party docs.** OpenRouter's [current API key](../web/openrouter/get-current-api-key.md) page already gives `usage` and `limit_remaining`. Save OpenCode's pages on how `run --continue` behaves after the process is stopped by SIGTERM. Done when this plan records whether a session stopped mid-request resumes with its history.
+   - **Done on 2026-11-27.** Saved OpenCode's `src/index.ts` (in full), and `cli/cmd/run.ts` and `session/session.ts` (in Codeman's words), at the commit already recorded, `545f51d` (OpenCode 1.18.32).
+   - **Answer: yes.** OpenCode registers no handler for `SIGTERM`, so the process ends where it is. What it stored stays: `--continue` takes the session that changed last, without a parent, and adds the new prompt to its history. A tool call stopped while `pending` or `running` is replayed to the model as failed, with `[Tool execution was interrupted]`, and text still streaming may be missing ([session.ts](../web/opencode/opencode-packages-opencode-src-session-session-ts-at-545f51d.md), [message-v2.ts](../web/opencode/opencode-packages-opencode-src-session-message-v2-ts-at-545f51d.md)). So an interruption costs at most the request or tool call in flight, as decision 2 assumed.
 2. **Measure what is left while the agent works.** A watcher in the agent job reads, every 30 seconds:
    - on a pod or Serverless, the run's spend and limit from its gateway, with the run's token;
    - on OpenRouter, the key's usage and limit (`GET /api/v1/key`, with the run's key);
