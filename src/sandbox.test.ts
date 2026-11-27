@@ -445,6 +445,29 @@ test("the agent stops when its run does, with the reason", { skip: !enabled }, a
   killAgentProcesses();
 });
 
+test("Codeman's interruption stops the agent without ending its run", {
+  skip: !enabled,
+}, async () => {
+  createAgentUser();
+  const interrupt = new AbortController();
+  setTimeout(() => interrupt.abort(), 200);
+  const runtime = new FakeRuntime();
+  const run = await runAsAgent(
+    { file: "/bin/bash", args: ["-c", "sleep 300"], env: {} },
+    AGENT_HOME,
+    60_000,
+    runtime,
+    undefined,
+    interrupt.signal,
+  );
+  if (run.interrupted === undefined) assertRan(run, runtime);
+  assert.equal(run.interrupted, true);
+  assert.equal(run.timedOut, false);
+  assert.equal(run.stopped, undefined);
+  assert.deepEqual(runtime.logged("warning"), [], "no warning: the session goes on");
+  killAgentProcesses();
+});
+
 test("collection refuses a work tree the agent turned into a symlink", { skip: !enabled }, () => {
   const root = mkdtempSync(join(tmpdir(), "codeman-link-"));
   const repo = join(root, "repo");

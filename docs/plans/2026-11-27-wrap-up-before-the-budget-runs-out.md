@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-11-27T15:05:00-03:00
-updated_at: 2026-11-27T18:30:00-03:00
+updated_at: 2026-11-27T18:45:00-03:00
 commit: 7cffbde
 ---
 
@@ -101,6 +101,7 @@ A review run on a pod had US$ 0.67 left of its task's budget.
    Tests in `src/steps/agent.test.ts` (new) or `src/steps/flow.test.ts`. Done when they pass.
    - **Notice and wrap-up done on 2026-11-27,** in `4538115`. `superviseAgent` in `src/steps/supervise.ts` runs the harness, the notice, the fix pass and the wrap-up; its tests, with a fake harness and a real `Watch`, are in `src/steps/supervise.test.ts`, as the job's own steps need the sandbox. `runAsAgent` takes an `interrupt` signal, and `Harness.resumes` says whether a harness continues a stopped session (OpenCode does, step 1).
    - **Design choices.** The watch checks at once, then every 30 seconds. A run already past the notice when the agent starts gets it with its first prompt instead of an interruption, and one already at the reserve goes straight to a wrap-up in a new session. Planning and routing get the notice but no wrap-up, so their reserve does not apply, nor does it with `wrap-up-minutes: 0`. A notice during the fix pass is given the same way. A fix pass that reaches the reserve goes to the wrap-up; one that fails keeps the first outcome, as before.
+   - A sandbox test, which CI runs on Linux, checks that the interruption stops the agent without ending its run; it passed in a `node:24` container (added after the plan's completion, with this note).
    - **Fixed in `2022adc`:** a reserve the watch sees just as the agent ends on its own skips the fix pass, and the agent's outcome stands.
    - **Design choice: a harness that cannot resume.** It gets no notice, since stopping it would lose its session. At the reserve, it is stopped and wrapped up in a new session, which reads the task file, as the time's wrap-up did before.
    - **Design choice: the wrap-up's time.** A budget wrap-up gets `wrap-up-minutes`, like a time wrap-up. It starts within `agent-minutes`, so the `agent` job's timeout, `agent-minutes` plus `wrap-up-minutes` plus 10, still covers it, and the templates do not change.
