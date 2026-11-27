@@ -89,7 +89,7 @@ flowchart TD
 | 2026-11-26 | [Release assets reach the agent](#release-assets-reach-the-agent) | `50c20d2` | Private repositories whose issues attach files | Give such files through a release | No |
 | 2026-11-27 | [Runs wrap up before their budget runs out](#runs-wrap-up-before-their-budget-runs-out) | `6f8e966` to `2022adc` | Every installation | None, or set `budget-reserve` | No |
 | 2026-11-27 | [A margin on cached fits](#a-margin-on-cached-fits) | `a23660c` to `2f0a695` | Pod profiles whose model the GPU's memory bounds | None, or set `fit-margin` | No: pods start from the cache with a smaller context |
-| 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | COMMITS | Salad pod profiles | None | No: Salad runs and pods count less |
+| 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | `4b6ec7a` | Salad pod profiles | None | No: Salad runs and pods count less |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -319,7 +319,7 @@ The `open-key` log of a task that creates a pod from the cache shows "The cache 
 
 ### Salad pods count as Salad bills them
 
-- **Since:** 2026-11-27, COMMITS ([plan to count Salad pods as Salad bills them](../plans/2026-11-27-count-salad-pods-as-salad-bills-them.md)).
+- **Since:** 2026-11-27, `4b6ec7a` ([plan to count Salad pods as Salad bills them](../plans/2026-11-27-count-salad-pods-as-salad-bills-them.md)).
 - **Who is affected:** Salad pod profiles (`provider: salad-pod`). Runpod is unchanged.
 - **Breaking:** no. Settings and workflow files need no change, and the template version stays.
 
