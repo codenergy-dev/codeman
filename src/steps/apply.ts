@@ -380,7 +380,7 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
     reviewRounds: requested ? 0 : task.record.reviewRounds,
   };
   const unfinished = (
-    outcome: "partial" | "out-of-time",
+    outcome: "partial" | "out-of-time" | "out-of-budget",
     message: string,
     report?: string,
     updated: TaskRecord = record,
@@ -435,16 +435,18 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
     if (manifest.timedOut) {
       return unfinished("out-of-time", t.outOfTime);
     }
+    if (manifest.budget) return unfinished("out-of-budget", t.outOfBudget);
     const exit = manifest.exitCode === 0 ? "" : ` The agent exited with code ${manifest.exitCode}.`;
     return blocked(io, task, `${output.error}${exit}`, warnings, record);
   }
 
   warnings.push(...cutTexts(t, output.value.cuts));
   const { status, summary, reason } = output.value;
-  // A wrap-up's output: the run is out of time whatever it reports, unless the plan is blocked.
-  // Review's wrap-up only reports, and its status stands.
-  if (manifest.timedOut && manifest.wrappedUp && status !== "blocked" && stage !== "review") {
-    return unfinished("out-of-time", t.outOfTimeWrappedUp, summary);
+  // A wrap-up's output: the run is out of time or budget whatever it reports, unless the plan is
+  // blocked. Review's wrap-up only reports, and its status stands.
+  if (manifest.wrappedUp && status !== "blocked" && stage !== "review") {
+    if (manifest.timedOut) return unfinished("out-of-time", t.outOfTimeWrappedUp, summary);
+    if (manifest.budget) return unfinished("out-of-budget", t.outOfBudgetWrappedUp, summary);
   }
   switch (status) {
     case "partial":
@@ -453,6 +455,8 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
         const handoff = { stage, text: truncate(summary, 4000) };
         return unfinished("partial", t.reviewPartial, summary, { ...record, handoff });
       }
+      // An output it wrote before its provider refused it for its budget.
+      if (manifest.budget) return unfinished("out-of-budget", t.outOfBudget, summary);
       return unfinished("partial", t.partial, summary);
     case "blocked":
       return finish(io, task, "blocked", {

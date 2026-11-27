@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-27T15:05:00-03:00
-updated_at: 2026-11-27T17:20:00-03:00
+updated_at: 2026-11-27T17:35:00-03:00
 commit: 7cffbde
 ---
 
@@ -106,6 +106,8 @@ A review run on a pod had US$ 0.67 left of its task's budget.
    - **Review's `partial` done on 2026-11-27,** in the commit "Let review report a review cut short as partial". Review now gets the wrap-up, whose prompt asks for `changes` with what it found, else `partial` with what it checked. `apply` keeps review's `partial` summary as the record's `handoff`, the notes of the next review run, and the task stays in review, as an unfinished run in a row. Review's wrap-up status stands: unlike the other stages', it is not read as out of time.
    - **E2E.** The fake model tells the notice and a resumed wrap-up from their prompts' first sentence; a round may script `notice:` steps, and without them its own steps go on. `failures/agent-timeout` now expects the notice and a wrap-up in the same session.
 5. **A stop by budget is known.** When the gateway or OpenRouter refused for budget, the agent job logs it, skips the fix pass, and the manifest says so. `apply`'s run comment then says "The run's budget ran out" instead of "The agent did not write output.json". Done when tested.
+   - **Done on 2026-11-27,** in the commit "Say when a run's budget stopped it". After the agent, the job reads the spend once more: when the provider refuses the run (the gateway's `spent`, or OpenRouter's `limit_remaining` at 0), it logs it, skips the fix pass, fails the job with "The run's budget is spent.", and writes `budget: "spent"` in the manifest; a run wrapped up at the reserve writes `budget: "reserve"`. `apply` then reports the new outcome "out of budget": "The run's budget ran out. Its work so far is committed." without an output, or with a `partial` one the agent wrote before; "The run's budget ran low. A wrap-up left its work consistent, and it is committed." after a budget wrap-up, whatever it reports but `blocked`, as after a time wrap-up.
+   - OpenRouter's usage may lag ([OpenRouter](../inference/openrouter.md)), so a refusal it does not show yet still reads as "The agent did not write output.json.".
 6. **Prompt.** In `src/prompt.ts`:
    - extend `PROGRESS_RULE` with small, finished steps, each verified before the next, with `partial` preferred to attempting everything at once;
    - the provisional output of decision 5;

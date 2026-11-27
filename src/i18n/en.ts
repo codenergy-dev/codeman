@@ -9,6 +9,7 @@ const OUTCOMES = {
   decisions: "decisions needed",
   changes: "changes requested",
   "out-of-time": "out of time",
+  "out-of-budget": "out of budget",
   failed: "failed",
 };
 
@@ -281,6 +282,9 @@ export const en: Messages = {
   outOfTime: "The agent ran out of time. Its work so far is committed.",
   outOfTimeWrappedUp:
     "The agent ran out of time. A wrap-up left its work consistent, and it is committed.",
+  outOfBudget: "The run's budget ran out. Its work so far is committed.",
+  outOfBudgetWrappedUp:
+    "The run's budget ran low. A wrap-up left its work consistent, and it is committed.",
   partial: "Work so far is committed to the task branch.",
   reviewPartial:
     "Review did not finish. What it checked is below, and the next review run starts from it.",

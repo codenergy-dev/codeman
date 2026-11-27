@@ -128,14 +128,14 @@ A run stopped by its time or its budget leaves its work wherever it was: half-wr
 1. The agent job stops the harness and resumes the same session, in a new jail, with Codeman's wrap-up prompt. It gets `wrap-up-minutes`: 10 by default.
 2. The prompt says why the agent was stopped, and that it must not carry on the task. It reads `git status` and `git diff` for what the run changed.
 3. It finishes a half-written change only when a few lines do it, and otherwise undoes it. It removes what does not belong in the commit, updates the plan's `## Progress` section with what is done and what is left, and writes the output with status `partial`.
-4. `apply` commits the result, and the task stays in its stage, out of time or out of budget. The run comment says so, with the wrap-up's summary: "The agent ran out of time. A wrap-up left its work consistent, and it is committed." Only `blocked` changes that: it blocks the task with the wrap-up's reason.
+4. `apply` commits the result, and the task stays in its stage, out of time or out of budget, whatever the wrap-up reports. The run comment says so, with the wrap-up's summary: "The agent ran out of time. A wrap-up left its work consistent, and it is committed.", or "The run's budget ran low. …". Only `blocked` changes that: it blocks the task with the wrap-up's reason.
 
 Review commits nothing, so its wrap-up only reports. It writes `changes` with what it found so far, which sends the task back to code. When it found nothing yet, it writes `partial`, with what it checked and what is left: the task stays in review, and the next review run gets it as notes ([outcomes](../tasks/stages.md#outcomes)).
 
 | When | What happens |
 | --- | --- |
 | The wrap-up fails, or runs out of its own time | The working tree is committed as it left it, and the run is out of time or budget, as without a wrap-up |
-| The run's provider refused its requests for budget, as with `budget-reserve: 0` | No wrap-up, and no fix pass: the run's credential no longer pays for one |
+| The run's provider refused its requests for budget, as with `budget-reserve: 0` | No wrap-up, and no fix pass: the run's credential no longer pays for one. The job logs it, the manifest says so, and the run comment says "The run's budget ran out. Its work so far is committed." instead of "The agent did not write output.json." |
 | Planning and routing | No wrap-up: a planning or routing run cut short commits nothing. Their reserve does not apply: they spend their whole limit |
 | `wrap-up-minutes: 0` | No wrap-up, and the reserve does not apply |
 | A harness that cannot resume a session | The wrap-up is a new session, which reads the task file for the stage, the plan and the rules |

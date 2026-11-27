@@ -31,8 +31,8 @@ async function selectStep(platform: FakePlatform): Promise<FakeRuntime> {
 }
 
 /**
- * Writes what the agent job uploads: the changed files, the manifest and the output. A null text
- * deletes the file. `run` overrides how the run ended, as after a timeout.
+ * Writes what the agent job uploads: the changed files, the manifest and the output, unless it is
+ * undefined. A null text deletes the file. `run` overrides how the run ended, as after a timeout.
  */
 function agentResult(
   files: Record<string, string | null>,
@@ -58,7 +58,7 @@ function agentResult(
     changes,
   };
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
-  writeFileSync(join(dir, "output.json"), JSON.stringify(output));
+  if (output !== undefined) writeFileSync(join(dir, "output.json"), JSON.stringify(output));
 }
 
 /** What each agent run costs, and what the task spent before the next one, as OpenRouter says. */
@@ -654,6 +654,54 @@ test("after a timeout, a wrap-up's output is out of time whatever it reports, un
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
   assert.match(platform.botComments(issue).at(-1) ?? "", /The plan's API does not exist\./);
+});
+
+test("a run stopped by its budget says so: wrapped up at the reserve, or refused without output", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+
+  // At the reserve, the wrap-up's output is out of budget whatever it reports.
+  await selectStep(platform);
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    {
+      status: "done",
+      summary: "The limiter is in; its tests are left.",
+      commitMessage: "Add a limiter",
+    },
+    { timedOut: false, wrappedUp: true, budget: "reserve" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
+  let comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /out of budget/);
+  assert.match(
+    comment,
+    /The run's budget ran low\. A wrap-up left its work consistent, and it is committed\./,
+  );
+  assert.match(comment, /The limiter is in; its tests are left\./);
+
+  // Its provider refused it, and no output: the comment says why, not that output.json is missing.
+  await selectStep(platform);
+  agentResult({ "src/limit.test.ts": "test\n" }, undefined, { timedOut: false, budget: "spent" });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
+  comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /The run's budget ran out\. Its work so far is committed\./);
+  assert.doesNotMatch(comment, /did not write output\.json/);
+
+  // A provisional output it wrote before: unfinished, out of budget.
+  await selectStep(platform);
+  agentResult(
+    {},
+    { status: "partial", summary: "Half of the tests." },
+    { timedOut: false, budget: "spent" },
+  );
+  await applyStep(platform);
+  comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /The run's budget ran out\. Its work so far is committed\./);
+  assert.match(comment, /Half of the tests\./);
 });
 
 test("review's partial keeps the task in review, and the next review run gets it as notes", async () => {

@@ -35543,6 +35543,7 @@ var OUTCOMES = {
   decisions: "decisions needed",
   changes: "changes requested",
   "out-of-time": "out of time",
+  "out-of-budget": "out of budget",
   failed: "failed"
 };
 var STAGES2 = {
@@ -35756,6 +35757,8 @@ Tests: ${test ?? "(no report)"}`,
   refusedAttachments: (reference, docs) => `The platform does not let workflows download the files attached to a private repository's issues and comments, whatever their token (see ${reference}). To give the agent such a file, upload it to a published release of the repository, and link the asset, or the release, in the issue: ${docs}`,
   outOfTime: "The agent ran out of time. Its work so far is committed.",
   outOfTimeWrappedUp: "The agent ran out of time. A wrap-up left its work consistent, and it is committed.",
+  outOfBudget: "The run's budget ran out. Its work so far is committed.",
+  outOfBudgetWrappedUp: "The run's budget ran low. A wrap-up left its work consistent, and it is committed.",
   partial: "Work so far is committed to the task branch.",
   reviewPartial: "Review did not finish. What it checked is below, and the next review run starts from it.",
   maxRuns: (stage, runs, max) => `The ${STAGES2[stage]} stage has run ${runs} times in a row without finishing (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more runs.`,
@@ -35859,6 +35862,7 @@ var OUTCOMES2 = {
   decisions: "precisa de decis\xF5es",
   changes: "mudan\xE7as pedidas",
   "out-of-time": "sem tempo",
+  "out-of-budget": "sem or\xE7amento",
   failed: "falhou"
 };
 var OF_STAGE = (stage) => `etapa de ${STAGES3[stage]}`;
@@ -36064,6 +36068,8 @@ Testes: ${test ?? "(sem relat\xF3rio)"}`,
   refusedAttachments: (reference, docs) => `A plataforma n\xE3o deixa workflows baixarem os arquivos anexados a issues e coment\xE1rios de um reposit\xF3rio privado, seja qual for o token (veja ${reference}). Para dar um desses arquivos ao agente, envie-o para um release publicado do reposit\xF3rio e coloque na issue o link do asset, ou do release: ${docs}`,
   outOfTime: "O tempo do agente acabou. O trabalho feito at\xE9 aqui foi commitado.",
   outOfTimeWrappedUp: "O tempo do agente acabou. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
+  outOfBudget: "O or\xE7amento da rodada acabou. O trabalho feito at\xE9 aqui foi commitado.",
+  outOfBudgetWrappedUp: "O or\xE7amento da rodada estava no fim. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
   partial: "O trabalho feito at\xE9 aqui foi commitado na branch da tarefa.",
   reviewPartial: "A revis\xE3o n\xE3o terminou. O que ela verificou est\xE1 abaixo, e a pr\xF3xima rodada de revis\xE3o parte da\xED.",
   maxRuns: (stage, runs, max) => `A ${OF_STAGE(stage)} rodou ${runs} vezes seguidas sem terminar (\`max-runs\` \xE9 ${max}). Comente \`/codeman continue <orienta\xE7\xE3o>\` para permitir mais ${max} rodadas.`,
@@ -38146,13 +38152,15 @@ async function applyStage(task, io) {
     if (manifest.timedOut) {
       return unfinished("out-of-time", t.outOfTime);
     }
+    if (manifest.budget) return unfinished("out-of-budget", t.outOfBudget);
     const exit = manifest.exitCode === 0 ? "" : ` The agent exited with code ${manifest.exitCode}.`;
     return blocked(io, task, `${output.error}${exit}`, warnings, record);
   }
   warnings.push(...cutTexts(t, output.value.cuts));
   const { status: status2, summary: summary2, reason } = output.value;
-  if (manifest.timedOut && manifest.wrappedUp && status2 !== "blocked" && stage !== "review") {
-    return unfinished("out-of-time", t.outOfTimeWrappedUp, summary2);
+  if (manifest.wrappedUp && status2 !== "blocked" && stage !== "review") {
+    if (manifest.timedOut) return unfinished("out-of-time", t.outOfTimeWrappedUp, summary2);
+    if (manifest.budget) return unfinished("out-of-budget", t.outOfBudgetWrappedUp, summary2);
   }
   switch (status2) {
     case "partial":
@@ -38160,6 +38168,7 @@ async function applyStage(task, io) {
         const handoff = { stage, text: truncate(summary2, 4e3) };
         return unfinished("partial", t.reviewPartial, summary2, { ...record, handoff });
       }
+      if (manifest.budget) return unfinished("out-of-budget", t.outOfBudget, summary2);
       return unfinished("partial", t.partial, summary2);
     case "blocked":
       return finish(io, task, "blocked", {
