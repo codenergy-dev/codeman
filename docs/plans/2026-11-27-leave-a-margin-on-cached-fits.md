@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-11-27T16:05:00-03:00
-updated_at: 2026-11-27T20:20:00-03:00
+updated_at: 2026-11-27T20:30:00-03:00
 commit: 7cffbde
 ---
 
@@ -67,16 +67,17 @@ The Salad Ollama pods' cached 262144 tokens was the model's own context, with me
 ## Steps
 
 1. **The cache's record.** Failing tests in `src/inference/selfhosted.test.ts`: a search records the model's own context with the fit, and a vLLM search that started from the cache, which does not tell it, keeps the one the record had. Then `#reportVllm` (`#reportFit` already records Ollama's), and `docs/backend/data-layout.md`. Done when the tests pass.
-   - **Done on 2026-11-27.** `#reportVllm` keeps the record's `modelContextLength` when the gateway's report has none, which only a vLLM search that started from the cache lacks; a record without it gives none. The test gateways (`FakeGateways.adjustFit` in `src/testing/fake-gpu.ts`) can now report such a search. `docs/backend/data-layout.md` says where each engine's model context comes from.
+   - **Done on 2026-11-27,** in `a23660c`. `#reportVllm` keeps the record's `modelContextLength` when the gateway's report has none, which only a vLLM search that started from the cache lacks; a record without it gives none. The test gateways (`FakeGateways.adjustFit` in `src/testing/fake-gpu.ts`) can now report such a search. `docs/backend/data-layout.md` says where each engine's model context comes from.
 2. **The setting.** Failing tests in `src/settings.test.ts` for decision 1: default, bounds, 0, the providers that accept it, and where it may be set. Then `src/settings.ts`, the pod hash of decision 5, and `templates/settings.yml`. Done when the tests pass.
-   - **Done on 2026-11-27.** `fit-margin` is a provider setting of `runpod-pod` and `salad-pod` (`src/inference/providers.ts`), with the default `DEFAULT_FIT_MARGIN`, 10, which the provider's defaults fill. It is the first numeric provider setting: `ProviderSettings` types it as a number, and `ProviderSetting.default` takes a number. Its bounds and 0 are those of `LIMIT_BOUNDS` and `ZERO_MEANS`, as `budget-reserve`'s. The inference choice carries it as `fitMargin` only when it is not the default, and checks it; `podSettingsKey` hashes it only then (decision 5). The batch key does too, as it does `hosts` and `priority`, so that the runs of one batch share one pod's settings. `templates/settings.yml` gains commented lines only, so the template version stays.
+   - **Done on 2026-11-27,** in `2f0a695`. `fit-margin` is a provider setting of `runpod-pod` and `salad-pod` (`src/inference/providers.ts`), with the default `DEFAULT_FIT_MARGIN`, 10, which the provider's defaults fill. It is the first numeric provider setting: `ProviderSettings` types it as a number, and `ProviderSetting.default` takes a number. Its bounds and 0 are those of `LIMIT_BOUNDS` and `ZERO_MEANS`, as `budget-reserve`'s. The inference choice carries it as `fitMargin` only when it is not the default, and checks it; `podSettingsKey` hashes it only then (decision 5). The batch key does too, as it does `hosts` and `priority`, so that the runs of one batch share one pod's settings. `templates/settings.yml` gains commented lines only, so the template version stays.
 3. **The margin.** Failing tests for decisions 2 to 4: a bounded vLLM fit of 131200 with a 10% margin gives 117760; an Ollama fit at the model's own context is unchanged; a margin that would go below 64000 stops at it. An older record without the model's own context counts as bounded. Then `#cachedContext` (vLLM) and `#cachedFit` (Ollama). Done when the tests pass.
-   - **Done on 2026-11-27.** `marginContext` in `src/inference/selfhosted.ts` computes it, and both readers apply it through `#withMargin`. The existing tests of the cache now expect the reduced context: Ollama's 65536 starts at the floor, 64000, and vLLM's 131072 at 117760. A test in `src/inference/index.test.ts` checks that a choice's `fitMargin` reaches the pod.
+   - **Done on 2026-11-27,** in `2f0a695`. `marginContext` in `src/inference/selfhosted.ts` computes it, and both readers apply it through `#withMargin`. The existing tests of the cache now expect the reduced context: Ollama's 65536 starts at the floor, 64000, and vLLM's 131072 at 117760. A test in `src/inference/index.test.ts` checks that a choice's `fitMargin` reaches the pod.
 4. **Logs.** `open-key` says, for example: "The cache of fits gives these settings a context of 131200 tokens; with the margin of 10% (`fit-margin`), the pod starts with 117760." Done when tested.
-   - **Done on 2026-11-27.** The log adds ", the floor" when the floor stops the margin, and says "…, the model's own: the pod starts with it." when the cached context is the model's own. Otherwise, with the margin off or at the floor already, it reads as before.
+   - **Done on 2026-11-27,** in `2f0a695`. The log adds ", the floor" when the floor stops the margin, and says "…, the model's own: the pod starts with it." when the cached context is the model's own. Otherwise, with the margin off or at the floor already, it reads as before.
 5. **Docs.** `docs/settings/pod-engines.md` (the cache of fits), `docs/settings/vllm.md` and `docs/settings/ollama.md` (memory), `docs/settings/providers.md` and `docs/settings/reference.md`. Done when `npm run check` passes.
-   - **Done on 2026-11-27.** `docs/settings/pod-engines.md` gains "The margin", which the other pages link to. Also updated: `docs/backend/data-layout.md`, `docs/inference/pods.md`, `docs/glossary.md`, `docs/settings/provider-settings-across-layers.md`, and an entry in `docs/installation/upgrading.md`, since cached pods now start with a smaller context by default.
+   - **Done on 2026-11-27,** in `2f0a695`. `docs/settings/pod-engines.md` gains "The margin", which the other pages link to. Also updated: `docs/backend/data-layout.md`, `docs/inference/pods.md`, `docs/glossary.md`, `docs/settings/provider-settings-across-layers.md`, and an entry in `docs/installation/upgrading.md`, since cached pods now start with a smaller context by default, whose commits the next commit fills in.
 6. **Check on real pods.** The responsible person starts two Salad vLLM pods of the same settings. Done when the second serves from the cache in one start.
+   - **Left to the responsible person.** It needs paid pods. No e2e scenario starts a pod from the cache of fits, so the suite does not cover the margin; the unit tests do, with the gateways' fakes.
 
 ## Out of scope
 
