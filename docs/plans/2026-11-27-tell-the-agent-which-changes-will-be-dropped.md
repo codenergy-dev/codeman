@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-27T16:25:00-03:00
-updated_at: 2026-11-27T18:00:00-03:00
+updated_at: 2026-11-27T19:10:00-03:00
 commit: 7cffbde
 ---
 
@@ -51,10 +51,15 @@ The responsible person approved every recommendation below on 2026-11-27.
 ## Steps
 
 1. **List the changes before the seal.** A function that lists the working tree's changes as the agent, as `collectChanges` does after the seal, with tests in `src/collect.test.ts`. Done when it passes, including for deleted files and links.
+   - **Done on 2026-11-27,** in `e5c9d61`. The agent cannot read the checkout's `.git`, in the runner's home, and its configuration may hold the job's credentials. So root writes a baseline under `/opt/codeman/` before the run, readable by the agent's group alone: the checkout's index and `info/exclude`, an unborn `HEAD`, no configuration, objects or hooks. `listChangesAsAgent` runs `git status` against it and `find` for kinds and sizes, as the agent, outside the jail, with an empty environment and no configuration but the command line's, so nothing of the agent's runs. The listing test needs GNU find: it skips on macOS, and passed in a Linux container. A spot check there, with `sudo`, a closed runner home and an agent `~/.gitconfig` with a monitor and a filter, listed the changes and ran neither.
 2. **The fix pass.** Following decisions 1, 2 and 4: `src/steps/agent.ts` checks the changes with the task's rules and adds the dropped ones to `fixPrompt` in `src/prompt.ts`, with their reasons. The job's log lists them. Tests in `src/prompt.test.ts` and the steps' tests. Done when they pass.
+   - **Done on 2026-11-27,** in `COMMIT2`. The agent step had no tests: `src/steps/agent.test.ts` tests `checksChanges` (web, design, code and test) and `droppedChanges`, which uses apply's rules through a new `stagePolicy`, shared with `apply`. Also told: a run over `max-files`, which `checkChanges` reports as an error with no list. The prompt lists at most 50 dropped changes. Every fix prompt now starts with `FIX_OPENING`, which the e2e fake model reads instead of the output's sentence, since a fix pass may be for dropped changes alone. A failure to write the baseline, list or check the changes is a warning, and the fix pass checks the output alone. The scenarios whose code stage leaves changes that are dropped get a `fix: []` round: `security/workflow-staged`, `security/workflow-accept-backdated` and `failures/clones-inside-tree`; the first and the last assert that the fix pass ran.
 3. **Workflow rules.** Following decision 3: `agentRules` in the GitHub conventions takes whether the rules protect the workflows' directory, through `ignoredPaths` with the directory's probes. Tests in `src/prompt.test.ts`. Done when they pass for the default rules and for rules that re-allow workflows.
+   - **Done on 2026-11-27,** in `COMMIT2`. `stagePrompt` probes a new file, `.github/workflows/example.yml`, rather than the directory's `probes`, which are Codeman's own workflows: a repository may re-allow workflows and still protect those. Decision 3 (a) puts the YAML block in `reason`, which `apply` reads only for some statuses, `blocked` among them, with the summary's size target. So the block goes in the plan's progress notes, and the agent says so in `summary`, and in `reason` when it reports `blocked`. Without staging, the agent is also told never to report `awaiting-workflow`.
 4. **Docs.** `docs/runs/agent.md` (the fix pass) and `docs/runs/changes.md` (change policy, on-demand workflows). Done when `npm run check` passes.
+   - **Done on 2026-11-27,** in `COMMIT2`. Also `docs/development/e2e/fakes.md` and `docs/development/e2e/scenarios.md`, for the fix prompt's opening and `fix: []`. `npm run check` passes but for the known `src/gateway/bootstrap.test.ts` failure on macOS, whose PATH lacks bash; the build ran on its own.
 5. **Check on a real run.** The responsible person runs a task whose plan asks for a workflow, in a repository with the default rules. Done when the agent's log shows the fix pass naming the dropped workflow, and the output names the need without claiming the file.
+   - **Left to the responsible person.** Before it, the E2E workflow's simulator scenarios `security/workflow-staged`, `security/workflow-accept-backdated`, `failures/clones-inside-tree` and `failures/invalid-output-fix-pass` cover the change.
 
 ## Out of scope
 

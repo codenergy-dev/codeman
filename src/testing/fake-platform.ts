@@ -51,7 +51,10 @@ export const FAKE_CONVENTIONS: Conventions = {
     fileDescription: "files directly under .ci/workflows/",
     protect: "# CI configuration.\n/.ci/**\n",
     probes: [".ci/workflows/build.yml"],
-    agentRules: (branch) => `- Write CI files under \`.ci/workflows/\`; they run on \`${branch}\`.`,
+    agentRules: (branch, staged) =>
+      staged
+        ? `- Write CI files under \`.ci/workflows/\`; they run on \`${branch}\`.`
+        : "- CI files under `.ci/workflows/` are dropped.",
     reviewCheck: "Check the staged CI files.",
   },
 };

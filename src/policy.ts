@@ -170,6 +170,26 @@ export interface Policy {
   webDocs?: "only" | "never" | undefined;
 }
 
+/** apply's rules for the changes of a routed stage's run. */
+export function stagePolicy(
+  task: {
+    ignore: string | null;
+    planPath: string;
+    settings: { "max-files": number; "max-file-bytes": number };
+  },
+  stage: string,
+  workflows: WorkflowConventions,
+): Policy {
+  return {
+    ignore: task.ignore,
+    workflows,
+    maxFiles: task.settings["max-files"],
+    maxFileBytes: task.settings["max-file-bytes"],
+    planPath: task.planPath,
+    webDocs: stage === "web" ? "only" : "never",
+  };
+}
+
 export interface CheckedChanges {
   accepted: Change[];
   /**

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { GITHUB } from "./platform/github/conventions.ts";
 import {
+  FIX_OPENING,
   fixPrompt,
   OUTPUT_FILE,
   planPrompt,
@@ -258,7 +259,14 @@ test("each stage gets its own instructions and statuses", () => {
   assert.match(prompt("code"), /unit tests/);
   assert.match(prompt("test"), /git diff origin\/main\.\.\.HEAD/);
   assert.match(prompt("test"), /"Manual tests" section/);
-  assert.match(prompt("code"), /Never wait for a workflow that deploys/);
+  assert.match(
+    stagePrompt(
+      { ...task, ignore: WORKFLOWS_ALLOWED, action: "implement", stage: "code" },
+      45,
+      GITHUB,
+    ),
+    /Never wait for a workflow that deploys/,
+  );
   assert.match(prompt("review"), /merge --no-commit --no-ff origin\/main/);
   assert.match(prompt("review"), /status` is one of `done`, `changes`, `blocked`, `decisions`/);
   for (const stage of ["design", "code", "test", "review"] as const) {
@@ -419,9 +427,35 @@ test("review checks staged workflows, and workflows to wait for run when accepte
   assert.match(review, /If `\.codeman\/workflows\/` has files/);
   assert.match(review, /never `pull_request_target`/);
   assert.match(review, /pinned to a full commit SHA/);
-  const code = stagePrompt({ ...task, action: "implement", stage: "code" }, 45, GITHUB);
+  const code = stagePrompt(
+    { ...task, ignore: WORKFLOWS_ALLOWED, action: "implement", stage: "code" },
+    45,
+    GITHUB,
+  );
   assert.match(code, /include the workflow file itself, so it runs when a maintainer accepts it/);
   assert.match(code, /the task goes on to the next stages and review/);
+});
+
+test("says workflows are staged only when the rules let the agent write them", () => {
+  const code = (ignore: string | null) =>
+    stagePrompt({ ...task, ignore, action: "implement", stage: "code" }, 45, GITHUB);
+  const staged = code(WORKFLOWS_ALLOWED);
+  assert.match(staged, /Codeman stages them under `\.codeman\/workflows\/` until a maintainer/);
+  assert.match(staged, /report `awaiting-workflow`/);
+  assert.doesNotMatch(staged, /are dropped/);
+
+  // Codeman's default rules, and a repository's that keep all of .github/ protected.
+  for (const ignore of [null, "/.github/**\nAGENTS.md\n"]) {
+    const dropped = code(ignore);
+    assert.doesNotMatch(dropped, /Codeman stages them/);
+    assert.match(
+      dropped,
+      /The protected paths cover `\.github\/workflows\/`: workflow files you write there are dropped, not committed\./,
+    );
+    assert.match(dropped, /as a fenced YAML block in the plan's progress notes/);
+    assert.match(dropped, /for a maintainer to add/);
+    assert.match(dropped, /never report `awaiting-workflow`/);
+  }
 });
 
 test("states the texts' sizes as targets, and the counts as limits, from the settings", () => {
@@ -458,11 +492,78 @@ test("states the texts' sizes as targets, and the counts as limits, from the set
 
 test("asks the agent to fix its output, and to shorten a text to its target", () => {
   const prompt = fixPrompt(["summary has 5000 characters; the target is 2000."]);
-  assert.match(prompt, /^Codeman cannot use \.codeman\/output\.json as it is:/);
+  assert.ok(prompt.startsWith(`${FIX_OPENING}\n`));
+  assert.match(prompt, /^Codeman cannot use \.codeman\/output\.json as it is:$/m);
   assert.match(prompt, /^- summary has 5000 characters; the target is 2000\.$/m);
   assert.match(prompt, /Shorten each text that is too long to about its target\./);
   assert.match(prompt, /Change no other file\./);
+  assert.doesNotMatch(prompt, /will not commit/);
 });
+
+test("tells the agent which changes Codeman will drop, and why, with its output's problems", () => {
+  const prompt = fixPrompt(["summary is too long."], {
+    dropped: [
+      { path: ".github/workflows/tools-ci.yml", reason: { kind: "protected" } },
+      { path: "big.bin", reason: { kind: "too-large", max: 1000 } },
+      { path: "link", reason: { kind: "not-a-file" } },
+      { path: ".github/workflows/old.yml", reason: { kind: "workflow-deletion" } },
+    ],
+  });
+  assert.ok(prompt.startsWith(`${FIX_OPENING}\n`), "one opening, which the e2e fake model reads");
+  assert.match(prompt, /^- summary is too long\.$/m);
+  assert.match(prompt, /Codeman will not commit these changes:/);
+  assert.match(
+    prompt,
+    /^- `\.github\/workflows\/tools-ci\.yml`: a protected path, under the protected paths in `\.codeman\/task\.md`\.$/m,
+  );
+  assert.match(prompt, /^- `big\.bin`: larger than 1000 bytes \(`max-file-bytes`\)\.$/m);
+  assert.match(prompt, /^- `link`: not a regular file/m);
+  assert.match(
+    prompt,
+    /^- `\.github\/workflows\/old\.yml`: deleting a workflow is left to a maintainer\.$/m,
+  );
+  assert.match(prompt, /move the work to a path Codeman commits/);
+  assert.match(prompt, /otherwise undo it/);
+  assert.match(prompt, /say in `\.codeman\/output\.json` what a maintainer must do/);
+  assert.match(
+    prompt,
+    /correct the summary .*, the plan's progress notes and any doc that mentions it/,
+  );
+  assert.doesNotMatch(prompt, /Change no other file\./, "moving and undoing change other files");
+});
+
+test("tells the agent of dropped changes alone, and of a run over max-files", () => {
+  const dropped = fixPrompt([], {
+    dropped: [{ path: "AGENTS.md", reason: { kind: "protected" } }],
+  });
+  assert.ok(dropped.startsWith(`${FIX_OPENING}\n`));
+  assert.doesNotMatch(dropped, /cannot use/);
+  assert.match(dropped, /^- `AGENTS\.md`: a protected path/m);
+
+  const over = fixPrompt([], {
+    dropped: [],
+    error: "The agent changed 60 files; the limit is 50 per run (`max-files`).",
+  });
+  assert.match(
+    over,
+    /The agent changed 60 files; the limit is 50 per run \(`max-files`\)\. Codeman would commit none of your changes/,
+  );
+});
+
+test("lists at most 50 dropped changes, and says how many more there are", () => {
+  const prompt = fixPrompt([], {
+    dropped: Array.from({ length: 53 }, (_, index) => ({
+      path: `scratch/${index}.txt`,
+      reason: { kind: "protected" as const },
+    })),
+  });
+  assert.match(prompt, /scratch\/49\.txt/);
+  assert.doesNotMatch(prompt, /scratch\/50\.txt/);
+  assert.match(prompt, /^- And 3 more\.$/m);
+});
+
+/** Rules that protect `.github/` but let the agent write workflows, which Codeman stages. */
+const WORKFLOWS_ALLOWED = "/.github/**\n!/.github/workflows/\n!/.github/workflows/**\nAGENTS.md\n";
 
 const planned = {
   branch: task.branch,

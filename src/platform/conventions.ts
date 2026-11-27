@@ -41,8 +41,12 @@ export interface WorkflowConventions {
   protect: string;
   /** One path under each rule of `protect`, to tell whether a repository still protects it. */
   probes: readonly string[];
-  /** The agent's rules for writing workflows, as Markdown list items, in a routed stage on `branch`. */
-  agentRules(branch: string): string;
+  /**
+   * The agent's rules for writing workflows, as Markdown list items, in a routed stage on
+   * `branch`. `staged`: whether the task's protected paths let the agent write a workflow, which
+   * Codeman then stages; otherwise every workflow file is dropped.
+   */
+  agentRules(branch: string, staged: boolean): string;
   /** How review checks staged workflows: one numbered step's text. */
   reviewCheck: string;
 }

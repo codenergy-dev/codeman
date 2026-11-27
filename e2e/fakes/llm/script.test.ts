@@ -109,6 +109,15 @@ test("each task file is its own run; the first turn and the fix pass are told ap
   const fix = identify(session.request());
   assert.ok(fix.kind === "turn");
   assert.deepEqual([fix.phase, fix.turn], ["fix", 0]);
+
+  // A fix pass for dropped changes alone, with a valid output.
+  const dropped = afterRead(taskFile("s", "i1", "code"));
+  dropped.resume(
+    fixPrompt([], { dropped: [{ path: "AGENTS.md", reason: { kind: "protected" } }] }),
+  );
+  const found = identify(dropped.request());
+  assert.ok(found.kind === "turn");
+  assert.equal(found.phase, "fix");
 });
 
 test("OpenCode's title request, and a task without the marker", () => {

@@ -28625,8 +28625,9 @@ var GITHUB = {
     fileDescription: "files directly under .github/workflows/",
     protect: "# Workflows and repository automation.\n/.github/**\n",
     probes: [".github/workflows/codeman.yml", ".github/workflows/codeman-task.yml"],
-    agentRules: (branch) => `- Workflow files you write under \`${WORKFLOWS_DIR}\` are not committed there: Codeman stages them under \`.codeman/workflows/\` until a maintainer reads and accepts them, because a workflow runs with the repository's secrets. Deleting a workflow is left to a maintainer.
-- If the task needs work this runner cannot do (another operating system, a device, a secret), write a workflow for it that runs on pushes to \`${branch}\`, with \`paths\` filters so it does not run on unrelated pushes (include the workflow file itself, so it runs when a maintainer accepts it), and report \`awaiting-workflow\`. While the workflow waits for a maintainer, the task goes on to the next stages and review; you get its results once it has run. Codeman gives you its results in a later run. A workflow that needs secrets must use a GitHub Environment. Never wait for a workflow that deploys, publishes or releases: run from the task branch, it would ship work nobody reviewed. Such a workflow is part of the change, and runs after the merge.`,
+    agentRules: (branch, staged) => staged ? `- Workflow files you write under \`${WORKFLOWS_DIR}\` are not committed there: Codeman stages them under \`.codeman/workflows/\` until a maintainer reads and accepts them, because a workflow runs with the repository's secrets. Deleting a workflow is left to a maintainer.
+- If the task needs work this runner cannot do (another operating system, a device, a secret), write a workflow for it that runs on pushes to \`${branch}\`, with \`paths\` filters so it does not run on unrelated pushes (include the workflow file itself, so it runs when a maintainer accepts it), and report \`awaiting-workflow\`. While the workflow waits for a maintainer, the task goes on to the next stages and review; you get its results once it has run. Codeman gives you its results in a later run. A workflow that needs secrets must use a GitHub Environment. Never wait for a workflow that deploys, publishes or releases: run from the task branch, it would ship work nobody reviewed. Such a workflow is part of the change, and runs after the merge.` : `- The protected paths cover \`${WORKFLOWS_DIR}\`: workflow files you write there are dropped, not committed. If the task needs a workflow, write it instead as a fenced YAML block in the plan's progress notes, for a maintainer to add, and say so in \`summary\` (and in \`reason\`, if you report \`blocked\`). Deleting a workflow is left to a maintainer.
+- Codeman cannot run a workflow for this task, so never report \`awaiting-workflow\`. Work this runner cannot do (another operating system, a device, a secret) goes in such a workflow, and the plan's progress notes say what it must check.`,
     reviewCheck: `If \`.codeman/workflows/\` has files, they are workflows the agent wrote, staged until a maintainer accepts them into \`${WORKFLOWS_DIR}\`, where they would run with the repository's secrets. Review each as a workflow: its triggers (never \`pull_request_target\` with a checkout of the branch), the least \`permissions\` it needs, secrets only through a GitHub Environment, actions pinned to a full commit SHA, and, for a workflow that runs on pushes to the task branch, \`paths\` filters and no deploy. What must change goes in \`changes\`, like any other finding.`
   }
 };
@@ -34136,6 +34137,73 @@ function collectChanges(options) {
     };
   });
 }
+var BASELINE_DIR = "/opt/codeman/baseline.git";
+function writeBaseline(gitDir, target = BASELINE_DIR, run2 = sudo) {
+  run2("rm", ["-rf", "--", target]);
+  run2("mkdir", ["-p", "--", `${target}/objects`, `${target}/refs`, `${target}/info`]);
+  run2("cp", ["--", `${gitDir}/index`, `${target}/index`]);
+  if (existsSync2(`${gitDir}/info/exclude`)) {
+    run2("cp", ["--", `${gitDir}/info/exclude`, `${target}/info/exclude`]);
+  }
+  run2("tee", [`${target}/HEAD`], "ref: refs/heads/codeman-baseline\n");
+  run2("chown", ["-R", `root:${AGENT_USER}`, "--", target]);
+  run2("chmod", ["-R", "u=rwX,g=rX,o=", "--", target]);
+}
+function removeBaseline(target = BASELINE_DIR) {
+  sudoCapture("rm", ["-rf", "--", target]);
+}
+var AGENT_GIT_ENV = {
+  HOME: "/nonexistent",
+  LC_ALL: "C",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null"
+};
+var execAsAgent = (name, args) => {
+  const env = Object.entries(AGENT_GIT_ENV).map(([key, value]) => `${key}=${value}`);
+  const result2 = spawnSync3(
+    program("sudo"),
+    sudoArgs("env", ["-i", "--chdir=/", ...env, program(name), ...args], AGENT_USER),
+    { encoding: "utf8", timeout: 6e4, maxBuffer: 64 * 1024 * 1024 }
+  );
+  return { status: result2.status, stdout: result2.stdout ?? "" };
+};
+function listChangesAsAgent(options) {
+  const exec = options.exec ?? execAsAgent;
+  const status2 = exec("git", statusArgs(options.gitDir, options.worktree));
+  if (status2.status !== 0) throw new Error("git status failed as the agent.");
+  const changes = parseStatus(status2.stdout).filter(
+    ({ path }) => !options.exclude.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))
+  );
+  const paths = changes.filter((change) => change.status !== "deleted" && change.type === void 0).map(({ path }) => path);
+  const stats = paths.length === 0 ? /* @__PURE__ */ new Map() : parseFindStats(
+    exec("find", [
+      ...paths.map((path) => `${options.worktree}/${path}`),
+      "-maxdepth",
+      "0",
+      "-printf",
+      "%y\\t%s\\t%p\\0"
+    ]).stdout,
+    options.worktree,
+    paths
+  );
+  return changes.map((change) => {
+    if (change.status === "deleted" || change.type !== void 0) return change;
+    const found = stats.get(change.path);
+    if (found?.kind === "file") return { ...change, type: "file", size: found.size };
+    return { ...change, type: found?.kind === "symlink" ? "symlink" : "other" };
+  });
+}
+function parseFindStats(output, worktree, paths) {
+  const found = /* @__PURE__ */ new Map();
+  for (const entry of output.split("\0")) {
+    const [letter = "", size = "", ...rest] = entry.split("	");
+    const path = rest.join("	");
+    if (!path.startsWith(`${worktree}/`)) continue;
+    const kind = letter === "f" ? "file" : letter === "l" ? "symlink" : "other";
+    found.set(path.slice(worktree.length + 1), { kind, size: Number(size) || 0 });
+  }
+  return new Map(paths.map((path) => [path, found.get(path) ?? { kind: "other", size: 0 }]));
+}
 function requireRealDirectory(path) {
   if (sudoCapture("test", ["-h", path]).status === 0) {
     throw new Error(`The work tree ${path} is a symbolic link; refusing to collect through it.`);
@@ -34951,6 +35019,299 @@ function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// src/policy.ts
+import { spawnSync as spawnSync5 } from "node:child_process";
+import { mkdtempSync, rmSync as rmSync4, writeFileSync as writeFileSync6 } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as join7 } from "node:path";
+
+// src/validate.ts
+var MAX_PLAN_BYTES = 256 * 1024;
+function checkPlanResult(manifest, planPath) {
+  if (!isManifest(manifest)) return { ok: false, error: "The agent's manifest is malformed." };
+  const plan = manifest.changes.find((change) => change.path === planPath);
+  if (!plan || plan.status === "deleted") {
+    return { ok: false, error: `The agent did not write the plan at ${planPath}.` };
+  }
+  if (plan.type !== "file") return { ok: false, error: `${planPath} is not a regular file.` };
+  if ((plan.size ?? 0) > MAX_PLAN_BYTES) {
+    return { ok: false, error: `${planPath} is larger than ${MAX_PLAN_BYTES / 1024} KiB.` };
+  }
+  const ignored = manifest.changes.filter((change) => change.path !== planPath).map((change) => change.path);
+  return { ok: true, value: { ignored } };
+}
+function decodeText(content) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(content);
+  } catch {
+    return void 0;
+  }
+}
+function isManifest(value) {
+  if (typeof value !== "object" || value === null) return false;
+  const manifest = value;
+  return manifest.version === 1 && Array.isArray(manifest.changes) && manifest.changes.every(
+    (change) => typeof change === "object" && change !== null && typeof change.path === "string" && ["added", "modified", "deleted"].includes(change.status)
+  );
+}
+var PROBLEM_KINDS = [
+  "too-many",
+  "too-large",
+  "over-total",
+  "refused",
+  "failed",
+  "timed-out",
+  "not-extracted",
+  "partly-extracted"
+];
+function missingAttachmentsOf(manifest) {
+  const listed = manifest.attachments;
+  if (!Array.isArray(listed)) return [];
+  return listed.filter((item) => {
+    if (typeof item !== "object" || item === null) return false;
+    const { name, url, problem: problem2 } = item;
+    return typeof name === "string" && typeof url === "string" && typeof problem2 === "object" && problem2 !== null && PROBLEM_KINDS.includes(problem2.kind) && (problem2.kind !== "refused" || problem2.reference === void 0 || typeof problem2.reference === "string" && problem2.reference.startsWith("https://"));
+  });
+}
+
+// src/webdocs.ts
+var WEB_DIR = "docs/web/";
+var WEB_TOOLS_DIR = `${WEB_DIR}tools/`;
+var GENERIC_TOOL = new URL("../docs/web/tools/fetch-markdown.md", import.meta.url);
+var OLD_PAGE_DAYS = 30;
+var SLUG_CHARS = 80;
+var ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+var PAGE_FIELDS = /* @__PURE__ */ new Set(["title", "url", "created_at", "updated_at", "tool", "license"]);
+var TOOL_FIELDS = /* @__PURE__ */ new Set(["title", "url", "created_at", "updated_at"]);
+function isWebPath(path) {
+  return path.startsWith(WEB_DIR);
+}
+function frontMatter(text2) {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text2);
+  if (!match) return void 0;
+  const fields = /* @__PURE__ */ new Map();
+  for (const line of (match[1] ?? "").split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    const field = /^([a-z_]+):\s*(.*)$/.exec(line);
+    if (!field?.[1]) return void 0;
+    fields.set(field[1], (field[2] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2"));
+  }
+  return fields;
+}
+function isTimestamp(value) {
+  return value !== void 0 && ISO_8601.test(value) && !Number.isNaN(Date.parse(value));
+}
+function webFileProblem(path, text2, toolExists) {
+  const segments2 = path.slice(WEB_DIR.length).split("/");
+  const tool = path.startsWith(WEB_TOOLS_DIR);
+  if (!path.endsWith(".md") || segments2.length !== 2) {
+    return `pages go in ${WEB_DIR}<third-party>/<slug>.md, and tools in ${WEB_TOOLS_DIR}<slug>.md`;
+  }
+  const fields = frontMatter(text2);
+  if (!fields) return "it has no front matter of `key: value` lines";
+  const allowed = tool ? TOOL_FIELDS : PAGE_FIELDS;
+  const unknown = [...fields.keys()].filter((name) => !allowed.has(name));
+  if (unknown.length > 0) return `unknown front matter fields: ${unknown.join(", ")}`;
+  const title = fields.get("title");
+  if (!title) return "title is missing";
+  const slug = slugify(title, SLUG_CHARS);
+  if (segments2[1] !== `${slug}.md`) return `its file name must be ${slug}.md, from its title`;
+  const url = fields.get("url");
+  if ((url !== void 0 || !tool) && !/^https?:\/\/\S+$/.test(url ?? "")) {
+    return "url must be an http or https URL";
+  }
+  const created = fields.get("created_at");
+  const updated = fields.get("updated_at");
+  if (!isTimestamp(created) || !isTimestamp(updated)) {
+    return "created_at and updated_at must be ISO 8601 timestamps with seconds and an offset";
+  }
+  if (Date.parse(updated) < Date.parse(created)) return "updated_at is before created_at";
+  if (tool) return void 0;
+  const source = fields.get("tool") ?? "";
+  if (!source.startsWith(WEB_TOOLS_DIR) || !source.endsWith(".md") || !toolExists(source)) {
+    return `tool must name a file in ${WEB_TOOLS_DIR} that exists`;
+  }
+  if (fields.has("license") && !fields.get("license")) return "license must not be empty";
+  return void 0;
+}
+async function webPages(repo, ref, known = {}) {
+  const files = await repo.filesUnder(ref, WEB_DIR);
+  const pages = {};
+  for (const [path, file] of files) {
+    if (!path.endsWith(".md") || path.startsWith(WEB_TOOLS_DIR)) continue;
+    const before = known[path];
+    if (before?.sha === file.sha) {
+      pages[path] = before;
+      continue;
+    }
+    const text2 = await repo.readFile(ref, path);
+    const updatedAt = text2 === void 0 ? void 0 : frontMatter(text2)?.get("updated_at");
+    pages[path] = { sha: file.sha, updatedAt: isTimestamp(updatedAt) ? updatedAt : void 0 };
+  }
+  return pages;
+}
+function oldPages(pages, now) {
+  const old = [];
+  for (const [path, page] of Object.entries(pages ?? {})) {
+    if (page.updatedAt === void 0) {
+      old.push({ path });
+      continue;
+    }
+    const days = Math.floor((now.getTime() - Date.parse(page.updatedAt)) / 864e5);
+    if (days > OLD_PAGE_DAYS) old.push({ path, days });
+  }
+  return old.sort((a, b) => (b.days ?? -1) - (a.days ?? -1) || a.path.localeCompare(b.path));
+}
+
+// src/policy.ts
+var IGNORE_FILE = ".codemanignore";
+var STAGED_WORKFLOWS_DIR = ".codeman/workflows/";
+function stagedPath(path, workflows) {
+  return STAGED_WORKFLOWS_DIR + path.slice(workflows.dir.length);
+}
+function workflowPath(staged, workflows) {
+  return workflows.dir + staged.slice(STAGED_WORKFLOWS_DIR.length);
+}
+var IGNORE_HEADER = `# Paths that Codeman's agent may not change, in .gitignore syntax. \`!\` re-allows a path.
+# Codeman always protects .codemanignore and .codeman/, whatever this file says.
+# Codeman warns in each run's summary about the paths below that this file no longer protects.
+`;
+var IGNORE_RULES = `# Configuration of the agent harness.
+opencode.json
+opencode.jsonc
+/.opencode/**
+
+# Instructions for agents. Later runs would follow a changed version before anyone reviewed it.
+AGENTS.md
+CLAUDE.md
+/.claude/**
+/.agents/**
+`;
+function defaultIgnore(workflows) {
+  return `${IGNORE_HEADER}
+${workflows.protect}
+${IGNORE_RULES}`;
+}
+var PROBES = [
+  "opencode.json",
+  "opencode.jsonc",
+  ".opencode/agent/build.md",
+  "AGENTS.md",
+  "CLAUDE.md",
+  ".claude/settings.json",
+  ".agents/skills/skill/SKILL.md"
+];
+function hardRule(path) {
+  const segments2 = path.split("/");
+  if (path.startsWith("/") || segments2.some((part) => ["", ".", "..", ".git"].includes(part))) {
+    return { kind: "invalid-path" };
+  }
+  if (path === IGNORE_FILE || segments2[0] === ".codeman") return { kind: "codeman-settings" };
+  return void 0;
+}
+function webRule(path, policy) {
+  if (policy.webDocs === "only" && path !== policy.planPath && !isWebPath(path)) {
+    return { kind: "web-stage-only" };
+  }
+  if (policy.webDocs === "never" && isWebPath(path)) return { kind: "web-docs" };
+  return void 0;
+}
+function ignoredPaths(rules, paths) {
+  if (paths.length === 0) return /* @__PURE__ */ new Set();
+  const dir = mkdtempSync(join7(tmpdir(), "codeman-ignore-"));
+  try {
+    const env = {
+      PATH: process.env.PATH ?? "",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null"
+    };
+    const init = spawnSync5("git", ["init", "-q", dir], { env, encoding: "utf8" });
+    if (init.status !== 0) throw new Error(`git init failed: ${init.stderr.trim()}`);
+    writeFileSync6(join7(dir, ".git", "info", "exclude"), rules);
+    const result2 = spawnSync5(
+      "git",
+      [
+        "-c",
+        "core.excludesFile=/dev/null",
+        // `git init` turns this on for case-insensitive file systems, such as macOS's.
+        "-c",
+        "core.ignoreCase=false",
+        "check-ignore",
+        "--no-index",
+        "--stdin",
+        "-z",
+        "-v",
+        "-n"
+      ],
+      {
+        cwd: dir,
+        env,
+        encoding: "utf8",
+        input: `${paths.join("\0")}\0`,
+        maxBuffer: 64 * 1024 * 1024
+      }
+    );
+    if (result2.status !== 0 && result2.status !== 1) {
+      throw new Error(`git check-ignore failed: ${result2.stderr.trim()}`);
+    }
+    const fields = result2.stdout.split("\0");
+    const ignored = /* @__PURE__ */ new Set();
+    for (let index2 = 0; index2 + 3 < fields.length; index2 += 4) {
+      const pattern = fields[index2 + 2] ?? "";
+      if (pattern !== "" && !pattern.startsWith("!")) ignored.add(fields[index2 + 3] ?? "");
+    }
+    return ignored;
+  } finally {
+    rmSync4(dir, { recursive: true, force: true });
+  }
+}
+function unprotected(rules, workflows) {
+  const probes = [...workflows.probes, ...PROBES];
+  const ignored = ignoredPaths(rules, probes);
+  return probes.filter((probe) => !ignored.has(probe));
+}
+function stagePolicy(task, stage, workflows) {
+  return {
+    ignore: task.ignore,
+    workflows,
+    maxFiles: task.settings["max-files"],
+    maxFileBytes: task.settings["max-file-bytes"],
+    planPath: task.planPath,
+    webDocs: stage === "web" ? "only" : "never"
+  };
+}
+function checkChanges(manifest, policy) {
+  if (!isManifest(manifest)) return { ok: false, error: "The agent's manifest is malformed." };
+  const dropped = [];
+  const candidates = [];
+  for (const change of manifest.changes) {
+    const reason = hardRule(change.path) ?? webRule(change.path, policy);
+    if (reason) dropped.push({ path: change.path, reason });
+    else candidates.push(change);
+  }
+  const ignored = ignoredPaths(
+    policy.ignore ?? defaultIgnore(policy.workflows),
+    candidates.filter((change) => change.path !== policy.planPath).map((change) => change.path)
+  );
+  const accepted = [];
+  const staged = [];
+  for (const change of candidates) {
+    const workflow = change.path.startsWith(policy.workflows.dir);
+    const reason = ignored.has(change.path) ? { kind: "protected" } : change.status !== "deleted" && change.type !== "file" ? { kind: "not-a-file" } : (change.size ?? 0) > policy.maxFileBytes ? { kind: "too-large", max: policy.maxFileBytes } : workflow && change.status === "deleted" ? { kind: "workflow-deletion" } : void 0;
+    if (reason) dropped.push({ path: change.path, reason });
+    else if (workflow) staged.push(change);
+    else accepted.push(change);
+  }
+  const count3 = accepted.length + staged.length;
+  if (count3 > policy.maxFiles) {
+    return {
+      ok: false,
+      error: `The agent changed ${count3} files; the limit is ${policy.maxFiles} per run (\`max-files\`).`
+    };
+  }
+  return { ok: true, value: { accepted, staged, dropped } };
+}
+
 // src/prompt.ts
 import { randomBytes as randomBytes5 } from "node:crypto";
 
@@ -35588,289 +35949,6 @@ function languageName(tag) {
   }
 }
 
-// src/policy.ts
-import { spawnSync as spawnSync5 } from "node:child_process";
-import { mkdtempSync, rmSync as rmSync4, writeFileSync as writeFileSync6 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join as join7 } from "node:path";
-
-// src/validate.ts
-var MAX_PLAN_BYTES = 256 * 1024;
-function checkPlanResult(manifest, planPath) {
-  if (!isManifest(manifest)) return { ok: false, error: "The agent's manifest is malformed." };
-  const plan = manifest.changes.find((change) => change.path === planPath);
-  if (!plan || plan.status === "deleted") {
-    return { ok: false, error: `The agent did not write the plan at ${planPath}.` };
-  }
-  if (plan.type !== "file") return { ok: false, error: `${planPath} is not a regular file.` };
-  if ((plan.size ?? 0) > MAX_PLAN_BYTES) {
-    return { ok: false, error: `${planPath} is larger than ${MAX_PLAN_BYTES / 1024} KiB.` };
-  }
-  const ignored = manifest.changes.filter((change) => change.path !== planPath).map((change) => change.path);
-  return { ok: true, value: { ignored } };
-}
-function decodeText(content) {
-  try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(content);
-  } catch {
-    return void 0;
-  }
-}
-function isManifest(value) {
-  if (typeof value !== "object" || value === null) return false;
-  const manifest = value;
-  return manifest.version === 1 && Array.isArray(manifest.changes) && manifest.changes.every(
-    (change) => typeof change === "object" && change !== null && typeof change.path === "string" && ["added", "modified", "deleted"].includes(change.status)
-  );
-}
-var PROBLEM_KINDS = [
-  "too-many",
-  "too-large",
-  "over-total",
-  "refused",
-  "failed",
-  "timed-out",
-  "not-extracted",
-  "partly-extracted"
-];
-function missingAttachmentsOf(manifest) {
-  const listed = manifest.attachments;
-  if (!Array.isArray(listed)) return [];
-  return listed.filter((item) => {
-    if (typeof item !== "object" || item === null) return false;
-    const { name, url, problem: problem2 } = item;
-    return typeof name === "string" && typeof url === "string" && typeof problem2 === "object" && problem2 !== null && PROBLEM_KINDS.includes(problem2.kind) && (problem2.kind !== "refused" || problem2.reference === void 0 || typeof problem2.reference === "string" && problem2.reference.startsWith("https://"));
-  });
-}
-
-// src/webdocs.ts
-var WEB_DIR = "docs/web/";
-var WEB_TOOLS_DIR = `${WEB_DIR}tools/`;
-var GENERIC_TOOL = new URL("../docs/web/tools/fetch-markdown.md", import.meta.url);
-var OLD_PAGE_DAYS = 30;
-var SLUG_CHARS = 80;
-var ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-var PAGE_FIELDS = /* @__PURE__ */ new Set(["title", "url", "created_at", "updated_at", "tool", "license"]);
-var TOOL_FIELDS = /* @__PURE__ */ new Set(["title", "url", "created_at", "updated_at"]);
-function isWebPath(path) {
-  return path.startsWith(WEB_DIR);
-}
-function frontMatter(text2) {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text2);
-  if (!match) return void 0;
-  const fields = /* @__PURE__ */ new Map();
-  for (const line of (match[1] ?? "").split(/\r?\n/)) {
-    if (line.trim() === "") continue;
-    const field = /^([a-z_]+):\s*(.*)$/.exec(line);
-    if (!field?.[1]) return void 0;
-    fields.set(field[1], (field[2] ?? "").trim().replace(/^(["'])(.*)\1$/, "$2"));
-  }
-  return fields;
-}
-function isTimestamp(value) {
-  return value !== void 0 && ISO_8601.test(value) && !Number.isNaN(Date.parse(value));
-}
-function webFileProblem(path, text2, toolExists) {
-  const segments2 = path.slice(WEB_DIR.length).split("/");
-  const tool = path.startsWith(WEB_TOOLS_DIR);
-  if (!path.endsWith(".md") || segments2.length !== 2) {
-    return `pages go in ${WEB_DIR}<third-party>/<slug>.md, and tools in ${WEB_TOOLS_DIR}<slug>.md`;
-  }
-  const fields = frontMatter(text2);
-  if (!fields) return "it has no front matter of `key: value` lines";
-  const allowed = tool ? TOOL_FIELDS : PAGE_FIELDS;
-  const unknown = [...fields.keys()].filter((name) => !allowed.has(name));
-  if (unknown.length > 0) return `unknown front matter fields: ${unknown.join(", ")}`;
-  const title = fields.get("title");
-  if (!title) return "title is missing";
-  const slug = slugify(title, SLUG_CHARS);
-  if (segments2[1] !== `${slug}.md`) return `its file name must be ${slug}.md, from its title`;
-  const url = fields.get("url");
-  if ((url !== void 0 || !tool) && !/^https?:\/\/\S+$/.test(url ?? "")) {
-    return "url must be an http or https URL";
-  }
-  const created = fields.get("created_at");
-  const updated = fields.get("updated_at");
-  if (!isTimestamp(created) || !isTimestamp(updated)) {
-    return "created_at and updated_at must be ISO 8601 timestamps with seconds and an offset";
-  }
-  if (Date.parse(updated) < Date.parse(created)) return "updated_at is before created_at";
-  if (tool) return void 0;
-  const source = fields.get("tool") ?? "";
-  if (!source.startsWith(WEB_TOOLS_DIR) || !source.endsWith(".md") || !toolExists(source)) {
-    return `tool must name a file in ${WEB_TOOLS_DIR} that exists`;
-  }
-  if (fields.has("license") && !fields.get("license")) return "license must not be empty";
-  return void 0;
-}
-async function webPages(repo, ref, known = {}) {
-  const files = await repo.filesUnder(ref, WEB_DIR);
-  const pages = {};
-  for (const [path, file] of files) {
-    if (!path.endsWith(".md") || path.startsWith(WEB_TOOLS_DIR)) continue;
-    const before = known[path];
-    if (before?.sha === file.sha) {
-      pages[path] = before;
-      continue;
-    }
-    const text2 = await repo.readFile(ref, path);
-    const updatedAt = text2 === void 0 ? void 0 : frontMatter(text2)?.get("updated_at");
-    pages[path] = { sha: file.sha, updatedAt: isTimestamp(updatedAt) ? updatedAt : void 0 };
-  }
-  return pages;
-}
-function oldPages(pages, now) {
-  const old = [];
-  for (const [path, page] of Object.entries(pages ?? {})) {
-    if (page.updatedAt === void 0) {
-      old.push({ path });
-      continue;
-    }
-    const days = Math.floor((now.getTime() - Date.parse(page.updatedAt)) / 864e5);
-    if (days > OLD_PAGE_DAYS) old.push({ path, days });
-  }
-  return old.sort((a, b) => (b.days ?? -1) - (a.days ?? -1) || a.path.localeCompare(b.path));
-}
-
-// src/policy.ts
-var IGNORE_FILE = ".codemanignore";
-var STAGED_WORKFLOWS_DIR = ".codeman/workflows/";
-function stagedPath(path, workflows) {
-  return STAGED_WORKFLOWS_DIR + path.slice(workflows.dir.length);
-}
-function workflowPath(staged, workflows) {
-  return workflows.dir + staged.slice(STAGED_WORKFLOWS_DIR.length);
-}
-var IGNORE_HEADER = `# Paths that Codeman's agent may not change, in .gitignore syntax. \`!\` re-allows a path.
-# Codeman always protects .codemanignore and .codeman/, whatever this file says.
-# Codeman warns in each run's summary about the paths below that this file no longer protects.
-`;
-var IGNORE_RULES = `# Configuration of the agent harness.
-opencode.json
-opencode.jsonc
-/.opencode/**
-
-# Instructions for agents. Later runs would follow a changed version before anyone reviewed it.
-AGENTS.md
-CLAUDE.md
-/.claude/**
-/.agents/**
-`;
-function defaultIgnore(workflows) {
-  return `${IGNORE_HEADER}
-${workflows.protect}
-${IGNORE_RULES}`;
-}
-var PROBES = [
-  "opencode.json",
-  "opencode.jsonc",
-  ".opencode/agent/build.md",
-  "AGENTS.md",
-  "CLAUDE.md",
-  ".claude/settings.json",
-  ".agents/skills/skill/SKILL.md"
-];
-function hardRule(path) {
-  const segments2 = path.split("/");
-  if (path.startsWith("/") || segments2.some((part) => ["", ".", "..", ".git"].includes(part))) {
-    return { kind: "invalid-path" };
-  }
-  if (path === IGNORE_FILE || segments2[0] === ".codeman") return { kind: "codeman-settings" };
-  return void 0;
-}
-function webRule(path, policy) {
-  if (policy.webDocs === "only" && path !== policy.planPath && !isWebPath(path)) {
-    return { kind: "web-stage-only" };
-  }
-  if (policy.webDocs === "never" && isWebPath(path)) return { kind: "web-docs" };
-  return void 0;
-}
-function ignoredPaths(rules, paths) {
-  if (paths.length === 0) return /* @__PURE__ */ new Set();
-  const dir = mkdtempSync(join7(tmpdir(), "codeman-ignore-"));
-  try {
-    const env = {
-      PATH: process.env.PATH ?? "",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: "/dev/null"
-    };
-    const init = spawnSync5("git", ["init", "-q", dir], { env, encoding: "utf8" });
-    if (init.status !== 0) throw new Error(`git init failed: ${init.stderr.trim()}`);
-    writeFileSync6(join7(dir, ".git", "info", "exclude"), rules);
-    const result2 = spawnSync5(
-      "git",
-      [
-        "-c",
-        "core.excludesFile=/dev/null",
-        // `git init` turns this on for case-insensitive file systems, such as macOS's.
-        "-c",
-        "core.ignoreCase=false",
-        "check-ignore",
-        "--no-index",
-        "--stdin",
-        "-z",
-        "-v",
-        "-n"
-      ],
-      {
-        cwd: dir,
-        env,
-        encoding: "utf8",
-        input: `${paths.join("\0")}\0`,
-        maxBuffer: 64 * 1024 * 1024
-      }
-    );
-    if (result2.status !== 0 && result2.status !== 1) {
-      throw new Error(`git check-ignore failed: ${result2.stderr.trim()}`);
-    }
-    const fields = result2.stdout.split("\0");
-    const ignored = /* @__PURE__ */ new Set();
-    for (let index2 = 0; index2 + 3 < fields.length; index2 += 4) {
-      const pattern = fields[index2 + 2] ?? "";
-      if (pattern !== "" && !pattern.startsWith("!")) ignored.add(fields[index2 + 3] ?? "");
-    }
-    return ignored;
-  } finally {
-    rmSync4(dir, { recursive: true, force: true });
-  }
-}
-function unprotected(rules, workflows) {
-  const probes = [...workflows.probes, ...PROBES];
-  const ignored = ignoredPaths(rules, probes);
-  return probes.filter((probe) => !ignored.has(probe));
-}
-function checkChanges(manifest, policy) {
-  if (!isManifest(manifest)) return { ok: false, error: "The agent's manifest is malformed." };
-  const dropped = [];
-  const candidates = [];
-  for (const change of manifest.changes) {
-    const reason = hardRule(change.path) ?? webRule(change.path, policy);
-    if (reason) dropped.push({ path: change.path, reason });
-    else candidates.push(change);
-  }
-  const ignored = ignoredPaths(
-    policy.ignore ?? defaultIgnore(policy.workflows),
-    candidates.filter((change) => change.path !== policy.planPath).map((change) => change.path)
-  );
-  const accepted = [];
-  const staged = [];
-  for (const change of candidates) {
-    const workflow = change.path.startsWith(policy.workflows.dir);
-    const reason = ignored.has(change.path) ? { kind: "protected" } : change.status !== "deleted" && change.type !== "file" ? { kind: "not-a-file" } : (change.size ?? 0) > policy.maxFileBytes ? { kind: "too-large", max: policy.maxFileBytes } : workflow && change.status === "deleted" ? { kind: "workflow-deletion" } : void 0;
-    if (reason) dropped.push({ path: change.path, reason });
-    else if (workflow) staged.push(change);
-    else accepted.push(change);
-  }
-  const count3 = accepted.length + staged.length;
-  if (count3 > policy.maxFiles) {
-    return {
-      ok: false,
-      error: `The agent changed ${count3} files; the limit is ${policy.maxFiles} per run (\`max-files\`).`
-    };
-  }
-  return { ok: true, value: { accepted, staged, dropped } };
-}
-
 // src/record.ts
 import { gunzipSync as gunzipSync2, gzipSync } from "node:zlib";
 var PLAN_RESETS = [
@@ -35997,12 +36075,62 @@ var OUTPUT_FILE = `${OUTPUT_DIR}/output.json`;
 var RULES_PATH = `${OUTPUT_DIR}/rules.md`;
 var WEB_TOOL_PATH = `${OUTPUT_DIR}/fetch-markdown.md`;
 var HARNESS_PROMPT = `Read ${TASK_FILE} and do exactly what it asks.`;
-function fixPrompt(problems) {
-  return `Codeman cannot use ${OUTPUT_FILE} as it is:
+var FIX_OPENING = "Codeman checked your work before ending this session.";
+var MAX_DROPPED_LISTED = 50;
+function dropReasonText(reason) {
+  switch (reason.kind) {
+    case "invalid-path":
+      return "not a valid path in the repository";
+    case "codeman-settings":
+      return "Codeman's own settings, which the agent never changes";
+    case "protected":
+      return `a protected path, under the protected paths in \`${TASK_FILE}\``;
+    case "not-a-file":
+      return "not a regular file, such as a symbolic link or a repository inside the working tree";
+    case "too-large":
+      return `larger than ${reason.max} bytes (\`max-file-bytes\`)`;
+    case "workflow-deletion":
+      return "deleting a workflow is left to a maintainer";
+    case "web-stage-only":
+      return "the web stage changes only `docs/web/` and the plan";
+    case "web-docs":
+      return "only the web stage changes `docs/web/`";
+    case "invalid-web-page":
+      return reason.problem;
+  }
+}
+function fixPrompt(problems, changes = { dropped: [] }) {
+  const sections = [FIX_OPENING];
+  if (problems.length > 0) {
+    sections.push(`Codeman cannot use ${OUTPUT_FILE} as it is:
 
 ${problems.map((problem2) => `- ${problem2}`).join("\n")}
 
-Rewrite ${OUTPUT_FILE} so that it follows the shape and the limits in ${TASK_FILE}. Shorten each text that is too long to about its target. Keep the rest of its content. Change no other file.`;
+Rewrite ${OUTPUT_FILE} so that it follows the shape and the limits in ${TASK_FILE}. Shorten each text that is too long to about its target. Keep the rest of its content.`);
+  }
+  const { dropped, error: error3 } = changes;
+  if (error3) {
+    sections.push(
+      `${error3} Codeman would commit none of your changes: undo those that do not belong to the task, such as scratch files, test output and copies.`
+    );
+  }
+  if (dropped.length > 0) {
+    const listed = dropped.slice(0, MAX_DROPPED_LISTED).map(
+      ({ path, reason }) => `- \`${path.replace(/[\r\n`]+/g, " ")}\`: ${dropReasonText(reason)}.`
+    );
+    if (dropped.length > MAX_DROPPED_LISTED) {
+      listed.push(`- And ${dropped.length - MAX_DROPPED_LISTED} more.`);
+    }
+    sections.push(`Codeman will not commit these changes:
+
+${listed.join("\n")}
+
+For each one: if the work belongs to the task, move the work to a path Codeman commits; otherwise undo it, with \`git checkout -- <path>\`, or by deleting a file you added. When neither works, as for a workflow file under protected paths, leave it, and say in \`${OUTPUT_FILE}\` what a maintainer must do. Then correct the summary in \`${OUTPUT_FILE}\`, the plan's progress notes and any doc that mentions it: none may claim a change that will not be committed.`);
+  }
+  sections.push(
+    dropped.length > 0 || error3 ? "Do not carry on the task otherwise." : "Change no other file."
+  );
+  return sections.join("\n\n");
 }
 var WRAP_UP_OPENING = "The agent that worked on this task ran out of time.";
 function wrapUpPrompt(task, minutes, wrapUpMinutes) {
@@ -36287,6 +36415,8 @@ function stagePrompt(task, minutes, conventions) {
   const stage = task.stage ?? "code";
   const quote = quoter();
   const rules = task.ignore ?? defaultIgnore(conventions.workflows);
+  const probe = `${conventions.workflows.dir}example.yml`;
+  const staged = !ignoredPaths(rules, [probe]).has(probe);
   const requests2 = requestsSection(task, quote);
   const handoff = task.record?.handoff ? `
 ## Notes from the ${task.record.handoff.stage} stage
@@ -36319,7 +36449,7 @@ ${untrustedRule(conventions)}
 - Keep scratch work out of the working tree: clones of other repositories, copies of this one, test output, probe scripts and backups go in a temporary directory, such as one \`mktemp -d\` creates under \`/tmp\`. Leave in the working tree only what belongs in the commit. ${OUTSIDE_TREE}.
 - Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.
 - Never write secrets or environment variable values into any file.
-${conventions.workflows.agentRules(task.branch)}
+${conventions.workflows.agentRules(task.branch, staged)}
 - You have about ${minutes} minutes. Well before that, ${stage === "review" ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict. Review commits nothing, so a run that does not finish in time leaves no result` : `leave the work in a consistent state, update the plan's progress notes and write \`${OUTPUT_FILE}\`. Unfinished work is committed and the next run of this stage continues it`}.
 
 Protected paths (\`.gitignore\` syntax):
@@ -36487,6 +36617,7 @@ async function agentJob(services, reached) {
   const action = actionPathIn(workspace);
   const excluded = action ? [action] : [];
   copyToAgent(workspace, worktree, excluded);
+  const baseline = checksChanges(task) && prepareBaseline(runtime2, join8(workspace, ".git"));
   if (task.workflowRuns?.length) {
     runtime2.startGroup("Download the results of the workflows the agent asked for");
     const results = join8(workdir(runtime2), "workflow-results");
@@ -36549,18 +36680,23 @@ async function agentJob(services, reached) {
         conventions.workflows,
         nextDecisionId(task.record)
       );
-      if (problems.length > 0) {
-        runtime2.info(`Asking the agent to fix ${OUTPUT_FILE}:`);
-        for (const problem2 of problems) runtime2.info(`  ${oneLine(problem2)}`);
+      const changes2 = baseline ? liveDroppedChanges(runtime2, task, conventions, worktree, excluded) : { dropped: [] };
+      if (problems.length > 0 || changes2.dropped.length > 0 || changes2.error) {
+        runtime2.info("Asking the agent to fix its work:");
+        for (const problem2 of problems) runtime2.info(`  ${OUTPUT_FILE}: ${oneLine(problem2)}`);
+        if (changes2.error) runtime2.info(`  ${changes2.error}`);
+        for (const { path, reason } of changes2.dropped) {
+          runtime2.info(`  Dropped ${oneLine(path)}: ${dropReasonText(reason)}.`);
+        }
         const fix = await runAsAgent(
-          harness.command({ ...options, prompt: fixPrompt(problems), resume: true }),
+          harness.command({ ...options, prompt: fixPrompt(problems, changes2), resume: true }),
           worktree,
           left,
           runtime2,
           access2.stopped
         );
         if (fix.exitCode === 0 && !fix.timedOut) run2 = fix;
-        else runtime2.warning(`The agent did not finish fixing ${OUTPUT_FILE}.`);
+        else runtime2.warning("The agent did not finish its fix pass.");
       }
     }
     const wrapUpMinutes = wrapUpMinutesOf(task);
@@ -36579,6 +36715,7 @@ async function agentJob(services, reached) {
       if (!wrappedUp) runtime2.warning("The wrap-up did not finish.");
     }
     durationMs = Date.now() - started;
+    if (baseline) removeBaseline();
     sealAgentSandbox(worktree);
   } finally {
     const usage = await access2.finish();
@@ -36622,6 +36759,42 @@ async function agentJob(services, reached) {
   if (access2.stopped?.aborted) runtime2.fail(`The run stopped: ${stopReason(access2.stopped)}`);
   else if (run2.timedOut) runtime2.fail(`The agent did not finish within ${minutes} minutes.`);
   else if (run2.exitCode !== 0) runtime2.fail(`The agent exited with code ${run2.exitCode}.`);
+}
+function checksChanges(task) {
+  return task.action === "implement" && task.stage !== "review";
+}
+function prepareBaseline(runtime2, gitDir) {
+  try {
+    writeBaseline(gitDir);
+    return true;
+  } catch (error3) {
+    runtime2.warning(
+      `Codeman cannot tell the agent which changes it would drop: ${error3 instanceof Error ? error3.message : String(error3)}`
+    );
+    return false;
+  }
+}
+function liveDroppedChanges(runtime2, task, conventions, worktree, excluded) {
+  try {
+    const changes = listChangesAsAgent({
+      gitDir: BASELINE_DIR,
+      worktree,
+      exclude: [OUTPUT_DIR, ...excluded]
+    });
+    return droppedChanges(task, conventions, changes);
+  } catch (error3) {
+    runtime2.warning(
+      `Could not check the agent's changes for its fix pass: ${error3 instanceof Error ? error3.message : String(error3)}`
+    );
+    return { dropped: [] };
+  }
+}
+function droppedChanges(task, conventions, changes) {
+  const checked2 = checkChanges(
+    { version: 1, harness: "", exitCode: 0, timedOut: false, changes },
+    stagePolicy(task, task.stage ?? "code", conventions.workflows)
+  );
+  return checked2.ok ? { dropped: checked2.value.dropped } : { dropped: [], error: checked2.error };
 }
 async function downloadAttachments(services, task) {
   const { runtime: runtime2 } = services;
@@ -37539,14 +37712,7 @@ async function applyStage(task, io) {
       message: `${t.noResult} ${retryHint(t, task)}`
     });
   }
-  const checked2 = stage === "review" ? { ok: true, value: { accepted: [], staged: [], dropped: [] } } : checkChanges(manifest, {
-    ignore: task.ignore,
-    workflows: io.conventions.workflows,
-    maxFiles: task.settings["max-files"],
-    maxFileBytes: task.settings["max-file-bytes"],
-    planPath: task.planPath,
-    webDocs: stage === "web" ? "only" : "never"
-  });
+  const checked2 = stage === "review" ? { ok: true, value: { accepted: [], staged: [], dropped: [] } } : checkChanges(manifest, stagePolicy(task, stage, io.conventions.workflows));
   if (!checked2.ok) return blocked(io, task, checked2.error);
   if (stage === "web") {
     checked2.value = await checkWebFiles(io.repo, task.baseSha, join9(dir, "tree"), checked2.value);

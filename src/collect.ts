@@ -173,7 +173,14 @@ export function writeBaseline(
     run("cp", ["--", `${gitDir}/info/exclude`, `${target}/info/exclude`]);
   }
   run("tee", [`${target}/HEAD`], "ref: refs/heads/codeman-baseline\n");
-  run("chmod", ["-R", "u=rwX,go=rX", "--", target]);
+  // The agent's group may read it; other users of a self-hosted runner may not.
+  run("chown", ["-R", `root:${AGENT_USER}`, "--", target]);
+  run("chmod", ["-R", "u=rwX,g=rX,o=", "--", target]);
+}
+
+/** Removes the baseline once the fix pass no longer needs it. Best-effort: the next run replaces it. */
+export function removeBaseline(target: string = BASELINE_DIR): void {
+  sudoCapture("rm", ["-rf", "--", target]);
 }
 
 /**
@@ -198,7 +205,7 @@ const execAsAgent: AgentExec = (name, args) => {
   const env = Object.entries(AGENT_GIT_ENV).map(([key, value]) => `${key}=${value}`);
   const result = spawnSync(
     program("sudo"),
-    sudoArgs("env", ["-i", ...env, program(name), ...args], AGENT_USER),
+    sudoArgs("env", ["-i", "--chdir=/", ...env, program(name), ...args], AGENT_USER),
     { encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024 },
   );
   return { status: result.status, stdout: result.stdout ?? "" };

@@ -147,7 +147,7 @@ agent:
 | Round field | Value |
 | --- | --- |
 | `steps` | Required. One model turn each, in order |
-| `fix` | The steps of the [fix pass](../../runs/agent.md#the-fix-pass), when Codeman resumes the session with its output's problems |
+| `fix` | The steps of the [fix pass](../../runs/agent.md#the-fix-pass), when Codeman resumes the session with its output's problems or the changes it would drop. `[]` answers at once and changes nothing |
 | `wrap-up` | The steps of the [wrap-up](../../runs/agent.md#wrap-up), the new session after the round ran out of time. Like `steps`, its first turn reads the task file |
 | `usage` | `{ prompt, completion, cached }` tokens that each reply reports, for deterministic costs |
 | `final` | The text of the last reply, which ends OpenCode's loop. `Done.` by default |

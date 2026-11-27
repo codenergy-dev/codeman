@@ -182,15 +182,16 @@ test("lists the agent's changes before the seal against a baseline of the checko
 
     // The checkout's files that git status needs, and nothing else: no config, no objects.
     const baseline = join(root, "baseline.git");
+    // As a user that cannot give the files to the agent's group.
     writeBaseline(join(repo, ".git"), baseline, (name, args, input) =>
-      execFileSync(name, args, { encoding: "utf8", input }),
+      name === "chown" ? "" : execFileSync(name, args, { encoding: "utf8", input }),
     );
     assert.equal(
       readFileSync(join(baseline, "HEAD"), "utf8"),
       "ref: refs/heads/codeman-baseline\n",
     );
     assert.ok(!existsSync(join(baseline, "config")), "no configuration of the checkout");
-    assert.equal(statSync(join(baseline, "index")).mode & 0o777, 0o644);
+    assert.equal(statSync(join(baseline, "index")).mode & 0o777, 0o640, "no other user reads it");
 
     // The agent's copy: a change, a deletion, new files, a link, a nested repository, ignored
     // files, and Codeman's own directory.

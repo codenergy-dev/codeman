@@ -31,6 +31,7 @@ import {
   IGNORE_FILE,
   STAGED_WORKFLOWS_DIR,
   stagedPath,
+  stagePolicy,
   workflowPath,
 } from "../policy.ts";
 import type { CommandError } from "../problems.ts";
@@ -344,14 +345,7 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
   const checked =
     stage === "review"
       ? { ok: true as const, value: { accepted: [], staged: [], dropped: [] } }
-      : checkChanges(manifest, {
-          ignore: task.ignore,
-          workflows: io.conventions.workflows,
-          maxFiles: task.settings["max-files"],
-          maxFileBytes: task.settings["max-file-bytes"],
-          planPath: task.planPath,
-          webDocs: stage === "web" ? "only" : "never",
-        });
+      : checkChanges(manifest, stagePolicy(task, stage, io.conventions.workflows));
   if (!checked.ok) return blocked(io, task, checked.error);
   if (stage === "web") {
     checked.value = await checkWebFiles(io.repo, task.baseSha, join(dir, "tree"), checked.value);

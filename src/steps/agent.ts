@@ -13,10 +13,15 @@ import {
   refusedReference,
 } from "../attachments.ts";
 import {
+  BASELINE_DIR,
+  type Change,
   collectChanges,
   copyLiveAgentFile,
   copySealedAgentFile,
+  listChangesAsAgent,
   type Manifest,
+  removeBaseline,
+  writeBaseline,
 } from "../collect.ts";
 import { decrypt } from "../crypto.ts";
 import { harnesses } from "../harness/index.ts";
@@ -25,7 +30,11 @@ import { ENGINES } from "../inference/engines.ts";
 import { inferenceChoice } from "../inference/index.ts";
 import { usageReport } from "../inference/selfhosted.ts";
 import { outputLimits, outputProblems } from "../output.ts";
+import type { Conventions } from "../platform/conventions.ts";
+import { checkChanges, stagePolicy } from "../policy.ts";
 import {
+  type DroppedChanges,
+  dropReasonText,
   fixPrompt,
   HARNESS_PROMPT,
   OUTPUT_DIR,
@@ -108,6 +117,8 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   const action = actionPathIn(workspace);
   const excluded = action ? [action] : [];
   copyToAgent(workspace, worktree, excluded);
+  // What lets the fix pass list the agent's changes as the agent, while the sandbox is live.
+  const baseline = checksChanges(task) && prepareBaseline(runtime, join(workspace, ".git"));
   if (task.workflowRuns?.length) {
     runtime.startGroup("Download the results of the workflows the agent asked for");
     const results = join(workdir(runtime), "workflow-results");
@@ -172,7 +183,8 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
       access.stopped,
     );
 
-    // Once, while time is left: an output Codeman would reject or cut goes back to the agent.
+    // Once, while time is left: an output Codeman would reject or cut, and the changes it would
+    // drop, go back to the agent.
     const left = started + minutes * 60_000 - Date.now();
     if (!run.timedOut && !access.stopped?.aborted && left >= FIX_MS) {
       const stage =
@@ -188,11 +200,18 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
         conventions.workflows,
         nextDecisionId(task.record),
       );
-      if (problems.length > 0) {
-        runtime.info(`Asking the agent to fix ${OUTPUT_FILE}:`);
-        for (const problem of problems) runtime.info(`  ${oneLine(problem)}`);
+      const changes: DroppedChanges = baseline
+        ? liveDroppedChanges(runtime, task, conventions, worktree, excluded)
+        : { dropped: [] };
+      if (problems.length > 0 || changes.dropped.length > 0 || changes.error) {
+        runtime.info("Asking the agent to fix its work:");
+        for (const problem of problems) runtime.info(`  ${OUTPUT_FILE}: ${oneLine(problem)}`);
+        if (changes.error) runtime.info(`  ${changes.error}`);
+        for (const { path, reason } of changes.dropped) {
+          runtime.info(`  Dropped ${oneLine(path)}: ${dropReasonText(reason)}.`);
+        }
         const fix = await runAsAgent(
-          harness.command({ ...options, prompt: fixPrompt(problems), resume: true }),
+          harness.command({ ...options, prompt: fixPrompt(problems, changes), resume: true }),
           worktree,
           left,
           runtime,
@@ -200,7 +219,7 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
         );
         // A fix can only help: one that fails leaves the first outcome, and apply validates both.
         if (fix.exitCode === 0 && !fix.timedOut) run = fix;
-        else runtime.warning(`The agent did not finish fixing ${OUTPUT_FILE}.`);
+        else runtime.warning("The agent did not finish its fix pass.");
       }
     }
 
@@ -222,6 +241,7 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
       if (!wrappedUp) runtime.warning("The wrap-up did not finish.");
     }
     durationMs = Date.now() - started;
+    if (baseline) removeBaseline();
     // Stop everything the agent could still run and take its paths away, before root collects.
     sealAgentSandbox(worktree);
   } finally {
@@ -271,6 +291,72 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   if (access.stopped?.aborted) runtime.fail(`The run stopped: ${stopReason(access.stopped)}`);
   else if (run.timedOut) runtime.fail(`The agent did not finish within ${minutes} minutes.`);
   else if (run.exitCode !== 0) runtime.fail(`The agent exited with code ${run.exitCode}.`);
+}
+
+/**
+ * Whether the fix pass checks the agent's changes: only for the routed stages that commit them.
+ * Review's changes are all discarded, and planning and routing are told so.
+ */
+export function checksChanges(task: Pick<TaskContext, "action" | "stage">): boolean {
+  return task.action === "implement" && task.stage !== "review";
+}
+
+/**
+ * Writes the baseline of the checkout that the fix pass lists the changes against; false, with a
+ * warning, if it cannot, and the fix pass then checks the output alone.
+ */
+function prepareBaseline(runtime: Services["runtime"], gitDir: string): boolean {
+  try {
+    writeBaseline(gitDir);
+    return true;
+  } catch (error) {
+    runtime.warning(
+      `Codeman cannot tell the agent which changes it would drop: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return false;
+  }
+}
+
+/**
+ * The changes `apply` would drop, from the agent's changes while its sandbox is live; none, with a
+ * warning, if they cannot be listed or checked: the fix pass then checks the output alone.
+ */
+function liveDroppedChanges(
+  runtime: Services["runtime"],
+  task: TaskContext,
+  conventions: Conventions,
+  worktree: string,
+  excluded: readonly string[],
+): DroppedChanges {
+  try {
+    const changes = listChangesAsAgent({
+      gitDir: BASELINE_DIR,
+      worktree,
+      exclude: [OUTPUT_DIR, ...excluded],
+    });
+    return droppedChanges(task, conventions, changes);
+  } catch (error) {
+    runtime.warning(
+      `Could not check the agent's changes for its fix pass: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return { dropped: [] };
+  }
+}
+
+/**
+ * The changes `apply` would drop, with its rules for the task's stage, or why it would commit
+ * none. `apply` decides again from what is collected after the seal: this only informs the agent.
+ */
+export function droppedChanges(
+  task: Pick<TaskContext, "stage" | "ignore" | "planPath" | "settings">,
+  conventions: Conventions,
+  changes: Change[],
+): DroppedChanges {
+  const checked = checkChanges(
+    { version: 1, harness: "", exitCode: 0, timedOut: false, changes },
+    stagePolicy(task, task.stage ?? "code", conventions.workflows),
+  );
+  return checked.ok ? { dropped: checked.value.dropped } : { dropped: [], error: checked.error };
 }
 
 /**

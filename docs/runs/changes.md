@@ -38,6 +38,8 @@ flowchart TD
 
 Review's changes are all discarded. The web stage's pages are also checked for their format ([third-party documentation](#third-party-documentation)).
 
+Before the session ends, the agent learns which of its changes these rules would drop, and why, in its [fix pass](agent.md#the-fix-pass). It can then move or undo them, and its summary does not claim them.
+
 ### When the branch moved during the run
 
 `apply` commits on the task branch's head as the run's `select` saw it, and never forces the branch. When someone pushed to it during the run, their commits are kept, and `apply` compares the paths they changed with the run's own:
@@ -113,6 +115,8 @@ sequenceDiagram
 - The status comment lists these files. Each run that lists them records each file's blob SHA in the [task record](../glossary.md#task-record): the versions an accept may move.
 - Deleting a workflow is left to a maintainer.
 
+The agent is told what holds for the task. When the protected paths cover `.github/workflows/`, as Codeman's default rules do, it is told that workflow files are dropped, and never to report `awaiting-workflow`. A workflow the task needs then goes as a fenced YAML block in the plan's progress notes, for a maintainer to add, and the agent says so in its summary, or in its reason when it reports `blocked`.
+
 ### Accepting
 
 1. After reading the staged files in the pull request or on the branch, a maintainer comments `/codeman accept-workflows`.
@@ -134,7 +138,7 @@ Accepting workflows of a blocked task resumes the stage that blocked, with a new
 
 A workflow can be what the task delivers, such as a deploy workflow. It can also be something the agent needs: another operating system, a device, a secret.
 
-- In that case the agent writes a workflow that runs on pushes to the task branch, and reports `awaiting-workflow`, with the workflows it waits for. The task becomes `codeman:awaiting-workflow`.
+- In that case the agent writes a workflow that runs on pushes to the task branch, and reports `awaiting-workflow`, with the workflows it waits for. The task becomes `codeman:awaiting-workflow`. This needs [staging](#staging): protected paths that cover `.github/workflows/` leave the agent no workflow to wait for.
 - The agent never waits for a workflow that deploys, publishes or releases: from the task branch, it would ship work nobody reviewed.
 - A workflow the agent waits for includes its own file in its `paths` filters, so the push that accepts it runs it.
 - Codeman looks for the runs on the branch's head, so a later commit that the filters skip leaves the task waiting. `/codeman continue <guidance>` goes on without them.
