@@ -13,7 +13,7 @@ import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { exampleSettings } from "../testing/settings-example.ts";
 import { apply } from "./apply.ts";
 import { readTask } from "./common.ts";
-import { select } from "./select.ts";
+import { select, skippedLines } from "./select.ts";
 
 /**
  * Runs `select` and `apply` against a fake platform, with the agent's result written by the
@@ -1941,6 +1941,14 @@ test("fallback: a busy profile's tasks go to the next one that holds, in the lis
     ["1", "route", "cheap"],
     ["2", "route", "dear"],
   ]);
+  assert.ok(
+    first
+      .logged("info")
+      .includes(
+        "o/r#2 skipped profile `cheap` at 1 task(s): its 1 instance(s) are busy (`concurrency`).",
+      ),
+    "the log says why the fallback served it",
+  );
   const context = readTask(new FakeRuntime({ inputs: { workdir, task: "2" } }));
   assert.deepEqual([context.profile, context.model], ["dear", "e/f"], "the fallback's own");
   const [, , third = 0] = tasks;
@@ -2001,6 +2009,16 @@ test("fallback: a pod profile without room is set aside, and the next run serves
   const second = new FakeRuntime({ inputs: { workdir }, runId: "2" });
   await select(fakeServices(platform, second, undefined, undefined, undefined, store));
   assert.deepEqual(pickedTasks(second), [["1", "route", "router"]]);
+  assert.ok(
+    second
+      .logged("info")
+      .some((line) =>
+        /^o\/r#1 skipped profile `salad` at 1 task\(s\): its provider had no room for a pod, and is set aside until \S+Z\.$/.test(
+          line,
+        ),
+      ),
+    "the log says why the next profile served it",
+  );
 
   // With no fallback, the task waits, and says until when.
   const alone = new FakePlatform({
@@ -2014,6 +2032,32 @@ test("fallback: a pod profile without room is set aside, and the next run serves
     alone.botComments(lone)[0] ?? "",
     /Waiting for profile `salad`: its provider had no room for a pod, so Codeman tries it again from .+ UTC\. Codeman checks again at every run\./,
   );
+});
+
+test("fallback: the log gives each skipped profile's reason, with its figures", () => {
+  const lines = skippedLines({
+    size: 1,
+    key: "k",
+    profile: "last",
+    pod: true,
+    tasks: [{ repository: "o/r", number: 4 }],
+    skipped: [
+      { profile: "busy", tasks: 1, reason: "busy", instances: 1, free: 0 },
+      { profile: "few", tasks: 2, reason: "busy", instances: 1, free: 1 },
+      { profile: "aside", tasks: 1, reason: "unavailable", until: new Date("2026-11-26T19:40Z") },
+      { profile: "pair", tasks: 3, reason: "ready", ready: 1 },
+      { profile: "wide", tasks: 2, reason: "places", places: 1 },
+      { tasks: 2, reason: "limit", repository: "o/s", left: 0 },
+    ],
+  });
+  assert.deepEqual(lines, [
+    "o/r#4 skipped profile `busy` at 1 task(s): its 1 instance(s) are busy (`concurrency`).",
+    "o/r#4 skipped profile `few` at 2 task(s): its 1 instance(s) have 1 free seat(s), short of 2 (`concurrency`).",
+    "o/r#4 skipped profile `aside` at 1 task(s): its provider had no room for a pod, and is set aside until 2026-11-26T19:40:00.000Z.",
+    "o/r#4 skipped profile `pair` at 3 task(s): 1 is ready.",
+    "o/r#4 skipped profile `wide` at 2 task(s): this run has 1 place(s) left (`max-tasks`).",
+    "o/r#4 skipped the top-level settings at 2 task(s): o/s may take 0 more task(s) in batches now.",
+  ]);
 });
 
 test("profiles pick the tasks: a stage nothing serves blocks the task, which continue resumes", async () => {

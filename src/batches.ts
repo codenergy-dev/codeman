@@ -40,6 +40,22 @@ export interface BatchCandidate {
   own: boolean;
 }
 
+/** Why an offer that a task tried did not serve it, with the figures that held it back. */
+export type SkipReason =
+  /** Fewer ready tasks offer its count and key than it takes. */
+  | { reason: "ready"; ready: number }
+  /** Its key has fewer free seats than it takes (`concurrency`). */
+  | { reason: "busy"; instances: number; free: number }
+  /** Its provider had no room for a pod lately, and its live pods' seats are too few. */
+  | { reason: "unavailable"; until: Date }
+  /** It takes more of the forming repository's tasks than the run has places left. */
+  | { reason: "places"; places: number }
+  /** It takes more of another repository's tasks than that repository may take now. */
+  | { reason: "limit"; repository: string; left: number };
+
+/** A profile, or the top level, that a batch's first task passed over, at its smallest count. */
+export type Skipped = { tasks: number; profile?: string | undefined } & SkipReason;
+
 /** A batch that formed: its count, key and tasks, in priority order. */
 export interface FormedBatch {
   size: number;
@@ -47,6 +63,12 @@ export interface FormedBatch {
   profile?: string | undefined;
   pod: boolean;
   tasks: { repository: string; number: number }[];
+  /**
+   * The profiles, or the top level, that its first task tried before its own and why each did not
+   * serve it, in the order it tried them; absent when none. A larger count of its own profile is
+   * left out: a smaller batch is not a fallback.
+   */
+  skipped?: Skipped[] | undefined;
 }
 
 /** A task of the forming repository that no batch can take now, and why. */
@@ -108,8 +130,9 @@ export function byPriority(a: BatchCandidate, b: BatchCandidate): number {
  * The forming repository takes at most `places` tasks in all, and another repository at most
  * `limit(repository)`. A batch of n takes n of its key's free seats, `seats(offer)` before any
  * batch forms, and none forms without them (decision 5 of the plan for limiting concurrent
- * instances of a profile). Then says which of the forming repository's other tasks wait, or are
- * served by nothing.
+ * instances of a profile). Each batch says why its first task passed over the profiles before its
+ * own (`skipped`). Then says which of the forming repository's other tasks wait, or are served by
+ * nothing.
  */
 export function formBatches(
   candidates: readonly BatchCandidate[],
@@ -139,33 +162,65 @@ export function formBatches(
   for (const candidate of ordered) {
     if (taken.has(candidate)) continue;
     const offers = [...candidate.offers].sort(byPreference);
+    // Why each profile it tried did not serve it: the last, its smallest count, says why.
+    const skipped = new Map<string | undefined, Skipped>();
+    const skip = (offer: Offer, why: SkipReason) =>
+      skipped.set(offer.profile, { profile: offer.profile, tasks: offer.tasks, ...why });
     for (const offer of offers) {
       if (!offer.pod && !candidate.own) continue;
       const eligible = offering(offer, candidate);
-      if (eligible.length < offer.tasks || free(offer) < offer.tasks) continue;
+      if (eligible.length < offer.tasks) {
+        skip(offer, { reason: "ready", ready: eligible.length });
+        continue;
+      }
+      if (free(offer) < offer.tasks) {
+        const until = options.unavailable?.(offer);
+        skip(
+          offer,
+          until
+            ? { reason: "unavailable", until }
+            : {
+                reason: "busy",
+                instances: offer.concurrency?.instances ?? 0,
+                free: Math.max(0, free(offer)),
+              },
+        );
+        continue;
+      }
       const tasks = eligible.slice(0, offer.tasks);
       const own = tasks.filter((task) => task.own).length;
-      if (own > places) continue;
+      if (own > places) {
+        skip(offer, { reason: "places", places });
+        continue;
+      }
       const counts = new Map<string, number>();
       for (const task of tasks) {
         if (!task.own) counts.set(task.repository, (counts.get(task.repository) ?? 0) + 1);
       }
-      const fits = [...counts].every(
-        ([repository, count]) => (used.get(repository) ?? 0) + count <= options.limit(repository),
+      const over = [...counts].find(
+        ([repository, count]) => (used.get(repository) ?? 0) + count > options.limit(repository),
       );
-      if (!fits) continue;
+      if (over) {
+        const [repository] = over;
+        const left = Math.max(0, options.limit(repository) - (used.get(repository) ?? 0));
+        skip(offer, { reason: "limit", repository, left });
+        continue;
+      }
       for (const task of tasks) taken.add(task);
       for (const [repository, count] of counts) {
         used.set(repository, (used.get(repository) ?? 0) + count);
       }
       places -= own;
       seated.set(offer.key, (seated.get(offer.key) ?? 0) + offer.tasks);
+      skipped.delete(offer.profile);
+      const passed = [...skipped.values()];
       batches.push({
         size: offer.tasks,
         key: offer.key,
         profile: offer.profile,
         pod: offer.pod,
         tasks: tasks.map(({ repository, number }) => ({ repository, number })),
+        ...(passed.length > 0 ? { skipped: passed } : {}),
       });
       break;
     }

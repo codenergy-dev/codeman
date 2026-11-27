@@ -62,6 +62,17 @@ After honoring its reservations (below), a `select` forms every batch that the b
    - A pod key whose provider had [no room](../inference/pods.md#no-room) in the last 15 minutes has only its live pods' room.
 5. **Documents.** Each batch on a pod gets `pools/{pool}/batches/{run}-{attempt}-{n}`: its count, settings key and profile, who formed it, `expiresAt` 30 minutes later, and each task as `started` (the forming repository's) or `reserved` (the others').
 
+`select`'s log says why each batch's first task passed over the profiles, or the top level, tried before its own: one line each, after the batch's "Formed batch" line on a pod, with the reason at the smallest count it tried. A larger count of the batch's own profile is not listed: a smaller batch is not a [fallback](../settings/profiles.md#fallback).
+
+| Reason | Line |
+| --- | --- |
+| No free seat | "acme/app#4 skipped profile `salad-vllm` at 1 task(s): its 1 instance(s) are busy (`concurrency`)." |
+| Some free seats, too few | "… at 2 task(s): its 1 instance(s) have 1 free seat(s), short of 2 (`concurrency`)." |
+| Set aside | "… at 1 task(s): its provider had no room for a pod, and is set aside until 2026-11-26T19:40:00.000Z." |
+| Too few ready tasks | "… at 3 task(s): 1 is ready." |
+| The run's cap | "… at 2 task(s): this run has 1 place(s) left (`max-tasks`)." |
+| Another repository's reserved tasks | "… at 2 task(s): acme/web may take 0 more task(s) in batches now." |
+
 A task that no offer completes waits, with the reason of the profile it prefers. Its panel says how many are ready, and where: "Waiting for 4 tasks ready for profile `parallel-tasks`; 3 are, in 2 repositories." A task whose batch would complete, but whose key has no free seat, waits for one: "Waiting for profile `parallel-tasks`: its one instance is busy, as many as its `concurrency` allows."
 
 ```mermaid
