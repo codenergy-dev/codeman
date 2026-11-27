@@ -36854,6 +36854,7 @@ async function superviseAgent(s) {
   let reason;
   let spent;
   let started = false;
+  let reserved = false;
   let run2 = { exitCode: 0, timedOut: false };
   const first = await s.watch.check();
   if (first?.kind === "wrap-up") {
@@ -36866,6 +36867,7 @@ ${noticed(s, first)}` : HARNESS_PROMPT;
     const main = await watched(s, prompt, false, left);
     started = true;
     run2 = main.run;
+    reserved = main.reserved;
     if (main.wrapUp) {
       reason = "budget";
       spent = main.wrapUp.spent.spent / main.wrapUp.spent.limit;
@@ -36876,7 +36878,7 @@ ${noticed(s, first)}` : HARNESS_PROMPT;
     if (await s.watch.refused()) {
       budget = "spent";
       s.log.warning("The run's budget is spent: its provider refuses its requests. No fix pass.");
-    } else if (left() >= FIX_MS) {
+    } else if (left() >= FIX_MS && !reserved) {
       const prompt = s.fixPrompt();
       if (prompt) {
         const fix = await watched(s, prompt, true, left);
@@ -36933,8 +36935,8 @@ async function watched(s, prompt, resume, left) {
       await stop();
     }
     const found = alarm;
-    if (!run2.interrupted || !found) return { run: run2 };
-    if (found.kind === "wrap-up") return { run: run2, wrapUp: found };
+    if (!run2.interrupted || !found) return { run: run2, reserved: found?.kind === "wrap-up" };
+    if (found.kind === "wrap-up") return { run: run2, wrapUp: found, reserved: true };
     next = { prompt: noticed(s, found), resume: true };
   }
 }

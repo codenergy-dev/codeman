@@ -278,3 +278,19 @@ test("a wrap-up that fails leaves the run as it was; a run stopped by its gatewa
     wrappedUp: false,
   });
 });
+
+test("an agent that ends as the reserve is reached gets no fix pass, and keeps its outcome", async () => {
+  const { supervised, calls } = supervision(
+    [
+      async ({ spend, interrupt }) => {
+        spend.value = 0.95;
+        // It ends on its own, as the watch sees the reserve.
+        while (!interrupt?.aborted) await new Promise((resolve) => setTimeout(resolve, 1));
+        return done;
+      },
+    ],
+    { fixPrompt: () => "FIX" },
+  );
+  assert.deepEqual(await superviseAgent(supervised), { run: done, wrappedUp: false });
+  assert.equal(calls.length, 1, "no fix pass on the reserve");
+});

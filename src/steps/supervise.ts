@@ -64,6 +64,8 @@ export async function superviseAgent(s: Supervision): Promise<Supervised> {
   let reason: WrapUp["reason"] | undefined;
   let spent: number | undefined;
   let started = false;
+  /** The reserve was reached as the agent ended on its own: its outcome stands, without a fix. */
+  let reserved = false;
   let run: AgentRun = { exitCode: 0, timedOut: false };
 
   // A pod's start counts against its run, so a run may begin past a threshold: the notice then
@@ -77,6 +79,7 @@ export async function superviseAgent(s: Supervision): Promise<Supervised> {
     const main = await watched(s, prompt, false, left);
     started = true;
     run = main.run;
+    reserved = main.reserved;
     if (main.wrapUp) {
       reason = "budget";
       spent = main.wrapUp.spent.spent / main.wrapUp.spent.limit;
@@ -88,7 +91,7 @@ export async function superviseAgent(s: Supervision): Promise<Supervised> {
     if (await s.watch.refused()) {
       budget = "spent";
       s.log.warning("The run's budget is spent: its provider refuses its requests. No fix pass.");
-    } else if (left() >= FIX_MS) {
+    } else if (left() >= FIX_MS && !reserved) {
       // Once, while time is left: an output Codeman would reject or cut, and the changes it would
       // drop, go back to the agent.
       const prompt = s.fixPrompt();
@@ -146,7 +149,7 @@ async function watched(
   prompt: string,
   resume: boolean,
   left: () => number,
-): Promise<{ run: AgentRun; wrapUp?: Extract<Alarm, { kind: "wrap-up" }> }> {
+): Promise<{ run: AgentRun; wrapUp?: Extract<Alarm, { kind: "wrap-up" }>; reserved: boolean }> {
   let next = { prompt, resume };
   for (;;) {
     const interrupt = new AbortController();
@@ -162,8 +165,8 @@ async function watched(
       await stop();
     }
     const found = alarm as Alarm | undefined;
-    if (!run.interrupted || !found) return { run };
-    if (found.kind === "wrap-up") return { run, wrapUp: found };
+    if (!run.interrupted || !found) return { run, reserved: found?.kind === "wrap-up" };
+    if (found.kind === "wrap-up") return { run, wrapUp: found, reserved: true };
     next = { prompt: noticed(s, found), resume: true };
   }
 }
