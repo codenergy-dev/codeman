@@ -33181,7 +33181,7 @@ function status(error3) {
 }
 
 // src/steps/agent.ts
-import { existsSync as existsSync2, lstatSync as lstatSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync5, rmSync as rmSync5, writeFileSync as writeFileSync7 } from "node:fs";
+import { existsSync as existsSync3, lstatSync as lstatSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync5, rmSync as rmSync5, writeFileSync as writeFileSync7 } from "node:fs";
 import { join as join8 } from "node:path";
 
 // src/attachments.ts
@@ -34066,7 +34066,7 @@ function capitalized(text2) {
 
 // src/collect.ts
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { lstatSync as lstatSync2, mkdirSync as mkdirSync4, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { existsSync as existsSync2, lstatSync as lstatSync2, mkdirSync as mkdirSync4, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { join as join5 } from "node:path";
 function parseStatus(output) {
   const changes = [];
@@ -36692,13 +36692,13 @@ function readAgentOutput(runtime2, source) {
 function repositoryRules(workspace) {
   for (const name of ["AGENTS.md", "CLAUDE.md"]) {
     const file = join8(workspace, name);
-    if (existsSync2(file) && lstatSync3(file).isFile()) return readFileSync5(file, "utf8");
+    if (existsSync3(file) && lstatSync3(file).isFile()) return readFileSync5(file, "utf8");
   }
   return void 0;
 }
 
 // src/steps/apply.ts
-import { existsSync as existsSync3, lstatSync as lstatSync4, mkdirSync as mkdirSync7, readFileSync as readFileSync6, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync4, lstatSync as lstatSync4, mkdirSync as mkdirSync7, readFileSync as readFileSync6, writeFileSync as writeFileSync8 } from "node:fs";
 import { join as join9 } from "node:path";
 
 // src/inference/spend.ts
@@ -37493,7 +37493,7 @@ async function applyPlan(task, io) {
   const plan = decodeText(readFileSync6(planFile));
   if (plan === void 0) return blocked(io, task, `${task.planPath} is not UTF-8 text.`);
   const outputFile = join9(dir, "output.json");
-  if (!existsSync3(outputFile)) return blocked(io, task, "The agent did not write output.json.");
+  if (!existsSync4(outputFile)) return blocked(io, task, "The agent did not write output.json.");
   const output = parsePlanOutput(
     readFileSync6(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
     outputLimits(task.settings),
@@ -37553,7 +37553,7 @@ async function applyStage(task, io) {
   }
   const warnings = checked2.value.dropped.map(({ path, reason: reason2 }) => t.droppedChange(path, reason2));
   const outputFile = join9(dir, "output.json");
-  const output = existsSync3(outputFile) ? parseStageOutput(
+  const output = existsSync4(outputFile) ? parseStageOutput(
     readFileSync6(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
     stage,
     outputLimits(task.settings),
@@ -37846,7 +37846,7 @@ async function applyRoute(task, io) {
     );
   };
   const outputFile = join9(io.resultDir, "output.json");
-  if (io.jobs.agentJob !== "success" || !existsSync3(outputFile)) {
+  if (io.jobs.agentJob !== "success" || !existsSync4(outputFile)) {
     return fallback("The routing agent did not finish, or wrote no output.json.");
   }
   const output = parseRouteOutput(

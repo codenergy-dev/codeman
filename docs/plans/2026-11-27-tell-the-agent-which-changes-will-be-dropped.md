@@ -1,7 +1,7 @@
 ---
-status: pending
+status: in progress
 created_at: 2026-11-27T16:25:00-03:00
-updated_at: 2026-11-27T17:10:00-03:00
+updated_at: 2026-11-27T18:00:00-03:00
 commit: 7cffbde
 ---
 
