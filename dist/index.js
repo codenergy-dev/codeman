@@ -34701,7 +34701,7 @@ function outputLimits(settings) {
   };
 }
 function cutText(cut) {
-  return `${cut.field} has ${cut.length} characters; the limit is ${cut.limit}.`;
+  return `${cut.field} has ${cut.length} characters; the target is ${cut.limit}.`;
 }
 function parsePlanOutput(text2, limits, firstId = 1) {
   let data;
@@ -34862,7 +34862,7 @@ function parseDecisions(value, limits, cuts, firstId = 1) {
   if (total > DECISIONS_TOTAL * MARGIN) {
     return {
       ok: false,
-      error: `decisions have ${total} characters in total; the limit is ${DECISIONS_TOTAL}.`
+      error: `decisions have ${total} characters in total; the target is ${DECISIONS_TOTAL}.`
     };
   }
   return { ok: true, value: decisions };
@@ -35967,7 +35967,7 @@ function fixPrompt(problems) {
 
 ${problems.map((problem2) => `- ${problem2}`).join("\n")}
 
-Rewrite ${OUTPUT_FILE} so that it follows the shape and the limits in ${TASK_FILE}. Keep its content, shortened where it is too long. Change no other file.`;
+Rewrite ${OUTPUT_FILE} so that it follows the shape and the limits in ${TASK_FILE}. Shorten each text that is too long to about its target. Keep the rest of its content. Change no other file.`;
 }
 var WRAP_UP_OPENING = "The agent that worked on this task ran out of time.";
 function wrapUpPrompt(task, minutes, wrapUpMinutes) {
@@ -36018,9 +36018,10 @@ function planLanguage(task) {
   const name = fixed ? languageName(task.settings.language) : "";
   return fixed ? `Write \`summary\` and the decisions in \`${OUTPUT_FILE}\` in ${name}: Codeman shows them to the maintainers. Set \`language\` to \`${task.settings.language}\`.` : `Codeman talks to the maintainers in the language of the conversation: the issue's title and body and the maintainer comments. Set \`language\` to its BCP 47 tag, such as \`pt-BR\` or \`en\`, and write \`summary\` and the decisions in \`${OUTPUT_FILE}\` in it. The plan file follows the rules for documentation instead.`;
 }
+var TARGETS = `These sizes are targets, not hard limits: do not count characters, and do not rewrite \`${OUTPUT_FILE}\` only to shorten a text. If one is far too long, Codeman asks you to shorten it.`;
 function limitsText(limits, stage) {
   const texts = stage === void 0 ? `\`summary\` up to ${limits.summary}` : `\`summary\` and \`reason\` up to ${limits.summary} each, \`commitMessage\` up to ${COMMIT_MESSAGE}`;
-  return `Limits, in characters: ${texts}; each decision's \`title\` up to ${limits.title} and \`question\` up to ${limits.question}; each option's \`label\` up to ${limits.label}, and all decisions together up to ${DECISIONS_TOTAL}. At most ${limits.decisions} decisions, with 2 to ${limits.options} options each. Keep each label to a short phrase: the context and each option's trade-offs belong in the question.`;
+  return `Aim for these sizes, in characters: ${texts}; each decision's \`title\` up to ${limits.title} and \`question\` up to ${limits.question}; each option's \`label\` up to ${limits.label}, and all decisions together up to ${DECISIONS_TOTAL}. ${TARGETS} Limits: at most ${limits.decisions} decisions, with 2 to ${limits.options} options each. Keep each label to a short phrase: the context and each option's trade-offs belong in the question.`;
 }
 function outputLanguage(task) {
   const tag = taskLanguage(task.settings.language, task.record?.language);
@@ -36165,7 +36166,7 @@ ${TRIGGERS[trigger]}
 
    Every routed stage appears once, in \`route\` or in \`skipped\`, and \`route\` ends with \`review\`.
 
-   Limits, in characters: \`summary\`, each \`brief\` and each \`reason\` up to ${limits.summary} each.
+   Aim for these sizes, in characters: \`summary\`, each \`brief\` and each \`reason\` up to ${limits.summary} each. ${TARGETS}
 6. Write \`summary\`, the briefs and the reasons in ${languageName(tag)} (\`${tag}\`): Codeman shows them to the maintainers.
 
 ${issueSection(task, quote)}
