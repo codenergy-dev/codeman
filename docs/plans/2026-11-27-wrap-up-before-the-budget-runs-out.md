@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-11-27T15:05:00-03:00
-updated_at: 2026-11-27T18:20:00-03:00
+updated_at: 2026-11-27T18:30:00-03:00
 commit: 7cffbde
 ---
 
@@ -101,6 +101,7 @@ A review run on a pod had US$ 0.67 left of its task's budget.
    Tests in `src/steps/agent.test.ts` (new) or `src/steps/flow.test.ts`. Done when they pass.
    - **Notice and wrap-up done on 2026-11-27,** in `4538115`. `superviseAgent` in `src/steps/supervise.ts` runs the harness, the notice, the fix pass and the wrap-up; its tests, with a fake harness and a real `Watch`, are in `src/steps/supervise.test.ts`, as the job's own steps need the sandbox. `runAsAgent` takes an `interrupt` signal, and `Harness.resumes` says whether a harness continues a stopped session (OpenCode does, step 1).
    - **Design choices.** The watch checks at once, then every 30 seconds. A run already past the notice when the agent starts gets it with its first prompt instead of an interruption, and one already at the reserve goes straight to a wrap-up in a new session. Planning and routing get the notice but no wrap-up, so their reserve does not apply, nor does it with `wrap-up-minutes: 0`. A notice during the fix pass is given the same way. A fix pass that reaches the reserve goes to the wrap-up; one that fails keeps the first outcome, as before.
+   - **Fixed in `2022adc`:** a reserve the watch sees just as the agent ends on its own skips the fix pass, and the agent's outcome stands.
    - **Design choice: a harness that cannot resume.** It gets no notice, since stopping it would lose its session. At the reserve, it is stopped and wrapped up in a new session, which reads the task file, as the time's wrap-up did before.
    - **Design choice: the wrap-up's time.** A budget wrap-up gets `wrap-up-minutes`, like a time wrap-up. It starts within `agent-minutes`, so the `agent` job's timeout, `agent-minutes` plus `wrap-up-minutes` plus 10, still covers it, and the templates do not change.
    - **Review's `partial` done on 2026-11-27,** in `ffb942f`. Review now gets the wrap-up, whose prompt asks for `changes` with what it found, else `partial` with what it checked. `apply` keeps review's `partial` summary as the record's `handoff`, the notes of the next review run, and the task stays in review, as an unfinished run in a row. Review's wrap-up status stands: unlike the other stages', it is not read as out of time.
@@ -119,7 +120,7 @@ A review run on a pod had US$ 0.67 left of its task's budget.
    - **Design choice: the provisional output.** Only the routed stages are asked for one: `apply` reads a planning or routing output only from a run that finished, so theirs would never be used. Planning and routing get the deadline and the sentence on the notice, which asks them to write their output as it is.
    - Review gets its own rule for small steps: it adds what it checked and found to its output as it goes.
 7. **Docs.** `docs/runs/agent.md` (time limit, wrap-up, fix pass), `docs/settings/reference.md` (agent time), `docs/budget/budget.md`, `docs/tasks/stages.md` for review's `partial`, and an entry in `docs/installation/upgrading.md` if the templates change. Done when `npm run check` passes.
-   - **Done on 2026-11-27,** with each change and in the commit "Document how a run wraps up before its budget runs out". `docs/runs/agent.md` gains the watch and the notice, and its wrap-up covers the budget and review; `docs/budget/budget.md` a section on a run whose budget runs low; `docs/inference/self-hosted.md` the gateway's `GET /run`; `docs/security/secrets.md` the step's use of the run's credential; `docs/tasks/stages.md` review's `partial`, small steps and the provisional output.
+   - **Done on 2026-11-27,** with each change and in `78029ae`. `docs/runs/agent.md` gains the watch and the notice, and its wrap-up covers the budget and review; `docs/budget/budget.md` a section on a run whose budget runs low; `docs/inference/self-hosted.md` the gateway's `GET /run`; `docs/security/secrets.md` the step's use of the run's credential; `docs/tasks/stages.md` review's `partial`, small steps and the provisional output.
    - The templates do not change, so the template version stays. `docs/installation/upgrading.md` still gets an entry, "Runs wrap up before their budget runs out", as runs now end at the reserve and review has a new status.
 8. **Check on a real run.** The responsible person runs a task with a small `task-budget` on a pod and on OpenRouter. Done when both runs show the notice, the wrap-up and a committed `partial`.
    - **Left to the responsible person.** Also the E2E workflow (`check: suite`) with the scenarios below, which this plan changed or added and no one has run:

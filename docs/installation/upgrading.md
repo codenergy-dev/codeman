@@ -87,7 +87,7 @@ flowchart TD
 | 2026-11-25 | [Runner label moved to Ubuntu 26.04](#runner-label-moved-to-ubuntu-2604) | `2a7af34` | Every installation | Change `runs-on` to `ubuntu-26.04`, or copy both templates | No |
 | 2026-11-26 | [Attachments reach the agent](#attachments-reach-the-agent) | `6b20bf5` | Every installation | Copy both templates | Yes: template version 4 |
 | 2026-11-26 | [Release assets reach the agent](#release-assets-reach-the-agent) | `50c20d2` | Private repositories whose issues attach files | Give such files through a release | No |
-| 2026-11-27 | [Runs wrap up before their budget runs out](#runs-wrap-up-before-their-budget-runs-out) | `6f8e966` to `6d764c8` | Every installation | None, or set `budget-reserve` | No |
+| 2026-11-27 | [Runs wrap up before their budget runs out](#runs-wrap-up-before-their-budget-runs-out) | `6f8e966` to `2022adc` | Every installation | None, or set `budget-reserve` | No |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -271,7 +271,7 @@ When the first profile is busy, the next ready task's run log says "Profile `<ne
 
 ### Runs wrap up before their budget runs out
 
-- **Since:** 2026-11-27, `6f8e966` to `6d764c8` ([plan to wrap up before the budget runs out](../plans/2026-11-27-wrap-up-before-the-budget-runs-out.md)).
+- **Since:** 2026-11-27, `6f8e966` to `2022adc` ([plan to wrap up before the budget runs out](../plans/2026-11-27-wrap-up-before-the-budget-runs-out.md)).
 - **Who is affected:** every installation.
 - **Breaking:** no. Settings and workflow files need no change, and the template version stays.
 
