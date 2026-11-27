@@ -5,9 +5,11 @@
 # Reference: https://github.com/codenergy-dev/codeman/blob/main/docs/settings/reference.md
 
 # How long an agent run has, in minutes (5 to 300), and the wrap-up after one that ran out of
-# time (0, which turns it off, or 2 to 30). A profile may set its own.
+# time or budget (0, which turns it off, or 2 to 30). The percent of a run's budget held back for
+# its wrap-up (0, which turns it off, or 1 to 50). A profile may set its own.
 # agent-minutes: 50
 # wrap-up-minutes: 10
+# budget-reserve: 10
 
 # How many instances of a profile, or of the top level, run at once (1 to 10): pods on
 # runpod-pod, batches of runs on the other providers. Tasks beyond them wait for a seat. A profile

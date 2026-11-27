@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-27T15:05:00-03:00
-updated_at: 2026-11-27T16:10:00-03:00
+updated_at: 2026-11-27T16:20:00-03:00
 commit: 7cffbde
 ---
 
@@ -85,6 +85,7 @@ A review run on a pod had US$ 0.67 left of its task's budget.
 
    Tests with fake clocks and fakes of both sources. Done when they pass.
 3. **The setting.** Failing tests in `src/settings.test.ts` for decision 1: default, bounds, 0 and where it may be set. Then `src/settings.ts` and `templates/settings.yml`. Done when the tests pass.
+   - **Done on 2026-11-27,** in the commit "Add the budget-reserve setting". `budget-reserve` takes the bounds of `LIMIT_BOUNDS` (1 to 50) and 0 as in `ZERO_MEANS`, and joins `PROFILE_RUNS`, so the settings files, the organization's settings and a profile set it, as `wrap-up-minutes`. Neither a command nor a workflow input sets it. `templates/settings.yml` only gains a commented line, so the template version stays.
 4. **Notice and wrap-up.** Following decisions 2 to 4:
    - At the notice threshold, the agent job interrupts the harness and resumes the session with the notice.
    - At the reserve, it interrupts it and resumes with the wrap-up prompt, adapted to say why: time or budget.

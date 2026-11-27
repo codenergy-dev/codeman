@@ -149,9 +149,10 @@ See [attachments](../tasks/attachments.md).
 | Setting | Type | Default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
 | `agent-minutes` | Whole number, minutes | `50` | 5 to 300 | How long an agent run has before Codeman stops it |
-| `wrap-up-minutes` | Whole number, minutes | `10` | `0`, or 2 to 30 | How long the wrap-up after a run that ran out of time has. `0` turns it off |
+| `wrap-up-minutes` | Whole number, minutes | `10` | `0`, or 2 to 30 | How long the [wrap-up](../runs/agent.md#wrap-up) of a run that ran out of time or budget has. `0` turns it off |
+| `budget-reserve` | Whole number, percent | `10` | `0`, or 1 to 50 | The part of the run's limit held back for its wrap-up: at `100 - budget-reserve` percent spent, Codeman stops the agent and wraps up. `0` turns it off |
 
-- Both may be set at the top level and in a [profile](profiles.md), so a slower model gets more time.
+- All three may be set at the top level and in a [profile](profiles.md), so a slower model gets more time.
 - The `agent` job's timeout is their sum plus 10 minutes, 340 at most, within GitHub's 360. The run's [budget reservation](../budget/budget.md#reservations) lasts an hour more.
 - See [time limit](../runs/agent.md#time-limit).
 
@@ -196,7 +197,7 @@ These limits are what the agent is told: the characters as targets, the decision
 | `monthly-budget` | Yes | Yes | Error | Yes | No |
 | `organization-monthly-budget`, `pool` | Yes | Error | Error | No | No |
 | `language` | Yes | Yes | Error | No | Yes |
-| `agent-minutes`, `wrap-up-minutes`, `concurrency` | Yes | Yes | Yes | No | No |
+| `agent-minutes`, `wrap-up-minutes`, `budget-reserve`, `concurrency` | Yes | Yes | Yes | No | No |
 | `max-files`, `max-file-bytes`, the attachment limits, the agent output limits | Yes | Yes | Error | No | No |
 
 - **Error:** setting it there stops the run with an error.

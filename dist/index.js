@@ -22056,6 +22056,7 @@ var DEFAULTS = {
   "max-extracted-files": 1e3,
   "agent-minutes": 50,
   "wrap-up-minutes": 10,
+  "budget-reserve": 10,
   concurrency: 1,
   language: "auto",
   provider: "openrouter"
@@ -22075,6 +22076,7 @@ var LIMIT_BOUNDS = {
   "max-extracted-files": { min: 1, max: 1e4 },
   "agent-minutes": { min: 5, max: 300 },
   "wrap-up-minutes": { min: 2, max: 30 },
+  "budget-reserve": { min: 1, max: 50 },
   concurrency: { min: 1, max: MAX_TASKS }
 };
 var MAX_JOB_MINUTES = 360;
@@ -22127,6 +22129,7 @@ var NAMES = [
   "max-extracted-files",
   "agent-minutes",
   "wrap-up-minutes",
+  "budget-reserve",
   "concurrency",
   "language",
   "provider",
@@ -22196,6 +22199,7 @@ function parseSetting(name, text2) {
 }
 var ZERO_MEANS = {
   "wrap-up-minutes": "turns the wrap-up off",
+  "budget-reserve": "turns the reserve off",
   "max-attachments": "turns downloads off",
   "max-extracted-bytes": "turns extraction off"
 };
@@ -22208,6 +22212,7 @@ var PROFILE_SETTINGS = [
 var PROFILE_RUNS = [
   "agent-minutes",
   "wrap-up-minutes",
+  "budget-reserve",
   "concurrency"
 ];
 var PROVIDER_KEYS = [...PROVIDER_SETTINGS, ...PROVIDER_BLOCKS];

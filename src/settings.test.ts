@@ -214,6 +214,44 @@ test("the agent's times: defaults, bounds, a profile's own, and one job's limit"
   assert.ok(agentJobMinutes(longest) <= MAX_JOB_MINUTES);
 });
 
+test("the budget reserve: a percentage, 10 by default, 0 turns it off, and a profile's own", () => {
+  const top = resolveSettings({ model: "a/b" });
+  assert.ok(top.ok && top.value["budget-reserve"] === 10);
+  assert.deepEqual(parseSetting("budget-reserve", "0"), { ok: true, value: 0 });
+  assert.deepEqual(parseSetting("budget-reserve", "50"), { ok: true, value: 50 });
+  assert.deepEqual(parseSetting("budget-reserve", "51"), {
+    ok: false,
+    error: "`budget-reserve` must be 0, which turns the reserve off, or from 1 to 50.",
+  });
+  for (const text of ["-1", "12.5"]) {
+    assert.deepEqual(parseSetting("budget-reserve", text), {
+      ok: false,
+      error: "`budget-reserve` must be a positive whole number.",
+    });
+  }
+  assert.ok(!TASK_SETTINGS.has("budget-reserve"), "not a command");
+  assert.ok(!INPUT_SETTINGS.includes("budget-reserve"), "not a workflow input");
+
+  const organization = parseSettings("budget-reserve: 20", SHARED_SETTINGS);
+  assert.deepEqual(organization, { ok: true, value: { "budget-reserve": 20 } });
+  const parsed = parseSettings(
+    [
+      "model: a/b",
+      "budget-reserve: 15",
+      "profiles:",
+      "  - name: pod",
+      "    stages: [code]",
+      "    budget-reserve: 0",
+    ].join("\n"),
+  );
+  assert.ok(parsed.ok);
+  if (!parsed.ok) return;
+  const code = resolveRun([{}, {}, parsed.value], { stage: "code", tasks: 1 });
+  assert.ok(code.ok && code.value.settings["budget-reserve"] === 0);
+  const plan = resolveRun([{}, {}, parsed.value], { stage: "plan", tasks: 1 });
+  assert.ok(plan.ok && plan.value.settings["budget-reserve"] === 15);
+});
+
 test("concurrency: 1 by default, from 1 to 10, inherited by profiles, and no task's to change", () => {
   const top = resolveSettings({ model: "a/b" });
   assert.ok(top.ok && top.value.concurrency === 1);
@@ -812,7 +850,7 @@ test("rejects malformed profiles, naming the line", () => {
     ["profiles:\n  - model: a/b", "line 2: a profile needs a `name`."],
     [
       "profiles:\n  - name: a\n    task-budget: 5",
-      "line 3: a profile cannot set `task-budget`; it sets only `provider`, `model`, `engine`, `gpu`, `endpoint`, `pod-reuse`, `hosts`, `priority`, `ollama`, `vllm`, `agent-minutes`, `wrap-up-minutes`, `concurrency`.",
+      "line 3: a profile cannot set `task-budget`; it sets only `provider`, `model`, `engine`, `gpu`, `endpoint`, `pod-reuse`, `hosts`, `priority`, `ollama`, `vllm`, `agent-minutes`, `wrap-up-minutes`, `budget-reserve`, `concurrency`.",
     ],
     ["profiles:\n  - name: a\n    secret: x", "line 3: unknown setting `secret`."],
     ["profiles:\n  - name: a\n    provider: spot", "line 3: `provider` must be one of"],
