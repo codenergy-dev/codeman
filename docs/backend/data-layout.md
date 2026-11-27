@@ -153,7 +153,8 @@ The `resolution` of a pod's document records, for audits, what its [bootstrap](.
 
 | Field | Ollama | vLLM |
 | --- | --- | --- |
-| `image`, `model`, `gpuType`, `contextLength`, `modelContextLength`, `pod` (the pod that searched), `recordedAt` | Yes | Yes |
+| `image`, `model`, `gpuType`, `contextLength`, `pod` (the pod that searched), `recordedAt` | Yes | Yes |
+| `modelContextLength` | The model's own context, from Ollama | The model's own context, from vLLM's auto-fit; a search that started from the cache keeps the record's |
 | `digest` | The model's, from Ollama | No |
 | `ollama` | The variables, without `OLLAMA_CONTEXT_LENGTH` | No |
 | `parallel` | The requests Ollama serves at once | No |

@@ -1613,6 +1613,39 @@ test("vLLM's cache of fits: written after the creator's search, read into the ne
   assert.equal((await store.query(LAYOUT.contexts())).length, 1);
 });
 
+test("a vLLM search from the cache keeps the model's own context the record had", async () => {
+  const { gpu, gateways, store, open } = vllmSetup();
+  await open("7", "300", onVllm);
+  const values = { "kv-cache-dtype": "fp8", "max-num-seqs": "4", "tool-call-parser": "qwen3_xml" };
+  const path = LAYOUT.context(
+    fitKey({ ...settings, ...onVllm, image: VLLM_IMAGE, ollama: {}, vllm: values }),
+  );
+  gpu.setStatus("pod1", "terminated");
+  // The cached start held too few requests, so the gateway restarted vLLM with a smaller context:
+  // a search, without the auto-fit that tells the model's own context.
+  gateways.adjustFit = (fit) => ({
+    ...fit,
+    contextLength: 129600,
+    modelContextLength: undefined,
+    source: "search",
+    loads: 2,
+  });
+  await open("8", "301", onVllm);
+  const fields = (await store.get(path))?.fields;
+  assert.equal(fields?.contextLength, 129600);
+  assert.equal(fields?.pod, "pod2");
+  assert.equal(fields?.modelContextLength, 262144, "kept from the record before it");
+
+  // A record without it, from before, gives none.
+  const { modelContextLength: _own, ...older } = fields ?? {};
+  await store.write([{ op: "set", path, fields: { ...older, pod: "pod0" } }]);
+  gpu.setStatus("pod2", "terminated");
+  await open("9", "302", onVllm);
+  const after = (await store.get(path))?.fields;
+  assert.equal(after?.pod, "pod3");
+  assert.equal(after?.modelContextLength, undefined);
+});
+
 test("a vLLM pod whose gateway does not report vLLM's settings and fit fails the run", async () => {
   // Not Codeman's gateway: it answers as one that knows nothing of vLLM.
   const hub: ModelHub = {

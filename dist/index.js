@@ -26911,11 +26911,13 @@ var PodInference = class {
     const values = Object.fromEntries(
       Object.entries(this.#settings.vllm ?? {}).filter(([key]) => key !== "max-model-len")
     );
+    const path = LAYOUT.context(fitKey(this.#settings));
     try {
+      const theirs2 = fit.modelContextLength ?? await this.#recordedModelContext(path).catch(() => void 0);
       await this.#options.store.write([
         {
           op: "set",
-          path: LAYOUT.context(fitKey(this.#settings)),
+          path,
           fields: {
             engine: "vllm",
             image,
@@ -26923,7 +26925,7 @@ var PodInference = class {
             gpuType,
             vllm: values,
             contextLength: fit.contextLength,
-            ...fit.modelContextLength ? { modelContextLength: fit.modelContextLength } : {},
+            ...theirs2 ? { modelContextLength: theirs2 } : {},
             parallel: fit.parallel,
             concurrency: fit.concurrency,
             cacheTokens: fit.cacheTokens,
@@ -26938,6 +26940,11 @@ var PodInference = class {
         `Could not record the fit in the cache of fits (${error3 instanceof Error ? error3.message : error3}); the next pod fits it again.`
       );
     }
+  }
+  /** The model's own context that a record of the cache of fits holds; undefined without one. */
+  async #recordedModelContext(path) {
+    const value = (await this.#options.store.get(path))?.fields.modelContextLength;
+    return Number.isSafeInteger(value) && value > 0 ? value : void 0;
   }
   /**
    * The context that fitted these settings before, from the cache of fits, with its model's

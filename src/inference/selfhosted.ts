@@ -1414,11 +1414,16 @@ export class PodInference implements InferenceProvider {
     const values = Object.fromEntries(
       Object.entries(this.#settings.vllm ?? {}).filter(([key]) => key !== "max-model-len"),
     );
+    const path = LAYOUT.context(fitKey(this.#settings));
     try {
+      // A search that started from the cache has no auto-fit to tell the model's own context:
+      // the record before it does, for the same model.
+      const theirs =
+        fit.modelContextLength ?? (await this.#recordedModelContext(path).catch(() => undefined));
       await this.#options.store.write([
         {
           op: "set",
-          path: LAYOUT.context(fitKey(this.#settings)),
+          path,
           fields: {
             engine: "vllm",
             image,
@@ -1426,7 +1431,7 @@ export class PodInference implements InferenceProvider {
             gpuType,
             vllm: values,
             contextLength: fit.contextLength,
-            ...(fit.modelContextLength ? { modelContextLength: fit.modelContextLength } : {}),
+            ...(theirs ? { modelContextLength: theirs } : {}),
             parallel: fit.parallel,
             concurrency: fit.concurrency,
             cacheTokens: fit.cacheTokens,
@@ -1441,6 +1446,12 @@ export class PodInference implements InferenceProvider {
         `Could not record the fit in the cache of fits (${error instanceof Error ? error.message : error}); the next pod fits it again.`,
       );
     }
+  }
+
+  /** The model's own context that a record of the cache of fits holds; undefined without one. */
+  async #recordedModelContext(path: string): Promise<number | undefined> {
+    const value = (await this.#options.store.get(path))?.fields.modelContextLength;
+    return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : undefined;
   }
 
   /**

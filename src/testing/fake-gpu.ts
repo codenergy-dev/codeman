@@ -215,6 +215,11 @@ export class FakeGateways {
   readonly gpu: FakeGpu;
   readonly states = new Map<string, FakeGatewayState>();
   readonly calls: string[] = [];
+  /**
+   * For tests: changes how a pod's gateway reports its fit, such as a cached start that restarted
+   * and so searched.
+   */
+  adjustFit?: (fit: FitReport | VllmFitReport, pod: Pod) => FitReport | VllmFitReport;
   readonly #real: boolean;
   readonly #gateways = new Map<string, { gateway: Gateway; url: string; server: Server }>();
 
@@ -248,7 +253,8 @@ export class FakeGateways {
       if (ollama.ok) gateway.ollama = ollama.value;
       const vllm = parseVllmSettings(pod.env.CODEMAN_VLLM);
       if (pod.env.CODEMAN_ENGINE === "vllm" && vllm.ok) gateway.vllm = vllm.value;
-      gateway.fit = gateway.vllm ? fakeVllmFit(gateway.vllm, pod) : fakeFit(gateway.ollama, pod);
+      const fit = gateway.vllm ? fakeVllmFit(gateway.vllm, pod) : fakeFit(gateway.ollama, pod);
+      gateway.fit = this.adjustFit ? this.adjustFit(fit, pod) : fit;
       gateway.contextLength = gateway.fit.contextLength;
       const { server, url } = await gateway.listen();
       served = { gateway, url, server };

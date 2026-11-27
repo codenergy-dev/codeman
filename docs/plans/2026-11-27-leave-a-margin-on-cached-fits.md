@@ -1,7 +1,7 @@
 ---
-status: pending
+status: in progress
 created_at: 2026-11-27T16:05:00-03:00
-updated_at: 2026-11-27T17:10:00-03:00
+updated_at: 2026-11-27T19:55:00-03:00
 commit: 7cffbde
 ---
 
@@ -28,6 +28,15 @@ A pod that starts from the [cache of fits](../settings/pod-engines.md#the-cache-
 | The second, on another host, from the cache | 131200, then 129600 | 130950 tokens at 131200: 0.998 requests | 2 | 21.7 minutes |
 
 The Salad Ollama pods' cached 262144 tokens was the model's own context, with memory to spare, and served at once.
+
+### What the code does today (read on 2026-11-27)
+
+- **Two readers.** `open-key` reads the cache in `#cachedContext` for vLLM and in `#cachedFit` for Ollama (`src/inference/selfhosted.ts`). The margin applies in both.
+- **The record.** Both engines already record `modelContextLength` when the gateway's report has it: Ollama's always does (`/api/show`), vLLM's only after an auto-fit, whose lines say it. A vLLM pod that starts from the cache and then restarts with a smaller context reports a search without it, as the second Salad pod of the live test did, and its record loses the model's own context.
+- **vLLM's gateway** starts with the cached context as it is given, whatever the number, and restarts with a smaller one only when its K/V cache holds fewer than `max-num-seqs` requests of it (`prepareVllm` in `src/gateway/vllm.ts`).
+- **Ollama's gateway** tries the cached context as it is given when the digest matches and it is not above the model's own, before any multiple of 4096 (`searchContext` in `src/gateway/fit.ts`). It reports `cache` when that first load fits, and searches the multiples below it otherwise.
+- **No compounding.** A cached start that serves writes nothing, so the record keeps the context found by the search, and the next pod starts again from it less the margin. Only a start whose reduced context still does not serve searches and records what it found, which the next pod then reduces.
+- **No gateway change.** Both gateways take a reduced `CODEMAN_FIT` as it is, so the pods' images and gateways stay as they are.
 
 ## Decisions
 
@@ -57,9 +66,10 @@ The Salad Ollama pods' cached 262144 tokens was the model's own context, with me
 
 ## Steps
 
-1. **The cache's record.** Failing tests in `src/inference/selfhosted.test.ts`: a search records the model's own context with the fit, and an older record without it counts as bounded. Then `#reportFit`, and `docs/backend/data-layout.md`. Done when the tests pass.
+1. **The cache's record.** Failing tests in `src/inference/selfhosted.test.ts`: a search records the model's own context with the fit, and a vLLM search that started from the cache, which does not tell it, keeps the one the record had. Then `#reportVllm` (`#reportFit` already records Ollama's), and `docs/backend/data-layout.md`. Done when the tests pass.
+   - **Done on 2026-11-27.** `#reportVllm` keeps the record's `modelContextLength` when the gateway's report has none, which only a vLLM search that started from the cache lacks; a record without it gives none. The test gateways (`FakeGateways.adjustFit` in `src/testing/fake-gpu.ts`) can now report such a search. `docs/backend/data-layout.md` says where each engine's model context comes from.
 2. **The setting.** Failing tests in `src/settings.test.ts` for decision 1: default, bounds, 0, the providers that accept it, and where it may be set. Then `src/settings.ts`, the pod hash of decision 5, and `templates/settings.yml`. Done when the tests pass.
-3. **The margin.** Failing tests for decisions 2 to 4: a bounded vLLM fit of 131200 with a 10% margin gives 117760; an Ollama fit at the model's own context is unchanged; a margin that would go below 64000 stops at it. Then `#cachedFit`. Done when the tests pass.
+3. **The margin.** Failing tests for decisions 2 to 4: a bounded vLLM fit of 131200 with a 10% margin gives 117760; an Ollama fit at the model's own context is unchanged; a margin that would go below 64000 stops at it. An older record without the model's own context counts as bounded. Then `#cachedContext` (vLLM) and `#cachedFit` (Ollama). Done when the tests pass.
 4. **Logs.** `open-key` says, for example: "The cache of fits gives these settings a context of 131200 tokens; with the margin of 10% (`fit-margin`), the pod starts with 117760." Done when tested.
 5. **Docs.** `docs/settings/pod-engines.md` (the cache of fits), `docs/settings/vllm.md` and `docs/settings/ollama.md` (memory), `docs/settings/providers.md` and `docs/settings/reference.md`. Done when `npm run check` passes.
 6. **Check on real pods.** The responsible person starts two Salad vLLM pods of the same settings. Done when the second serves from the cache in one start.
