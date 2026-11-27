@@ -219,6 +219,8 @@ export interface Messages {
   outOfTime: string;
   outOfTimeWrappedUp: string;
   partial: string;
+  /** Review's `partial`: it did not finish, and its next run starts from its notes. */
+  reviewPartial: string;
   maxRuns(stage: RoutedStage, runs: number, max: number): string;
   stageNeedsMaintainer(stage: RoutedStage): string;
   agentReports(reason: string): string;

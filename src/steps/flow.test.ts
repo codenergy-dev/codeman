@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import type { Change, Manifest } from "../collect.ts";
+import { GITHUB } from "../platform/github/conventions.ts";
+import { stagePrompt } from "../prompt.ts";
 import { decodeStatus, encodeStatus, isStatusComment } from "../record.ts";
 import { ROUTED_STAGES, type RoutedStage } from "../stages.ts";
 import { isRunComment } from "../status.ts";
@@ -35,7 +37,7 @@ async function selectStep(platform: FakePlatform): Promise<FakeRuntime> {
 function agentResult(
   files: Record<string, string | null>,
   output: unknown,
-  run: Pick<Manifest, "timedOut" | "wrappedUp" | "attachments"> = { timedOut: false },
+  run: Pick<Manifest, "timedOut" | "wrappedUp" | "budget" | "attachments"> = { timedOut: false },
 ): void {
   const dir = join(workdir, "result");
   rmSync(dir, { recursive: true, force: true });
@@ -652,6 +654,53 @@ test("after a timeout, a wrap-up's output is out of time whatever it reports, un
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
   assert.match(platform.botComments(issue).at(-1) ?? "", /The plan's API does not exist\./);
+});
+
+test("review's partial keeps the task in review, and the next review run gets it as notes", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  await selectStep(platform);
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+
+  // A wrap-up at the budget reserve: review found nothing yet, and reports what it checked.
+  await selectStep(platform);
+  agentResult(
+    { "scratch.txt": "a probe\n" },
+    { status: "partial", summary: "Checked the limiter; its tests are left to check." },
+    { timedOut: false, wrappedUp: true, budget: "reserve" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+  const comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /Review did not finish/);
+  assert.match(comment, /Checked the limiter; its tests are left to check\./);
+  assert.deepEqual(record(platform, issue)?.handoff, {
+    stage: "review",
+    text: "Checked the limiter; its tests are left to check.",
+  });
+  assert.equal(record(platform, issue)?.runs, 1, "an unfinished run of the stage");
+
+  const runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "review"]);
+  assert.match(
+    stagePrompt(readTask(runtime), 50, GITHUB),
+    /## Notes from the review stage[\s\S]*its tests are left to check/,
+  );
+
+  // A review's wrap-up that found something sends the work back, as any review's changes.
+  agentResult(
+    {},
+    { status: "changes", summary: "The limit is not tested.", reason: "Test the limit." },
+    { timedOut: true, wrappedUp: true },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
 });
 
 test("max-runs blocks a stage at its max-runs-th unfinished run, and review at its max-runs-th round", async () => {

@@ -282,6 +282,8 @@ export const en: Messages = {
   outOfTimeWrappedUp:
     "The agent ran out of time. A wrap-up left its work consistent, and it is committed.",
   partial: "Work so far is committed to the task branch.",
+  reviewPartial:
+    "Review did not finish. What it checked is below, and the next review run starts from it.",
   maxRuns: (stage, runs, max) =>
     `The ${STAGES[stage]} stage has run ${runs} times in a row without finishing (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more runs.`,
   stageNeedsMaintainer: (stage) => `The ${STAGES[stage]} stage needs a maintainer.`,

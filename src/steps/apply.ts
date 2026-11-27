@@ -383,10 +383,11 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
     outcome: "partial" | "out-of-time",
     message: string,
     report?: string,
+    updated: TaskRecord = record,
   ): Promise<void> =>
     finish(io, task, reached(runs) ? "blocked" : ROUTED_STAGE_STATE[stage], {
       outcome,
-      record,
+      record: updated,
       message: reached(runs) ? `${message} ${t.maxRuns(stage, runs, maxRuns)}` : message,
       report,
       errors: warnings,
@@ -441,11 +442,17 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
   warnings.push(...cutTexts(t, output.value.cuts));
   const { status, summary, reason } = output.value;
   // A wrap-up's output: the run is out of time whatever it reports, unless the plan is blocked.
-  if (manifest.timedOut && manifest.wrappedUp && status !== "blocked") {
+  // Review's wrap-up only reports, and its status stands.
+  if (manifest.timedOut && manifest.wrappedUp && status !== "blocked" && stage !== "review") {
     return unfinished("out-of-time", t.outOfTimeWrappedUp, summary);
   }
   switch (status) {
     case "partial":
+      // Review commits nothing: its next run gets what it checked as notes.
+      if (stage === "review") {
+        const handoff = { stage, text: truncate(summary, 4000) };
+        return unfinished("partial", t.reviewPartial, summary, { ...record, handoff });
+      }
       return unfinished("partial", t.partial, summary);
     case "blocked":
       return finish(io, task, "blocked", {

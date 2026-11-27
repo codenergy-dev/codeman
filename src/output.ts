@@ -157,13 +157,16 @@ export function outputProblems(
   return parsed.value.cuts.map(cutText);
 }
 
-/** What each routed stage may report. Review never leaves work half done; it judges. */
+/**
+ * What each routed stage may report. Review leaves no work half done; it judges, and its
+ * `partial` is a review cut short, which reports what it checked.
+ */
 export const STAGE_STATUSES: Readonly<Record<RoutedStage, readonly StageStatus[]>> = {
   web: ["done", "skipped", "partial", "blocked"],
   design: ["done", "skipped", "partial", "blocked", "decisions"],
   code: ["done", "skipped", "partial", "blocked", "awaiting-workflow"],
   test: ["done", "skipped", "partial", "blocked", "awaiting-workflow"],
-  review: ["done", "changes", "blocked", "decisions"],
+  review: ["done", "changes", "partial", "blocked", "decisions"],
 };
 
 /** Statuses that must say why. */

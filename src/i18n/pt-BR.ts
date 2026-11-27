@@ -291,6 +291,8 @@ export const ptBR: Messages = {
   outOfTimeWrappedUp:
     "O tempo do agente acabou. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
   partial: "O trabalho feito até aqui foi commitado na branch da tarefa.",
+  reviewPartial:
+    "A revisão não terminou. O que ela verificou está abaixo, e a próxima rodada de revisão parte daí.",
   maxRuns: (stage, runs, max) =>
     `A ${OF_STAGE(stage)} rodou ${runs} vezes seguidas sem terminar (\`max-runs\` é ${max}). Comente \`/codeman continue <orientação>\` para permitir mais ${max} rodadas.`,
   stageNeedsMaintainer: (stage) => `A ${OF_STAGE(stage)} precisa de um mantenedor.`,

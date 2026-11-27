@@ -551,7 +551,11 @@ function outputShape(
 }
 \`\`\`
 
-\`status\` is one of ${statuses}. \`done\`: the stage's work is finished. \`skipped\`: the stage had nothing to do. \`partial\`: work remains for another run of this stage. \`blocked\`: you cannot go on without a maintainer. \`awaiting-workflow\`: you need the results of the workflows in \`workflows\`. \`decisions\`: the maintainers must answer \`decisions\` first. \`changes\`: the code stage must fix what \`reason\` lists. Include \`commitMessage\` whenever you changed files.
+\`status\` is one of ${statuses}. \`done\`: the stage's work is finished. \`skipped\`: the stage had nothing to do. ${
+    stage === "review"
+      ? "`partial`: your review was cut short, as when Codeman stops you to wrap up, and found nothing to change so far: `summary` says what you checked and what is left to check, for the next review run."
+      : "`partial`: work remains for another run of this stage."
+  } \`blocked\`: you cannot go on without a maintainer. \`awaiting-workflow\`: you need the results of the workflows in \`workflows\`. \`decisions\`: the maintainers must answer \`decisions\` first. \`changes\`: the code stage must fix what \`reason\` lists. Include \`commitMessage\` whenever you changed files.
 
 ${limitsText(limits, stage)}`;
 }

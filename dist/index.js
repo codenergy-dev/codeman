@@ -35054,7 +35054,7 @@ var STAGE_STATUSES = {
   design: ["done", "skipped", "partial", "blocked", "decisions"],
   code: ["done", "skipped", "partial", "blocked", "awaiting-workflow"],
   test: ["done", "skipped", "partial", "blocked", "awaiting-workflow"],
-  review: ["done", "changes", "blocked", "decisions"]
+  review: ["done", "changes", "partial", "blocked", "decisions"]
 };
 var NEEDS_REASON = /* @__PURE__ */ new Set([
   "skipped",
@@ -35757,6 +35757,7 @@ Tests: ${test ?? "(no report)"}`,
   outOfTime: "The agent ran out of time. Its work so far is committed.",
   outOfTimeWrappedUp: "The agent ran out of time. A wrap-up left its work consistent, and it is committed.",
   partial: "Work so far is committed to the task branch.",
+  reviewPartial: "Review did not finish. What it checked is below, and the next review run starts from it.",
   maxRuns: (stage, runs, max) => `The ${STAGES2[stage]} stage has run ${runs} times in a row without finishing (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more runs.`,
   stageNeedsMaintainer: (stage) => `The ${STAGES2[stage]} stage needs a maintainer.`,
   agentReports: (reason) => `The agent reports: ${reason}`,
@@ -36064,6 +36065,7 @@ Testes: ${test ?? "(sem relat\xF3rio)"}`,
   outOfTime: "O tempo do agente acabou. O trabalho feito at\xE9 aqui foi commitado.",
   outOfTimeWrappedUp: "O tempo do agente acabou. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
   partial: "O trabalho feito at\xE9 aqui foi commitado na branch da tarefa.",
+  reviewPartial: "A revis\xE3o n\xE3o terminou. O que ela verificou est\xE1 abaixo, e a pr\xF3xima rodada de revis\xE3o parte da\xED.",
   maxRuns: (stage, runs, max) => `A ${OF_STAGE(stage)} rodou ${runs} vezes seguidas sem terminar (\`max-runs\` \xE9 ${max}). Comente \`/codeman continue <orienta\xE7\xE3o>\` para permitir mais ${max} rodadas.`,
   stageNeedsMaintainer: (stage) => `A ${OF_STAGE(stage)} precisa de um mantenedor.`,
   agentReports: (reason) => `O agente relata: ${reason}`,
@@ -36655,7 +36657,7 @@ function outputShape(stage, limits, workflows) {
 }
 \`\`\`
 
-\`status\` is one of ${statuses}. \`done\`: the stage's work is finished. \`skipped\`: the stage had nothing to do. \`partial\`: work remains for another run of this stage. \`blocked\`: you cannot go on without a maintainer. \`awaiting-workflow\`: you need the results of the workflows in \`workflows\`. \`decisions\`: the maintainers must answer \`decisions\` first. \`changes\`: the code stage must fix what \`reason\` lists. Include \`commitMessage\` whenever you changed files.
+\`status\` is one of ${statuses}. \`done\`: the stage's work is finished. \`skipped\`: the stage had nothing to do. ${stage === "review" ? "`partial`: your review was cut short, as when Codeman stops you to wrap up, and found nothing to change so far: `summary` says what you checked and what is left to check, for the next review run." : "`partial`: work remains for another run of this stage."} \`blocked\`: you cannot go on without a maintainer. \`awaiting-workflow\`: you need the results of the workflows in \`workflows\`. \`decisions\`: the maintainers must answer \`decisions\` first. \`changes\`: the code stage must fix what \`reason\` lists. Include \`commitMessage\` whenever you changed files.
 
 ${limitsText(limits, stage)}`;
 }
@@ -37195,7 +37197,7 @@ async function downloadAttachments(services, task) {
   }
 }
 function wrapUpMinutesOf(task) {
-  if (task.action !== "implement" || task.stage === "review") return 0;
+  if (task.action !== "implement") return 0;
   return task.settings["wrap-up-minutes"];
 }
 async function modelAccess(runtime2, task, credential) {
@@ -38101,9 +38103,9 @@ async function applyStage(task, io) {
     awaiting: void 0,
     reviewRounds: requested ? 0 : task.record.reviewRounds
   };
-  const unfinished = (outcome, message, report) => finish(io, task, reached(runs) ? "blocked" : ROUTED_STAGE_STATE[stage], {
+  const unfinished = (outcome, message, report, updated = record) => finish(io, task, reached(runs) ? "blocked" : ROUTED_STAGE_STATE[stage], {
     outcome,
-    record,
+    record: updated,
     message: reached(runs) ? `${message} ${t.maxRuns(stage, runs, maxRuns)}` : message,
     report,
     errors: warnings
@@ -38149,11 +38151,15 @@ async function applyStage(task, io) {
   }
   warnings.push(...cutTexts(t, output.value.cuts));
   const { status: status2, summary: summary2, reason } = output.value;
-  if (manifest.timedOut && manifest.wrappedUp && status2 !== "blocked") {
+  if (manifest.timedOut && manifest.wrappedUp && status2 !== "blocked" && stage !== "review") {
     return unfinished("out-of-time", t.outOfTimeWrappedUp, summary2);
   }
   switch (status2) {
     case "partial":
+      if (stage === "review") {
+        const handoff = { stage, text: truncate(summary2, 4e3) };
+        return unfinished("partial", t.reviewPartial, summary2, { ...record, handoff });
+      }
       return unfinished("partial", t.partial, summary2);
     case "blocked":
       return finish(io, task, "blocked", {

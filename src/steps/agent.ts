@@ -420,12 +420,12 @@ async function downloadAttachments(
 
 /**
  * The minutes of the wrap-up of a run that ran out of time or reached its budget reserve:
- * `wrap-up-minutes` for a routed stage whose unfinished work is committed (web, design, code,
- * test); 0, none, for review, which commits nothing, and for planning and routing, whose
- * unfinished runs commit nothing.
+ * `wrap-up-minutes` for a routed stage, whose unfinished work is committed, or, for review, whose
+ * findings so far are reported; 0, none, for planning and routing, whose unfinished runs commit
+ * nothing.
  */
 export function wrapUpMinutesOf(task: Pick<TaskContext, "action" | "stage" | "settings">): number {
-  if (task.action !== "implement" || task.stage === "review") return 0;
+  if (task.action !== "implement") return 0;
   return task.settings["wrap-up-minutes"];
 }
 

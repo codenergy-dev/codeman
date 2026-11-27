@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-27T15:05:00-03:00
-updated_at: 2026-11-27T17:05:00-03:00
+updated_at: 2026-11-27T17:20:00-03:00
 commit: 7cffbde
 ---
 
@@ -103,6 +103,7 @@ A review run on a pod had US$ 0.67 left of its task's budget.
    - **Design choices.** The watch checks at once, then every 30 seconds. A run already past the notice when the agent starts gets it with its first prompt instead of an interruption, and one already at the reserve goes straight to a wrap-up in a new session. Planning and routing get the notice but no wrap-up, so their reserve does not apply, nor does it with `wrap-up-minutes: 0`. A notice during the fix pass is given the same way. A fix pass that reaches the reserve goes to the wrap-up; one that fails keeps the first outcome, as before.
    - **Design choice: a harness that cannot resume.** It gets no notice, since stopping it would lose its session. At the reserve, it is stopped and wrapped up in a new session, which reads the task file, as the time's wrap-up did before.
    - **Design choice: the wrap-up's time.** A budget wrap-up gets `wrap-up-minutes`, like a time wrap-up. It starts within `agent-minutes`, so the `agent` job's timeout, `agent-minutes` plus `wrap-up-minutes` plus 10, still covers it, and the templates do not change.
+   - **Review's `partial` done on 2026-11-27,** in the commit "Let review report a review cut short as partial". Review now gets the wrap-up, whose prompt asks for `changes` with what it found, else `partial` with what it checked. `apply` keeps review's `partial` summary as the record's `handoff`, the notes of the next review run, and the task stays in review, as an unfinished run in a row. Review's wrap-up status stands: unlike the other stages', it is not read as out of time.
    - **E2E.** The fake model tells the notice and a resumed wrap-up from their prompts' first sentence; a round may script `notice:` steps, and without them its own steps go on. `failures/agent-timeout` now expects the notice and a wrap-up in the same session.
 5. **A stop by budget is known.** When the gateway or OpenRouter refused for budget, the agent job logs it, skips the fix pass, and the manifest says so. `apply`'s run comment then says "The run's budget ran out" instead of "The agent did not write output.json". Done when tested.
 6. **Prompt.** In `src/prompt.ts`:

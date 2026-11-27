@@ -270,7 +270,12 @@ test("each stage gets its own instructions and statuses", () => {
     /Never wait for a workflow that deploys/,
   );
   assert.match(prompt("review"), /merge --no-commit --no-ff origin\/main/);
-  assert.match(prompt("review"), /status` is one of `done`, `changes`, `blocked`, `decisions`/);
+  assert.match(
+    prompt("review"),
+    /status` is one of `done`, `changes`, `partial`, `blocked`, `decisions`/,
+  );
+  assert.match(prompt("review"), /`partial`: your review was cut short/);
+  assert.match(prompt("code"), /`partial`: work remains for another run of this stage/);
   for (const stage of ["design", "code", "test", "review"] as const) {
     assert.match(prompt(stage), /report `skipped`|Report `done`/);
   }
@@ -789,7 +794,7 @@ test("the notice says what runs low and when Codeman wraps up, then lets the age
   assert.match(route, /write `\.codeman\/output\.json` with the route as it is now/);
 });
 
-test("only the routed stages that commit unfinished work get a wrap-up", () => {
+test("every routed stage gets a wrap-up, review included; planning and routing do not", () => {
   const settings = { ...DEFAULTS, model: "a/b", "wrap-up-minutes": 7 };
   const of = (action: TaskContext["action"], stage?: TaskContext["stage"]) =>
     wrapUpMinutesOf({ action, stage, settings });
@@ -797,9 +802,9 @@ test("only the routed stages that commit unfinished work get a wrap-up", () => {
     [of("implement", "web"), of("implement", "design"), of("implement", "code")],
     [7, 7, 7],
   );
-  assert.equal(of("implement", "test"), 7);
+  assert.deepEqual([of("implement", "test"), of("implement", "review")], [7, 7]);
   assert.equal(of("implement"), 7, "a stage without a record is code");
-  assert.deepEqual([of("implement", "review"), of("plan"), of("route")], [0, 0, 0]);
+  assert.deepEqual([of("plan"), of("route")], [0, 0]);
   assert.equal(
     wrapUpMinutesOf({
       action: "implement",
