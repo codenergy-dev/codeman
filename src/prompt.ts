@@ -108,19 +108,61 @@ For each one: if the work belongs to the task, move the work to a path Codeman c
   return sections.join("\n\n");
 }
 
-/** How the wrap-up's prompt starts, which tells its conversation from the agent's own. */
-export const WRAP_UP_OPENING = "The agent that worked on this task ran out of time.";
+/** How every wrap-up's prompt starts; the e2e fake model knows the wrap-up by it. */
+export const WRAP_UP_OPENING = "Codeman stopped the work on this task to wrap it up.";
+
+/** Why and how a run is wrapped up. */
+export interface WrapUp {
+  /** Its time ran out, or its spend reached the budget reserve. */
+  reason: "time" | "budget";
+  /** Whether it continues the agent's own session, which already holds the task. */
+  resumed: boolean;
+  /** The agent's minutes. */
+  minutes: number;
+  /** For a stop by budget: the part of the run's limit spent. */
+  spent?: number | undefined;
+  wrapUpMinutes: number;
+}
 
 /**
- * Sent to a new session after a routed stage's agent ran out of time, so that what Codeman
- * commits is consistent and the next run of the stage can carry on from it (docs/runs/agent.md,
- * "Wrap-up"). It reads the task file for the stage and its rules, not to do its work.
+ * Sent once a routed stage's agent ran out of time, or its run's spend reached the budget reserve,
+ * so that what Codeman commits is consistent and the next run of the stage can carry on from it
+ * (docs/runs/agent.md, "Wrap-up"). It goes to the agent's own session when the harness resumes
+ * one; otherwise to a new session, which reads the task file for the stage and its rules, not to
+ * do its work. Review commits nothing: its wrap-up reports what it found so far.
  */
-export function wrapUpPrompt(task: TaskContext, minutes: number, wrapUpMinutes: number): string {
+export function wrapUpPrompt(task: TaskContext, wrapUp: WrapUp): string {
   const stage = task.stage ?? "code";
-  return `${WRAP_UP_OPENING} Codeman stopped it after ${minutes} minutes, wherever it was. You have ${wrapUpMinutes} minutes to leave its work consistent: Codeman then commits the working tree to the task branch, and the next run of the ${stage} stage carries on from it.
+  const { resumed, minutes, wrapUpMinutes } = wrapUp;
+  const spent = `${Math.round((wrapUp.spent ?? 1) * 100)}%`;
+  const why =
+    wrapUp.reason === "time"
+      ? resumed
+        ? `You ran out of time: Codeman stopped you after ${minutes} minutes, wherever you were.`
+        : `The agent that worked on this task ran out of time: Codeman stopped it after ${minutes} minutes, wherever it was.`
+      : resumed
+        ? `This run spent ${spent} of its budget: Codeman stopped you wherever you were, and keeps the rest for this wrap-up.`
+        : `The agent that worked on this task spent ${spent} of the run's budget: Codeman stopped it wherever it was, and keeps the rest for this wrap-up.`;
+  const left =
+    wrapUp.reason === "time"
+      ? `${wrapUpMinutes} minutes`
+      : `${wrapUpMinutes} minutes, and what is left of the budget,`;
+  const read = resumed
+    ? `Do not carry on the task. The rules of ${TASK_FILE} still hold.`
+    : `Do not carry on the task. ${TASK_FILE} describes it: read it for the stage, the plan at \`${task.planPath}\`, and the rules, which still hold.`;
+  if (stage === "review") {
+    return `${WRAP_UP_OPENING} ${why} You have ${left} to report what your review found so far: review commits nothing, so only your output is kept.
 
-Do not carry on the task. ${TASK_FILE} describes it: read it for the stage, the plan at \`${task.planPath}\`, and the rules, which still hold. Then:
+Stop reviewing, and start no new check. ${read} Then write \`${OUTPUT_FILE}\` in the shape ${TASK_FILE} gives:
+
+- \`changes\`, with what must change in \`reason\` and your report in \`summary\`, if you found anything the code stage must fix;
+- otherwise \`partial\`, with what you checked and what is left to check in \`summary\`: the next review run gets it as notes.
+
+Report \`decisions\` or \`blocked\` instead only when the task needs the maintainers.`;
+  }
+  return `${WRAP_UP_OPENING} ${why} You have ${left} to leave the work consistent: Codeman then commits the working tree to the task branch, and the next run of the ${stage} stage carries on from it.
+
+${read} Then:
 
 1. Find what the run changed, with \`git status\` and \`git diff\`.
 2. Leave each change whole. Finish a half-written change only when a few lines do it; otherwise undo it, with \`git checkout -- <path>\`, or by deleting a file the run added. Do not leave code that does not build, nor tests of code that is not there.
@@ -129,6 +171,55 @@ Do not carry on the task. ${TASK_FILE} describes it: read it for the stage, the 
 5. Write \`${OUTPUT_FILE}\` in the shape ${TASK_FILE} gives, with \`status\` \`partial\`, a summary of what is done and what is left, and a commit message. Report \`blocked\` instead only when the plan cannot be carried out as approved.
 
 Start no new work, and run no long command, such as the whole test suite.`;
+}
+
+/** How the notice starts; the e2e fake model knows the notice by it. */
+export const NOTICE_OPENING = "Codeman interrupted you with a notice about this run's limits.";
+
+/** What runs low, and when Codeman stops the agent. */
+export interface Notice {
+  reason: "time" | "budget";
+  /** The part of the time or of the budget used. */
+  used: number;
+  /** When the agent's time ends. */
+  deadline: Date;
+  /** The part of the budget spent at which Codeman wraps up; none without a wrap-up. */
+  wrapUpAt?: number | undefined;
+}
+
+/** A time for the agent: to the minute, in UTC. */
+export function utcText(date: Date): string {
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/**
+ * Sent once to the agent's session, which Codeman interrupted, when 80% of its time or of its
+ * budget is used: it saves its work now, then goes on (docs/runs/agent.md, "The notice").
+ */
+export function noticePrompt(task: TaskContext, notice: Notice): string {
+  const percent = `${Math.round(notice.used * 100)}%`;
+  const deadline = utcText(notice.deadline);
+  const what =
+    notice.reason === "time"
+      ? `About ${percent} of your time is used: it ends at ${deadline} (\`date -u\` gives the time now).`
+      : `About ${percent} of this run's budget is spent.`;
+  const save =
+    task.action === "plan"
+      ? `Now write the plan and \`${OUTPUT_FILE}\` as they are now, in the shape ${TASK_FILE} gives.`
+      : task.action === "route"
+        ? `Now write \`${OUTPUT_FILE}\` with the route as it is now, in the shape ${TASK_FILE} gives.`
+        : task.stage === "review"
+          ? `Now write \`${OUTPUT_FILE}\` with what you checked and found so far: status \`changes\` if you found something the code stage must fix, else \`partial\`, with what is left to check.`
+          : `Finish the step you are on, update the plan's progress notes, and write \`${OUTPUT_FILE}\` with \`status\` \`partial\`, a summary of what is done and what is left, and a commit message.`;
+  const stop =
+    notice.wrapUpAt === undefined
+      ? `At ${deadline}, Codeman stops you.`
+      : `At ${Math.round(notice.wrapUpAt * 100)}% of the budget, or at ${deadline}, Codeman stops you and asks you to wrap up.`;
+  return `${NOTICE_OPENING} ${what} Your last request or tool call may have been cut off: check its result, and run it again if you need it.
+
+${save} Then go on with the task if you can, in small steps, and keep \`${OUTPUT_FILE}\` current: its last version is the one Codeman reads.
+
+${stop}`;
 }
 
 type Quote = (label: string, text: string) => string;

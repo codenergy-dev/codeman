@@ -19,10 +19,15 @@ export interface Manifest {
   exitCode: number | null;
   timedOut: boolean;
   /**
-   * After a run out of time, whether its wrap-up finished: its output, if valid, is the wrap-up's
-   * (docs/runs/agent.md#wrap-up).
+   * After a run out of time or budget, whether its wrap-up finished: its output, if valid, is the
+   * wrap-up's (docs/runs/agent.md#wrap-up).
    */
   wrappedUp?: boolean;
+  /**
+   * Whether the run's budget stopped it: its spend reached the budget reserve, and Codeman wrapped
+   * up (`reserve`), or its provider refused its requests (`spent`).
+   */
+  budget?: "reserve" | "spent";
   /** How long the harness ran, measured outside the sandbox. */
   durationMs?: number;
   changes: Change[];

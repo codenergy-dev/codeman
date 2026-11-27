@@ -11,7 +11,8 @@
 # minutes: both runs count the pod's start at half each; i1 then counts the whole pod alone.
 #
 # The stopped run's requests get 402, which OpenCode does not retry: budgets/spent-run-gets-402
-# checks it. This scenario does not depend on it.
+# checks it. This scenario does not depend on it. Nor on i1's notice at 80% of its budget, after
+# which its plan's own steps go on (docs/runs/agent.md, "The notice").
 name: A run that spends its budget on a shared pod is stopped, and the pod waits for its close
 tags: [budgets, pods, ollama]
 runner: simulator

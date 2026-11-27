@@ -7,7 +7,11 @@
 # creation, which no action can move, so its first request must come before its budget is spent:
 # within 180 seconds, its US$ 1.80. That is 3 times the 59 seconds it took on a loaded machine
 # (load average 300); a budget of 30 seconds was spent before it. Its agent's turns go on every 20
-# seconds for longer, so the spent budget, not the script, ends them.
+# seconds for longer, so the spent budget, not the script, ends them. At 80% of its budget, Codeman
+# interrupts the agent with its notice (docs/runs/agent.md, "The notice"), or gives it with its first
+# prompt when the pod's start already spent that much: the round scripts none, so its own turns go
+# on. Planning has no wrap-up, so its reserve does not apply, and once its provider refuses it for
+# its budget, the agent job skips the fix pass.
 name: A run whose budget is spent gets 402 from its pod's gateway, not a retryable 503
 tags: [budgets, pods, ollama]
 runner: simulator

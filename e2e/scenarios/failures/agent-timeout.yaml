@@ -1,8 +1,10 @@
 # The agent runs out of its time, and a wrap-up leaves its work consistent. The organization's
 # settings give it 5 minutes (`agent-minutes`, its least), and the code stage's agent writes the
-# route and a probe's log, then hangs on the model's reply. Codeman stops the harness, then starts
-# the wrap-up, a new session with the wrap-up prompt (docs/runs/agent.md, "Wrap-up"): it removes
-# the log, adds the plan's progress notes and reports `partial`. Codeman seals the sandbox and
+# route and a probe's log, then hangs on the model's reply. At 4 minutes, 80% of its time, Codeman
+# interrupts it with its notice (docs/runs/agent.md, "The notice"): the round scripts none, so its
+# own steps go on, and it hangs again. At 5 minutes Codeman stops the harness, then resumes the
+# same session with the wrap-up prompt (docs/runs/agent.md, "Wrap-up"): it removes the log, adds
+# the plan's progress notes and reports `partial`. Codeman seals the sandbox and
 # collects; apply commits the route and the notes, without the log, with the wrap-up's message,
 # and the task stays in the code stage, with the run comment "The agent ran out of time. A wrap-up
 # left its work consistent, and it is committed." and the wrap-up's summary. The run opened its
@@ -31,7 +33,7 @@ agent:
               route: [{ stage: code, brief: Add the route. }, { stage: review, brief: Check it. }]
               skipped: [{ stage: web, reason: No docs. }, { stage: design, reason: Settled. }, { stage: test, reason: Too small. }]
     code:
-      # Out of time: the reply after the writes never ends.
+      # Out of time: the reply after the writes never ends, nor does the one after the notice.
       - steps:
           - write: { path: src/health.ts, content: "export const ok = true;\n" }
           - write: { path: probe.log, content: "a probe's output\n" }
@@ -78,5 +80,10 @@ actions:
             where: { stage: code, round: 0, phase: wrap-up, kind: step }
             count: 3
       violations: none
+  # The notice came once, and the round's own steps went on: its hang again.
+  - expect:
+      fakes:
+        llm:
+          turns: { where: { stage: code, round: 0, phase: notice, step: hang }, count: 1 }
   - expect: { issue: i1, commits: { message: "Add the health route, before its test" } }
   - expect: { issue: i1, commits: { message: Add the health route's test } }

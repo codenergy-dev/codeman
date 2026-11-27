@@ -6250,7 +6250,7 @@ var require_client_h1 = __commonJS({
         } else {
           socket[kReset] = true;
         }
-        const pause2 = request2.onHeaders(statusCode, headers, this.resume, statusText) === false;
+        const pause3 = request2.onHeaders(statusCode, headers, this.resume, statusText) === false;
         if (request2.aborted) {
           return -1;
         }
@@ -6264,7 +6264,7 @@ var require_client_h1 = __commonJS({
           socket[kBlocking] = false;
           client[kResume]();
         }
-        return pause2 ? constants3.ERROR.PAUSED : 0;
+        return pause3 ? constants3.ERROR.PAUSED : 0;
       }
       onBody(buf) {
         const { client, socket, statusCode, maxResponseSize } = this;
@@ -33748,7 +33748,7 @@ function jailArgs(command2, cwd, launcherScript, resolve2 = program) {
     ...command2.args
   ];
 }
-async function runAsAgent(command2, cwd, timeoutMs, log, stop) {
+async function runAsAgent(command2, cwd, timeoutMs, log, stop, interrupt) {
   const args = jailArgs(
     command2,
     cwd,
@@ -33786,6 +33786,14 @@ async function runAsAgent(command2, cwd, timeoutMs, log, stop) {
   };
   if (stop?.aborted) onStop();
   else stop?.addEventListener("abort", onStop, { once: true });
+  let interrupted = false;
+  const onInterrupt = () => {
+    if (timedOut || stopped2 !== void 0) return;
+    interrupted = true;
+    end();
+  };
+  if (interrupt?.aborted) onInterrupt();
+  else interrupt?.addEventListener("abort", onInterrupt, { once: true });
   const exitCode = await new Promise((resolve2, reject) => {
     child.on("error", reject);
     child.on("exit", resolve2);
@@ -33793,7 +33801,13 @@ async function runAsAgent(command2, cwd, timeoutMs, log, stop) {
   clearTimeout(timer);
   clearInterval(stopper);
   stop?.removeEventListener("abort", onStop);
-  return stopped2 === void 0 ? { exitCode, timedOut } : { exitCode, timedOut, stopped: stopped2 };
+  interrupt?.removeEventListener("abort", onInterrupt);
+  return {
+    exitCode,
+    timedOut,
+    ...stopped2 === void 0 ? {} : { stopped: stopped2 },
+    ...interrupted ? { interrupted } : {}
+  };
 }
 
 // src/results.ts
@@ -34446,6 +34460,8 @@ async function downloadOpenCode(pkg, fetchFn) {
 }
 var openCode = {
   name: "opencode",
+  // A stopped session keeps what it stored (docs/web/opencode/, session.ts and run.ts).
+  resumes: true,
   async install(dir) {
     const platform2 = `${process.platform}-${process.arch}`;
     const pkg = OPENCODE_PACKAGES[platform2];
@@ -34500,7 +34516,7 @@ var openCode = {
 var harnesses = { [openCode.name]: openCode };
 
 // src/inference/access.ts
-import { setTimeout as sleep5 } from "node:timers/promises";
+import { setTimeout as sleep6 } from "node:timers/promises";
 
 // src/gateway/queue.ts
 var POLL_MS = 500;
@@ -34723,9 +34739,111 @@ function sleep4(ms, signal) {
 }
 
 // src/watch.ts
+import { setTimeout as sleep5 } from "node:timers/promises";
 var Unsupported = class extends Error {
 };
+var WATCH_MS = 3e4;
+var NOTICE = 0.8;
+var READ_MS = 1e4;
 var MAX_ANSWER_BYTES = 64 * 1024;
+var Watch = class {
+  #options;
+  #now;
+  #spend;
+  #noticed = false;
+  #wrapped = false;
+  #failed = false;
+  /** The last spend read, if any. */
+  last;
+  constructor(options) {
+    this.#options = options;
+    this.#now = options.now ?? Date.now;
+    this.#spend = options.spend;
+  }
+  /** The part of the run's limit spent at the wrap-up: `1 - reserve / 100`; none without one. */
+  get wrapUpAt() {
+    return this.#options.reserve > 0 ? 1 - this.#options.reserve / 100 : void 0;
+  }
+  /** Reads the spend, unless the source cannot tell; undefined, with one warning, if it fails. */
+  async read(signal) {
+    const source = this.#spend;
+    if (!source) return void 0;
+    try {
+      const timeout = AbortSignal.timeout(READ_MS);
+      this.last = await source(signal ? AbortSignal.any([signal, timeout]) : timeout);
+      return this.last;
+    } catch (error3) {
+      if (error3 instanceof Unsupported) {
+        this.#spend = void 0;
+        this.#log(`${error3.message} Codeman watches the agent's time alone.`);
+      } else if (!this.#failed && !signal?.aborted) {
+        this.#failed = true;
+        this.#log(
+          `Could not read the run's spend: ${error3 instanceof Error ? error3.message : String(error3)}`
+        );
+      }
+      return void 0;
+    }
+  }
+  /**
+   * What to do now, once: the wrap-up when the spend reaches the reserve, else the notice when
+   * `NOTICE` of the time or of the budget is used. Each comes at most once, and the notice never
+   * after the wrap-up.
+   */
+  async check(signal) {
+    if (this.#wrapped) return void 0;
+    const spent = await this.read(signal);
+    const part = spent ? spent.spent / spent.limit : void 0;
+    const wrapUpAt = this.wrapUpAt;
+    if (spent && part !== void 0 && wrapUpAt !== void 0 && part >= wrapUpAt) {
+      this.#wrapped = true;
+      this.#noticed = true;
+      return { kind: "wrap-up", spent };
+    }
+    if (this.#noticed || !this.#options.notice) return void 0;
+    const { deadline, agentMs } = this.#options;
+    const used = 1 - (deadline - this.#now()) / agentMs;
+    if (part !== void 0 && part >= NOTICE) {
+      this.#noticed = true;
+      return { kind: "notice", reason: "budget", spent };
+    }
+    if (used >= NOTICE) {
+      this.#noticed = true;
+      return { kind: "notice", reason: "time", spent };
+    }
+    return void 0;
+  }
+  /** Whether the run's provider refuses it for its budget, as far as it tells. */
+  async refused() {
+    const spent = await this.read();
+    return spent !== void 0 && (spent.refused || spent.spent >= spent.limit);
+  }
+  /**
+   * Checks every `everyMs`, the first at once, and calls `onAlarm` with each alarm, until the
+   * returned function stops it.
+   */
+  start(onAlarm, everyMs = WATCH_MS, wait = pause2) {
+    const stop = new AbortController();
+    const loop = (async () => {
+      while (!stop.signal.aborted) {
+        const alarm = await this.check(stop.signal);
+        if (stop.signal.aborted) return;
+        if (alarm) onAlarm(alarm);
+        await wait(everyMs, stop.signal);
+      }
+    })();
+    return async () => {
+      stop.abort();
+      await loop;
+    };
+  }
+  #log(message) {
+    this.#options.log?.(message);
+  }
+};
+function pause2(ms, signal) {
+  return sleep5(ms, void 0, { signal }).catch(() => void 0);
+}
 function gatewaySpend(baseUrl2, token, fetchFn = fetch) {
   const url = `${baseUrl2.replace(/\/v1\/?$/, "")}${RUN_ROUTE}`;
   return async (signal) => {
@@ -34874,7 +34992,7 @@ function sampleWorkers(read2, observe, everyMs, now) {
       const workers = await read2(stop.signal);
       if (stop.signal.aborted) return;
       observe({ at: now(), workers });
-      await sleep5(everyMs, void 0, { signal: stop.signal }).catch(() => void 0);
+      await sleep6(everyMs, void 0, { signal: stop.signal }).catch(() => void 0);
     }
   })();
   return async () => {
@@ -36232,12 +36350,27 @@ For each one: if the work belongs to the task, move the work to a path Codeman c
   );
   return sections.join("\n\n");
 }
-var WRAP_UP_OPENING = "The agent that worked on this task ran out of time.";
-function wrapUpPrompt(task, minutes, wrapUpMinutes) {
+var WRAP_UP_OPENING = "Codeman stopped the work on this task to wrap it up.";
+function wrapUpPrompt(task, wrapUp) {
   const stage = task.stage ?? "code";
-  return `${WRAP_UP_OPENING} Codeman stopped it after ${minutes} minutes, wherever it was. You have ${wrapUpMinutes} minutes to leave its work consistent: Codeman then commits the working tree to the task branch, and the next run of the ${stage} stage carries on from it.
+  const { resumed, minutes, wrapUpMinutes } = wrapUp;
+  const spent = `${Math.round((wrapUp.spent ?? 1) * 100)}%`;
+  const why = wrapUp.reason === "time" ? resumed ? `You ran out of time: Codeman stopped you after ${minutes} minutes, wherever you were.` : `The agent that worked on this task ran out of time: Codeman stopped it after ${minutes} minutes, wherever it was.` : resumed ? `This run spent ${spent} of its budget: Codeman stopped you wherever you were, and keeps the rest for this wrap-up.` : `The agent that worked on this task spent ${spent} of the run's budget: Codeman stopped it wherever it was, and keeps the rest for this wrap-up.`;
+  const left = wrapUp.reason === "time" ? `${wrapUpMinutes} minutes` : `${wrapUpMinutes} minutes, and what is left of the budget,`;
+  const read2 = resumed ? `Do not carry on the task. The rules of ${TASK_FILE} still hold.` : `Do not carry on the task. ${TASK_FILE} describes it: read it for the stage, the plan at \`${task.planPath}\`, and the rules, which still hold.`;
+  if (stage === "review") {
+    return `${WRAP_UP_OPENING} ${why} You have ${left} to report what your review found so far: review commits nothing, so only your output is kept.
 
-Do not carry on the task. ${TASK_FILE} describes it: read it for the stage, the plan at \`${task.planPath}\`, and the rules, which still hold. Then:
+Stop reviewing, and start no new check. ${read2} Then write \`${OUTPUT_FILE}\` in the shape ${TASK_FILE} gives:
+
+- \`changes\`, with what must change in \`reason\` and your report in \`summary\`, if you found anything the code stage must fix;
+- otherwise \`partial\`, with what you checked and what is left to check in \`summary\`: the next review run gets it as notes.
+
+Report \`decisions\` or \`blocked\` instead only when the task needs the maintainers.`;
+  }
+  return `${WRAP_UP_OPENING} ${why} You have ${left} to leave the work consistent: Codeman then commits the working tree to the task branch, and the next run of the ${stage} stage carries on from it.
+
+${read2} Then:
 
 1. Find what the run changed, with \`git status\` and \`git diff\`.
 2. Leave each change whole. Finish a half-written change only when a few lines do it; otherwise undo it, with \`git checkout -- <path>\`, or by deleting a file the run added. Do not leave code that does not build, nor tests of code that is not there.
@@ -36246,6 +36379,22 @@ Do not carry on the task. ${TASK_FILE} describes it: read it for the stage, the 
 5. Write \`${OUTPUT_FILE}\` in the shape ${TASK_FILE} gives, with \`status\` \`partial\`, a summary of what is done and what is left, and a commit message. Report \`blocked\` instead only when the plan cannot be carried out as approved.
 
 Start no new work, and run no long command, such as the whole test suite.`;
+}
+var NOTICE_OPENING = "Codeman interrupted you with a notice about this run's limits.";
+function utcText(date) {
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+function noticePrompt(task, notice) {
+  const percent2 = `${Math.round(notice.used * 100)}%`;
+  const deadline = utcText(notice.deadline);
+  const what = notice.reason === "time" ? `About ${percent2} of your time is used: it ends at ${deadline} (\`date -u\` gives the time now).` : `About ${percent2} of this run's budget is spent.`;
+  const save = task.action === "plan" ? `Now write the plan and \`${OUTPUT_FILE}\` as they are now, in the shape ${TASK_FILE} gives.` : task.action === "route" ? `Now write \`${OUTPUT_FILE}\` with the route as it is now, in the shape ${TASK_FILE} gives.` : task.stage === "review" ? `Now write \`${OUTPUT_FILE}\` with what you checked and found so far: status \`changes\` if you found something the code stage must fix, else \`partial\`, with what is left to check.` : `Finish the step you are on, update the plan's progress notes, and write \`${OUTPUT_FILE}\` with \`status\` \`partial\`, a summary of what is done and what is left, and a commit message.`;
+  const stop = notice.wrapUpAt === void 0 ? `At ${deadline}, Codeman stops you.` : `At ${Math.round(notice.wrapUpAt * 100)}% of the budget, or at ${deadline}, Codeman stops you and asks you to wrap up.`;
+  return `${NOTICE_OPENING} ${what} Your last request or tool call may have been cut off: check its result, and run it again if you need it.
+
+${save} Then go on with the task if you can, in small steps, and keep \`${OUTPUT_FILE}\` current: its last version is the one Codeman reads.
+
+${stop}`;
 }
 function quoter() {
   const nonce = randomBytes5(6).toString("hex");
@@ -36678,9 +36827,108 @@ function readRules() {
   return readFileSync4(RULES_FILE, "utf8");
 }
 
+// src/steps/supervise.ts
+var FIX_MS = 2 * 6e4;
+async function superviseAgent(s) {
+  const left = () => Math.max(0, s.deadline - s.now());
+  let reason;
+  let spent;
+  let started = false;
+  let run2 = { exitCode: 0, timedOut: false };
+  const first = await s.watch.check();
+  if (first?.kind === "wrap-up") {
+    reason = "budget";
+    spent = first.spent.spent / first.spent.limit;
+  } else {
+    const prompt = first ? `${HARNESS_PROMPT}
+
+${noticed(s, first)}` : HARNESS_PROMPT;
+    const main = await watched(s, prompt, false, left);
+    started = true;
+    run2 = main.run;
+    if (main.wrapUp) {
+      reason = "budget";
+      spent = main.wrapUp.spent.spent / main.wrapUp.spent.limit;
+    } else if (run2.timedOut) reason = "time";
+  }
+  let budget;
+  if (!reason && !s.stopped?.aborted) {
+    if (await s.watch.refused()) {
+      budget = "spent";
+      s.log.warning("The run's budget is spent: its provider refuses its requests. No fix pass.");
+    } else if (left() >= FIX_MS) {
+      const prompt = s.fixPrompt();
+      if (prompt) {
+        const fix = await watched(s, prompt, true, left);
+        if (fix.wrapUp) {
+          reason = "budget";
+          spent = fix.wrapUp.spent.spent / fix.wrapUp.spent.limit;
+        } else if (fix.run.exitCode === 0 && !fix.run.timedOut) {
+          run2 = fix.run;
+        } else s.log.warning("The agent did not finish its fix pass.");
+      }
+    }
+  }
+  let wrappedUp = false;
+  if (reason && s.wrapUpMinutes > 0 && !s.stopped?.aborted) {
+    const resumed = s.resumes && started;
+    s.log.info(
+      reason === "time" ? `The agent ran out of time: a wrap-up of up to ${s.wrapUpMinutes} minutes leaves its work consistent.` : `The run spent ${percent(spent ?? 1)} of its budget, which leaves its reserve: a wrap-up of up to ${s.wrapUpMinutes} minutes leaves the agent's work consistent.`
+    );
+    const wrapUp = await s.run(
+      s.prompts.wrapUp({
+        reason,
+        resumed,
+        minutes: s.minutes,
+        spent,
+        wrapUpMinutes: s.wrapUpMinutes
+      }),
+      resumed,
+      s.wrapUpMinutes * 6e4
+    );
+    wrappedUp = wrapUp.exitCode === 0 && !wrapUp.timedOut;
+    if (!wrappedUp) s.log.warning("The wrap-up did not finish.");
+    if (!started) run2 = wrapUp;
+  }
+  if (reason === "budget") budget = "reserve";
+  if (reason && !s.stopped?.aborted && await s.watch.refused()) {
+    budget = "spent";
+    s.log.warning("The run's budget is spent: its provider refuses its requests.");
+  }
+  return { run: run2, wrappedUp, ...budget ? { budget } : {} };
+}
+async function watched(s, prompt, resume, left) {
+  let next = { prompt, resume };
+  for (; ; ) {
+    const interrupt = new AbortController();
+    let alarm;
+    const stop = s.watch.start((found2) => {
+      alarm ??= found2;
+      interrupt.abort();
+    }, s.watchMs);
+    let run2;
+    try {
+      run2 = await s.run(next.prompt, next.resume, left(), interrupt.signal);
+    } finally {
+      await stop();
+    }
+    const found = alarm;
+    if (!run2.interrupted || !found) return { run: run2 };
+    if (found.kind === "wrap-up") return { run: run2, wrapUp: found };
+    next = { prompt: noticed(s, found), resume: true };
+  }
+}
+function noticed(s, alarm) {
+  const what = alarm.reason === "budget" && alarm.spent ? `${percent(alarm.spent.spent / alarm.spent.limit)} of the run's budget is spent` : `${s.minutes - Math.round((s.deadline - s.now()) / 6e4)} of its ${s.minutes} minutes are used`;
+  s.log.info(`Notice to the agent: ${what}. It saves its work, then goes on.`);
+  return s.prompts.notice(alarm);
+}
+function percent(part) {
+  return `${Math.round(part * 100)}%`;
+}
+
 // src/steps/agent.ts
 var MAX_OUTPUT_BYTES = 1024 * 1024;
-var FIX_MS = 2 * 6e4;
 async function agent(services) {
   let reached = false;
   try {
@@ -36752,9 +37000,11 @@ async function agentJob(services, reached) {
   let run2;
   let durationMs;
   let wrappedUp = false;
+  let budget;
   try {
     runtime2.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
+    const deadline = started + minutes * 6e4;
     const options = {
       executable,
       model: task.model,
@@ -36763,57 +37013,67 @@ async function agentJob(services, reached) {
       prompt: HARNESS_PROMPT,
       instructions: `${worktree}/${RULES_PATH}`
     };
-    run2 = await runAsAgent(
-      harness.command(options),
-      worktree,
-      minutes * 6e4,
-      runtime2,
-      access2.stopped
-    );
-    const left = started + minutes * 6e4 - Date.now();
-    if (!run2.timedOut && !access2.stopped?.aborted && left >= FIX_MS) {
-      const stage = task.action === "implement" ? task.stage ?? "code" : task.action === "route" ? "route" : void 0;
-      const problems = outputProblems(
-        readAgentOutput(runtime2, `${worktree}/${OUTPUT_FILE}`),
-        stage,
-        outputLimits(task.settings),
-        conventions.workflows,
-        nextDecisionId(task.record)
-      );
-      const changes2 = baseline ? liveDroppedChanges(runtime2, task, conventions, worktree, excluded) : { dropped: [] };
-      if (problems.length > 0 || changes2.dropped.length > 0 || changes2.error) {
+    const wrapUpMinutes = wrapUpMinutesOf(task);
+    const reserve = wrapUpMinutes > 0 ? task.settings["budget-reserve"] : 0;
+    const watch = new Watch({
+      deadline,
+      agentMs: minutes * 6e4,
+      spend: access2.spend,
+      notice: harness.resumes,
+      reserve,
+      log: (message) => runtime2.info(oneLine(message))
+    });
+    const supervised = await superviseAgent({
+      run: (prompt2, resume, timeoutMs, interrupt) => runAsAgent(
+        harness.command({ ...options, prompt: prompt2, resume }),
+        worktree,
+        timeoutMs,
+        runtime2,
+        access2.stopped,
+        interrupt
+      ),
+      watch,
+      resumes: harness.resumes,
+      deadline,
+      minutes,
+      wrapUpMinutes,
+      stopped: access2.stopped,
+      fixPrompt: () => {
+        const stage = task.action === "implement" ? task.stage ?? "code" : task.action === "route" ? "route" : void 0;
+        const problems = outputProblems(
+          readAgentOutput(runtime2, `${worktree}/${OUTPUT_FILE}`),
+          stage,
+          outputLimits(task.settings),
+          conventions.workflows,
+          nextDecisionId(task.record)
+        );
+        const changes2 = baseline ? liveDroppedChanges(runtime2, task, conventions, worktree, excluded) : { dropped: [] };
+        if (problems.length === 0 && changes2.dropped.length === 0 && !changes2.error) {
+          return void 0;
+        }
         runtime2.info("Asking the agent to fix its work:");
         for (const problem2 of problems) runtime2.info(`  ${OUTPUT_FILE}: ${oneLine(problem2)}`);
         if (changes2.error) runtime2.info(`  ${changes2.error}`);
         for (const { path, reason } of changes2.dropped) {
           runtime2.info(`  Dropped ${oneLine(path)}: ${dropReasonText(reason)}.`);
         }
-        const fix = await runAsAgent(
-          harness.command({ ...options, prompt: fixPrompt(problems, changes2), resume: true }),
-          worktree,
-          left,
-          runtime2,
-          access2.stopped
-        );
-        if (fix.exitCode === 0 && !fix.timedOut) run2 = fix;
-        else runtime2.warning("The agent did not finish its fix pass.");
-      }
-    }
-    const wrapUpMinutes = wrapUpMinutesOf(task);
-    if (run2.timedOut && !access2.stopped?.aborted && wrapUpMinutes > 0) {
-      runtime2.info(
-        `The agent ran out of time: a wrap-up of up to ${wrapUpMinutes} minutes leaves its work consistent.`
-      );
-      const wrapUp = await runAsAgent(
-        harness.command({ ...options, prompt: wrapUpPrompt(task, minutes, wrapUpMinutes) }),
-        worktree,
-        wrapUpMinutes * 6e4,
-        runtime2,
-        access2.stopped
-      );
-      wrappedUp = wrapUp.exitCode === 0 && !wrapUp.timedOut;
-      if (!wrappedUp) runtime2.warning("The wrap-up did not finish.");
-    }
+        return fixPrompt(problems, changes2);
+      },
+      prompts: {
+        notice: (alarm) => noticePrompt(task, {
+          reason: alarm.reason,
+          used: alarm.reason === "budget" && alarm.spent ? alarm.spent.spent / alarm.spent.limit : 1 - (deadline - Date.now()) / (minutes * 6e4),
+          deadline: new Date(deadline),
+          wrapUpAt: watch.wrapUpAt
+        }),
+        wrapUp: (wrapUp) => wrapUpPrompt(task, wrapUp)
+      },
+      now: Date.now,
+      log: runtime2
+    });
+    run2 = supervised.run;
+    wrappedUp = supervised.wrappedUp;
+    budget = supervised.budget;
     durationMs = Date.now() - started;
     if (baseline) removeBaseline();
     sealAgentSandbox(worktree);
@@ -36844,6 +37104,7 @@ async function agentJob(services, reached) {
     exitCode: run2.exitCode,
     timedOut: run2.timedOut,
     ...wrappedUp ? { wrappedUp } : {},
+    ...budget ? { budget } : {},
     durationMs,
     changes,
     ...missing.length > 0 ? { attachments: missing } : {}
@@ -36858,7 +37119,10 @@ async function agentJob(services, reached) {
   }
   if (access2.stopped?.aborted) runtime2.fail(`The run stopped: ${stopReason(access2.stopped)}`);
   else if (run2.timedOut) runtime2.fail(`The agent did not finish within ${minutes} minutes.`);
-  else if (run2.exitCode !== 0) runtime2.fail(`The agent exited with code ${run2.exitCode}.`);
+  else if (budget === "spent") runtime2.fail("The run's budget is spent.");
+  else if (budget === "reserve") {
+    runtime2.fail(`The run reached its budget reserve of ${task.settings["budget-reserve"]}%.`);
+  } else if (run2.exitCode !== 0) runtime2.fail(`The agent exited with code ${run2.exitCode}.`);
 }
 function checksChanges(task) {
   return task.action === "implement" && task.stage !== "review";
@@ -39479,7 +39743,7 @@ function skipReason(skipped) {
 }
 
 // src/store/firestore.ts
-import { setTimeout as sleep6 } from "node:timers/promises";
+import { setTimeout as sleep7 } from "node:timers/promises";
 
 // src/store/store.ts
 var StoreConflict = class extends Error {
@@ -39525,7 +39789,7 @@ var Firestore = class _Firestore {
     this.#baseUrl = options.baseUrl ?? API4;
     this.#token = options.token;
     this.#fetch = options.fetch ?? fetch;
-    this.#wait = options.wait ?? ((ms) => sleep6(ms));
+    this.#wait = options.wait ?? ((ms) => sleep7(ms));
   }
   /** Firestore's emulator at `host` (`host:port`), as `FIRESTORE_EMULATOR_HOST` names it. */
   static emulator(host, project, fetchFn) {

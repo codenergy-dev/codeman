@@ -148,7 +148,8 @@ agent:
 | --- | --- |
 | `steps` | Required. One model turn each, in order |
 | `fix` | The steps of the [fix pass](../../runs/agent.md#the-fix-pass), when Codeman resumes the session with its output's problems or the changes it would drop. `[]` answers at once and changes nothing |
-| `wrap-up` | The steps of the [wrap-up](../../runs/agent.md#wrap-up), the new session after the round ran out of time. Like `steps`, its first turn reads the task file |
+| `notice` | The steps after Codeman's [notice](../../runs/agent.md#the-notice), in the same session. Without them, the round's `steps` go on where the notice interrupted them |
+| `wrap-up` | The steps of the [wrap-up](../../runs/agent.md#wrap-up), after the round ran out of time or reached its budget reserve, in the same session |
 | `usage` | `{ prompt, completion, cached }` tokens that each reply reports, for deterministic costs |
 | `final` | The text of the last reply, which ends OpenCode's loop. `Done.` by default |
 
