@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-11-27T14:52:00-03:00
-updated_at: 2026-11-27T15:55:00-03:00
+updated_at: 2026-11-27T16:20:00-03:00
 commit: 7cffbde
 ---
 
@@ -45,15 +45,20 @@ The responsible person approved every recommendation below on 2026-11-27.
 ## Steps
 
 1. **Third-party code.** Read the saved pages of OpenCode 1.18.32 on how `bash` commands and path tools trigger `external_directory`: `opencode-packages-opencode-src-tool-shell-*.md`, `…-tool-read-ts-…`, `…-tool-write-ts-…` and `…-tool-edit-ts-…` in `docs/web/opencode/`. Add the page that matches patterns if it is missing. Done when this plan records how `/tmp`, `/tmp/x` and `/tmp/x/y` match a rule, and whether a rule for `/tmp/*` also covers `cd /tmp`.
-   - **Done on 2026-11-27.** The shell pages saved before hold only the tool's ID and prompt, so four pages were added, in full: [shell.ts](../web/opencode/opencode-packages-opencode-src-tool-shell-ts-at-545f51d.md), [external-directory.ts](../web/opencode/opencode-packages-opencode-src-tool-external-directory-ts-at-545f51d.md), [permission/index.ts](../web/opencode/opencode-packages-opencode-src-permission-index-ts-at-545f51d.md) and the [wildcard](../web/opencode/opencode-packages-core-src-util-wildcard-ts-at-545f51d.md) it matches with. Commit `545f51d` is tag `v1.18.32`. How OpenCode 1.18.32 matches:
+   - **Done on 2026-11-27,** in `78b1b50`. The shell pages saved before hold only the tool's ID and prompt, so four pages were added, in full: [shell.ts](../web/opencode/opencode-packages-opencode-src-tool-shell-ts-at-545f51d.md), [external-directory.ts](../web/opencode/opencode-packages-opencode-src-tool-external-directory-ts-at-545f51d.md), [permission/index.ts](../web/opencode/opencode-packages-opencode-src-permission-index-ts-at-545f51d.md) and the [wildcard](../web/opencode/opencode-packages-core-src-util-wildcard-ts-at-545f51d.md) it matches with. Commit `545f51d` is tag `v1.18.32`. How OpenCode 1.18.32 matches:
      - **The pattern asked for.** A tool never asks for a path itself, but for `<directory>/*`. `read`, `write` and `edit` take the file's directory, or the path itself when `read` targets a directory (`assertExternalDirectoryEffect`). `bash` takes, for each path argument of `cd`, `rm`, `cp`, `mv`, `mkdir`, `touch`, `chmod`, `chown` and `cat`, the path when it is an existing directory, its parent otherwise; and the `workdir` when it is outside (`collect`, `ask` in shell.ts). Other commands, such as `git clone` or `install -d`, are not checked.
      - **The match.** `*` becomes `.*`, so it crosses `/` (`Wildcard.match`). The rule that wins is the last one in the configuration's order that matches (`evaluate`, `findLast`; `fromConfig` keeps the object's order).
      - **So** `/tmp` (a directory) asks for `/tmp/*`, `/tmp/x` for `/tmp/*` (a file) or `/tmp/x/*` (a directory), and `/tmp/x/y` for `/tmp/x/*`: a rule `/tmp/*` covers all three, and `cd /tmp`. It does not cover `/tmpfoo/x`, which asks for `/tmpfoo/*`. A rule for `/tmp` alone would never match.
      - **Not a boundary.** `path.join` normalizes `..`, so `/tmp/../etc/x` asks for `/etc/*` and is denied. Links are not resolved, though: through a link `/tmp/l` to `/etc`, `read /tmp/l/hostname` passes. The jail stays the boundary, as Context says.
 2. **Configuration.** Write a failing test in `src/harness/opencode.test.ts` for the rules of decision 1: `"*": "deny"` first, then `allow` for each allowed path and its contents. Then change `openCodeConfig`. Done when the test passes and no permission is left as `ask`.
+   - **Done on 2026-11-27,** in `ea97403`. The rules are `"*": "deny"`, then `"/tmp/*"`, `"/var/tmp/*"` and `"/dev/shm/*"` as `allow`: per step 1, `<dir>/*` covers the directory itself and its contents, so no rule for the bare path is needed. The three paths are `TEMP_DIRS` in `src/sandbox.ts`, which the jail's script, the configuration and the prompts share. The test also checks a few patterns against OpenCode's documented matching.
+   - **Spot check.** The pinned binary, integrity-checked, ran in a Docker container with no network, against a scripted local model and this configuration. `mkdir -p /tmp/opencode/imports/x`, `cd /tmp && ls`, a `workdir` in `/tmp`, `write` and `read` at depth under `/tmp`, `read /tmp`, `mkdir` in `/var/tmp` and `touch` in `/dev/shm` passed. `read /etc/hostname`, `cat /etc/hostname`, `mkdir -p /tmpfoo/x` and `read /tmp/../etc/hostname` were denied. A `read` through a link under `/tmp` to `/etc` passed, as step 1 says.
 3. **Prompt.** Write a failing test in `src/prompt.test.ts` for decision 2's wording in the routed stages, the plan and the route prompts. Then change `src/prompt.ts`. Done when the test passes.
+   - **Done on 2026-11-27,** in `ea97403`. The routed stages' scratch rule ends with "Outside the working tree, the harness allows tool calls only on `/tmp`, `/var/tmp` and `/dev/shm`." The plan and route prompts get the same clause as a rule of its own, which adds where to keep scratch work.
 4. **Docs.** Update `docs/runs/agent.md` (agent sandbox) and `docs/development/dependencies.md` (OpenCode's configuration). Done when `npm run check` passes.
+   - **Done on 2026-11-27,** in `ea97403`. Also updated `docs/tasks/stages.md` (scratch work), which describes what the agents are told. `npm run check` passes but for the known `src/gateway/bootstrap.test.ts` failure on macOS ("without curl or wget, python3 downloads and checks"), unrelated.
 5. **Check on a real run.** The responsible person runs a task whose agent clones another repository for reference. Done when its log shows no `external_directory` refusal for `/tmp`.
+   - **Left to the responsible person.**
 
 ## Out of scope
 
