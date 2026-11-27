@@ -32,15 +32,46 @@ test("locks the configuration down", () => {
     autoupdate: boolean;
     share: string;
     enabled_providers: string[];
-    permission: Record<string, string>;
+    permission: Record<string, string | Record<string, string>>;
   };
   assert.equal(config.autoupdate, false);
   assert.equal(config.share, "disabled");
   assert.deepEqual(config.enabled_providers, ["openrouter"]);
-  for (const name of ["webfetch", "websearch", "external_directory", "question", "doom_loop"]) {
+  for (const name of ["webfetch", "websearch", "question", "doom_loop"]) {
     assert.equal(config.permission[name], "deny", name);
   }
-  assert.ok(!Object.values(config.permission).includes("ask"));
+  const actions = Object.values(config.permission).flatMap((value) =>
+    typeof value === "string" ? [value] : Object.values(value),
+  );
+  assert.ok(!actions.includes("ask"));
+});
+
+/** OpenCode's verdict on `pattern`: the last rule that matches wins, `*` matching any text. */
+function verdict(rules: Record<string, string>, pattern: string): string | undefined {
+  const literal = (text: string) => text.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  return Object.entries(rules).findLast(([rule]) =>
+    new RegExp(`^${literal(rule).replaceAll("*", ".*")}$`, "s").test(pattern),
+  )?.[1];
+}
+
+test("allows only the sandbox's temporary directories outside the working tree", () => {
+  const config = openCodeConfig("a/b") as {
+    permission: { external_directory: Record<string, string> };
+  };
+  const rules = config.permission.external_directory;
+  assert.deepEqual(Object.entries(rules), [
+    ["*", "deny"],
+    ["/tmp/*", "allow"],
+    ["/var/tmp/*", "allow"],
+    ["/dev/shm/*", "allow"],
+  ]);
+  // A tool asks for `<directory>/*`: `/tmp` itself, `cd /tmp`, and any depth under it.
+  for (const pattern of ["/tmp/*", "/tmp/tmp.x1/*", "/tmp/a/b/c/*", "/var/tmp/*", "/dev/shm/x/*"]) {
+    assert.equal(verdict(rules, pattern), "allow", pattern);
+  }
+  for (const pattern of ["/*", "/etc/*", "/tmpfoo/*", "/var/*", "/home/runner/*", "/dev/*"]) {
+    assert.equal(verdict(rules, pattern), "deny", pattern);
+  }
 });
 
 test("loads Codeman's rules as instructions, next to the repository's AGENTS.md", () => {

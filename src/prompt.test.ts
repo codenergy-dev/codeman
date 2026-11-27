@@ -283,6 +283,21 @@ test("stages keep scratch work out of the tree, and progress notes in the plan a
   assert.ok(!prompt("review").includes("progress notes and write"));
 });
 
+test("every agent learns that the harness allows only its temporary directories outside the tree", () => {
+  const rule =
+    "Outside the working tree, the harness allows tool calls only on `/tmp`, `/var/tmp` and `/dev/shm`";
+  const prompts = [
+    planPrompt(task, GITHUB),
+    routePrompt({ ...task, action: "route" }, GITHUB),
+    ...(["web", "design", "code", "test", "review"] as const).map((stage) =>
+      stagePrompt({ ...task, action: "implement", stage }, 45, GITHUB),
+    ),
+  ];
+  for (const prompt of prompts) {
+    assert.equal(prompt.split(rule).length, 2, prompt.split("\n")[0]);
+  }
+});
+
 test("the time rule tells review it commits nothing, and the other stages that work is kept", () => {
   const prompt = (stage: "code" | "review") =>
     stagePrompt({ ...task, action: "implement", stage }, 45, GITHUB);
