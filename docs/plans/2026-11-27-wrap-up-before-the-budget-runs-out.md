@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-27T15:05:00-03:00
-updated_at: 2026-11-27T16:20:00-03:00
+updated_at: 2026-11-27T16:55:00-03:00
 commit: 7cffbde
 ---
 
@@ -84,6 +84,11 @@ A review run on a pod had US$ 0.67 left of its task's budget.
    - the time left of `agent-minutes`.
 
    Tests with fake clocks and fakes of both sources. Done when they pass.
+   - **Done on 2026-11-27,** in the commit "Watch a run's spend while its agent works". `Watch` in `src/watch.ts` decides the notice and the wrap-up from the time and the spend; `AgentAccess.spend` reads the spend for each provider.
+   - **Design choice: how the agent job reads a pod run's spend.** A new gateway route, `GET /run`, takes the run's own token, the credential the agent already holds, and answers `{ cost, limit, spent }`. It gives no new credential to anyone, changes no limit, reaches no engine, and is not counted as the agent's activity, so a silent run still stops. The Serverless gateway in the agent job answers it on the loopback.
+   - **Design choice: OpenRouter.** `GET /api/v1/key` with the run's key: `usage` against `limit`, and `limit_remaining <= 0` for a refusal. A key without a limit cannot tell.
+   - **Compatibility.** Pods download `dist/gateway.js` from the commit of the `open-key` that creates them, and their pod settings include its SHA-256, so a run never joins a pod with another gateway ([pods](../inference/pods.md)). A gateway from before `GET /run`, such as the one an older Codeman image bundles when a `pod-image` input names it, answers 404: the watch then logs it once and keeps to the time alone. A read that fails is logged once and tried again.
+   - Reads take at most 10 seconds and 64 KB, as the pod's gateway is reached through a public proxy.
 3. **The setting.** Failing tests in `src/settings.test.ts` for decision 1: default, bounds, 0 and where it may be set. Then `src/settings.ts` and `templates/settings.yml`. Done when the tests pass.
    - **Done on 2026-11-27,** in the commit "Add the budget-reserve setting". `budget-reserve` takes the bounds of `LIMIT_BOUNDS` (1 to 50) and 0 as in `ZERO_MEANS`, and joins `PROFILE_RUNS`, so the settings files, the organization's settings and a profile set it, as `wrap-up-minutes`. Neither a command nor a workflow input sets it. `templates/settings.yml` only gains a commented line, so the template version stays.
 4. **Notice and wrap-up.** Following decisions 2 to 4:

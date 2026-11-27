@@ -22734,8 +22734,8 @@ function runLimit(taskBudget, spent) {
   const remaining = Math.floor((taskBudget - spent) * 100 + 1e-9) / 100;
   return remaining >= MIN_RUN_BUDGET ? remaining : void 0;
 }
-function usd(amount2) {
-  return `US$ ${amount2.toFixed(2)}`;
+function usd(amount3) {
+  return `US$ ${amount3.toFixed(2)}`;
 }
 var BEYOND_AGENT_JOB_MINUTES = 60;
 function reservationMs(agentJobMinutes2) {
@@ -22787,8 +22787,8 @@ function costsByWorkflowRun(runs) {
   const costs = {};
   for (const group2 of counted(runs)) {
     for (const run2 of group2.runs) {
-      const amount2 = group2.runs.length === 1 ? group2.amount : runAmount(run2);
-      costs[run2.workflowRun] = (costs[run2.workflowRun] ?? 0) + amount2;
+      const amount3 = group2.runs.length === 1 ? group2.amount : runAmount(run2);
+      costs[run2.workflowRun] = (costs[run2.workflowRun] ?? 0) + amount3;
     }
   }
   return Object.fromEntries(
@@ -22837,17 +22837,17 @@ function estimated(runs, billed, now) {
 function endOf(run2, now) {
   return run2.closedAt ?? (run2.expiresAt < now ? run2.expiresAt : now);
 }
-function spread(hours, amount2, start, end) {
-  if (amount2 <= 0) return;
+function spread(hours, amount3, start, end) {
+  if (amount3 <= 0) return;
   const add2 = (hour, part) => hours.set(hour, (hours.get(hour) ?? 0) + part);
   const first = start - start % HOUR_MS2;
   if (end <= start) {
-    add2(first, amount2);
+    add2(first, amount3);
     return;
   }
   for (let hour = first; hour < end; hour += HOUR_MS2) {
     const overlap = Math.min(end, hour + HOUR_MS2) - Math.max(start, hour);
-    add2(hour, amount2 * overlap / (end - start));
+    add2(hour, amount3 * overlap / (end - start));
   }
 }
 function monthStart(date) {
@@ -23192,12 +23192,12 @@ var Osv = class {
           ...typeof token === "string" ? { page_token: token } : {}
         }))
       };
-      const answer2 = await this.#request("POST /v1/querybatch", `${this.#api}/v1/querybatch`, {
+      const answer3 = await this.#request("POST /v1/querybatch", `${this.#api}/v1/querybatch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body)
       });
-      const results = answer2?.results;
+      const results = answer3?.results;
       if (!Array.isArray(results) || results.length !== pending.length) {
         throw new OsvUnusable(
           `OSV.dev's querybatch answered ${Array.isArray(results) ? `${results.length} results` : "no results"} for ${pending.length} queries.`
@@ -24343,6 +24343,7 @@ var EventReader = class {
 
 // src/gateway/gateway.ts
 var ROUTES = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models"]);
+var RUN_ROUTE = "/run";
 var TASK = /^\d{1,12}$/;
 var GROUP = /^[\w.-]{1,100}$/;
 var MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -24643,6 +24644,7 @@ var Gateway = class {
     }
     if (path.startsWith("/admin/") || path === "/usage")
       return this.#admin(route, request2, response);
+    if (route === `GET ${RUN_ROUTE}`) return this.#spend(request2, response);
     if (!ROUTES.has(route)) return send(response, 404, error("Not found."));
     const token = bearer(request2);
     const run2 = this.#runs.findLast((one) => matches2(token, one.tokenSha256));
@@ -24652,6 +24654,21 @@ var Gateway = class {
     if (!this.#withinBudget(run2)) return answer(response, SPENT);
     if (!this.ready) return send(response, 503, error("The model is not loaded yet."));
     await this.#forward(run2, request2, response, path);
+  }
+  /**
+   * A run's spend, to its own token, until its key job ends it. A read is not the agent's
+   * activity: the agent job watches a silent run too, which must still stop.
+   */
+  #spend(request2, response) {
+    const token = bearer(request2);
+    const run2 = this.#runs.findLast((one) => matches2(token, one.tokenSha256));
+    if (!run2 || run2.closed) {
+      send(response, 401, error("Invalid token."));
+      return;
+    }
+    const cost = this.#cost(run2);
+    const spent = run2.stopped === SPENT || cost >= run2.limit;
+    send(response, 200, { cost, limit: run2.limit, spent });
   }
   async #admin(route, request2, response) {
     if (!matches2(bearer(request2), this.#options.adminSha256)) {
@@ -24864,9 +24881,9 @@ function parseJson(text2) {
 function runSettings(body) {
   if (typeof body !== "object" || body === null) return void 0;
   const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group: group2 } = body;
-  const positive2 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
+  const positive3 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/.test(tokenSha256)) return void 0;
-  if (!positive2(limit) || !positive2(start) || !positive2(pricePerSecond)) return void 0;
+  if (!positive3(limit) || !positive3(start) || !positive3(pricePerSecond)) return void 0;
   if (task !== void 0 && (typeof task !== "string" || !TASK.test(task))) return void 0;
   if (group2 !== void 0 && (typeof group2 !== "string" || !GROUP.test(group2))) return void 0;
   const named2 = { ...task ? { task } : {}, ...group2 ? { group: group2 } : {} };
@@ -27306,8 +27323,8 @@ function parseInferenceChoice(text2) {
     return { provider: "openrouter", accounts: ["openrouter"], recorded: zero() };
   }
   const choice = JSON.parse(text2);
-  const amount2 = (value) => typeof value === "number" && Number.isFinite(value);
-  const budgeted = isProviderName(choice.provider) && Array.isArray(choice.accounts) && choice.accounts.every((name) => typeof name === "string" && name !== "") && amount2(choice.recorded?.spent) && (choice.profile === void 0 || typeof choice.profile === "string") && (choice.pool === void 0 || validPool(choice.pool)) && (choice.concurrency === void 0 || validConcurrency(choice.concurrency));
+  const amount3 = (value) => typeof value === "number" && Number.isFinite(value);
+  const budgeted = isProviderName(choice.provider) && Array.isArray(choice.accounts) && choice.accounts.every((name) => typeof name === "string" && name !== "") && amount3(choice.recorded?.spent) && (choice.profile === void 0 || typeof choice.profile === "string") && (choice.pool === void 0 || validPool(choice.pool)) && (choice.concurrency === void 0 || validConcurrency(choice.concurrency));
   if (!budgeted) throw new Error("The inference input is not a valid choice.");
   if (choice.provider === "openrouter") return choice;
   const valid = typeof choice.model === "string" && ENGINES[choice.engine] !== void 0 && Array.isArray(choice.pods) && (onPod(choice) ? typeof choice.gpu === "string" : typeof choice.endpoint === "string");
@@ -27980,7 +27997,7 @@ var Ledger = class {
         )
       );
       const lifeCost = Math.max(0, life.to - life.from) / 1e3 * life.pricePerSecond;
-      const counted2 = byMember.reduce((sum, amount2) => sum + amount2, 0);
+      const counted2 = byMember.reduce((sum, amount3) => sum + amount3, 0);
       const untracked = Math.max(0, lifeCost - counted2);
       const creator = (await this.#store.get(path))?.fields.organization;
       const shares = untrackedShares(
@@ -28116,7 +28133,7 @@ function ledgerRuns(documents) {
     const { fields } = document;
     const id = document.path.slice(document.path.lastIndexOf("/") + 1);
     const text2 = (value) => typeof value === "string" ? value : void 0;
-    const amount2 = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
+    const amount3 = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
     const date = (value) => value instanceof Date ? value : void 0;
     const repository = text2(fields.repository);
     const task = fields.task;
@@ -28131,12 +28148,12 @@ function ledgerRuns(documents) {
         status: text2(fields.status) ?? "",
         // Runs picked before providers name the account (`openrouter`, `runpod`) instead.
         account: accountOf(text2(fields.provider) ?? ""),
-        limit: amount2(fields.limit),
-        cost: amount2(fields.cost),
-        spentBefore: amount2(fields.spentBefore),
-        carried: amount2(fields.carried),
+        limit: amount3(fields.limit),
+        cost: amount3(fields.cost),
+        spentBefore: amount3(fields.spentBefore),
+        carried: amount3(fields.carried),
         pod: text2(fields.pod),
-        podCost: amount2(fields.podCost),
+        podCost: amount3(fields.podCost),
         start,
         // Runs opened before reservations expire as theirs would.
         expiresAt: date(fields.expiresAt) ?? new Date(start.getTime() + EARLY_RESERVATION_MS),
@@ -28155,12 +28172,12 @@ async function untrackedQuery(store, pool2, owner, month) {
   return [...untrackedRuns(pooled, owner), ...untrackedRuns(older)];
 }
 function untrackedShares(members, counted2, untracked, creator) {
-  const total = counted2.reduce((sum, amount2) => sum + amount2, 0);
+  const total = counted2.reduce((sum, amount3) => sum + amount3, 0);
   if (total <= 0) return { [creator.toLowerCase()]: untracked };
   const shares = {};
   for (const [index2, member] of members.entries()) {
-    const amount2 = counted2[index2] ?? 0;
-    if (amount2 > 0) shares[member] = untracked * amount2 / total;
+    const amount3 = counted2[index2] ?? 0;
+    if (amount3 > 0) shares[member] = untracked * amount3 / total;
   }
   return shares;
 }
@@ -28243,8 +28260,8 @@ function overlaps(a, b) {
   }
   return false;
 }
-function round(amount2) {
-  return Number(amount2.toFixed(6));
+function round(amount3) {
+  return Number(amount3.toFixed(6));
 }
 
 // src/platform/github/attachments.ts
@@ -34705,11 +34722,86 @@ function sleep4(ms, signal) {
   });
 }
 
+// src/watch.ts
+var Unsupported = class extends Error {
+};
+var MAX_ANSWER_BYTES = 64 * 1024;
+function gatewaySpend(baseUrl2, token, fetchFn = fetch) {
+  const url = `${baseUrl2.replace(/\/v1\/?$/, "")}${RUN_ROUTE}`;
+  return async (signal) => {
+    const response = await fetchFn(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal
+    });
+    if (response.status === 404) {
+      await response.body?.cancel();
+      throw new Unsupported("The pod's gateway does not report the run's spend.");
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`The gateway answered ${response.status}.`);
+    }
+    const body = await answer2(response);
+    if (!amount2(body.cost) || !positive2(body.limit) || typeof body.spent !== "boolean") {
+      throw new Error("The gateway's answer has no spend.");
+    }
+    return { spent: body.cost, limit: body.limit, refused: body.spent };
+  };
+}
+function openRouterSpend(key, fetchFn = fetch) {
+  return async (signal) => {
+    const response = await fetchFn("https://openrouter.ai/api/v1/key", {
+      headers: { Authorization: `Bearer ${key}` },
+      signal
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`OpenRouter answered ${response.status}.`);
+    }
+    const { data } = await answer2(response) ?? {};
+    if (data?.limit === null) throw new Unsupported("The run's OpenRouter key has no limit.");
+    if (!amount2(data?.usage) || !positive2(data?.limit)) {
+      throw new Error("OpenRouter's answer has no usage and limit.");
+    }
+    const remaining = data.limit_remaining;
+    return {
+      spent: data.usage,
+      limit: data.limit,
+      refused: typeof remaining === "number" && remaining <= 0
+    };
+  };
+}
+async function answer2(response) {
+  const chunks = [];
+  let size = 0;
+  if (response.body) {
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > MAX_ANSWER_BYTES) throw new Error("The answer is too large.");
+      chunks.push(chunk);
+    }
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+function amount2(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+function positive2(value) {
+  return amount2(value) && value > 0;
+}
+
 // src/inference/access.ts
 var SAMPLE_MS = 5e3;
 async function agentAccess(inputs) {
   const done = async () => void 0;
-  if (inputs.provider === "openrouter") return { apiKey: inputs.credential, finish: done };
+  const fetchFn = inputs.fetch ?? E2E?.fetch ?? fetch;
+  if (inputs.provider === "openrouter") {
+    return {
+      apiKey: inputs.credential,
+      spend: openRouterSpend(inputs.credential, fetchFn),
+      finish: done
+    };
+  }
   if (isPodProvider(inputs.provider)) {
     if (!inputs.baseUrl) throw new Error("The pod's gateway URL is missing.");
     const handle2 = inputs.handle ? parseHandle(inputs.handle) : void 0;
@@ -34718,6 +34810,7 @@ async function agentAccess(inputs) {
       baseUrl: inputs.baseUrl,
       contextLength: inputs.contextLength,
       ...handle2?.mode === "pod" && handle2.vision ? { vision: true } : {},
+      spend: gatewaySpend(inputs.baseUrl, inputs.credential, fetchFn),
       finish: done
     };
   }
@@ -34763,6 +34856,8 @@ async function agentAccess(inputs) {
     baseUrl: `${url}/v1`,
     contextLength: handle.contextLength,
     stopped: stop.signal,
+    // On the loopback: never redirected.
+    spend: gatewaySpend(`${url}/v1`, inputs.credential, inputs.fetch ?? fetch),
     finish: async () => {
       await sampling();
       const usage = gateway.endRun();
@@ -35344,9 +35439,9 @@ var STAGES2 = {
 var number = (digits) => new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 var en = {
   locale: "en-US",
-  money: (amount2) => `US$ ${number(2).format(amount2)}`,
+  money: (amount3) => `US$ ${number(2).format(amount3)}`,
   tokens: (count3) => new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(count3),
-  cost: (amount2) => `US$ ${number(3).format(amount2)}`,
+  cost: (amount3) => `US$ ${number(3).format(amount3)}`,
   rate: (perSecond) => number(1).format(perSecond),
   dateTime: (iso) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`,
   of: (part, whole) => `${part} of ${whole}`,
@@ -35651,9 +35746,9 @@ var OF_STAGE = (stage) => `etapa de ${STAGES3[stage]}`;
 var number2 = (digits) => new Intl.NumberFormat("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 var ptBR = {
   locale: "pt-BR",
-  money: (amount2) => `US$ ${number2(2).format(amount2)}`,
+  money: (amount3) => `US$ ${number2(2).format(amount3)}`,
   tokens: (count3) => new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 }).format(count3),
-  cost: (amount2) => `US$ ${number2(3).format(amount2)}`,
+  cost: (amount3) => `US$ ${number2(3).format(amount3)}`,
   rate: (perSecond) => number2(1).format(perSecond),
   dateTime: (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)} ${iso.slice(11, 16)} UTC`,
   of: (part, whole) => `${part} de ${whole}`,
@@ -36020,14 +36115,14 @@ function writeAnswers(plan, record) {
   if (answered.length === 0) return plan;
   const lines = answered.flatMap((decision) => {
     const head = `- Decision ${decision.id} (${oneLineTitle(decision.title)}):`;
-    const answer2 = decision.answer;
-    if (answer2?.text !== void 0) {
-      const quoted = answer2.text.split("\n").map((line) => `  > ${line.replace(/<!--/g, "&lt;!--")}`);
-      return [`${head} answered by ${answer2.by}:`, "", ...quoted, ""];
+    const answer3 = decision.answer;
+    if (answer3?.text !== void 0) {
+      const quoted = answer3.text.split("\n").map((line) => `  > ${line.replace(/<!--/g, "&lt;!--")}`);
+      return [`${head} answered by ${answer3.by}:`, "", ...quoted, ""];
     }
-    const option = decision.options.find((candidate) => candidate.key === answer2?.option);
+    const option = decision.options.find((candidate) => candidate.key === answer3?.option);
     return [
-      `${head} (${answer2?.option}) ${oneLineTitle(option?.label ?? "")}, chosen by ${answer2?.by}.`
+      `${head} (${answer3?.option}) ${oneLineTitle(option?.label ?? "")}, chosen by ${answer3?.by}.`
     ];
   });
   const block2 = [ANSWERS_START, ...lines, ANSWERS_END].join("\n");
@@ -36206,8 +36301,8 @@ function planPrompt(task, conventions) {
   const settled = task.settled.flatMap((decision) => {
     if (!decision.answer) return [];
     const option = decision.options.find((candidate) => candidate.key === decision.answer?.option);
-    const answer2 = decision.answer.text ?? option?.label ?? "";
-    return [quote(`DECISION ${decision.id}: ${decision.title.replace(/\s+/g, " ")}`, answer2)];
+    const answer3 = decision.answer.text ?? option?.label ?? "";
+    return [quote(`DECISION ${decision.id}: ${decision.title.replace(/\s+/g, " ")}`, answer3)];
   });
   const revision = task.replan.length === 0 && settled.length === 0 ? "" : `
 ## Revision
@@ -37169,9 +37264,9 @@ function decisionLines(t, decision, md) {
   return lines;
 }
 function answeredLine(t, decision, md) {
-  const answer2 = decision.answer;
-  const option = decision.options.find((candidate) => candidate.key === answer2?.option);
-  const text2 = answer2?.text !== void 0 ? t.answeredBy(answer2.by, inlineText(answer2.text, md)) : `**${option?.key})** ${safeInline(option?.label ?? "", md)} _(${t.chosenBy(answer2?.by ?? "")})_`;
+  const answer3 = decision.answer;
+  const option = decision.options.find((candidate) => candidate.key === answer3?.option);
+  const text2 = answer3?.text !== void 0 ? t.answeredBy(answer3.by, inlineText(answer3.text, md)) : `**${option?.key})** ${safeInline(option?.label ?? "", md)} _(${t.chosenBy(answer3?.by ?? "")})_`;
   return [`**${decision.id}. ${safeInline(decision.title, md)}**: ${text2}`, ""];
 }
 function renderRefused(t, record) {
@@ -37573,7 +37668,7 @@ async function apply(services) {
   }
 }
 function jobResults(runtime2) {
-  const amount2 = (name) => {
+  const amount3 = (name) => {
     const value = Number.parseFloat(runtime2.input(name));
     return Number.isFinite(value) ? value : void 0;
   };
@@ -37582,17 +37677,17 @@ function jobResults(runtime2) {
     keyStatus: runtime2.input("key-status"),
     keyReason: runtime2.input("key-reason"),
     agentJob: runtime2.input("agent-job-result"),
-    taskSpent: amount2("task-spent"),
-    monthSpent: amount2("month-spent"),
-    organizationMonthSpent: amount2("organization-month-spent"),
-    taskTotal: amount2("task-total"),
-    keyLimit: amount2("key-limit"),
-    runCost: amount2("run-cost"),
-    inputTokens: amount2("input-tokens"),
-    outputTokens: amount2("output-tokens"),
-    requests: amount2("requests"),
-    maxInputTokens: amount2("max-input-tokens"),
-    tokensPerSecond: amount2("tokens-per-second"),
+    taskSpent: amount3("task-spent"),
+    monthSpent: amount3("month-spent"),
+    organizationMonthSpent: amount3("organization-month-spent"),
+    taskTotal: amount3("task-total"),
+    keyLimit: amount3("key-limit"),
+    runCost: amount3("run-cost"),
+    inputTokens: amount3("input-tokens"),
+    outputTokens: amount3("output-tokens"),
+    requests: amount3("requests"),
+    maxInputTokens: amount3("max-input-tokens"),
+    tokensPerSecond: amount3("tokens-per-second"),
     taskCosts: parseCosts(runtime2.input("task-costs")),
     pod: /^[\w-]{1,64}$/.test(runtime2.input("pod")) ? runtime2.input("pod") : void 0,
     podShared: runtime2.input("pod-shared") === "true"
