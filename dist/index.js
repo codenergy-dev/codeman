@@ -21291,7 +21291,8 @@ var Salad = class {
       list: (env) => this.#list(env),
       terminate: (id) => this.#terminate(id),
       url: (id) => this.#url(id),
-      billedSince: (id) => this.#billedSince(id)
+      billedSince: (id) => this.#billedSince(id),
+      billedUntil: (id) => this.#billedUntil(id)
     };
   }
   /** `GET /organizations/{organization}/gpu-classes`, once. */
@@ -21360,17 +21361,22 @@ var Salad = class {
    * undefined when Salad does not list them (docs/web/salad/list-container-group-instances.md).
    */
   async #instanceStates(id) {
+    const listed = await this.#instances(id);
+    if (listed === void 0) return void 0;
+    return (listed.instances ?? []).flatMap(
+      ({ state }) => typeof state === "string" ? [state] : []
+    );
+  }
+  /** `GET .../instances`, recorded in `#nodes`; undefined when Salad does not list them. */
+  async #instances(id) {
     const listed = await this.#request(
       `${this.#containers(id)}/instances`,
       "GET",
       void 0,
       [404]
     );
-    if (listed === void 0) return void 0;
-    this.#nodes.record(id, parseInstances(listed), Date.now());
-    return (listed.instances ?? []).flatMap(
-      ({ state }) => typeof state === "string" ? [state] : []
-    );
+    if (listed !== void 0) this.#nodes.record(id, parseInstances(listed), Date.now());
+    return listed;
   }
   /**
    * When Salad began billing the group: its instance's start of `running`, as this process has
@@ -21382,6 +21388,17 @@ var Salad = class {
     await this.#instanceStates(id).catch(() => void 0);
     const billed = this.#nodes.billed(id);
     return billed && billed.to === void 0 ? new Date(billed.from) : void 0;
+  }
+  /**
+   * When Salad stopped billing a group whose instance stopped on its own, as when its gateway
+   * exits (decision 2 of the plan to count Salad pods as Salad bills them): read before the group
+   * is deleted, which would stop it then. Undefined while an instance runs, or when it cannot tell.
+   */
+  async #billedUntil(id) {
+    const listed = await this.#instances(id).catch(() => void 0);
+    if (listed === void 0) return void 0;
+    const stop = stoppedAt(parseInstances(listed), this.#nodes.billed(id));
+    return stop === void 0 ? void 0 : new Date(stop);
   }
   /** `GET .../containers`, which returns the project's groups in one page of up to 100. */
   async #list(env) {
@@ -21556,6 +21573,12 @@ function parseInstances(listed) {
     const since = typeof update_time === "string" ? Date.parse(update_time) : Number.NaN;
     return [{ machine: machine_id, state, since: Number.isFinite(since) ? since : void 0 }];
   });
+}
+function stoppedAt(seen, known) {
+  if (seen.some((instance) => instance.state !== "stopping")) return void 0;
+  const stops = seen.flatMap(({ since }) => since === void 0 ? [] : [since]);
+  if (stops.length > 0) return Math.max(...stops);
+  return known?.to;
 }
 var NodeWatch = class {
   #machines = /* @__PURE__ */ new Map();
@@ -26295,14 +26318,22 @@ var PodInference = class {
     await this.#leave(handle, keep, ended3 === void 0, log, billedStart);
     const now = this.#now();
     const usage = { ...tokens(ended3), pod: handle.podId, keptPod: keep ? handle.podId : void 0 };
+    const credit = billedStart === void 0 ? credited(handle) : 0;
+    if (credit > 0) {
+      log.info(
+        `The provider no longer tells when it began billing pod ${handle.podId} as it did when the run opened: the run counts from the pod's creation, ${usd(credit)} more at most.`
+      );
+    }
     if (shared) {
       const share = ended3?.share;
       const billed2 = await this.#billing(this.#settings.pods, now, log);
       const podCosts2 = { ...billed2 };
-      if (share) podCosts2[handle.podId] = Number(share.taskCost.toFixed(6));
+      const cost = ended3 === void 0 ? void 0 : Math.max(ended3.cost, Math.min(ended3.cost + credit, handle.limit ?? Infinity));
+      const added = ended3 && cost !== void 0 ? cost - ended3.cost : 0;
+      if (share) podCosts2[handle.podId] = Number((share.taskCost + added).toFixed(6));
       return {
         ...usage,
-        cost: ended3?.cost ?? estimatedShare(handle, now, log),
+        cost: cost ?? estimatedShare(handle, now, log, billedStart),
         podCosts: podCosts2,
         podShared: true,
         pods: this.#takeEvents()
@@ -26701,12 +26732,13 @@ var PodInference = class {
         await this.#reportFit(status2.fit, podId, own, log);
       }
     }
-    const billedFrom = own ? await billedSince(this.#host, podId, created, this.#now()) : void 0;
+    const billedFrom = await billedSince(this.#host, podId, created, this.#now());
     const handle = {
       mode: "pod",
       podId,
       nonce: record.nonce,
       url: target.url,
+      // One that joins a pod already serving counts from now, as on any provider.
       start: startedBefore && !own ? this.#now().getTime() : created,
       created,
       ...billedFrom !== void 0 ? { billedFrom } : {},
@@ -26723,13 +26755,19 @@ var PodInference = class {
     await this.#admin(handle, "POST", "/admin/run", {
       tokenSha256: sha256(token),
       limit: run2.limit,
-      start: handle.start,
+      start: Math.max(handle.start, handle.billedFrom ?? 0),
       pricePerSecond: handle.pricePerSecond,
       ...handle.shared ? { task: handle.shared.task } : {}
     });
     const how = own ? `Pod ${podId} serves ${model} after ${((this.#now().getTime() - handle.start) / 6e4).toFixed(1)} minutes` : !shared ? `Reusing pod ${podId}, kept from the task's last run` : startedBefore ? `Sharing pod ${podId}, already serving ${model}` : `Sharing pod ${podId}, from its start`;
     const among = shared ? ", with the organization's tasks on the same settings" : "";
     log.info(`${how}${among}, for up to ${usd(run2.limit)}.`);
+    if (handle.billedFrom !== void 0 && handle.billedFrom > handle.start) {
+      const minutes = ((handle.billedFrom - handle.start) / 6e4).toFixed(1);
+      log.info(
+        `The provider began billing pod ${podId} ${minutes} minutes after its creation: the run counts from then.`
+      );
+    }
     return handle;
   }
   #wait(ms) {
@@ -27088,18 +27126,26 @@ function sweepChange(pod, context3) {
   return dropped ? { leases } : void 0;
 }
 async function terminatePod(host, id, record, options) {
-  await host.terminate(id);
-  const message = `Terminated pod ${id}: ${options.reason}.`;
-  if (options.warning) options.log.warning(message);
-  else options.log.info(message);
-  const life = options.life ?? (record?.createdAt && record.pricePerSecond && options.provider && options.now ? {
+  const given = options.life ?? (record?.createdAt && record.pricePerSecond && options.provider && options.now ? {
     record: record.nonce,
     provider: options.provider,
     from: record.createdAt.getTime(),
     to: options.now.getTime(),
     pricePerSecond: record.pricePerSecond
   } : void 0);
+  const stop = given ? await billedUntil(host, id, given) : void 0;
+  await host.terminate(id);
+  const stopped2 = stop === void 0 ? "" : ` It had stopped at ${new Date(stop).toISOString()}.`;
+  const message = `Terminated pod ${id}: ${options.reason}.${stopped2}`;
+  if (options.warning) options.log.warning(message);
+  else options.log.info(message);
+  const life = given && stop !== void 0 ? { ...given, to: stop } : given;
   return { pod: id, event: "terminated", reason: options.reason, ...life ? { life } : {} };
+}
+async function billedUntil(host, id, life) {
+  const until = await host.billedUntil?.(id).catch(() => void 0);
+  const at = until?.getTime();
+  return at !== void 0 && Number.isFinite(at) && at >= life.from && at < life.to ? at : void 0;
 }
 function lifeOf(handle, provider, now, billed) {
   return {
@@ -27121,8 +27167,15 @@ async function billedFromHandle(host, handle, now) {
   const since = await billedSince(host, handle.podId, created, now);
   return since === handle.billedFrom ? since : void 0;
 }
-function estimatedShare(handle, now, log) {
-  const elapsed = podCost(new Date(handle.start), now, handle.pricePerSecond);
+function credited(handle) {
+  return handle.billedFrom !== void 0 && handle.billedFrom > handle.start ? podCost(new Date(handle.start), new Date(handle.billedFrom), handle.pricePerSecond) : 0;
+}
+function estimatedShare(handle, now, log, billed) {
+  const elapsed = podCost(
+    new Date(Math.max(handle.start, billed ?? 0)),
+    now,
+    handle.pricePerSecond
+  );
   const capped = handle.limit !== void 0 && handle.limit < elapsed;
   const cost = capped ? handle.limit : elapsed;
   log.warning(
@@ -35716,7 +35769,7 @@ var en = {
     openrouter: "**OpenRouter**: a run's cost is what its key used, exact, and the task's later runs refresh it, whatever their provider.",
     "runpod-pod": "**Runpod (pod)**: a run's cost is its pod's time at the pod's price; the task also counts its pod's time between runs, refreshed later from Runpod's billing.",
     "runpod-serverless": "**Runpod (Serverless)**: a run's cost is an estimate of the time Runpod bills its workers, which counts in the month as soon as the run ends; time a worker served several runs at once, of any of the organization's repositories, is split among them, and later runs refresh it.",
-    "salad-pod": "**Salad (pod)**: a run's cost is an estimate: its pod's time at Salad's listed price for its GPU and priority, the free download of its image included; the task also counts its pod's time between runs. Salad has no billing API, so nothing refreshes it."
+    "salad-pod": "**Salad (pod)**: a run's cost is an estimate: its pod's time at Salad's listed price for its GPU and priority, from when Salad began billing the pod or the run joined it, else from the pod's creation, the free download of its image then included; the task also counts its pod's time between runs. Salad has no billing API, so nothing refreshes it."
   })[provider],
   monthNote: "**Month**: what the repository's runs count this month in Codeman's ledger before the run, an estimate: each run's cost as above, and the whole limit of each run still open. The organization's monthly budget, when it has one, counts every repository's runs and Runpod's billing by the hour; Salad's runs count their estimates, since Salad has no billing to read.",
   earlierRuns: (runs) => `Earlier runs (${runs})`,
@@ -36027,7 +36080,7 @@ var ptBR = {
     openrouter: "**OpenRouter**: o custo de uma rodada \xE9 o que a sua chave usou, exato, e as rodadas seguintes da tarefa o atualizam, qualquer que seja o seu provedor.",
     "runpod-pod": "**Runpod (pod)**: o custo de uma rodada \xE9 o tempo do seu pod ao pre\xE7o dele; a tarefa conta tamb\xE9m o tempo do pod entre rodadas, atualizado depois pela cobran\xE7a da Runpod.",
     "runpod-serverless": "**Runpod (Serverless)**: o custo de uma rodada \xE9 uma estimativa do tempo que a Runpod cobra pelos seus workers, que conta no m\xEAs assim que a rodada termina; o tempo em que um worker atendeu v\xE1rias rodadas ao mesmo tempo, de qualquer reposit\xF3rio da organiza\xE7\xE3o, \xE9 dividido entre elas, e as rodadas seguintes o atualizam.",
-    "salad-pod": "**Salad (pod)**: o custo de uma rodada \xE9 uma estimativa: o tempo do seu pod ao pre\xE7o que a Salad lista para a sua GPU e prioridade, inclu\xEDdo o download gratuito da sua imagem; a tarefa conta tamb\xE9m o tempo do pod entre rodadas. A Salad n\xE3o tem API de cobran\xE7a, ent\xE3o nada o atualiza."
+    "salad-pod": "**Salad (pod)**: o custo de uma rodada \xE9 uma estimativa: o tempo do seu pod ao pre\xE7o que a Salad lista para a sua GPU e prioridade, desde que a Salad come\xE7ou a cobrar o pod ou que a rodada entrou nele, sen\xE3o desde a cria\xE7\xE3o do pod, inclu\xEDdo ent\xE3o o download gratuito da sua imagem; a tarefa conta tamb\xE9m o tempo do pod entre rodadas. A Salad n\xE3o tem API de cobran\xE7a, ent\xE3o nada o atualiza."
   })[provider],
   monthNote: "**M\xEAs**: o que as rodadas do reposit\xF3rio contam neste m\xEAs no registro do Codeman antes da rodada, uma estimativa: o custo de cada rodada como acima, e o limite inteiro de cada rodada ainda aberta. O or\xE7amento mensal da organiza\xE7\xE3o, quando ela tem um, conta as rodadas de todos os reposit\xF3rios e a cobran\xE7a da Runpod por hora; as rodadas da Salad contam as suas estimativas, j\xE1 que a Salad n\xE3o tem cobran\xE7a a ler.",
   earlierRuns: (runs) => `Rodadas anteriores (${runs})`,

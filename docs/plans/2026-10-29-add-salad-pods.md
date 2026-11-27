@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-10-29T10:26:49-03:00
-updated_at: 2026-11-24T14:30:00-03:00
+updated_at: 2026-11-27T20:40:00-03:00
 commit: 1bdf038
 ---
 
@@ -125,6 +125,8 @@ Runpod's REST API v2 offers no interruptible (spot) pods: `CreatePodRequest` has
 **Answer (2026-10-29):** A.
 
 **Answered again (2026-11-24):** B, with A as the fallback. The pod check showed that Salad's instances give it cheaply: the `running` instance's `update_time` is when billing started, and the allocation and download it leaves out took 3 to 13 minutes per pod. When the instance's time cannot be read, or the instance moved to another node, the cost is A's. Budgets keep counting A while a run is open, so they never undercount (step 10).
+
+**Answered again (2026-11-27):** B, with A as the fallback, now while the run is open too: its gateway counts its limit from the instance's start of `running`, and a pod that ended itself has its life end at its instance's stop. See the [plan to count Salad pods as Salad bills them](2026-11-27-count-salad-pods-as-salad-bills-them.md), which the live test of 2026-11-26 led to.
 
 ### 6. Credentials
 

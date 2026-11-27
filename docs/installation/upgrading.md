@@ -89,6 +89,7 @@ flowchart TD
 | 2026-11-26 | [Release assets reach the agent](#release-assets-reach-the-agent) | `50c20d2` | Private repositories whose issues attach files | Give such files through a release | No |
 | 2026-11-27 | [Runs wrap up before their budget runs out](#runs-wrap-up-before-their-budget-runs-out) | `6f8e966` to `2022adc` | Every installation | None, or set `budget-reserve` | No |
 | 2026-11-27 | [A margin on cached fits](#a-margin-on-cached-fits) | `a23660c` to `2f0a695` | Pod profiles whose model the GPU's memory bounds | None, or set `fit-margin` | No: pods start from the cache with a smaller context |
+| 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | COMMITS | Salad pod profiles | None | No: Salad runs and pods count less |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -315,6 +316,29 @@ Nothing. To start with the cached context as before, set `fit-margin: 0` at the 
 #### How to verify
 
 The `open-key` log of a task that creates a pod from the cache shows "The cache of fits gives these settings a context of 131200 tokens; with the margin of 10% (`fit-margin`), the pod starts with 117760."
+
+### Salad pods count as Salad bills them
+
+- **Since:** 2026-11-27, COMMITS ([plan to count Salad pods as Salad bills them](../plans/2026-11-27-count-salad-pods-as-salad-bills-them.md)).
+- **Who is affected:** Salad pod profiles (`provider: salad-pod`). Runpod is unchanged.
+- **Breaking:** no. Settings and workflow files need no change, and the template version stays.
+
+| | Before | Now |
+| --- | --- | --- |
+| An open run's limit, and the spend the agent job [watches](../runs/agent.md#the-watch) | From the group's creation, the allocation and the image's download included | From when Salad began billing the pod, once it serves ([the months](../budget/spend.md#the-months)) |
+| A run that waited for the pod's start | From the group's creation | The same as the run that created the pod |
+| A task's pod, on a run that did not create it | From the group's creation | From when Salad began billing the pod |
+| A pod that ended itself, deleted later | Its life ran to the deletion, often a sweep many minutes later | Its life ends at its instance's stop, when Salad still tells it |
+
+So a Salad run whose pod was slow to start has more of its budget for the agent, and the organization's month counts less untracked time. A run still counts from the group's creation when Salad no longer tells the same start at its close. Pods already running take the new start too: it reaches their gateway as the run's start, which any gateway takes.
+
+#### What to do
+
+Nothing.
+
+#### How to verify
+
+The `open-key` log of a task on a new Salad pod shows "The provider began billing pod … minutes after its creation: the run counts from then." A swept pod that had ended itself logs "It had stopped at" with its instance's stop.
 
 ## Workflow files and secrets
 

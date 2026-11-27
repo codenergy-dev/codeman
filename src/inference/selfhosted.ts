@@ -202,11 +202,12 @@ export interface PodHandle {
   /** When the pod was created; its whole life counts in the task's spend. */
   created?: number | undefined;
   /**
-   * When the provider began billing the pod, as the run that created it saw it once it served:
-   * on Salad, its instance's start of `running`, after its allocation and image download, which
-   * Salad does not bill. `close` counts from it while the provider still reports the same, else
-   * from `created` (decision 5 of the plan for Salad pods). Absent on other providers' pods, and
-   * on runs that joined a pod.
+   * When the provider began billing the pod, as the run saw it once the pod served: on Salad, its
+   * instance's start of `running`, after its allocation and image download, which Salad does not
+   * bill. A run whose `start` is earlier counts from it on the gateway, and `close` counts from it
+   * while the provider still reports the same, else from `start` (decision 5 of the plan for Salad
+   * pods, and decision 1 of the plan to count Salad pods as Salad bills them). Absent on other
+   * providers' pods, and when the provider could not tell.
    */
   billedFrom?: number | undefined;
   pricePerSecond: number;
@@ -692,14 +693,29 @@ export class PodInference implements InferenceProvider {
     await this.#leave(handle, keep, ended === undefined, log, billedStart);
     const now = this.#now();
     const usage = { ...tokens(ended), pod: handle.podId, keptPod: keep ? handle.podId : undefined };
+    // The minutes the gateway did not count, before the provider began billing the pod, count
+    // again once it no longer tells the same time (decision 1 of the plan to count Salad pods as
+    // Salad bills them).
+    const credit = billedStart === undefined ? credited(handle) : 0;
+    if (credit > 0) {
+      log.info(
+        `The provider no longer tells when it began billing pod ${handle.podId} as it did when the run opened: the run counts from the pod's creation, ${usd(credit)} more at most.`,
+      );
+    }
     if (shared) {
       const share = ended?.share;
       const billed = await this.#billing(this.#settings.pods, now, log);
       const podCosts = { ...billed };
-      if (share) podCosts[handle.podId] = Number(share.taskCost.toFixed(6));
+      // Never past the run's limit, at which the gateway stopped it.
+      const cost =
+        ended === undefined
+          ? undefined
+          : Math.max(ended.cost, Math.min(ended.cost + credit, handle.limit ?? Infinity));
+      const added = ended && cost !== undefined ? cost - ended.cost : 0;
+      if (share) podCosts[handle.podId] = Number((share.taskCost + added).toFixed(6));
       return {
         ...usage,
-        cost: ended?.cost ?? estimatedShare(handle, now, log),
+        cost: cost ?? estimatedShare(handle, now, log, billedStart),
         podCosts,
         podShared: true,
         pods: this.#takeEvents(),
@@ -1174,12 +1190,13 @@ export class PodInference implements InferenceProvider {
         await this.#reportFit(status.fit, podId, own, log);
       }
     }
-    const billedFrom = own ? await billedSince(this.#host, podId, created, this.#now()) : undefined;
+    const billedFrom = await billedSince(this.#host, podId, created, this.#now());
     const handle: PodHandle = {
       mode: "pod",
       podId,
       nonce: record.nonce,
       url: target.url,
+      // One that joins a pod already serving counts from now, as on any provider.
       start: startedBefore && !own ? this.#now().getTime() : created,
       created,
       ...(billedFrom !== undefined ? { billedFrom } : {}),
@@ -1196,10 +1213,14 @@ export class PodInference implements InferenceProvider {
       holder,
       ...(shared ? { shared: { task: String(seat), tokenSha256: sha256(token) } } : {}),
     };
+    // The gateway counts the run's limit from when the provider began billing the pod, when that
+    // is later: the minutes before are credited back, and `close` takes them back when the
+    // provider then tells another time (decision 1 of the plan to count Salad pods as Salad bills
+    // them). Any gateway takes it, since `start` is only where its count begins.
     await this.#admin(handle, "POST", "/admin/run", {
       tokenSha256: sha256(token),
       limit: run.limit,
-      start: handle.start,
+      start: Math.max(handle.start, handle.billedFrom ?? 0),
       pricePerSecond: handle.pricePerSecond,
       ...(handle.shared ? { task: handle.shared.task } : {}),
     });
@@ -1212,6 +1233,12 @@ export class PodInference implements InferenceProvider {
           : `Sharing pod ${podId}, from its start`;
     const among = shared ? ", with the organization's tasks on the same settings" : "";
     log.info(`${how}${among}, for up to ${usd(run.limit)}.`);
+    if (handle.billedFrom !== undefined && handle.billedFrom > handle.start) {
+      const minutes = ((handle.billedFrom - handle.start) / 60_000).toFixed(1);
+      log.info(
+        `The provider began billing pod ${podId} ${minutes} minutes after its creation: the run counts from then.`,
+      );
+    }
     return handle;
   }
 
@@ -1661,10 +1688,13 @@ export function sweepChange(
 
 /**
  * Terminates a pod, and says what the ledger records of it: the event, with its reason, and its
- * life, from the registry's record or as given, when known.
+ * life, from the registry's record or as given, when known. A pod that stopped on its own before,
+ * as a Salad pod whose gateway exited, ends its life at its stop, when the provider tells it
+ * (decision 2 of the plan to count Salad pods as Salad bills them); it is read before the
+ * termination, which would stop it then.
  */
 async function terminatePod(
-  host: Pick<PodHost, "terminate">,
+  host: Pick<PodHost, "terminate" | "billedUntil">,
   id: string,
   record: RegisteredPod | undefined,
   options: {
@@ -1676,11 +1706,7 @@ async function terminatePod(
     warning?: boolean;
   },
 ): Promise<PodEvent> {
-  await host.terminate(id);
-  const message = `Terminated pod ${id}: ${options.reason}.`;
-  if (options.warning) options.log.warning(message);
-  else options.log.info(message);
-  const life =
+  const given =
     options.life ??
     (record?.createdAt && record.pricePerSecond && options.provider && options.now
       ? {
@@ -1691,7 +1717,30 @@ async function terminatePod(
           pricePerSecond: record.pricePerSecond,
         }
       : undefined);
+  const stop = given ? await billedUntil(host, id, given) : undefined;
+  await host.terminate(id);
+  const stopped = stop === undefined ? "" : ` It had stopped at ${new Date(stop).toISOString()}.`;
+  const message = `Terminated pod ${id}: ${options.reason}.${stopped}`;
+  if (options.warning) options.log.warning(message);
+  else options.log.info(message);
+  const life = given && stop !== undefined ? { ...given, to: stop } : given;
   return { pod: id, event: "terminated", reason: options.reason, ...(life ? { life } : {}) };
+}
+
+/**
+ * When the provider stopped billing a pod that stopped on its own, in ms, for a provider that says
+ * (`billedUntil`): undefined when it does not, cannot tell, or tells a time outside the pod's life.
+ */
+async function billedUntil(
+  host: Pick<PodHost, "billedUntil">,
+  id: string,
+  life: PodLife,
+): Promise<number | undefined> {
+  const until = await host.billedUntil?.(id).catch(() => undefined);
+  const at = until?.getTime();
+  return at !== undefined && Number.isFinite(at) && at >= life.from && at < life.to
+    ? at
+    : undefined;
 }
 
 /**
@@ -1742,12 +1791,26 @@ async function billedFromHandle(
 }
 
 /**
- * A shared pod's run without the gateway's figure: the pod's time since the run started, capped
- * at the run's limit, since the gateway never lets a run's share pass it. Warns that it is an
- * estimate.
+ * What the gateway was told not to count of a run: the pod's time from the run's start to when the
+ * provider began billing the pod, when later (`PodHandle.billedFrom`), in USD.
  */
-function estimatedShare(handle: PodHandle, now: Date, log: Log): number {
-  const elapsed = podCost(new Date(handle.start), now, handle.pricePerSecond);
+function credited(handle: PodHandle): number {
+  return handle.billedFrom !== undefined && handle.billedFrom > handle.start
+    ? podCost(new Date(handle.start), new Date(handle.billedFrom), handle.pricePerSecond)
+    : 0;
+}
+
+/**
+ * A shared pod's run without the gateway's figure: the pod's time since the run started, or since
+ * the provider began billing it when it still tells the same time (`billed`), capped at the run's
+ * limit, since the gateway never lets a run's share pass it. Warns that it is an estimate.
+ */
+function estimatedShare(handle: PodHandle, now: Date, log: Log, billed?: number): number {
+  const elapsed = podCost(
+    new Date(Math.max(handle.start, billed ?? 0)),
+    now,
+    handle.pricePerSecond,
+  );
   const capped = handle.limit !== undefined && handle.limit < elapsed;
   const cost = capped ? (handle.limit as number) : elapsed;
   log.warning(
@@ -1778,7 +1841,7 @@ function tokens(usage: GatewayUsage | undefined): Omit<RunUsage, "cost"> {
  * releases the task on its gateway, so its idle time no longer goes to the task.
  */
 export async function releasePod(
-  host: Pick<PodHost, "terminate" | "billedSince">,
+  host: Pick<PodHost, "terminate" | "billedSince" | "billedUntil">,
   registry: PodRegistry,
   text: string,
   log: Log,

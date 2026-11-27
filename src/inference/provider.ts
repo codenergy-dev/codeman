@@ -52,7 +52,10 @@ export interface PodEvent {
   life?: PodLife | undefined;
 }
 
-/** A pod's life, from its creation to its termination, in milliseconds since the epoch. */
+/**
+ * A pod's life, in milliseconds since the epoch: from its creation, or from when its provider began
+ * billing it when known, to its termination, or to its stop when it stopped on its own before.
+ */
 export interface PodLife {
   /** The pod's document in the registry: the nonce of its admin token. */
   record: string;

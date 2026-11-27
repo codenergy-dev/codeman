@@ -111,6 +111,7 @@ export class Salad implements GpuProvider {
       terminate: (id) => this.#terminate(id),
       url: (id) => this.#url(id),
       billedSince: (id) => this.#billedSince(id),
+      billedUntil: (id) => this.#billedUntil(id),
     };
   }
 
@@ -191,17 +192,23 @@ export class Salad implements GpuProvider {
    * undefined when Salad does not list them (docs/web/salad/list-container-group-instances.md).
    */
   async #instanceStates(id: string): Promise<string[] | undefined> {
+    const listed = await this.#instances(id);
+    if (listed === undefined) return undefined;
+    return (listed.instances ?? []).flatMap(({ state }) =>
+      typeof state === "string" ? [state] : [],
+    );
+  }
+
+  /** `GET .../instances`, recorded in `#nodes`; undefined when Salad does not list them. */
+  async #instances(id: string): Promise<{ instances?: { state?: unknown }[] } | undefined> {
     const listed = (await this.#request(
       `${this.#containers(id)}/instances`,
       "GET",
       undefined,
       [404],
     )) as { instances?: { state?: unknown }[] } | undefined;
-    if (listed === undefined) return undefined;
-    this.#nodes.record(id, parseInstances(listed), Date.now());
-    return (listed.instances ?? []).flatMap(({ state }) =>
-      typeof state === "string" ? [state] : [],
-    );
+    if (listed !== undefined) this.#nodes.record(id, parseInstances(listed), Date.now());
+    return listed;
   }
 
   /**
@@ -214,6 +221,18 @@ export class Salad implements GpuProvider {
     await this.#instanceStates(id).catch(() => undefined);
     const billed = this.#nodes.billed(id);
     return billed && billed.to === undefined ? new Date(billed.from) : undefined;
+  }
+
+  /**
+   * When Salad stopped billing a group whose instance stopped on its own, as when its gateway
+   * exits (decision 2 of the plan to count Salad pods as Salad bills them): read before the group
+   * is deleted, which would stop it then. Undefined while an instance runs, or when it cannot tell.
+   */
+  async #billedUntil(id: string): Promise<Date | undefined> {
+    const listed = await this.#instances(id).catch(() => undefined);
+    if (listed === undefined) return undefined;
+    const stop = stoppedAt(parseInstances(listed), this.#nodes.billed(id));
+    return stop === undefined ? undefined : new Date(stop);
   }
 
   /** `GET .../containers`, which returns the project's groups in one page of up to 100. */
@@ -446,6 +465,23 @@ export function parseInstances(listed: unknown): SeenInstance[] {
     const since = typeof update_time === "string" ? Date.parse(update_time) : Number.NaN;
     return [{ machine: machine_id, state, since: Number.isFinite(since) ? since : undefined }];
   });
+}
+
+/**
+ * When a group's instance stopped, in ms since the epoch, from one read of its instances and what
+ * this process saw before (`known`): a `stopping` instance's `update_time`, the moment it began to
+ * stop, else the end `NodeWatch` saw. Undefined while an instance is placed or runs, and when
+ * neither tells: Salad lists no instance of a group that no longer runs, and the start of a
+ * stopped one is no longer told either (docs/web/salad/get-container-group-instance.md).
+ */
+export function stoppedAt(
+  seen: readonly SeenInstance[],
+  known: BilledSpan | undefined,
+): number | undefined {
+  if (seen.some((instance) => instance.state !== "stopping")) return undefined;
+  const stops = seen.flatMap(({ since }) => (since === undefined ? [] : [since]));
+  if (stops.length > 0) return Math.max(...stops);
+  return known?.to;
 }
 
 /** The time Salad bills a pod for, in ms since the epoch: `to` is unset while it runs. */

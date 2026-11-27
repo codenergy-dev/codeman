@@ -148,6 +148,13 @@ export interface PodHost {
    * the provider bills a pod from its creation, as Runpod. Codeman then counts from the creation.
    */
   billedSince?(id: string): Promise<Date | undefined>;
+  /**
+   * When the provider stopped billing a pod that stopped on its own before its deletion, as a
+   * Salad pod whose gateway exited: its instance's stop. Undefined while it runs, or when it
+   * cannot tell. Absent when the provider bills a pod until its deletion, as Runpod. Codeman then
+   * ends the pod's life at its deletion.
+   */
+  billedUntil?(id: string): Promise<Date | undefined>;
 }
 
 export interface Endpoint {

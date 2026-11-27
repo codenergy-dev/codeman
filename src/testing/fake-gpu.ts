@@ -57,6 +57,12 @@ export class FakeGpu implements GpuProvider {
    * reallocation would.
    */
   readonly runningSince = new Map<string, Date>();
+  /**
+   * When each pod stopped on its own, by ID, as a Salad pod whose gateway exited: what
+   * `billedUntil` reports on a cloud that bills only while a pod runs. Such a cloud then no longer
+   * tells when the pod began running.
+   */
+  readonly stoppedAt = new Map<string, Date>();
   now: () => Date;
   #next = 1;
   #gets = new Map<string, number>();
@@ -69,7 +75,10 @@ export class FakeGpu implements GpuProvider {
       unservedImages?: ReadonlySet<string>;
       /** A cloud without pod billing, as Salad: `pods.billing` is left out. */
       noBilling?: boolean;
-      /** A cloud that bills a pod only while it runs, as Salad: `pods.billedSince` is set. */
+      /**
+       * A cloud that bills a pod only while it runs, as Salad: `pods.billedSince` and
+       * `pods.billedUntil` are set.
+       */
       billsWhileRunning?: boolean;
     } = {},
   ) {
@@ -142,7 +151,9 @@ export class FakeGpu implements GpuProvider {
       ...(options.billsWhileRunning
         ? {
             billedSince: async (id: string) =>
-              this.live.has(id) ? this.runningSince.get(id) : undefined,
+              this.live.has(id) && !this.stoppedAt.has(id) ? this.runningSince.get(id) : undefined,
+            billedUntil: async (id: string) =>
+              this.live.has(id) ? this.stoppedAt.get(id) : undefined,
           }
         : {}),
       ...(options.noBilling
