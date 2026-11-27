@@ -1,7 +1,7 @@
 ---
-status: pending
+status: completed
 created_at: 2026-11-27T16:35:00-03:00
-updated_at: 2026-11-27T17:10:00-03:00
+updated_at: 2026-11-27T18:30:00-03:00
 commit: 7cffbde
 ---
 
@@ -48,9 +48,13 @@ The responsible person approved every recommendation below on 2026-11-27.
 ## Steps
 
 1. **Prompt.** Failing tests in `src/prompt.test.ts` for the new wording of `limitsText`, in the plan, the route and the routed stages' prompts: the texts' sizes as targets, the counts as limits, and the sentence on counting and rewriting. Then `src/prompt.ts`. Done when the tests pass.
+   - **Done on 2026-11-27,** in `e7f55de`. The texts read "Aim for these sizes, in characters: …", followed by one shared sentence: "These sizes are targets, not hard limits: do not count characters, and do not rewrite `.codeman/output.json` only to shorten a text. If one is far too long, Codeman asks you to shorten it." The counts follow as "Limits: at most N decisions, with 2 to M options each."
 2. **Fix prompt.** `fixPrompt` keeps asking for a shorter text when one would be cut, and says how long it is and the target. Done when its test passes.
+   - **Done on 2026-11-27,** in `e7f55de`. A cut reads "summary has 5000 characters; the target is 2000.", and the prompt asks to "Shorten each text that is too long to about its target." Its first line is unchanged, since the end-to-end fake LLM recognizes the fix pass by it. The error for decisions over their total also names "the target", since the total is told as one.
 3. **Docs.** `docs/runs/agent.md` (agent output) and `docs/settings/reference.md` (agent output limits). Done when `npm run check` passes.
+   - **Done on 2026-11-27,** in `e7f55de`. `npm run check` passes except for a test that also fails on the base branch on macOS (`src/gateway/bootstrap.test.ts`, "without curl or wget, python3 downloads and checks": its `PATH` lacks `bash`).
 4. **Check on real runs.** The responsible person compares the agents' logs of a few runs. Done when none rewrites its output only to trim it.
+   - **Left to the responsible person.**
 
 ## Out of scope
 
