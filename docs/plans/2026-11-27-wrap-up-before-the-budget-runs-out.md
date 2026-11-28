@@ -1,0 +1,109 @@
+---
+status: pending
+created_at: 2026-11-27T15:05:00-03:00
+updated_at: 2026-11-27T17:10:00-03:00
+commit: 7cffbde
+---
+
+# Wrap up before the budget runs out
+
+## Goal
+
+A run that is about to spend its budget leaves its work consistent and writes its output, as one that runs out of time already does. The agent is told when its time or budget is running low, and it works in small finished steps, so a run cut short still leaves usable work.
+
+## Context
+
+- **Running out of time is handled.** After `agent-minutes`, Codeman stops the harness and starts a [wrap-up](../runs/agent.md#wrap-up): a new session of `wrap-up-minutes` that leaves the work consistent and writes the output with status `partial`. Review, planning and routing get no wrap-up (`wrapUpMinutesOf` in `src/steps/agent.ts`), since review commits nothing.
+- **Running out of budget is not.** The wrap-up section says: "The run was stopped by its budget: No wrap-up: the run's key no longer pays for one."
+  - On a pod, the gateway refuses the run's requests with `402 budget_exceeded` once the run's share of the pod's time reaches its limit (`src/gateway/gateway.ts`).
+  - On OpenRouter, the key's own limit refuses them.
+  - The harness then exits with an error, and nothing writes `.codeman/output.json`.
+- **The agent job does not know why the harness stopped.** In the live test below, it started the [fix pass](../runs/agent.md#the-fix-pass) for a missing output, whose requests were refused too.
+- **On a pod, a run's budget is time.** It also pays the pod's start while it is open ([spend](../budget/spend.md#self-hosted-runs)), which is up to 25 minutes on Salad.
+- **The agent knows only its minutes.** The prompt says "You have about N minutes". It says nothing of the budget, and nothing tells the agent how much is left while it works.
+- **What the harness offers.** The `Harness` interface (`src/harness/harness.ts`) builds a command that starts a session, or with `resume` sends a prompt to the last session (`opencode run --continue`). The fix pass already uses `resume`. Nothing else talks to a running session.
+
+### What the live test showed (2026-11-26)
+
+A review run on a pod had US$ 0.67 left of its task's budget.
+
+1. The pod took 20.6 minutes to start, and that time counted against the run.
+2. The agent then worked for 45.7 minutes at about 20 tokens per second.
+3. After 60 requests, the gateway refused the next: "This run's budget is spent."
+4. No `output.json` was written. The task was blocked with its budget spent, and the review's 46 minutes of findings were lost.
+
+## Decisions
+
+### Answered by the responsible person on 2026-11-27
+
+1. **A reserve for the wrap-up.** Approved, as an optional setting with a default.
+2. **Small steps.** The prompt asks the agent to work in small, finished steps. In the worst case, the review should ask for changes rather than an earlier stage lose its whole run.
+
+### Answered by the responsible person on 2026-11-27, as recommended
+
+1. **The setting.**
+   - (a) `budget-reserve`, a whole percentage of the run's limit held back for the wrap-up: 10 by default, 0 to 50, with 0 turning it off. It is set in the settings files, the organization's settings and a profile, like `wrap-up-minutes`.
+   - (b) An amount in USD.
+
+   **Recommendation: (a).** A percentage holds for any budget and provider. **Answer (2026-11-27): as recommended.**
+2. **How Codeman tells the agent its time or budget is low.** The options:
+
+   | Option | How | Providers | Interrupts the agent | Harness-specific |
+   | --- | --- | --- | --- | --- |
+   | (a) Interrupt and resume | The agent job stops the harness at a threshold, then sends a message to the same session with `resume` | All | Yes, at most one tool call or request, which the session redoes | No: any harness with `resume` |
+   | (b) The gateway adds a note | Past a threshold, the gateway adds a short system note to the next request ("Codeman: 80% of this run's budget is spent…") | Pods and Serverless only: OpenRouter's requests do not pass through a gateway | No | No |
+   | (c) A harness plugin | An OpenCode plugin appends the time and budget left to each tool's output | All | No | Yes: OpenCode's plugins, a new third-party interface to audit |
+   | (d) A deadline in the prompt | The prompt gives the end time in UTC, so `date` tells what is left | All | No | No |
+
+   **Recommendation: (a) for the wrap-up and the notice, plus (d).** Option (a) is the only one that reaches every provider and harness, and the agent keeps its context, unlike today's wrap-up in a new session. Option (d) costs a sentence. Option (b) can follow for pods, where it avoids the interruption. **Answer (2026-11-27): as recommended.**
+3. **Thresholds.**
+   - (a) One notice at 80% of the time or the budget, whichever comes first: "finish the step you are on, update the plan's progress, write the output, then go on if you can". Then the wrap-up at `100 − budget-reserve` percent of the budget, or at `agent-minutes`.
+   - (b) The wrap-up only.
+
+   **Recommendation: (a).** **Answer (2026-11-27): as recommended.**
+4. **Review's wrap-up.** Review commits nothing, so today a review cut short leaves nothing.
+   - (a) Review gets a wrap-up too. It writes `changes` with what it found so far. When it found nothing yet, it writes a new review status, `partial`, with what it checked, which the next review run gets as notes.
+   - (b) It always writes `changes`, which sends the task back to code even with nothing to fix.
+   - (c) No wrap-up for review, as today.
+
+   **Recommendation: (a).** **Answer (2026-11-27): as recommended.**
+5. **A provisional output.**
+   - (a) The prompt asks every stage to write `output.json` early, with status `partial` (review: `changes` or `partial`), and to update it as it goes. Then even a run that is killed has an output that `apply` can use.
+   - (b) No.
+
+   **Recommendation: (a).** It is the cheapest safety net, and it holds when the wrap-up fails too. **Answer (2026-11-27): as recommended.**
+
+## Steps
+
+1. **Third-party docs.** OpenRouter's [current API key](../web/openrouter/get-current-api-key.md) page already gives `usage` and `limit_remaining`. Save OpenCode's pages on how `run --continue` behaves after the process is stopped by SIGTERM. Done when this plan records whether a session stopped mid-request resumes with its history.
+2. **Measure what is left while the agent works.** A watcher in the agent job reads, every 30 seconds:
+   - on a pod or Serverless, the run's spend and limit from its gateway, with the run's token;
+   - on OpenRouter, the key's usage and limit (`GET /api/v1/key`, with the run's key);
+   - the time left of `agent-minutes`.
+
+   Tests with fake clocks and fakes of both sources. Done when they pass.
+3. **The setting.** Failing tests in `src/settings.test.ts` for decision 1: default, bounds, 0 and where it may be set. Then `src/settings.ts` and `templates/settings.yml`. Done when the tests pass.
+4. **Notice and wrap-up.** Following decisions 2 to 4:
+   - At the notice threshold, the agent job interrupts the harness and resumes the session with the notice.
+   - At the reserve, it interrupts it and resumes with the wrap-up prompt, adapted to say why: time or budget.
+   - Today's wrap-up after a timeout uses the same session when the harness supports `resume`.
+   - Review gets its wrap-up and, with decision 4 (a), its `partial` status in `src/output.ts`, `apply` and the task's record.
+   - The gateway's hard limit stays the run's limit, so the wrap-up spends the reserve and nothing more.
+
+   Tests in `src/steps/agent.test.ts` (new) or `src/steps/flow.test.ts`. Done when they pass.
+5. **A stop by budget is known.** When the gateway or OpenRouter refused for budget, the agent job logs it, skips the fix pass, and the manifest says so. `apply`'s run comment then says "The run's budget ran out" instead of "The agent did not write output.json". Done when tested.
+6. **Prompt.** In `src/prompt.ts`:
+   - extend `PROGRESS_RULE` with small, finished steps, each verified before the next, with `partial` preferred to attempting everything at once;
+   - the provisional output of decision 5;
+   - the deadline in UTC of decision 2 (d);
+   - one sentence on the notice and the wrap-up.
+
+   Tests in `src/prompt.test.ts`. Done when they pass.
+7. **Docs.** `docs/runs/agent.md` (time limit, wrap-up, fix pass), `docs/settings/reference.md` (agent time), `docs/budget/budget.md`, `docs/tasks/stages.md` for review's `partial`, and an entry in `docs/installation/upgrading.md` if the templates change. Done when `npm run check` passes.
+8. **Check on a real run.** The responsible person runs a task with a small `task-budget` on a pod and on OpenRouter. Done when both runs show the notice, the wrap-up and a committed `partial`.
+
+## Out of scope
+
+- Raising budgets automatically.
+- Splitting a stage into several runs on Codeman's side. The agent decides its steps; the prompt only asks for small ones.
+- What counts against a pod run's budget while the pod starts: see the [plan for counting Salad pods as Salad bills them](2026-11-27-count-salad-pods-as-salad-bills-them.md).
