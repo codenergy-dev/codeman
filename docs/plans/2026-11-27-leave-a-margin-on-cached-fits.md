@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-11-27T16:05:00-03:00
-updated_at: 2026-11-27T20:30:00-03:00
+updated_at: 2026-11-28T18:10:00-03:00
 commit: 7cffbde
 ---
 
@@ -78,6 +78,7 @@ The Salad Ollama pods' cached 262144 tokens was the model's own context, with me
    - **Done on 2026-11-27,** in `2f0a695`. `docs/settings/pod-engines.md` gains "The margin", which the other pages link to. Also updated: `docs/backend/data-layout.md`, `docs/inference/pods.md`, `docs/glossary.md`, `docs/settings/provider-settings-across-layers.md`, and an entry in `docs/installation/upgrading.md`, since cached pods now start with a smaller context by default, whose commits the next commit fills in.
 6. **Check on real pods.** The responsible person starts two Salad vLLM pods of the same settings. Done when the second serves from the cache in one start.
    - **Left to the responsible person.** It needs paid pods. No e2e scenario starts a pod from the cache of fits, so the suite does not cover the margin; the unit tests do, with the gateways' fakes.
+   - **E2E (2026-11-28).** The `pods` selection failed on `parallel/vllm-two-seats`, for a cause outside this plan. Its plan rounds reached 5994 tokens of usage in November, against OpenCode's compaction at 6144 (8192 less the output's 2048). The plan prompt has since grown by about 150 tokens, with the output's targets, the temporary directories and the clock, so OpenCode compacted, and the compaction's request matched no step. The scenario's rounds now report a fixed usage.
 
 ## Out of scope
 
