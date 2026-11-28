@@ -454,7 +454,8 @@ export function jailArgs(
 
 /**
  * Runs the harness as the agent, until it exits, its time is up, or `stop` is aborted, as when
- * its model can no longer be reached; `stopped` then holds the reason.
+ * its model can no longer be reached; `stopped` then holds the reason. `interrupt` stops it the
+ * same way for Codeman to resume its session, and sets `interrupted`.
  */
 export async function runAsAgent(
   command: HarnessCommand,
@@ -462,7 +463,8 @@ export async function runAsAgent(
   timeoutMs: number,
   log: Log,
   stop?: AbortSignal,
-): Promise<{ exitCode: number | null; timedOut: boolean; stopped?: string }> {
+  interrupt?: AbortSignal,
+): Promise<AgentRun> {
   const args = jailArgs(
     command,
     cwd,
@@ -505,6 +507,15 @@ export async function runAsAgent(
   };
   if (stop?.aborted) onStop();
   else stop?.addEventListener("abort", onStop, { once: true });
+  // Codeman's own interruption, to give the agent a notice or wrap up: not the run's end.
+  let interrupted = false;
+  const onInterrupt = () => {
+    if (timedOut || stopped !== undefined) return;
+    interrupted = true;
+    end();
+  };
+  if (interrupt?.aborted) onInterrupt();
+  else interrupt?.addEventListener("abort", onInterrupt, { once: true });
 
   // `exit`, not `close`: processes the agent left in the background may keep the pipes open.
   const exitCode = await new Promise<number | null>((resolve, reject) => {
@@ -514,5 +525,22 @@ export async function runAsAgent(
   clearTimeout(timer);
   clearInterval(stopper);
   stop?.removeEventListener("abort", onStop);
-  return stopped === undefined ? { exitCode, timedOut } : { exitCode, timedOut, stopped };
+  interrupt?.removeEventListener("abort", onInterrupt);
+  return {
+    exitCode,
+    timedOut,
+    ...(stopped === undefined ? {} : { stopped }),
+    ...(interrupted ? { interrupted } : {}),
+  };
+}
+
+/** How a harness run ended. */
+export interface AgentRun {
+  exitCode: number | null;
+  /** It reached its time limit. */
+  timedOut: boolean;
+  /** Why the run stopped before the agent ended, such as a Serverless run with no worker. */
+  stopped?: string;
+  /** Codeman interrupted it, to give the agent a notice or to wrap up. */
+  interrupted?: boolean;
 }

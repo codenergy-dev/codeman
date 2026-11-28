@@ -86,6 +86,12 @@ export interface Settings {
    */
   "wrap-up-minutes": number;
   /**
+   * The whole percentage of a run's limit held back for its wrap-up: at `100 - budget-reserve`
+   * percent spent, Codeman stops the agent and wraps up; 0 turns it off. See
+   * docs/runs/agent.md#wrap-up.
+   */
+  "budget-reserve": number;
+  /**
    * How many instances of the run's profile, or of the top level, run at once: pods on the pod
    * providers, batches of runs on other providers. See docs/settings/profiles.md#concurrency.
    */
@@ -147,6 +153,7 @@ export const DEFAULTS: Omit<Settings, "model"> = {
   "max-extracted-files": 1000,
   "agent-minutes": 50,
   "wrap-up-minutes": 10,
+  "budget-reserve": 10,
   concurrency: 1,
   language: "auto",
   provider: "openrouter",
@@ -176,6 +183,7 @@ export const LIMIT_BOUNDS: Readonly<Partial<Record<SettingName, { min: number; m
   "max-extracted-files": { min: 1, max: 10_000 },
   "agent-minutes": { min: 5, max: 300 },
   "wrap-up-minutes": { min: 2, max: 30 },
+  "budget-reserve": { min: 1, max: 50 },
   concurrency: { min: 1, max: MAX_TASKS },
 };
 
@@ -256,6 +264,7 @@ const NAMES: readonly SettingName[] = [
   "max-extracted-files",
   "agent-minutes",
   "wrap-up-minutes",
+  "budget-reserve",
   "concurrency",
   "language",
   "provider",
@@ -369,6 +378,7 @@ export function parseSetting(name: SettingName, text: string): Parsed<string | n
 /** Settings that take 0 besides their bounds, and what 0 means. */
 const ZERO_MEANS: Readonly<Partial<Record<SettingName, string>>> = {
   "wrap-up-minutes": "turns the wrap-up off",
+  "budget-reserve": "turns the reserve off",
   "max-attachments": "turns downloads off",
   "max-extracted-bytes": "turns extraction off",
 };
@@ -382,12 +392,13 @@ export const PROFILE_SETTINGS: readonly SettingName[] = [
 ];
 
 /**
- * Settings a profile may change besides where its model is served: the agent's times, and how
- * many instances of it run at once.
+ * Settings a profile may change besides where its model is served: the agent's times, its budget
+ * reserve, and how many instances of it run at once.
  */
 export const PROFILE_RUNS: readonly SettingName[] = [
   "agent-minutes",
   "wrap-up-minutes",
+  "budget-reserve",
   "concurrency",
 ];
 

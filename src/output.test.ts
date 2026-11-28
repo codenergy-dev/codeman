@@ -98,10 +98,9 @@ test("each stage reports only its own statuses, with reasons where needed", () =
   assert.ok(parseStageOutput(out("skipped", { reason: "No screens." }), "design").ok);
   assert.equal(parseStageOutput(out("changes", { reason: "x" }), "code").ok, false);
   assert.ok(parseStageOutput(out("changes", { reason: "Fix the null check." }), "review").ok);
-  assert.equal(
+  assert.ok(
     parseStageOutput(out("partial"), "review").ok,
-    false,
-    "review never leaves work half done",
+    "a review cut short says what it checked",
   );
   assert.equal(
     parseStageOutput(

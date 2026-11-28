@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { after, before, beforeEach, test } from "node:test";
-import { fixPrompt, OUTPUT_FILE, TASK_FILE, WRAP_UP_OPENING } from "../../../src/prompt.ts";
+import {
+  fixPrompt,
+  NOTICE_OPENING,
+  OUTPUT_FILE,
+  TASK_FILE,
+  WRAP_UP_OPENING,
+} from "../../../src/prompt.ts";
 import type { ChatRequest } from "../openrouter/chat.ts";
 import { LlmFake } from "./llm.ts";
 import { callId, type TurnLog, type Violation } from "./model.ts";
@@ -196,7 +202,7 @@ test("the fix pass plays the round's fix steps; the next run is the next round",
   assert.deepEqual([violations[0]?.round, violations[0]?.turn], [2, 1]);
 });
 
-test("the wrap-up, a new session on the same task file, plays the round's wrap-up steps", async () => {
+test("a wrap-up in a new session on the same task file reads it, then plays the wrap-up steps", async () => {
   const file = taskFile(SCENARIO, "i1", "code");
   await new Session(file).run(streamed);
   // OpenCode sends the prompt quoted, as a JSON string.
@@ -222,6 +228,55 @@ test("the wrap-up, a new session on the same task file, plays the round's wrap-u
     turns.every((turn) => turn.round === undefined || turn.round === 0),
     "one round",
   );
+});
+
+test("a wrap-up that resumes the agent's session plays its steps at once", async () => {
+  const session = new Session(taskFile(SCENARIO, "i1", "code"));
+  await session.run(streamed);
+  session.resume(JSON.stringify(`${WRAP_UP_OPENING} You ran out of time.`));
+  const calls = await session.run(streamed);
+  assert.deepEqual(
+    calls.map((call) => call.function.name),
+    ["bash", "write"],
+    "the session already holds the task file",
+  );
+  const turns = (await (await control("GET", "/turns")).json()) as TurnLog[];
+  const played = turns.filter((turn) => turn.phase === "wrap-up").map((turn) => turn.kind);
+  assert.deepEqual(played, ["step", "step", "final"]);
+});
+
+test("a notice plays the round's notice steps; without them, its own steps go on", async () => {
+  const scenario = "budgets/notice";
+  const step = (path: string) => ({ write: { path, content: "x\n" } });
+  await control("PUT", `/scripts/${scenario}`, {
+    i1: {
+      code: [
+        {
+          steps: [step("a.txt"), step("b.txt"), step("c.txt")],
+          notice: [{ output: { status: "partial", summary: "Saved." } }],
+        },
+        { steps: [step("a.txt"), step("b.txt"), step("c.txt")] },
+      ],
+    },
+  });
+  const paths = (calls: { function: { arguments: string } }[]) =>
+    calls.map((call) => JSON.parse(call.function.arguments).filePath.replace(`${WORKDIR}/`, ""));
+
+  // Interrupted after its first step: the notice's steps, then the round's final answer.
+  const scripted = new Session(taskFile(scenario, "i1", "code"));
+  await scripted.step(streamed);
+  await scripted.step(streamed);
+  scripted.resume(`${NOTICE_OPENING} About 80% of your time is used.`);
+  assert.deepEqual(paths(await scripted.run(streamed)), [OUTPUT_FILE]);
+
+  // The next round scripts no notice: its steps go on after the one already played.
+  const unscripted = new Session(taskFile(scenario, "i1", "code"));
+  await unscripted.step(streamed);
+  await unscripted.step(streamed);
+  unscripted.resume(`${NOTICE_OPENING} About 80% of this run's budget is spent.`);
+  assert.deepEqual(paths(await unscripted.run(streamed)), ["b.txt", "c.txt"]);
+  const violations = (await (await control("GET", "/violations")).json()) as Violation[];
+  assert.deepEqual(violations, []);
 });
 
 test("an unscripted request gets an error and is recorded", async () => {

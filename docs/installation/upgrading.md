@@ -87,6 +87,7 @@ flowchart TD
 | 2026-11-25 | [Runner label moved to Ubuntu 26.04](#runner-label-moved-to-ubuntu-2604) | `2a7af34` | Every installation | Change `runs-on` to `ubuntu-26.04`, or copy both templates | No |
 | 2026-11-26 | [Attachments reach the agent](#attachments-reach-the-agent) | `6b20bf5` | Every installation | Copy both templates | Yes: template version 4 |
 | 2026-11-26 | [Release assets reach the agent](#release-assets-reach-the-agent) | `50c20d2` | Private repositories whose issues attach files | Give such files through a release | No |
+| 2026-11-27 | [Runs wrap up before their budget runs out](#runs-wrap-up-before-their-budget-runs-out) | `6f8e966` to `2022adc` | Every installation | None, or set `budget-reserve` | No |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -267,6 +268,30 @@ The workflow files need no change. A pool's members on an older version keep for
 #### How to verify
 
 When the first profile is busy, the next ready task's run log says "Profile `<next>` applies to this run." A task that no profile can serve says why the one it prefers cannot, and "The other settings that could serve it cannot now either."
+
+### Runs wrap up before their budget runs out
+
+- **Since:** 2026-11-27, `6f8e966` to `2022adc` ([plan to wrap up before the budget runs out](../plans/2026-11-27-wrap-up-before-the-budget-runs-out.md)).
+- **Who is affected:** every installation.
+- **Breaking:** no. Settings and workflow files need no change, and the template version stays.
+
+| | Before | Now |
+| --- | --- | --- |
+| A run at the end of its budget | Its provider refused it, and its work was lost when the agent had not written its output | At `100 - budget-reserve` percent of its limit, 90% by default, a routed stage's agent is stopped and [wraps up](../runs/agent.md#wrap-up) |
+| A run at 80% of its time or budget | Nothing | The agent gets a [notice](../runs/agent.md#the-notice), and saves its work |
+| The wrap-up after a timeout | A new session | The agent's own session |
+| Review cut short | Nothing kept | A wrap-up, and the new review status `partial`, whose summary the next review run gets as notes |
+| A run its provider refused for budget | "The agent did not write output.json." | Out of budget: "The run's budget ran out. Its work so far is committed." |
+
+A run now ends sooner than its budget allows: the reserve pays for the wrap-up. A pod's gateway gains `GET /run`, which the agent job reads; pods download their gateway from the commit that creates them, so they have it, and one without it leaves the watch to the time alone.
+
+#### What to do
+
+Nothing. To keep a run going to its limit, set `budget-reserve: 0`, or `wrap-up-minutes: 0` to turn off the wrap-up too ([agent time](../settings/reference.md#agent-time)).
+
+#### How to verify
+
+The log of an `agent` job that reached 80% of its time or budget shows "Notice to the agent".
 
 ## Workflow files and secrets
 

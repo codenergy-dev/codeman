@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import type { Change, Manifest } from "../collect.ts";
+import { GITHUB } from "../platform/github/conventions.ts";
+import { stagePrompt } from "../prompt.ts";
 import { decodeStatus, encodeStatus, isStatusComment } from "../record.ts";
 import { ROUTED_STAGES, type RoutedStage } from "../stages.ts";
 import { isRunComment } from "../status.ts";
@@ -29,13 +31,13 @@ async function selectStep(platform: FakePlatform): Promise<FakeRuntime> {
 }
 
 /**
- * Writes what the agent job uploads: the changed files, the manifest and the output. A null text
- * deletes the file. `run` overrides how the run ended, as after a timeout.
+ * Writes what the agent job uploads: the changed files, the manifest and the output, unless it is
+ * undefined. A null text deletes the file. `run` overrides how the run ended, as after a timeout.
  */
 function agentResult(
   files: Record<string, string | null>,
   output: unknown,
-  run: Pick<Manifest, "timedOut" | "wrappedUp" | "attachments"> = { timedOut: false },
+  run: Pick<Manifest, "timedOut" | "wrappedUp" | "budget" | "attachments"> = { timedOut: false },
 ): void {
   const dir = join(workdir, "result");
   rmSync(dir, { recursive: true, force: true });
@@ -56,7 +58,7 @@ function agentResult(
     changes,
   };
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
-  writeFileSync(join(dir, "output.json"), JSON.stringify(output));
+  if (output !== undefined) writeFileSync(join(dir, "output.json"), JSON.stringify(output));
 }
 
 /** What each agent run costs, and what the task spent before the next one, as OpenRouter says. */
@@ -652,6 +654,101 @@ test("after a timeout, a wrap-up's output is out of time whatever it reports, un
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
   assert.match(platform.botComments(issue).at(-1) ?? "", /The plan's API does not exist\./);
+});
+
+test("a run stopped by its budget says so: wrapped up at the reserve, or refused without output", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+
+  // At the reserve, the wrap-up's output is out of budget whatever it reports.
+  await selectStep(platform);
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    {
+      status: "done",
+      summary: "The limiter is in; its tests are left.",
+      commitMessage: "Add a limiter",
+    },
+    { timedOut: false, wrappedUp: true, budget: "reserve" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
+  let comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /out of budget/);
+  assert.match(
+    comment,
+    /The run's budget ran low\. A wrap-up left its work consistent, and it is committed\./,
+  );
+  assert.match(comment, /The limiter is in; its tests are left\./);
+
+  // Its provider refused it, and no output: the comment says why, not that output.json is missing.
+  await selectStep(platform);
+  agentResult({ "src/limit.test.ts": "test\n" }, undefined, { timedOut: false, budget: "spent" });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
+  comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /The run's budget ran out\. Its work so far is committed\./);
+  assert.doesNotMatch(comment, /did not write output\.json/);
+
+  // A provisional output it wrote before: unfinished, out of budget.
+  await selectStep(platform);
+  agentResult(
+    {},
+    { status: "partial", summary: "Half of the tests." },
+    { timedOut: false, budget: "spent" },
+  );
+  await applyStep(platform);
+  comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /The run's budget ran out\. Its work so far is committed\./);
+  assert.match(comment, /Half of the tests\./);
+});
+
+test("review's partial keeps the task in review, and the next review run gets it as notes", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  await selectStep(platform);
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+
+  // A wrap-up at the budget reserve: review found nothing yet, and reports what it checked.
+  await selectStep(platform);
+  agentResult(
+    { "scratch.txt": "a probe\n" },
+    { status: "partial", summary: "Checked the limiter; its tests are left to check." },
+    { timedOut: false, wrappedUp: true, budget: "reserve" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+  const comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /Review did not finish/);
+  assert.match(comment, /Checked the limiter; its tests are left to check\./);
+  assert.deepEqual(record(platform, issue)?.handoff, {
+    stage: "review",
+    text: "Checked the limiter; its tests are left to check.",
+  });
+  assert.equal(record(platform, issue)?.runs, 1, "an unfinished run of the stage");
+
+  const runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "review"]);
+  assert.match(
+    stagePrompt(readTask(runtime), 50, GITHUB),
+    /## Notes from the review stage[\s\S]*its tests are left to check/,
+  );
+
+  // A review's wrap-up that found something sends the work back, as any review's changes.
+  agentResult(
+    {},
+    { status: "changes", summary: "The limit is not tested.", reason: "Test the limit." },
+    { timedOut: true, wrappedUp: true },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
 });
 
 test("max-runs blocks a stage at its max-runs-th unfinished run, and review at its max-runs-th round", async () => {

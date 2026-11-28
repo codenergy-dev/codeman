@@ -624,6 +624,7 @@ var EventReader = class {
 
 // src/gateway/gateway.ts
 var ROUTES = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models"]);
+var RUN_ROUTE = "/run";
 var TASK = /^\d{1,12}$/;
 var GROUP = /^[\w.-]{1,100}$/;
 var MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -931,6 +932,7 @@ var Gateway = class {
     }
     if (path.startsWith("/admin/") || path === "/usage")
       return this.#admin(route, request, response);
+    if (route === `GET ${RUN_ROUTE}`) return this.#spend(request, response);
     if (!ROUTES.has(route)) return send(response, 404, error("Not found."));
     const token = bearer(request);
     const run = this.#runs.findLast((one) => matches(token, one.tokenSha256));
@@ -940,6 +942,21 @@ var Gateway = class {
     if (!this.#withinBudget(run)) return answer(response, SPENT);
     if (!this.ready) return send(response, 503, error("The model is not loaded yet."));
     await this.#forward(run, request, response, path);
+  }
+  /**
+   * A run's spend, to its own token, until its key job ends it. A read is not the agent's
+   * activity: the agent job watches a silent run too, which must still stop.
+   */
+  #spend(request, response) {
+    const token = bearer(request);
+    const run = this.#runs.findLast((one) => matches(token, one.tokenSha256));
+    if (!run || run.closed) {
+      send(response, 401, error("Invalid token."));
+      return;
+    }
+    const cost = this.#cost(run);
+    const spent = run.stopped === SPENT || cost >= run.limit;
+    send(response, 200, { cost, limit: run.limit, spent });
   }
   async #admin(route, request, response) {
     if (!matches(bearer(request), this.#options.adminSha256)) {

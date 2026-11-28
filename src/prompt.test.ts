@@ -4,6 +4,8 @@ import { GITHUB } from "./platform/github/conventions.ts";
 import {
   FIX_OPENING,
   fixPrompt,
+  NOTICE_OPENING,
+  noticePrompt,
   OUTPUT_FILE,
   planPrompt,
   routePrompt,
@@ -268,7 +270,12 @@ test("each stage gets its own instructions and statuses", () => {
     /Never wait for a workflow that deploys/,
   );
   assert.match(prompt("review"), /merge --no-commit --no-ff origin\/main/);
-  assert.match(prompt("review"), /status` is one of `done`, `changes`, `blocked`, `decisions`/);
+  assert.match(
+    prompt("review"),
+    /status` is one of `done`, `changes`, `partial`, `blocked`, `decisions`/,
+  );
+  assert.match(prompt("review"), /`partial`: your review was cut short/);
+  assert.match(prompt("code"), /`partial`: work remains for another run of this stage/);
   for (const stage of ["design", "code", "test", "review"] as const) {
     assert.match(prompt(stage), /report `skipped`|Report `done`/);
   }
@@ -309,12 +316,56 @@ test("every agent learns that the harness allows only its temporary directories 
 test("the time rule tells review it commits nothing, and the other stages that work is kept", () => {
   const prompt = (stage: "code" | "review") =>
     stagePrompt({ ...task, action: "implement", stage }, 45, GITHUB);
-  assert.match(prompt("review"), /Review commits nothing, so a run that does not finish in time/);
+  assert.match(prompt("review"), /review commits nothing, so only your output is kept/);
   assert.ok(
     !prompt("review").includes("Unfinished work is committed"),
     "review is not told its work is committed",
   );
   assert.match(prompt("code"), /Unfinished work is committed and the next run of this stage/);
+});
+
+test("every agent gets its deadline in UTC, and hears of the notice; routed stages of the wrap-up", () => {
+  const deadline = new Date("2026-11-27T17:05:30Z");
+  const code = stagePrompt({ ...task, action: "implement", stage: "code" }, 45, GITHUB, deadline);
+  assert.match(
+    code,
+    /You have about 45 minutes, until 2026-11-27 17:05 UTC \(`date -u` gives the time now\)/,
+  );
+  assert.match(
+    code,
+    /When 80% of your time or of this run's budget is used, Codeman interrupts you once/,
+  );
+  assert.match(code, /Codeman stops you and asks you to wrap up/);
+  const plan = planPrompt(task, GITHUB, { minutes: 30, deadline });
+  assert.match(plan, /You have about 30 minutes, until 2026-11-27 17:05 UTC/);
+  assert.match(plan, /Codeman interrupts you once with a notice/);
+  assert.doesNotMatch(plan, /wrap up/);
+  const route = routePrompt({ ...task, action: "route" }, GITHUB, { minutes: 30, deadline });
+  assert.match(route, /You have about 30 minutes, until 2026-11-27 17:05 UTC/);
+  assert.doesNotMatch(planPrompt(task, GITHUB), /You have about/, "without a clock, nothing");
+  assert.doesNotMatch(
+    stagePrompt({ ...task, action: "implement", stage: "code" }, 45, GITHUB),
+    /until .* UTC/,
+  );
+});
+
+test("routed stages write a provisional output early, and work in small, finished steps", () => {
+  const prompt = (stage: "code" | "review") =>
+    stagePrompt({ ...task, action: "implement", stage }, 45, GITHUB);
+  assert.match(
+    prompt("code"),
+    /Write `\.codeman\/output\.json` early, with `status` `partial`, and keep it current as you go/,
+  );
+  assert.match(prompt("code"), /Work in small, finished steps: finish and verify each one/);
+  assert.match(
+    prompt("code"),
+    /report `partial` with what is left rather than attempt everything at once/,
+  );
+  assert.match(
+    prompt("review"),
+    /Write `\.codeman\/output\.json` early, with `status` `partial` and what you checked so far, or `changes`/,
+  );
+  assert.match(prompt("review"), /Review in small steps/);
 });
 
 test("the next stage gets the notes of the previous one", () => {
@@ -679,9 +730,17 @@ test("review has the last word, even on a branch with nothing but the plan", () 
 
 test("the wrap-up leaves the timed-out work consistent, and does not carry on the task", () => {
   const code = { ...task, action: "implement" as const, stage: "test" as const };
-  const prompt = wrapUpPrompt(code, 50, 10);
+  const prompt = wrapUpPrompt(code, {
+    reason: "time",
+    resumed: false,
+    minutes: 50,
+    wrapUpMinutes: 10,
+  });
   assert.ok(prompt.startsWith(WRAP_UP_OPENING));
-  assert.match(prompt, /stopped it after 50 minutes/);
+  assert.match(
+    prompt,
+    /The agent that worked on this task ran out of time: Codeman stopped it after 50 minutes/,
+  );
   assert.match(prompt, /You have 10 minutes/);
   assert.match(prompt, /the next run of the test stage carries on from it/);
   assert.match(prompt, /Do not carry on the task\. \.codeman\/task\.md describes it/);
@@ -694,7 +753,92 @@ test("the wrap-up leaves the timed-out work consistent, and does not carry on th
   assert.doesNotMatch(prompt, /OPENROUTER_API_KEY/);
 });
 
-test("only the routed stages that commit unfinished work get a wrap-up", () => {
+test("a wrap-up in the agent's own session says why it stopped, and need not read the task again", () => {
+  const code = { ...task, action: "implement" as const, stage: "code" as const };
+  const time = wrapUpPrompt(code, {
+    reason: "time",
+    resumed: true,
+    minutes: 50,
+    wrapUpMinutes: 10,
+  });
+  assert.ok(time.startsWith(WRAP_UP_OPENING));
+  assert.match(
+    time,
+    /You ran out of time: Codeman stopped you after 50 minutes, wherever you were/,
+  );
+  assert.match(time, /Do not carry on the task\. The rules of \.codeman\/task\.md still hold/);
+  assert.match(time, /with `status` `partial`/);
+
+  const budget = wrapUpPrompt(code, {
+    reason: "budget",
+    resumed: true,
+    minutes: 50,
+    spent: 0.9,
+    wrapUpMinutes: 10,
+  });
+  assert.ok(budget.startsWith(WRAP_UP_OPENING));
+  assert.match(budget, /This run spent 90% of its budget: Codeman stopped you wherever you were/);
+  assert.match(budget, /what is left of the budget/);
+  assert.match(budget, /`## Progress`/);
+  const fresh = wrapUpPrompt(code, {
+    reason: "budget",
+    resumed: false,
+    minutes: 50,
+    spent: 0.9,
+    wrapUpMinutes: 10,
+  });
+  assert.match(fresh, /The agent that worked on this task spent 90% of the run's budget/);
+  assert.match(fresh, /\.codeman\/task\.md describes it: read it/);
+});
+
+test("review's wrap-up reports what it found so far: changes, or partial with what it checked", () => {
+  const review = { ...task, action: "implement" as const, stage: "review" as const };
+  const prompt = wrapUpPrompt(review, {
+    reason: "budget",
+    resumed: true,
+    minutes: 50,
+    spent: 0.9,
+    wrapUpMinutes: 10,
+  });
+  assert.ok(prompt.startsWith(WRAP_UP_OPENING));
+  assert.match(prompt, /Stop reviewing/);
+  assert.match(prompt, /`changes`/);
+  assert.match(prompt, /`partial`, with what you checked and what is left to check/);
+  assert.match(prompt, /the next review run gets it as notes/);
+  assert.doesNotMatch(prompt, /git diff/, "it leaves no work to make consistent");
+});
+
+test("the notice says what runs low and when Codeman wraps up, then lets the agent go on", () => {
+  const code = { ...task, action: "implement" as const, stage: "code" as const };
+  const deadline = new Date("2026-11-27T17:05:30Z");
+  const time = noticePrompt(code, { reason: "time", used: 0.8, deadline, wrapUpAt: 0.9 });
+  assert.ok(time.startsWith(NOTICE_OPENING));
+  assert.match(time, /About 80% of your time is used: it ends at 2026-11-27 17:05 UTC/);
+  assert.match(time, /`date -u`/);
+  assert.match(time, /may have been cut off/);
+  assert.match(time, /Finish the step you are on, update the plan's progress notes/);
+  assert.match(time, /with `status` `partial`/);
+  assert.match(time, /Then go on with the task/);
+  assert.match(time, /At 90% of the budget, or at 2026-11-27 17:05 UTC, Codeman stops you/);
+
+  const budget = noticePrompt(code, { reason: "budget", used: 0.83, deadline, wrapUpAt: 0.9 });
+  assert.match(budget, /About 83% of this run's budget is spent/);
+
+  const review = noticePrompt(
+    { ...code, stage: "review" },
+    { reason: "budget", used: 0.8, deadline, wrapUpAt: 0.9 },
+  );
+  assert.match(review, /`changes` if you found something the code stage must fix, else `partial`/);
+  assert.doesNotMatch(review, /progress notes/);
+
+  const plan = noticePrompt(task, { reason: "time", used: 0.8, deadline });
+  assert.match(plan, /write the plan and `\.codeman\/output\.json` as they are now/);
+  assert.match(plan, /At 2026-11-27 17:05 UTC, Codeman stops you\./);
+  const route = noticePrompt({ ...task, action: "route" }, { reason: "time", used: 0.8, deadline });
+  assert.match(route, /write `\.codeman\/output\.json` with the route as it is now/);
+});
+
+test("every routed stage gets a wrap-up, review included; planning and routing do not", () => {
   const settings = { ...DEFAULTS, model: "a/b", "wrap-up-minutes": 7 };
   const of = (action: TaskContext["action"], stage?: TaskContext["stage"]) =>
     wrapUpMinutesOf({ action, stage, settings });
@@ -702,9 +846,9 @@ test("only the routed stages that commit unfinished work get a wrap-up", () => {
     [of("implement", "web"), of("implement", "design"), of("implement", "code")],
     [7, 7, 7],
   );
-  assert.equal(of("implement", "test"), 7);
+  assert.deepEqual([of("implement", "test"), of("implement", "review")], [7, 7]);
   assert.equal(of("implement"), 7, "a stage without a record is code");
-  assert.deepEqual([of("implement", "review"), of("plan"), of("route")], [0, 0, 0]);
+  assert.deepEqual([of("plan"), of("route")], [0, 0]);
   assert.equal(
     wrapUpMinutesOf({
       action: "implement",

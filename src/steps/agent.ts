@@ -37,6 +37,7 @@ import {
   dropReasonText,
   fixPrompt,
   HARNESS_PROMPT,
+  noticePrompt,
   OUTPUT_DIR,
   OUTPUT_FILE,
   planPrompt,
@@ -52,6 +53,7 @@ import { downloadResults, RESULTS_DIR } from "../results.ts";
 import { agentRules, readRules } from "../rules.ts";
 import {
   AGENT_HOME,
+  type AgentRun,
   copyToAgent,
   createAgentUser,
   installForAgent,
@@ -62,12 +64,12 @@ import {
 import type { Services } from "../services.ts";
 import type { TaskContext } from "../tasks.ts";
 import { oneLine } from "../text.ts";
+import { Watch } from "../watch.ts";
 import { GENERIC_TOOL } from "../webdocs.ts";
 import { readTask, resultDir, workdir } from "./common.ts";
+import { type Supervised, superviseAgent } from "./supervise.ts";
 
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
-/** Time the agent needs at least to fix its output in the same run. */
-const FIX_MS = 2 * 60_000;
 
 /**
  * Runs the harness on a copy of the checkout, as an unprivileged user, and collects what it
@@ -141,12 +143,15 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
           },
         }
       : task;
+  // The agent's time ends here, which its prompt gives in UTC: the harness starts moments later.
+  const deadline = Date.now() + minutes * 60_000;
+  const clock = { minutes, deadline: new Date(deadline) };
   const prompt =
     told.action === "implement"
-      ? stagePrompt(told, minutes, conventions)
+      ? stagePrompt(told, minutes, conventions, clock.deadline)
       : told.action === "route"
-        ? routePrompt(told, conventions)
-        : planPrompt(told, conventions);
+        ? routePrompt(told, conventions, clock)
+        : planPrompt(told, conventions, clock);
   writeAsAgent(`${worktree}/${TASK_FILE}`, prompt);
   if (task.action === "implement" && task.stage === "web") {
     writeAsAgent(`${worktree}/${WEB_TOOL_PATH}`, readFileSync(GENERIC_TOOL, "utf8"));
@@ -159,9 +164,10 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
 
   const access = await modelAccess(runtime, task, apiKey);
   reached();
-  let run: Awaited<ReturnType<typeof runAsAgent>>;
+  let run: AgentRun;
   let durationMs: number;
   let wrappedUp = false;
+  let budget: Supervised["budget"];
   try {
     runtime.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
@@ -175,71 +181,80 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
       prompt: HARNESS_PROMPT,
       instructions: `${worktree}/${RULES_PATH}`,
     };
-    run = await runAsAgent(
-      harness.command(options),
-      worktree,
-      minutes * 60_000,
-      runtime,
-      access.stopped,
-    );
-
-    // Once, while time is left: an output Codeman would reject or cut, and the changes it would
-    // drop, go back to the agent.
-    const left = started + minutes * 60_000 - Date.now();
-    if (!run.timedOut && !access.stopped?.aborted && left >= FIX_MS) {
-      const stage =
-        task.action === "implement"
-          ? (task.stage ?? "code")
-          : task.action === "route"
-            ? "route"
-            : undefined;
-      const problems = outputProblems(
-        readAgentOutput(runtime, `${worktree}/${OUTPUT_FILE}`),
-        stage,
-        outputLimits(task.settings),
-        conventions.workflows,
-        nextDecisionId(task.record),
-      );
-      const changes: DroppedChanges = baseline
-        ? liveDroppedChanges(runtime, task, conventions, worktree, excluded)
-        : { dropped: [] };
-      if (problems.length > 0 || changes.dropped.length > 0 || changes.error) {
+    const wrapUpMinutes = wrapUpMinutesOf(task);
+    // The reserve holds only for a run that wraps up: the others spend their whole limit.
+    const reserve = wrapUpMinutes > 0 ? task.settings["budget-reserve"] : 0;
+    const watch = new Watch({
+      deadline,
+      agentMs: minutes * 60_000,
+      spend: access.spend,
+      notice: harness.resumes,
+      reserve,
+      log: (message) => runtime.info(oneLine(message)),
+    });
+    const supervised = await superviseAgent({
+      run: (prompt, resume, timeoutMs, interrupt) =>
+        runAsAgent(
+          harness.command({ ...options, prompt, resume }),
+          worktree,
+          timeoutMs,
+          runtime,
+          access.stopped,
+          interrupt,
+        ),
+      watch,
+      resumes: harness.resumes,
+      deadline,
+      minutes,
+      wrapUpMinutes,
+      stopped: access.stopped,
+      fixPrompt: () => {
+        const stage =
+          task.action === "implement"
+            ? (task.stage ?? "code")
+            : task.action === "route"
+              ? "route"
+              : undefined;
+        const problems = outputProblems(
+          readAgentOutput(runtime, `${worktree}/${OUTPUT_FILE}`),
+          stage,
+          outputLimits(task.settings),
+          conventions.workflows,
+          nextDecisionId(task.record),
+        );
+        const changes: DroppedChanges = baseline
+          ? liveDroppedChanges(runtime, task, conventions, worktree, excluded)
+          : { dropped: [] };
+        if (problems.length === 0 && changes.dropped.length === 0 && !changes.error) {
+          return undefined;
+        }
         runtime.info("Asking the agent to fix its work:");
         for (const problem of problems) runtime.info(`  ${OUTPUT_FILE}: ${oneLine(problem)}`);
         if (changes.error) runtime.info(`  ${changes.error}`);
         for (const { path, reason } of changes.dropped) {
           runtime.info(`  Dropped ${oneLine(path)}: ${dropReasonText(reason)}.`);
         }
-        const fix = await runAsAgent(
-          harness.command({ ...options, prompt: fixPrompt(problems, changes), resume: true }),
-          worktree,
-          left,
-          runtime,
-          access.stopped,
-        );
-        // A fix can only help: one that fails leaves the first outcome, and apply validates both.
-        if (fix.exitCode === 0 && !fix.timedOut) run = fix;
-        else runtime.warning("The agent did not finish its fix pass.");
-      }
-    }
-
-    // Out of time: a new session leaves the work consistent before Codeman commits it.
-    const wrapUpMinutes = wrapUpMinutesOf(task);
-    if (run.timedOut && !access.stopped?.aborted && wrapUpMinutes > 0) {
-      runtime.info(
-        `The agent ran out of time: a wrap-up of up to ${wrapUpMinutes} minutes leaves its work consistent.`,
-      );
-      const wrapUp = await runAsAgent(
-        harness.command({ ...options, prompt: wrapUpPrompt(task, minutes, wrapUpMinutes) }),
-        worktree,
-        wrapUpMinutes * 60_000,
-        runtime,
-        access.stopped,
-      );
-      // One that fails leaves the tree as it left it, and apply reads it as out of time.
-      wrappedUp = wrapUp.exitCode === 0 && !wrapUp.timedOut;
-      if (!wrappedUp) runtime.warning("The wrap-up did not finish.");
-    }
+        return fixPrompt(problems, changes);
+      },
+      prompts: {
+        notice: (alarm) =>
+          noticePrompt(task, {
+            reason: alarm.reason,
+            used:
+              alarm.reason === "budget" && alarm.spent
+                ? alarm.spent.spent / alarm.spent.limit
+                : 1 - (deadline - Date.now()) / (minutes * 60_000),
+            deadline: new Date(deadline),
+            wrapUpAt: watch.wrapUpAt,
+          }),
+        wrapUp: (wrapUp) => wrapUpPrompt(task, wrapUp),
+      },
+      now: Date.now,
+      log: runtime,
+    });
+    run = supervised.run;
+    wrappedUp = supervised.wrappedUp;
+    budget = supervised.budget;
     durationMs = Date.now() - started;
     if (baseline) removeBaseline();
     // Stop everything the agent could still run and take its paths away, before root collects.
@@ -274,6 +289,7 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
     exitCode: run.exitCode,
     timedOut: run.timedOut,
     ...(wrappedUp ? { wrappedUp } : {}),
+    ...(budget ? { budget } : {}),
     durationMs,
     changes,
     ...(missing.length > 0 ? { attachments: missing } : {}),
@@ -290,7 +306,10 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   // The result is kept either way: apply commits unfinished work so the next run continues.
   if (access.stopped?.aborted) runtime.fail(`The run stopped: ${stopReason(access.stopped)}`);
   else if (run.timedOut) runtime.fail(`The agent did not finish within ${minutes} minutes.`);
-  else if (run.exitCode !== 0) runtime.fail(`The agent exited with code ${run.exitCode}.`);
+  else if (budget === "spent") runtime.fail("The run's budget is spent.");
+  else if (budget === "reserve") {
+    runtime.fail(`The run reached its budget reserve of ${task.settings["budget-reserve"]}%.`);
+  } else if (run.exitCode !== 0) runtime.fail(`The agent exited with code ${run.exitCode}.`);
 }
 
 /**
@@ -402,12 +421,13 @@ async function downloadAttachments(
 }
 
 /**
- * The minutes of the wrap-up after a run that ran out of time: `wrap-up-minutes` for a routed
- * stage whose unfinished work is committed (web, design, code, test); 0, none, for review,
- * which commits nothing, and for planning and routing, whose runs out of time commit nothing.
+ * The minutes of the wrap-up of a run that ran out of time or reached its budget reserve:
+ * `wrap-up-minutes` for a routed stage, whose unfinished work is committed, or, for review, whose
+ * findings so far are reported; 0, none, for planning and routing, whose unfinished runs commit
+ * nothing.
  */
 export function wrapUpMinutesOf(task: Pick<TaskContext, "action" | "stage" | "settings">): number {
-  if (task.action !== "implement" || task.stage === "review") return 0;
+  if (task.action !== "implement") return 0;
   return task.settings["wrap-up-minutes"];
 }
 

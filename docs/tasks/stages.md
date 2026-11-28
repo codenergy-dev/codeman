@@ -131,7 +131,10 @@ The web stage never runs in this order.
 - Every agent, planning and routing included, is told that outside the working tree the harness allows its tools only `/tmp`, `/var/tmp` and `/dev/shm` ([agent sandbox](../runs/agent.md#the-jail)), so it does not try other paths.
 - So that a run cut short still leaves a record, the agents of the stages that commit (all but review) keep a `## Progress` section at the end of the plan as they go. It says what they tried, what failed, what worked and what is left.
 - The progress section is committed with the partial work, and the next run starts from it. Progress notes do not change the plan's scope or decisions.
-- A run that runs out of time gets a [wrap-up](../runs/agent.md#wrap-up) first: a short new session that leaves the work consistent and updates the progress section.
+- They work in small, finished steps, each verified before the next, and report `partial` with what is left rather than attempt everything at once.
+- Every routed stage writes `.codeman/output.json` early, with `partial` (review: `partial` with what it checked, or `changes` with what it found), and keeps it current. A run cut short, even one the wrap-up could not save, still has an output `apply` can use.
+- Every agent is told when its time ends, in UTC, and that Codeman will interrupt it once with a [notice](../runs/agent.md#the-notice) when its time or budget runs low.
+- A run that runs out of time or reaches its budget reserve gets a [wrap-up](../runs/agent.md#wrap-up) first: a short part of its session that leaves the work consistent and updates the progress section. Review's wrap-up reports what it found so far.
 
 ### Statuses by stage
 
@@ -141,7 +144,7 @@ Each stage may report only some statuses.
 | --- | --- | --- | --- | --- | --- | --- |
 | `done` | Yes | Yes | Yes | Yes | Yes | The stage finished. |
 | `skipped` | Yes | Yes | Yes | Yes | No | The stage had no work; the reason is required. |
-| `partial` | Yes | Yes | Yes | Yes | No | More work for another run of the same stage. |
+| `partial` | Yes | Yes | Yes | Yes | Yes | More work for another run of the same stage. From review: a review cut short, which found nothing to change so far; its summary says what it checked and what is left. |
 | `blocked` | Yes | Yes | Yes | Yes | Yes | It needs a maintainer; the reason is required. |
 | `awaiting-workflow` | No | No | Yes | Yes | No | It waits for workflows, which it names; the reason is required. |
 | `decisions` | No | Yes | No | No | Yes | The maintainers must choose. |
@@ -156,7 +159,8 @@ Each stage may report only some statuses.
 | `done` from review, while the agent's workflows are still staged | `codeman:awaiting-workflow` | Waits for them to be accepted; the pull request stays a draft. See [on-demand workflows](../runs/changes.md#on-demand-workflows). |
 | `changes` from review | `codeman:routing` | Posts the report on the pull request. The routing agent chooses what addresses it. At `max-runs` [review rounds](#runs-in-a-row-and-review-rounds) in a row, the task becomes `codeman:blocked` instead. |
 | `decisions` | `codeman:awaiting-decision` | Adds the new decisions after the plan's. When they are answered, the routing agent runs, with review's report if review asked them. |
-| `partial`, or out of [time](../runs/agent.md#time-limit) | The same stage | Runs the stage again. At `max-runs` [runs in a row](#runs-in-a-row-and-review-rounds), the task becomes `codeman:blocked` instead. |
+| `partial`, or out of [time](../runs/agent.md#time-limit) or budget | The same stage | Runs the stage again. At `max-runs` [runs in a row](#runs-in-a-row-and-review-rounds), the task becomes `codeman:blocked` instead. |
+| `partial` from review | `codeman:reviewing` | Keeps review's summary as the notes of its next run, which starts from what it checked. It counts as a run in a row, like any `partial`. |
 | `awaiting-workflow` | `codeman:awaiting-workflow` | Waits for the workflows' runs. When they are still staged, the stage records the wait and the route goes on ([on-demand workflows](../runs/changes.md#on-demand-workflows)). A workflow that is neither on the branch nor staged blocks the task. |
 | `blocked`, or an invalid result | `codeman:blocked` | Gives the reason. `/codeman continue <guidance>` tries the stage again, and so does accepting the task's staged workflows. |
 

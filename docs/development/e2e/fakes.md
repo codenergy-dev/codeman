@@ -106,10 +106,11 @@ No gateway passes a token upstream, so the model tells a request's place from it
 | The stage | The task file's first heading |
 | The round | The nonce of the task file's quoted blocks, new for each run of the stage |
 | The fix pass | The last user message is Codeman's fix prompt, which always starts the same way |
-| The wrap-up | The conversation's user message is Codeman's wrap-up prompt. Its task file has the round's nonce, so it is the same round |
+| The notice | The last user message is Codeman's notice, which always starts the same way |
+| The wrap-up | The last user message is Codeman's wrap-up prompt, which always starts the same way. Its task file has the round's nonce, so it is the same round |
 | The turn | The tool results since the last user message |
 
-The first turn of every conversation but the fix pass's reads the task file. OpenCode's title request gets a title.
+The first turn of a new session reads the task file: the agent's, and a wrap-up's when the harness cannot resume a session. A resumed session already holds it, so the fix pass, the notice and a resumed wrap-up play their first step at once. A notice the round does not script lets the round's own steps go on where the notice interrupted them. OpenCode's title request gets a title.
 
 ## The tee
 

@@ -23,11 +23,13 @@ flowchart LR
   user["Create codeman-agent,<br/>close the runner's home"] --> copy["Copy the checkout,<br/>without .codeman/action"]
   copy --> files["Write the task file, the rules,<br/>workflow results, attachments"]
   files --> run["Run the harness in the jail,<br/>up to agent-minutes"]
-  run --> check{"Output invalid,<br/>and 2 minutes left?"}
+  run -.->|"80% of the time or budget"| notice["Notice: interrupt,<br/>resume the session"]
+  notice -.-> run
+  run --> late{"Out of time, or at the budget reserve,<br/>in a routed stage?"}
+  late -->|no| check{"Output invalid,<br/>2 minutes and budget left?"}
   check -->|yes| fix["Resume the session once,<br/>with the problems"]
-  check -->|no| late{"Out of time,<br/>in web, design, code or test?"}
-  late -->|yes| wrap["Wrap-up: a new session,<br/>up to wrap-up-minutes"]
-  late -->|no| seal["Seal the sandbox"]
+  check -->|no| seal["Seal the sandbox"]
+  late -->|yes| wrap["Wrap-up: resume the session,<br/>up to wrap-up-minutes"]
   wrap --> seal
   fix --> seal
   seal --> collect["Collect the changes"]
@@ -86,28 +88,60 @@ flowchart LR
 ### Time limit
 
 - The agent has the run's `agent-minutes` ([agent time](../settings/reference.md#agent-time)): 50 by default. Codeman then stops the harness: it sends SIGTERM to every process of `codeman-agent`, then SIGKILL after 10 seconds.
+- That time starts when the job writes the task file, which gives the agent its end in UTC.
 - The `agent` job's timeout is `agent-minutes` plus `wrap-up-minutes` plus 10 minutes, which `select` computes for each task: the job's own steps fit in those 10.
 - The fix pass of the [agent output](#agent-output) gets what is left of that time, and runs only when at least 2 minutes are.
-- A run of web, design, code or test that runs out of time gets a [wrap-up](#wrap-up), of `wrap-up-minutes`.
+- A routed stage's run that runs out of time, or whose spend reaches its budget reserve, gets a [wrap-up](#wrap-up), of `wrap-up-minutes`.
+
+### The watch
+
+While the agent works, Codeman's step watches the run, outside the sandbox, every 30 seconds:
+
+| What | Where from |
+| --- | --- |
+| The time left of `agent-minutes` | The job's clock |
+| On a pod or Serverless: the run's spend and limit | Its gateway's `GET /run`, with the run's token ([routes](../inference/self-hosted.md#routes)) |
+| On OpenRouter: the key's usage and limit | `GET /api/v1/key`, with the run's key ([OpenRouter](../web/openrouter/get-current-api-key.md)) |
+
+- The watch uses the run's own credential, which the agent already holds: the agent gets no new credential, and nothing that changes its limit. The gateway's limit, or the key's, stays the run's hard limit.
+- When the spend cannot be read, the watch goes on with the time alone. A gateway from before `GET /run` answers 404, and the job logs it once. OpenRouter may count a key's usage after its requests ([refreshing earlier runs](../inference/openrouter.md#refreshing-earlier-runs)), so its notice may come late.
+- On a pod, the run's spend includes the pod's start ([spend](../budget/spend.md#self-hosted-runs)). A run that starts past a threshold gets the notice with its first prompt, or goes straight to the wrap-up.
+
+### The notice
+
+Once 80% of the time or of the budget is used, whichever comes first, Codeman interrupts the agent once:
+
+1. It stops the harness, as at its time limit, and resumes the same session with the notice. The interruption costs at most the request or tool call in flight, which the agent redoes: OpenCode keeps the session's history ([OpenCode's sessions](../web/opencode/opencode-packages-opencode-src-session-session-ts-at-545f51d.md)).
+2. The notice says what runs low, when the agent's time ends in UTC, and when Codeman will wrap up. It asks the agent to finish the step it is on, update the plan's progress notes, and write its output as it is now, then go on.
+3. The job logs it as "Notice to the agent".
+
+A harness that cannot resume a session gets no notice. Planning and routing get it too, and write their output as it is.
 
 ### Wrap-up
 
-A run stopped by its time leaves its work wherever it was: half-written edits, scratch files, tests of code that is not there. `apply` commits the working tree whatever it holds, so the wrap-up makes it consistent first.
+A run stopped by its time or its budget leaves its work wherever it was: half-written edits, scratch files, tests of code that is not there. `apply` commits the working tree whatever it holds, so the wrap-up makes it consistent first.
 
-1. The agent job starts a new session of the harness, in a new jail, with Codeman's wrap-up prompt. It gets `wrap-up-minutes`: 10 by default ([agent time](../settings/reference.md#agent-time)).
-2. The prompt says the agent ran out of time and must not carry on the task. It reads the task file for the stage, the plan and the rules, and `git status` and `git diff` for what the run changed.
+| Why | When |
+| --- | --- |
+| Time | At `agent-minutes` |
+| Budget | When the run's spend reaches `100 - budget-reserve` percent of its limit: 90% by default ([agent time](../settings/reference.md#agent-time)). The reserve pays for the wrap-up |
+
+1. The agent job stops the harness and resumes the same session, in a new jail, with Codeman's wrap-up prompt. It gets `wrap-up-minutes`: 10 by default.
+2. The prompt says why the agent was stopped, and that it must not carry on the task. It reads `git status` and `git diff` for what the run changed.
 3. It finishes a half-written change only when a few lines do it, and otherwise undoes it. It removes what does not belong in the commit, updates the plan's `## Progress` section with what is done and what is left, and writes the output with status `partial`.
-4. `apply` commits the result, and the task stays in its stage, out of time: the run comment says "The agent ran out of time. A wrap-up left its work consistent, and it is committed.", with the wrap-up's summary. Only `blocked` changes that: it blocks the task with the wrap-up's reason.
+4. `apply` commits the result, and the task stays in its stage, out of time or out of budget, whatever the wrap-up reports. The run comment says so, with the wrap-up's summary: "The agent ran out of time. A wrap-up left its work consistent, and it is committed.", or "The run's budget ran low. …". Only `blocked` changes that: it blocks the task with the wrap-up's reason.
+
+Review commits nothing, so its wrap-up only reports. It writes `changes` with what it found so far, which sends the task back to code. When it found nothing yet, it writes `partial`, with what it checked and what is left: the task stays in review, and the next review run gets it as notes ([outcomes](../tasks/stages.md#outcomes)).
 
 | When | What happens |
 | --- | --- |
-| The wrap-up fails, or runs out of its own time | The working tree is committed as it left it, and the run is out of time, as without a wrap-up |
-| The run was stopped by its budget | No wrap-up: the run's key no longer pays for one |
-| Review | No wrap-up: review commits nothing |
-| Planning and routing | No wrap-up: a planning or routing run out of time commits nothing |
-| `wrap-up-minutes: 0` | No wrap-up |
+| The wrap-up fails, or runs out of its own time | The working tree is committed as it left it, and the run is out of time or budget, as without a wrap-up |
+| The run's provider refused its requests for budget, as with `budget-reserve: 0` | No wrap-up, and no fix pass: the run's credential no longer pays for one. The job logs it, the manifest says so, and the run comment says "The run's budget ran out. Its work so far is committed." instead of "The agent did not write output.json." |
+| Planning and routing | No wrap-up: a planning or routing run cut short commits nothing. Their reserve does not apply: they spend their whole limit |
+| `wrap-up-minutes: 0` | No wrap-up, and the reserve does not apply |
+| A harness that cannot resume a session | The wrap-up is a new session, which reads the task file for the stage, the plan and the rules |
 
-A fresh session, rather than the stopped one, because that one may have stopped in the middle of a tool call, with a context close to full ([decision 4](../plans/2026-10-28-configurable-agent-time-and-wrap-up-after-timeout.md#4-a-fresh-session-or-the-timed-out-one)).
+The agent's own session, rather than a new one, because it knows what it was doing. The [plan for wrapping up before the budget runs out](../plans/2026-11-27-wrap-up-before-the-budget-runs-out.md) changed this: until then, the wrap-up was a new session, for fear of a context close to full ([decision 4](../plans/2026-10-28-configurable-agent-time-and-wrap-up-after-timeout.md#4-a-fresh-session-or-the-timed-out-one)). A budget wrap-up starts within `agent-minutes`, so the `agent` job's timeout covers it.
 
 ### Sealing
 
@@ -193,7 +227,7 @@ When the harness exits, the agent job checks the agent's work as `apply` will, a
 2. **The changes.** In web, design, code and test, the job lists the agent's changes and checks them with the [change policy](changes.md#change-policy) of the task's stage. The prompt names each change that would be dropped, with its reason, or says that a run over `max-files` would commit nothing.
 3. For each dropped change, the agent moves the work to a path Codeman commits, or undoes it. When neither works, as for a workflow under protected paths, it says in its output what a maintainer must do. It then corrects its summary, the plan's progress notes and any doc that mentions the change.
 4. The job logs what it asks for, under "Asking the agent to fix its work".
-5. It does so only when the harness did not run out of time, and at least two minutes of the agent's time are left.
+5. It does so only when the harness did not run out of time nor reach the budget reserve, its provider still serves it, and at least two minutes of the agent's time are left. A fix pass that reaches the reserve goes to the wrap-up.
 6. A fix that fails or runs out of time leaves the first outcome.
 
 `apply` decides again from what is collected after the [seal](#sealing): the fix pass only informs the agent. It validates the output again. A text still longer than twice its limit is cut, and the run comment lists it under Problems. Any other problem blocks the task.

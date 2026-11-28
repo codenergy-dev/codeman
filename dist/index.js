@@ -6250,7 +6250,7 @@ var require_client_h1 = __commonJS({
         } else {
           socket[kReset] = true;
         }
-        const pause2 = request2.onHeaders(statusCode, headers, this.resume, statusText) === false;
+        const pause3 = request2.onHeaders(statusCode, headers, this.resume, statusText) === false;
         if (request2.aborted) {
           return -1;
         }
@@ -6264,7 +6264,7 @@ var require_client_h1 = __commonJS({
           socket[kBlocking] = false;
           client[kResume]();
         }
-        return pause2 ? constants3.ERROR.PAUSED : 0;
+        return pause3 ? constants3.ERROR.PAUSED : 0;
       }
       onBody(buf) {
         const { client, socket, statusCode, maxResponseSize } = this;
@@ -22056,6 +22056,7 @@ var DEFAULTS = {
   "max-extracted-files": 1e3,
   "agent-minutes": 50,
   "wrap-up-minutes": 10,
+  "budget-reserve": 10,
   concurrency: 1,
   language: "auto",
   provider: "openrouter"
@@ -22075,6 +22076,7 @@ var LIMIT_BOUNDS = {
   "max-extracted-files": { min: 1, max: 1e4 },
   "agent-minutes": { min: 5, max: 300 },
   "wrap-up-minutes": { min: 2, max: 30 },
+  "budget-reserve": { min: 1, max: 50 },
   concurrency: { min: 1, max: MAX_TASKS }
 };
 var MAX_JOB_MINUTES = 360;
@@ -22127,6 +22129,7 @@ var NAMES = [
   "max-extracted-files",
   "agent-minutes",
   "wrap-up-minutes",
+  "budget-reserve",
   "concurrency",
   "language",
   "provider",
@@ -22196,6 +22199,7 @@ function parseSetting(name, text2) {
 }
 var ZERO_MEANS = {
   "wrap-up-minutes": "turns the wrap-up off",
+  "budget-reserve": "turns the reserve off",
   "max-attachments": "turns downloads off",
   "max-extracted-bytes": "turns extraction off"
 };
@@ -22208,6 +22212,7 @@ var PROFILE_SETTINGS = [
 var PROFILE_RUNS = [
   "agent-minutes",
   "wrap-up-minutes",
+  "budget-reserve",
   "concurrency"
 ];
 var PROVIDER_KEYS = [...PROVIDER_SETTINGS, ...PROVIDER_BLOCKS];
@@ -22729,8 +22734,8 @@ function runLimit(taskBudget, spent) {
   const remaining = Math.floor((taskBudget - spent) * 100 + 1e-9) / 100;
   return remaining >= MIN_RUN_BUDGET ? remaining : void 0;
 }
-function usd(amount2) {
-  return `US$ ${amount2.toFixed(2)}`;
+function usd(amount3) {
+  return `US$ ${amount3.toFixed(2)}`;
 }
 var BEYOND_AGENT_JOB_MINUTES = 60;
 function reservationMs(agentJobMinutes2) {
@@ -22782,8 +22787,8 @@ function costsByWorkflowRun(runs) {
   const costs = {};
   for (const group2 of counted(runs)) {
     for (const run2 of group2.runs) {
-      const amount2 = group2.runs.length === 1 ? group2.amount : runAmount(run2);
-      costs[run2.workflowRun] = (costs[run2.workflowRun] ?? 0) + amount2;
+      const amount3 = group2.runs.length === 1 ? group2.amount : runAmount(run2);
+      costs[run2.workflowRun] = (costs[run2.workflowRun] ?? 0) + amount3;
     }
   }
   return Object.fromEntries(
@@ -22832,17 +22837,17 @@ function estimated(runs, billed, now) {
 function endOf(run2, now) {
   return run2.closedAt ?? (run2.expiresAt < now ? run2.expiresAt : now);
 }
-function spread(hours, amount2, start, end) {
-  if (amount2 <= 0) return;
+function spread(hours, amount3, start, end) {
+  if (amount3 <= 0) return;
   const add2 = (hour, part) => hours.set(hour, (hours.get(hour) ?? 0) + part);
   const first = start - start % HOUR_MS2;
   if (end <= start) {
-    add2(first, amount2);
+    add2(first, amount3);
     return;
   }
   for (let hour = first; hour < end; hour += HOUR_MS2) {
     const overlap = Math.min(end, hour + HOUR_MS2) - Math.max(start, hour);
-    add2(hour, amount2 * overlap / (end - start));
+    add2(hour, amount3 * overlap / (end - start));
   }
 }
 function monthStart(date) {
@@ -23187,12 +23192,12 @@ var Osv = class {
           ...typeof token === "string" ? { page_token: token } : {}
         }))
       };
-      const answer2 = await this.#request("POST /v1/querybatch", `${this.#api}/v1/querybatch`, {
+      const answer3 = await this.#request("POST /v1/querybatch", `${this.#api}/v1/querybatch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body)
       });
-      const results = answer2?.results;
+      const results = answer3?.results;
       if (!Array.isArray(results) || results.length !== pending.length) {
         throw new OsvUnusable(
           `OSV.dev's querybatch answered ${Array.isArray(results) ? `${results.length} results` : "no results"} for ${pending.length} queries.`
@@ -24338,6 +24343,7 @@ var EventReader = class {
 
 // src/gateway/gateway.ts
 var ROUTES = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models"]);
+var RUN_ROUTE = "/run";
 var TASK = /^\d{1,12}$/;
 var GROUP = /^[\w.-]{1,100}$/;
 var MAX_BODY_BYTES = 32 * 1024 * 1024;
@@ -24638,6 +24644,7 @@ var Gateway = class {
     }
     if (path.startsWith("/admin/") || path === "/usage")
       return this.#admin(route, request2, response);
+    if (route === `GET ${RUN_ROUTE}`) return this.#spend(request2, response);
     if (!ROUTES.has(route)) return send(response, 404, error("Not found."));
     const token = bearer(request2);
     const run2 = this.#runs.findLast((one) => matches2(token, one.tokenSha256));
@@ -24647,6 +24654,21 @@ var Gateway = class {
     if (!this.#withinBudget(run2)) return answer(response, SPENT);
     if (!this.ready) return send(response, 503, error("The model is not loaded yet."));
     await this.#forward(run2, request2, response, path);
+  }
+  /**
+   * A run's spend, to its own token, until its key job ends it. A read is not the agent's
+   * activity: the agent job watches a silent run too, which must still stop.
+   */
+  #spend(request2, response) {
+    const token = bearer(request2);
+    const run2 = this.#runs.findLast((one) => matches2(token, one.tokenSha256));
+    if (!run2 || run2.closed) {
+      send(response, 401, error("Invalid token."));
+      return;
+    }
+    const cost = this.#cost(run2);
+    const spent = run2.stopped === SPENT || cost >= run2.limit;
+    send(response, 200, { cost, limit: run2.limit, spent });
   }
   async #admin(route, request2, response) {
     if (!matches2(bearer(request2), this.#options.adminSha256)) {
@@ -24859,9 +24881,9 @@ function parseJson(text2) {
 function runSettings(body) {
   if (typeof body !== "object" || body === null) return void 0;
   const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group: group2 } = body;
-  const positive2 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
+  const positive3 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/.test(tokenSha256)) return void 0;
-  if (!positive2(limit) || !positive2(start) || !positive2(pricePerSecond)) return void 0;
+  if (!positive3(limit) || !positive3(start) || !positive3(pricePerSecond)) return void 0;
   if (task !== void 0 && (typeof task !== "string" || !TASK.test(task))) return void 0;
   if (group2 !== void 0 && (typeof group2 !== "string" || !GROUP.test(group2))) return void 0;
   const named2 = { ...task ? { task } : {}, ...group2 ? { group: group2 } : {} };
@@ -27301,8 +27323,8 @@ function parseInferenceChoice(text2) {
     return { provider: "openrouter", accounts: ["openrouter"], recorded: zero() };
   }
   const choice = JSON.parse(text2);
-  const amount2 = (value) => typeof value === "number" && Number.isFinite(value);
-  const budgeted = isProviderName(choice.provider) && Array.isArray(choice.accounts) && choice.accounts.every((name) => typeof name === "string" && name !== "") && amount2(choice.recorded?.spent) && (choice.profile === void 0 || typeof choice.profile === "string") && (choice.pool === void 0 || validPool(choice.pool)) && (choice.concurrency === void 0 || validConcurrency(choice.concurrency));
+  const amount3 = (value) => typeof value === "number" && Number.isFinite(value);
+  const budgeted = isProviderName(choice.provider) && Array.isArray(choice.accounts) && choice.accounts.every((name) => typeof name === "string" && name !== "") && amount3(choice.recorded?.spent) && (choice.profile === void 0 || typeof choice.profile === "string") && (choice.pool === void 0 || validPool(choice.pool)) && (choice.concurrency === void 0 || validConcurrency(choice.concurrency));
   if (!budgeted) throw new Error("The inference input is not a valid choice.");
   if (choice.provider === "openrouter") return choice;
   const valid = typeof choice.model === "string" && ENGINES[choice.engine] !== void 0 && Array.isArray(choice.pods) && (onPod(choice) ? typeof choice.gpu === "string" : typeof choice.endpoint === "string");
@@ -27975,7 +27997,7 @@ var Ledger = class {
         )
       );
       const lifeCost = Math.max(0, life.to - life.from) / 1e3 * life.pricePerSecond;
-      const counted2 = byMember.reduce((sum, amount2) => sum + amount2, 0);
+      const counted2 = byMember.reduce((sum, amount3) => sum + amount3, 0);
       const untracked = Math.max(0, lifeCost - counted2);
       const creator = (await this.#store.get(path))?.fields.organization;
       const shares = untrackedShares(
@@ -28111,7 +28133,7 @@ function ledgerRuns(documents) {
     const { fields } = document;
     const id = document.path.slice(document.path.lastIndexOf("/") + 1);
     const text2 = (value) => typeof value === "string" ? value : void 0;
-    const amount2 = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
+    const amount3 = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
     const date = (value) => value instanceof Date ? value : void 0;
     const repository = text2(fields.repository);
     const task = fields.task;
@@ -28126,12 +28148,12 @@ function ledgerRuns(documents) {
         status: text2(fields.status) ?? "",
         // Runs picked before providers name the account (`openrouter`, `runpod`) instead.
         account: accountOf(text2(fields.provider) ?? ""),
-        limit: amount2(fields.limit),
-        cost: amount2(fields.cost),
-        spentBefore: amount2(fields.spentBefore),
-        carried: amount2(fields.carried),
+        limit: amount3(fields.limit),
+        cost: amount3(fields.cost),
+        spentBefore: amount3(fields.spentBefore),
+        carried: amount3(fields.carried),
         pod: text2(fields.pod),
-        podCost: amount2(fields.podCost),
+        podCost: amount3(fields.podCost),
         start,
         // Runs opened before reservations expire as theirs would.
         expiresAt: date(fields.expiresAt) ?? new Date(start.getTime() + EARLY_RESERVATION_MS),
@@ -28150,12 +28172,12 @@ async function untrackedQuery(store, pool2, owner, month) {
   return [...untrackedRuns(pooled, owner), ...untrackedRuns(older)];
 }
 function untrackedShares(members, counted2, untracked, creator) {
-  const total = counted2.reduce((sum, amount2) => sum + amount2, 0);
+  const total = counted2.reduce((sum, amount3) => sum + amount3, 0);
   if (total <= 0) return { [creator.toLowerCase()]: untracked };
   const shares = {};
   for (const [index2, member] of members.entries()) {
-    const amount2 = counted2[index2] ?? 0;
-    if (amount2 > 0) shares[member] = untracked * amount2 / total;
+    const amount3 = counted2[index2] ?? 0;
+    if (amount3 > 0) shares[member] = untracked * amount3 / total;
   }
   return shares;
 }
@@ -28238,8 +28260,8 @@ function overlaps(a, b) {
   }
   return false;
 }
-function round(amount2) {
-  return Number(amount2.toFixed(6));
+function round(amount3) {
+  return Number(amount3.toFixed(6));
 }
 
 // src/platform/github/attachments.ts
@@ -33726,7 +33748,7 @@ function jailArgs(command2, cwd, launcherScript, resolve2 = program) {
     ...command2.args
   ];
 }
-async function runAsAgent(command2, cwd, timeoutMs, log, stop) {
+async function runAsAgent(command2, cwd, timeoutMs, log, stop, interrupt) {
   const args = jailArgs(
     command2,
     cwd,
@@ -33764,6 +33786,14 @@ async function runAsAgent(command2, cwd, timeoutMs, log, stop) {
   };
   if (stop?.aborted) onStop();
   else stop?.addEventListener("abort", onStop, { once: true });
+  let interrupted = false;
+  const onInterrupt = () => {
+    if (timedOut || stopped2 !== void 0) return;
+    interrupted = true;
+    end();
+  };
+  if (interrupt?.aborted) onInterrupt();
+  else interrupt?.addEventListener("abort", onInterrupt, { once: true });
   const exitCode = await new Promise((resolve2, reject) => {
     child.on("error", reject);
     child.on("exit", resolve2);
@@ -33771,7 +33801,13 @@ async function runAsAgent(command2, cwd, timeoutMs, log, stop) {
   clearTimeout(timer);
   clearInterval(stopper);
   stop?.removeEventListener("abort", onStop);
-  return stopped2 === void 0 ? { exitCode, timedOut } : { exitCode, timedOut, stopped: stopped2 };
+  interrupt?.removeEventListener("abort", onInterrupt);
+  return {
+    exitCode,
+    timedOut,
+    ...stopped2 === void 0 ? {} : { stopped: stopped2 },
+    ...interrupted ? { interrupted } : {}
+  };
 }
 
 // src/results.ts
@@ -34424,6 +34460,8 @@ async function downloadOpenCode(pkg, fetchFn) {
 }
 var openCode = {
   name: "opencode",
+  // A stopped session keeps what it stored (docs/web/opencode/, session.ts and run.ts).
+  resumes: true,
   async install(dir) {
     const platform2 = `${process.platform}-${process.arch}`;
     const pkg = OPENCODE_PACKAGES[platform2];
@@ -34478,7 +34516,7 @@ var openCode = {
 var harnesses = { [openCode.name]: openCode };
 
 // src/inference/access.ts
-import { setTimeout as sleep5 } from "node:timers/promises";
+import { setTimeout as sleep6 } from "node:timers/promises";
 
 // src/gateway/queue.ts
 var POLL_MS = 500;
@@ -34700,11 +34738,188 @@ function sleep4(ms, signal) {
   });
 }
 
+// src/watch.ts
+import { setTimeout as sleep5 } from "node:timers/promises";
+var Unsupported = class extends Error {
+};
+var WATCH_MS = 3e4;
+var NOTICE = 0.8;
+var READ_MS = 1e4;
+var MAX_ANSWER_BYTES = 64 * 1024;
+var Watch = class {
+  #options;
+  #now;
+  #spend;
+  #noticed = false;
+  #wrapped = false;
+  #failed = false;
+  /** The last spend read, if any. */
+  last;
+  constructor(options) {
+    this.#options = options;
+    this.#now = options.now ?? Date.now;
+    this.#spend = options.spend;
+  }
+  /** The part of the run's limit spent at the wrap-up: `1 - reserve / 100`; none without one. */
+  get wrapUpAt() {
+    return this.#options.reserve > 0 ? 1 - this.#options.reserve / 100 : void 0;
+  }
+  /** Reads the spend, unless the source cannot tell; undefined, with one warning, if it fails. */
+  async read(signal) {
+    const source = this.#spend;
+    if (!source) return void 0;
+    try {
+      const timeout = AbortSignal.timeout(READ_MS);
+      this.last = await source(signal ? AbortSignal.any([signal, timeout]) : timeout);
+      return this.last;
+    } catch (error3) {
+      if (error3 instanceof Unsupported) {
+        this.#spend = void 0;
+        this.#log(`${error3.message} Codeman watches the agent's time alone.`);
+      } else if (!this.#failed && !signal?.aborted) {
+        this.#failed = true;
+        this.#log(
+          `Could not read the run's spend: ${error3 instanceof Error ? error3.message : String(error3)}`
+        );
+      }
+      return void 0;
+    }
+  }
+  /**
+   * What to do now, once: the wrap-up when the spend reaches the reserve, else the notice when
+   * `NOTICE` of the time or of the budget is used. Each comes at most once, and the notice never
+   * after the wrap-up.
+   */
+  async check(signal) {
+    if (this.#wrapped) return void 0;
+    const spent = await this.read(signal);
+    const part = spent ? spent.spent / spent.limit : void 0;
+    const wrapUpAt = this.wrapUpAt;
+    if (spent && part !== void 0 && wrapUpAt !== void 0 && part >= wrapUpAt) {
+      this.#wrapped = true;
+      this.#noticed = true;
+      return { kind: "wrap-up", spent };
+    }
+    if (this.#noticed || !this.#options.notice) return void 0;
+    const { deadline, agentMs } = this.#options;
+    const used = 1 - (deadline - this.#now()) / agentMs;
+    if (part !== void 0 && part >= NOTICE) {
+      this.#noticed = true;
+      return { kind: "notice", reason: "budget", spent };
+    }
+    if (used >= NOTICE) {
+      this.#noticed = true;
+      return { kind: "notice", reason: "time", spent };
+    }
+    return void 0;
+  }
+  /** Whether the run's provider refuses it for its budget, as far as it tells. */
+  async refused() {
+    const spent = await this.read();
+    return spent !== void 0 && (spent.refused || spent.spent >= spent.limit);
+  }
+  /**
+   * Checks every `everyMs`, the first at once, and calls `onAlarm` with each alarm, until the
+   * returned function stops it.
+   */
+  start(onAlarm, everyMs = WATCH_MS, wait = pause2) {
+    const stop = new AbortController();
+    const loop = (async () => {
+      while (!stop.signal.aborted) {
+        const alarm = await this.check(stop.signal);
+        if (stop.signal.aborted) return;
+        if (alarm) onAlarm(alarm);
+        await wait(everyMs, stop.signal);
+      }
+    })();
+    return async () => {
+      stop.abort();
+      await loop;
+    };
+  }
+  #log(message) {
+    this.#options.log?.(message);
+  }
+};
+function pause2(ms, signal) {
+  return sleep5(ms, void 0, { signal }).catch(() => void 0);
+}
+function gatewaySpend(baseUrl2, token, fetchFn = fetch) {
+  const url = `${baseUrl2.replace(/\/v1\/?$/, "")}${RUN_ROUTE}`;
+  return async (signal) => {
+    const response = await fetchFn(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal
+    });
+    if (response.status === 404) {
+      await response.body?.cancel();
+      throw new Unsupported("The pod's gateway does not report the run's spend.");
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`The gateway answered ${response.status}.`);
+    }
+    const body = await answer2(response);
+    if (!amount2(body.cost) || !positive2(body.limit) || typeof body.spent !== "boolean") {
+      throw new Error("The gateway's answer has no spend.");
+    }
+    return { spent: body.cost, limit: body.limit, refused: body.spent };
+  };
+}
+function openRouterSpend(key, fetchFn = fetch) {
+  return async (signal) => {
+    const response = await fetchFn("https://openrouter.ai/api/v1/key", {
+      headers: { Authorization: `Bearer ${key}` },
+      signal
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`OpenRouter answered ${response.status}.`);
+    }
+    const { data } = await answer2(response) ?? {};
+    if (data?.limit === null) throw new Unsupported("The run's OpenRouter key has no limit.");
+    if (!amount2(data?.usage) || !positive2(data?.limit)) {
+      throw new Error("OpenRouter's answer has no usage and limit.");
+    }
+    const remaining = data.limit_remaining;
+    return {
+      spent: data.usage,
+      limit: data.limit,
+      refused: typeof remaining === "number" && remaining <= 0
+    };
+  };
+}
+async function answer2(response) {
+  const chunks = [];
+  let size = 0;
+  if (response.body) {
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > MAX_ANSWER_BYTES) throw new Error("The answer is too large.");
+      chunks.push(chunk);
+    }
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+function amount2(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+function positive2(value) {
+  return amount2(value) && value > 0;
+}
+
 // src/inference/access.ts
 var SAMPLE_MS = 5e3;
 async function agentAccess(inputs) {
   const done = async () => void 0;
-  if (inputs.provider === "openrouter") return { apiKey: inputs.credential, finish: done };
+  const fetchFn = inputs.fetch ?? E2E?.fetch ?? fetch;
+  if (inputs.provider === "openrouter") {
+    return {
+      apiKey: inputs.credential,
+      spend: openRouterSpend(inputs.credential, fetchFn),
+      finish: done
+    };
+  }
   if (isPodProvider(inputs.provider)) {
     if (!inputs.baseUrl) throw new Error("The pod's gateway URL is missing.");
     const handle2 = inputs.handle ? parseHandle(inputs.handle) : void 0;
@@ -34713,6 +34928,7 @@ async function agentAccess(inputs) {
       baseUrl: inputs.baseUrl,
       contextLength: inputs.contextLength,
       ...handle2?.mode === "pod" && handle2.vision ? { vision: true } : {},
+      spend: gatewaySpend(inputs.baseUrl, inputs.credential, fetchFn),
       finish: done
     };
   }
@@ -34758,6 +34974,8 @@ async function agentAccess(inputs) {
     baseUrl: `${url}/v1`,
     contextLength: handle.contextLength,
     stopped: stop.signal,
+    // On the loopback: never redirected.
+    spend: gatewaySpend(`${url}/v1`, inputs.credential, inputs.fetch ?? fetch),
     finish: async () => {
       await sampling();
       const usage = gateway.endRun();
@@ -34774,7 +34992,7 @@ function sampleWorkers(read2, observe, everyMs, now) {
       const workers = await read2(stop.signal);
       if (stop.signal.aborted) return;
       observe({ at: now(), workers });
-      await sleep5(everyMs, void 0, { signal: stop.signal }).catch(() => void 0);
+      await sleep6(everyMs, void 0, { signal: stop.signal }).catch(() => void 0);
     }
   })();
   return async () => {
@@ -34836,7 +35054,7 @@ var STAGE_STATUSES = {
   design: ["done", "skipped", "partial", "blocked", "decisions"],
   code: ["done", "skipped", "partial", "blocked", "awaiting-workflow"],
   test: ["done", "skipped", "partial", "blocked", "awaiting-workflow"],
-  review: ["done", "changes", "blocked", "decisions"]
+  review: ["done", "changes", "partial", "blocked", "decisions"]
 };
 var NEEDS_REASON = /* @__PURE__ */ new Set([
   "skipped",
@@ -35325,6 +35543,7 @@ var OUTCOMES = {
   decisions: "decisions needed",
   changes: "changes requested",
   "out-of-time": "out of time",
+  "out-of-budget": "out of budget",
   failed: "failed"
 };
 var STAGES2 = {
@@ -35339,9 +35558,9 @@ var STAGES2 = {
 var number = (digits) => new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 var en = {
   locale: "en-US",
-  money: (amount2) => `US$ ${number(2).format(amount2)}`,
+  money: (amount3) => `US$ ${number(2).format(amount3)}`,
   tokens: (count3) => new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(count3),
-  cost: (amount2) => `US$ ${number(3).format(amount2)}`,
+  cost: (amount3) => `US$ ${number(3).format(amount3)}`,
   rate: (perSecond) => number(1).format(perSecond),
   dateTime: (iso) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`,
   of: (part, whole) => `${part} of ${whole}`,
@@ -35538,7 +35757,10 @@ Tests: ${test ?? "(no report)"}`,
   refusedAttachments: (reference, docs) => `The platform does not let workflows download the files attached to a private repository's issues and comments, whatever their token (see ${reference}). To give the agent such a file, upload it to a published release of the repository, and link the asset, or the release, in the issue: ${docs}`,
   outOfTime: "The agent ran out of time. Its work so far is committed.",
   outOfTimeWrappedUp: "The agent ran out of time. A wrap-up left its work consistent, and it is committed.",
+  outOfBudget: "The run's budget ran out. Its work so far is committed.",
+  outOfBudgetWrappedUp: "The run's budget ran low. A wrap-up left its work consistent, and it is committed.",
   partial: "Work so far is committed to the task branch.",
+  reviewPartial: "Review did not finish. What it checked is below, and the next review run starts from it.",
   maxRuns: (stage, runs, max) => `The ${STAGES2[stage]} stage has run ${runs} times in a row without finishing (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more runs.`,
   stageNeedsMaintainer: (stage) => `The ${STAGES2[stage]} stage needs a maintainer.`,
   agentReports: (reason) => `The agent reports: ${reason}`,
@@ -35640,15 +35862,16 @@ var OUTCOMES2 = {
   decisions: "precisa de decis\xF5es",
   changes: "mudan\xE7as pedidas",
   "out-of-time": "sem tempo",
+  "out-of-budget": "sem or\xE7amento",
   failed: "falhou"
 };
 var OF_STAGE = (stage) => `etapa de ${STAGES3[stage]}`;
 var number2 = (digits) => new Intl.NumberFormat("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 var ptBR = {
   locale: "pt-BR",
-  money: (amount2) => `US$ ${number2(2).format(amount2)}`,
+  money: (amount3) => `US$ ${number2(2).format(amount3)}`,
   tokens: (count3) => new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 }).format(count3),
-  cost: (amount2) => `US$ ${number2(3).format(amount2)}`,
+  cost: (amount3) => `US$ ${number2(3).format(amount3)}`,
   rate: (perSecond) => number2(1).format(perSecond),
   dateTime: (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)} ${iso.slice(11, 16)} UTC`,
   of: (part, whole) => `${part} de ${whole}`,
@@ -35845,7 +36068,10 @@ Testes: ${test ?? "(sem relat\xF3rio)"}`,
   refusedAttachments: (reference, docs) => `A plataforma n\xE3o deixa workflows baixarem os arquivos anexados a issues e coment\xE1rios de um reposit\xF3rio privado, seja qual for o token (veja ${reference}). Para dar um desses arquivos ao agente, envie-o para um release publicado do reposit\xF3rio e coloque na issue o link do asset, ou do release: ${docs}`,
   outOfTime: "O tempo do agente acabou. O trabalho feito at\xE9 aqui foi commitado.",
   outOfTimeWrappedUp: "O tempo do agente acabou. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
+  outOfBudget: "O or\xE7amento da rodada acabou. O trabalho feito at\xE9 aqui foi commitado.",
+  outOfBudgetWrappedUp: "O or\xE7amento da rodada estava no fim. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
   partial: "O trabalho feito at\xE9 aqui foi commitado na branch da tarefa.",
+  reviewPartial: "A revis\xE3o n\xE3o terminou. O que ela verificou est\xE1 abaixo, e a pr\xF3xima rodada de revis\xE3o parte da\xED.",
   maxRuns: (stage, runs, max) => `A ${OF_STAGE(stage)} rodou ${runs} vezes seguidas sem terminar (\`max-runs\` \xE9 ${max}). Comente \`/codeman continue <orienta\xE7\xE3o>\` para permitir mais ${max} rodadas.`,
   stageNeedsMaintainer: (stage) => `A ${OF_STAGE(stage)} precisa de um mantenedor.`,
   agentReports: (reason) => `O agente relata: ${reason}`,
@@ -36015,14 +36241,14 @@ function writeAnswers(plan, record) {
   if (answered.length === 0) return plan;
   const lines = answered.flatMap((decision) => {
     const head = `- Decision ${decision.id} (${oneLineTitle(decision.title)}):`;
-    const answer2 = decision.answer;
-    if (answer2?.text !== void 0) {
-      const quoted = answer2.text.split("\n").map((line) => `  > ${line.replace(/<!--/g, "&lt;!--")}`);
-      return [`${head} answered by ${answer2.by}:`, "", ...quoted, ""];
+    const answer3 = decision.answer;
+    if (answer3?.text !== void 0) {
+      const quoted = answer3.text.split("\n").map((line) => `  > ${line.replace(/<!--/g, "&lt;!--")}`);
+      return [`${head} answered by ${answer3.by}:`, "", ...quoted, ""];
     }
-    const option = decision.options.find((candidate) => candidate.key === answer2?.option);
+    const option = decision.options.find((candidate) => candidate.key === answer3?.option);
     return [
-      `${head} (${answer2?.option}) ${oneLineTitle(option?.label ?? "")}, chosen by ${answer2?.by}.`
+      `${head} (${answer3?.option}) ${oneLineTitle(option?.label ?? "")}, chosen by ${answer3?.by}.`
     ];
   });
   const block2 = [ANSWERS_START, ...lines, ANSWERS_END].join("\n");
@@ -36132,12 +36358,27 @@ For each one: if the work belongs to the task, move the work to a path Codeman c
   );
   return sections.join("\n\n");
 }
-var WRAP_UP_OPENING = "The agent that worked on this task ran out of time.";
-function wrapUpPrompt(task, minutes, wrapUpMinutes) {
+var WRAP_UP_OPENING = "Codeman stopped the work on this task to wrap it up.";
+function wrapUpPrompt(task, wrapUp) {
   const stage = task.stage ?? "code";
-  return `${WRAP_UP_OPENING} Codeman stopped it after ${minutes} minutes, wherever it was. You have ${wrapUpMinutes} minutes to leave its work consistent: Codeman then commits the working tree to the task branch, and the next run of the ${stage} stage carries on from it.
+  const { resumed, minutes, wrapUpMinutes } = wrapUp;
+  const spent = `${Math.round((wrapUp.spent ?? 1) * 100)}%`;
+  const why = wrapUp.reason === "time" ? resumed ? `You ran out of time: Codeman stopped you after ${minutes} minutes, wherever you were.` : `The agent that worked on this task ran out of time: Codeman stopped it after ${minutes} minutes, wherever it was.` : resumed ? `This run spent ${spent} of its budget: Codeman stopped you wherever you were, and keeps the rest for this wrap-up.` : `The agent that worked on this task spent ${spent} of the run's budget: Codeman stopped it wherever it was, and keeps the rest for this wrap-up.`;
+  const left = wrapUp.reason === "time" ? `${wrapUpMinutes} minutes` : `${wrapUpMinutes} minutes, and what is left of the budget,`;
+  const read2 = resumed ? `Do not carry on the task. The rules of ${TASK_FILE} still hold.` : `Do not carry on the task. ${TASK_FILE} describes it: read it for the stage, the plan at \`${task.planPath}\`, and the rules, which still hold.`;
+  if (stage === "review") {
+    return `${WRAP_UP_OPENING} ${why} You have ${left} to report what your review found so far: review commits nothing, so only your output is kept.
 
-Do not carry on the task. ${TASK_FILE} describes it: read it for the stage, the plan at \`${task.planPath}\`, and the rules, which still hold. Then:
+Stop reviewing, and start no new check. ${read2} Then write \`${OUTPUT_FILE}\` in the shape ${TASK_FILE} gives:
+
+- \`changes\`, with what must change in \`reason\` and your report in \`summary\`, if you found anything the code stage must fix;
+- otherwise \`partial\`, with what you checked and what is left to check in \`summary\`: the next review run gets it as notes.
+
+Report \`decisions\` or \`blocked\` instead only when the task needs the maintainers.`;
+  }
+  return `${WRAP_UP_OPENING} ${why} You have ${left} to leave the work consistent: Codeman then commits the working tree to the task branch, and the next run of the ${stage} stage carries on from it.
+
+${read2} Then:
 
 1. Find what the run changed, with \`git status\` and \`git diff\`.
 2. Leave each change whole. Finish a half-written change only when a few lines do it; otherwise undo it, with \`git checkout -- <path>\`, or by deleting a file the run added. Do not leave code that does not build, nor tests of code that is not there.
@@ -36146,6 +36387,22 @@ Do not carry on the task. ${TASK_FILE} describes it: read it for the stage, the 
 5. Write \`${OUTPUT_FILE}\` in the shape ${TASK_FILE} gives, with \`status\` \`partial\`, a summary of what is done and what is left, and a commit message. Report \`blocked\` instead only when the plan cannot be carried out as approved.
 
 Start no new work, and run no long command, such as the whole test suite.`;
+}
+var NOTICE_OPENING = "Codeman interrupted you with a notice about this run's limits.";
+function utcText(date) {
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+function noticePrompt(task, notice) {
+  const percent2 = `${Math.round(notice.used * 100)}%`;
+  const deadline = utcText(notice.deadline);
+  const what = notice.reason === "time" ? `About ${percent2} of your time is used: it ends at ${deadline} (\`date -u\` gives the time now).` : `About ${percent2} of this run's budget is spent.`;
+  const save = task.action === "plan" ? `Now write the plan and \`${OUTPUT_FILE}\` as they are now, in the shape ${TASK_FILE} gives.` : task.action === "route" ? `Now write \`${OUTPUT_FILE}\` with the route as it is now, in the shape ${TASK_FILE} gives.` : task.stage === "review" ? `Now write \`${OUTPUT_FILE}\` with what you checked and found so far: status \`changes\` if you found something the code stage must fix, else \`partial\`, with what is left to check.` : `Finish the step you are on, update the plan's progress notes, and write \`${OUTPUT_FILE}\` with \`status\` \`partial\`, a summary of what is done and what is left, and a commit message.`;
+  const stop = notice.wrapUpAt === void 0 ? `At ${deadline}, Codeman stops you.` : `At ${Math.round(notice.wrapUpAt * 100)}% of the budget, or at ${deadline}, Codeman stops you and asks you to wrap up.`;
+  return `${NOTICE_OPENING} ${what} Your last request or tool call may have been cut off: check its result, and run it again if you need it.
+
+${save} Then go on with the task if you can, in small steps, and keep \`${OUTPUT_FILE}\` current: its last version is the one Codeman reads.
+
+${stop}`;
 }
 function quoter() {
   const nonce = randomBytes5(6).toString("hex");
@@ -36193,7 +36450,16 @@ function outputLanguage(task) {
   const tag = taskLanguage(task.settings.language, task.record?.language);
   return `Write \`summary\`, \`reason\` and any decisions in \`${OUTPUT_FILE}\` in ${languageName(tag)} (\`${tag}\`), the language of the conversation with the maintainers. Files, including the plan, code, comments and \`commitMessage\`, follow the rules for their own language.`;
 }
-function planPrompt(task, conventions) {
+function untilText(deadline) {
+  return deadline ? `, until ${utcText(deadline)} (\`date -u\` gives the time now)` : "";
+}
+var NOTICE_RULE = "When 80% of your time or of this run's budget is used, Codeman interrupts you once with a notice: save your work as it says, then go on.";
+function clockRule(clock) {
+  if (!clock) return "";
+  return `
+- You have about ${clock.minutes} minutes${untilText(clock.deadline)}. ${NOTICE_RULE}`;
+}
+function planPrompt(task, conventions, clock) {
   const limits = outputLimits(task.settings);
   const first = nextDecisionId(task.record);
   const quote = quoter();
@@ -36201,8 +36467,8 @@ function planPrompt(task, conventions) {
   const settled = task.settled.flatMap((decision) => {
     if (!decision.answer) return [];
     const option = decision.options.find((candidate) => candidate.key === decision.answer?.option);
-    const answer2 = decision.answer.text ?? option?.label ?? "";
-    return [quote(`DECISION ${decision.id}: ${decision.title.replace(/\s+/g, " ")}`, answer2)];
+    const answer3 = decision.answer.text ?? option?.label ?? "";
+    return [quote(`DECISION ${decision.id}: ${decision.title.replace(/\s+/g, " ")}`, answer3)];
   });
   const revision = task.replan.length === 0 && settled.length === 0 ? "" : `
 ## Revision
@@ -36227,7 +36493,7 @@ You are Codeman, an agent that plans work on the repository in the current direc
 ${RULES_RULE}
 ${untrustedRule(conventions)}
 - Never write secrets or environment variable values into any file.
-${SCRATCH_RULE}
+${SCRATCH_RULE}${clockRule(clock)}
 - Write the plan in the language the rules set for documentation: English, unless the repository's rules say otherwise.
 
 ## Steps
@@ -36278,7 +36544,7 @@ var TRIGGERS = {
   changes: "The review stage asked for changes; its report is under the notes from the review stage. Choose the stages that address them.",
   continue: "The task was blocked, and a maintainer asked to go on; their guidance is under Requests. Choose again."
 };
-function routePrompt(task, conventions) {
+function routePrompt(task, conventions, clock) {
   const limits = outputLimits(task.settings);
   const quote = quoter();
   const trigger = task.route?.trigger ?? "decisions";
@@ -36300,7 +36566,7 @@ The plan at \`${task.planPath}\` is approved: its decisions are answered in its 
 ${RULES_RULE}
 ${untrustedRule(conventions)}
 - Never write secrets or environment variable values into any file.
-${SCRATCH_RULE}
+${SCRATCH_RULE}${clockRule(clock)}
 
 ## The routed stages
 
@@ -36406,12 +36672,13 @@ function outputShape(stage, limits, workflows) {
 }
 \`\`\`
 
-\`status\` is one of ${statuses}. \`done\`: the stage's work is finished. \`skipped\`: the stage had nothing to do. \`partial\`: work remains for another run of this stage. \`blocked\`: you cannot go on without a maintainer. \`awaiting-workflow\`: you need the results of the workflows in \`workflows\`. \`decisions\`: the maintainers must answer \`decisions\` first. \`changes\`: the code stage must fix what \`reason\` lists. Include \`commitMessage\` whenever you changed files.
+\`status\` is one of ${statuses}. \`done\`: the stage's work is finished. \`skipped\`: the stage had nothing to do. ${stage === "review" ? "`partial`: your review was cut short, as when Codeman stops you to wrap up, and found nothing to change so far: `summary` says what you checked and what is left to check, for the next review run." : "`partial`: work remains for another run of this stage."} \`blocked\`: you cannot go on without a maintainer. \`awaiting-workflow\`: you need the results of the workflows in \`workflows\`. \`decisions\`: the maintainers must answer \`decisions\` first. \`changes\`: the code stage must fix what \`reason\` lists. Include \`commitMessage\` whenever you changed files.
 
 ${limitsText(limits, stage)}`;
 }
-var PROGRESS_RULE = "Keep the plan current as you work: mark the steps you finish, and keep a `## Progress` section at its end (or the progress section it already has) with what you tried, what failed, what worked and what is left. Update it after each step that matters, not only at the end: if the run is cut short, it is committed with your work, and the next run starts from it. Progress notes do not change the plan's scope or decisions, which stay as approved.";
-function stagePrompt(task, minutes, conventions) {
+var PROGRESS_RULE = "Keep the plan current as you work: mark the steps you finish, and keep a `## Progress` section at its end (or the progress section it already has) with what you tried, what failed, what worked and what is left. Update it after each step that matters, not only at the end: if the run is cut short, it is committed with your work, and the next run starts from it. Progress notes do not change the plan's scope or decisions, which stay as approved.\n\nWork in small, finished steps: finish and verify each one, with its tests where it has any, before you start the next, and update the progress notes after each. If the work does not fit in this run, report `partial` with what is left rather than attempt everything at once: a run cut short then still leaves finished work.";
+var REVIEW_STEPS_RULE = `Review in small steps: check one part of the change at a time, and add what you checked and found to \`${OUTPUT_FILE}\` as you go.`;
+function stagePrompt(task, minutes, conventions, deadline) {
   const stage = task.stage ?? "code";
   const quote = quoter();
   const rules = task.ignore ?? defaultIgnore(conventions.workflows);
@@ -36450,7 +36717,9 @@ ${untrustedRule(conventions)}
 - Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.
 - Never write secrets or environment variable values into any file.
 ${conventions.workflows.agentRules(task.branch, staged)}
-- You have about ${minutes} minutes. Well before that, ${stage === "review" ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict. Review commits nothing, so a run that does not finish in time leaves no result` : `leave the work in a consistent state, update the plan's progress notes and write \`${OUTPUT_FILE}\`. Unfinished work is committed and the next run of this stage continues it`}.
+- You have about ${minutes} minutes${untilText(deadline)}. Well before that, ${stage === "review" ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict: review commits nothing, so only your output is kept` : `leave the work in a consistent state, update the plan's progress notes and write \`${OUTPUT_FILE}\`. Unfinished work is committed and the next run of this stage continues it`}.
+- ${stage === "review" ? `Write \`${OUTPUT_FILE}\` early, with \`status\` \`partial\` and what you checked so far, or \`changes\` with what you found` : `Write \`${OUTPUT_FILE}\` early, with \`status\` \`partial\``}, and keep it current as you go: if the run is cut short, Codeman reads its last version.
+- ${NOTICE_RULE} When either runs out, Codeman stops you and asks you to wrap up.
 
 Protected paths (\`.gitignore\` syntax):
 
@@ -36464,9 +36733,9 @@ Read the plan, then the issue, the maintainer comments${requests2 ? ", the reque
 
 ${STAGE_WORK[stage](task, conventions)}
 
-${stage === "review" ? "" : `${PROGRESS_RULE}
+${stage === "review" ? REVIEW_STEPS_RULE : PROGRESS_RULE}
 
-`}${outputLanguage(task)}
+${outputLanguage(task)}
 
 ${outputShape(stage, outputLimits(task.settings), conventions.workflows)}
 
@@ -36578,9 +36847,110 @@ function readRules() {
   return readFileSync4(RULES_FILE, "utf8");
 }
 
+// src/steps/supervise.ts
+var FIX_MS = 2 * 6e4;
+async function superviseAgent(s) {
+  const left = () => Math.max(0, s.deadline - s.now());
+  let reason;
+  let spent;
+  let started = false;
+  let reserved = false;
+  let run2 = { exitCode: 0, timedOut: false };
+  const first = await s.watch.check();
+  if (first?.kind === "wrap-up") {
+    reason = "budget";
+    spent = first.spent.spent / first.spent.limit;
+  } else {
+    const prompt = first ? `${HARNESS_PROMPT}
+
+${noticed(s, first)}` : HARNESS_PROMPT;
+    const main = await watched(s, prompt, false, left);
+    started = true;
+    run2 = main.run;
+    reserved = main.reserved;
+    if (main.wrapUp) {
+      reason = "budget";
+      spent = main.wrapUp.spent.spent / main.wrapUp.spent.limit;
+    } else if (run2.timedOut) reason = "time";
+  }
+  let budget;
+  if (!reason && !s.stopped?.aborted) {
+    if (await s.watch.refused()) {
+      budget = "spent";
+      s.log.warning("The run's budget is spent: its provider refuses its requests. No fix pass.");
+    } else if (left() >= FIX_MS && !reserved) {
+      const prompt = s.fixPrompt();
+      if (prompt) {
+        const fix = await watched(s, prompt, true, left);
+        if (fix.wrapUp) {
+          reason = "budget";
+          spent = fix.wrapUp.spent.spent / fix.wrapUp.spent.limit;
+        } else if (fix.run.exitCode === 0 && !fix.run.timedOut) {
+          run2 = fix.run;
+        } else s.log.warning("The agent did not finish its fix pass.");
+      }
+    }
+  }
+  let wrappedUp = false;
+  if (reason && s.wrapUpMinutes > 0 && !s.stopped?.aborted) {
+    const resumed = s.resumes && started;
+    s.log.info(
+      reason === "time" ? `The agent ran out of time: a wrap-up of up to ${s.wrapUpMinutes} minutes leaves its work consistent.` : `The run spent ${percent(spent ?? 1)} of its budget, which leaves its reserve: a wrap-up of up to ${s.wrapUpMinutes} minutes leaves the agent's work consistent.`
+    );
+    const wrapUp = await s.run(
+      s.prompts.wrapUp({
+        reason,
+        resumed,
+        minutes: s.minutes,
+        spent,
+        wrapUpMinutes: s.wrapUpMinutes
+      }),
+      resumed,
+      s.wrapUpMinutes * 6e4
+    );
+    wrappedUp = wrapUp.exitCode === 0 && !wrapUp.timedOut;
+    if (!wrappedUp) s.log.warning("The wrap-up did not finish.");
+    if (!started) run2 = wrapUp;
+  }
+  if (reason === "budget") budget = "reserve";
+  if (reason && !s.stopped?.aborted && await s.watch.refused()) {
+    budget = "spent";
+    s.log.warning("The run's budget is spent: its provider refuses its requests.");
+  }
+  return { run: run2, wrappedUp, ...budget ? { budget } : {} };
+}
+async function watched(s, prompt, resume, left) {
+  let next = { prompt, resume };
+  for (; ; ) {
+    const interrupt = new AbortController();
+    let alarm;
+    const stop = s.watch.start((found2) => {
+      alarm ??= found2;
+      interrupt.abort();
+    }, s.watchMs);
+    let run2;
+    try {
+      run2 = await s.run(next.prompt, next.resume, left(), interrupt.signal);
+    } finally {
+      await stop();
+    }
+    const found = alarm;
+    if (!run2.interrupted || !found) return { run: run2, reserved: found?.kind === "wrap-up" };
+    if (found.kind === "wrap-up") return { run: run2, wrapUp: found, reserved: true };
+    next = { prompt: noticed(s, found), resume: true };
+  }
+}
+function noticed(s, alarm) {
+  const what = alarm.reason === "budget" && alarm.spent ? `${percent(alarm.spent.spent / alarm.spent.limit)} of the run's budget is spent` : `${s.minutes - Math.round((s.deadline - s.now()) / 6e4)} of its ${s.minutes} minutes are used`;
+  s.log.info(`Notice to the agent: ${what}. It saves its work, then goes on.`);
+  return s.prompts.notice(alarm);
+}
+function percent(part) {
+  return `${Math.round(part * 100)}%`;
+}
+
 // src/steps/agent.ts
 var MAX_OUTPUT_BYTES = 1024 * 1024;
-var FIX_MS = 2 * 6e4;
 async function agent(services) {
   let reached = false;
   try {
@@ -36637,7 +37007,9 @@ async function agentJob(services, reached) {
       missing: missing.length
     }
   } : task;
-  const prompt = told.action === "implement" ? stagePrompt(told, minutes, conventions) : told.action === "route" ? routePrompt(told, conventions) : planPrompt(told, conventions);
+  const deadline = Date.now() + minutes * 6e4;
+  const clock = { minutes, deadline: new Date(deadline) };
+  const prompt = told.action === "implement" ? stagePrompt(told, minutes, conventions, clock.deadline) : told.action === "route" ? routePrompt(told, conventions, clock) : planPrompt(told, conventions, clock);
   writeAsAgent(`${worktree}/${TASK_FILE}`, prompt);
   if (task.action === "implement" && task.stage === "web") {
     writeAsAgent(`${worktree}/${WEB_TOOL_PATH}`, readFileSync5(GENERIC_TOOL, "utf8"));
@@ -36652,6 +37024,7 @@ async function agentJob(services, reached) {
   let run2;
   let durationMs;
   let wrappedUp = false;
+  let budget;
   try {
     runtime2.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
@@ -36663,57 +37036,67 @@ async function agentJob(services, reached) {
       prompt: HARNESS_PROMPT,
       instructions: `${worktree}/${RULES_PATH}`
     };
-    run2 = await runAsAgent(
-      harness.command(options),
-      worktree,
-      minutes * 6e4,
-      runtime2,
-      access2.stopped
-    );
-    const left = started + minutes * 6e4 - Date.now();
-    if (!run2.timedOut && !access2.stopped?.aborted && left >= FIX_MS) {
-      const stage = task.action === "implement" ? task.stage ?? "code" : task.action === "route" ? "route" : void 0;
-      const problems = outputProblems(
-        readAgentOutput(runtime2, `${worktree}/${OUTPUT_FILE}`),
-        stage,
-        outputLimits(task.settings),
-        conventions.workflows,
-        nextDecisionId(task.record)
-      );
-      const changes2 = baseline ? liveDroppedChanges(runtime2, task, conventions, worktree, excluded) : { dropped: [] };
-      if (problems.length > 0 || changes2.dropped.length > 0 || changes2.error) {
+    const wrapUpMinutes = wrapUpMinutesOf(task);
+    const reserve = wrapUpMinutes > 0 ? task.settings["budget-reserve"] : 0;
+    const watch = new Watch({
+      deadline,
+      agentMs: minutes * 6e4,
+      spend: access2.spend,
+      notice: harness.resumes,
+      reserve,
+      log: (message) => runtime2.info(oneLine(message))
+    });
+    const supervised = await superviseAgent({
+      run: (prompt2, resume, timeoutMs, interrupt) => runAsAgent(
+        harness.command({ ...options, prompt: prompt2, resume }),
+        worktree,
+        timeoutMs,
+        runtime2,
+        access2.stopped,
+        interrupt
+      ),
+      watch,
+      resumes: harness.resumes,
+      deadline,
+      minutes,
+      wrapUpMinutes,
+      stopped: access2.stopped,
+      fixPrompt: () => {
+        const stage = task.action === "implement" ? task.stage ?? "code" : task.action === "route" ? "route" : void 0;
+        const problems = outputProblems(
+          readAgentOutput(runtime2, `${worktree}/${OUTPUT_FILE}`),
+          stage,
+          outputLimits(task.settings),
+          conventions.workflows,
+          nextDecisionId(task.record)
+        );
+        const changes2 = baseline ? liveDroppedChanges(runtime2, task, conventions, worktree, excluded) : { dropped: [] };
+        if (problems.length === 0 && changes2.dropped.length === 0 && !changes2.error) {
+          return void 0;
+        }
         runtime2.info("Asking the agent to fix its work:");
         for (const problem2 of problems) runtime2.info(`  ${OUTPUT_FILE}: ${oneLine(problem2)}`);
         if (changes2.error) runtime2.info(`  ${changes2.error}`);
         for (const { path, reason } of changes2.dropped) {
           runtime2.info(`  Dropped ${oneLine(path)}: ${dropReasonText(reason)}.`);
         }
-        const fix = await runAsAgent(
-          harness.command({ ...options, prompt: fixPrompt(problems, changes2), resume: true }),
-          worktree,
-          left,
-          runtime2,
-          access2.stopped
-        );
-        if (fix.exitCode === 0 && !fix.timedOut) run2 = fix;
-        else runtime2.warning("The agent did not finish its fix pass.");
-      }
-    }
-    const wrapUpMinutes = wrapUpMinutesOf(task);
-    if (run2.timedOut && !access2.stopped?.aborted && wrapUpMinutes > 0) {
-      runtime2.info(
-        `The agent ran out of time: a wrap-up of up to ${wrapUpMinutes} minutes leaves its work consistent.`
-      );
-      const wrapUp = await runAsAgent(
-        harness.command({ ...options, prompt: wrapUpPrompt(task, minutes, wrapUpMinutes) }),
-        worktree,
-        wrapUpMinutes * 6e4,
-        runtime2,
-        access2.stopped
-      );
-      wrappedUp = wrapUp.exitCode === 0 && !wrapUp.timedOut;
-      if (!wrappedUp) runtime2.warning("The wrap-up did not finish.");
-    }
+        return fixPrompt(problems, changes2);
+      },
+      prompts: {
+        notice: (alarm) => noticePrompt(task, {
+          reason: alarm.reason,
+          used: alarm.reason === "budget" && alarm.spent ? alarm.spent.spent / alarm.spent.limit : 1 - (deadline - Date.now()) / (minutes * 6e4),
+          deadline: new Date(deadline),
+          wrapUpAt: watch.wrapUpAt
+        }),
+        wrapUp: (wrapUp) => wrapUpPrompt(task, wrapUp)
+      },
+      now: Date.now,
+      log: runtime2
+    });
+    run2 = supervised.run;
+    wrappedUp = supervised.wrappedUp;
+    budget = supervised.budget;
     durationMs = Date.now() - started;
     if (baseline) removeBaseline();
     sealAgentSandbox(worktree);
@@ -36744,6 +37127,7 @@ async function agentJob(services, reached) {
     exitCode: run2.exitCode,
     timedOut: run2.timedOut,
     ...wrappedUp ? { wrappedUp } : {},
+    ...budget ? { budget } : {},
     durationMs,
     changes,
     ...missing.length > 0 ? { attachments: missing } : {}
@@ -36758,7 +37142,10 @@ async function agentJob(services, reached) {
   }
   if (access2.stopped?.aborted) runtime2.fail(`The run stopped: ${stopReason(access2.stopped)}`);
   else if (run2.timedOut) runtime2.fail(`The agent did not finish within ${minutes} minutes.`);
-  else if (run2.exitCode !== 0) runtime2.fail(`The agent exited with code ${run2.exitCode}.`);
+  else if (budget === "spent") runtime2.fail("The run's budget is spent.");
+  else if (budget === "reserve") {
+    runtime2.fail(`The run reached its budget reserve of ${task.settings["budget-reserve"]}%.`);
+  } else if (run2.exitCode !== 0) runtime2.fail(`The agent exited with code ${run2.exitCode}.`);
 }
 function checksChanges(task) {
   return task.action === "implement" && task.stage !== "review";
@@ -36831,7 +37218,7 @@ async function downloadAttachments(services, task) {
   }
 }
 function wrapUpMinutesOf(task) {
-  if (task.action !== "implement" || task.stage === "review") return 0;
+  if (task.action !== "implement") return 0;
   return task.settings["wrap-up-minutes"];
 }
 async function modelAccess(runtime2, task, credential) {
@@ -37164,9 +37551,9 @@ function decisionLines(t, decision, md) {
   return lines;
 }
 function answeredLine(t, decision, md) {
-  const answer2 = decision.answer;
-  const option = decision.options.find((candidate) => candidate.key === answer2?.option);
-  const text2 = answer2?.text !== void 0 ? t.answeredBy(answer2.by, inlineText(answer2.text, md)) : `**${option?.key})** ${safeInline(option?.label ?? "", md)} _(${t.chosenBy(answer2?.by ?? "")})_`;
+  const answer3 = decision.answer;
+  const option = decision.options.find((candidate) => candidate.key === answer3?.option);
+  const text2 = answer3?.text !== void 0 ? t.answeredBy(answer3.by, inlineText(answer3.text, md)) : `**${option?.key})** ${safeInline(option?.label ?? "", md)} _(${t.chosenBy(answer3?.by ?? "")})_`;
   return [`**${decision.id}. ${safeInline(decision.title, md)}**: ${text2}`, ""];
 }
 function renderRefused(t, record) {
@@ -37568,7 +37955,7 @@ async function apply(services) {
   }
 }
 function jobResults(runtime2) {
-  const amount2 = (name) => {
+  const amount3 = (name) => {
     const value = Number.parseFloat(runtime2.input(name));
     return Number.isFinite(value) ? value : void 0;
   };
@@ -37577,17 +37964,17 @@ function jobResults(runtime2) {
     keyStatus: runtime2.input("key-status"),
     keyReason: runtime2.input("key-reason"),
     agentJob: runtime2.input("agent-job-result"),
-    taskSpent: amount2("task-spent"),
-    monthSpent: amount2("month-spent"),
-    organizationMonthSpent: amount2("organization-month-spent"),
-    taskTotal: amount2("task-total"),
-    keyLimit: amount2("key-limit"),
-    runCost: amount2("run-cost"),
-    inputTokens: amount2("input-tokens"),
-    outputTokens: amount2("output-tokens"),
-    requests: amount2("requests"),
-    maxInputTokens: amount2("max-input-tokens"),
-    tokensPerSecond: amount2("tokens-per-second"),
+    taskSpent: amount3("task-spent"),
+    monthSpent: amount3("month-spent"),
+    organizationMonthSpent: amount3("organization-month-spent"),
+    taskTotal: amount3("task-total"),
+    keyLimit: amount3("key-limit"),
+    runCost: amount3("run-cost"),
+    inputTokens: amount3("input-tokens"),
+    outputTokens: amount3("output-tokens"),
+    requests: amount3("requests"),
+    maxInputTokens: amount3("max-input-tokens"),
+    tokensPerSecond: amount3("tokens-per-second"),
     taskCosts: parseCosts(runtime2.input("task-costs")),
     pod: /^[\w-]{1,64}$/.test(runtime2.input("pod")) ? runtime2.input("pod") : void 0,
     podShared: runtime2.input("pod-shared") === "true"
@@ -37737,9 +38124,9 @@ async function applyStage(task, io) {
     awaiting: void 0,
     reviewRounds: requested ? 0 : task.record.reviewRounds
   };
-  const unfinished = (outcome, message, report) => finish(io, task, reached(runs) ? "blocked" : ROUTED_STAGE_STATE[stage], {
+  const unfinished = (outcome, message, report, updated = record) => finish(io, task, reached(runs) ? "blocked" : ROUTED_STAGE_STATE[stage], {
     outcome,
-    record,
+    record: updated,
     message: reached(runs) ? `${message} ${t.maxRuns(stage, runs, maxRuns)}` : message,
     report,
     errors: warnings
@@ -37780,16 +38167,23 @@ async function applyStage(task, io) {
     if (manifest.timedOut) {
       return unfinished("out-of-time", t.outOfTime);
     }
+    if (manifest.budget) return unfinished("out-of-budget", t.outOfBudget);
     const exit = manifest.exitCode === 0 ? "" : ` The agent exited with code ${manifest.exitCode}.`;
     return blocked(io, task, `${output.error}${exit}`, warnings, record);
   }
   warnings.push(...cutTexts(t, output.value.cuts));
   const { status: status2, summary: summary2, reason } = output.value;
-  if (manifest.timedOut && manifest.wrappedUp && status2 !== "blocked") {
-    return unfinished("out-of-time", t.outOfTimeWrappedUp, summary2);
+  if (manifest.wrappedUp && status2 !== "blocked" && stage !== "review") {
+    if (manifest.timedOut) return unfinished("out-of-time", t.outOfTimeWrappedUp, summary2);
+    if (manifest.budget) return unfinished("out-of-budget", t.outOfBudgetWrappedUp, summary2);
   }
   switch (status2) {
     case "partial":
+      if (stage === "review") {
+        const handoff = { stage, text: truncate(summary2, 4e3) };
+        return unfinished("partial", t.reviewPartial, summary2, { ...record, handoff });
+      }
+      if (manifest.budget) return unfinished("out-of-budget", t.outOfBudget, summary2);
       return unfinished("partial", t.partial, summary2);
     case "blocked":
       return finish(io, task, "blocked", {
@@ -39379,7 +39773,7 @@ function skipReason(skipped) {
 }
 
 // src/store/firestore.ts
-import { setTimeout as sleep6 } from "node:timers/promises";
+import { setTimeout as sleep7 } from "node:timers/promises";
 
 // src/store/store.ts
 var StoreConflict = class extends Error {
@@ -39425,7 +39819,7 @@ var Firestore = class _Firestore {
     this.#baseUrl = options.baseUrl ?? API4;
     this.#token = options.token;
     this.#fetch = options.fetch ?? fetch;
-    this.#wait = options.wait ?? ((ms) => sleep6(ms));
+    this.#wait = options.wait ?? ((ms) => sleep7(ms));
   }
   /** Firestore's emulator at `host` (`host:port`), as `FIRESTORE_EMULATOR_HOST` names it. */
   static emulator(host, project, fetchFn) {

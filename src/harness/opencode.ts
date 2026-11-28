@@ -121,6 +121,8 @@ export async function downloadOpenCode(pkg: OpenCodePackage, fetchFn: Fetch): Pr
 
 export const openCode: Harness = {
   name: "opencode",
+  // A stopped session keeps what it stored (docs/web/opencode/, session.ts and run.ts).
+  resumes: true,
 
   async install(dir: string): Promise<string> {
     const platform = `${process.platform}-${process.arch}`;

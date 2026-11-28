@@ -20,6 +20,7 @@ const OUTCOMES = {
   decisions: "precisa de decisões",
   changes: "mudanças pedidas",
   "out-of-time": "sem tempo",
+  "out-of-budget": "sem orçamento",
   failed: "falhou",
 };
 
@@ -290,7 +291,12 @@ export const ptBR: Messages = {
   outOfTime: "O tempo do agente acabou. O trabalho feito até aqui foi commitado.",
   outOfTimeWrappedUp:
     "O tempo do agente acabou. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
+  outOfBudget: "O orçamento da rodada acabou. O trabalho feito até aqui foi commitado.",
+  outOfBudgetWrappedUp:
+    "O orçamento da rodada estava no fim. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
   partial: "O trabalho feito até aqui foi commitado na branch da tarefa.",
+  reviewPartial:
+    "A revisão não terminou. O que ela verificou está abaixo, e a próxima rodada de revisão parte daí.",
   maxRuns: (stage, runs, max) =>
     `A ${OF_STAGE(stage)} rodou ${runs} vezes seguidas sem terminar (\`max-runs\` é ${max}). Comente \`/codeman continue <orientação>\` para permitir mais ${max} rodadas.`,
   stageNeedsMaintainer: (stage) => `A ${OF_STAGE(stage)} precisa de um mantenedor.`,

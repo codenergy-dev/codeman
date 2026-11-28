@@ -29,6 +29,11 @@ export interface HarnessOptions {
 /** A third-party coding agent that Codeman drives. Codeman owns the sandbox, the task and the output. */
 export interface Harness {
   readonly name: string;
+  /**
+   * Whether `resume` continues the session after its process was stopped, with its history.
+   * Codeman then interrupts the agent with a notice, and wraps up in the same session.
+   */
+  readonly resumes: boolean;
   /** Downloads and verifies the harness into `dir`, and returns the path to its executable. */
   install(dir: string): Promise<string>;
   /** Builds the command that runs one task in the current directory. */

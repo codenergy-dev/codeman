@@ -27,6 +27,11 @@ import type { VllmFitReport } from "./vllm.ts";
 
 /** The OpenAI-compatible routes the agent may call; nothing else reaches the engine. */
 const ROUTES = new Set(["POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models"]);
+/**
+ * The route where a run's token reads its run's spend and limit (`RunSpend`), which the agent job
+ * watches. Gateways from before it answer 404.
+ */
+export const RUN_ROUTE = "/run";
 /** A task's issue number, as runs and releases name it. */
 const TASK = /^\d{1,12}$/;
 /** A group of runs that share a pod: the workflow run's ID and a hash of their settings. */
@@ -186,6 +191,14 @@ export interface PodShare {
   /** The tasks with a run on the pod now, and those that keep it for their next run. */
   active: string[];
   keepers: string[];
+}
+
+/** What `GET /run` reports to the run's token: what the run spent of its limit, in USD. */
+export interface RunSpend {
+  cost: number;
+  limit: number;
+  /** Whether the gateway refuses the run's requests for its budget. */
+  spent: boolean;
 }
 
 /** What `endRun` reports: the run's usage, and its task's part of the pod when it named one. */
@@ -500,6 +513,7 @@ export class Gateway {
     }
     if (path.startsWith("/admin/") || path === "/usage")
       return this.#admin(route, request, response);
+    if (route === `GET ${RUN_ROUTE}`) return this.#spend(request, response);
     if (!ROUTES.has(route)) return send(response, 404, error("Not found."));
 
     // Each token opens only its own run, the last one it was given to.
@@ -511,6 +525,22 @@ export class Gateway {
     if (!this.#withinBudget(run)) return answer(response, SPENT);
     if (!this.ready) return send(response, 503, error("The model is not loaded yet."));
     await this.#forward(run, request, response, path);
+  }
+
+  /**
+   * A run's spend, to its own token, until its key job ends it. A read is not the agent's
+   * activity: the agent job watches a silent run too, which must still stop.
+   */
+  #spend(request: IncomingMessage, response: ServerResponse): void {
+    const token = bearer(request);
+    const run = this.#runs.findLast((one) => matches(token, one.tokenSha256));
+    if (!run || run.closed) {
+      send(response, 401, error("Invalid token."));
+      return;
+    }
+    const cost = this.#cost(run);
+    const spent = run.stopped === SPENT || cost >= run.limit;
+    send(response, 200, { cost, limit: run.limit, spent } satisfies RunSpend);
   }
 
   async #admin(route: string, request: IncomingMessage, response: ServerResponse): Promise<void> {

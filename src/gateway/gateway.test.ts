@@ -691,3 +691,36 @@ test("the status names the engine, and a vLLM pod's settings and fit", async () 
   assert.deepEqual(status.vllm, instance.vllm);
   assert.deepEqual(status.fit, instance.fit);
 });
+
+test("a run's token reads its own spend and limit, which neither counts as activity nor reaches the engine", async () => {
+  const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
+  let now = 1_000_000;
+  const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
+  const spend = async (token: string) => {
+    const response = await fetch(`${url}/run`, { headers: { Authorization: `Bearer ${token}` } });
+    return { status: response.status, body: (await response.json()) as unknown };
+  };
+  assert.equal((await spend("a")).status, 401, "no run yet");
+  // US$ 0.01 lasts 50 seconds alone, 100 when shared.
+  instance.startRun(taskRun("a", "7", now, 0.01));
+  instance.startRun(taskRun("b", "8", now));
+  now += 60_000;
+  const read = await spend("a");
+  assert.equal(read.status, 200);
+  const body = read.body as { cost: number; limit: number; spent: boolean };
+  near(body.cost, 0.006);
+  assert.equal(body.limit, 0.01);
+  assert.equal(body.spent, false);
+  assert.equal(instance.lastActivity, 1_000_000, "a read is no request of the agent");
+  assert.equal((await spend("other")).status, 401);
+  assert.equal((await fetch(`${url}/run`)).status, 401, "a token is needed");
+
+  now += 40_000;
+  instance.expireRuns(30 * 60_000);
+  const spent = (await spend("a")).body as { cost: number; spent: boolean };
+  near(spent.cost, 0.01);
+  assert.equal(spent.spent, true, "the gateway refuses its requests");
+  instance.endRun({ tokenSha256: sha256("a") });
+  assert.equal((await spend("a")).status, 401, "an ended run's token is revoked");
+  assert.equal(upstream.bodies.length, 0, "nothing reached the engine");
+});

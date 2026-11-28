@@ -15,6 +15,7 @@ export type RunOutcome =
   | "decisions"
   | "changes"
   | "out-of-time"
+  | "out-of-budget"
   | "failed";
 
 /** Why the agent's changes were not committed on a task branch that moved during the run. */
@@ -218,7 +219,12 @@ export interface Messages {
   refusedAttachments(reference: string, docs: string): string;
   outOfTime: string;
   outOfTimeWrappedUp: string;
+  /** The run's budget stopped it: its provider refused it, or it reached the reserve. */
+  outOfBudget: string;
+  outOfBudgetWrappedUp: string;
   partial: string;
+  /** Review's `partial`: it did not finish, and its next run starts from its notes. */
+  reviewPartial: string;
   maxRuns(stage: RoutedStage, runs: number, max: number): string;
   stageNeedsMaintainer(stage: RoutedStage): string;
   agentReports(reason: string): string;

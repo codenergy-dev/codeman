@@ -165,33 +165,41 @@ export class ScriptedModel {
         `Round ${round} of ${found.stage} is not scripted: issue ${found.issue} has ${rounds.length}.`,
       );
     }
+    // A notice the round does not script lets its own steps go on where it interrupted them.
+    const goesOn = found.phase === "notice" && !scripted.notice;
+    const phase: Phase = goesOn ? "main" : found.phase;
     const turns =
-      found.phase === "main"
+      phase === "main"
         ? scripted.steps
-        : found.phase === "fix"
+        : phase === "fix"
           ? scripted.fix
-          : scripted.wrapUp;
+          : phase === "notice"
+            ? scripted.notice
+            : scripted.wrapUp;
     if (!turns) {
       return this.#violation(log, `Round ${round} of ${found.stage} has no ${found.phase} steps.`);
     }
-    // In the main phase and the wrap-up, turn 0 read the task file, so step i is turn i + 1.
-    const index = found.phase === "fix" ? found.turn : found.turn - 1;
+    // In a new session, turn 0 read the task file, so step i is turn i + 1; a resumed one goes on.
+    const at = goesOn ? found.mainTurn : found.turn;
+    const index = goesOn || found.readsTaskFile ? at - 1 : at;
     const turn: Turn | undefined = turns[index];
     if (turn) {
       log.kind = "step";
       log.step = turn.action.kind;
-      const id = callId(found.scenario, found.issue, found.stage, round, found.phase, found.turn);
+      const id = callId(found.scenario, found.issue, found.stage, round, phase, at);
       const usage = turn.usage ?? scripted.usage;
       return this.#play(log, request, found.workdir, id, turn, usage, signal);
     }
     if (index === turns.length) {
       log.kind = "final";
       const [usage, delayMs] =
-        found.phase === "main"
+        phase === "main"
           ? [scripted.finalUsage, scripted.finalDelayMs]
-          : found.phase === "fix"
+          : phase === "fix"
             ? [scripted.fixFinalUsage, scripted.fixFinalDelayMs]
-            : [scripted.wrapUpFinalUsage, scripted.wrapUpFinalDelayMs];
+            : phase === "notice"
+              ? [scripted.noticeFinalUsage, scripted.noticeFinalDelayMs]
+              : [scripted.wrapUpFinalUsage, scripted.wrapUpFinalDelayMs];
       return {
         log,
         chunks: this.#text(scripted.final, usage ?? scripted.usage, delayMs, request, signal),
