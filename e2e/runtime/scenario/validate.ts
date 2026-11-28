@@ -1292,6 +1292,7 @@ const STORE_DOCS = [
   LAYOUT.organization("*"),
   LAYOUT.run("*", "*"),
   LAYOUT.event("*", "*"),
+  LAYOUT.claim("*", "*"),
   `${LAYOUT.organizationPods("*")}/*`,
   LAYOUT.pod("*", "*"),
   LAYOUT.boardEntry("*", "*"),

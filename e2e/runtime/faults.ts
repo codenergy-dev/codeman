@@ -22,7 +22,7 @@ export interface JobFault {
 }
 
 /** The jobs without a Codeman step: a cancel reaches their first step. */
-const WITHOUT_CODEMAN = /^(Forward review|Next run|Wake .*)$/;
+const WITHOUT_CODEMAN = /^(Forward review|#\d+ \/ Next run|Wake .*)$/;
 
 /** How GitHub names each job of the templates, as the simulator does. */
 const NAMES: Record<JobName, RegExp> = {
@@ -30,12 +30,12 @@ const NAMES: Record<JobName, RegExp> = {
   select: /^Select tasks$/,
   dispatch: /^Wake /,
   task: /^#\d+ \/ /,
-  "next-run": /^Next run$/,
+  "next-run": /^#\d+ \/ Next run$/,
   "open-key": /^#\d+ \/ Open key$/,
   agent: /^#\d+ \/ Agent \(/,
   "close-key": /^#\d+ \/ Close key$/,
   apply: /^#\d+ \/ Apply$/,
-  "release-pod": /^#\d+ \/ Release pod$/,
+  "release-pod": /^#\d+ \/ Release$/,
 };
 
 /** The fault that applies to a job, counted against its `times`; undefined for none. */

@@ -124,7 +124,7 @@ What a `medium` priority means for a run on Salad is in [Salad's priority](../in
 
 ## How many tasks a run takes
 
-The profiles' counts also decide how many tasks a workflow run works on at once, each in its own jobs ([runs](../runs/runs-and-jobs.md#runs)). This is the run's **cap**: the largest number the table below gives for any profile, or 1 when no profile has a count.
+The profiles' counts also decide how many tasks a workflow run works on at once, each in its own jobs ([runs](../runs/runs-and-jobs.md#runs)). This is the run's **cap**: the largest number the table below gives for any profile, or 1 when no profile has a count. The tasks that other runs of the repository still work on take places of it ([claims](../runs/runs-and-jobs.md#claims)), so a repository runs at most its cap of tasks at once.
 
 | A profile has | It allows |
 | --- | --- |

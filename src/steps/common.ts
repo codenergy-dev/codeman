@@ -24,8 +24,6 @@ export function taskFile(runtime: Runtime, task?: number): string {
 }
 
 export const resultDir = (runtime: Runtime) => join(workdir(runtime), "result");
-/** Where `apply` marks that its task moved, for the workflow to upload as an artifact. */
-export const chainDir = (runtime: Runtime) => join(workdir(runtime), "chain");
 
 /** The context of the job's task: its `task` input, or the only one an older workflow has. */
 export function readTask(runtime: Runtime): TaskContext {

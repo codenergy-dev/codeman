@@ -13,7 +13,7 @@ When a task's run ends and the task moved, its next run starts at once, instead 
 
 ## Context
 
-- **One run at a time.** `codeman.yml` has a workflow-level `concurrency` group, `codeman`, so only one run per repository is active, and no two runs work on the same task ([one run at a time](../runs/runs-and-jobs.md#one-run-at-a-time)).
+- **One run at a time.** `codeman.yml` has a workflow-level `concurrency` group, `codeman`, so only one run per repository is active, and no two runs work on the same task ([one run at a time](../runs/runs-and-jobs.md#runs-at-once), as it was before this plan).
 - **The next run waits for every task.** `select` picks several tasks, and `codeman.yml` calls `codeman-task.yml` once per task, as a matrix. The `next-run` job `needs` the whole matrix, and the next run could not start earlier anyway, since the group is busy until the run ends ([the next run](../runs/runs-and-jobs.md#the-next-run)).
 - **GitHub allows concurrency per job.** `jobs.<job_id>.concurrency` takes a group too, with at most one running and one pending job per group, or a queue of up to 100 with `queue: max` ([concurrency](../web/github/control-the-concurrency-of-workflows-and-jobs.md)).
 - **Runs dispatched with `GITHUB_TOKEN` do start workflows** through `workflow_dispatch`, which `next-run` already uses.

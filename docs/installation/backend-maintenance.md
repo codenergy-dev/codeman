@@ -28,7 +28,7 @@ A variable does not expand inside single quotes, such as a log filter: write the
 > [!IMPORTANT]
 > Make changes between workflow runs. Each job of a [workflow run](../glossary.md#workflow-run) that reaches the backend exchanges its own token. A change that refuses them fails the jobs that start after it, even within a run that `select` already passed.
 
-The jobs that reach the backend are `select`, `open-key`, `close-key` and `release-pod`. Before a change, check in each repository that runs Codeman that no run is in progress, queued, or pending in the workflow's concurrency group ([gh run list](../web/github-cli/gh-run-list.md)):
+The jobs that reach the backend are `select`, `open-key`, `close-key` and `release-pod`. Before a change, check in each repository that runs Codeman that no run is in progress, queued, or pending in a concurrency group ([gh run list](../web/github-cli/gh-run-list.md)). Several runs of a repository may be in progress at once, one per task's chain ([runs at once](../runs/runs-and-jobs.md#runs-at-once)):
 
 ```sh
 for status in in_progress queued pending; do
@@ -41,7 +41,8 @@ done
 A run can still start after the check ([`templates/codeman.yml`](../../templates/codeman.yml)):
 
 - the schedule starts one at 09:00 UTC;
-- a `/codeman` comment, a change of a task's labels, a review, a manual run, or a dispatch from another repository of the [pool of organizations](../glossary.md#pool-of-organizations) starts one at any time.
+- a `/codeman` comment, a change of a task's labels, a review, a manual run, or a dispatch from another repository of the [pool of organizations](../glossary.md#pool-of-organizations) starts one at any time;
+- each task's `next-run` starts one when its jobs end.
 
 ## Quick reference
 

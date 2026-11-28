@@ -281,7 +281,8 @@ function chain(): Handler {
   let dispatched = false;
   return async (command, job) => {
     const temp = command.env.RUNNER_TEMP ?? "";
-    if (command.kind === "run" && job.name === "Next run" && !dispatched) {
+    // Each task's own next-run, as `#1 / Next run`.
+    if (command.kind === "run" && job.name.endsWith("/ Next run") && !dispatched) {
       dispatched = true;
       await fakes.github.request(
         "POST",
@@ -314,8 +315,6 @@ function chain(): Handler {
     } else if (command.inputs.step === "select") {
       writeOutputs(command.env, { action: "none", tasks: "[]", dispatches: "[]" });
     } else if (command.inputs.step === "apply") {
-      mkdirSync(join(temp, "codeman", "chain"), { recursive: true });
-      writeFileSync(join(temp, "codeman", "chain", "1"), "");
       writeOutputs(command.env, { chain: "true", continues: "false" });
     }
     return undefined;
@@ -366,16 +365,24 @@ test("apply: skip cancels the run as apply reaches Codeman's step; always() jobs
 `),
     chain(),
   );
-  await assert.rejects(run.runAll(run.context.scenario.actions), /still runs after 0/);
+  await run.runAll(run.context.scenario.actions);
   const [first] = run.results;
+  assert.equal(run.results.length, 1);
   assert.equal(first?.conclusion, "cancelled");
   const jobs = Object.fromEntries((first?.jobs ?? []).map((job) => [job.name, job]));
   assert.equal(jobs["#1 / Apply"]?.result, "cancelled", jobs["#1 / Apply"]?.log);
-  // apply's Codeman step never ran; next-run, whose if: has always(), ran and dispatched.
+  // apply's Codeman step never ran; release-pod, whose if: is always(), ran and ended the
+  // claim; next-run, without apply's chain, started no run.
   assert.equal(recording.of("#1 / Apply").filter((one) => one.kind === "action").length, 0);
   const applySteps = jobs["#1 / Apply"]?.steps.map((step) => step.outcome);
   assert.ok(applySteps?.includes("cancelled"), JSON.stringify(applySteps));
-  assert.equal(jobs["Next run"]?.result, "success", jobs["Next run"]?.log);
+  assert.equal(jobs["#1 / Release"]?.result, "success", jobs["#1 / Release"]?.log);
+  assert.equal(
+    jobs["#1 / Next run"]?.result,
+    "cancelled",
+    "a cancelled run's job that did not run",
+  );
+  assert.equal(recording.of("#1 / Next run").length, 0);
 });
 
 test("a cancelled job fault cancels its run before the job's Codeman step", { skip }, async () => {
@@ -390,8 +397,8 @@ test("a cancelled job fault cancels its run before the job's Codeman step", { sk
   assert.equal(run.results[0]?.conclusion, "cancelled");
   const select = run.results[0]?.jobs.find((job) => job.name === "Select tasks");
   assert.equal(select?.result, "cancelled");
-  // Its first step ran; Codeman's did not; next-run, whose if: needs select's success, did not.
+  // Its first step ran; Codeman's did not; no task ran, so no task's next-run either.
   assert.ok(recording.of("Select tasks").some((one) => one.kind === "run"));
   assert.equal(recording.of("Select tasks").filter((one) => one.kind === "action").length, 0);
-  assert.equal(recording.of("Next run").length, 0);
+  assert.equal(recording.commands.filter((one) => one.job.endsWith("/ Next run")).length, 0);
 });

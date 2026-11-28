@@ -3,8 +3,8 @@
 # lists each token it gave with the template job that asked for it.
 #
 # - An OpenRouter task from its issue to done, through a decision and a review that requests
-#   changes (forward-review, select, next-run, and the task's open-key, agent, close-key and apply),
-#   and a pod task to done (also release-pod): no request answers 403, and no violation.
+#   changes (forward-review, select, and the task's open-key, agent, close-key, apply, release-pod
+#   and next-run), and a pod task to done: no request answers 403, and no violation.
 # - Each job's token holds exactly what the template declares and the page lists: the jobs'
 #   GITHUB_TOKENs, with the `metadata: read` GitHub adds, and the App tokens of select and apply.
 # - A job that asks for more than it may have fails: globex's installation lacks pull requests, so
@@ -129,15 +129,15 @@ actions:
       fakes:
         github:
           tokens: { where: { job: codeman.yml/select, kind: installation, scopes: { not: [actions=read, contents=read, issues=write, metadata=read, pull_requests=read] } }, count: 0 }
-  # codeman.yml/next-run, its GITHUB_TOKEN: actions=write, metadata=read.
+  # codeman-task.yml/next-run, its GITHUB_TOKEN: actions=write, metadata=read.
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman.yml/next-run, kind: job, scopes: [actions=write, metadata=read] }, count: { at-least: 1 } }
+          tokens: { where: { job: codeman-task.yml/next-run, kind: job, scopes: [actions=write, metadata=read] }, count: { at-least: 1 } }
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman.yml/next-run, kind: job, scopes: { not: [actions=write, metadata=read] } }, count: 0 }
+          tokens: { where: { job: codeman-task.yml/next-run, kind: job, scopes: { not: [actions=write, metadata=read] } }, count: 0 }
   # codeman-task.yml/open-key, its GITHUB_TOKEN: metadata=read.
   - expect:
       fakes:

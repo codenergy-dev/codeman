@@ -271,19 +271,19 @@ test("every expression of the templates is in the subset and evaluates where it 
   for (const expression of KNOWN.keys()) assert.ok(seen.has(expression), `stale: ${expression}`);
 });
 
-test("the concurrency group is codeman exactly when select runs", () => {
+test("select's group is codeman-select exactly when select runs, and each task has its own", () => {
   const file = "templates/codeman.yml";
   const source = readFileSync(file, "utf8");
-  const [group] = workflowExpressions(source, file).filter(
-    (located) => located.key === "concurrency.group",
-  );
+  const expressions = workflowExpressions(source, file);
+  const [group] = expressions.filter((located) => located.key === "jobs.select.concurrency.group");
   assert.ok(group);
+  assert.ok(!expressions.some((located) => located.key === "concurrency.group"), "no run's group");
   const scope = scopeOf(file, group);
   const at = (event: Record<string, unknown>, name: string) =>
     evaluate(group.expression, { github: { event_name: name, event, run_id: "7" } }, scope);
   assert.equal(
     at({ comment: { body: "/codeman go", user: { type: "User" } } }, "issue_comment"),
-    "codeman",
+    "codeman-select",
   );
   assert.equal(
     at({ comment: { body: "/codeman go", user: { type: "Bot" } } }, "issue_comment"),
@@ -295,7 +295,11 @@ test("the concurrency group is codeman exactly when select runs", () => {
   );
   assert.equal(
     at({ action: "closed", issue: { labels: [{ name: "codeman" }] } }, "issues"),
-    "codeman",
+    "codeman-select",
   );
-  assert.equal(at({}, "schedule"), "codeman");
+  assert.equal(at({}, "schedule"), "codeman-select");
+  assert.equal(at({}, "pull_request_review"), "codeman-skipped-7");
+  const [task] = expressions.filter((located) => located.key === "jobs.task.concurrency.group");
+  assert.ok(task);
+  assert.equal(evaluate(task.expression, { matrix: { task: "12" } }, scopeOf(file, task)), "12");
 });

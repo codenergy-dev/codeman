@@ -24,7 +24,7 @@ The workflow is [`templates/codeman.yml`](../../templates/codeman.yml). It runs 
 
 ## Permissions each job requests
 
-Both templates set `permissions: {}` at the top, so a job's `GITHUB_TOKEN` has only what the job asks for. `codeman.yml` grants `codeman-task.yml` at most the `agent` job's permissions plus `id-token: write`, which only the jobs that use Codeman's [backend](../backend/backend.md) ask for. Each job of `codeman-task.yml` asks for its own.
+Both templates set `permissions: {}` at the top, so a job's `GITHUB_TOKEN` has only what the job asks for. `codeman.yml` grants `codeman-task.yml` at most the `agent` job's permissions, with `actions: write` in place of `actions: read` for `next-run` alone, plus `id-token: write`, which only the jobs that use Codeman's [backend](../backend/backend.md) ask for. Each job of `codeman-task.yml` asks for its own.
 
 | Workflow | Job | `GITHUB_TOKEN` | App token | OIDC token | Codeman's secrets |
 | --- | --- | --- | --- | --- | --- |
@@ -36,7 +36,7 @@ Both templates set `permissions: {}` at the top, so a job's `GITHUB_TOKEN` has o
 | `codeman-task.yml` | `close-key` | Only `id-token: write` | — | Yes | Management key, Runpod and Salad API keys |
 | `codeman-task.yml` | `apply` | None | Contents, issues and pull requests write; for `accept` only, a second token with contents and workflows write | No | App key |
 | `codeman-task.yml` | `release-pod` | Only `id-token: write` | — | Yes | Runpod and Salad API keys |
-| `codeman.yml` | `next-run` | `actions: write` | — | No | None |
+| `codeman-task.yml` | `next-run` | `actions: write` | — | No | None |
 
 Every job that runs Codeman also uses its `GITHUB_TOKEN` to check `CODEMAN_COMMIT_SHA` against Codeman's public repository ([risk 7](risks.md#7-codemans-own-code-and-dependencies)).
 

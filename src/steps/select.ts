@@ -2,6 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { FormedBatch, Offer, Skipped, Waiting } from "../batches.ts";
 import { type Dispatch, exchange, handshake, type OwnTask, type Started } from "../board.ts";
+import { reservationMs } from "../budget.ts";
+import { endClaim } from "../claims.ts";
 import { descriptionCommands } from "../commands.ts";
 import { type Messages, messages, taskLanguage } from "../i18n/index.ts";
 import { inferenceChoice } from "../inference/index.ts";
@@ -23,6 +25,7 @@ import type { Services } from "../services.ts";
 import {
   agentJobMinutes,
   INPUT_SETTINGS,
+  MAX_JOB_MINUTES,
   mostTasks,
   type PartialSettings,
   parseSetting,
@@ -77,8 +80,42 @@ import { taskFile } from "./common.ts";
  * Picks the tasks this run works on, as many as the profiles' counts allow, and writes each one's
  * context for its jobs, and each run in the ledger; says on their panels why other tasks wait or
  * are blocked. Runs no LLM, so it may hold a token that writes to issues.
+ *
+ * It claims the tasks it picks, and leaves alone those another run claims (`claims.ts`). When it
+ * fails after claiming, it ends its claims, so its tasks need not wait for them to expire.
  */
 export async function select(services: Services): Promise<void> {
+  const written: number[] = [];
+  try {
+    await selectTasks(services, written);
+  } catch (error) {
+    if (written.length > 0) await endWritten(services, written);
+    throw error;
+  }
+}
+
+/** Ends this run's claims on `numbers`, best effort: an error only warns. */
+async function endWritten(services: Services, numbers: readonly number[]): Promise<void> {
+  const { runtime } = services;
+  const repository = repositoryName(services.platform().repository);
+  for (const number of numbers) {
+    try {
+      const ended = await endClaim(services.store(), {
+        repository,
+        number,
+        workflowRun: runtime.run.id,
+      });
+      if (ended.status === "ended") runtime.info(`Ended this run's claim on #${number}.`);
+    } catch (error) {
+      runtime.warning(
+        `Could not end this run's claim on #${number}; it expires on its own: ${(error as Error).message}`,
+      );
+    }
+  }
+}
+
+/** `select`, which adds each task it claims to `written`. */
+async function selectTasks(services: Services, written: number[]): Promise<void> {
   const { runtime, conventions } = services;
   // The backend first: a run that cannot record its runs marks no task (decision 4).
   const ledger = services.ledger("select");
@@ -305,6 +342,7 @@ export async function select(services: Services): Promise<void> {
       rejected: settled.rejected,
       language: settled.resolved.settings.language,
       taskBudget: settled.resolved.settings["task-budget"],
+      agentJobMinutes: agentJobMinutes(settled.resolved.settings),
       counts: served.value,
     };
   };
@@ -357,6 +395,24 @@ export async function select(services: Services): Promise<void> {
     if (!offer.pod) return instances * tasks - (open.get(offer.key) ?? 0);
     return busy.free + Math.max(0, instances - busy.pods) * tasks;
   };
+  /**
+   * Until when the run claims a task: the agent job's timeout and an hour, as the run's reservation
+   * holds, from its settings with its batch's profile; the longest when they do not resolve.
+   */
+  const claimUntil = (number: number, started?: Started): Date => {
+    const work = ready.find((one) => one.task.number === number);
+    let minutes = work?.agentJobMinutes ?? MAX_JOB_MINUTES;
+    if (work?.agentStage && started) {
+      try {
+        const run = { stage: work.agentStage, tasks: started.size };
+        const { resolved } = resolveOwn(work.own, run, { profile: started.profile });
+        minutes = agentJobMinutes(resolved.settings);
+      } catch {
+        minutes = MAX_JOB_MINUTES;
+      }
+    }
+    return new Date(now.getTime() + reservationMs(minutes));
+  };
   const board = await exchange(store, {
     pool,
     repository: repositoryName(repo.repository),
@@ -364,9 +420,18 @@ export async function select(services: Services): Promise<void> {
     now,
     own,
     places: cap - withoutAgent.length,
+    others: withoutAgent.map((work) => work.task.number),
+    wanted: candidates.flatMap((candidate) => (candidate.pending ? [candidate.number] : [])),
+    claimUntil,
     seats,
     unavailable,
   });
+  written.push(...board.others, ...[...board.honored, ...board.formed].map((one) => one.number));
+  for (const claim of board.claimed) {
+    runtime.info(
+      `#${claim.number} is claimed by run ${claim.workflowRun} until ${claim.expiresAt.toISOString()}: left to it${claim.wanted || candidates.some((one) => one.number === claim.number && one.pending) ? "; that run starts the next once it ends, for its new commands" : ""}.`,
+    );
+  }
   for (const { number, batch } of board.dropped) {
     runtime.info(
       `#${number} was reserved by batch ${batch}, but is no longer ready for it; released.`,
@@ -644,7 +709,9 @@ export async function select(services: Services): Promise<void> {
 
   // Every task first, so that a task whose settings stop the run leaves the others unmarked.
   const picked: Picked[] = [];
-  for (const work of withoutAgent) picked.push(await prepare(work));
+  for (const work of withoutAgent) {
+    if (board.others.includes(work.task.number)) picked.push(await prepare(work));
+  }
   for (const { work, started } of starting) picked.push(await prepare(work, started));
   for (const number of board.unserved) {
     const work = workOf(number);
@@ -729,6 +796,8 @@ interface Work {
   rejected: string | undefined;
   language: string;
   taskBudget: number;
+  /** Its agent job's timeout, from its settings without a profile's. */
+  agentJobMinutes: number;
   /** The counts of a batch at which something serves its stage: its offers. */
   counts: ServedCount[];
 }

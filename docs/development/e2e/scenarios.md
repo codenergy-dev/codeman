@@ -207,7 +207,7 @@ Each one runs on the fake GitHub as the user `as:` names, and records the events
 - **Events:** `issues.labeled`, `issues.unlabeled`, `issues.closed`, `issues.reopened`, `issue_comment.created`, `pull_request_review.submitted`, `schedule` and `workflow_dispatch`.
 - **`inputs`** are only for `workflow_dispatch`: the [manual run's inputs](../../glossary.md#manual-runs-inputs) `model`, `task-budget`, `monthly-budget`, `max-runs` and `batch`.
 - **`max-runs`** counts runs that were not skipped. `advance` fails when it is reached, or when nothing is left to run. `run`'s, 10 by default, counts the runs its chain starts, beyond its first.
-- **A `run`'s chain:** on GitHub, `next-run`'s and `dispatch`'s dispatches, and the events Codeman's App causes, start their runs at once. So `run` runs them too, those that appeared since it began, until none is left. Users' events, such as a comment made after the `run`, wait for an `advance`.
+- **A `run`'s chain:** on GitHub, each task's `next-run`'s and `dispatch`'s dispatches, and the events Codeman's App causes, start their runs at once. So `run` runs them too, those that appeared since it began, until none is left. Users' events, such as a comment made after the `run`, wait for an `advance`.
 - **`parallel`:** each list sees the refs defined before it. After it, every list's new refs are defined.
 
 ### Settings and the store

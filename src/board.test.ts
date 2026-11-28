@@ -13,6 +13,7 @@ import {
   RESERVATION_TTL_MS,
   readBatch,
 } from "./board.ts";
+import { claimsOf, endClaim } from "./claims.ts";
 import type { RepositoryRef } from "./platform/types.ts";
 import { select } from "./steps/select.ts";
 import { LAYOUT } from "./store/layout.ts";
@@ -39,7 +40,14 @@ function run(
   repository: string,
   tasks: OwnTask[],
   now: Date,
-  options: { runId?: string; places?: number; members?: string[] } = {},
+  options: {
+    runId?: string;
+    places?: number;
+    members?: string[];
+    others?: number[];
+    wanted?: number[];
+    claimUntil?: (number: number) => Date;
+  } = {},
 ) {
   return exchange(store, {
     pool: { id: pool.id, members: options.members ?? pool.members },
@@ -48,6 +56,9 @@ function run(
     now,
     own: tasks,
     places: options.places ?? 4,
+    ...(options.others ? { others: options.others } : {}),
+    ...(options.wanted ? { wanted: options.wanted } : {}),
+    ...(options.claimUntil ? { claimUntil: options.claimUntil } : {}),
   });
 }
 
@@ -187,6 +198,15 @@ test("a reserved task no longer ready is dropped and released; an expired reserv
   assert.equal(formed.dispatches.length, 1);
   const c = await run(store, "c/z", own([], []), at(42), { members: ["a", "b", "c"] });
   assert.deepEqual(c.batches, [], "reserved tasks are not offered again");
+  // b/y's tasks ran, and their jobs ended their claims.
+  for (const [number, workflowRun] of [
+    [7, "200"],
+    [8, "200"],
+    [9, "201"],
+    [10, "201"],
+  ] as const) {
+    await endClaim(store, { repository: "b/y", number, workflowRun });
+  }
   const later = await run(store, "b/y", own([11, 12]), at(41 + 31), { runId: "202" });
   assert.deepEqual(
     later.batches[0]?.tasks.map((task) => `${task.repository}#${task.number}`),
@@ -235,7 +255,7 @@ test("two selects at once reserve each task once", async () => {
   assert.equal(one.batches.length + two.batches.length, 1);
 });
 
-test("a task its repository started is formed again by the next run, but never twice by one run", async () => {
+test("a task its repository started is formed again once its claim ended, but never twice by one run", async () => {
   const store = new MemoryStore();
   const single: Offer = { tasks: 1, profile: "single", key: "k1", pod: true };
   const first = await run(store, "a/x", own([1], [single]), at(0), { runId: "100" });
@@ -243,7 +263,9 @@ test("a task its repository started is formed again by the next run, but never t
     first.formed.map((task) => [task.number, task.batch]),
     [[1, "100-1-0"]],
   );
-  // Its stage ran on the pod; the next run, within the batch's 30 minutes, starts its next stage.
+  // Its stage ran on the pod, and its jobs ended its claim; the next run, within the batch's 30
+  // minutes, starts its next stage.
+  await endClaim(store, { repository: "a/x", number: 1, workflowRun: "100" });
   const next = await run(store, "a/x", own([1], [single]), at(5), { runId: "101" });
   assert.deepEqual(
     next.formed.map((task) => [task.number, task.batch]),
@@ -257,6 +279,7 @@ test("a task its repository started is formed again by the next run, but never t
   );
 
   // Tasks honored from another repository's batch are not formed into a second one.
+  await endClaim(store, { repository: "a/x", number: 1, workflowRun: "101" });
   await run(store, "a/x", own([2, 3]), at(6), { places: 0 });
   await run(store, "b/y", own([7, 8]), at(7), { runId: "200" });
   const honored = await run(store, "a/x", own([2, 3, 4], [four, single]), at(9), {
@@ -269,6 +292,152 @@ test("a task its repository started is formed again by the next run, but never t
   assert.deepEqual(
     honored.formed.map((task) => task.number),
     [4],
+  );
+});
+
+test("a task another run claims is neither formed, honored nor listed, and counts against the cap", async () => {
+  const store = new MemoryStore();
+  const single: Offer = { tasks: 1, profile: "single", key: "k1", pod: true };
+  const first = await run(store, "a/x", own([1], [single]), at(0), {
+    runId: "100",
+    claimUntil: () => at(120),
+  });
+  assert.deepEqual(
+    first.formed.map((task) => task.number),
+    [1],
+  );
+  const written = await claimsOf(store, "a/x", at(0));
+  assert.deepEqual(
+    written.map((claim) => [claim.number, claim.workflowRun, claim.expiresAt.toISOString()]),
+    [[1, "100", at(120).toISOString()]],
+  );
+
+  // A run of the same repository while #1's jobs run: #1 is left to its run, out of the board,
+  // and holds one of the run's 2 places.
+  const second = await run(store, "a/x", own([1, 2, 3], [single]), at(5), {
+    runId: "101",
+    places: 2,
+  });
+  assert.deepEqual(
+    second.claimed.map((claim) => [claim.number, claim.workflowRun]),
+    [[1, "100"]],
+  );
+  assert.deepEqual(
+    second.formed.map((task) => task.number),
+    [2],
+  );
+  assert.deepEqual(await listed(store, "a/x"), [3], "neither the claimed nor the started task");
+
+  // Another repository's batch cannot reserve the claimed tasks: they are not on the board.
+  const four2: Offer = { tasks: 2, profile: "two", key: "k2", pod: true };
+  await run(store, "a/x", own([1, 2, 3], [four2]), at(6), { runId: "102", places: 0 });
+  assert.deepEqual(await listed(store, "a/x"), [3]);
+  const other = await run(store, "b/y", own([7], [four2]), at(7), { runId: "200" });
+  assert.deepEqual(
+    other.batches.map((batch) => batch.tasks.map((task) => `${task.repository}#${task.number}`)),
+    [["a/x#3", "b/y#7"]],
+  );
+
+  // Its jobs end, and the next run starts its next stage.
+  await endClaim(store, { repository: "a/x", number: 1, workflowRun: "100" });
+  const third = await run(store, "a/x", own([1], [single]), at(10), { runId: "103", places: 2 });
+  assert.deepEqual(
+    third.formed.map((task) => task.number),
+    [1],
+  );
+  assert.deepEqual(third.claimed, []);
+});
+
+test("a run claims its tasks without an agent, and leaves out those another run claims", async () => {
+  const store = new MemoryStore();
+  const first = await run(store, "a/x", [], at(0), { runId: "100", others: [5, 6] });
+  assert.deepEqual(first.others, [5, 6]);
+  const second = await run(store, "a/x", own([1]), at(1), { runId: "101", others: [6, 7] });
+  assert.deepEqual(second.others, [7]);
+  assert.deepEqual(
+    second.claimed.map((claim) => claim.number),
+    [6],
+  );
+  assert.deepEqual(
+    (await claimsOf(store, "a/x", at(1))).map((claim) => [claim.number, claim.workflowRun]),
+    [
+      [5, "100"],
+      [6, "100"],
+      [7, "101"],
+    ],
+  );
+});
+
+test("a claimed task with new commands is wanted, and expired claims go", async () => {
+  const store = new MemoryStore();
+  const single: Offer = { tasks: 1, profile: "single", key: "k1", pod: false };
+  await run(store, "a/x", own([1, 2], [single]), at(0), {
+    runId: "100",
+    claimUntil: (number) => at(number === 1 ? 60 : 5),
+  });
+  // At 10 minutes, #2's claim expired: the run deletes it, and may start #2 again; #1's holds
+  // one of its 2 places.
+  const next = await run(store, "a/x", own([1, 2], [single]), at(10), {
+    runId: "101",
+    places: 2,
+    wanted: [1],
+  });
+  assert.deepEqual(
+    next.formed.map((task) => task.number),
+    [2],
+  );
+  const claims = await claimsOf(store, "a/x", at(0));
+  assert.deepEqual(
+    claims.map((claim) => [claim.number, claim.workflowRun, claim.wanted]),
+    [
+      [1, "100", true],
+      [2, "101", false],
+    ],
+  );
+  const ended = await endClaim(store, { repository: "a/x", number: 1, workflowRun: "100" });
+  assert.equal(ended.status === "ended" && ended.claim.wanted, true);
+});
+
+test("a re-run of the whole workflow takes over its earlier attempt's claims", async () => {
+  const store = new MemoryStore();
+  const local: Offer = { tasks: 1, profile: "single", key: "k1", pod: false };
+  await run(store, "a/x", own([1], [local]), at(0), { runId: "100" });
+  const again = await exchange(store, {
+    pool,
+    repository: "a/x",
+    run: { id: "100", attempt: 2 },
+    now: at(5),
+    own: own([1], [local]),
+    places: 1,
+  });
+  assert.deepEqual(
+    again.formed.map((task) => task.number),
+    [1],
+  );
+  assert.deepEqual(
+    (await claimsOf(store, "a/x", at(5))).map((claim) => [claim.workflowRun, claim.attempt]),
+    [["100", 2]],
+  );
+});
+
+test("two selects of one repository at once claim a task once", async () => {
+  const store = new MemoryStore();
+  const local: Offer = { tasks: 1, profile: "single", key: "k1", pod: false };
+  const results = await Promise.all([
+    run(store, "a/x", own([1], [local]), at(0), { runId: "100" }),
+    run(store, "a/x", own([1], [local]), at(0), { runId: "101" }),
+  ]);
+  const formed = results.flatMap((result) => result.formed.map((task) => task.number));
+  assert.deepEqual(formed, [1]);
+  const claimed = results.flatMap((result) => result.claimed.map((claim) => claim.number));
+  assert.deepEqual(claimed, [1], "the other run found the claim");
+  const without = await Promise.all([
+    run(store, "a/x", [], at(1), { runId: "102", others: [9] }),
+    run(store, "a/x", [], at(1), { runId: "103", others: [9] }),
+  ]);
+  assert.deepEqual(
+    without.flatMap((result) => result.others),
+    [9],
   );
 });
 

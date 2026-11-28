@@ -9,6 +9,7 @@ import {
   taskTotal,
   usd,
 } from "../budget.ts";
+import { endClaim } from "../claims.ts";
 import { encrypt } from "../crypto.ts";
 import {
   choicePool,
@@ -29,6 +30,7 @@ import { PodRegistry, UNAVAILABLE_MINUTES } from "../inference/registry.ts";
 import { releasePod } from "../inference/selfhosted.ts";
 import { type Ledger, ledgerRun } from "../ledger.ts";
 import type { Services } from "../services.ts";
+import { repositoryName } from "../store/layout.ts";
 import { oneLine } from "../text.ts";
 import { positiveNumber } from "./common.ts";
 
@@ -327,15 +329,54 @@ async function openRouterCosts(
 }
 
 /**
- * Releases the task's keep lease on the pod that `closeKey` kept, once `apply` says the task does
- * not go on to another run now, and terminates the pod when no other task uses or keeps it. A
- * kept pod that this job does not reach terminates itself after its idle limit.
+ * Ends the task's jobs: releases the task's keep lease on the pod that `closeKey` kept, unless
+ * `apply` says the task goes on to another run now, and terminates the pod when no other task
+ * uses or keeps it; then ends this run's claim on the task, whatever the pod's release did, so the
+ * next run may pick it. Says whether another run's `select` wanted the task meanwhile (`wanted`),
+ * for the job that starts the next run. A kept pod that this job does not reach terminates itself
+ * after its idle limit; a claim, at its expiry.
  */
 export async function release(services: Services): Promise<void> {
   const { runtime } = services;
+  const task = positiveNumber(runtime, "task");
+  let failure: unknown;
+  try {
+    await releaseKeptPod(services);
+  } catch (error) {
+    failure = error;
+  }
+  const ended = await endClaim(services.store(), {
+    repository: repositoryName(runtime.repository),
+    number: task,
+    workflowRun: runtime.run.id,
+  });
+  const wanted = ended.status === "ended" && ended.claim.wanted;
+  runtime.output("wanted", String(wanted));
+  if (ended.status === "ended") runtime.info(`Ended this run's claim on #${task}.`);
+  else if (ended.status === "other") {
+    runtime.info(`#${task} is claimed by run ${ended.claim.workflowRun} now: left to it.`);
+  } else runtime.info(`#${task} had no claim to end.`);
+  if (wanted) {
+    runtime.info(
+      `Another run found new commands for #${task} while this run held it: the next run starts for them.`,
+    );
+  }
+  if (failure !== undefined) throw failure;
+}
+
+async function releaseKeptPod(services: Services): Promise<void> {
+  const { runtime } = services;
   const choice = parseInferenceChoice(runtime.input("inference"));
   if (!onPod(choice)) {
-    runtime.info("Nothing to release: the run had no pod.");
+    runtime.info("No pod to release: the run had none.");
+    return;
+  }
+  if (runtime.input("kept-pod") === "") {
+    runtime.info("No pod to release: close-key kept none.");
+    return;
+  }
+  if (runtime.input("continues") === "true") {
+    runtime.info("No pod to release: the task goes on to another run, which the pod is kept for.");
     return;
   }
   const account = gpuAccount(runtime, accountOf(choice.provider));

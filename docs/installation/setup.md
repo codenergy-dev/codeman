@@ -356,8 +356,8 @@ You add two workflow files, optional settings and a label to the target reposito
 
    | Template | Copy to | Role |
    | --- | --- | --- |
-   | [`templates/codeman.yml`](../../templates/codeman.yml) | `.github/workflows/codeman.yml` | Picks the tasks and starts the next run |
-   | [`templates/codeman-task.yml`](../../templates/codeman-task.yml) | `.github/workflows/codeman-task.yml` | Runs each task's jobs |
+   | [`templates/codeman.yml`](../../templates/codeman.yml) | `.github/workflows/codeman.yml` | Picks the tasks, one `select` at a time |
+   | [`templates/codeman-task.yml`](../../templates/codeman-task.yml) | `.github/workflows/codeman-task.yml` | Runs each task's jobs, and starts the task's next run once they end |
 
    Nothing in the templates needs replacing.
 
