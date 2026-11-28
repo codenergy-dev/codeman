@@ -27,8 +27,8 @@ flowchart TD
 | # | Layer | Where it comes from | What it can set |
 | --- | --- | --- | --- |
 | 1 | Codeman's defaults | The Default column of the tables under [settings](#settings) | – |
-| 2 | The [organization's settings](../glossary.md#organizations-settings) | The `settings` input of the `select` step. The template fills it from the `CODEMAN_SETTINGS` variable, in the file's format | Any setting. Only this layer sets `organization-monthly-budget` and `pool` |
-| 3 | The repository's file | `.codeman/settings.yml` on the default branch | Any setting but those two |
+| 2 | The [organization's settings](../glossary.md#organizations-settings) | The `settings` input of the `select` step. The template fills it from the `CODEMAN_SETTINGS` variable, in the file's format | Any setting. Only this layer sets `organization-monthly-budget`, `pool` and `warm-pods` |
+| 3 | The repository's file | `.codeman/settings.yml` on the default branch | Any setting but those three |
 | 4 | A manual run's inputs | The workflow's inputs, in a manual run only | Only `model`, `task-budget`, `monthly-budget` and `max-runs` |
 | 5 | The [profile](../glossary.md#profile) | The [profile](profiles.md) that applies to the [agent run](../glossary.md#agent-run), if any | Only `provider`, `model` and the provider's settings |
 | 6 | The task's commands | A `/codeman set` on the [task](../glossary.md#task), in the issue's description or in a comment | Only `model`, `task-budget`, `max-runs`, `language` and `gpu` |
@@ -39,7 +39,7 @@ Notes on the layers:
 
 - **The organization's settings (2)** are defaults that several repositories share. An empty input, or one that an older workflow file does not pass, means none. See [shared settings](../installation/shared-settings.md).
 - **A repository variable named `CODEMAN_SETTINGS`** replaces the organization's whole, not value by value, since GitHub gives it precedence.
-- **Organization-only settings.** A repository's file or a profile that sets `organization-monthly-budget` or `pool` stops the run with an error. Neither a manual run's inputs nor a task's commands take them.
+- **Organization-only settings.** A repository's file or a profile that sets `organization-monthly-budget`, `pool` or `warm-pods` stops the run with an error. Neither a manual run's inputs nor a task's commands take them.
 - **The profile (5).** Profiles also have conditions, which decide when each one applies and how many tasks a [workflow run](../glossary.md#workflow-run) takes.
 - **Files-only settings.** `hosts` decides whose machines get the repository's code, so only the settings files set it, at the top level or in a profile. A manual run has no input for it, and `/codeman set hosts` is refused ([hosts](providers.md#hosts)).
 - **The task's commands (6).** The description is read first, then the comments, and the last command for a setting wins ([commands](../tasks/commands.md)). What their `model` and `gpu` apply to, and what happens when one does not fit, is in [the model](provider-settings-across-layers.md#the-model).
@@ -109,6 +109,7 @@ No setting is required. A provider may require some of its own settings ([provid
 | `fit-margin` | Whole number, percent | `10` | `0`, or 1 to 50 | How far below a context from the cache of fits that the GPU's memory bounded a pod starts, on `runpod-pod` and `salad-pod`. `0` turns it off. See [the margin](pod-engines.md#the-margin) |
 | `profiles` | List of profiles | None | See [profiles](profiles.md) | A provider, a model and that provider's settings for some agent runs, with conditions: the [stages](../glossary.md#stage) and the [batch's](../glossary.md#batch) [count](../glossary.md#count) of tasks. The counts also decide how many tasks a workflow run takes, one without them |
 | `pool` | List of logins | None: the organization alone | 1 to 10 logins, each once in any case, this organization included | The organizations whose repositories batch tasks on shared pods, such as `[organization-a, organization-b]`. Only the organization's settings set it. See [pools](../runs/batches.md#pools) |
+| `warm-pods` | Choice | `first` | `first`, `in-order` | `first`: a later profile's live pod with a free seat serves a task before a new pod of an earlier profile. `in-order`: the profiles' order holds. Only the organization's settings set it. See [fallback](profiles.md#warm-pods-first) |
 
 ### Budgets
 
@@ -196,7 +197,7 @@ These limits are what the agent is told: the characters as targets, the decision
 | `profiles` | Yes, the whole list | Yes, the whole list | Error | No | No |
 | `task-budget`, `max-runs` | Yes | Yes | Error | Yes | Yes |
 | `monthly-budget` | Yes | Yes | Error | Yes | No |
-| `organization-monthly-budget`, `pool` | Yes | Error | Error | No | No |
+| `organization-monthly-budget`, `pool`, `warm-pods` | Yes | Error | Error | No | No |
 | `language` | Yes | Yes | Error | No | Yes |
 | `agent-minutes`, `wrap-up-minutes`, `budget-reserve`, `concurrency` | Yes | Yes | Yes | No | No |
 | `max-files`, `max-file-bytes`, the attachment limits, the agent output limits | Yes | Yes | Error | No | No |

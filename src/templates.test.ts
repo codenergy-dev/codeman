@@ -255,14 +255,24 @@ test("each task's jobs read its own context and result, end its claim, and start
     entries(task, ["jobs", "release-pod", "outputs"]).get("wanted"),
     `\${{ steps.codeman.outputs.wanted }}`,
   );
+  assert.equal(
+    entries(task, ["jobs", "release-pod", "outputs"]).get("handed-over"),
+    `\${{ steps.codeman.outputs.handed-over }}`,
+  );
+  // The hand-over gives release-pod no token: the next run's select and dispatch wake the takers.
+  assert.deepEqual(
+    entries(task, ["jobs", "release-pod", "permissions"]),
+    new Map([["id-token", "write"]]),
+  );
 
-  // next-run comes after the claim ended, and starts Codeman's workflow when the task moved, or
-  // another run wanted it, with a manual run's inputs.
+  // next-run comes after the claim ended, and starts Codeman's workflow when the task moved,
+  // another run wanted it, or its pod went to ready tasks, with a manual run's inputs. A task
+  // that goes on, whose pod close-key kept, so starts its next run at once.
   const next = entries(task, ["jobs", "next-run"]);
   assert.equal(next.get("needs"), "[apply, release-pod]");
   assert.equal(
     next.get("if"),
-    "always() && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true')",
+    "always() && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true' || needs.release-pod.outputs.handed-over == 'true')",
   );
   assert.deepEqual(
     entries(task, ["jobs", "next-run", "permissions"]),

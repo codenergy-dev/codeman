@@ -106,7 +106,7 @@ When a Codeman job terminates a pod, it records on the pod's document ([decision
 
 The untracked time is:
 
-- the time after its tasks' last closes, kept or not;
+- the time after its tasks' last closes, kept or not, including the time a [pool keep lease](../inference/pods.md#leases) holds it for ready tasks before one joins;
 - the time a pod whose runs were all stopped waits for their closes;
 - all of a pod that never served a run.
 

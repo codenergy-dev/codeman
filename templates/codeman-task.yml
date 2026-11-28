@@ -401,6 +401,8 @@ jobs:
     outputs:
       # Another run's select skipped the task while it had new commands.
       wanted: ${{ steps.codeman.outputs.wanted }}
+      # The pod went to ready tasks of its key, whose batch the next run's select forms.
+      handed-over: ${{ steps.codeman.outputs.handed-over }}
     steps:
       # Codeman at the commit in the CODEMAN_COMMIT_SHA variable: a full SHA, not a branch or tag.
       - name: Check CODEMAN_COMMIT_SHA
@@ -444,13 +446,15 @@ jobs:
           salad-project: ${{ vars.CODEMAN_SALAD_PROJECT }}
 
   # Starts another run once this task's claim ended, when the task moved, so its next step does
-  # not wait for the run's other tasks, nor for the schedule; or when another run wanted the task
-  # for new commands. That run stops early when nothing can move. No secrets, no checkout.
+  # not wait for the run's other tasks, nor for the schedule; when another run wanted the task
+  # for new commands; or when release-pod handed the pod over to ready tasks, whose batch that
+  # run's select forms, waking their repositories through its dispatch job. That run stops early
+  # when nothing can move. No secrets, no checkout.
   next-run:
     name: Next run
     needs: [apply, release-pod]
     # always(): the claim's end may have failed; the next run then leaves the task to its expiry.
-    if: always() && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true')
+    if: always() && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true' || needs.release-pod.outputs.handed-over == 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:

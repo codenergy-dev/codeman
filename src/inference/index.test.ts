@@ -435,3 +435,28 @@ test("a pod's choice carries its fit margin, only when not the default", () => {
     );
   }
 });
+
+test("a pod's choice carries `warm-pods: in-order`, and not the default", () => {
+  const pod = (warmPods?: "first" | "in-order") =>
+    inferenceChoice(
+      settings({ provider: "runpod-pod", model: "qwen3-coder:30b", gpu: "GPU A" }),
+      null,
+      warmPods ? { warmPods } : {},
+    );
+  assert.equal("warmPods" in pod(), false);
+  assert.equal("warmPods" in pod("first"), false);
+  const inOrder = pod("in-order");
+  assert.ok(inOrder.provider === "runpod-pod");
+  assert.equal(inOrder.warmPods, "in-order");
+  assert.deepEqual(parseInferenceChoice(JSON.stringify(inOrder)), inOrder);
+  for (const warmPods of ["first", "last", true]) {
+    assert.throws(
+      () => parseInferenceChoice(JSON.stringify({ ...inOrder, warmPods })),
+      /not a valid choice/,
+      JSON.stringify(warmPods),
+    );
+  }
+  // Off a pod, the choice leaves it out.
+  const openrouter = inferenceChoice(settings({ model: "a/b" }), null, { warmPods: "in-order" });
+  assert.equal("warmPods" in openrouter, false);
+});

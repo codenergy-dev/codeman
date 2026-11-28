@@ -1835,10 +1835,26 @@ function tokens(usage: GatewayUsage | undefined): Omit<RunUsage, "cost"> {
   };
 }
 
+/** The ready tasks of the pool a released pod is handed over to, and the profile of their batch. */
+export interface PodTakers {
+  /** `owner/name#7`, in priority order. */
+  tasks: string[];
+  profile?: string | undefined;
+}
+
+/** What `releasePod` did: the pods it terminated, and to whom it handed the pod over, if it did. */
+export interface Released {
+  pods: PodEvent[];
+  handedOver?: PodTakers | undefined;
+}
+
 /**
  * Releases the task's keep lease on the pod that `close` kept, once the task does not go on to
  * another run now, and terminates the pod when no other lease holds it. A shared pod first
- * releases the task on its gateway, so its idle time no longer goes to the task.
+ * releases the task on its gateway, so its idle time no longer goes to the task. A serving pod the
+ * release would end goes instead to the pool's ready tasks that `takers` finds, with a pool keep
+ * lease of `KEPT_IDLE_MINUTES`, whose time no task counts (decision 1 of the plan for keeping pods
+ * only for runs that will use them).
  */
 export async function releasePod(
   host: Pick<PodHost, "terminate" | "billedSince" | "billedUntil">,
@@ -1849,10 +1865,12 @@ export async function releasePod(
     provider: string;
     now?: () => Date;
     gateway?: { accountKey: string; fetch?: typeof fetch };
+    /** The ready tasks a batch on the pod's key would take now; none when undefined or empty. */
+    takers?: (pod: RegisteredPod) => Promise<PodTakers | undefined>;
   },
-): Promise<PodEvent[]> {
+): Promise<Released> {
   const handle = parseHandle(text);
-  if (handle.mode !== "pod") return [];
+  if (handle.mode !== "pod") return { pods: [] };
   const { gateway } = options;
   if (handle.shared && gateway) {
     await callGateway(
@@ -1866,24 +1884,71 @@ export async function releasePod(
       },
     ).catch(() => undefined);
   }
-  const left = await registry.leave(handle.nonce, handle.holder, { onlyKeep: true });
+  const takers = await handOverTo(registry, handle, log, options);
+  const poolKeepUntil = takers
+    ? new Date((options.now?.() ?? new Date()).getTime() + KEPT_IDLE_MINUTES * 60_000)
+    : undefined;
+  const left = await registry.leave(handle.nonce, handle.holder, { onlyKeep: true, poolKeepUntil });
+  if (left.handedOver && takers) {
+    const batch =
+      takers.profile === undefined ? "the top-level settings" : `profile \`${takers.profile}\``;
+    log.info(
+      `Handed pod ${handle.podId} to ${takers.tasks.join(", ")} of ${batch}: their batch takes it now. The pool keeps it for ${KEPT_IDLE_MINUTES} minutes at most, a time no task counts.`,
+    );
+    return { pods: [], handedOver: takers };
+  }
   if (!left.ended) {
     log.info(
       left.holders.length > 0
         ? `Released pod ${handle.podId} for this task; it stays for ${tasksOn(left.holders)}.`
         : `Pod ${handle.podId} had already left the pod registry.`,
     );
-    return [];
+    return { pods: [] };
   }
   const now = options.now?.() ?? new Date();
   const billed = await billedFromHandle(host, handle, now);
-  return [
-    await terminatePod(host, handle.podId, undefined, {
-      reason: "the task does not go on to another run now, and no other task uses or keeps it",
-      log,
-      life: lifeOf(handle, options.provider, now, billed),
-    }),
-  ];
+  const none = options.takers
+    ? ", no other task uses or keeps it, and no ready task takes it"
+    : ", and no other task uses or keeps it";
+  return {
+    pods: [
+      await terminatePod(host, handle.podId, undefined, {
+        reason: `the task does not go on to another run now${none}`,
+        log,
+        life: lifeOf(handle, options.provider, now, billed),
+      }),
+    ],
+  };
+}
+
+/**
+ * The ready tasks to hand the pod over to, when the task's release would end it: it serves, and
+ * no other unexpired lease holds it. Undefined otherwise, or when none takes it; a failure to find
+ * them only warns, and the pod ends as before.
+ */
+async function handOverTo(
+  registry: PodRegistry,
+  handle: PodHandle,
+  log: Log,
+  options: { now?: () => Date; takers?: (pod: RegisteredPod) => Promise<PodTakers | undefined> },
+): Promise<PodTakers | undefined> {
+  const { takers } = options;
+  if (!takers) return undefined;
+  try {
+    const pod = await registry.pod(handle.nonce);
+    if (!pod?.live || pod.status !== "serving") return undefined;
+    const others = pod.leases.filter(
+      (one) => !(one.holder === handle.holder && one.kind === "keep"),
+    );
+    if (heldBy(others, options.now?.() ?? new Date()).length > 0) return undefined;
+    const found = await takers(pod);
+    return found && found.tasks.length > 0 ? found : undefined;
+  } catch (error) {
+    log.warning(
+      `Could not read whether a ready task takes pod ${handle.podId} (${error instanceof Error ? error.message : error}): it is released as before.`,
+    );
+    return undefined;
+  }
 }
 
 export function parseHandle(text: string): PodHandle | ServerlessHandle {

@@ -6,11 +6,11 @@ import {
   type Waiting,
 } from "./batches.ts";
 import { MAX_RESERVATION_MS } from "./budget.ts";
-import { type Claim, claimFields, claimPath, readClaims } from "./claims.ts";
+import { type Claim, claimFields, claimPath, claimsOf, readClaims } from "./claims.ts";
 import { agreement, type Declaration, type Pool } from "./pool.ts";
 import { MAX_TASKS } from "./settings.ts";
 import { LAYOUT } from "./store/layout.ts";
-import type { Fields, Store, StoredDocument, Value } from "./store/store.ts";
+import type { Fields, Store, StoredDocument, StoreReader, Value } from "./store/store.ts";
 
 /**
  * The board and the batches in Codeman's store (decisions 2, 10 and 11 of the plan for GPU
@@ -182,6 +182,8 @@ export function exchange(
     seats?: (offer: Offer) => number;
     /** Until when an offer's provider has no room for a new pod. */
     unavailable?: (offer: Offer) => Date | undefined;
+    /** The free seats of an offer's key's live pods, with `warm-pods: first`. */
+    warm?: (offer: Offer) => number;
   },
 ): Promise<Exchange> {
   const { pool, now } = input;
@@ -324,6 +326,7 @@ export function exchange(
         limit: (other) => Math.max(0, MAX_TASKS - (reserved.get(other) ?? 0)),
         ...(input.seats ? { seats: input.seats } : {}),
         ...(input.unavailable ? { unavailable: input.unavailable } : {}),
+        ...(input.warm ? { warm: input.warm } : {}),
       });
 
       const formed: Started[] = [];
@@ -444,6 +447,73 @@ export function exchange(
     },
     { attempts: ATTEMPTS },
   );
+}
+
+/**
+ * The batch the pool's board would form now on a pod's batch key, from the tasks `select` would
+ * read there: those of the live snapshots of `pool`'s members, which name only those that agree,
+ * that no unexpired batch holds and no run claims; undefined when none forms on it. The tasks a
+ * released pod is handed over to (decision 1 of the plan for keeping pods only for runs that will
+ * use them). A read: the taker's `select` forms the batch.
+ */
+export async function takers(
+  store: StoreReader,
+  input: {
+    pool: Pool;
+    key: string;
+    now: Date;
+    seats?: (offer: Offer) => number;
+    unavailable?: (offer: Offer) => Date | undefined;
+    warm?: (offer: Offer) => number;
+  },
+): Promise<FormedBatch | undefined> {
+  const { pool, now } = input;
+  const [boardDocuments, batchDocuments] = await Promise.all([
+    store.query(LAYOUT.board(pool.id)),
+    store.query(LAYOUT.batches(pool.id), {
+      where: [{ field: "expiresAt", op: ">", value: now }],
+    }),
+  ]);
+  const members = new Set(pool.members);
+  const entries = boardDocuments
+    .flatMap((document) => boardEntry(document) ?? [])
+    .filter((entry) => entry.expiresAt > now && members.has(ownerOf(entry.repository)));
+  const held = new Set<string>();
+  const reserved = new Map<string, number>();
+  for (const batch of batchDocuments.flatMap((document) => storedBatch(document) ?? [])) {
+    for (const member of batch.members) {
+      if (member.status === "dropped") continue;
+      held.add(`${member.repository}#${member.number}`);
+      if (member.status === "reserved") {
+        reserved.set(member.repository, (reserved.get(member.repository) ?? 0) + 1);
+      }
+    }
+  }
+  const candidates: BatchCandidate[] = [];
+  for (const entry of entries) {
+    const claimed = new Set(
+      (await claimsOf(store, entry.repository, now)).map((claim) => claim.number),
+    );
+    for (const [rank, task] of entry.tasks.entries()) {
+      if (held.has(`${entry.repository}#${task.number}`) || claimed.has(task.number)) continue;
+      candidates.push({
+        repository: entry.repository,
+        number: task.number,
+        since: task.since.getTime(),
+        rank,
+        offers: task.offers.filter((offer) => offer.pod),
+        own: false,
+      });
+    }
+  }
+  const formation = formBatches(candidates, {
+    places: 0,
+    limit: (repository) => Math.max(0, MAX_TASKS - (reserved.get(repository) ?? 0)),
+    ...(input.seats ? { seats: input.seats } : {}),
+    ...(input.unavailable ? { unavailable: input.unavailable } : {}),
+    ...(input.warm ? { warm: input.warm } : {}),
+  });
+  return formation.batches.find((batch) => batch.key === input.key);
 }
 
 function ownerOf(repository: string): string {

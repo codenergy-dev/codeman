@@ -22292,15 +22292,16 @@ var CONDITION_NAMES = ["stages", "tasks", "min-tasks", "max-tasks"];
 function isConditionName(name) {
   return CONDITION_NAMES.includes(name);
 }
+var WARM_PODS = ["first", "in-order"];
 var PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function parseSettings(text2, source = SETTINGS_FILE) {
   const tree = parseYaml(text2);
   if (!tree.ok) return { ok: false, error: `${source}, line ${tree.line}: ${tree.error}` };
   const settings = {};
   for (const entry of tree.value.entries) {
-    const parsed = entry.key === "profiles" ? profiles(entry.value) : entry.key === "pool" ? pool(entry) : isBlockName(entry.key) ? block(entry, entry.key) : setting(entry, "setting");
+    const parsed = entry.key === "profiles" ? profiles(entry.value) : entry.key === "pool" ? pool(entry) : entry.key === "warm-pods" ? warmPods(entry) : isBlockName(entry.key) ? block(entry, entry.key) : setting(entry, "setting");
     if (!parsed.ok) return { ok: false, error: `${source}, line ${parsed.line}: ${parsed.error}` };
-    if (source !== SHARED_SETTINGS && (entry.key === "pool" || isSettingName(entry.key) && ORGANIZATION_SETTINGS.has(entry.key))) {
+    if (source !== SHARED_SETTINGS && (entry.key === "pool" || entry.key === "warm-pods" || isSettingName(entry.key) && ORGANIZATION_SETTINGS.has(entry.key))) {
       return {
         ok: false,
         error: `${source}, line ${entry.line}: \`${entry.key}\` can be set only in the organization's settings, the CODEMAN_SETTINGS variable.`
@@ -22316,6 +22317,12 @@ function pool(entry) {
   const texts = items?.flatMap((item) => item.kind === "scalar" ? [item.text] : []);
   const parsed = poolSetting(texts && texts.length === items?.length ? texts : void 0);
   return parsed.ok ? parsed : { ok: false, line, error: parsed.error };
+}
+function warmPods(entry) {
+  const { line, value } = entry;
+  const text2 = value.kind === "scalar" ? value.text : "";
+  const found = WARM_PODS.find((one) => one === text2);
+  return found ? { ok: true, value: found } : { ok: false, line, error: "`warm-pods` must be `first` or `in-order`." };
 }
 function block(entry, name) {
   const { line, value } = entry;
@@ -22473,7 +22480,7 @@ function condition(entry, name) {
 }
 function resolveLayers(layers) {
   const [own = {}] = layers;
-  const { profiles: list4 = [], pool: _pool, ...values } = merge(layers);
+  const { profiles: list4 = [], pool: _pool, "warm-pods": _warm, ...values } = merge(layers);
   const inherited = serving(
     layers.slice(1).map((settings, index2) => ({
       name: layerSource(index2 + 1),
@@ -25287,6 +25294,23 @@ var ProfileUnavailable = class extends OpenFailure {
 import { randomBytes as randomBytes2 } from "node:crypto";
 
 // src/batches.ts
+function keySeats(instances, now, options) {
+  const unavailable = (offer) => {
+    const until = offer.pod ? instances.get(offer.key)?.unavailableUntil : void 0;
+    return until && until > now ? until : void 0;
+  };
+  const seats = (offer) => {
+    const live = instances.get(offer.key) ?? { pods: 0, free: 0 };
+    if (offer.pod && unavailable(offer)) return live.free;
+    if (!offer.concurrency) return Number.POSITIVE_INFINITY;
+    const { instances: most, tasks } = offer.concurrency;
+    if (!offer.pod) return most * tasks - (options.open?.get(offer.key) ?? 0);
+    return live.free + Math.max(0, most - live.pods) * tasks;
+  };
+  if (!options.warmFirst) return { seats, unavailable };
+  const warm = (offer) => offer.pod ? instances.get(offer.key)?.free ?? 0 : 0;
+  return { seats, unavailable, warm };
+}
 function byPreference(a, b) {
   return (a.place ?? 0) - (b.place ?? 0) || b.tasks - a.tasks;
 }
@@ -25299,72 +25323,94 @@ function formBatches(candidates, options) {
   const used = /* @__PURE__ */ new Map();
   const seated = /* @__PURE__ */ new Map();
   const free = (offer) => (options.seats?.(offer) ?? Number.POSITIVE_INFINITY) - (seated.get(offer.key) ?? 0);
+  const warm = options.warm;
+  const warmFree = (offer) => offer.pod && warm ? warm(offer) - (seated.get(offer.key) ?? 0) : 0;
   let places = options.places;
   const offering = (offer, from) => ordered.filter(
     (other) => !taken.has(other) && (offer.pod || from.own && other.own) && other.offers.some((one) => one.tasks === offer.tasks && one.key === offer.key)
   );
+  const fit = (offer, candidate) => {
+    const eligible = offering(offer, candidate);
+    if (eligible.length < offer.tasks) return { why: { reason: "ready", ready: eligible.length } };
+    if (free(offer) < offer.tasks) {
+      const until = options.unavailable?.(offer);
+      return {
+        why: until ? { reason: "unavailable", until } : {
+          reason: "busy",
+          instances: offer.concurrency?.instances ?? 0,
+          free: Math.max(0, free(offer))
+        }
+      };
+    }
+    const tasks = eligible.slice(0, offer.tasks);
+    const own = tasks.filter((task) => task.own).length;
+    if (own > places) return { why: { reason: "places", places } };
+    const counts = /* @__PURE__ */ new Map();
+    for (const task of tasks) {
+      if (!task.own) counts.set(task.repository, (counts.get(task.repository) ?? 0) + 1);
+    }
+    const over = [...counts].find(
+      ([repository, count3]) => (used.get(repository) ?? 0) + count3 > options.limit(repository)
+    );
+    if (over) {
+      const [repository] = over;
+      const left = Math.max(0, options.limit(repository) - (used.get(repository) ?? 0));
+      return { why: { reason: "limit", repository, left } };
+    }
+    return { tasks, own, counts };
+  };
   const batches = [];
   for (const candidate of ordered) {
     if (taken.has(candidate)) continue;
     const offers = [...candidate.offers].sort(byPreference);
     const skipped = /* @__PURE__ */ new Map();
-    const skip = (offer, why) => skipped.set(offer.profile, { profile: offer.profile, tasks: offer.tasks, ...why });
-    for (const offer of offers) {
-      if (!offer.pod && !candidate.own) continue;
-      const eligible = offering(offer, candidate);
-      if (eligible.length < offer.tasks) {
-        skip(offer, { reason: "ready", ready: eligible.length });
+    const skip = (offer2, why) => skipped.set(offer2.profile, { profile: offer2.profile, tasks: offer2.tasks, ...why });
+    let cold;
+    const after = [];
+    let chosen;
+    for (const offer2 of offers) {
+      if (!offer2.pod && !candidate.own) continue;
+      if (cold && (offer2.place ?? 0) <= (cold.offer.place ?? 0)) continue;
+      const fitted = fit(offer2, candidate);
+      if ("why" in fitted) {
+        if (cold) after.push([offer2, fitted.why]);
+        else skip(offer2, fitted.why);
         continue;
       }
-      if (free(offer) < offer.tasks) {
-        const until = options.unavailable?.(offer);
-        skip(
-          offer,
-          until ? { reason: "unavailable", until } : {
-            reason: "busy",
-            instances: offer.concurrency?.instances ?? 0,
-            free: Math.max(0, free(offer))
-          }
-        );
+      if (warm && warmFree(offer2) < offer2.tasks && (cold || offer2.pod)) {
+        if (cold) after.push([offer2, { reason: "cold", warm: void 0 }]);
+        else cold = { offer: offer2, fitted };
         continue;
       }
-      const tasks = eligible.slice(0, offer.tasks);
-      const own = tasks.filter((task) => task.own).length;
-      if (own > places) {
-        skip(offer, { reason: "places", places });
-        continue;
-      }
-      const counts = /* @__PURE__ */ new Map();
-      for (const task of tasks) {
-        if (!task.own) counts.set(task.repository, (counts.get(task.repository) ?? 0) + 1);
-      }
-      const over = [...counts].find(
-        ([repository, count3]) => (used.get(repository) ?? 0) + count3 > options.limit(repository)
-      );
-      if (over) {
-        const [repository] = over;
-        const left = Math.max(0, options.limit(repository) - (used.get(repository) ?? 0));
-        skip(offer, { reason: "limit", repository, left });
-        continue;
-      }
-      for (const task of tasks) taken.add(task);
-      for (const [repository, count3] of counts) {
-        used.set(repository, (used.get(repository) ?? 0) + count3);
-      }
-      places -= own;
-      seated.set(offer.key, (seated.get(offer.key) ?? 0) + offer.tasks);
-      skipped.delete(offer.profile);
-      const passed = [...skipped.values()];
-      batches.push({
-        size: offer.tasks,
-        key: offer.key,
-        profile: offer.profile,
-        pod: offer.pod,
-        tasks: tasks.map(({ repository, number: number3 }) => ({ repository, number: number3 })),
-        ...passed.length > 0 ? { skipped: passed } : {}
-      });
+      chosen = { offer: offer2, fitted };
       break;
     }
+    if (cold && chosen) {
+      const profile2 = chosen.offer.profile;
+      skip(cold.offer, { reason: "cold", warm: profile2 });
+      for (const [offer2, why] of after) {
+        skip(offer2, why.reason === "cold" ? { reason: "cold", warm: profile2 } : why);
+      }
+    } else if (cold) chosen = cold;
+    if (!chosen) continue;
+    const { offer } = chosen;
+    const { tasks, own, counts } = chosen.fitted;
+    for (const task of tasks) taken.add(task);
+    for (const [repository, count3] of counts) {
+      used.set(repository, (used.get(repository) ?? 0) + count3);
+    }
+    places -= own;
+    seated.set(offer.key, (seated.get(offer.key) ?? 0) + offer.tasks);
+    skipped.delete(offer.profile);
+    const passed = [...skipped.values()];
+    batches.push({
+      size: offer.tasks,
+      key: offer.key,
+      profile: offer.profile,
+      pod: offer.pod,
+      tasks: tasks.map(({ repository, number: number3 }) => ({ repository, number: number3 })),
+      ...passed.length > 0 ? { skipped: passed } : {}
+    });
   }
   const waiting = [];
   const unserved = [];
@@ -25455,6 +25501,9 @@ async function readClaims(reader, repository) {
   const { path, query } = claimsQuery(repository);
   const documents = await reader.query(path, query);
   return documents.map((document) => ({ document, claim: parseClaim(document) }));
+}
+async function claimsOf(reader, repository, now) {
+  return (await readClaims(reader, repository)).flatMap(({ claim }) => claim && claim.expiresAt > now ? [claim] : []).sort((a, b) => a.number - b.number);
 }
 function endClaim(store, task) {
   const path = claimPath(task.repository, task.number);
@@ -25610,7 +25659,8 @@ function exchange(store, input) {
         places: Math.max(0, places - honored.length),
         limit: (other) => Math.max(0, MAX_TASKS - (reserved.get(other) ?? 0)),
         ...input.seats ? { seats: input.seats } : {},
-        ...input.unavailable ? { unavailable: input.unavailable } : {}
+        ...input.unavailable ? { unavailable: input.unavailable } : {},
+        ...input.warm ? { warm: input.warm } : {}
       });
       const formed = [];
       const named2 = [];
@@ -25723,6 +25773,53 @@ function exchange(store, input) {
     { attempts: ATTEMPTS }
   );
 }
+async function takers(store, input) {
+  const { pool: pool2, now } = input;
+  const [boardDocuments, batchDocuments] = await Promise.all([
+    store.query(LAYOUT.board(pool2.id)),
+    store.query(LAYOUT.batches(pool2.id), {
+      where: [{ field: "expiresAt", op: ">", value: now }]
+    })
+  ]);
+  const members = new Set(pool2.members);
+  const entries = boardDocuments.flatMap((document) => boardEntry(document) ?? []).filter((entry) => entry.expiresAt > now && members.has(ownerOf(entry.repository)));
+  const held = /* @__PURE__ */ new Set();
+  const reserved = /* @__PURE__ */ new Map();
+  for (const batch of batchDocuments.flatMap((document) => storedBatch(document) ?? [])) {
+    for (const member of batch.members) {
+      if (member.status === "dropped") continue;
+      held.add(`${member.repository}#${member.number}`);
+      if (member.status === "reserved") {
+        reserved.set(member.repository, (reserved.get(member.repository) ?? 0) + 1);
+      }
+    }
+  }
+  const candidates = [];
+  for (const entry of entries) {
+    const claimed = new Set(
+      (await claimsOf(store, entry.repository, now)).map((claim) => claim.number)
+    );
+    for (const [rank, task] of entry.tasks.entries()) {
+      if (held.has(`${entry.repository}#${task.number}`) || claimed.has(task.number)) continue;
+      candidates.push({
+        repository: entry.repository,
+        number: task.number,
+        since: task.since.getTime(),
+        rank,
+        offers: task.offers.filter((offer) => offer.pod),
+        own: false
+      });
+    }
+  }
+  const formation = formBatches(candidates, {
+    places: 0,
+    limit: (repository) => Math.max(0, MAX_TASKS - (reserved.get(repository) ?? 0)),
+    ...input.seats ? { seats: input.seats } : {},
+    ...input.unavailable ? { unavailable: input.unavailable } : {},
+    ...input.warm ? { warm: input.warm } : {}
+  });
+  return formation.batches.find((batch) => batch.key === input.key);
+}
 function ownerOf(repository) {
   return repository.slice(0, repository.indexOf("/"));
 }
@@ -25807,6 +25904,7 @@ function storedBatch(document) {
 // src/inference/registry.ts
 var CREATE_LEASE_MS = 5 * 6e4;
 var ATTEMPTS2 = 20;
+var POOL_HOLDER = "pool";
 var UNAVAILABLE = "unavailable: ";
 var UNAVAILABLE_MINUTES = 15;
 var PodRegistry = class {
@@ -25859,7 +25957,10 @@ var PodRegistry = class {
         }
         if (serving2) {
           const seats = serving2.seats.includes(holder) ? serving2.seats : [...serving2.seats, holder];
-          const leases = [...serving2.leases.filter((one) => one.holder !== holder), lease];
+          const leases = [
+            ...serving2.leases.filter((one) => one.holder !== holder && one.holder !== POOL_HOLDER),
+            lease
+          ];
           tx.write({
             op: "set",
             path: this.#path(serving2.nonce),
@@ -25945,10 +26046,14 @@ var PodRegistry = class {
   /**
    * The task leaves the pod: its lease becomes a keep lease until `keepUntil`, or ends; with
    * `onlyKeep`, only a keep lease ends, never a run's. With `abandon`, no task joins the pod any
-   * more. When no unexpired lease remains, the pod ends, and the caller terminates it.
+   * more. When no unexpired lease remains, the pod ends, and the caller terminates it; unless
+   * `poolKeepUntil` hands a serving pod over to the pool's ready tasks, with a pool keep lease
+   * until then (decision 1 of the plan for keeping pods only for runs that will use them).
    */
   async leave(nonce, holder, options = {}) {
+    let handedOver = false;
     const { pod, change } = await this.change(nonce, (current, now) => {
+      handedOver = false;
       const mine = current.leases.find((one) => one.holder === holder);
       let leases = current.leases;
       if (!options.onlyKeep || mine?.kind === "keep") {
@@ -25958,6 +26063,16 @@ var PodRegistry = class {
         }
       }
       if (current.status !== "creating" && heldBy(leases, now).length === 0) {
+        if (current.status === "serving" && options.poolKeepUntil) {
+          handedOver = true;
+          const kept = {
+            holder: POOL_HOLDER,
+            run: mine?.run ?? "",
+            kind: "keep",
+            until: options.poolKeepUntil
+          };
+          return { leases: [...leases.filter((one) => one.holder !== POOL_HOLDER), kept] };
+        }
         return { leases, end: "no run uses it and no task keeps it" };
       }
       return {
@@ -25967,9 +26082,15 @@ var PodRegistry = class {
     });
     return {
       ended: change?.end !== void 0,
+      handedOver: handedOver && change !== void 0,
       holders: pod?.live ? heldBy(pod.leases, this.#now()) : [],
       pod
     };
+  }
+  /** A pod of the registry, live or not; undefined when it has no document. */
+  async pod(nonce) {
+    const document = await this.#store.get(this.#path(nonce));
+    return document ? registered(document) : void 0;
   }
   /** Ends the pod, such as one that did not serve its model: no task holds it any more. */
   async end(nonce, reason) {
@@ -25989,7 +26110,9 @@ var PodRegistry = class {
    * The live pods of each batch key, of every account, and their free seats (decision 5 of the
    * plan for limiting concurrent instances of a profile): what `select` holds tasks back by; and
    * the keys whose provider had no room lately (decision 4 of the plan for falling back to the
-   * next profile). A read, not a claim: `open-key` checks again.
+   * next profile). A pod whose leases all expired counts for nothing: the next `open-key`'s
+   * sweep ends it (decision 4 of the plan for keeping pods only for runs that will use them). A
+   * read, not a claim: `open-key` checks again.
    */
   async instances() {
     const now = this.#now();
@@ -26005,9 +26128,16 @@ var PodRegistry = class {
     };
     for (const pod of await this.live()) {
       if (pod.key === void 0 || !holds(pod, now)) continue;
+      if (pod.status !== "creating" && heldBy(pod.leases, now).length === 0) continue;
       const free = pod.status === "abandoned" ? 0 : seatsLeft(pod, pod.batch ? await batchOf(pod.batch) : void 0, now);
       const before = counted2.get(pod.key) ?? { pods: 0, free: 0 };
-      counted2.set(pod.key, { ...before, pods: before.pods + 1, free: before.free + free });
+      const warmPods2 = [...before.warmPods ?? [], ...free > 0 && pod.pod ? [pod.pod] : []];
+      counted2.set(pod.key, {
+        ...before,
+        pods: before.pods + 1,
+        free: before.free + free,
+        ...warmPods2.length > 0 ? { warmPods: warmPods2 } : {}
+      });
     }
     const since = new Date(now.getTime() - UNAVAILABLE_MINUTES * 6e4);
     const ended3 = await this.#store.query(LAYOUT.pods(this.#pool), {
@@ -27307,7 +27437,7 @@ function tokens(usage) {
 }
 async function releasePod(host, registry, text2, log, options) {
   const handle = parseHandle(text2);
-  if (handle.mode !== "pod") return [];
+  if (handle.mode !== "pod") return { pods: [] };
   const { gateway } = options;
   if (handle.shared && gateway) {
     await callGateway(
@@ -27321,22 +27451,53 @@ async function releasePod(host, registry, text2, log, options) {
       }
     ).catch(() => void 0);
   }
-  const left = await registry.leave(handle.nonce, handle.holder, { onlyKeep: true });
+  const takers2 = await handOverTo(registry, handle, log, options);
+  const poolKeepUntil = takers2 ? new Date((options.now?.() ?? /* @__PURE__ */ new Date()).getTime() + KEPT_IDLE_MINUTES * 6e4) : void 0;
+  const left = await registry.leave(handle.nonce, handle.holder, { onlyKeep: true, poolKeepUntil });
+  if (left.handedOver && takers2) {
+    const batch = takers2.profile === void 0 ? "the top-level settings" : `profile \`${takers2.profile}\``;
+    log.info(
+      `Handed pod ${handle.podId} to ${takers2.tasks.join(", ")} of ${batch}: their batch takes it now. The pool keeps it for ${KEPT_IDLE_MINUTES} minutes at most, a time no task counts.`
+    );
+    return { pods: [], handedOver: takers2 };
+  }
   if (!left.ended) {
     log.info(
       left.holders.length > 0 ? `Released pod ${handle.podId} for this task; it stays for ${tasksOn(left.holders)}.` : `Pod ${handle.podId} had already left the pod registry.`
     );
-    return [];
+    return { pods: [] };
   }
   const now = options.now?.() ?? /* @__PURE__ */ new Date();
   const billed = await billedFromHandle(host, handle, now);
-  return [
-    await terminatePod(host, handle.podId, void 0, {
-      reason: "the task does not go on to another run now, and no other task uses or keeps it",
-      log,
-      life: lifeOf(handle, options.provider, now, billed)
-    })
-  ];
+  const none = options.takers ? ", no other task uses or keeps it, and no ready task takes it" : ", and no other task uses or keeps it";
+  return {
+    pods: [
+      await terminatePod(host, handle.podId, void 0, {
+        reason: `the task does not go on to another run now${none}`,
+        log,
+        life: lifeOf(handle, options.provider, now, billed)
+      })
+    ]
+  };
+}
+async function handOverTo(registry, handle, log, options) {
+  const { takers: takers2 } = options;
+  if (!takers2) return void 0;
+  try {
+    const pod = await registry.pod(handle.nonce);
+    if (!pod?.live || pod.status !== "serving") return void 0;
+    const others = pod.leases.filter(
+      (one) => !(one.holder === handle.holder && one.kind === "keep")
+    );
+    if (heldBy(others, options.now?.() ?? /* @__PURE__ */ new Date()).length > 0) return void 0;
+    const found = await takers2(pod);
+    return found && found.tasks.length > 0 ? found : void 0;
+  } catch (error3) {
+    log.warning(
+      `Could not read whether a ready task takes pod ${handle.podId} (${error3 instanceof Error ? error3.message : error3}): it is released as before.`
+    );
+    return void 0;
+  }
 }
 function parseHandle(text2) {
   const handle = JSON.parse(text2);
@@ -27498,7 +27659,8 @@ function inferenceChoice(settings, record, options = {}) {
     ...podPlacement(settings),
     ...podFitMargin(settings),
     ...options.parallel === void 0 ? {} : { parallel: options.parallel },
-    ...options.batch === void 0 ? {} : { batch: options.batch }
+    ...options.batch === void 0 ? {} : { batch: options.batch },
+    ...options.warmPods === "in-order" ? { warmPods: "in-order" } : {}
   };
 }
 function podPlacement(settings) {
@@ -27564,6 +27726,9 @@ function parseInferenceChoice(text2) {
     if (!Number.isInteger(fitMargin) || fitMargin < 0 || fitMargin > most) {
       throw new Error("The inference input is not a valid choice.");
     }
+  }
+  if (onPod(choice) && choice.warmPods !== void 0 && choice.warmPods !== "in-order") {
+    throw new Error("The inference input is not a valid choice.");
   }
   if (onPod(choice) && choice.parallel !== void 0) {
     const { parallel } = choice;
@@ -39338,10 +39503,15 @@ async function release(services) {
   const { runtime: runtime2 } = services;
   const task = positiveNumber(runtime2, "task");
   let failure;
+  let handedOver = false;
   try {
-    await releaseKeptPod(services);
+    handedOver = await releaseKeptPod(services);
   } catch (error3) {
     failure = error3;
+  }
+  runtime2.output("handed-over", String(handedOver));
+  if (handedOver) {
+    runtime2.info("The next run starts now, and its select forms the batch that takes the pod.");
   }
   const ended3 = await endClaim(services.store(), {
     repository: repositoryName(runtime2.repository),
@@ -39366,29 +39536,57 @@ async function releaseKeptPod(services) {
   const choice = parseInferenceChoice(runtime2.input("inference"));
   if (!onPod(choice)) {
     runtime2.info("No pod to release: the run had none.");
-    return;
+    return false;
   }
   if (runtime2.input("kept-pod") === "") {
     runtime2.info("No pod to release: close-key kept none.");
-    return;
+    return false;
   }
   if (runtime2.input("continues") === "true") {
     runtime2.info("No pod to release: the task goes on to another run, which the pod is kept for.");
-    return;
+    return false;
   }
   const account = gpuAccount(runtime2, accountOf(choice.provider));
   const gpu = gpuProvider(accountOf(choice.provider), account);
   if (!gpu.pods) throw new Error(`${gpu.name} has no pods.`);
   const handle = runtime2.input("handle", { required: true });
   const pool2 = choicePool(choice, runtime2.repository.owner);
-  const registry = new PodRegistry(services.store(), pool2.id);
-  const pods = await releasePod(gpu.pods, registry, handle, runtime2, {
+  const store = services.store();
+  const registry = new PodRegistry(store, pool2.id);
+  const released2 = await releasePod(gpu.pods, registry, handle, runtime2, {
     provider: gpu.name,
-    gateway: { accountKey: account.key }
+    gateway: { accountKey: account.key },
+    takers: (pod) => podTakers(store, registry, {
+      pool: pool2,
+      key: pod.key ?? choice.concurrency?.key,
+      warmFirst: choice.warmPods !== "in-order"
+    })
   });
   const ledger = services.ledger("release-pod", pool2);
-  ledger.release(ledgerRun(runtime2), pods);
+  ledger.release(ledgerRun(runtime2), released2.pods);
   await ledger.flush(runtime2);
+  return released2.handedOver !== void 0;
+}
+async function podTakers(store, registry, input) {
+  const { key } = input;
+  if (key === void 0) return void 0;
+  const now = input.now ?? /* @__PURE__ */ new Date();
+  const { seats, unavailable, warm } = keySeats(await registry.instances(), now, {
+    warmFirst: input.warmFirst
+  });
+  const batch = await takers(store, {
+    pool: input.pool,
+    key,
+    now,
+    seats,
+    unavailable,
+    ...warm ? { warm } : {}
+  });
+  if (!batch) return void 0;
+  return {
+    tasks: batch.tasks.map((task) => `${task.repository}#${task.number}`),
+    profile: batch.profile
+  };
 }
 
 // src/steps/select.ts
@@ -39625,18 +39823,11 @@ async function selectTasks(services, written) {
     own.flatMap((task) => task.offers.filter((offer) => !offer.pod).map((offer) => offer.key)),
     runtime2
   );
-  const unavailable = (offer) => {
-    const until = offer.pod ? pods.get(offer.key)?.unavailableUntil : void 0;
-    return until && until > now ? until : void 0;
-  };
-  const seats = (offer) => {
-    const busy = pods.get(offer.key) ?? { pods: 0, free: 0 };
-    if (offer.pod && unavailable(offer)) return busy.free;
-    if (!offer.concurrency) return Number.POSITIVE_INFINITY;
-    const { instances, tasks: tasks2 } = offer.concurrency;
-    if (!offer.pod) return instances * tasks2 - (open3.get(offer.key) ?? 0);
-    return busy.free + Math.max(0, instances - busy.pods) * tasks2;
-  };
+  const warmPods2 = shared.value["warm-pods"] ?? "first";
+  const { seats, unavailable, warm } = keySeats(pods, now, {
+    open: open3,
+    warmFirst: warmPods2 === "first"
+  });
   const claimUntil = (number3, started) => {
     const work = ready.find((one) => one.task.number === number3);
     let minutes = work?.agentJobMinutes ?? MAX_JOB_MINUTES;
@@ -39662,7 +39853,8 @@ async function selectTasks(services, written) {
     wanted: candidates.flatMap((candidate) => candidate.pending ? [candidate.number] : []),
     claimUntil,
     seats,
-    unavailable
+    unavailable,
+    ...warm ? { warm } : {}
   });
   written.push(...board.others, ...[...board.honored, ...board.formed].map((one) => one.number));
   for (const claim of board.claimed) {
@@ -39686,7 +39878,9 @@ async function selectTasks(services, written) {
         `Formed batch ${batch.id}: ${batch.size} task(s) for profile \`${batch.profile ?? ""}\`, ${batch.tasks.map((task) => `${task.repository}#${task.number}`).join(", ")}.`
       );
     }
-    for (const line of skippedLines(batch)) runtime2.info(line);
+    for (const line of skippedLines(batch, (key) => pods.get(key)?.warmPods ?? [])) {
+      runtime2.info(line);
+    }
   }
   const starting = [];
   for (const started of [...board.honored, ...board.formed]) {
@@ -39916,7 +40110,7 @@ async function selectTasks(services, written) {
   );
   for (const one of picked) await one.start();
   const runOf = (one) => ledgerRunId(runtime2.run.id, runtime2.run.attempt, one.number);
-  const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool2));
+  const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool2, warmPods2));
   runtime2.output("tasks", JSON.stringify(outputs));
   const [first] = outputs;
   const [firstPicked] = picked;
@@ -39951,14 +40145,15 @@ function handled(work) {
     )
   };
 }
-function taskOutputs(task, run2, pool2) {
+function taskOutputs(task, run2, pool2, warmPods2) {
   const choice = inferenceChoice(task.settings, task.record, {
     profile: task.profile,
     accounts: task.accounts,
     parallel: task.parallel,
     pool: pool2,
     batch: task.batch,
-    key: task.key
+    key: task.key,
+    warmPods: warmPods2
   });
   return {
     task: String(task.number),
@@ -40046,13 +40241,23 @@ async function warnUnprotected(runtime2, workflows, ignore) {
     );
   }
 }
-function skippedLines(batch) {
+function skippedLines(batch, warmPods2 = () => []) {
   const [first] = batch.tasks;
   if (!first) return [];
-  return (batch.skipped ?? []).map((skipped) => {
-    const named2 = skipped.profile === void 0 ? "the top-level settings" : `profile \`${skipped.profile}\``;
-    return `${first.repository}#${first.number} skipped ${named2} at ${skipped.tasks} task(s): ${skipReason(skipped)}.`;
-  });
+  const named2 = (profile2) => profile2 === void 0 ? "the top-level settings" : `profile \`${profile2}\``;
+  const task = `${first.repository}#${first.number}`;
+  const lines = (batch.skipped ?? []).map(
+    (skipped) => `${task} skipped ${named2(skipped.profile)} at ${skipped.tasks} task(s): ${skipReason(skipped)}.`
+  );
+  const cold = batch.skipped?.find((skipped) => skipped.reason === "cold");
+  if (cold) {
+    const pods = warmPods2(batch.key);
+    const pod = pods.length > 0 ? `warm pod ${pods.join(" or ")}` : "warm pod";
+    lines.push(
+      `${task} chose the ${pod} of ${named2(batch.profile)} rather than creating one for ${named2(cold.profile)}.`
+    );
+  }
+  return lines;
 }
 function skipReason(skipped) {
   switch (skipped.reason) {
@@ -40066,6 +40271,8 @@ function skipReason(skipped) {
       return `this run has ${skipped.places} place(s) left (\`max-tasks\`)`;
     case "limit":
       return `${skipped.repository} may take ${skipped.left} more task(s) in batches now`;
+    case "cold":
+      return `${skipped.warm === void 0 ? "the top-level settings have" : `profile \`${skipped.warm}\` has`} a warm pod with a free seat, which comes before a new pod (\`warm-pods\`)`;
   }
 }
 

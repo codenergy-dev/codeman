@@ -12,8 +12,9 @@ import {
   type OwnTask,
   RESERVATION_TTL_MS,
   readBatch,
+  takers,
 } from "./board.ts";
-import { claimsOf, endClaim } from "./claims.ts";
+import { claimFields, claimPath, claimsOf, endClaim } from "./claims.ts";
 import type { RepositoryRef } from "./platform/types.ts";
 import { select } from "./steps/select.ts";
 import { LAYOUT } from "./store/layout.ts";
@@ -580,4 +581,117 @@ test("select: a `pool` without the organization stops the run before any task", 
     /must include the organization itself, `org-a`/,
   );
   assert.deepEqual(a.botComments(1), []);
+});
+
+test("the takers of a pod's key: the board's ready tasks that a batch on that key takes now", async () => {
+  const store = new MemoryStore();
+  const solo: Offer = {
+    tasks: 1,
+    profile: "solo",
+    place: 0,
+    key: "k1",
+    pod: true,
+    concurrency: { instances: 1, tasks: 1 },
+  };
+  const other: Offer = { ...solo, profile: "other", key: "k2" };
+  // a/x's #1 and #2 wait for k1's one busy seat; b/y's #7 for k2's.
+  await exchange(store, {
+    pool,
+    repository: "a/x",
+    run: { id: "100", attempt: 1 },
+    now: at(0),
+    own: own([1, 2], [solo]),
+    places: 4,
+    seats: () => 0,
+  });
+  await exchange(store, {
+    pool,
+    repository: "b/y",
+    run: { id: "101", attempt: 1 },
+    now: at(1),
+    own: own([7], [other]),
+    places: 4,
+    seats: () => 0,
+  });
+  assert.deepEqual(await listed(store, "a/x"), [1, 2]);
+  // The released pod's seat is free again: the oldest of a/x's tasks takes it.
+  const seats = (offer: Offer) => (offer.key === "k1" ? 1 : 0);
+  const batch = await takers(store, { pool, key: "k1", now: at(2), seats });
+  assert.deepEqual(batch?.tasks, [{ repository: "a/x", number: 1 }]);
+  assert.equal(batch?.profile, "solo");
+  // No ready task on another key takes it.
+  assert.equal(await takers(store, { pool, key: "k3", now: at(2), seats: () => 1 }), undefined);
+  // A key with no free seat forms nothing.
+  assert.equal(await takers(store, { pool, key: "k1", now: at(2), seats: () => 0 }), undefined);
+  // A task that is claimed is no taker: another run works on it.
+  for (const number of [1, 2]) {
+    await store.write([
+      {
+        op: "set",
+        path: claimPath("a/x", number),
+        fields: claimFields({
+          repository: "a/x",
+          number,
+          workflowRun: "102",
+          attempt: 1,
+          claimedAt: at(2),
+          expiresAt: at(60),
+          wanted: false,
+        }),
+      },
+    ]);
+  }
+  assert.equal(await takers(store, { pool, key: "k1", now: at(3), seats }), undefined);
+  // An expired claim holds nothing.
+  assert.deepEqual((await takers(store, { pool, key: "k1", now: at(61), seats }))?.tasks, [
+    { repository: "a/x", number: 1 },
+  ]);
+  // A member outside the pool's members that agree is not read.
+  assert.deepEqual(
+    (
+      await takers(store, {
+        pool: { id: pool.id, members: ["b"] },
+        key: "k2",
+        now: at(3),
+        seats: () => 1,
+      })
+    )?.tasks,
+    [{ repository: "b/y", number: 7 }],
+  );
+  assert.equal(
+    await takers(store, {
+      pool: { id: pool.id, members: ["b"] },
+      key: "k1",
+      now: at(61),
+      seats,
+    }),
+    undefined,
+  );
+});
+
+test("the takers leave out tasks that an unexpired batch holds, and prefer a warm pod", async () => {
+  const store = new MemoryStore();
+  const pair: Offer = { ...four, tasks: 2, profile: "pair", key: "kp", place: 0 };
+  // a/x's #1 and #2 are reserved by b/y's batch.
+  await run(store, "a/x", own([1, 2], [pair]), at(0), { places: 0 });
+  await run(store, "b/y", own([], [pair]), at(1));
+  assert.equal(await takers(store, { pool, key: "kp", now: at(2), seats: () => 2 }), undefined);
+  // A task that prefers a profile with a new pod comes to the warm pod of a later one.
+  const cold: Offer = { tasks: 1, profile: "cold", place: 0, key: "kc", pod: true };
+  const warm: Offer = { tasks: 1, profile: "warm", place: 1, key: "kw", pod: true };
+  await exchange(store, {
+    pool,
+    repository: "b/y",
+    run: { id: "300", attempt: 1 },
+    now: at(3),
+    own: own([9], [cold, warm]),
+    places: 0,
+  });
+  const options = { pool, now: at(4), seats: () => 1 };
+  assert.equal(await takers(store, { ...options, key: "kw" }), undefined);
+  assert.deepEqual(
+    (await takers(store, { ...options, key: "kw", warm: (offer) => (offer.key === "kw" ? 1 : 0) }))
+      ?.tasks,
+    [{ repository: "b/y", number: 9 }],
+  );
 });

@@ -37,7 +37,7 @@ releaseChecks/{key}                          release checks that passed
 | `organizations/{owner}/events/…` | `select` and the [key jobs](../glossary.md#key-jobs) | No job: they are an audit | Kept |
 | `organizations/{owner}/claims/{owner%2Fname#number}` | `select`, in its transaction with the board and batches; `release-pod`, which deletes its own run's | The repository's `select`s | Deleted by `release-pod`, by the `select` that fails after writing it, or by the next `select` once expired |
 | `organizations/{owner}/pods`, `contexts`, `endpoints` | No job any more | The budgets, for the older pods' untracked time | History from before pools ([upgrading](../installation/upgrading.md#gpu-batches-across-repositories)) |
-| `pools/{pool}/pods/{nonce}` | `open-key` (claim, register, sweep), `close-key` and `release-pod` (leave), and the job that terminates the pod (untracked time) | `open-key`; the budgets, for untracked time | Kept, `live: false` once ended |
+| `pools/{pool}/pods/{nonce}` | `open-key` (claim, register, sweep), `close-key` and `release-pod` (leave, hand over), and the job that terminates the pod (untracked time) | `open-key`; `select` and `release-pod`, for the free seats; the budgets, for untracked time | Kept, `live: false` once ended |
 | `pools/{pool}/board/{owner%2Fname}` | `select`, which rewrites its repository's snapshot whole | The pool's `select`s | Read until `expiresAt`, 25 hours later |
 | `pools/{pool}/batches/{run}-{attempt}-{n}` | `select` | `select`; `open-key`, for a pod's room | Read until `expiresAt`, 30 minutes after it forms; kept as history |
 | `pools/{pool}/endpoints/{endpoint}/runs/…` | `close-key` | `close-key`, for the split | Kept |
@@ -116,7 +116,7 @@ Only a refresh of an OpenRouter run's cost from its key writes `expired`. Other 
 | `status` | `creating`, `serving`, `abandoned` or `ended` |
 | `live` | Whether the registry holds it: until it ends |
 | `claimedAt`, `claimedBy`, `creatingUntil` | The creation lease |
-| `leases` | Each with `holder` (`owner/name#task`), `run`, `kind` (`run` or `keep`) and `until` |
+| `leases` | Each with `holder` (`owner/name#task`, or `pool` for a [pool keep lease](../inference/pods.md#leases)), `run`, `kind` (`run` or `keep`) and `until` |
 | `seats` | The holders, by [seat](../glossary.md#seat) |
 | `resolution` | What the pod runs and the release policy's check of it, written with the creation lease; see [below](#resolution). Absent from older pods |
 | `pod`, `createdAt`, `pricePerSecond` | Once the pod exists |

@@ -86,7 +86,7 @@ When a task moved, its own `next-run` job, the last of `codeman-task.yml`, start
 | Got no key because its provider had no room for a pod (`profile-unavailable`) | Yes | The next run's `select` sets the profile aside and serves it with the next ([fallback](../settings/profiles.md#fallback)). |
 | Waits for more ready tasks | No | No run moves it until there are enough. |
 
-- A task that moved nothing starts no other run, unless its claim is `wanted` ([claims](#claims)). The loop is bounded by the budgets, `max-runs` and the states: tasks that are blocked, done or awaiting an answer never start a run.
+- A task that moved nothing starts no other run, unless its claim is `wanted` ([claims](#claims)), or `release-pod` handed its pod over to ready tasks: then the next run's `select` forms their batch ([handing a pod over](batches.md#handing-a-pod-over)). The loop is bounded by the budgets, `max-runs` and the states: tasks that are blocked, done or awaiting an answer never start a run.
 - `next-run` logs "A run already waits for select" when `codeman-select` has a pending job: GitHub replaces it with the one this dispatch starts, which reads the same state.
 
 ## Jobs
@@ -150,7 +150,7 @@ Jobs that do not apply to a task are skipped:
 
 - a task that only records answers or accepts workflows skips `open-key`, `agent` and `close-key`, and goes straight to `apply`;
 - `release-pod` always runs, but releases a pod only after a run whose task kept one; see [self-hosted inference](../inference/self-hosted.md);
-- `next-run` runs only when the task moved, or its claim was `wanted`.
+- `next-run` runs only when the task moved, its claim was `wanted`, or its pod was handed over.
 
 ### What each job does
 
@@ -163,8 +163,8 @@ Jobs that do not apply to a task are skipped:
 | `agent` | `open-key` opened the run's access | Runs the harness on a copy of the checkout, and uploads what it changed as an artifact, even when the agent fails or runs out of time. For a Serverless run, also runs the gateway, outside the sandbox. See [the agent](agent.md). |
 | `close-key` | `open-key` created a key or a gateway run, whatever happened after | Ends the run's access: disables the key, or ends the run on its gateway. Reads what the run spent, and records it in the ledger with what the providers say now of the task's earlier runs. For Serverless, splits the worker's time with the runs that shared it. Reports the task's spend from the ledger. Keeps the pod for the next run on its settings (a keep lease) or leaves it, and terminates it when no other task uses or keeps it. |
 | `apply` | Always, once the jobs before it end | Validates the agent's result and writes it to its own task: commits, pull request, labels, run and status comments, spend. When the action is `record`, it applies the maintainers' answers instead; when it is `accept`, it moves the accepted workflows. Says whether the task goes on to another agent run (`continues`), and whether it moved (`chain`). |
-| `release-pod` | Always, once the jobs before it end | When `close-key` kept a pod, and the task does not go on to another run now or `apply` failed, ends the task's keep lease on that pod, and terminates the pod when no other task uses or keeps it. Then ends this run's [claim](#claims) on the task, and says whether another run wanted it (`wanted`). |
-| `next-run` | `apply` says the task moved, or `release-pod` that its claim was wanted | Starts another run, after `release-pod`. Logs when a run already waits for `select`. |
+| `release-pod` | Always, once the jobs before it end | When `close-key` kept a pod, and the task does not go on to another run now or `apply` failed, ends the task's keep lease on that pod. When no other task uses or keeps it, hands it over to the pool's ready tasks that a batch on its key takes now ([handing a pod over](batches.md#handing-a-pod-over)), or terminates it. Then ends this run's [claim](#claims) on the task, and says whether another run wanted it (`wanted`), and whether it handed the pod over (`handed-over`). |
+| `next-run` | `apply` says the task moved, or `release-pod` that its claim was wanted or that it handed the pod over | Starts another run, after `release-pod`. Logs when a run already waits for `select`. |
 
 `select`'s actions are `plan`, `route`, `implement` (with its routed stage), `record` and `accept`, or `none` when nothing can move.
 
@@ -204,6 +204,7 @@ A task's jobs pass their outputs to each other as one workflow's jobs do. GitHub
 | `continues` output | `apply` | `release-pod` |
 | `chain` output | `apply` | `next-run` |
 | `wanted` output | `release-pod` | `next-run` |
+| `handed-over` output | `release-pod` | `next-run` |
 
 The artifacts are kept for one day.
 

@@ -514,7 +514,17 @@ export type SettingsLayer = PartialSettings & {
    * organization's settings set it (decision 8 of the plan for GPU batches across repositories).
    */
   pool?: readonly string[] | undefined;
+  /**
+   * Whether a later profile's warm pod comes before a new pod of an earlier profile (`first`, the
+   * default) or the profiles' order holds (`in-order`); only the organization's settings set it
+   * (decision 2 of the plan for keeping pods only for runs that will use them).
+   */
+  "warm-pods"?: WarmPods | undefined;
 };
+
+/** The values of `warm-pods`, its default first. */
+export const WARM_PODS = ["first", "in-order"] as const;
+export type WarmPods = (typeof WARM_PODS)[number];
 
 const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -534,13 +544,17 @@ export function parseSettings(text: string, source = SETTINGS_FILE): Parsed<Sett
         ? profiles(entry.value)
         : entry.key === "pool"
           ? pool(entry)
-          : isBlockName(entry.key)
-            ? block(entry, entry.key)
-            : setting(entry, "setting");
+          : entry.key === "warm-pods"
+            ? warmPods(entry)
+            : isBlockName(entry.key)
+              ? block(entry, entry.key)
+              : setting(entry, "setting");
     if (!parsed.ok) return { ok: false, error: `${source}, line ${parsed.line}: ${parsed.error}` };
     if (
       source !== SHARED_SETTINGS &&
-      (entry.key === "pool" || (isSettingName(entry.key) && ORGANIZATION_SETTINGS.has(entry.key)))
+      (entry.key === "pool" ||
+        entry.key === "warm-pods" ||
+        (isSettingName(entry.key) && ORGANIZATION_SETTINGS.has(entry.key)))
     ) {
       return {
         ok: false,
@@ -559,6 +573,16 @@ function pool(entry: YamlEntry): Read<string[]> {
   const texts = items?.flatMap((item) => (item.kind === "scalar" ? [item.text] : []));
   const parsed = poolSetting(texts && texts.length === items?.length ? texts : undefined);
   return parsed.ok ? parsed : { ok: false, line, error: parsed.error };
+}
+
+/** `warm-pods`: `first` or `in-order`. */
+function warmPods(entry: YamlEntry): Read<WarmPods> {
+  const { line, value } = entry;
+  const text = value.kind === "scalar" ? value.text : "";
+  const found = WARM_PODS.find((one) => one === text);
+  return found
+    ? { ok: true, value: found }
+    : { ok: false, line, error: "`warm-pods` must be `first` or `in-order`." };
 }
 
 /** A parse result whose error names the line it is on. */
@@ -796,7 +820,7 @@ interface Resolved {
  */
 function resolveLayers(layers: readonly SettingsLayer[]): Parsed<Resolved> {
   const [own = {}] = layers;
-  const { profiles: list = [], pool: _pool, ...values } = merge(layers);
+  const { profiles: list = [], pool: _pool, "warm-pods": _warm, ...values } = merge(layers);
   // The top level, as the layers the task's commands inherit set it; a task's model fills it only
   // when none of them sets one.
   const inherited = serving(

@@ -33,7 +33,13 @@ import { ENGINE_RELEASES, IMAGES_BEFORE_SALAD } from "./images.ts";
 import { IMAGES_WITHOUT_OLLAMA_SETTINGS, ollama, SINGLE_RUN_IMAGES } from "./ollama.ts";
 import type { OllamaModels } from "./ollama-registry.ts";
 import { ConcurrencyReached, OpenFailure, ProfileUnavailable } from "./provider.ts";
-import { CREATE_LEASE_MS, PodRegistry, UNAVAILABLE_MINUTES } from "./registry.ts";
+import {
+  CREATE_LEASE_MS,
+  POOL_HOLDER,
+  PodRegistry,
+  type RegisteredPod,
+  UNAVAILABLE_MINUTES,
+} from "./registry.ts";
 import {
   ALLOCATION_MINUTES,
   accountFingerprint,
@@ -45,6 +51,7 @@ import {
   type PodHandle,
   PodInference,
   type PodSettings,
+  type PodTakers,
   podCapacity,
   podSettingsKey,
   podVllm,
@@ -131,12 +138,19 @@ function setup(
     return { provider, opened, handle: JSON.parse(opened.handle) as PodHandle, runtime };
   };
   const registry = new PodRegistry(store, "o", () => now);
-  const release = (handle: string, runtime = new FakeRuntime()) =>
+  const handOver = (
+    handle: string,
+    runtime = new FakeRuntime(),
+    takers?: (pod: RegisteredPod) => Promise<PodTakers | undefined>,
+  ) =>
     releasePod(gpu.pods, registry, handle, runtime, {
       provider: gpu.name,
       now: () => now,
       gateway: { accountKey: "account-key", fetch: gateways.fetch },
+      ...(takers ? { takers } : {}),
     });
+  const release = async (handle: string, runtime = new FakeRuntime()) =>
+    (await handOver(handle, runtime)).pods;
   return {
     gpu,
     gateways,
@@ -146,6 +160,7 @@ function setup(
     make,
     open,
     release,
+    handOver,
     now: () => now,
     advance: (ms: number) => {
       now = new Date(now.getTime() + ms);
@@ -2481,4 +2496,88 @@ test("an Ollama pod that the estimate allows, or cannot read, is created as befo
   const before = setup({ real: true, image: ONE_RUN_IMAGE, ollamaModels: qwenRegistry() });
   await before.open("7", "300", { model: "qwen2.5:0.5b" });
   assert.equal(before.gpu.created.length, 1);
+});
+
+test("a release that would end the pod hands it over to the ready tasks a batch on its key takes", async () => {
+  const { gpu, gateways, registry, open, handOver, advance } = setup({
+    real: true,
+    image: SHARED_IMAGE,
+  });
+  const a = await open("7", "300");
+  advance(10 * 60_000);
+  await a.provider.close(a.opened.handle, new FakeRuntime());
+  advance(60_000);
+  let asked: RegisteredPod | undefined;
+  const runtime = new FakeRuntime();
+  const released = await handOver(a.opened.handle, runtime, async (pod) => {
+    asked = pod;
+    return { tasks: ["o/s#8"], profile: "solo" };
+  });
+  assert.deepEqual(released, { pods: [], handedOver: { tasks: ["o/s#8"], profile: "solo" } });
+  assert.equal(asked?.pod, "pod1");
+  assert.match(
+    runtime.logged("info").join("\n"),
+    /Handed pod pod1 to o\/s#8 of profile `solo`: their batch takes it now\. The pool keeps it for 15 minutes at most, a time no task counts\./,
+  );
+  assert.ok(gpu.live.has("pod1"));
+  const [pod] = await registry.live();
+  assert.deepEqual(
+    pod?.leases.map((lease) => [lease.holder, lease.kind, lease.until.toISOString()]),
+    [[POOL_HOLDER, "keep", "2026-10-03T12:26:00.000Z"]],
+  );
+  // The gateway gives the kept time to no task: the task was released on it first.
+  assert.ok(
+    gateways.calls.some((call) => call.endsWith(" /admin/release")),
+    "released on the gateway",
+  );
+  // The taker joins the pod, and drops the pool's lease.
+  const b = await open("8", "301", {}, { owner: "o", name: "s" });
+  assert.equal(b.handle.podId, "pod1");
+  assert.deepEqual(
+    (await registry.live())[0]?.leases.map((lease) => lease.holder),
+    ["o/s#8"],
+  );
+});
+
+test("a release hands no pod over when none takes it, nor when another task still holds it", async () => {
+  const { gpu, open, handOver, advance } = setup({ real: true, image: SHARED_IMAGE });
+  const a = await open("7", "300");
+  const b = await open("8", "300");
+  advance(10 * 60_000);
+  await a.provider.close(a.opened.handle, new FakeRuntime());
+  await b.provider.close(b.opened.handle, new FakeRuntime());
+  let asked = 0;
+  const takers = async () => {
+    asked++;
+    return undefined;
+  };
+  // Task 8 still keeps it: no taker is looked for.
+  assert.deepEqual(await handOver(a.opened.handle, new FakeRuntime(), takers), { pods: [] });
+  assert.equal(asked, 0);
+  // The last release looks, finds none, and terminates it.
+  const runtime = new FakeRuntime();
+  const released = await handOver(b.opened.handle, runtime, takers);
+  assert.equal(asked, 1);
+  assert.equal(
+    released.pods[0]?.reason,
+    "the task does not go on to another run now, no other task uses or keeps it, and no ready task takes it",
+  );
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+});
+
+test("a release whose takers cannot be read ends the pod as before, with a warning", async () => {
+  const { gpu, open, handOver, advance } = setup();
+  const a = await open("7", "300");
+  advance(10 * 60_000);
+  await a.provider.close(a.opened.handle, new FakeRuntime());
+  const runtime = new FakeRuntime();
+  const released = await handOver(a.opened.handle, runtime, async () => {
+    throw new Error("the board is down");
+  });
+  assert.equal(released.pods.length, 1);
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  assert.match(
+    runtime.logged("warning").join("\n"),
+    /Could not read whether a ready task takes pod pod1 \(the board is down\): it is released as before\./,
+  );
 });

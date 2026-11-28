@@ -1,7 +1,7 @@
 ---
-status: pending
+status: in progress
 created_at: 2026-11-27T15:35:00-03:00
-updated_at: 2026-11-27T17:10:00-03:00
+updated_at: 2026-11-28T13:30:00-03:00
 commit: 7cffbde
 ---
 
@@ -55,6 +55,58 @@ The responsible person approved every recommendation below on 2026-11-27.
 
    **Recommendation: (b) when the plan for starting a task's next run on its own is done, which makes the next run start at once; (a) otherwise.** This is a best-effort estimate, since an open run's end is not known. **Answer (2026-11-27): as recommended.** The [plan for starting a task's next run when it finishes](2026-11-27-start-a-tasks-next-run-when-it-finishes.md) is merged first, so this plan keeps (b): step 4 only checks that a kept pod's task now starts its next run at once.
 4. **Seats on a pod whose leases all expired.** `select` counts them today, until a sweep ends the pod. Options: (a) leave them out; (b) as today. **Recommendation: (a).** **Answer (2026-11-27): as recommended.**
+
+## Design
+
+Written on 2026-11-28, before the code, from the decisions above. It records what the decisions left open; nothing here changes their scope.
+
+### The hand-over
+
+```mermaid
+sequenceDiagram
+  participant R as release-pod of task A
+  participant P as Pod registry
+  participant B as The pool's board
+  participant N as next-run of task A
+  participant S as select of A's repository
+  participant D as dispatch
+  R->>P: Read the pod: would A's leave end it?
+  R->>B: The ready tasks that a batch on the pod's key would take now
+  alt A batch forms on the key
+    R->>P: Leave, with a pool keep lease of 15 minutes
+    R-->>N: handed-over: true
+    N->>S: Start codeman.yml of A's repository
+    S->>S: Forms the batch: starts its own tasks, reserves the others'
+    S->>D: Wakes the other repositories, as for any batch
+  else
+    R->>P: Leave; the pod ends
+    R->>R: Terminate it
+  end
+```
+
+- **Who hands over.** Only `release-pod`. `close-key` without a keep never would: it keeps no pod with `pod-reuse: run`, which says the pod ends with its runs, nor when the gateway did not answer, which abandons the pod.
+- **When.** Only when the task's leave would end the pod: no other unexpired lease holds it, and it is `serving`. A pod another task holds stays anyway.
+- **The takers.** The candidates `select` would read from the board: the tasks of the snapshots of the pool's members that agree, not held by an unexpired batch, and not claimed (a task that is claimed is not a taker: another run works on it). They form batches as in `select` (`formBatches`), with the key's seats as the registry gives them, this pod included, and the pool's warm-pod setting. The pod is handed over when a batch forms on its key.
+- **The pool keep lease.** A keep lease whose holder is `pool`, not a task: it holds the pod for 15 minutes, takes no seat and no capacity, and the gateway gives its time to no task, since `release-pod` released the task on the gateway first. So that time is untracked, as a kept pod's after its task's last close. The first task that joins the pod drops it: the pod no longer waits for a taker.
+- **Waking the takers.** `release-pod` outputs `handed-over: true`, and the task's `next-run`, which already has `actions: write` and no secret, starts the task's own repository's `codeman.yml`. Its `select` forms the batch: it starts its own repository's tasks, and reserves the other repositories' tasks, which its `dispatch` job wakes with the App's token, as for any batch. No job gets a new permission, token or secret: `release-pod` keeps only `id-token: write`.
+- **What it does not see.** A task whose own jobs are still ending is claimed and not on the board: it is no taker. With each task's next run starting at once, a task that moved and ran on the pod keeps it itself.
+- **The pool it reads.** The run's choice carries the pool with the members that agreed when its `select` ran; `release-pod` reads their snapshots only.
+- **Trust.** The board is written by any member's run, as for reservations. A snapshot can at most keep a pod 15 minutes longer, at the pool's cost, and start one run of the releasing repository, whose `select` checks every task against GitHub. It chooses nothing that runs.
+
+### Warm pods first
+
+- **The setting.** `warm-pods`, in the organization's settings only (`CODEMAN_SETTINGS`), like `pool`: `first`, the default, or `in-order`, the profiles' strict order. A pool setting: each member's `select` reads its own organization's, and the run's choice carries it to `release-pod` for its hand-over.
+- **How `formBatches` uses it.** A task takes the first offer that forms, as before. When that offer is on a pod and its key's live pods have fewer free seats than it takes, so that it would need a new pod, the task takes instead the first offer of a later profile that forms on its key's live seats alone. Offers of the same profile at a smaller count are not a later profile: a smaller batch is not a [fallback](../settings/profiles.md#fallback). `byPreference` keeps its order.
+- **Live seats.** The free seats of the key's live pods, `serving` or being created, as `select` counts them already: joining a pod being created saves a start too.
+- **Logs.** The profile passed over says why, as the other skips do: "acme/app#4 skipped profile `a` at 1 task(s): it would need a new pod, and profile `b` has a warm one." Then "acme/app#4 chose the warm pod p-1 of profile `b` rather than creating one for profile `a`.", with the IDs of the key's live pods with free seats. "Chose", not "Joined": `open-key` joins later.
+
+### Expired seats
+
+- The registry's `instances`, which `select` and the hand-over read, leaves out a live pod whose leases all expired: neither its seats nor the pod count. The next `open-key`'s sweep ends such a pod before it claims, so counting it as an instance would hold back a pod `open-key` would create.
+
+### Worth keeping
+
+- Decision 3 keeps (b): `close-key` always keeps the pod for its task when the task goes on. Step 4 only checks that the kept pod's task starts its next run at once. The log line "Did not keep pod …" of step 6 belongs to option (a), and is not written.
 
 ## Steps
 

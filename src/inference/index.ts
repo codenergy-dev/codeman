@@ -3,7 +3,7 @@ import { E2E } from "../e2e.ts";
 import type { RepositoryRef } from "../platform/types.ts";
 import { isLogin, isPoolId, MAX_POOL_MEMBERS, type Pool, soloPool } from "../pool.ts";
 import type { Runtime } from "../runtime/runtime.ts";
-import { LIMIT_BOUNDS, MAX_TASKS, type Settings } from "../settings.ts";
+import { LIMIT_BOUNDS, MAX_TASKS, type Settings, type WarmPods } from "../settings.ts";
 import { positiveNumber } from "../steps/common.ts";
 import type { Store } from "../store/store.ts";
 import type { ProviderAccounts } from "./budget.ts";
@@ -82,6 +82,11 @@ export type PodChoice = SelfHostedChoice & {
    * across repositories); absent for a task of no batch, and from older choices.
    */
   batch?: string | undefined;
+  /**
+   * `in-order` when the organization's `warm-pods` keeps the profiles' order, which the pod's
+   * hand-over at release follows; absent for the default, `first`, and from older choices.
+   */
+  warmPods?: "in-order" | undefined;
 };
 
 /** Whether a choice's runs are served by a pod Codeman creates. */
@@ -149,6 +154,8 @@ export function inferenceChoice(
     batch?: string | undefined;
     /** The run's batch key, which its `concurrency` caps. */
     key?: string | undefined;
+    /** The organization's `warm-pods`. */
+    warmPods?: WarmPods | undefined;
   } = {},
 ): InferenceChoice {
   const budgeted: Budgeted = {
@@ -189,6 +196,7 @@ export function inferenceChoice(
     ...podFitMargin(settings),
     ...(options.parallel === undefined ? {} : { parallel: options.parallel }),
     ...(options.batch === undefined ? {} : { batch: options.batch }),
+    ...(options.warmPods === "in-order" ? { warmPods: "in-order" as const } : {}),
   };
 }
 
@@ -298,6 +306,9 @@ export function parseInferenceChoice(text: string): InferenceChoice {
     if (!Number.isInteger(fitMargin) || fitMargin < 0 || fitMargin > most) {
       throw new Error("The inference input is not a valid choice.");
     }
+  }
+  if (onPod(choice) && choice.warmPods !== undefined && choice.warmPods !== "in-order") {
+    throw new Error("The inference input is not a valid choice.");
   }
   if (onPod(choice) && choice.parallel !== undefined) {
     const { parallel } = choice;
