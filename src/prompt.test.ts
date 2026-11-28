@@ -409,25 +409,43 @@ test("review checks staged workflows, and workflows to wait for run when accepte
   assert.match(code, /the task goes on to the next stages and review/);
 });
 
-test("states the output limits from the settings", () => {
+test("states the texts' sizes as targets, and the counts as limits, from the settings", () => {
   const settings = { ...task.settings, "max-label-chars": 120, "max-options": 3 };
   const plan = planPrompt({ ...task, settings }, GITHUB);
-  assert.match(plan, /each option's `label` up to 120/);
-  assert.match(plan, /with 2 to 3 options each/);
+  assert.match(plan, /Aim for these sizes, in characters: `summary` up to 2000;/);
+  assert.match(plan, /each option's `label` up to 120, and all decisions together up to 25000\./);
+  assert.match(plan, /Limits: at most 10 decisions, with 2 to 3 options each\./);
   assert.match(plan, /Give each decision 2 to 3 options/);
   const review = stagePrompt(
     { ...task, settings, action: "implement", stage: "review" },
     45,
     GITHUB,
   );
-  assert.match(review, /`summary` and `reason` up to 2000 each/);
+  assert.match(
+    review,
+    /Aim for these sizes, in characters: `summary` and `reason` up to 2000 each, `commitMessage` up to 1000;/,
+  );
   assert.match(review, /each option's `label` up to 120/);
+  assert.match(review, /Limits: at most 10 decisions, with 2 to 3 options each\./);
+  const route = routePrompt({ ...task, action: "route" }, GITHUB);
+  assert.match(
+    route,
+    /Aim for these sizes, in characters: `summary`, each `brief` and each `reason` up to 2000 each\./,
+  );
+  for (const prompt of [plan, review, route]) {
+    assert.ok(!prompt.includes("Limits, in characters"), "texts have targets, not limits");
+    assert.match(
+      prompt,
+      /These sizes are targets, not hard limits: do not count characters, and do not rewrite `\.codeman\/output\.json` only to shorten a text\. If one is far too long, Codeman asks you to shorten it\./,
+    );
+  }
 });
 
-test("asks the agent to fix its output", () => {
-  const prompt = fixPrompt(["summary has 5000 characters; the limit is 2000."]);
+test("asks the agent to fix its output, and to shorten a text to its target", () => {
+  const prompt = fixPrompt(["summary has 5000 characters; the target is 2000."]);
   assert.match(prompt, /^Codeman cannot use \.codeman\/output\.json as it is:/);
-  assert.match(prompt, /^- summary has 5000 characters; the limit is 2000\.$/m);
+  assert.match(prompt, /^- summary has 5000 characters; the target is 2000\.$/m);
+  assert.match(prompt, /Shorten each text that is too long to about its target\./);
   assert.match(prompt, /Change no other file\./);
 });
 

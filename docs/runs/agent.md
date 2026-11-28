@@ -174,18 +174,20 @@ What it writes there ends up in comments on GitHub, which hold at most 65,536 ch
 
 | Limit | The agent is told | Codeman accepts |
 | --- | --- | --- |
-| Each text | Its limit | Up to twice its limit |
-| The commit message | 1,000 characters | Up to twice that |
-| Decisions per output | `max-decisions` | The same: counts have no margin |
-| Options per decision | 2 to `max-options` | The same |
-| All decisions of one output together: titles, questions and labels | 25,000 characters | 50,000 characters |
+| Each text | Its limit, as a target | Up to twice its limit |
+| The commit message | 1,000 characters, as a target | Up to twice that |
+| Decisions per output | `max-decisions`, as a limit | The same: counts have no margin |
+| Options per decision | 2 to `max-options`, as a limit | The same |
+| All decisions of one output together: titles, questions and labels | 25,000 characters, as a target | 50,000 characters |
+
+The agent is told the texts' sizes as targets, and not to count characters nor to rewrite its output only to shorten a text: Codeman asks for a shorter one when a text is far too long ([the fix pass](#the-fix-pass)). Told as hard limits, agents measured their texts with scripts and rewrote them, minutes at a time on a slow model, to trim texts Codeman would accept.
 
 The margin is not told to the agent: LLMs count characters poorly, and a text a little too long is not worth losing a run.
 
 ### The fix pass
 
 1. When the harness exits, the agent job checks the output as `apply` will. It reads the file as the agent, while the sandbox is still live.
-2. If the output is missing or invalid, or a text would be cut, the job continues the agent's session once with the problems. It states them with the limits the agent was told.
+2. If the output is missing or invalid, or a text would be cut, the job continues the agent's session once with the problems. It gives each text that is too long with its length and its target, and asks the agent to shorten it to about that target.
 3. It does so only when the harness did not run out of time, and at least two minutes of the agent's time are left.
 4. A fix that fails or runs out of time leaves the first outcome.
 

@@ -35,7 +35,7 @@ export function fixPrompt(problems: readonly string[]): string {
 
 ${problems.map((problem) => `- ${problem}`).join("\n")}
 
-Rewrite ${OUTPUT_FILE} so that it follows the shape and the limits in ${TASK_FILE}. Keep its content, shortened where it is too long. Change no other file.`;
+Rewrite ${OUTPUT_FILE} so that it follows the shape and the limits in ${TASK_FILE}. Shorten each text that is too long to about its target. Keep the rest of its content. Change no other file.`;
 }
 
 /** How the wrap-up's prompt starts, which tells its conversation from the agent's own. */
@@ -118,13 +118,20 @@ function planLanguage(task: TaskContext): string {
     : `Codeman talks to the maintainers in the language of the conversation: the issue's title and body and the maintainer comments. Set \`language\` to its BCP 47 tag, such as \`pt-BR\` or \`en\`, and write \`summary\` and the decisions in \`${OUTPUT_FILE}\` in it. The plan file follows the rules for documentation instead.`;
 }
 
-/** The limits of `output.json`, as the agent is told them. */
+/**
+ * The texts' sizes are targets: Codeman accepts up to `MARGIN` times each, and asks for a shorter
+ * text past that. Told as hard limits, agents count characters and rewrite their output to trim
+ * texts Codeman would accept (docs/runs/agent.md, "Agent output").
+ */
+const TARGETS = `These sizes are targets, not hard limits: do not count characters, and do not rewrite \`${OUTPUT_FILE}\` only to shorten a text. If one is far too long, Codeman asks you to shorten it.`;
+
+/** The limits of `output.json`, as the agent is told them: targets for texts, limits for counts. */
 function limitsText(limits: OutputLimits, stage?: RoutedStage): string {
   const texts =
     stage === undefined
       ? `\`summary\` up to ${limits.summary}`
       : `\`summary\` and \`reason\` up to ${limits.summary} each, \`commitMessage\` up to ${COMMIT_MESSAGE}`;
-  return `Limits, in characters: ${texts}; each decision's \`title\` up to ${limits.title} and \`question\` up to ${limits.question}; each option's \`label\` up to ${limits.label}, and all decisions together up to ${DECISIONS_TOTAL}. At most ${limits.decisions} decisions, with 2 to ${limits.options} options each. Keep each label to a short phrase: the context and each option's trade-offs belong in the question.`;
+  return `Aim for these sizes, in characters: ${texts}; each decision's \`title\` up to ${limits.title} and \`question\` up to ${limits.question}; each option's \`label\` up to ${limits.label}, and all decisions together up to ${DECISIONS_TOTAL}. ${TARGETS} Limits: at most ${limits.decisions} decisions, with 2 to ${limits.options} options each. Keep each label to a short phrase: the context and each option's trade-offs belong in the question.`;
 }
 
 /** Which language the agent writes to the maintainers in, in a routed stage. */
@@ -289,7 +296,7 @@ ${TRIGGERS[trigger]}
 
    Every routed stage appears once, in \`route\` or in \`skipped\`, and \`route\` ends with \`review\`.
 
-   Limits, in characters: \`summary\`, each \`brief\` and each \`reason\` up to ${limits.summary} each.
+   Aim for these sizes, in characters: \`summary\`, each \`brief\` and each \`reason\` up to ${limits.summary} each. ${TARGETS}
 6. Write \`summary\`, the briefs and the reasons in ${languageName(tag)} (\`${tag}\`): Codeman shows them to the maintainers.
 
 ${issueSection(task, quote)}

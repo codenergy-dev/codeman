@@ -16,7 +16,10 @@ export interface PlanOutput {
 
 export type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
 
-/** The limits the agent is told. Texts may be `MARGIN` times as long before they are cut. */
+/**
+ * The limits the agent is told: targets for texts, which may be `MARGIN` times as long before they
+ * are cut, and hard limits for counts.
+ */
 export interface OutputLimits {
   decisions: number;
   options: number;
@@ -27,8 +30,9 @@ export interface OutputLimits {
 }
 
 /**
- * How many times its limit a text may be before Codeman cuts it. The agent is not told: LLMs
- * count characters poorly, and a little over the limit is not worth losing a run.
+ * How many times its limit a text may be before Codeman cuts it. The agent is told the limit as a
+ * target, without the margin: LLMs count characters poorly, and a little over the limit is not
+ * worth losing a run.
  */
 export const MARGIN = 2;
 /** Characters of all decisions of one output together (titles, questions and labels). */
@@ -62,13 +66,13 @@ export interface Cut {
   field: string;
   /** Its length as the agent wrote it. */
   length: number;
-  /** The limit the agent was told. */
+  /** The limit the agent was told, as a target. */
   limit: number;
 }
 
 /** A cut, as the agent reads it when asked to fix its output. */
 export function cutText(cut: Cut): string {
-  return `${cut.field} has ${cut.length} characters; the limit is ${cut.limit}.`;
+  return `${cut.field} has ${cut.length} characters; the target is ${cut.limit}.`;
 }
 
 /**
@@ -333,7 +337,7 @@ function parseDecisions(
   if (total > DECISIONS_TOTAL * MARGIN) {
     return {
       ok: false,
-      error: `decisions have ${total} characters in total; the limit is ${DECISIONS_TOTAL}.`,
+      error: `decisions have ${total} characters in total; the target is ${DECISIONS_TOTAL}.`,
     };
   }
   return { ok: true, value: decisions };

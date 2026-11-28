@@ -175,7 +175,7 @@ See [attachments](../tasks/attachments.md).
 | `max-label-chars` | Whole number | `150` | 1 to 300 | Characters of an option's label |
 | `max-summary-chars` | Whole number | `2000` | 1 to 4,000 | Characters of the agent's summary and reason |
 
-These limits are what the agent is told. See [agent output](../runs/agent.md#agent-output) for the margin.
+These limits are what the agent is told: the characters as targets, the decisions and options as hard limits. See [agent output](../runs/agent.md#agent-output) for the margin.
 
 ### Conversation
 

@@ -265,10 +265,10 @@ test("all decisions together must fit in a comment", () => {
     wide,
   );
   assert.ok(!tooMuch.ok);
-  assert.match(tooMuch.error, /in total; the limit is 25000\.$/);
+  assert.match(tooMuch.error, /in total; the target is 25000\.$/);
 });
 
-test("lists what the agent must fix, with the limits it was told", () => {
+test("lists what the agent must fix, with the targets it was told", () => {
   assert.deepEqual(outputProblems(undefined, undefined, limits, GITHUB.workflows), [
     "output.json is missing.",
   ]);
@@ -282,7 +282,7 @@ test("lists what the agent must fix, with the limits it was told", () => {
       limits,
       GITHUB.workflows,
     ),
-    [`summary has 5000 characters; the limit is ${limits.summary}.`],
+    [`summary has 5000 characters; the target is ${limits.summary}.`],
   );
   assert.deepEqual(
     outputProblems(
