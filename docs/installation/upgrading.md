@@ -91,7 +91,7 @@ flowchart TD
 | 2026-11-27 | [A margin on cached fits](#a-margin-on-cached-fits) | `a23660c` to `2f0a695` | Pod profiles whose model the GPU's memory bounds | None, or set `fit-margin` | No: pods start from the cache with a smaller context |
 | 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | `4b6ec7a` | Salad pod profiles | None | No: Salad runs and pods count less |
 | 2026-11-27 | [Each task starts its next run](#each-task-starts-its-next-run) | `e54b4c6` | Every installation; a pool together | Ordered steps: copy both templates | Yes: template version 5 |
-| 2026-11-28 | [Pods go to the runs that will use them](#pods-go-to-the-runs-that-will-use-them) | `COMMIT` | Pod profiles | None beyond version 5's templates; set `warm-pods: in-order` to keep the profiles' strict order | No: tasks may run on a later profile's warm pod |
+| 2026-11-28 | [Pods go to the runs that will use them](#pods-go-to-the-runs-that-will-use-them) | `2bed350` | Pod profiles | None beyond version 5's templates; set `warm-pods: in-order` to keep the profiles' strict order | No: tasks may run on a later profile's warm pod |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -513,7 +513,7 @@ To roll back, set the older commit and copy its templates between runs. Older ve
 
 ### Pods go to the runs that will use them
 
-- **Since:** 2026-11-28, `COMMIT` ([plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)).
+- **Since:** 2026-11-28, `2bed350` ([plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)).
 - **Who is affected:** pod profiles.
 - **Breaking:** no. It is part of template version 5, released with [each task starts its next run](#each-task-starts-its-next-run): copying the version 5 templates brings both.
 

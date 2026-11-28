@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-11-27T15:35:00-03:00
-updated_at: 2026-11-28T13:30:00-03:00
+updated_at: 2026-11-28T15:10:00-03:00
 commit: 7cffbde
 ---
 
@@ -111,13 +111,21 @@ sequenceDiagram
 ## Steps
 
 1. **Read the board from the key jobs.** `close-key` and `release-pod` already read the registry and the ledger. Add a read of the pool's board for the ready tasks of a key, with tests in `src/board.test.ts`. Done when they pass.
+   - **Done on 2026-11-28,** in `2bed350`. `takers` in `src/board.ts` reads the snapshots of the choice's pool, leaves out the tasks of unexpired batches and those claimed, and forms batches with `formBatches`, as `select` does; `podTakers` in `src/steps/keys.ts` gives it the registry's seats (`keySeats`, now shared with `select` in `src/batches.ts`). Tests in `src/board.test.ts` (the oldest task takes the freed seat; another key, no seat, a claim, an unexpired batch and members outside the pool take nothing; a warm pod draws a task).
 2. **Hand over at release.** Following decision 1: a pool keep lease in `src/inference/selfhosted.ts` and the registry's documents, the dispatch, and tests in `src/inference/selfhosted.test.ts` and `src/steps/keys.test.ts`. Done when they pass.
+   - **Done on 2026-11-28,** in `2bed350`, as the [hand-over](#the-hand-over) says. The pool keep lease is a `keep` lease of `POOL_HOLDER` (`pool`) in `src/inference/registry.ts`: `leave` takes `poolKeepUntil`, used only when the leave would end a serving pod, and a join drops it. `releasePod` in `src/inference/selfhosted.ts` asks its `takers` only when no other unexpired lease holds the pod, and warns and terminates as before when they cannot be read. The dispatch is `next-run`'s, on `release-pod`'s new `handed-over` output (template version 5 still). Tests in `src/inference/registry.test.ts`, `src/inference/selfhosted.test.ts`, `src/steps/keys.test.ts` and `src/templates.test.ts`.
 3. **Warm pods first.** Following decision 2: `byPreference` and `formBatches` in `src/batches.ts` take a key's live seats into account, and the setting is added. Tests in `src/batches.test.ts` and `src/settings.test.ts`. Done when they pass.
+   - **Done on 2026-11-28,** in `2bed350`, as [warm pods first](#warm-pods-first) says. `formBatches` takes `warm`, the free seats of a key's live pods; `byPreference` needed no change. The setting is `warm-pods` (`first` or `in-order`) in the organization's settings only, like `pool`, carried to `release-pod` in the choice as `warmPods`. Tests in `src/batches.test.ts`, `src/settings.test.ts`, `src/inference/index.test.ts` and `src/steps/flow.test.ts`.
 4. **Worth keeping.** Following decision 3, with tests in `src/steps/keys.test.ts`. Done when they pass.
+   - **Done on 2026-11-28,** in `2bed350`. Decision 3 keeps (b), so no code changed: `src/templates.test.ts` checks that `next-run` needs only its own task's `apply` and `release-pod`, and `src/steps/keys.test.ts` that `release-pod` leaves the pod kept when the task goes on.
 5. **Expired seats.** Following decision 4, with tests in `src/batches.test.ts` or `src/steps/select.ts`'s tests. Done when they pass.
+   - **Done on 2026-11-28,** in `2bed350`. `instances` in `src/inference/registry.ts` leaves out a live pod whose leases all expired, as a pod and as seats. Tests in `src/inference/registry.test.ts` and `src/steps/flow.test.ts`.
 6. **Logs.** Each choice says why: "Handed pod … to …#… of …", "Joined the warm pod … of profile `…` rather than creating one for `…`", and "Did not keep pod …: the next run cannot start before …". Done when tested.
+   - **Done on 2026-11-28,** in `2bed350`. `release-pod`: "Handed pod … to …#… of profile `…`: their batch takes it now. The pool keeps it for 15 minutes at most, a time no task counts." `select`: "… skipped profile `a` at 1 task(s): profile `b` has a warm pod with a free seat, which comes before a new pod (`warm-pods`)." then "… chose the warm pod … of profile `b` rather than creating one for profile `a`." ("chose": `open-key` joins later). No "Did not keep pod" line: decision 3 keeps (b). Tested in `src/inference/selfhosted.test.ts`, `src/steps/keys.test.ts` and `src/steps/flow.test.ts`.
 7. **Docs.** `docs/inference/pods.md` (keeping, leases), `docs/runs/batches.md`, `docs/settings/profiles.md` (fallback) and `docs/budget/spend.md` (untracked time). Done when `npm run check` passes.
+   - **Done on 2026-11-28,** in `2bed350`: the pages named, and `docs/runs/runs-and-jobs.md`, `docs/settings/reference.md`, `docs/installation/shared-settings.md`, `docs/installation/upgrading.md` (an entry of its own, within template version 5), `docs/backend/data-layout.md` and `docs/glossary.md`. `npm run check` passes but for the known failure on macOS of `src/gateway/bootstrap.test.ts` ("without curl or wget, python3 downloads and checks"); `npm run build` passes.
 8. **Check on real pods.** The responsible person runs three tasks on two profiles. Done when no pod is terminated while a task of its key is ready, and no kept pod waits while its task's run creates another.
+   - **Left to the responsible person.** The e2e scenarios are written, in `879f3cc`, not run: `parallel/concurrency-one-pod` (the live test's case, now one pod handed over), `pools/hand-over-to-another-repository`, `profiles/warm-pod-first`, `profiles/warm-pod-in-order` and `profiles/expired-seats-left-out`. `e2e/runtime/scenario/scenarios.test.ts` checks the last one's seeded batch key against its settings. To run them: `.github/workflows/e2e.yml` with `check: suite` and `selectors: parallel/concurrency-one-pod pools/hand-over-to-another-repository profiles/warm-pod-first profiles/warm-pod-in-order profiles/expired-seats-left-out profiles/fallback-busy parallel/two-batches-two-pods pools/two-organizations-batch pods/ollama-keep-and-release pods/ollama-release-after-decisions`, the others for regressions in the release and in `select`'s seats; or `selectors` empty for every scenario. `provider`, `gpu`, `pod-checks` and `community` apply only to the pod check, which this change does not need.
 
 ## Out of scope
 
