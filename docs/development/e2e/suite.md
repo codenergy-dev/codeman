@@ -6,7 +6,7 @@ This page is for whoever changes Codeman and wants to see a [task](../../glossar
 
 Codeman's bundles of the [e2e build](../guide.md#the-e2e-build) run the templates' jobs, one container per job, against local fakes of GitHub, OpenRouter, Runpod, Salad, Google, Hugging Face's Hub, OSV.dev and nodejs.org. The bugs it is for showed only on real repositories; the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#context) lists them.
 
-- **The workflows:** the job order, `if:` rules, matrices and the reusable workflow, read from `templates/codeman.yml` and `codeman-task.yml`. Real outputs and artifacts cross the jobs.
+- **The workflows:** the job order, `if:` rules, matrices, the reusable workflow and the concurrency groups of runs and of jobs, read from `templates/codeman.yml` and `codeman-task.yml`. Real outputs and artifacts cross the jobs. The fake GitHub lists the jobs that hold or wait for a group, as `gh api .../concurrency_groups/<group>` reads them.
 - **The jobs:** in the local runner image, plus `gh`, with the agent's [jail](../../runs/agent.md#the-jail).
 - **The agent:** OpenCode itself, downloaded from a local npm cache and checked against its pinned integrity. A scripted model gives its replies.
 - **GitHub:** every App token's permissions and every user's collaborator role, enforced. A token the fake did not give fails the scenario. The fake lists each token with the template job that asked for it, so a scenario checks that each job's token holds only what the template declares (`security/token-permissions`).
