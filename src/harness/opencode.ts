@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Fetch } from "../budget.ts";
 import { E2E } from "../e2e.ts";
-import { program } from "../sandbox.ts";
+import { program, TEMP_DIRS } from "../sandbox.ts";
 import type { Harness, HarnessCommand, HarnessOptions } from "./harness.ts";
 
 /** An OpenCode platform package: its npm name and `dist.integrity`. */
@@ -93,7 +93,13 @@ export function openCodeConfig(
       lsp: "allow",
       webfetch: "deny",
       websearch: "deny",
-      external_directory: "deny",
+      // Outside the working tree, only the jail's temporary directories. A tool asks for
+      // `<directory>/*`, and the last matching rule wins (docs/web/opencode/, shell.ts,
+      // external-directory.ts and permission/index.ts).
+      external_directory: {
+        "*": "deny",
+        ...Object.fromEntries(TEMP_DIRS.map((dir) => [`${dir}/*`, "allow"])),
+      },
       question: "deny",
       doom_loop: "deny",
     },

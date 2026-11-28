@@ -339,6 +339,9 @@ export function agentPath(jobPath: string, runnerHome: string): string {
   return [...new Set(entries)].join(":");
 }
 
+/** The agent's own temporary directories: empty tmpfs in the jail, its only scratch places outside its home. */
+export const TEMP_DIRS = ["/tmp", "/var/tmp", "/dev/shm"] as const;
+
 /** The agent's whole environment, besides the harness's own variables. */
 export function agentEnv(path: string): Record<string, string> {
   return {
@@ -400,7 +403,7 @@ while IFS= read -r target; do
   ${mount} -n -o remount,bind,ro "$target"
 done <<< "$targets"
 ${mount} -n -t proc -o nosuid,nodev,noexec proc /proc
-for dir in /tmp /var/tmp /dev/shm; do
+for dir in ${TEMP_DIRS.join(" ")}; do
   ${mount} -n -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$dir"
 done
 if [ -d /run/dbus ]; then ${mount} -n -t tmpfs -o mode=755,nosuid,nodev,noexec tmpfs /run/dbus; fi
