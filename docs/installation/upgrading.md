@@ -90,7 +90,7 @@ flowchart TD
 | 2026-11-27 | [Runs wrap up before their budget runs out](#runs-wrap-up-before-their-budget-runs-out) | `6f8e966` to `2022adc` | Every installation | None, or set `budget-reserve` | No |
 | 2026-11-27 | [A margin on cached fits](#a-margin-on-cached-fits) | `a23660c` to `2f0a695` | Pod profiles whose model the GPU's memory bounds | None, or set `fit-margin` | No: pods start from the cache with a smaller context |
 | 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | `4b6ec7a` | Salad pod profiles | None | No: Salad runs and pods count less |
-| 2026-11-27 | [Each task starts its next run](#each-task-starts-its-next-run) | COMMITS | Every installation; a pool together | Ordered steps: copy both templates | Yes: template version 5 |
+| 2026-11-27 | [Each task starts its next run](#each-task-starts-its-next-run) | `e54b4c6` | Every installation; a pool together | Ordered steps: copy both templates | Yes: template version 5 |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -474,7 +474,7 @@ Attach a small CSV file to a task's issue, on a public repository; on a private 
 
 ### Each task starts its next run
 
-- **Since:** 2026-11-27: template version 5 in COMMITS ([plan to start a task's next run when it finishes](../plans/2026-11-27-start-a-tasks-next-run-when-it-finishes.md)).
+- **Since:** 2026-11-27: template version 5 in `e54b4c6` ([plan to start a task's next run when it finishes](../plans/2026-11-27-start-a-tasks-next-run-when-it-finishes.md)).
 - **Who is affected:** every installation: the templates are version 5. In a [pool of organizations](../glossary.md#pool-of-organizations), every repository of every member moves together, as `CODEMAN_COMMIT_SHA` does.
 - **Breaking:** yes. Until the templates are copied again, every job fails saying the files are template version 4.
 
