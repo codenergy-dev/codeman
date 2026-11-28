@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, rmSync, type Stats, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmSync, type Stats, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { MissingAttachment } from "./attachments.ts";
-import { AGENT_USER, program, sudo, sudoCapture } from "./sandbox.ts";
+import { AGENT_USER, program, sudo, sudoArgs, sudoCapture } from "./sandbox.ts";
 
 export interface Change {
   path: string;
@@ -142,6 +142,144 @@ export function collectChanges(options: {
       size: stats.size,
     };
   });
+}
+
+/**
+ * What `git status` needs of the checkout to list the agent's changes while the sandbox is live
+ * (`listChangesAsAgent`): root writes it before the agent runs, and the agent may read it but not
+ * change it. The checkout's own `.git` is in the runner's home, which the agent cannot read, and
+ * its configuration may hold the job's credentials.
+ */
+export const BASELINE_DIR = "/opt/codeman/baseline.git";
+
+/** Runs a program, with its trusted path, and returns its stdout; throws if it fails. */
+export type RunProgram = (name: string, args: readonly string[], input?: string) => string;
+
+/**
+ * Writes a git directory with only the checkout's index and `info/exclude`, an unborn `HEAD`, and
+ * no configuration, objects or hooks: `git status` then compares the work tree with the index, as
+ * `collectChanges` does, and lists every file of the index as staged, which `parseStatus` skips.
+ * Run as root (`run` defaults to `sudo`), into a directory only root writes.
+ */
+export function writeBaseline(
+  gitDir: string,
+  target: string = BASELINE_DIR,
+  run: RunProgram = sudo,
+): void {
+  run("rm", ["-rf", "--", target]);
+  run("mkdir", ["-p", "--", `${target}/objects`, `${target}/refs`, `${target}/info`]);
+  run("cp", ["--", `${gitDir}/index`, `${target}/index`]);
+  if (existsSync(`${gitDir}/info/exclude`)) {
+    run("cp", ["--", `${gitDir}/info/exclude`, `${target}/info/exclude`]);
+  }
+  run("tee", [`${target}/HEAD`], "ref: refs/heads/codeman-baseline\n");
+  // The agent's group may read it; other users of a self-hosted runner may not.
+  run("chown", ["-R", `root:${AGENT_USER}`, "--", target]);
+  run("chmod", ["-R", "u=rwX,g=rX,o=", "--", target]);
+}
+
+/** Removes the baseline once the fix pass no longer needs it. Best-effort: the next run replaces it. */
+export function removeBaseline(target: string = BASELINE_DIR): void {
+  sudoCapture("rm", ["-rf", "--", target]);
+}
+
+/**
+ * The whole environment of git and find run as the agent: no configuration but the command line's,
+ * so neither reads the agent's home, where a filter or a monitor would run its code outside the jail.
+ */
+export const AGENT_GIT_ENV: Readonly<Record<string, string>> = {
+  HOME: "/nonexistent",
+  LC_ALL: "C",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+};
+
+/** Runs git or find as the agent, and returns its status and stdout. */
+export type AgentExec = (
+  name: "git" | "find",
+  args: readonly string[],
+) => { status: number | null; stdout: string };
+
+/** Runs a trusted program as the agent, outside the jail, in AGENT_GIT_ENV alone, for a minute at most. */
+const execAsAgent: AgentExec = (name, args) => {
+  const env = Object.entries(AGENT_GIT_ENV).map(([key, value]) => `${key}=${value}`);
+  const result = spawnSync(
+    program("sudo"),
+    sudoArgs("env", ["-i", "--chdir=/", ...env, program(name), ...args], AGENT_USER),
+    { encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024 },
+  );
+  return { status: result.status, stdout: result.stdout ?? "" };
+};
+
+/**
+ * Lists what the agent changed while its sandbox is live, before the fix pass, so the agent can
+ * learn which changes `apply` would drop. Everything runs as the agent, never as root: a process
+ * it left may swap a path for a link meanwhile, and what comes back is then only ever what the
+ * agent could read itself. Git compares the work tree with `gitDir`, a baseline that
+ * `writeBaseline` wrote; the agent's `.git` and configuration are never used. Kinds and sizes come
+ * from one `find` that opens nothing. Nothing is copied: `collectChanges` collects after the seal.
+ */
+export function listChangesAsAgent(options: {
+  gitDir: string;
+  worktree: string;
+  exclude: readonly string[];
+  exec?: AgentExec;
+}): Change[] {
+  const exec = options.exec ?? execAsAgent;
+  const status = exec("git", statusArgs(options.gitDir, options.worktree));
+  if (status.status !== 0) throw new Error("git status failed as the agent.");
+  const changes = parseStatus(status.stdout).filter(
+    ({ path }) =>
+      !options.exclude.some((prefix) => path === prefix || path.startsWith(`${prefix}/`)),
+  );
+  const paths = changes
+    .filter((change) => change.status !== "deleted" && change.type === undefined)
+    .map(({ path }) => path);
+  const stats =
+    paths.length === 0
+      ? new Map<string, FoundStats>()
+      : parseFindStats(
+          exec("find", [
+            ...paths.map((path) => `${options.worktree}/${path}`),
+            "-maxdepth",
+            "0",
+            "-printf",
+            "%y\\t%s\\t%p\\0",
+          ]).stdout,
+          options.worktree,
+          paths,
+        );
+  return changes.map((change): Change => {
+    if (change.status === "deleted" || change.type !== undefined) return change;
+    const found = stats.get(change.path);
+    if (found?.kind === "file") return { ...change, type: "file", size: found.size };
+    return { ...change, type: found?.kind === "symlink" ? "symlink" : "other" };
+  });
+}
+
+interface FoundStats {
+  kind: "file" | "symlink" | "other";
+  size: number;
+}
+
+/**
+ * Parses `find -printf "%y\\t%s\\t%p\\0"` on paths under `worktree` into a kind and a size per
+ * path; a path `find` did not report is `other`.
+ */
+export function parseFindStats(
+  output: string,
+  worktree: string,
+  paths: readonly string[],
+): Map<string, FoundStats> {
+  const found = new Map<string, FoundStats>();
+  for (const entry of output.split("\0")) {
+    const [letter = "", size = "", ...rest] = entry.split("\t");
+    const path = rest.join("\t");
+    if (!path.startsWith(`${worktree}/`)) continue;
+    const kind = letter === "f" ? "file" : letter === "l" ? "symlink" : "other";
+    found.set(path.slice(worktree.length + 1), { kind, size: Number(size) || 0 });
+  }
+  return new Map(paths.map((path) => [path, found.get(path) ?? { kind: "other", size: 0 }]));
 }
 
 /** Fails collection if the work tree is a symlink or not a directory, so root reads nothing else. */

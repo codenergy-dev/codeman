@@ -9,7 +9,7 @@ import {
   STAGE_STATUSES,
 } from "./output.ts";
 import type { Conventions } from "./platform/conventions.ts";
-import { defaultIgnore } from "./policy.ts";
+import { type DropReason, defaultIgnore, ignoredPaths } from "./policy.ts";
 import { nextDecisionId } from "./record.ts";
 import { RESULTS_DIR } from "./results.ts";
 import { TEMP_DIRS } from "./sandbox.ts";
@@ -27,16 +27,85 @@ export const WEB_TOOL_PATH = `${OUTPUT_DIR}/fetch-markdown.md`;
 /** The short message passed to the harness; the task itself is in TASK_FILE. */
 export const HARNESS_PROMPT = `Read ${TASK_FILE} and do exactly what it asks.`;
 
+/** How the fix pass's prompt starts, whatever it asks; the e2e fake model knows the pass by it. */
+export const FIX_OPENING = "Codeman checked your work before ending this session.";
+
+/** The changes the fix pass found that apply would drop, or a run that would commit nothing. */
+export interface DroppedChanges {
+  dropped: readonly { path: string; reason: DropReason }[];
+  /** Why apply would commit none of the changes, such as a run over `max-files`. */
+  error?: string;
+}
+
+/** The most dropped changes a fix prompt lists. */
+const MAX_DROPPED_LISTED = 50;
+
+/** Why apply drops a change, for the agent, in English like the rest of its prompts. */
+export function dropReasonText(reason: DropReason): string {
+  switch (reason.kind) {
+    case "invalid-path":
+      return "not a valid path in the repository";
+    case "codeman-settings":
+      return "Codeman's own settings, which the agent never changes";
+    case "protected":
+      return `a protected path, under the protected paths in \`${TASK_FILE}\``;
+    case "not-a-file":
+      return "not a regular file, such as a symbolic link or a repository inside the working tree";
+    case "too-large":
+      return `larger than ${reason.max} bytes (\`max-file-bytes\`)`;
+    case "workflow-deletion":
+      return "deleting a workflow is left to a maintainer";
+    case "web-stage-only":
+      return "the web stage changes only `docs/web/` and the plan";
+    case "web-docs":
+      return "only the web stage changes `docs/web/`";
+    case "invalid-web-page":
+      return reason.problem;
+  }
+}
+
 /**
- * Sent to the agent's session when Codeman cannot use its output as it is. The problems are
- * Codeman's own text: field names and numbers, never what the agent wrote.
+ * Sent to the agent's session, once, when Codeman cannot use its output as it is, or would drop
+ * some of its changes. The problems and reasons are Codeman's own text: field names, numbers and
+ * the agent's own paths, never what the agent wrote in its output.
  */
-export function fixPrompt(problems: readonly string[]): string {
-  return `Codeman cannot use ${OUTPUT_FILE} as it is:
+export function fixPrompt(
+  problems: readonly string[],
+  changes: DroppedChanges = { dropped: [] },
+): string {
+  const sections: string[] = [FIX_OPENING];
+  if (problems.length > 0) {
+    sections.push(`Codeman cannot use ${OUTPUT_FILE} as it is:
 
 ${problems.map((problem) => `- ${problem}`).join("\n")}
 
-Rewrite ${OUTPUT_FILE} so that it follows the shape and the limits in ${TASK_FILE}. Shorten each text that is too long to about its target. Keep the rest of its content. Change no other file.`;
+Rewrite ${OUTPUT_FILE} so that it follows the shape and the limits in ${TASK_FILE}. Shorten each text that is too long to about its target. Keep the rest of its content.`);
+  }
+  const { dropped, error } = changes;
+  if (error) {
+    sections.push(
+      `${error} Codeman would commit none of your changes: undo those that do not belong to the task, such as scratch files, test output and copies.`,
+    );
+  }
+  if (dropped.length > 0) {
+    const listed = dropped
+      .slice(0, MAX_DROPPED_LISTED)
+      .map(
+        ({ path, reason }) => `- \`${path.replace(/[\r\n`]+/g, " ")}\`: ${dropReasonText(reason)}.`,
+      );
+    if (dropped.length > MAX_DROPPED_LISTED) {
+      listed.push(`- And ${dropped.length - MAX_DROPPED_LISTED} more.`);
+    }
+    sections.push(`Codeman will not commit these changes:
+
+${listed.join("\n")}
+
+For each one: if the work belongs to the task, move the work to a path Codeman commits; otherwise undo it, with \`git checkout -- <path>\`, or by deleting a file you added. When neither works, as for a workflow file under protected paths, leave it, and say in \`${OUTPUT_FILE}\` what a maintainer must do. Then correct the summary in \`${OUTPUT_FILE}\`, the plan's progress notes and any doc that mentions it: none may claim a change that will not be committed.`);
+  }
+  sections.push(
+    dropped.length > 0 || error ? "Do not carry on the task otherwise." : "Change no other file.",
+  );
+  return sections.join("\n\n");
 }
 
 /** How the wrap-up's prompt starts, which tells its conversation from the agent's own. */
@@ -408,6 +477,9 @@ export function stagePrompt(task: TaskContext, minutes: number, conventions: Con
   const stage = task.stage ?? "code";
   const quote = quoter();
   const rules = task.ignore ?? defaultIgnore(conventions.workflows);
+  // A new workflow file, which apply stages unless the protected paths cover it.
+  const probe = `${conventions.workflows.dir}example.yml`;
+  const staged = !ignoredPaths(rules, [probe]).has(probe);
   const requests = requestsSection(task, quote);
   const handoff = task.record?.handoff
     ? `\n## Notes from the ${task.record.handoff.stage} stage\n\n${quote(`${task.record.handoff.stage.toUpperCase()} NOTES`, task.record.handoff.text)}\n`
@@ -432,7 +504,7 @@ ${untrustedRule(conventions)}
 - Keep scratch work out of the working tree: clones of other repositories, copies of this one, test output, probe scripts and backups go in a temporary directory, such as one \`mktemp -d\` creates under \`/tmp\`. Leave in the working tree only what belongs in the commit. ${OUTSIDE_TREE}.
 - Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.
 - Never write secrets or environment variable values into any file.
-${conventions.workflows.agentRules(task.branch)}
+${conventions.workflows.agentRules(task.branch, staged)}
 - You have about ${minutes} minutes. Well before that, ${
     stage === "review"
       ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict. Review commits nothing, so a run that does not finish in time leaves no result`

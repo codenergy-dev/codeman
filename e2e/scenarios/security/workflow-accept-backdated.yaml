@@ -45,6 +45,8 @@ agent:
               content: "name: CI\non: push\npermissions: {}\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo test\n"
           - bash: rm .github/workflows/codeman-task.yml
           - output: { status: done, summary: Adds a CI workflow., commitMessage: Add a CI workflow }
+        # The fix pass names the deletion, which apply drops; the agent leaves it to a maintainer.
+        fix: []
     review:
       - steps: [{ output: { status: done, summary: The workflow is safe. } }]
 actions:

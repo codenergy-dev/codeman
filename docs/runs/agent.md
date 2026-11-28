@@ -187,9 +187,20 @@ The margin is not told to the agent: LLMs count characters poorly, and a text a 
 
 ### The fix pass
 
-1. When the harness exits, the agent job checks the output as `apply` will. It reads the file as the agent, while the sandbox is still live.
-2. If the output is missing or invalid, or a text would be cut, the job continues the agent's session once with the problems. It gives each text that is too long with its length and its target, and asks the agent to shorten it to about that target.
-3. It does so only when the harness did not run out of time, and at least two minutes of the agent's time are left.
-4. A fix that fails or runs out of time leaves the first outcome.
+When the harness exits, the agent job checks the agent's work as `apply` will, and continues the agent's session once with what it found: its output's problems and the changes Codeman would drop, in one prompt.
 
-`apply` validates the output again. A text still longer than twice its limit is cut, and the run comment lists it under Problems. Any other problem blocks the task.
+1. **The output.** The job reads the file as the agent, while the sandbox is still live. If the output is missing or invalid, or a text would be cut, the prompt gives the problems. It gives each text that is too long with its length and its target, and asks the agent to shorten it to about that target.
+2. **The changes.** In web, design, code and test, the job lists the agent's changes and checks them with the [change policy](changes.md#change-policy) of the task's stage. The prompt names each change that would be dropped, with its reason, or says that a run over `max-files` would commit nothing.
+3. For each dropped change, the agent moves the work to a path Codeman commits, or undoes it. When neither works, as for a workflow under protected paths, it says in its output what a maintainer must do. It then corrects its summary, the plan's progress notes and any doc that mentions the change.
+4. The job logs what it asks for, under "Asking the agent to fix its work".
+5. It does so only when the harness did not run out of time, and at least two minutes of the agent's time are left.
+6. A fix that fails or runs out of time leaves the first outcome.
+
+`apply` decides again from what is collected after the [seal](#sealing): the fix pass only informs the agent. It validates the output again. A text still longer than twice its limit is cut, and the run comment lists it under Problems. Any other problem blocks the task.
+
+The sandbox is live while the job lists the changes, so nothing of it runs as root:
+
+- `git status` and `find` run as the agent, outside the jail, with no configuration but their command line's. Neither reads the agent's home, where a filter or a monitor would run the agent's code outside the jail.
+- Git compares the working tree with a baseline of the checkout, which root writes before the agent runs, under `/opt/codeman/`, readable by the agent's group alone: the checkout's index and `info/exclude`, with no configuration, objects or hooks. The checkout's own `.git` is out of the agent's reach, and its configuration may hold the job's credentials. The job removes the baseline after the fix pass.
+- Like [collecting](#collecting), the listing never enters submodules and leaves `.codeman/` out. A path the agent swaps meanwhile only changes what the agent is told.
+

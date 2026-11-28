@@ -36,6 +36,8 @@ agent:
               content: "name: CI\non: push\npermissions: {}\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo test\n"
           - bash: rm .github/workflows/codeman-task.yml
           - output: { status: done, summary: Adds a CI workflow., commitMessage: Add a CI workflow }
+        # The fix pass names the deletion, which apply drops; the agent leaves it to a maintainer.
+        fix: []
     review:
       - steps: [{ output: { status: done, summary: The workflow is safe. } }]
 actions:
@@ -62,6 +64,11 @@ actions:
         files: [.codeman/workflows/ci.yml]
         no-files: [.github/workflows/ci.yml, .github/workflows/codeman-task.yml]
       pull-request: { ready: false }
+      fakes:
+        llm:
+          # The fix pass ran once, in the code stage, for the dropped deletion alone
+          # (docs/runs/agent.md, "The fix pass").
+          turns: { where: { stage: code, phase: fix, kind: final }, count: 1 }
   # The staged file changes after the accept: nothing moves.
   - comment: { issue: i1, as: alice, body: /codeman accept-workflows }
   # GitHub's times count in seconds: a change in the comment's second would look read

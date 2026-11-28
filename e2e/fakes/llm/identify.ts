@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { HARNESS_PROMPT, OUTPUT_FILE, TASK_FILE, WRAP_UP_OPENING } from "../../../src/prompt.ts";
+import { FIX_OPENING, HARNESS_PROMPT, TASK_FILE, WRAP_UP_OPENING } from "../../../src/prompt.ts";
 import { ROUTED_STAGES, type Stage } from "../../../src/stages.ts";
 import type { ChatMessage, ChatRequest } from "../openrouter/chat.ts";
 import { MARKER } from "./script.ts";
@@ -50,7 +50,6 @@ const HEADING =
   /# Codeman task: (?:(plan) issue|choose the next stages of issue|(\w+) stage of issue) #\d+/;
 const NONCE = /<<<ISSUE BODY ([0-9a-f]+)/;
 const WORKDIR = /Working directory: (\S[^\n]*)/;
-const FIX = `Codeman cannot use ${OUTPUT_FILE} as it is`;
 /** OpenCode's title request starts with this user message (session/prompt.ts, `ensureTitle`). */
 const TITLE = "Generate a title for this conversation:";
 
@@ -98,7 +97,7 @@ export function identify(request: ChatRequest): Identified {
   const last = messages.findLastIndex((message) => message.role === "user");
   if (last < 0) return { kind: "unknown", reason: "The request has no user message." };
   const prompt = textOf(messages[last]);
-  const phase: Phase | undefined = prompt.includes(FIX)
+  const phase: Phase | undefined = prompt.includes(FIX_OPENING)
     ? "fix"
     : prompt.includes(WRAP_UP_OPENING)
       ? "wrap-up"

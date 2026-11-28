@@ -5,7 +5,9 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -13,7 +15,16 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { liveReadCommand, parseFindTypes, parseStatus, statusArgs } from "./collect.ts";
+import {
+  AGENT_GIT_ENV,
+  listChangesAsAgent,
+  liveReadCommand,
+  parseFindStats,
+  parseFindTypes,
+  parseStatus,
+  statusArgs,
+  writeBaseline,
+} from "./collect.ts";
 
 /**
  * A PATH whose `dd` is GNU's, or the uutils' that Ubuntu 26.04 may ship, as on Linux runners: `gdd`
@@ -124,4 +135,113 @@ test("the status command stays out of submodules, whose configuration the agent 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("reads find's kinds and sizes, and treats a path find did not report as other", () => {
+  const output = "f\t12\t/w/src/a.ts\0l\t9\t/w/link\0p\t0\t/w/pipe\0f\t3\t/w/tab\there\0";
+  const stats = parseFindStats(output, "/w", ["src/a.ts", "link", "pipe", "tab\there", "gone"]);
+  assert.deepEqual(Object.fromEntries(stats), {
+    "src/a.ts": { kind: "file", size: 12 },
+    link: { kind: "symlink", size: 9 },
+    pipe: { kind: "other", size: 0 },
+    "tab\there": { kind: "file", size: 3 },
+    gone: { kind: "other", size: 0 },
+  });
+});
+
+/** GNU find, or the uutils' that Ubuntu 26.04 may ship, as on Linux runners: `gfind` on macOS. */
+function gnuFind(): string | undefined {
+  for (const name of ["find", "gfind"]) {
+    const version = spawnSync(name, ["--version"], { encoding: "utf8" }).stdout ?? "";
+    if (/GNU|uutils/.test(version)) return name;
+  }
+  return undefined;
+}
+
+test("lists the agent's changes before the seal against a baseline of the checkout", (t) => {
+  const find = gnuFind();
+  if (!find) return t.skip("needs GNU or uutils find");
+  const root = mkdtempSync(join(tmpdir(), "codeman-live-status-"));
+  try {
+    const env = { ...AGENT_GIT_ENV, PATH: process.env.PATH ?? "" };
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+        cwd,
+        env,
+        encoding: "utf8",
+      });
+    const repo = join(root, "repo");
+    git(root, "init", "-q", repo);
+    mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src", "a.ts"), "a\n");
+    writeFileSync(join(repo, "gone.txt"), "gone\n");
+    writeFileSync(join(repo, ".gitignore"), "*.log\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-qm", "init");
+    writeFileSync(join(repo, ".git", "info", "exclude"), "secret.env\n");
+
+    // The checkout's files that git status needs, and nothing else: no config, no objects.
+    const baseline = join(root, "baseline.git");
+    // As a user that cannot give the files to the agent's group.
+    writeBaseline(join(repo, ".git"), baseline, (name, args, input) =>
+      name === "chown" ? "" : execFileSync(name, args, { encoding: "utf8", input }),
+    );
+    assert.equal(
+      readFileSync(join(baseline, "HEAD"), "utf8"),
+      "ref: refs/heads/codeman-baseline\n",
+    );
+    assert.ok(!existsSync(join(baseline, "config")), "no configuration of the checkout");
+    assert.equal(statSync(join(baseline, "index")).mode & 0o777, 0o640, "no other user reads it");
+
+    // The agent's copy: a change, a deletion, new files, a link, a nested repository, ignored
+    // files, and Codeman's own directory.
+    const work = join(root, "work");
+    cpSync(repo, work, { recursive: true });
+    writeFileSync(join(work, "src", "a.ts"), "changed\n");
+    rmSync(join(work, "gone.txt"));
+    mkdirSync(join(work, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(work, ".github", "workflows", "ci.yml"), "name: CI\n");
+    symlinkSync("/etc/hosts", join(work, "link"));
+    git(root, "init", "-q", join(work, "clone"));
+    writeFileSync(join(work, "clone", "f"), "x\n");
+    writeFileSync(join(work, "debug.log"), "ignored\n");
+    writeFileSync(join(work, "secret.env"), "excluded\n");
+    mkdirSync(join(work, ".codeman"));
+    writeFileSync(join(work, ".codeman", "output.json"), "{}\n");
+
+    const changes = listChangesAsAgent({
+      gitDir: baseline,
+      worktree: work,
+      exclude: [".codeman"],
+      exec: (name, args) => {
+        const result = spawnSync(name === "find" ? find : name, args, { env, encoding: "utf8" });
+        return { status: result.status, stdout: result.stdout };
+      },
+    });
+    assert.deepEqual(
+      [...changes].sort((a, b) => a.path.localeCompare(b.path)),
+      [
+        { path: ".github/workflows/ci.yml", status: "added", type: "file", size: 9 },
+        { path: "clone", status: "added", type: "other" },
+        { path: "gone.txt", status: "deleted" },
+        { path: "link", status: "added", type: "symlink" },
+        { path: "src/a.ts", status: "modified", type: "file", size: 8 },
+      ],
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("listing the changes fails when git does, so the fix pass goes on without them", () => {
+  assert.throws(
+    () =>
+      listChangesAsAgent({
+        gitDir: "/nowhere",
+        worktree: "/nowhere",
+        exclude: [],
+        exec: () => ({ status: 128, stdout: "" }),
+      }),
+    /git status failed/,
+  );
 });

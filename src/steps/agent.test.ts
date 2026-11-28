@@ -1,0 +1,85 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { Change } from "../collect.ts";
+import { GITHUB } from "../platform/github/conventions.ts";
+import { DEFAULTS } from "../settings.ts";
+import type { TaskContext } from "../tasks.ts";
+import { checksChanges, droppedChanges } from "./agent.ts";
+
+const task = {
+  action: "implement",
+  stage: "code",
+  ignore: null,
+  planPath: "docs/plans/2026-11-27-add-ci.md",
+  settings: { ...DEFAULTS, model: "a/b", "max-files": 5, "max-file-bytes": 100 },
+} satisfies Pick<TaskContext, "action" | "stage" | "ignore" | "planPath" | "settings">;
+
+const file = (path: string, size = 10): Change => ({ path, status: "added", type: "file", size });
+
+test("the fix pass checks the changes of the routed stages that commit them", () => {
+  assert.equal(checksChanges(task), true);
+  assert.equal(checksChanges({ action: "implement", stage: undefined }), true, "code, by default");
+  for (const stage of ["web", "design", "test"] as const) {
+    assert.equal(checksChanges({ action: "implement", stage }), true);
+  }
+  assert.equal(checksChanges({ action: "implement", stage: "review" }), false);
+  assert.equal(checksChanges({ action: "plan" }), false);
+  assert.equal(checksChanges({ action: "route" }), false);
+});
+
+test("finds the changes apply would drop, with apply's rules for the task", () => {
+  const found = droppedChanges(task, GITHUB, [
+    file(task.planPath),
+    file("src/health.ts"),
+    file(".github/workflows/tools-ci.yml"),
+    file("AGENTS.md"),
+    file("big.bin", 101),
+    { path: "link", status: "added", type: "symlink" },
+    { path: "docs/web/github/page.md", status: "added", type: "file", size: 10 },
+  ]);
+  assert.deepEqual(found, {
+    dropped: [
+      { path: "docs/web/github/page.md", reason: { kind: "web-docs" } },
+      { path: ".github/workflows/tools-ci.yml", reason: { kind: "protected" } },
+      { path: "AGENTS.md", reason: { kind: "protected" } },
+      { path: "big.bin", reason: { kind: "too-large", max: 100 } },
+      { path: "link", reason: { kind: "not-a-file" } },
+    ],
+  });
+});
+
+test("rules that re-allow workflows stage them, and only their deletion is dropped", () => {
+  const ignore = "/.github/**\n!/.github/workflows/\n!/.github/workflows/**\n";
+  const found = droppedChanges({ ...task, ignore }, GITHUB, [
+    file(".github/workflows/ci.yml"),
+    { path: ".github/workflows/codeman-task.yml", status: "deleted" },
+  ]);
+  assert.deepEqual(found, {
+    dropped: [
+      { path: ".github/workflows/codeman-task.yml", reason: { kind: "workflow-deletion" } },
+    ],
+  });
+});
+
+test("the web stage keeps to docs/web/ and the plan", () => {
+  const found = droppedChanges({ ...task, stage: "web" }, GITHUB, [
+    file(task.planPath),
+    file("docs/web/github/page.md"),
+    file("src/health.ts"),
+  ]);
+  assert.deepEqual(found, {
+    dropped: [{ path: "src/health.ts", reason: { kind: "web-stage-only" } }],
+  });
+});
+
+test("a run over max-files is told that nothing would be committed", () => {
+  const found = droppedChanges(
+    task,
+    GITHUB,
+    Array.from({ length: 6 }, (_, index) => file(`src/${index}.ts`)),
+  );
+  assert.deepEqual(found, {
+    dropped: [],
+    error: "The agent changed 6 files; the limit is 5 per run (`max-files`).",
+  });
+});
