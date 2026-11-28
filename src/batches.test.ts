@@ -223,3 +223,75 @@ test("a task tries its profiles in the list's order, then each one's largest cou
     { number: 1, tasks: 1, profile: "cheap", ready: 1, repositories: 1, busy: 1, others: 2 },
   ]);
 });
+
+test("a batch says why its first task passed over the profiles before its own, with figures", () => {
+  const offer = (profile: string, place: number, tasks: number, extra: Partial<Offer> = {}) =>
+    ({
+      tasks,
+      profile,
+      place,
+      key: `k-${profile}`,
+      pod: true,
+      concurrency: { instances: 1, tasks: 4 },
+      ...extra,
+    }) satisfies Offer;
+  const until = new Date("2026-11-26T19:40:00Z");
+  const options = {
+    ...unlimited,
+    seats: (one: Offer) => ({ busy: 0, aside: 0, few: 1 })[one.profile ?? ""] ?? 4,
+    unavailable: (one: Offer) => (one.profile === "aside" ? until : undefined),
+  };
+  // `busy` has no free seat, `aside` is set aside, `pair` serves only 2 and one is ready, and
+  // `few` has 1 seat of the 2 its smaller count needs; `last` serves the task.
+  const formed = formBatches(
+    [
+      task("o/a", 1, [
+        offer("busy", 0, 1),
+        offer("aside", 1, 1),
+        offer("pair", 2, 2),
+        offer("few", 3, 3),
+        offer("few", 3, 2),
+        offer("last", 4, 1),
+      ]),
+      task("o/a", 2, [offer("few", 3, 2)]),
+    ],
+    options,
+  );
+  assert.deepEqual(formed.batches[0]?.profile, "last");
+  assert.deepEqual(formed.batches[0]?.skipped, [
+    { profile: "busy", tasks: 1, reason: "busy", instances: 1, free: 0 },
+    { profile: "aside", tasks: 1, reason: "unavailable", until },
+    { profile: "pair", tasks: 2, reason: "ready", ready: 1 },
+    // Of a profile tried at several counts, its smallest says why.
+    { profile: "few", tasks: 2, reason: "busy", instances: 1, free: 1 },
+  ]);
+});
+
+test("a batch says when the run's places or another repository's limit held a profile back", () => {
+  const pair: Offer = { tasks: 2, profile: "pair", place: 0, key: "kp2", pod: true };
+  const top: Offer = { tasks: 1, place: 1, key: "kt", pod: false };
+  const places = formBatches([task("o/a", 1, [pair, top]), task("o/a", 2, [pair])], {
+    places: 1,
+    limit: () => 10,
+  });
+  assert.deepEqual(places.batches[0]?.skipped, [
+    { profile: "pair", tasks: 2, reason: "places", places: 1 },
+  ]);
+  const limited = formBatches([task("o/a", 1, [pair, top]), task("o/b", 7, [pair])], {
+    places: 10,
+    limit: () => 0,
+  });
+  assert.deepEqual(limited.batches[0]?.skipped, [
+    { profile: "pair", tasks: 2, reason: "limit", repository: "o/b", left: 0 },
+  ]);
+  assert.equal(limited.batches[0]?.profile, undefined, "the top level serves it");
+});
+
+test("a batch that its first choice serves, or a smaller count of it, says nothing skipped", () => {
+  const formed = formBatches([task("o/a", 1, [mig(3), mig(2), mig(1)])], unlimited);
+  assert.deepEqual(
+    formed.batches.map((batch) => [batch.size, batch.skipped]),
+    [[1, undefined]],
+  );
+  assert.equal("skipped" in (formed.batches[0] ?? {}), false);
+});

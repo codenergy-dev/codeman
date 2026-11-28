@@ -113,6 +113,13 @@ profiles:
 | Salad gives the group no node within 10 minutes | `runpod`, in the next run; `salad` is set aside for 15 minutes |
 | `salad` and `runpod` are both busy | OpenRouter, on the top level's model |
 
+`select`'s log says why a task's batch skipped each profile before its own ([forming batches](../runs/batches.md#forming-batches)):
+
+```text
+acme/app#4 skipped profile `salad` at 1 task(s): its 1 instance(s) are busy (`concurrency`).
+acme/app#4 skipped profile `runpod` at 1 task(s): its provider had no room for a pod, and is set aside until 2026-11-26T19:40:00.000Z.
+```
+
 What a `medium` priority means for a run on Salad is in [Salad's priority](../installation/salad.md#pods).
 
 ## How many tasks a run takes

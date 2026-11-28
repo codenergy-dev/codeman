@@ -25248,33 +25248,61 @@ function formBatches(candidates, options) {
   for (const candidate of ordered) {
     if (taken.has(candidate)) continue;
     const offers = [...candidate.offers].sort(byPreference);
+    const skipped = /* @__PURE__ */ new Map();
+    const skip = (offer, why) => skipped.set(offer.profile, { profile: offer.profile, tasks: offer.tasks, ...why });
     for (const offer of offers) {
       if (!offer.pod && !candidate.own) continue;
       const eligible = offering(offer, candidate);
-      if (eligible.length < offer.tasks || free(offer) < offer.tasks) continue;
+      if (eligible.length < offer.tasks) {
+        skip(offer, { reason: "ready", ready: eligible.length });
+        continue;
+      }
+      if (free(offer) < offer.tasks) {
+        const until = options.unavailable?.(offer);
+        skip(
+          offer,
+          until ? { reason: "unavailable", until } : {
+            reason: "busy",
+            instances: offer.concurrency?.instances ?? 0,
+            free: Math.max(0, free(offer))
+          }
+        );
+        continue;
+      }
       const tasks = eligible.slice(0, offer.tasks);
       const own = tasks.filter((task) => task.own).length;
-      if (own > places) continue;
+      if (own > places) {
+        skip(offer, { reason: "places", places });
+        continue;
+      }
       const counts = /* @__PURE__ */ new Map();
       for (const task of tasks) {
         if (!task.own) counts.set(task.repository, (counts.get(task.repository) ?? 0) + 1);
       }
-      const fits = [...counts].every(
-        ([repository, count3]) => (used.get(repository) ?? 0) + count3 <= options.limit(repository)
+      const over = [...counts].find(
+        ([repository, count3]) => (used.get(repository) ?? 0) + count3 > options.limit(repository)
       );
-      if (!fits) continue;
+      if (over) {
+        const [repository] = over;
+        const left = Math.max(0, options.limit(repository) - (used.get(repository) ?? 0));
+        skip(offer, { reason: "limit", repository, left });
+        continue;
+      }
       for (const task of tasks) taken.add(task);
       for (const [repository, count3] of counts) {
         used.set(repository, (used.get(repository) ?? 0) + count3);
       }
       places -= own;
       seated.set(offer.key, (seated.get(offer.key) ?? 0) + offer.tasks);
+      skipped.delete(offer.profile);
+      const passed = [...skipped.values()];
       batches.push({
         size: offer.tasks,
         key: offer.key,
         profile: offer.profile,
         pod: offer.pod,
-        tasks: tasks.map(({ repository, number: number3 }) => ({ repository, number: number3 }))
+        tasks: tasks.map(({ repository, number: number3 }) => ({ repository, number: number3 })),
+        ...passed.length > 0 ? { skipped: passed } : {}
       });
       break;
     }
@@ -38798,10 +38826,12 @@ async function select(services) {
     );
   }
   for (const batch of board.batches) {
-    if (!batch.id) continue;
-    runtime2.info(
-      `Formed batch ${batch.id}: ${batch.size} task(s) for profile \`${batch.profile ?? ""}\`, ${batch.tasks.map((task) => `${task.repository}#${task.number}`).join(", ")}.`
-    );
+    if (batch.id) {
+      runtime2.info(
+        `Formed batch ${batch.id}: ${batch.size} task(s) for profile \`${batch.profile ?? ""}\`, ${batch.tasks.map((task) => `${task.repository}#${task.number}`).join(", ")}.`
+      );
+    }
+    for (const line of skippedLines(batch)) runtime2.info(line);
   }
   const starting = [];
   for (const started of [...board.honored, ...board.formed]) {
@@ -39157,6 +39187,28 @@ async function warnUnprotected(runtime2, workflows, ignore) {
       `${IGNORE_FILE} does not protect these paths, which Codeman proposes to protect:`,
       paths
     );
+  }
+}
+function skippedLines(batch) {
+  const [first] = batch.tasks;
+  if (!first) return [];
+  return (batch.skipped ?? []).map((skipped) => {
+    const named2 = skipped.profile === void 0 ? "the top-level settings" : `profile \`${skipped.profile}\``;
+    return `${first.repository}#${first.number} skipped ${named2} at ${skipped.tasks} task(s): ${skipReason(skipped)}.`;
+  });
+}
+function skipReason(skipped) {
+  switch (skipped.reason) {
+    case "ready":
+      return `${skipped.ready} ${skipped.ready === 1 ? "is" : "are"} ready`;
+    case "busy":
+      return skipped.free === 0 ? `its ${skipped.instances} instance(s) are busy (\`concurrency\`)` : `its ${skipped.instances} instance(s) have ${skipped.free} free seat(s), short of ${skipped.tasks} (\`concurrency\`)`;
+    case "unavailable":
+      return `its provider had no room for a pod, and is set aside until ${skipped.until.toISOString()}`;
+    case "places":
+      return `this run has ${skipped.places} place(s) left (\`max-tasks\`)`;
+    case "limit":
+      return `${skipped.repository} may take ${skipped.left} more task(s) in batches now`;
   }
 }
 

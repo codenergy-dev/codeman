@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { Offer, Waiting } from "../batches.ts";
+import type { FormedBatch, Offer, Skipped, Waiting } from "../batches.ts";
 import { type Dispatch, exchange, handshake, type OwnTask, type Started } from "../board.ts";
 import { descriptionCommands } from "../commands.ts";
 import { type Messages, messages, taskLanguage } from "../i18n/index.ts";
@@ -378,10 +378,12 @@ export async function select(services: Services): Promise<void> {
     );
   }
   for (const batch of board.batches) {
-    if (!batch.id) continue;
-    runtime.info(
-      `Formed batch ${batch.id}: ${batch.size} task(s) for profile \`${batch.profile ?? ""}\`, ${batch.tasks.map((task) => `${task.repository}#${task.number}`).join(", ")}.`,
-    );
+    if (batch.id) {
+      runtime.info(
+        `Formed batch ${batch.id}: ${batch.size} task(s) for profile \`${batch.profile ?? ""}\`, ${batch.tasks.map((task) => `${task.repository}#${task.number}`).join(", ")}.`,
+      );
+    }
+    for (const line of skippedLines(batch)) runtime.info(line);
   }
   const starting: { work: Work; started: Started }[] = [];
   for (const started of [...board.honored, ...board.formed]) {
@@ -898,5 +900,36 @@ async function warnUnprotected(
       `${IGNORE_FILE} does not protect these paths, which Codeman proposes to protect:`,
       paths,
     );
+  }
+}
+
+/**
+ * Why a batch's first task passed over the profiles, or the top level, tried before its own: one
+ * line each, with the figures that held it back.
+ */
+export function skippedLines(batch: FormedBatch): string[] {
+  const [first] = batch.tasks;
+  if (!first) return [];
+  return (batch.skipped ?? []).map((skipped) => {
+    const named =
+      skipped.profile === undefined ? "the top-level settings" : `profile \`${skipped.profile}\``;
+    return `${first.repository}#${first.number} skipped ${named} at ${skipped.tasks} task(s): ${skipReason(skipped)}.`;
+  });
+}
+
+function skipReason(skipped: Skipped): string {
+  switch (skipped.reason) {
+    case "ready":
+      return `${skipped.ready} ${skipped.ready === 1 ? "is" : "are"} ready`;
+    case "busy":
+      return skipped.free === 0
+        ? `its ${skipped.instances} instance(s) are busy (\`concurrency\`)`
+        : `its ${skipped.instances} instance(s) have ${skipped.free} free seat(s), short of ${skipped.tasks} (\`concurrency\`)`;
+    case "unavailable":
+      return `its provider had no room for a pod, and is set aside until ${skipped.until.toISOString()}`;
+    case "places":
+      return `this run has ${skipped.places} place(s) left (\`max-tasks\`)`;
+    case "limit":
+      return `${skipped.repository} may take ${skipped.left} more task(s) in batches now`;
   }
 }
