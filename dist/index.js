@@ -21604,7 +21604,8 @@ var PROVIDER_SETTINGS = [
   "endpoint",
   "pod-reuse",
   "hosts",
-  "priority"
+  "priority",
+  "fit-margin"
 ];
 var PROVIDER_BLOCKS = ["ollama", "vllm"];
 var BLOCK_CHECKS = { ollama: ollamaEnvironment, vllm: vllmArguments };
@@ -21635,6 +21636,7 @@ var ACCOUNTS = {
     ]
   }
 };
+var DEFAULT_FIT_MARGIN = 10;
 var PROVIDERS = {
   openrouter: {
     account: "openrouter",
@@ -21654,7 +21656,8 @@ var PROVIDERS = {
       // (decisions 1 and 9 of the plan for Salad pods).
       hosts: { values: HOST_KINDS, default: "secure", list: true },
       // Runpod's REST API offers no interruptible pods (decision 2 of the plan for Salad pods).
-      priority: { values: ["on-demand"], default: "on-demand" }
+      priority: { values: ["on-demand"], default: "on-demand" },
+      "fit-margin": { default: DEFAULT_FIT_MARGIN }
     },
     blocks: { ollama: { engine: "ollama" }, vllm: { engine: "vllm" } },
     model: "engine",
@@ -21681,7 +21684,8 @@ var PROVIDERS = {
       gpu: { required: true, example: '"RTX 4090 (24 GB)"' },
       "pod-reuse": { values: ["task", "run"], default: "task" },
       hosts: { values: HOST_KINDS, default: "secure", list: true },
-      priority: { values: SALAD_PRIORITIES, default: "high" }
+      priority: { values: SALAD_PRIORITIES, default: "high" },
+      "fit-margin": { default: DEFAULT_FIT_MARGIN }
     },
     blocks: { ollama: { engine: "ollama" }, vllm: { engine: "vllm" } },
     model: "engine",
@@ -21721,8 +21725,9 @@ function providerProblem(settings, serves = true) {
   }
   for (const setting2 of PROVIDER_SETTINGS) {
     const spec = provider.settings[setting2];
-    const value = settings[setting2];
+    const given = settings[setting2];
     if (!spec) continue;
+    const value = given === void 0 ? void 0 : String(given);
     if (value === void 0) {
       if (spec.required && serves) {
         return `\`${name}\` needs \`${setting2}\`${spec.example ? `, such as \`${spec.example}\`` : ""}.`;
@@ -22077,6 +22082,7 @@ var LIMIT_BOUNDS = {
   "agent-minutes": { min: 5, max: 300 },
   "wrap-up-minutes": { min: 2, max: 30 },
   "budget-reserve": { min: 1, max: 50 },
+  "fit-margin": { min: 1, max: 50 },
   concurrency: { min: 1, max: MAX_TASKS }
 };
 var MAX_JOB_MINUTES = 360;
@@ -22200,6 +22206,7 @@ function parseSetting(name, text2) {
 var ZERO_MEANS = {
   "wrap-up-minutes": "turns the wrap-up off",
   "budget-reserve": "turns the reserve off",
+  "fit-margin": "turns the margin off",
   "max-attachments": "turns downloads off",
   "max-extracted-bytes": "turns extraction off"
 };
@@ -22608,7 +22615,8 @@ function batchKey(settings, profile2, parallel) {
     parallel: pod ? parallel : null,
     // Only when they are not their provider's defaults, so that batch keys from before them stay.
     ...nonDefault(settings, "hosts"),
-    ...nonDefault(settings, "priority")
+    ...nonDefault(settings, "priority"),
+    ...nonDefault(settings, "fit-margin")
   };
   return createHash2("sha256").update(JSON.stringify(serving2)).digest("hex").slice(0, 16);
 }
@@ -22648,7 +22656,8 @@ function serving(layers, base) {
 }
 function engineOf(settings) {
   const provider = settings.provider ?? DEFAULTS.provider;
-  return settings.engine ?? PROVIDERS[provider]?.settings.engine?.default;
+  const engine = PROVIDERS[provider]?.settings.engine?.default;
+  return settings.engine ?? (typeof engine === "string" ? engine : void 0);
 }
 function layerSource(index2) {
   const source = LAYER_SOURCES[index2] ?? `layer ${index2 + 1}`;
@@ -26045,6 +26054,12 @@ function fitKey(settings) {
     32
   );
 }
+var MARGIN_STEP = 1024;
+function marginContext(cached, modelContext, margin) {
+  if (margin <= 0 || modelContext !== void 0 && cached >= modelContext) return cached;
+  const reduced = Math.floor(cached * (100 - margin) / 100 / MARGIN_STEP) * MARGIN_STEP;
+  return Math.min(cached, Math.max(reduced, FLOOR_CONTEXT));
+}
 function vllmValues(settings) {
   return Object.entries(settings.vllm ?? {}).map(([key, value]) => `${key}=${value}`);
 }
@@ -26055,7 +26070,7 @@ function quotedVariables(settings) {
   return ollamaVariables(settings).map((variable) => `\`${variable}\``).join(", ");
 }
 function podSettingsKey(settings, holder) {
-  const { model, gpuType, image, reuse, priority, bootstrap } = settings;
+  const { model, gpuType, image, reuse, priority, fitMargin, bootstrap } = settings;
   const ollama2 = ollamaVariables(settings);
   const vllm2 = settings.engine && onVllm({ engine: settings.engine });
   const hosts = (settings.hosts ?? DEFAULT_HOSTS).join(",");
@@ -26069,6 +26084,7 @@ function podSettingsKey(settings, holder) {
     ...vllm2 ? ["engine vllm", `vllm ${vllmValues(settings).join(" ")}`] : [],
     ...hosts !== DEFAULT_HOSTS.join(",") ? [`hosts ${hosts}`] : [],
     ...priority !== void 0 ? [`priority ${priority}`] : [],
+    ...fitMargin !== void 0 && fitMargin !== DEFAULT_FIT_MARGIN ? [`fit-margin ${fitMargin}`] : [],
     ...bootstrap ? [
       `gateway ${bootstrap.gateway.sha256}`,
       `bootstrap ${sha256(JSON.stringify([bootstrapCommand(), bootstrap.node.url, bootstrap.node.sha256]))}`
@@ -26880,15 +26896,18 @@ var PodInference = class {
       `By Codeman's estimate, ${model}'s K/V cache needs ${gib2(estimate.needed)} GiB for ${estimate.parallel} parallel request(s) of ${estimate.context} tokens, of the ${gib2(estimate.room)} GiB at most that the GPU leaves it; the pod's gateway fits it.`
     );
   }
-  /** The context that served a vLLM pod's settings before, from the cache of fits. */
+  /**
+   * The context a vLLM pod starts with from the cache of fits: the one that served its settings
+   * before, less the margin.
+   */
   async #cachedContext(log) {
     if (this.#settings.vllm?.["max-model-len"]) return void 0;
     const path = LAYOUT.context(fitKey(this.#settings));
     try {
-      const contextLength = (await this.#options.store.get(path))?.fields.contextLength;
+      const fields = (await this.#options.store.get(path))?.fields;
+      const contextLength = fields?.contextLength;
       if (!Number.isSafeInteger(contextLength)) return void 0;
-      log.info(`The cache of fits gives these settings a context of ${contextLength} tokens.`);
-      return { contextLength };
+      return { contextLength: this.#withMargin(contextLength, fields, log) };
     } catch (error3) {
       log.warning(
         `Could not read the cache of fits (${error3 instanceof Error ? error3.message : error3}); the pod fits the context itself.`
@@ -26911,11 +26930,13 @@ var PodInference = class {
     const values = Object.fromEntries(
       Object.entries(this.#settings.vllm ?? {}).filter(([key]) => key !== "max-model-len")
     );
+    const path = LAYOUT.context(fitKey(this.#settings));
     try {
+      const theirs2 = fit.modelContextLength ?? await this.#recordedModelContext(path).catch(() => void 0);
       await this.#options.store.write([
         {
           op: "set",
-          path: LAYOUT.context(fitKey(this.#settings)),
+          path,
           fields: {
             engine: "vllm",
             image,
@@ -26923,7 +26944,7 @@ var PodInference = class {
             gpuType,
             vllm: values,
             contextLength: fit.contextLength,
-            ...fit.modelContextLength ? { modelContextLength: fit.modelContextLength } : {},
+            ...theirs2 ? { modelContextLength: theirs2 } : {},
             parallel: fit.parallel,
             concurrency: fit.concurrency,
             cacheTokens: fit.cacheTokens,
@@ -26939,9 +26960,27 @@ var PodInference = class {
       );
     }
   }
+  /** A cached context less the pod's margin (`marginContext`), logged. */
+  #withMargin(cached, fields, log) {
+    const own = fields?.modelContextLength;
+    const modelContext = Number.isSafeInteger(own) && own > 0 ? own : void 0;
+    const margin = this.#settings.fitMargin ?? DEFAULT_FIT_MARGIN;
+    const start = marginContext(cached, modelContext, margin);
+    const given = `The cache of fits gives these settings a context of ${cached} tokens`;
+    log.info(
+      start < cached ? `${given}; with the margin of ${margin}% (\`fit-margin\`), the pod starts with ${start}${start === FLOOR_CONTEXT ? ", the floor" : ""}.` : modelContext !== void 0 && cached >= modelContext && margin > 0 ? `${given}, the model's own: the pod starts with it.` : `${given}.`
+    );
+    return start;
+  }
+  /** The model's own context that a record of the cache of fits holds; undefined without one. */
+  async #recordedModelContext(path) {
+    const value = (await this.#options.store.get(path))?.fields.modelContextLength;
+    return Number.isSafeInteger(value) && value > 0 ? value : void 0;
+  }
   /**
-   * The context that fitted these settings before, from the cache of fits, with its model's
-   * digest; none with a context length in the settings, or when the cache cannot be read.
+   * The context an Ollama pod tries first from the cache of fits: the one that fitted these
+   * settings before, less the margin, with its model's digest; none with a context length in the
+   * settings, or when the cache cannot be read.
    */
   async #cachedFit(log) {
     if (this.#settings.ollama?.OLLAMA_CONTEXT_LENGTH) return void 0;
@@ -26950,8 +26989,7 @@ var PodInference = class {
       const fields = (await this.#options.store.get(path))?.fields;
       const { contextLength, digest } = fields ?? {};
       if (!Number.isSafeInteger(contextLength) || typeof digest !== "string") return void 0;
-      log.info(`The cache of fits gives these settings a context of ${contextLength} tokens.`);
-      return { contextLength, digest };
+      return { contextLength: this.#withMargin(contextLength, fields, log), digest };
     } catch (error3) {
       log.warning(
         `Could not read the cache of fits (${error3 instanceof Error ? error3.message : error3}); the pod searches for the context that fits.`
@@ -27295,18 +27333,23 @@ function inferenceChoice(settings, record, options = {}) {
     ...settings.ollama && Object.keys(settings.ollama).length > 0 ? { ollama: settings.ollama } : {},
     ...settings.vllm && Object.keys(settings.vllm).length > 0 ? { vllm: settings.vllm } : {},
     ...podPlacement(settings),
+    ...podFitMargin(settings),
     ...options.parallel === void 0 ? {} : { parallel: options.parallel },
     ...options.batch === void 0 ? {} : { batch: options.batch }
   };
 }
 function podPlacement(settings) {
   const specs = PROVIDERS[settings.provider].settings;
-  const hosts = settings.hosts ?? specs.hosts?.default;
-  const priority = settings.priority ?? specs.priority?.default;
+  const { hosts, priority } = settings;
   return {
     ...hosts !== void 0 && hosts !== specs.hosts?.default ? { hosts: hostKinds(hosts) } : {},
     ...priority !== void 0 && priority !== specs.priority?.default ? { priority } : {}
   };
+}
+function podFitMargin(settings) {
+  const margin = settings["fit-margin"];
+  const fallback = PROVIDERS[settings.provider].settings["fit-margin"]?.default;
+  return margin === void 0 || margin === fallback ? {} : { fitMargin: margin };
 }
 function isBatchId(text2) {
   return /^\d+-\d+-\d+$/.test(text2);
@@ -27349,6 +27392,13 @@ function parseInferenceChoice(text2) {
     const listed = hosts === void 0 || Array.isArray(hosts) && hosts.length > 0 && new Set(hosts).size === hosts.length && hosts.every((host) => typeof host === "string" && isHostKind(host));
     const values = PROVIDERS[choice.provider].settings.priority?.values ?? [];
     if (!listed || priority !== void 0 && !values.includes(priority)) {
+      throw new Error("The inference input is not a valid choice.");
+    }
+  }
+  if (onPod(choice) && choice.fitMargin !== void 0) {
+    const { fitMargin } = choice;
+    const most = LIMIT_BOUNDS["fit-margin"]?.max ?? 0;
+    if (!Number.isInteger(fitMargin) || fitMargin < 0 || fitMargin > most) {
       throw new Error("The inference input is not a valid choice.");
     }
   }
@@ -27464,6 +27514,7 @@ function selfHosted(choice, repository, inputs) {
         ...choice.engine === "vllm" ? { vllm: checkedVllm(choice.vllm) } : {},
         ...choice.hosts ? { hosts: choice.hosts } : {},
         ...choice.priority ? { priority: choice.priority } : {},
+        ...choice.fitMargin !== void 0 ? { fitMargin: choice.fitMargin } : {},
         parallel: choice.parallel,
         batch: choice.batch,
         ...choice.concurrency ? { concurrency: { key: choice.concurrency.key, pods: choice.concurrency.instances } } : {}

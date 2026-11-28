@@ -175,7 +175,7 @@ agent:
 > `delay` waits in the scripted model, after the engine's reply: it keeps the agent's turn away from the engine, not at it. To make two tasks' agents meet at a pod's engine, which start seconds apart, use `world.runpod.tee.meet`, as `parallel/vllm-two-seats` does.
 
 > [!NOTE]
-> A reply's usage counts the request's size unless `usage` sets it, and OpenCode compacts its conversation once that nears the run's context. On a pod with a small context, such as `parallel/vllm-two-seats`'s 8192 tokens, its own prompt takes about 4,500: keep the rounds to a few steps. A compaction's request matches no step, so it fails the scenario as unscripted.
+> A reply's usage counts the request's size unless `usage` sets it, and OpenCode compacts its conversation once that passes the run's context less its output. On a pod with a small context, such as `parallel/vllm-two-seats`'s 8192 tokens, OpenCode's own prompt and the task file take about 6,000: set the round's `usage`, as that scenario does, so the prompt's growth never reaches the limit. A compaction's request matches no step, so it fails the scenario as unscripted.
 
 A request that no round covers gets an error and a violation, which fails the scenario. How the model tells the scenario, issue, stage and round apart is in [the scripted model](fakes.md#the-scripted-model).
 

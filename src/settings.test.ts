@@ -600,6 +600,78 @@ test("the counts at which a stage is served, and by what", () => {
   assert.ok(own.ok && own.value.length === MAX_TASKS);
 });
 
+describe("fit-margin", () => {
+  const pod = "provider: runpod-pod\nmodel: qwen3-coder:30b\ngpu: GPU-A\n";
+  test("a whole percentage, 10 by default on the pod providers, 0 turns it off", () => {
+    for (const provider of ["runpod-pod", "salad-pod"]) {
+      const resolved = resolveSettings({}, {}, { provider, model: "m:1", gpu: "GPU-A" } as never);
+      assert.ok(resolved.ok && resolved.value["fit-margin"] === 10, provider);
+    }
+    assert.deepEqual(parseSetting("fit-margin", "0"), { ok: true, value: 0 });
+    assert.deepEqual(parseSetting("fit-margin", "50"), { ok: true, value: 50 });
+    assert.deepEqual(parseSetting("fit-margin", "51"), {
+      ok: false,
+      error: "`fit-margin` must be 0, which turns the margin off, or from 1 to 50.",
+    });
+    for (const text of ["-1", "12.5", "ten"]) {
+      assert.deepEqual(parseSetting("fit-margin", text), {
+        ok: false,
+        error: "`fit-margin` must be a positive whole number.",
+      });
+    }
+    assert.ok(!TASK_SETTINGS.has("fit-margin"), "not a command");
+    assert.ok(!INPUT_SETTINGS.includes("fit-margin"), "not a workflow input");
+  });
+
+  test("only the pod providers take it, at the top level or in a profile", () => {
+    const top = parseSettings(`${pod}fit-margin: 20`);
+    assert.ok(top.ok);
+    const resolved = resolveSettings({}, {}, top.ok ? top.value : {});
+    assert.ok(resolved.ok && resolved.value["fit-margin"] === 20);
+    const openrouter = resolveSettings({}, {}, { model: "a/b", "fit-margin": 5 });
+    assert.ok(
+      !openrouter.ok && openrouter.error.includes("`openrouter` does not accept `fit-margin`"),
+    );
+    const serverless = resolveSettings(
+      {},
+      {},
+      { provider: "runpod-serverless", model: "a/b", endpoint: "abc", "fit-margin": 5 },
+    );
+    assert.ok(
+      !serverless.ok &&
+        serverless.error.includes("`runpod-serverless` does not accept `fit-margin`"),
+    );
+    const file = parseSettings(
+      `${pod}fit-margin: 20\nprofiles:\n  - name: salad\n    stages: [code]\n    provider: salad-pod\n    model: m:1\n    gpu: GPU-S\n    hosts: [community]\n    fit-margin: 0\n  - name: plan\n    stages: [plan]\n    provider: openrouter\n    model: a/b`,
+    );
+    assert.ok(file.ok, file.ok ? "" : file.error);
+    if (!file.ok) return;
+    const code = resolveRun([{}, {}, file.value], { stage: "code", tasks: 1 });
+    assert.ok(code.ok && code.value.settings["fit-margin"] === 0, JSON.stringify(code));
+    const test = resolveRun([{}, {}, file.value], { stage: "test", tasks: 1 });
+    assert.ok(test.ok && test.value.settings["fit-margin"] === 20);
+    // A profile that names another provider drops it, like `pod-reuse`.
+    const plan = resolveRun([{}, {}, file.value], { stage: "plan", tasks: 1 });
+    assert.ok(plan.ok && plan.value.settings["fit-margin"] === undefined);
+  });
+
+  test("the default leaves a batch key as it was", () => {
+    const resolved = resolveSettings(
+      {},
+      {},
+      { provider: "runpod-pod", model: "m:1", gpu: "GPU-A" },
+    );
+    assert.ok(resolved.ok);
+    if (!resolved.ok) return;
+    const { "fit-margin": _margin, ...before } = resolved.value;
+    assert.equal(batchKey(resolved.value, "p", 2), batchKey(before as Settings, "p", 2));
+    assert.notEqual(
+      batchKey({ ...resolved.value, "fit-margin": 0 }, "p", 2),
+      batchKey(resolved.value, "p", 2),
+    );
+  });
+});
+
 test("OpenRouter is the default provider, and takes only OpenRouter model IDs", () => {
   const resolved = resolveSettings({}, {}, { model: "deepseek/deepseek-v4.1-flash" });
   assert.ok(resolved.ok && resolved.value.provider === "openrouter");
@@ -850,7 +922,7 @@ test("rejects malformed profiles, naming the line", () => {
     ["profiles:\n  - model: a/b", "line 2: a profile needs a `name`."],
     [
       "profiles:\n  - name: a\n    task-budget: 5",
-      "line 3: a profile cannot set `task-budget`; it sets only `provider`, `model`, `engine`, `gpu`, `endpoint`, `pod-reuse`, `hosts`, `priority`, `ollama`, `vllm`, `agent-minutes`, `wrap-up-minutes`, `budget-reserve`, `concurrency`.",
+      "line 3: a profile cannot set `task-budget`; it sets only `provider`, `model`, `engine`, `gpu`, `endpoint`, `pod-reuse`, `hosts`, `priority`, `fit-margin`, `ollama`, `vllm`, `agent-minutes`, `wrap-up-minutes`, `budget-reserve`, `concurrency`.",
     ],
     ["profiles:\n  - name: a\n    secret: x", "line 3: unknown setting `secret`."],
     ["profiles:\n  - name: a\n    provider: spot", "line 3: `provider` must be one of"],

@@ -109,7 +109,7 @@ Without `context-length`, the gateway searches the candidates, from the floor up
 
 The first try is the first of these that applies:
 
-1. The context cached for the same settings and the same model digest ([the cache of fits](pod-engines.md#the-cache-of-fits)).
+1. The context cached for the same settings and the same model digest ([the cache of fits](pod-engines.md#the-cache-of-fits)), less [the margin](pod-engines.md#the-margin) when the GPU's memory bounded it. A context that is not a multiple of 4096 is tried as it is.
 2. The estimate below.
 3. The model's own context, when the estimate cannot be made: for a model with a sliding window, a field missing from `/api/show`, or an unknown GPU memory.
 

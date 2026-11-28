@@ -165,7 +165,7 @@ In one store transaction, `open-key` reads the live pods of its pod settings on 
 
 - the model, GPU type, image and `pod-reuse`;
 - the gateway's SHA-256, the bootstrap's command and Node.js's tarball, so pods with different gateways never mix;
-- `hosts` and `priority`, only when they differ from the provider's defaults, so pods from before them keep their hash;
+- `hosts`, `priority` and `fit-margin`, only when they differ from the provider's defaults, so pods from before them keep their hash;
 - for an Ollama pod, the [Ollama settings](../settings/ollama.md) when there are some, the derived `num-parallel` included;
 - for a vLLM pod, the engine and its [vLLM settings](../settings/vllm.md), the derived `max-num-seqs` included.
 
@@ -201,7 +201,7 @@ Its command, in place of the image's, is the [bootstrap](../glossary.md#bootstra
 | `CODEMAN_OLLAMA` | An Ollama pod's settings, only when there are some |
 | `CODEMAN_GPU_MEMORY_GB` | An Ollama pod's GPU memory: from Runpod's catalog, or from the Salad class's name, such as `(24 GB)` |
 | `CODEMAN_VLLM` | A vLLM pod's settings |
-| `CODEMAN_FIT` | The context that fitted the same settings before, from the [cache of fits](../glossary.md#cache-of-fits), when there is one; for Ollama, with its model's digest |
+| `CODEMAN_FIT` | The context that fitted the same settings before, from the [cache of fits](../glossary.md#cache-of-fits), less [the margin](../settings/pod-engines.md#the-margin) when the GPU's memory bounded it, when there is one; for Ollama, with its model's digest |
 | `CODEMAN_ORGANIZATION`, `CODEMAN_POOL` | The creating organization and its pool |
 | `CODEMAN_ACCOUNT` | The account's fingerprint, never the key |
 | `CODEMAN_POD_SETTINGS`, `CODEMAN_NONCE` | The settings' hash and the document's nonce |

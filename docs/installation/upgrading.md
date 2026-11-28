@@ -88,6 +88,7 @@ flowchart TD
 | 2026-11-26 | [Attachments reach the agent](#attachments-reach-the-agent) | `6b20bf5` | Every installation | Copy both templates | Yes: template version 4 |
 | 2026-11-26 | [Release assets reach the agent](#release-assets-reach-the-agent) | `50c20d2` | Private repositories whose issues attach files | Give such files through a release | No |
 | 2026-11-27 | [Runs wrap up before their budget runs out](#runs-wrap-up-before-their-budget-runs-out) | `6f8e966` to `2022adc` | Every installation | None, or set `budget-reserve` | No |
+| 2026-11-27 | [A margin on cached fits](#a-margin-on-cached-fits) | `a23660c` to `2f0a695` | Pod profiles whose model the GPU's memory bounds | None, or set `fit-margin` | No: pods start from the cache with a smaller context |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -292,6 +293,28 @@ Nothing. To keep a run going to its limit, set `budget-reserve: 0`, or `wrap-up-
 #### How to verify
 
 The log of an `agent` job that reached 80% of its time or budget shows "Notice to the agent".
+
+### A margin on cached fits
+
+- **Since:** 2026-11-27, `a23660c` to `2f0a695` ([plan to leave a margin on cached fits](../plans/2026-11-27-leave-a-margin-on-cached-fits.md)).
+- **Who is affected:** pod profiles that start from the [cache of fits](../settings/pod-engines.md#the-cache-of-fits) with a context the GPU's memory bounded: below the model's own, as with most vLLM pods. A context at the model's own is unchanged.
+- **Breaking:** no. Settings and workflow files need no change, and the template version stays.
+
+| | Before | Now |
+| --- | --- | --- |
+| A pod that starts from the cache | With the cached context | 10% below it, in multiples of 1024 tokens, at least 64000 ([the margin](../settings/pod-engines.md#the-margin)) |
+| A host with a little less free memory | A restart, 2 to 3 minutes on vLLM | Serves at once |
+| A vLLM search that started from the cache | Its record lost the model's own context | Its record keeps it |
+
+Records written before it without the model's own context, such as a vLLM search that started from the cache, count as bounded and get the margin. The pod settings, and so the pods that tasks share, stay the same with the default margin.
+
+#### What to do
+
+Nothing. To start with the cached context as before, set `fit-margin: 0` at the top level or in the profile ([providers](../settings/providers.md)). A pod with a margin other than 10 does not share a pod with one at the default.
+
+#### How to verify
+
+The `open-key` log of a task that creates a pod from the cache shows "The cache of fits gives these settings a context of 131200 tokens; with the margin of 10% (`fit-margin`), the pod starts with 117760."
 
 ## Workflow files and secrets
 

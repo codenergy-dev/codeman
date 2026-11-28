@@ -7,6 +7,7 @@ import {
   estimateVllm,
   type FitEstimate,
 } from "../gateway/estimate.ts";
+import { FLOOR_CONTEXT } from "../gateway/fit.ts";
 import { type EndedRun, GATEWAY_VERSION, sha256 } from "../gateway/gateway.ts";
 import { type FitReport, GATEWAY_PORT } from "../gateway/pod.ts";
 import type { GatewayUsage, Span } from "../gateway/usage.ts";
@@ -47,6 +48,7 @@ import {
   type RunRequest,
   type RunUsage,
 } from "./provider.ts";
+import { DEFAULT_FIT_MARGIN } from "./providers.ts";
 import {
   type Change,
   CREATE_LEASE_MS,
@@ -146,6 +148,11 @@ export interface PodSettings extends SelfHostedSettings {
   hosts?: readonly HostKind[] | undefined;
   /** The pod's priority, as its provider names it; the provider's highest when undefined. */
   priority?: string | undefined;
+  /**
+   * The whole percentage the pod starts below a cached context that the GPU's memory bounded
+   * (`fit-margin`); `DEFAULT_FIT_MARGIN` when undefined.
+   */
+  fitMargin?: number | undefined;
   /**
    * The run's batch key, and how many live pods of it may run at once (decision 4 of the plan
    * for limiting concurrent instances of a profile); undefined: no cap.
@@ -284,6 +291,25 @@ export function fitKey(
   );
 }
 
+/** The step of a context that a margin reduces: vLLM's and Ollama's contexts take any. */
+const MARGIN_STEP = 1024;
+
+/**
+ * The context a pod starts with from a cached one (the plan to leave a margin on cached fits):
+ * `margin` percent below it, in multiples of 1024 tokens, when the GPU's memory bounded it: below
+ * the model's own context, or with none recorded. Never below the floor of 64000 tokens, nor
+ * above the cached context. See docs/settings/pod-engines.md#the-margin.
+ */
+export function marginContext(
+  cached: number,
+  modelContext: number | undefined,
+  margin: number,
+): number {
+  if (margin <= 0 || (modelContext !== undefined && cached >= modelContext)) return cached;
+  const reduced = Math.floor((cached * (100 - margin)) / 100 / MARGIN_STEP) * MARGIN_STEP;
+  return Math.min(cached, Math.max(reduced, FLOOR_CONTEXT));
+}
+
 /** The vLLM settings of pod settings, as `key=value`; empty without any. */
 function vllmValues(settings: Partial<Pick<PodSettings, "vllm">>): string[] {
   return Object.entries(settings.vllm ?? {}).map(([key, value]) => `${key}=${value}`);
@@ -306,18 +332,21 @@ function quotedVariables(settings: Pick<PodSettings, "ollama">): string {
  * share it by. On an image that serves one run at a time, the task is one of them: it gets a pod
  * of its own. Ollama settings are part of them, only when there are some, so pods without any
  * keep their hash (choice 9 of the Ollama settings plan); a vLLM pod's has its engine and its
- * vLLM settings (decision 9 of the plan for vLLM on pods). Its kinds of host and its priority
- * are part of them only when not the defaults, so pods from before them keep their hash. A pod
- * its bootstrap starts has the gateway's SHA-256, and a hash of the bootstrap's command and the
- * Node.js it downloads, so pods whose gateways or bootstraps differ never mix (the plan to start
- * pods from official engine images): before it, the image's digest named the gateway.
+ * vLLM settings (decision 9 of the plan for vLLM on pods). Its kinds of host, its priority and
+ * its fit margin are part of them only when not the defaults, so pods from before them keep their
+ * hash. A pod its bootstrap starts has the gateway's SHA-256, and a hash of the bootstrap's
+ * command and the Node.js it downloads, so pods whose gateways or bootstraps differ never mix (the
+ * plan to start pods from official engine images): before it, the image's digest named the
+ * gateway.
  */
 export function podSettingsKey(
   settings: Pick<PodSettings, "model" | "gpuType" | "image" | "reuse" | "ollama"> &
-    Partial<Pick<PodSettings, "engine" | "vllm" | "hosts" | "priority" | "bootstrap">>,
+    Partial<
+      Pick<PodSettings, "engine" | "vllm" | "hosts" | "priority" | "fitMargin" | "bootstrap">
+    >,
   holder: string,
 ): string {
-  const { model, gpuType, image, reuse, priority, bootstrap } = settings;
+  const { model, gpuType, image, reuse, priority, fitMargin, bootstrap } = settings;
   const ollama = ollamaVariables(settings);
   const vllm = settings.engine && onVllm({ engine: settings.engine });
   const hosts = (settings.hosts ?? DEFAULT_HOSTS).join(",");
@@ -331,6 +360,9 @@ export function podSettingsKey(
     ...(vllm ? ["engine vllm", `vllm ${vllmValues(settings).join(" ")}`] : []),
     ...(hosts !== DEFAULT_HOSTS.join(",") ? [`hosts ${hosts}`] : []),
     ...(priority !== undefined ? [`priority ${priority}`] : []),
+    ...(fitMargin !== undefined && fitMargin !== DEFAULT_FIT_MARGIN
+      ? [`fit-margin ${fitMargin}`]
+      : []),
     ...(bootstrap
       ? [
           `gateway ${bootstrap.gateway.sha256}`,
@@ -1377,15 +1409,18 @@ export class PodInference implements InferenceProvider {
     );
   }
 
-  /** The context that served a vLLM pod's settings before, from the cache of fits. */
+  /**
+   * The context a vLLM pod starts with from the cache of fits: the one that served its settings
+   * before, less the margin.
+   */
   async #cachedContext(log: Log): Promise<{ contextLength: number } | undefined> {
     if (this.#settings.vllm?.["max-model-len"]) return undefined;
     const path = LAYOUT.context(fitKey(this.#settings));
     try {
-      const contextLength = (await this.#options.store.get(path))?.fields.contextLength;
+      const fields = (await this.#options.store.get(path))?.fields;
+      const contextLength = fields?.contextLength;
       if (!Number.isSafeInteger(contextLength)) return undefined;
-      log.info(`The cache of fits gives these settings a context of ${contextLength} tokens.`);
-      return { contextLength: contextLength as number };
+      return { contextLength: this.#withMargin(contextLength as number, fields, log) };
     } catch (error) {
       log.warning(
         `Could not read the cache of fits (${error instanceof Error ? error.message : error}); the pod fits the context itself.`,
@@ -1414,11 +1449,16 @@ export class PodInference implements InferenceProvider {
     const values = Object.fromEntries(
       Object.entries(this.#settings.vllm ?? {}).filter(([key]) => key !== "max-model-len"),
     );
+    const path = LAYOUT.context(fitKey(this.#settings));
     try {
+      // A search that started from the cache has no auto-fit to tell the model's own context:
+      // the record before it does, for the same model.
+      const theirs =
+        fit.modelContextLength ?? (await this.#recordedModelContext(path).catch(() => undefined));
       await this.#options.store.write([
         {
           op: "set",
-          path: LAYOUT.context(fitKey(this.#settings)),
+          path,
           fields: {
             engine: "vllm",
             image,
@@ -1426,7 +1466,7 @@ export class PodInference implements InferenceProvider {
             gpuType,
             vllm: values,
             contextLength: fit.contextLength,
-            ...(fit.modelContextLength ? { modelContextLength: fit.modelContextLength } : {}),
+            ...(theirs ? { modelContextLength: theirs } : {}),
             parallel: fit.parallel,
             concurrency: fit.concurrency,
             cacheTokens: fit.cacheTokens,
@@ -1443,9 +1483,34 @@ export class PodInference implements InferenceProvider {
     }
   }
 
+  /** A cached context less the pod's margin (`marginContext`), logged. */
+  #withMargin(cached: number, fields: Readonly<Record<string, unknown>> | undefined, log: Log) {
+    const own = fields?.modelContextLength;
+    const modelContext =
+      Number.isSafeInteger(own) && (own as number) > 0 ? (own as number) : undefined;
+    const margin = this.#settings.fitMargin ?? DEFAULT_FIT_MARGIN;
+    const start = marginContext(cached, modelContext, margin);
+    const given = `The cache of fits gives these settings a context of ${cached} tokens`;
+    log.info(
+      start < cached
+        ? `${given}; with the margin of ${margin}% (\`fit-margin\`), the pod starts with ${start}${start === FLOOR_CONTEXT ? ", the floor" : ""}.`
+        : modelContext !== undefined && cached >= modelContext && margin > 0
+          ? `${given}, the model's own: the pod starts with it.`
+          : `${given}.`,
+    );
+    return start;
+  }
+
+  /** The model's own context that a record of the cache of fits holds; undefined without one. */
+  async #recordedModelContext(path: string): Promise<number | undefined> {
+    const value = (await this.#options.store.get(path))?.fields.modelContextLength;
+    return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : undefined;
+  }
+
   /**
-   * The context that fitted these settings before, from the cache of fits, with its model's
-   * digest; none with a context length in the settings, or when the cache cannot be read.
+   * The context an Ollama pod tries first from the cache of fits: the one that fitted these
+   * settings before, less the margin, with its model's digest; none with a context length in the
+   * settings, or when the cache cannot be read.
    */
   async #cachedFit(log: Log): Promise<{ contextLength: number; digest: string } | undefined> {
     if (this.#settings.ollama?.OLLAMA_CONTEXT_LENGTH) return undefined;
@@ -1454,8 +1519,7 @@ export class PodInference implements InferenceProvider {
       const fields = (await this.#options.store.get(path))?.fields;
       const { contextLength, digest } = fields ?? {};
       if (!Number.isSafeInteger(contextLength) || typeof digest !== "string") return undefined;
-      log.info(`The cache of fits gives these settings a context of ${contextLength} tokens.`);
-      return { contextLength: contextLength as number, digest };
+      return { contextLength: this.#withMargin(contextLength as number, fields, log), digest };
     } catch (error) {
       log.warning(
         `Could not read the cache of fits (${error instanceof Error ? error.message : error}); the pod searches for the context that fits.`,

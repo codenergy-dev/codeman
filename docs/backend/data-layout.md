@@ -149,11 +149,12 @@ The `resolution` of a pod's document records, for audits, what its [bootstrap](.
 
 ### Cache of fits
 
-`contexts/{key}`: one combination of a pod's image, model, GPU type and engine settings, by their hash (`fitKey` in [`src/inference/selfhosted.ts`](../../src/inference/selfhosted.ts)). It holds the context that fitted it, and no secret ([Ollama's memory](../settings/ollama.md#memory)).
+`contexts/{key}`: one combination of a pod's image, model, GPU type and engine settings, by their hash (`fitKey` in [`src/inference/selfhosted.ts`](../../src/inference/selfhosted.ts)). It holds the context that fitted it, and no secret ([Ollama's memory](../settings/ollama.md#memory)). A record without `modelContextLength` counts as bounded by the GPU's memory ([the margin](../settings/pod-engines.md#the-margin)).
 
 | Field | Ollama | vLLM |
 | --- | --- | --- |
-| `image`, `model`, `gpuType`, `contextLength`, `modelContextLength`, `pod` (the pod that searched), `recordedAt` | Yes | Yes |
+| `image`, `model`, `gpuType`, `contextLength`, `pod` (the pod that searched), `recordedAt` | Yes | Yes |
+| `modelContextLength` | The model's own context, from Ollama | The model's own context, from vLLM's auto-fit; a search that started from the cache keeps the record's |
 | `digest` | The model's, from Ollama | No |
 | `ollama` | The variables, without `OLLAMA_CONTEXT_LENGTH` | No |
 | `parallel` | The requests Ollama serves at once | No |
