@@ -91,7 +91,7 @@ The gateway stops serving a run, with `402`, once the run's cost reaches its lim
 
 | Provider | The run's cost |
 | --- | --- |
-| Pod | Its share of the pod's time since it started, at the pod's price: each second is split evenly among the runs on the pod. Alone, it is the whole time, so its deadline is known in advance |
+| Pod | Its share of the pod's time since it started, at the pod's price: each second is split evenly among the runs on the pod. Alone, it is the whole time, so its deadline is known in advance. On Salad, a run that created the pod or waited for its start starts when Salad began billing the pod ([spend](../budget/spend.md#the-months)) |
 | Serverless | The estimated time a worker was billed for the run ([Serverless](serverless.md)) |
 
 A pod's gateway then stops the run within 15 seconds. It takes no more of the pod's time, whether or not other runs go on ([pods](pods.md)).

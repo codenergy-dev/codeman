@@ -281,6 +281,34 @@ test("Salad bills a group from its instance's start of running, as seen on one m
   assert.equal(await billed(on("m1", "creating", T), new Response("", { status: 404 })), undefined);
 });
 
+test("Salad stopped billing a group whose instance stopped: at its stop, else when it was last seen running", async () => {
+  const on = (machine_id: string, state: string, update_time?: string) => ({
+    instances: [{ machine_id, state, ...(update_time ? { update_time } : {}) }],
+  });
+  const until = async (...reads: unknown[]) => {
+    const { fetch, calls } = fakeFetch(reads);
+    const salad = new Salad(ACCOUNT, fetch);
+    for (let i = 1; i < reads.length; i++) await salad.pods.billedSince?.(group.name);
+    const stopped = await salad.pods.billedUntil?.(group.name);
+    assert.equal(calls.at(-1)?.[0], `${CONTAINERS}/${group.name}/instances`);
+    return stopped;
+  };
+  // A sweep's first read: its instance stops since 12:51, which a gateway's exit begins.
+  assert.deepEqual(
+    await until(on("m1", "stopping", "2026-11-26T12:51:00Z")),
+    new Date("2026-11-26T12:51:00Z"),
+  );
+  // This process saw it run, and then no instance at all: its stop is the first read without it.
+  const T = "2026-11-26T12:28:00Z";
+  const seen = await until(on("m1", "running", T), { instances: [] }, { instances: [] });
+  assert.ok(seen && seen.getTime() >= Date.parse(T), "after its start, at the read without it");
+  // It still runs, or Salad lists none and this process never saw it run, or not at all.
+  assert.equal(await until(on("m1", "running", T)), undefined);
+  assert.equal(await until({ instances: [] }), undefined);
+  assert.equal(await until(on("m1", "stopping")), undefined);
+  assert.equal(await until(new Response("", { status: 404 })), undefined);
+});
+
 test("a deleted group is gone, and deleting it again is not an error", async () => {
   const { fetch, calls } = fakeFetch([
     new Response("", { status: 404 }),

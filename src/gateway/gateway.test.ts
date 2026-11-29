@@ -692,6 +692,44 @@ test("the status names the engine, and a vLLM pod's settings and fit", async () 
   assert.deepEqual(status.fit, instance.fit);
 });
 
+test("a run whose start is its pod's billed start counts its limit from then, as its token reads it", async () => {
+  const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
+  // The group's creation; Salad began billing it 14 minutes later, once its image was downloaded.
+  let now = 1_000_000;
+  const billed = now + 14 * 60_000;
+  now += 15 * 60_000;
+  const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
+  const admin = (path: string, body: unknown) =>
+    fetch(`${url}${path}`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin" },
+      body: JSON.stringify(body),
+    });
+  // As `open-key` gives it, US$ 0.03: 150 seconds alone.
+  const started = await admin("/admin/run", {
+    tokenSha256: sha256("a"),
+    limit: 0.03,
+    start: billed,
+    pricePerSecond: 0.0002,
+    task: "1",
+  });
+  assert.equal(started.status, 200);
+  const spend = async () =>
+    (await (await fetch(`${url}/run`, { headers: { Authorization: "Bearer a" } })).json()) as {
+      cost: number;
+      limit: number;
+      spent: boolean;
+    };
+  // A minute since the billed start, not 15 since the creation, which would have spent it.
+  near((await spend()).cost, 0.012);
+  assert.ok(Math.abs((instance.runs[0]?.deadline ?? 0) - (now + 90_000)) <= 1, "90 seconds left");
+  assert.equal((await call(url, "a")).status, 200);
+  now += 90_000;
+  instance.expireRuns(30 * 60_000);
+  assert.equal((await spend()).spent, true);
+  assert.equal((await call(url, "a")).status, 402);
+});
+
 test("a run's token reads its own spend and limit, which neither counts as activity nor reaches the engine", async () => {
   const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
   let now = 1_000_000;

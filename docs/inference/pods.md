@@ -32,8 +32,8 @@ The registry gives each task a [seat](../glossary.md#seat) on the pod when it fi
 
 Each task starts its own run on the pod, with its own token and limit.
 
-- A task that waited for the pod's start shares it: its run's cost starts with the pod's creation.
-- A task that joins a pod already serving starts then.
+- A task that waited for the pod's start shares it: its run's cost starts with the pod's creation. On Salad, it starts when Salad began billing the pod, when Salad tells it ([spend](../budget/spend.md#the-months)).
+- A task that joins a pod already serving starts then, on every provider.
 
 ### Splitting
 
@@ -157,7 +157,9 @@ sequenceDiagram
 | This task's keep lease on a pod of other settings, as after a model change | The lease is dropped |
 | A pod without Codeman's environment, another pool's that another organization created, or a pod of another account | Never touched |
 
-Each termination is logged with its reason, and recorded as a `pod-terminated` event. The sweep lists pods before it reads the documents, and a creator writes its document first, so a pod being created is always held.
+Each termination is logged with its reason, and recorded as a `pod-terminated` event, with the pod's life. The sweep lists pods before it reads the documents, and a creator writes its document first, so a pod being created is always held.
+
+A Salad pod that [ended itself](#self-termination) has its life end at its instance's stop, not at the sweep, when Salad still tells it ([untracked time](../budget/spend.md#untracked-time)).
 
 #### Claiming
 
@@ -213,7 +215,7 @@ A vLLM pod also gets a container disk sized for its model, and `open-key` checks
 - **On Runpod,** the pod asks for such a host (`minCudaVersion`), and `open-key` checks that one has room. Otherwise it stops the run, at no cost.
 - **On Salad,** which cannot pick hosts by CUDA version, the gateway reads the driver's version before it starts vLLM. An older one fails the pod's start, with a reason that names it.
 
-The run's cost starts with the pod, since Runpod bills the image and model pulls. Salad bills only once the container runs, but Codeman counts from the group's creation all the same ([spend](../budget/spend.md#self-hosted-runs)). `open-key` waits up to 25 minutes for the gateway to report the model served, and ends and terminates a pod that does not.
+The run's cost starts with the pod, since Runpod bills the image and model pulls. Salad bills only once the container runs, so on Salad the run's cost and its gateway's limit start then, once `open-key` reads that time ([spend](../budget/spend.md#the-months)). `open-key` waits up to 25 minutes for the gateway to report the model served, and ends and terminates a pod that does not.
 
 A gateway that reports its start failed, such as for a model that does not fit the GPU, fails the run at once, with its reason. The tasks that waited for the pod fail with it rather than create another.
 
@@ -273,7 +275,7 @@ A pod terminates itself, each provider its own way:
 | Provider | How |
 | --- | --- |
 | `runpod-pod` | It asks Runpod to, with the pod-scoped key Runpod gives it, and stops its container either way |
-| `salad-pod` | Its gateway exits, which stops the container. Salad gives no key that a pod could hold safely, and its group never restarts the container. The group stays until a key job deletes it: the job that ends the pod, or the next `open-key`'s sweep |
+| `salad-pod` | Its gateway exits, which stops the container, and Salad's billing with it. Salad gives no key that a pod could hold safely, and its group never restarts the container. The group stays until a key job deletes it: the job that ends the pod, or the next `open-key`'s sweep. That job reads the instance's stop first, where the pod's life ends |
 
 | When | Why |
 | --- | --- |

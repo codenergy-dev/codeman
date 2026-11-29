@@ -417,7 +417,7 @@ test("without the provider's billing, as on Salad, a run costs its pod's time fr
 });
 
 test("on a cloud that bills a pod only while it runs, as Salad, the pod counts from then", async () => {
-  const { gpu, open, advance, setWait, release } = setup({
+  const { gpu, gateways, open, advance, setWait, release } = setup({
     noBilling: true,
     billsWhileRunning: true,
   });
@@ -427,8 +427,17 @@ test("on a cloud that bills a pod only while it runs, as Salad, the pod counts f
   const first = await open("7", "300", {}, repository, 1.5);
   const created = Date.parse("2026-10-03T12:00:00Z");
   assert.equal(first.handle.created, created);
-  assert.equal(first.handle.start, created, "the run's limit still counts from the creation");
+  assert.equal(first.handle.start, created, "close's fallback, when Salad tells another time");
   assert.equal(first.handle.billedFrom, created + 4 * 60_000);
+  assert.equal(
+    gateways.state("pod1").run?.start,
+    created + 4 * 60_000,
+    "the gateway counts the run's limit from then",
+  );
+  assert.match(
+    first.runtime.logged("info").join("\n"),
+    /The provider began billing pod pod1 4\.0 minutes after its creation: the run counts from then\./,
+  );
   advance(10 * 60_000);
   const usage = await first.provider.close(first.opened.handle, new FakeRuntime());
   // 0.0002 USD a second: the 10 minutes it ran, not the 4 before.
@@ -456,6 +465,181 @@ test("a pod counts from its creation when the provider no longer tells the time 
   assert.deepEqual(usage.podCosts, { pod1: 0.168 });
   const ended = usage.pods?.find((event) => event.event === "terminated");
   assert.equal(ended?.life?.from, Date.parse("2026-10-03T12:00:00Z"));
+});
+
+test("a shared run's limit counts from when Salad began billing its pod, and close takes the credit back when Salad then tells another time", async () => {
+  const opened = async (limit: number) => {
+    const fake = setup({
+      real: true,
+      image: SHARED_IMAGE,
+      noBilling: true,
+      billsWhileRunning: true,
+    });
+    // 4 minutes of allocation and download, which Salad does not bill.
+    fake.gpu.startAfter = 4;
+    fake.setWait(async () => fake.advance(60_000));
+    const run = await fake.open("7", "300", {}, repository, limit);
+    return { ...fake, run, token: sha256(run.opened.credential) };
+  };
+  const created = Date.parse("2026-10-03T12:00:00Z");
+  const billed = created + 4 * 60_000;
+
+  const same = await opened(1);
+  assert.equal(same.run.handle.start, created);
+  assert.equal(same.run.handle.billedFrom, billed);
+  const gateway = same.gateways.gateway("pod1");
+  assert.equal(gateway?.usage(same.token)?.start, billed);
+  same.advance(10 * 60_000);
+  // The 10 minutes Salad billed, at 0.0002 USD a second, as the agent job's watch reads them.
+  near(gateway?.usage(same.token)?.cost, 0.12);
+  const deadline = (gateway?.runs[0]?.deadline ?? 0) - same.now().getTime();
+  assert.ok(Math.abs(deadline - 4_400_000) <= 1, "the US$ 0.88 left, 4,400 seconds alone");
+  const kept = await same.run.provider.close(same.run.opened.handle, new FakeRuntime());
+  near(kept.cost, 0.12);
+  assert.deepEqual(kept.podCosts, { pod1: 0.12 });
+
+  // Salad placed the pod on another node: the 4 minutes count again, as from its creation.
+  const moved = await opened(1);
+  moved.advance(10 * 60_000);
+  moved.gpu.runningSince.set("pod1", new Date("2026-10-03T12:09:00Z"));
+  const runtime = new FakeRuntime();
+  const recounted = await moved.run.provider.close(moved.run.opened.handle, runtime);
+  near(recounted.cost, 0.168);
+  assert.deepEqual(recounted.podCosts, { pod1: 0.168 });
+  assert.match(runtime.logged("info").join("\n"), /no longer tells when it began billing pod pod1/);
+
+  // Never past the run's limit, which the gateway stopped it at.
+  const capped = await opened(0.15);
+  capped.advance(10 * 60_000);
+  capped.gpu.runningSince.set("pod1", new Date("2026-10-03T12:09:00Z"));
+  const limited = await capped.run.provider.close(capped.run.opened.handle, new FakeRuntime());
+  near(limited.cost, 0.15);
+  assert.deepEqual(limited.podCosts, { pod1: 0.15 });
+});
+
+test("a run that waits for the pod's start counts from when Salad began billing it, as its creator does", async () => {
+  const { gpu, gateways, registry, open, advance, setWait } = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    noBilling: true,
+    billsWhileRunning: true,
+  });
+  const description = {
+    settings: keyOf({ ...settings, image: SHARED_IMAGE }, "o/r#7"),
+    model: settings.model,
+    gpuType: "GPU-A",
+    image: SHARED_IMAGE,
+    reuse: "task",
+    provider: "fake",
+  };
+  const claim = await registry.claim(description, "o/r#7", "300", 2 * 3_600_000);
+  const nonce = claim.pod.nonce;
+  const pod = await gpu.pods.create({
+    name: "n",
+    image: SHARED_IMAGE,
+    port: 8080,
+    gpuType: "GPU-A",
+    diskGb: 1,
+    env: {
+      CODEMAN_ORGANIZATION: "o",
+      CODEMAN_NONCE: nonce,
+      CODEMAN_ADMIN_SHA256: sha256(adminToken("account-key", nonce)),
+    },
+  });
+  // Its node downloads the image until the second read, then runs it; it serves a minute later.
+  gpu.startAfter = 1;
+  gateways.state(pod.id).ready = false;
+  let waits = 0;
+  setWait(async () => {
+    waits++;
+    if (waits === 1) {
+      await registry.register(nonce, {
+        pod: pod.id,
+        createdAt: pod.createdAt,
+        pricePerSecond: 0.0002,
+      });
+      return;
+    }
+    if (waits === 3) gateways.state(pod.id).ready = true;
+    advance(60_000);
+  });
+  const b = await open("8", "300");
+  const billed = Date.parse("2026-10-03T12:01:00Z");
+  assert.equal(b.handle.start, pod.createdAt.getTime(), "it shares the pod from its start");
+  assert.equal(b.handle.billedFrom, billed);
+  assert.equal(gateways.gateway(pod.id)?.usage(sha256(b.opened.credential))?.start, billed);
+  assert.match(b.runtime.logged("info").join("\n"), /Sharing pod pod1, from its start/);
+});
+
+test("a run that joins a serving pod counts from when it joined, and its pod from when Salad began billing it", async () => {
+  const { gpu, gateways, open, advance, setWait } = setup({
+    noBilling: true,
+    billsWhileRunning: true,
+  });
+  gpu.startAfter = 4;
+  setWait(async () => advance(60_000));
+  const first = await open("7", "300", {}, repository, 1.5);
+  advance(10 * 60_000);
+  await first.provider.close(first.opened.handle, new FakeRuntime());
+  // The task's next run takes the pod it kept, two minutes later, at 12:16.
+  advance(2 * 60_000);
+  const second = await open("7", "301", {}, repository, 1.5);
+  const joined = Date.parse("2026-10-03T12:16:00Z");
+  assert.equal(second.handle.start, joined);
+  assert.equal(second.handle.billedFrom, Date.parse("2026-10-03T12:04:00Z"));
+  assert.equal(gateways.state("pod1").run?.start, joined, "the gateway too");
+  advance(5 * 60_000);
+  const usage = await second.provider.close(second.opened.handle, new FakeRuntime());
+  near(usage.cost, 0.06);
+  // The pod's 17 minutes since 12:04, not the 21 since its creation.
+  assert.deepEqual(usage.podCosts, { pod1: 0.204 });
+});
+
+test("a pod that stopped itself and is deleted later ends its life at its stop", async () => {
+  const stopped = async (
+    end: (fake: ReturnType<typeof setup>, handle: string) => Promise<unknown>,
+  ) => {
+    const fake = setup({ noBilling: true, billsWhileRunning: true });
+    fake.gpu.startAfter = 4;
+    fake.setWait(async () => fake.advance(60_000));
+    const first = await fake.open("7", "300", {}, repository, 1.5);
+    fake.advance(10 * 60_000);
+    await first.provider.close(first.opened.handle, new FakeRuntime());
+    // Kept, it served no other run: its gateway exited 15 idle minutes later, at 12:29.
+    fake.advance(15 * 60_000);
+    fake.gpu.setStatus("pod1", "stopped");
+    fake.gpu.stoppedAt.set("pod1", fake.now());
+    // Deleted 21 minutes after its stop.
+    fake.advance(21 * 60_000);
+    await end(fake, first.opened.handle);
+    return fake;
+  };
+  // By the next open's sweep.
+  let events: { event: string; life?: { from: number; to: number } }[] = [];
+  const swept = await stopped(async (fake) => {
+    const next = await fake.open("8", "301");
+    events = next.opened.pods ?? [];
+  });
+  const life = events.find((event) => event.event === "terminated")?.life;
+  assert.deepEqual(swept.gpu.terminated, ["pod1"]);
+  assert.equal(life?.to, Date.parse("2026-10-03T12:29:00Z"), "its stop, not the sweep at 12:50");
+  // Salad no longer tells when a stopped pod began running: its life starts at its creation.
+  assert.equal(life?.from, Date.parse("2026-10-03T12:00:00Z"));
+
+  // By the release of the task that kept it.
+  await stopped(async (fake, handle) => {
+    events = await fake.release(handle);
+  });
+  assert.equal(events[0]?.life?.to, Date.parse("2026-10-03T12:29:00Z"));
+
+  // A pod that runs until its deletion ends then.
+  const fake = setup({ noBilling: true, billsWhileRunning: true });
+  const run = await fake.open("7", "300", {}, repository, 1.5);
+  fake.advance(10 * 60_000);
+  await run.provider.close(run.opened.handle, new FakeRuntime());
+  fake.advance(60_000);
+  const released = await fake.release(run.opened.handle);
+  assert.equal(released[0]?.life?.to, Date.parse("2026-10-03T12:11:00Z"));
 });
 
 test("a pod that never served counts from its creation, or from when it ran when it did", async () => {
