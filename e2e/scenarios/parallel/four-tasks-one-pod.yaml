@@ -16,6 +16,12 @@ world:
           - { name: parallel-tasks, tasks: 4, provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b }
   repositories:
     - { name: acme/app, fixture: node-small, maintainers: [alice] }
+  # The four agents start seconds apart, each once its open-key sees the pod serve, and each turn
+  # takes about a second at the engine: the tee holds the first turns until all four issues' wait,
+  # then sends them to Ollama together, so they are certain to meet there.
+  runpod:
+    tee:
+      meet: { issues: 4, timeout: 3m }
 agent:
   # The same plan for each task: a few turns, each a request to the engine, then a decision.
   i1:

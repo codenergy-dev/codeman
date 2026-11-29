@@ -62,11 +62,16 @@ actions:
   - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
   - open-issue: { ref: i2, as: alice, title: Add a version route, labels: [codeman] }
   - parallel:
-      # The last labeled issue's run takes both; then each task's own chain.
+      # The last labeled issue's run takes both; then, once it ended, the chain of what is left.
       - - run: { event: issues.labeled, max-runs: 10 }
-      # i1's next run routes it, and that run closes, while i2's first run is still open.
+      # i1's next run routes it, and that run closes, while i2's first run is still open. `run`
+      # starts its chain only once all its runs ended, so this list starts i1's next run as GitHub
+      # does, once i1's next-run dispatched it; `run`'s chain then goes on from the dispatches after.
       - - wait:
-            timeout: 8m
+            timeout: 5m
+            until: { fakes: { github: { dispatches: { count: { at-least: 1 } } } } }
+        - advance:
+            max-runs: 2
             until:
               issue: i1
               labels: [codeman:coding]

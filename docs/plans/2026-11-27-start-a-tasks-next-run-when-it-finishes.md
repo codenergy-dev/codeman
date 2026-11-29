@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-11-27T15:50:00-03:00
-updated_at: 2026-11-27T21:15:00-03:00
+updated_at: 2026-11-28T23:00:00-03:00
 commit: 7cffbde
 ---
 
@@ -115,6 +115,10 @@ It logs when `codeman-select` already has a pending run, which this dispatch rep
 6. **End-to-end.** The responsible person decides whether and where the e2e suite runs: two tasks of different lengths in one repository, and one of another repository on the same pod. Done when the short task's next run starts within a minute of its end, and no task is picked twice.
    - **Left to the responsible person.** The scenarios are written, not run. `.github/workflows/e2e.yml` with `check: suite` and `selectors` empty runs every scenario, one job per Docker profile: every scenario runs the changed templates. For a narrower run first, `check: suite` with `selectors: parallel/short-task-goes-on failures/claim-expires parallel/same-repository-twice failures/next-run-without-chain budgets/monthly-race happy-path/review-round pools/two-organizations-batch security/token-permissions pods/ollama-keep-and-release.act security/set-env-in-agent-output.act`. `provider`, `gpu`, `pod-checks` and `community` apply only to the pod check, which this change does not need.
      - `parallel/short-task-goes-on`: one run takes two tasks; the short one's routing run starts and closes while the long one still plans, and each stage runs once. The simulator cannot time "within a minute"; the order is its check.
+   - **E2E (2026-11-28).** The full suite failed on three scenarios:
+     - `parallel/short-task-goes-on`: the runtime's `run` starts its chain only once all its runs ended, so i1's next run waited for i2's plan. The scenario now waits for i1's dispatch and `advance`s it in its `parallel`, as GitHub starts it at once; `docs/development/e2e/scenarios.md` says so.
+     - `security/token-permissions`, a failure that predates this plan: since `6b20bf5`, the agent job also asks for `issues: read` and `pull-requests: read`, which the scenario now expects.
+     - `parallel/four-tasks-one-pod`, by timing: three of its four agents met at the engine. Its tee now holds the first turns until all four wait, as `parallel/vllm-two-seats` does.
      - `failures/claim-expires`: a failed `release-pod` leaves the claim, the next run leaves the task alone, and once the claim is past its expiry a run picks the task again.
      - `pools/two-organizations-batch` covers a task of another repository on the same pod; no scenario combines it with tasks of different lengths.
      - Under act, which ignores `concurrency`, the two `.act` smoke scenarios check that act still reads the templates, and that a task's `next-run` chains its stages.
