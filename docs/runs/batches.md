@@ -40,19 +40,19 @@ A pool is a closed list of organizations that share the board, the batches, the 
 
 ## The board
 
-Each `select` rewrites its repository's snapshot whole (`pools/{pool}/board/{owner%2Fname}`), in one transaction with the batches. The snapshot holds:
+Each `select` rewrites its repository's snapshot whole (`pools/{pool}/board/{owner%2Fname}`), in one transaction with the batches and its repository's [claims](runs-and-jobs.md#claims). The snapshot holds:
 
 - its ready tasks that a pod profile could serve, in its own order of priority;
 - for each task, its stage, the issue's last update, `since` (when the board first listed it ready, carried from the previous snapshot), and its offers;
 - `expiresAt`, 25 hours later. The daily schedule rewrites it, and the `issues` triggers rewrite it whenever the `codeman` label changes or a task closes or reopens.
 
-The tasks the run starts, and those no pod serves, are left out.
+The tasks the run starts, those another run claims, and those no pod serves, are left out. So no other repository's batch reserves a task that a run works on.
 
 ## Forming batches
 
 After honoring its reservations (below), a `select` forms every batch that the board of the members that agree completes, whether its own tasks are in it or not:
 
-1. **Candidates.** Its own ready tasks, read from GitHub this run, except those it just honored; and the other snapshots' tasks that no unexpired batch holds. A task that an earlier run of the repository started is a candidate again for its next stage, even while that batch has not expired: one run of a repository is active at a time, so the earlier run has ended.
+1. **Candidates.** Its own ready tasks, read from GitHub this run, except those it just honored and those another run claims; and the other snapshots' tasks that no unexpired batch holds. A task that an earlier run of the repository started is a candidate again for its next stage, even while that batch has not expired, once that run's jobs ended its claim.
 2. **Priority.** Oldest `since` first, then by repository, then by each repository's own order (planning before stages).
 3. **Forming.** In that order, the first task that some offer completes takes the first such offer, by its profile's place in the list and then its largest count n, with the first n tasks offering the same count and settings key; then the next ([which applies](../settings/profiles.md#which-applies)). A count on OpenRouter or Serverless is completed only by the forming repository's own tasks. Offers from snapshots of older versions have no place, and keep the largest count first.
 4. **Limits.**
@@ -99,7 +99,7 @@ sequenceDiagram
 ## Reservations
 
 - A reservation belongs to the repository, not to the dispatched run: whichever `select` of that repository comes first honors it.
-- That `select` checks each reserved task against GitHub: still ready, with the batch's count and settings key among its offers.
+- That `select` checks each reserved task against GitHub: still ready, with the batch's count and settings key among its offers, and claimed by no other run.
 - It starts those (`started`), resolving their profile with the batch's count. It drops the others (`dropped`), which releases their seat on the pod.
 - It starts at most 10 reserved tasks, and drops the rest.
 - After 30 minutes, a batch's tasks still `reserved` return to the board, and the batch runs smaller.
@@ -109,14 +109,14 @@ sequenceDiagram
 `select` outputs `dispatches`: one entry per other repository with tasks in a batch it formed, only for owners in the pool that agree. The `dispatch` job runs one leg for each entry:
 
 1. It mints a token for that owner, limited to that repository, with `actions: write` and `metadata: read`.
-2. It logs whether that repository's `codeman` group is busy.
+2. It logs whether that repository's `codeman-select` group is busy.
 3. It reads the repository's default branch from the REST repository, which `metadata: read` allows.
 4. It starts the target's `codeman.yml` on that branch with `workflow_dispatch`, with the batch IDs as its `batch` input, which the started run only logs.
 
 > [!NOTE]
 > The dispatch passes the branch to `gh workflow run` as `--ref`. Without it, gh reads the branch through GraphQL's `defaultBranchRef`, which this token cannot: "Resource not accessible by integration (repository.defaultBranchRef)".
 
-The dispatched run waits in that repository's `codeman` group like any other.
+The dispatched run's `select` waits in that repository's `codeman-select` group like any other, or replaces the one pending there: either way, a `select` of that repository comes after the dispatch, and honors the reservation.
 
 > [!IMPORTANT]
 > A dispatch always starts the target's `codeman.yml` on its default branch, the only workflow Workload Identity admits. The token may start any of the target's workflows, so nothing on the board, which any member's run may write, chooses what a dispatch starts.

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { gatewayArtifact } from "../action.ts";
+import { claimFields, claimPath } from "../claims.ts";
 import { decrypt } from "../crypto.ts";
 import { ollama } from "../inference/ollama.ts";
 import { ConcurrencyReached, OpenFailure, ProfileUnavailable } from "../inference/provider.ts";
@@ -582,27 +583,86 @@ test("a task without an ended OpenRouter run does not read OpenRouter", async ()
   assert.deepEqual(accounts.costsRead, []);
 });
 
-test("release-pod opens the account of the run's pod provider, and nothing for other providers", async () => {
+test("release-pod opens the account of the kept pod's provider, and nothing for other providers", async () => {
   const run = (inputs: Record<string, string>) => {
-    const runtime = new FakeRuntime({ inputs, runId: "300" });
+    const runtime = new FakeRuntime({ inputs: { task: "7", ...inputs }, runId: "300" });
     return { runtime, done: release(fakeServices(new FakePlatform(), runtime)) };
   };
   const openrouter = run({
     inference: JSON.stringify({ ...JSON.parse(POD_CHOICE), provider: "openrouter" }),
   });
   await openrouter.done;
-  assert.deepEqual(openrouter.runtime.logged("info"), ["Nothing to release: the run had no pod."]);
+  assert.deepEqual(openrouter.runtime.logged("info"), [
+    "No pod to release: the run had none.",
+    "#7 had no claim to end.",
+  ]);
+  assert.equal(openrouter.runtime.outputs.wanted, "false");
   // A Salad pod needs Salad's key, organization and project, not Runpod's key.
   const salad = JSON.stringify({
     ...JSON.parse(POD_CHOICE),
     provider: "salad-pod",
     gpu: "RTX 4090 (24 GB)",
   });
-  await assert.rejects(run({ inference: salad, "gpu-key": "rk" }).done, /salad-key/);
+  const kept = { "kept-pod": "pod-1", handle: "h" };
+  await assert.rejects(run({ inference: salad, "gpu-key": "rk", ...kept }).done, /salad-key/);
   await assert.rejects(
-    run({ inference: salad, "salad-key": "sk", "salad-project": "codeman" }).done,
+    run({ inference: salad, "salad-key": "sk", "salad-project": "codeman", ...kept }).done,
     /needs `CODEMAN_SALAD_ORGANIZATION`/,
   );
+  // The pod stays kept when close-key kept none, or the task goes on to another run.
+  for (const inputs of [{}, { ...kept, continues: "true" }]) {
+    const left = run({ inference: salad, ...inputs });
+    await left.done;
+    assert.match(left.runtime.logged("info")[0] ?? "", /^No pod to release/);
+  }
+});
+
+test("release-pod ends this run's claim on its task, even when the pod's release fails", async () => {
+  const store = new MemoryStore();
+  const claim = (number: number, workflowRun: string, wanted = false) => ({
+    op: "set" as const,
+    path: claimPath("acme/app", number),
+    fields: claimFields({
+      repository: "acme/app",
+      number,
+      workflowRun,
+      attempt: 1,
+      claimedAt: new Date(),
+      expiresAt: new Date(Date.now() + HOUR),
+      wanted,
+    }),
+  });
+  await store.write([claim(7, "300"), claim(8, "300", true), claim(9, "400")]);
+  const run = (task: string, inputs: Record<string, string> = {}) => {
+    const runtime = new FakeRuntime({
+      inputs: { task, inference: POD_CHOICE, ...inputs },
+      runId: "300",
+      repository: { owner: "acme", name: "app" },
+    });
+    const platform = new FakePlatform({}, { owner: "acme", name: "app" });
+    return {
+      runtime,
+      done: release(fakeServices(platform, runtime, undefined, undefined, undefined, store)),
+    };
+  };
+  const seven = run("7");
+  await seven.done;
+  assert.deepEqual(seven.runtime.logged("info").slice(-1), ["Ended this run's claim on #7."]);
+  assert.equal(seven.runtime.outputs.wanted, "false");
+  assert.equal(await store.get(claimPath("acme/app", 7)), undefined);
+
+  // Another run skipped #8 while it had new commands: the next run starts for them.
+  const eight = run("8", { "kept-pod": "pod-1", handle: "h" });
+  await assert.rejects(eight.done, /gpu-key|CODEMAN_RUNPOD_API_KEY/);
+  assert.equal(eight.runtime.outputs.wanted, "true");
+  assert.equal(await store.get(claimPath("acme/app", 8)), undefined);
+
+  const nine = run("9");
+  await nine.done;
+  assert.deepEqual(nine.runtime.logged("info").slice(-1), [
+    "#9 is claimed by run 400 now: left to it.",
+  ]);
+  assert.ok(await store.get(claimPath("acme/app", 9)));
 });
 
 /**

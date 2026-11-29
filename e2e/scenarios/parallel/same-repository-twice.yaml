@@ -1,8 +1,10 @@
-# One repository's runs share the `codeman` concurrency group (templates/codeman.yml): one runs,
-# one waits, and a newer run replaces the waiting one, as on GitHub. Each run reads every task's
-# state, so the replaced run loses no task (docs/runs/runs-and-jobs.md).
-name: Two tasks of one repository, one run at a time, and a replaced pending run loses no task
-tags: [parallel, openrouter]
+# One repository's selects share the `codeman-select` concurrency group (templates/codeman.yml):
+# one runs, one waits, and a newer one replaces the waiting one, as on GitHub. Each select reads
+# every task's state, and leaves alone the tasks another run claims, so the replaced run loses no
+# task, and no task is planned twice (docs/runs/runs-and-jobs.md). The run takes one task at a
+# time: the command's run finds i1 claimed and, its one place held, leaves i2 for i1's next run.
+name: Two tasks of one repository, one select at a time, and a replaced pending run loses no task
+tags: [parallel, openrouter, claims]
 runner: simulator
 timeout: 20m
 world:
@@ -28,18 +30,19 @@ agent:
               decisions:
                 - { id: 1, title: Source, question: Where does the version come from?, options: [{ key: a, label: package.json }, { key: b, label: git }], recommendation: a }
 actions:
-  # Three events of the codeman group, not run yet: i1's label, i2's label, and a command on i1.
+  # Three events whose select joins the group, not run yet: i1's label, i2's label, and a command
+  # on i1.
   - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
   - open-issue: { ref: i2, as: alice, title: Add a version route, labels: [codeman] }
   - comment: { issue: i1, as: alice, body: /codeman set task-budget 3 }
-  # advance starts their three runs at once: i1's runs, i2's waits, and the command's replaces
-  # it. Then their chains, until both tasks wait for their decisions.
+  # advance starts their three runs at once: i1's select runs, i2's waits, and the command's
+  # replaces it. Then their chains, until both tasks wait for their decisions.
   - advance:
       max-runs: 10
       until:
         fakes:
           github:
-            runs: { where: { event: issues, status: completed, conclusion: cancelled, concurrency: codeman }, count: 1 }
+            runs: { where: { event: issues, status: completed, conclusion: cancelled }, count: 1 }
         store:
           - { collection: organizations/acme/runs, where: { provider: openrouter, status: closed, stage: plan }, count: 2 }
   # No task was lost: each was planned once, and waits for its decision.
@@ -48,6 +51,6 @@ actions:
   - expect:
       fakes:
         github:
-          # Only the replaced run was cancelled; no two runs of the group ran at once.
+          # Only the replaced run was cancelled: no other select waited behind a pending one.
           runs: { where: { conclusion: cancelled }, count: 1 }
       violations: none

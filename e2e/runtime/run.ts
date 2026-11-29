@@ -334,8 +334,8 @@ export class ScenarioRun {
   }
 
   /**
-   * One run for an event, awaited, then the chain it starts: on GitHub a run's `next-run` and
-   * `dispatch`, and what Codeman's App does on the issues, start their runs at once, before any
+   * One run for an event, awaited, then the chain it starts: on GitHub each task's `next-run`, a
+   * run's `dispatch`, and what Codeman's App does on the issues, start their runs at once, before any
    * user acts again. So the dispatches and the App's events since the run began run too, until
    * none is left, within `maxRuns`. Users' events wait for an `advance`.
    */

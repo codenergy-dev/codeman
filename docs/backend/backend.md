@@ -112,7 +112,7 @@ Tests use the store in memory ([`src/store/memory.ts`](../../src/store/memory.ts
 | `select` | The picked run's fields, when it picks the task | `task-picked` | At its end |
 | `open-key` | The reservation; then its opening, refusal or failure; and the refreshed costs of the task's earlier runs | `key-opened`, `key-refused` or `key-failed`; `pod-created`, `pod-joined`, `pod-terminated` | The reservation and the refreshed costs at once; the rest at its end |
 | `close-key` | What the run used; the refreshed costs of the task's earlier runs; a Serverless split's costs | `run-closed`, `run-stopped`, `pod-terminated` | At its end, then the split, then the refreshed costs |
-| `release-pod` | None: it ends a keep lease | `pod-terminated`, when it terminates the pod | At its end |
+| `release-pod` | None: it ends a keep lease, then the task's [claim](../runs/runs-and-jobs.md#claims) | `pod-terminated`, when it terminates the pod | At its end |
 
 - A job writes at its end, after its GitHub writes, in one commit.
 - `close-key` and `release-pod` first end the run's access and terminate pods, whatever the ledger does.

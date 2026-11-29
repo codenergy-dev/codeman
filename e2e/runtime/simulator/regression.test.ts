@@ -13,7 +13,8 @@ import { byName, setup } from "./testing.ts";
  * The `always()` regression of the MVP plan: a run that only records answers skips `open-key`
  * and `agent`, and a job's implicit `success()` covers every job before it, so `next-run` was
  * skipped even though `apply` succeeded. `7ff267b` fixed it; the template before that commit
- * must skip `next-run`, and today's templates must run it.
+ * must skip `next-run`, and today's templates must run it: now each task's own, after its
+ * `release-pod`.
  */
 const FIX = "7ff267b";
 
@@ -62,10 +63,12 @@ function recordOnly() {
       });
     }
     if (step === "apply") {
+      // Older templates' next-run looked for this mark, as an artifact.
       mkdirSync(join(temp, "codeman", "chain"), { recursive: true });
       writeFileSync(join(temp, "codeman", "chain", "1"), "");
       writeOutputs(command.env, { chain: "true", continues: "false" });
     }
+    if (step === "release-pod") writeOutputs(command.env, { wanted: "false" });
     return undefined;
   });
 }
@@ -118,14 +121,17 @@ test("with today's templates, next-run runs after a record-only run", { skip }, 
   const jobs = byName(result);
   const select = result.jobs.find((job) => job.id === "select");
   assert.equal(select?.result, "success", select?.log);
-  for (const job of ["Open key", "Agent ()", "Close key", "Release pod"]) {
+  for (const job of ["Open key", "Agent ()", "Close key"]) {
     assert.equal(jobs[`#1 / ${job}`]?.result, "skipped", job);
   }
   assert.equal(jobs["#1 / Apply"]?.result, "success", jobs["#1 / Apply"]?.log);
+  // release-pod ends the task's claim whatever ran before it; then next-run starts the next.
+  assert.equal(jobs["#1 / Release"]?.result, "success", jobs["#1 / Release"]?.log);
+  assert.equal(jobs["#1 / Next run"]?.result, "success", jobs["#1 / Next run"]?.log);
   assert.equal(result.graph.task?.result, "success");
   assert.equal(result.graph.dispatch?.result, "skipped");
-  assert.equal(result.graph["next-run"]?.result, "success");
-  assert.match(executor.of("Next run")[0]?.script ?? "", /gh workflow run "\$WORKFLOW"/);
+  assert.equal(result.graph["next-run"], undefined, "no run-level next-run");
+  assert.match(executor.of("#1 / Next run")[0]?.script ?? "", /gh workflow run codeman\.yml/);
   assert.equal(result.conclusion, "success");
   // apply's token has no permission, and only select's job got an OIDC request token.
   assert.deepEqual(jobs["#1 / Apply"]?.permissions, {});

@@ -39,32 +39,6 @@ on:
   issues:
     types: [labeled, unlabeled, closed, reopened]
 
-# One active run per repository, and one pending, replaced by the next. Each run reads the state
-# of every task, so a queued run that GitHub replaces loses no work. A run whose jobs will all be
-# skipped (a comment without /codeman, another label, a review the forward-review job forwards)
-# goes to a group of its own, so it never replaces a pending run. The condition is select's.
-concurrency:
-  group: >-
-    ${{ (
-      github.event_name == 'schedule' ||
-      github.event_name == 'workflow_dispatch' || (
-        github.event_name == 'issue_comment' &&
-        contains(github.event.comment.body, '/codeman') &&
-        github.event.comment.user.type != 'Bot'
-      ) || (
-        github.event_name == 'issues' && (
-          (
-            (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
-            github.event.label.name == 'codeman'
-          ) || (
-            (github.event.action == 'closed' || github.event.action == 'reopened') &&
-            contains(github.event.issue.labels.*.name, 'codeman')
-          )
-        )
-      )
-    ) && 'codeman' || format('codeman-skipped-{0}', github.run_id) }}
-  cancel-in-progress: false
-
 permissions: {}
 
 jobs:
@@ -93,7 +67,8 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
-  # Picks the tasks, as many as the profiles' counts allow, and decides what to do. No LLM.
+  # Picks the tasks, as many as the profiles' counts allow, and decides what to do. No LLM. It
+  # claims each task it picks in Codeman's store, and leaves alone the tasks other runs claim.
   select:
     name: Select tasks
     # Comments only start a run when they mention /codeman and are not from a bot. Whether the
@@ -117,6 +92,32 @@ jobs:
           )
         )
       )
+    # One select per repository at a time, and one pending, replaced by the next: each reads the
+    # state of every task, so a pending run that GitHub replaces loses no work. A select that
+    # will be skipped (a comment without /codeman, another label, a review the forward-review
+    # job forwards) goes to a group of its own, so it never replaces a pending one. The condition
+    # is the job's if.
+    concurrency:
+      group: >-
+        ${{ (
+          github.event_name == 'schedule' ||
+          github.event_name == 'workflow_dispatch' || (
+            github.event_name == 'issue_comment' &&
+            contains(github.event.comment.body, '/codeman') &&
+            github.event.comment.user.type != 'Bot'
+          ) || (
+            github.event_name == 'issues' && (
+              (
+                (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
+                github.event.label.name == 'codeman'
+              ) || (
+                (github.event.action == 'closed' || github.event.action == 'reopened') &&
+                contains(github.event.issue.labels.*.name, 'codeman')
+              )
+            )
+          )
+        ) && 'codeman-select' || format('codeman-skipped-{0}', github.run_id) }}
+      cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -170,7 +171,7 @@ jobs:
         id: codeman
         with:
           step: select
-          template-version: 4
+          template-version: 5
           github-token: ${{ steps.app-token.outputs.token }}
           app-slug: ${{ steps.app-token.outputs.app-slug }}
           # Settings an organization shares with its repositories, in the format of
@@ -221,10 +222,10 @@ jobs:
           # To read the repository's default branch, which the workflow starts on.
           permission-metadata: read
       - run: |
-          busy=$(gh api "repos/$OWNER/$REPOSITORY/actions/concurrency_groups/codeman" \
+          busy=$(gh api "repos/$OWNER/$REPOSITORY/actions/concurrency_groups/codeman-select" \
             --jq '.group_members[] | "\(.status): \(.run_html_url)"' 2>/dev/null) || busy=""
           if [ -n "$busy" ]; then
-            echo "Its codeman group is busy; the run waits for it, and the reservation lasts 30 minutes:"
+            echo "Its select is busy; the run's select waits for it, or replaces the pending one, and the reservation lasts 30 minutes:"
             echo "$busy"
           fi
           # Always Codeman's workflow on the default branch, the only one Workload Identity
@@ -239,21 +240,28 @@ jobs:
           BATCHES: ${{ matrix.batches }}
 
   # Runs each task select picked in its own jobs, from key to apply, in codeman-task.yml: one
-  # leg of the matrix per task, at once. A task that fails leaves the others.
+  # leg of the matrix per task, at once. A task that fails leaves the others. Each task's jobs
+  # end its claim and start the next run on their own, without waiting for the other tasks.
   task:
     name: "#${{ matrix.task }}"
     needs: select
     if: needs.select.outputs.action != 'none'
+    # Never two runs of one task's jobs at once, should its claim in Codeman's store fail: GitHub
+    # holds the group for the whole called workflow.
+    concurrency:
+      group: codeman-task-${{ matrix.task }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.select.outputs.tasks) }}
     uses: ./.github/workflows/codeman-task.yml
-    # The most any of its jobs asks for: the agent job's, and the OIDC token of the jobs that use
-    # Codeman's store, which the agent job never gets. Each job asks for its own.
+    # The most any of its jobs asks for: the agent job's, the OIDC token of the jobs that use
+    # Codeman's store, which the agent job never gets, and next-run's actions: write, which no
+    # other job gets. Each job asks for its own.
     permissions:
       contents: read
-      actions: read
+      actions: write
       issues: read
       pull-requests: read
       id-token: write
@@ -277,39 +285,3 @@ jobs:
       CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
       CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
       CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
-
-  # Starts another run when this one moved a task, so the next task (or the next step of this
-  # one) does not wait for the schedule. That run stops early when nothing can move. No secrets.
-  # Each task that moved, and whose apply succeeded, left an artifact: the matrix keeps one
-  # leg's outputs, and none of a leg whose agent failed.
-  next-run:
-    name: Next run
-    needs: [select, task]
-    # always(): the run goes on when a task failed, or only recorded answers.
-    if: always() && needs.select.result == 'success' && needs.select.outputs.action != 'none'
-    runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - run: |
-          moved=$(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100" \
-            --jq '[.artifacts[].name | select(startswith("codeman-chain-"))] | length')
-          if [ "$moved" = 0 ]; then
-            echo "No task moved: no other run."
-            exit 0
-          fi
-          gh workflow run "$WORKFLOW" --repo "$REPOSITORY" --ref "$REF" \
-            -f model="$MODEL" -f task-budget="$TASK_BUDGET" \
-            -f monthly-budget="$MONTHLY_BUDGET" -f max-runs="$MAX_RUNS"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          WORKFLOW: ${{ github.workflow }}
-          REPOSITORY: ${{ github.repository }}
-          RUN_ID: ${{ github.run_id }}
-          REF: ${{ github.ref_name }}
-          # A manual run's inputs carry over; other runs have none.
-          MODEL: ${{ inputs.model }}
-          TASK_BUDGET: ${{ inputs.task-budget }}
-          MONTHLY_BUDGET: ${{ inputs.monthly-budget }}
-          MAX_RUNS: ${{ inputs.max-runs }}

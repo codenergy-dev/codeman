@@ -16,6 +16,7 @@ The [task record](../glossary.md#task-record) is not in the backend: it lives in
 organizations/{owner}                        the organization's pool declaration
 ├── runs/{run}                               ledger runs
 ├── events/{run}-{type}[-{subject}]          what the jobs did
+├── claims/{owner%2Fname#number}             the tasks runs work on
 └── pods/, contexts/, endpoints/             from before pools: history
 pools/{pool}
 ├── pods/{nonce}                             the pod registry
@@ -34,6 +35,7 @@ releaseChecks/{key}                          release checks that passed
 | `organizations/{owner}` | `select`, which declares the organization's pool | The `select` of every member of the pool | Rewritten by each `select` |
 | `organizations/{owner}/runs/{run}` | `select`, `open-key`, `close-key` | `open-key` (the reservation), `close-key` (the task's total, the split), and the job that records a pod's untracked time | Kept |
 | `organizations/{owner}/events/…` | `select` and the [key jobs](../glossary.md#key-jobs) | No job: they are an audit | Kept |
+| `organizations/{owner}/claims/{owner%2Fname#number}` | `select`, in its transaction with the board and batches; `release-pod`, which deletes its own run's | The repository's `select`s | Deleted by `release-pod`, by the `select` that fails after writing it, or by the next `select` once expired |
 | `organizations/{owner}/pods`, `contexts`, `endpoints` | No job any more | The budgets, for the older pods' untracked time | History from before pools ([upgrading](../installation/upgrading.md#gpu-batches-across-repositories)) |
 | `pools/{pool}/pods/{nonce}` | `open-key` (claim, register, sweep), `close-key` and `release-pod` (leave), and the job that terminates the pod (untracked time) | `open-key`; the budgets, for untracked time | Kept, `live: false` once ended |
 | `pools/{pool}/board/{owner%2Fname}` | `select`, which rewrites its repository's snapshot whole | The pool's `select`s | Read until `expiresAt`, 25 hours later |
@@ -84,6 +86,18 @@ Only a refresh of an OpenRouter run's cost from its key writes `expired`. Other 
 | `pod-created`, `pod-joined`, `pod-terminated` | `pod`, also the subject; `reason` for a termination | The key jobs |
 | `run-stopped` | `result`: the agent job's, when it did not succeed | `close-key` |
 | `run-closed` | `cost` | `close-key` |
+
+### Claims
+
+`organizations/{owner}/claims/{owner%2Fname#number}`: one document per task that a workflow run works on, from its `select` to its `release-pod` job ([claims](../runs/runs-and-jobs.md#claims)). `select` reads them by `repository`, an equality that Firestore's automatic indexes serve, and leaves the expired ones out.
+
+| Field | Value |
+| --- | --- |
+| `repository`, `number` | The task: `owner/name`, lowercase, and its issue |
+| `workflowRun`, `attempt` | The run that holds it, and the attempt that picked the task. A later attempt of the same run takes it over |
+| `claimedAt` | When `select` wrote it |
+| `expiresAt` | The claim time plus the task's agent job minutes plus an hour |
+| `wanted` | `true` once another run's `select` skipped the task while it had new commands: the holder's jobs then start the next run |
 
 ### Pod registry
 

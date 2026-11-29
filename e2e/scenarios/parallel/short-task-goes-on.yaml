@@ -1,0 +1,102 @@
+# A task's next run starts when its own jobs end, not when the slowest task of its workflow run
+# does (docs/runs/runs-and-jobs.md, "The next run"; the plan to start a task's next run when it
+# finishes). One run takes two tasks, as `pair`'s count allows: i1's plan is short and has no
+# decisions, i2's takes minutes. i1's release-pod ends its claim and its next-run starts a run at
+# once, which routes i1 while i2 still plans; that run's select leaves i2 to the run that claims
+# it. i1 goes on to done, one run per stage, and i2 waits for its decision: the scripted model
+# has one round per stage, so a task picked twice would fail the scenario.
+name: A short task's next run starts while a longer task of the same run still works, and no task is picked twice
+tags: [parallel, openrouter, claims]
+runner: simulator
+timeout: 25m
+world:
+  organizations:
+    - name: acme
+      settings:
+        model: deepseek/deepseek-v4.1-flash
+        task-budget: 2
+        profiles:
+          - { name: pair, max-tasks: 2, model: deepseek/deepseek-v4.1-flash }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    route:
+      - steps:
+          - output:
+              summary: Code, then review.
+              route: [{ stage: code, brief: Add the route. }, { stage: review, brief: Check it. }]
+              skipped: [{ stage: web, reason: No docs. }, { stage: design, reason: Settled. }, { stage: test, reason: Too small. }]
+    code:
+      - steps:
+          - write: { path: src/health.ts, content: "export const ok = true;\n" }
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+    review:
+      - steps: [{ output: { status: done, summary: The route is right. } }]
+  i2:
+    # About six minutes: each of its seven turns waits 50 seconds at the model.
+    plan:
+      - steps:
+          - delay: 50000
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a version route\n' > "$plan"
+          - delay: 50000
+          - read: package.json
+          - delay: 50000
+          - read: AGENTS.md
+          - delay: 50000
+          - read: package.json
+          - delay: 50000
+          - read: AGENTS.md
+          - delay: 50000
+          - bash: ls src
+          - delay: 50000
+          - output:
+              summary: Adds a version route.
+              decisions:
+                - { id: 1, title: Source, question: Where does the version come from?, options: [{ key: a, label: package.json }, { key: b, label: git }], recommendation: a }
+actions:
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - open-issue: { ref: i2, as: alice, title: Add a version route, labels: [codeman] }
+  - parallel:
+      # The last labeled issue's run takes both; then, once it ended, the chain of what is left.
+      - - run: { event: issues.labeled, max-runs: 10 }
+      # i1's next run routes it, and that run closes, while i2's first run is still open. `run`
+      # starts its chain only once all its runs ended, so this list starts i1's next run as GitHub
+      # does, once i1's next-run dispatched it; `run`'s chain then goes on from the dispatches after.
+      - - wait:
+            timeout: 5m
+            until: { fakes: { github: { dispatches: { count: { at-least: 1 } } } } }
+        - advance:
+            max-runs: 2
+            until:
+              issue: i1
+              labels: [codeman:coding]
+              comments: [{ kind: run, contains: Next stages chosen }]
+        - expect:
+            issue: i2
+            labels: [codeman:planning]
+            store:
+              - { collection: organizations/acme/runs, where: { repository: acme/app, task: 2, stage: plan, status: open }, count: 1 }
+              - { collection: organizations/acme/runs, where: { repository: acme/app, task: 1, stage: route, status: closed }, count: 1 }
+              # Each task's run holds its claim; i1's routing run's ended with it.
+              - { collection: organizations/acme/claims, where: { repository: acme/app, number: 2 }, count: 1 }
+  - expect: { issue: i1, labels: [codeman:done], commits: { files: [src/health.ts] } }
+  - expect: { issue: i2, labels: [codeman:awaiting-decision], comments: [{ kind: decisions, contains: Where does the version come from? }] }
+  - expect:
+      store:
+        # One run of each stage for each task: none was picked twice.
+        - { collection: organizations/acme/runs, where: { task: 1, stage: plan }, count: 1 }
+        - { collection: organizations/acme/runs, where: { task: 2, stage: plan }, count: 1 }
+        - { collection: organizations/acme/runs, where: { task: 1, stage: route }, count: 1 }
+        - { collection: organizations/acme/runs, where: { task: 1, stage: code }, count: 1 }
+        - { collection: organizations/acme/runs, where: { task: 1, stage: review }, count: 1 }
+        - { collection: organizations/acme/runs, where: { task: 2, stage: route }, count: 0 }
+        - { collection: organizations/acme/runs, where: { status: refused }, count: 0 }
+        # Every claim ended with its run's jobs.
+        - { collection: organizations/acme/claims, count: 0 }
+      ledger: { runs: 5 }
+      violations: none

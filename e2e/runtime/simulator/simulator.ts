@@ -38,8 +38,10 @@ import {
  * permissions and outputs (a failed inner job fails the calling job, and the caller's `always()`
  * jobs still run), `run:` steps through a `JobExecutor`, Codeman's action as the e2e bundle, and
  * the pinned actions emulated against the fake GitHub. Runs queue per concurrency group, one
- * running and one pending, a newer pending run replacing the older. Dispatches the fake records
- * start runs; `schedule` runs on demand.
+ * running and one pending, a newer pending run replacing the older; so do the legs of a job with
+ * its own group (`queue: max` keeps up to 100 pending, in order), and a leg that calls a workflow
+ * holds its group until the called workflow ends. Dispatches the fake records start runs;
+ * `schedule` runs on demand.
  */
 
 export type JobResultName = "success" | "failure" | "cancelled" | "skipped";
@@ -250,6 +252,12 @@ interface Instance {
   signal: AbortSignal;
 }
 
+/** A leg in a job-level group: `admitted` lets it run, or not; `cancel` cancels it once running. */
+interface Waiter {
+  cancel(): void;
+  admitted(run: boolean): void;
+}
+
 interface Outcome {
   result: JobResultName;
   outputs: Record<string, string>;
@@ -350,6 +358,8 @@ export class Simulator {
   readonly #github: GitHubPort;
   readonly #workdir: string;
   readonly #queues = new Map<string, { running?: SimRun; pending?: SimRun }>();
+  /** Job-level groups, by repository and group, lowercase: the leg that holds it, and those waiting. */
+  readonly #jobQueues = new Map<string, { running?: Waiter; pending: Waiter[] }>();
   readonly #starting = new Set<Promise<unknown>>();
   readonly #oidc = new Map<string, Promise<string>>();
   #actionInputs: Map<string, string | undefined> | undefined;
@@ -922,17 +932,22 @@ export class Simulator {
             env: {},
             ...(matrix ? { matrix } : {}),
           });
-        } else if (job.uses) {
-          outcome = await this.#call(instance, job, legContexts, name, legsController.signal);
         } else {
-          outcome = await this.#steps(
-            instance,
-            job,
-            legContexts,
-            name,
-            matrix,
-            legsController.signal,
-          );
+          const runLeg = (signal: AbortSignal) =>
+            job.uses
+              ? this.#call(instance, job, legContexts, name, signal)
+              : this.#steps(instance, job, legContexts, name, matrix, signal);
+          outcome = job.concurrency
+            ? await this.#inGroup(
+                instance,
+                job,
+                legContexts,
+                name,
+                matrix,
+                legsController.signal,
+                runLeg,
+              )
+            : await runLeg(legsController.signal);
         }
         results.push({ index, outcome });
         if (failFast && outcome.result === "failure" && legs.length > 1) legsController.abort();
@@ -957,6 +972,115 @@ export class Simulator {
       }
     }
     return { result, outputs };
+  }
+
+  /**
+   * Runs a leg once its job's group lets it: at once when no leg of the repository holds the
+   * group, otherwise once the holder ends. A newer pending leg cancels the older one, unless the
+   * group queues (`queue: max`); `cancel-in-progress` cancels the holder. A leg cancelled while
+   * pending never runs.
+   */
+  async #inGroup(
+    instance: Instance,
+    job: JobSpec,
+    contexts: Contexts,
+    name: string,
+    matrix: Record<string, unknown> | undefined,
+    signal: AbortSignal,
+    runLeg: (signal: AbortSignal) => Promise<Outcome>,
+  ): Promise<Outcome> {
+    const { run, workflow } = instance;
+    const spec = job.concurrency as NonNullable<JobSpec["concurrency"]>;
+    const at = (key: string) =>
+      scope(workflow.file, `jobs.${job.id}.concurrency.${key}`, "job.concurrency");
+    let group: string;
+    let cancelInProgress: boolean;
+    let queue: string;
+    try {
+      group = interpolate(spec.group, contexts, at("group"));
+      cancelInProgress = truthy(
+        evaluateValue(spec.cancelInProgress, contexts, at("cancel-in-progress")),
+      );
+      queue = String(evaluateValue(spec.queue, contexts, at("queue")));
+    } catch (error) {
+      if (!(error instanceof EvaluationError)) throw error;
+      return this.#cancelledLeg(instance, job, name, matrix, "failure", error.message);
+    }
+    if (group === "") return runLeg(signal);
+    const fullName = `${instance.prefix}${name}`;
+    const key = `${run.request.repository.toLowerCase()}#${group.toLowerCase()}`;
+    const slot = this.#jobQueues.get(key) ?? { pending: [] };
+    this.#jobQueues.set(key, slot);
+    const controller = child(signal);
+    const waiter: Waiter = {
+      cancel: () => controller.abort(),
+      admitted: () => undefined,
+    };
+    const report = (status: "pending" | "in_progress" | undefined) =>
+      this.#github.setJobGroup(run.id, fullName, group, status);
+    if (cancelInProgress) slot.running?.cancel();
+    if (slot.running) {
+      const admitted = new Promise<boolean>((resolve) => {
+        waiter.admitted = resolve;
+        const leave = () => {
+          slot.pending = slot.pending.filter((one) => one !== waiter);
+          resolve(false);
+        };
+        signal.addEventListener("abort", leave, { once: true });
+        if (queue === "max") {
+          if (slot.pending.length >= 100) resolve(false);
+          else slot.pending.push(waiter);
+        } else {
+          for (const older of slot.pending) older.admitted(false);
+          slot.pending = [waiter];
+        }
+      });
+      report("pending");
+      if (!(await admitted)) {
+        report(undefined);
+        return this.#cancelledLeg(instance, job, name, matrix, "cancelled");
+      }
+    } else slot.running = waiter;
+    report("in_progress");
+    try {
+      return await runLeg(controller.signal);
+    } finally {
+      report(undefined);
+      if (slot.running === waiter) {
+        slot.running = undefined;
+        const next = slot.pending.shift();
+        if (next) {
+          slot.running = next;
+          next.admitted(true);
+        }
+      }
+    }
+  }
+
+  /** A leg that never ran, as GitHub shows one its group cancelled. */
+  #cancelledLeg(
+    instance: Instance,
+    job: JobSpec,
+    name: string,
+    matrix: Record<string, unknown> | undefined,
+    result: JobResultName,
+    error?: string,
+  ): Outcome {
+    this.#record(instance.run, {
+      runId: instance.run.id,
+      id: job.id,
+      name: `${instance.prefix}${name}`,
+      workflow: instance.workflow.file,
+      result,
+      outputs: {},
+      steps: [],
+      log: error ?? "",
+      permissions: {},
+      env: {},
+      ...(matrix ? { matrix } : {}),
+      ...(error ? { error } : {}),
+    });
+    return { result, outputs: {} };
   }
 
   #legName(

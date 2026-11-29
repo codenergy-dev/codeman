@@ -985,11 +985,16 @@ export function registerRest(apiRoutes: Api): void {
     body: jobOf(call).job.log,
     headers: { "content-type": "text/plain; charset=utf-8" },
   }));
-  const members = (repository: Repository, group: string) =>
-    [...world.runs.values()]
+  // A group's name ignores case, as on GitHub. Runs hold workflow-level groups, and jobs
+  // job-level ones.
+  const same = (a: string | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+  const members = (repository: Repository, group: string) => [
+    ...[...world.runs.values()]
       .filter(
         (run) =>
-          run.repository === repository && run.concurrency === group && run.status !== "completed",
+          run.repository === repository &&
+          same(run.concurrency, group) &&
+          run.status !== "completed",
       )
       .sort((a, b) => a.id - b.id)
       .map((run) => ({
@@ -998,15 +1003,30 @@ export function registerRest(apiRoutes: Api): void {
         run_url: `${api(world)}/repos/${repository.fullName}/actions/runs/${run.id}`,
         run_html_url: `${world.serverUrl}/${repository.fullName}/actions/runs/${run.id}`,
         status: run.status === "in_progress" ? "in_progress" : "pending",
-      }));
+      })),
+    ...[...world.jobGroups.values()]
+      .filter((member) => member.run.repository === repository && same(member.group, group))
+      .sort((a, b) => a.since.localeCompare(b.since))
+      .map((member) => ({
+        run_id: member.run.id,
+        run_name: member.run.name,
+        run_url: `${api(world)}/repos/${repository.fullName}/actions/runs/${member.run.id}`,
+        run_html_url: `${world.serverUrl}/${repository.fullName}/actions/runs/${member.run.id}`,
+        job_name: member.job,
+        status: member.status,
+      })),
+  ];
   repo("GET", "/actions/concurrency_groups", read("actions"), ({ repository }) => {
-    const names = new Set(
-      [...world.runs.values()]
+    const names = new Set([
+      ...[...world.runs.values()]
         .filter(
           (run) => run.repository === repository && run.concurrency && run.status !== "completed",
         )
         .map((run) => run.concurrency ?? ""),
-    );
+      ...[...world.jobGroups.values()]
+        .filter((member) => member.run.repository === repository)
+        .map((member) => member.group),
+    ]);
     return json({
       total_count: names.size,
       concurrency_groups: [...names].map((name) => ({

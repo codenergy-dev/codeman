@@ -3,9 +3,10 @@
 # reads the month's runs, so tasks that open together see each other's reservations, or run their
 # transaction again. A month of US$ 4.50 holds four limits: four open, the other four are refused
 # with over-budget and go back to new, and the reservations never pass the budget. Only the four
-# opened run an agent, which keeps the scenario within the VM's memory. Once those four close, the
-# month counts their costs, cents, in place of their limits: next-run's run picks the four refused
-# tasks again, and they fit.
+# opened run an agent, which keeps the scenario within the VM's memory. As each of those closes, the
+# month counts its cost, cents, in place of its limit, and its own next-run starts a run, which
+# picks the refused tasks again: each fits once enough runs closed, and may be refused again
+# before. In the end every task opens once, and the reservations never passed the budget.
 name: Eight tasks race for the month's budget, and their reservations never pass it
 tags: [budgets, openrouter]
 runner: simulator
@@ -46,27 +47,27 @@ actions:
   - open-issue: { ref: i6, as: alice, title: Add a ping route, labels: [codeman] }
   - open-issue: { ref: i7, as: alice, title: Add an info route, labels: [codeman] }
   - open-issue: { ref: i8, as: alice, title: Add a time route, labels: [codeman] }
-  # The last labeled issue's run takes all eight, each in its own jobs, opening at once; its
-  # next-run starts another run for the four refused.
-  - run: { event: issues.labeled }
+  # The last labeled issue's run takes all eight, each in its own jobs, opening at once; each
+  # opened task's next-run starts another run for the refused ones.
+  - run: { event: issues.labeled, max-runs: 16 }
   - expect:
       store:
-        # Twelve runs picked. In the first workflow run, four reserved US$ 1.00 each, US$ 4.00 of
-        # US$ 4.50, and four were refused, reserving nothing. In the second, the four refused ones
-        # reserved theirs, against a month of four closed runs' cents.
-        - { collection: organizations/acme/runs, where: { stage: plan }, count: 12 }
+        # In the first workflow run, four reserved US$ 1.00 each, US$ 4.00 of US$ 4.50, and four
+        # were refused, reserving nothing. The later runs picked the refused ones again, each
+        # reserving its US$ 1.00 once at most four others held theirs.
+        - { collection: organizations/acme/runs, where: { stage: plan }, count: { at-least: 12 } }
         - collection: organizations/acme/runs
           where: { stage: plan, status: refused, refusal: over-budget }
-          count: 4
+          count: { at-least: 4 }
         - { collection: organizations/acme/runs, where: { stage: plan, status: closed, limit: 1 }, count: 8 }
         - { collection: organizations/acme/events, where: { type: key-opened }, count: 8 }
-        - { collection: organizations/acme/events, where: { type: key-refused }, count: 4 }
+        - { collection: organizations/acme/events, where: { type: key-refused }, count: { at-least: 4 } }
       fakes:
         # Only the opened runs made a key.
         openrouter:
           keys: { count: 8 }
       # What the eight closed runs cost, far below their limits.
-      ledger: { runs: 12, cost-at-most: 0.5 }
+      ledger: { runs: { at-least: 12 }, cost-at-most: 0.5 }
       violations: none
   - expect: { issue: i1, labels: [codeman:awaiting-decision] }
   - expect: { issue: i2, labels: [codeman:awaiting-decision] }

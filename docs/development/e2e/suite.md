@@ -6,7 +6,7 @@ This page is for whoever changes Codeman and wants to see a [task](../../glossar
 
 Codeman's bundles of the [e2e build](../guide.md#the-e2e-build) run the templates' jobs, one container per job, against local fakes of GitHub, OpenRouter, Runpod, Salad, Google, Hugging Face's Hub, OSV.dev and nodejs.org. The bugs it is for showed only on real repositories; the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#context) lists them.
 
-- **The workflows:** the job order, `if:` rules, matrices and the reusable workflow, read from `templates/codeman.yml` and `codeman-task.yml`. Real outputs and artifacts cross the jobs.
+- **The workflows:** the job order, `if:` rules, matrices, the reusable workflow and the concurrency groups of runs and of jobs, read from `templates/codeman.yml` and `codeman-task.yml`. Real outputs and artifacts cross the jobs. The fake GitHub lists the jobs that hold or wait for a group, as `gh api .../concurrency_groups/<group>` reads them.
 - **The jobs:** in the local runner image, plus `gh`, with the agent's [jail](../../runs/agent.md#the-jail).
 - **The agent:** OpenCode itself, downloaded from a local npm cache and checked against its pinned integrity. A scripted model gives its replies.
 - **GitHub:** every App token's permissions and every user's collaborator role, enforced. A token the fake did not give fails the scenario. The fake lists each token with the template job that asked for it, so a scenario checks that each job's token holds only what the template declares (`security/token-permissions`).
@@ -361,7 +361,7 @@ The runtime refuses, before it starts anything, a scenario under act that faults
 
 ### How the driver runs act
 
-Each event, schedule and dispatch is one `act <event> --eventpath <payload>` invocation ([`e2e/runtime/act/`](../../../e2e/runtime/act/runner.ts)), on the repository's workflow files at the run's commit. The fake GitHub's dispatches, from `next-run` or `gh workflow run`, become the next `act workflow_dispatch`, with their inputs.
+Each event, schedule and dispatch is one `act <event> --eventpath <payload>` invocation ([`e2e/runtime/act/`](../../../e2e/runtime/act/runner.ts)), on the repository's workflow files at the run's commit. The fake GitHub's dispatches, from a task's `next-run` or `gh workflow run`, become the next `act workflow_dispatch`, with their inputs.
 
 | What | How |
 | --- | --- |
@@ -385,12 +385,13 @@ Where act differs from GitHub in a way a scenario cannot avoid. Each is from act
 
 | act | On the templates | So |
 | --- | --- | --- |
-| A failed job inside a reusable workflow stops the whole run | `next-run` and every `always()` job after a failed task never start | Failure scenarios run on the simulator only |
+| A failed job inside a reusable workflow stops the whole run | `release-pod`, `next-run` and every other `always()` job after a failed job never start | Failure scenarios run on the simulator only |
 | A skipped job's outputs are their unevaluated text, such as `${{ steps.codeman.outputs.handle }}` ([expression.go](../../web/nektos/act-pkg-runner-expression-go-at-4f41128.md)) | A run that skips `open-key`, such as the one that records a decision's answer, runs `close-key` with that text as the handle; it fails, which stops the run | No scenario with decisions to answer runs under act: `happy-path/openrouter-to-done` stays on the simulator |
 | It evaluates a job's `strategy.matrix` before its `if:` ([runner.go](../../web/nektos/act-pkg-runner-runner-go-at-4f41128.md)) | A run whose `select` is skipped, or picks nothing, leaves `tasks` unset: act stops with exit code 1, "Error while evaluating matrix", as it plans the `task` job | A run in which no job ran counts as skipped, as on GitHub; one where `select` ran then fails. The timeline keeps act's error |
 | It ignores `permissions` | Every job of a run gets the one `GITHUB_TOKEN`, with the union of the jobs' permissions (`actions: write`, `contents: read`), and `GH_ENTERPRISE_TOKEN` in every step | `security/token-permissions` runs on the simulator only |
 | No OIDC of its own | One request token per invocation: a called workflow's jobs have the caller's `job_workflow_ref` | The fake's attribute condition reads `workflow_ref`, the same on both |
-| It ignores `concurrency` and `timeout-minutes` | The `codeman` group never queues or replaces a run | The driver runs one invocation at a time |
+| It ignores `concurrency` and `timeout-minutes` | Neither `codeman-select` nor a task's group queues or replaces a job. A task's `next-run` dispatches during the invocation, and the run it starts waits for the invocation's end | The driver runs one invocation at a time. The act scenarios have one task each: a task's next run starting while another task works, and the groups, are the simulator's to show (`parallel/short-task-goes-on`, `parallel/same-repository-twice`) |
+| Its schema knows only `group` and `cancel-in-progress` in `concurrency` ([workflow_schema.json](../../web/nektos/act-pkg-schema-workflow-schema-json-at-4f41128.md)) | `queue: max` would stop every run with "Unknown Property queue" | The templates keep GitHub's default queue |
 | `${{ runner.temp }}` is `/tmp`, whatever `RUNNER_TEMP` says | The job's temporary files are in `/tmp`, not under the runner's work directory | The jail mounts a new `/tmp` for the agent, so it still sees none of them; the sandbox's own tests were not run under act |
 | The workspace is the working directory's host path | Not `/home/runner/work/<repo>/<repo>` | – |
 | `act-toolcache` is shared by the jobs of a run, and world-writable | What a job writes in `/opt/hostedtoolcache` reaches the run's later jobs; on GitHub each job has its own machine | A new volume per invocation keeps runs apart |

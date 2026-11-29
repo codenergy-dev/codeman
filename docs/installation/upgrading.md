@@ -90,6 +90,7 @@ flowchart TD
 | 2026-11-27 | [Runs wrap up before their budget runs out](#runs-wrap-up-before-their-budget-runs-out) | `6f8e966` to `2022adc` | Every installation | None, or set `budget-reserve` | No |
 | 2026-11-27 | [A margin on cached fits](#a-margin-on-cached-fits) | `a23660c` to `2f0a695` | Pod profiles whose model the GPU's memory bounds | None, or set `fit-margin` | No: pods start from the cache with a smaller context |
 | 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | `4b6ec7a` | Salad pod profiles | None | No: Salad runs and pods count less |
+| 2026-11-27 | [Each task starts its next run](#each-task-starts-its-next-run) | `e54b4c6` | Every installation; a pool together | Ordered steps: copy both templates | Yes: template version 5 |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -470,6 +471,43 @@ Each agent run downloads the files maintainers attach to the issue, its comments
 #### How to verify
 
 Attach a small CSV file to a task's issue, on a public repository; on a private one, attach an image. The `agent` job's log lists it under **Download the attachments**, and the agent finds it in `.codeman/attachments/`.
+
+### Each task starts its next run
+
+- **Since:** 2026-11-27: template version 5 in `e54b4c6` ([plan to start a task's next run when it finishes](../plans/2026-11-27-start-a-tasks-next-run-when-it-finishes.md)).
+- **Who is affected:** every installation: the templates are version 5. In a [pool of organizations](../glossary.md#pool-of-organizations), every repository of every member moves together, as `CODEMAN_COMMIT_SHA` does.
+- **Breaking:** yes. Until the templates are copied again, every job fails saying the files are template version 4.
+
+A task's next run starts when its own jobs end, not when the slowest task of its workflow run ends. So a task no longer waits for unrelated tasks, and a pod kept for its next stage is still warm when it comes back ([runs at once](../runs/runs-and-jobs.md#runs-at-once)).
+
+| | Before | Now |
+| --- | --- | --- |
+| Runs of a repository | One at a time: `codeman.yml`'s group `codeman` | Several at once: one `select` at a time (`codeman-select`), and each task's jobs in a group of their own (`codeman-task-<number>`) |
+| What keeps two runs off one task | The group | A [claim](../runs/runs-and-jobs.md#claims) in the backend, `organizations/{owner}/claims/`, written by `select` and ended by `release-pod` |
+| A task's next run | `next-run` in `codeman.yml`, once every task of the run ended | `next-run` in `codeman-task.yml`, once the task's own jobs ended |
+| `release-pod` | Only after a run whose task kept a pod | After every task: it ends the claim |
+| `codeman-chain-` artifacts | Marked the tasks that moved | Gone: each task's `next-run` reads its `apply`'s output |
+| The tasks a run takes | Its cap | Its cap, less the tasks other runs of the repository claim |
+| Permissions | `codeman.yml` granted `codeman-task.yml` `actions: read` | `actions: write`, which only `next-run` asks for |
+
+The backend needs no change: the claims are a new collection of the same database, which the jobs' service account already reaches.
+
+#### What to do
+
+Upgrade every repository of the pool together, between runs:
+
+1. **Wait until no run is in progress** in any repository of the pool ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)). Older runs claim nothing, so a newer `select` would not know which tasks they work on.
+2. **Set `CODEMAN_COMMIT_SHA`** to the new commit in every member of the pool together ([pool](pool.md#add-an-organization)).
+3. **Copy both templates again** in every repository, keeping the steps you added to the `agent` job. If your copy of `codeman.yml` changed `next-run`, make the same change to `next-run` in `codeman-task.yml`.
+4. **Check it.** Run Codeman by hand, as in [check the setup](setup.md#6-check-the-setup): `select` passes.
+
+#### How to verify
+
+- In the Actions tab, each task of a run ends with `#<number> / Release` and, when it moved, `#<number> / Next run`, which starts the next run while the run's other tasks still work.
+- While a task's jobs run, **Firestore → Data** shows its claim under `organizations/<owner>/claims`; once they end, it is gone.
+- A `select` that runs meanwhile logs "#<number> is claimed by run <ID> until <time>: left to it."
+
+To roll back, set the older commit and copy its templates between runs. Older versions do not read the claims; those left behind stay, unread.
 
 ### Runner label moved to Ubuntu 26.04
 

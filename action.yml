@@ -39,7 +39,7 @@ inputs:
     description: "(open-key) Hours until a task key expires."
     default: "24"
   task:
-    description: "(open-key, agent, apply) Issue number of the job's task, one of select's tasks. agent and apply read its context; empty, as from older workflow files, reads the only one they had."
+    description: "(open-key, agent, apply, release-pod) Issue number of the job's task, one of select's tasks. agent and apply read its context; empty, as from older workflow files, reads the only one they had. release-pod ends this run's claim on it."
   management-key:
     description: "(open-key, close-key) OpenRouter management key, for OpenRouter inference. Without it, open-key does not refresh what the task's expired OpenRouter runs cost."
   inference:
@@ -111,6 +111,10 @@ inputs:
     description: "(apply) pod output of the close-key job."
   pod-shared:
     description: "(apply) pod-shared output of the close-key job."
+  kept-pod:
+    description: "(release-pod) kept-pod output of the close-key job: the pod to release, when the task does not go on. Empty releases no pod."
+  continues:
+    description: "(release-pod) continues output of the apply job: true keeps the pod for the task's next run."
   workdir:
     description: "Directory for Codeman's files. Defaults to RUNNER_TEMP/codeman."
 outputs:
@@ -183,9 +187,11 @@ outputs:
   encrypted-key:
     description: "(open-key) The task key, encrypted."
   chain:
-    description: "(apply) Whether to start another run: true or false. When true, apply also writes a mark of its task under the workdir's chain/ directory, for the workflow to upload."
+    description: "(apply) Whether to start another run: true or false."
   continues:
     description: "(apply) Whether the task goes on to another agent run: true or false."
+  wanted:
+    description: "(release-pod) Whether another run's select skipped the task while this run held it, and it had new commands: true or false. When true, the next run starts for them."
 runs:
   using: node24
   main: dist/index.js

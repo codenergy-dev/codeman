@@ -22,6 +22,11 @@ test("runs belong to the lowercase organization, by workflow run, attempt and ta
   assert.equal(LAYOUT.context("k1"), "contexts/k1");
   assert.equal(LAYOUT.releaseCheck("k2"), "releaseChecks/k2");
   assert.equal(LAYOUT.organizationPods("Codenergy"), "organizations/codenergy/pods");
+  // A task's claim is its organization's, named by its repository and number.
+  assert.equal(
+    LAYOUT.claim("Codenergy", "codenergy/app#4"),
+    "organizations/codenergy/claims/codenergy%2Fapp#4",
+  );
   assert.equal(repositoryName({ owner: "Codenergy", name: "Codeman.JS" }), "codenergy/codeman.js");
   assert.ok(isLedgerRunId("300-2-7"));
   assert.ok(!isLedgerRunId("300-2"));

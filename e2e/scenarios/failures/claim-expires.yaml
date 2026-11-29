@@ -1,0 +1,64 @@
+# A claim that a failed run left behind holds its task until it expires (docs/runs/runs-and-jobs.md,
+# "Claims"). The plan's run ends with no decision, but its release-pod job fails, so the run's
+# claim on the task stays. The run's next-run still starts a run, whose select leaves the task to
+# the claim: it stays `codeman:ready`, and nothing routes it. Once the claim expires, here seeded
+# as past its expiry, a manual run picks the task again: it deletes the expired claim, writes its
+# own, and the task goes on to done.
+name: A claim left by a failed release-pod holds its task until it expires
+tags: [failures, openrouter, claims]
+runner: simulator
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    route:
+      - steps:
+          - output:
+              summary: Code, then review.
+              route: [{ stage: code, brief: Add the route. }, { stage: review, brief: Check it. }]
+              skipped: [{ stage: web, reason: No docs. }, { stage: design, reason: Settled. }, { stage: test, reason: Too small. }]
+    code:
+      - steps:
+          - write: { path: src/health.ts, content: "export const ok = true;\n" }
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+    review:
+      - steps: [{ output: { status: done, summary: The route is right. } }]
+actions:
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - fault: { job: { name: release-pod, times: 1 } }
+  # The plan's run, then the one its next-run starts, which leaves the claimed task alone.
+  - run: { event: issues.labeled, max-runs: 2 }
+  - expect:
+      issue: i1
+      labels: [codeman:ready]
+      comments: [{ kind: run, contains: "Plan: written" }, { kind: run, count: 1 }]
+      store:
+        - { collection: organizations/acme/runs, where: { status: closed, stage: plan }, count: 1 }
+        - { collection: organizations/acme/runs, where: { stage: route }, count: 0 }
+        - { collection: organizations/acme/claims, where: { repository: acme/app, number: 1 }, count: 1 }
+      fakes:
+        github:
+          dispatches: { count: 1 }
+          runs: { where: { event: workflow_dispatch, conclusion: success }, count: 1 }
+  # Time passes: the claim is past its expiry, as one is after its run's agent job's timeout and
+  # an hour.
+  - seed:
+      doc: organizations/acme/claims/acme%2Fapp#1
+      data: { repository: acme/app, number: 1, workflowRun: "1", attempt: 1, claimedAt: now-3h, expiresAt: now-1m, wanted: false }
+  - run: { event: workflow_dispatch }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      comments: [{ kind: run, contains: Next stages chosen }]
+      store:
+        - { collection: organizations/acme/runs, where: { status: closed, stage: route }, count: 1 }
+        - { collection: organizations/acme/runs, where: { stage: plan }, count: 1 }
+        - { collection: organizations/acme/claims, count: 0 }
+      violations: none

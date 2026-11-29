@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { claimsOf, endClaim } from "../claims.ts";
 import type { Change, Manifest } from "../collect.ts";
 import { GITHUB } from "../platform/github/conventions.ts";
 import { stagePrompt } from "../prompt.ts";
@@ -15,6 +16,7 @@ import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { exampleSettings } from "../testing/settings-example.ts";
 import { apply } from "./apply.ts";
 import { readTask } from "./common.ts";
+import { release } from "./keys.ts";
 import { select, skippedLines } from "./select.ts";
 
 /**
@@ -1593,18 +1595,7 @@ async function applyLeg(
 
 const opened = { "key-job-result": "success", "key-status": "opened" };
 
-/** The tasks whose apply marked them as moved, for next-run, since the last `clearMarks`. */
-function marks(): string[] {
-  const dir = join(workdir, "chain");
-  return existsSync(dir) ? readdirSync(dir).sort() : [];
-}
-
-function clearMarks(): void {
-  rmSync(join(workdir, "chain"), { recursive: true, force: true });
-}
-
 test("parallel tasks: one run plans two, each in its own jobs, and one that fails leaves the other", async () => {
-  clearMarks();
   const platform = new FakePlatform({
     ".codeman/settings.yml": [
       "model: a/b",
@@ -1667,12 +1658,11 @@ test("parallel tasks: one run plans two, each in its own jobs, and one that fail
   assert.equal(platform.file(context("1").branch, context("1").planPath), undefined);
   assert.ok(!platform.botComments(first).some((body) => body.includes("Caches.")));
 
-  // Both moved, the failed one too, as a single task's run does: next-run starts another.
+  // Both moved, the failed one too, as a single task's run does: each task's next-run starts
+  // another.
   assert.deepEqual([failed.outputs.chain, planned.outputs.chain], ["true", "true"]);
-  assert.deepEqual(marks(), ["1", "2"]);
 
   // The next run picks the third task, and the second goes on to routing.
-  clearMarks();
   const next = await selectStep(platform);
   assert.deepEqual(
     (JSON.parse(next.outputs.tasks ?? "") as Record<string, string>[]).map((task) => [
@@ -1686,8 +1676,100 @@ test("parallel tasks: one run plans two, each in its own jobs, and one that fail
   );
 });
 
-test("parallel tasks: next-run starts another run only when some task moved", async () => {
-  clearMarks();
+test("claims: two selects of one repository at once pick each task once", async () => {
+  const store = new MemoryStore();
+  const platform = new FakePlatform({
+    ".codeman/settings.yml": "model: a/b\nprofiles:\n  - name: two\n    max-tasks: 2\n",
+  });
+  platform.maintainers.add("alice");
+  platform.openIssue("alice", "Add rate limiting", "Limit requests.");
+  platform.openIssue("alice", "Add a cache", "Cache responses.");
+  const runs = ["10", "11"].map((runId) => new FakeRuntime({ inputs: { workdir }, runId }));
+  await Promise.all(
+    runs.map((runtime) =>
+      select(fakeServices(platform, runtime, undefined, undefined, undefined, store)),
+    ),
+  );
+  const picked = runs.flatMap((runtime) => pickedTasks(runtime).map(([task]) => task));
+  assert.deepEqual(picked.sort(), ["1", "2"], "each task once");
+  const idle = runs.find((runtime) => runtime.outputs.action === "none");
+  assert.ok(idle, "the other select picked nothing");
+  assert.ok(
+    idle
+      .logged("info")
+      .some((line) => /^#1 is claimed by run 1[01] until \S+Z: left to it\.$/.test(line)),
+  );
+});
+
+test("claims: a select that fails after claiming ends its claims", async () => {
+  const store = new MemoryStore();
+  const platform = new (class extends FakePlatform {
+    override async setState(): Promise<void> {
+      throw new Error("GitHub is down.");
+    }
+  })({ ".codeman/settings.yml": "model: a/b\n" });
+  platform.maintainers.add("alice");
+  platform.openIssue("alice", "Add rate limiting", "Limit requests.");
+  const runtime = new FakeRuntime({ inputs: { workdir }, runId: "10" });
+  await assert.rejects(
+    select(fakeServices(platform, runtime, undefined, undefined, undefined, store)),
+    /GitHub is down/,
+  );
+  assert.ok(runtime.logged("info").includes("Ended this run's claim on #1."));
+  assert.deepEqual(await claimsOf(store, "o/r", new Date()), []);
+});
+
+test("claims: a command for a claimed task waits for its run, whose jobs start the next for it", async () => {
+  const store = new MemoryStore();
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  platform.maintainers.add("alice");
+  const issue = platform.openIssue("alice", "Add rate limiting", "Limit requests.");
+  const first = new FakeRuntime({ inputs: { workdir }, runId: "10" });
+  await select(fakeServices(platform, first, undefined, undefined, undefined, store));
+  assert.deepEqual(pickedTasks(first), [["1", "plan", ""]]);
+  agentResult(
+    { [readTask(first).planPath]: "# Plan\n" },
+    {
+      summary: "Adds a limiter.",
+      decisions: [
+        {
+          id: 1,
+          title: "Storage",
+          question: "Where do counters live?",
+          options: [
+            { key: "a", label: "Memory" },
+            { key: "b", label: "Redis" },
+          ],
+          recommendation: "a",
+        },
+      ],
+    },
+  );
+  await applyLeg(platform, "1", { ...opened, "agent-job-result": "success" });
+  // The answer comes before the run's release-pod job ends its claim: the comment's run leaves
+  // the task to it.
+  platform.say(issue, "alice", "/codeman decide 1 b");
+  const comment = new FakeRuntime({ inputs: { workdir }, runId: "11" });
+  await select(fakeServices(platform, comment, undefined, undefined, undefined, store));
+  assert.equal(comment.outputs.action, "none");
+  assert.ok(
+    comment
+      .logged("info")
+      .some((line) =>
+        /^#1 is claimed by run 10 until \S+Z: left to it; that run starts the next once it ends, for its new commands\.$/.test(
+          line,
+        ),
+      ),
+  );
+  const released = new FakeRuntime({ inputs: { task: "1" }, runId: "10" });
+  await release(fakeServices(platform, released, undefined, undefined, undefined, store));
+  assert.equal(released.outputs.wanted, "true", "its next-run starts the run that records it");
+  const next = new FakeRuntime({ inputs: { workdir }, runId: "12" });
+  await select(fakeServices(platform, next, undefined, undefined, undefined, store));
+  assert.deepEqual(pickedTasks(next), [["1", "record", ""]]);
+});
+
+test("parallel tasks: a task's next-run starts another run only when the task moved", async () => {
   const platform = new FakePlatform({
     ".codeman/settings.yml": "model: a/b\nprofiles:\n  - name: three\n    max-tasks: 3\n",
   });
@@ -1719,7 +1801,6 @@ test("parallel tasks: next-run starts another run only when some task moved", as
   // An answer to record, which runs no agent, and a new task, which the month refuses.
   platform.say(asked, "alice", "/codeman decide 1 b");
   const refused = platform.openIssue("alice", "Add a cache", "Cache responses.");
-  clearMarks();
   const run = await selectStep(platform);
   const tasks = JSON.parse(run.outputs.tasks ?? "") as Record<string, string>[];
   assert.deepEqual(
@@ -1729,8 +1810,11 @@ test("parallel tasks: next-run starts another run only when some task moved", as
       ["2", "plan", "true"],
     ],
   );
-  await applyLeg(platform, "1", { "key-job-result": "skipped", "agent-job-result": "skipped" });
-  await applyLeg(platform, "2", {
+  const recorded = await applyLeg(platform, "1", {
+    "key-job-result": "skipped",
+    "agent-job-result": "skipped",
+  });
+  const monthly = await applyLeg(platform, "2", {
     "key-job-result": "success",
     "key-status": "over-budget",
     "key-reason": "The monthly budget is reached.",
@@ -1740,10 +1824,13 @@ test("parallel tasks: next-run starts another run only when some task moved", as
   assert.deepEqual(stateLabels(platform, refused), [], "back to where it was");
   const panel = platform.botComments(refused).find((body) => body.includes("codeman:status"));
   assert.match(panel ?? "", /The monthly budget is reached/);
-  assert.deepEqual(marks(), ["1"], "the answers moved a task");
+  assert.deepEqual(
+    [recorded.outputs.chain, monthly.outputs.chain],
+    ["true", "false"],
+    "the answers moved a task",
+  );
 
-  // A run whose only task the month refuses moved nothing: no mark, so no other run.
-  clearMarks();
+  // A run whose only task the month refuses moved nothing, so no other run.
   const alone = new FakePlatform({
     ".codeman/settings.yml": "model: a/b\nprofiles:\n  - name: two\n    max-tasks: 2\n",
   });
@@ -1756,7 +1843,6 @@ test("parallel tasks: next-run starts another run only when some task moved", as
     "agent-job-result": "skipped",
   });
   assert.equal(over.outputs.chain, "false");
-  assert.deepEqual(marks(), []);
 
   // The organization's month refuses a run the same way, and says so.
   const organization = new FakePlatform({
@@ -2096,6 +2182,8 @@ test("fallback: a pod profile without room is set aside, and the next run serves
     "agent-job-result": "skipped",
   });
   assert.equal(refused.outputs.chain, "true", "the next run starts at once");
+  // Its release-pod job ends the run's claim, so the next run may pick it.
+  await endClaim(store, { repository: "o/r", number: issue, workflowRun: "1" });
   assert.deepEqual(stateLabels(platform, issue), ["codeman:ready"], "back to where it was");
   const panel = platform.botComments(issue).find((body) => body.includes("codeman:status"));
   assert.match(
@@ -2118,6 +2206,7 @@ test("fallback: a pod profile without room is set aside, and the next run serves
   );
 
   // With no fallback, the task waits, and says until when.
+  await endClaim(store, { repository: "o/r", number: issue, workflowRun: "2" });
   const alone = new FakePlatform({
     ".codeman/settings.yml": settings.replace(/ {2}- name: router\n.*\n.*\n?/, ""),
   });

@@ -5,6 +5,8 @@ import {
   type Offer,
   type Waiting,
 } from "./batches.ts";
+import { MAX_RESERVATION_MS } from "./budget.ts";
+import { type Claim, claimFields, claimPath, readClaims } from "./claims.ts";
 import { agreement, type Declaration, type Pool } from "./pool.ts";
 import { MAX_TASKS } from "./settings.ts";
 import { LAYOUT } from "./store/layout.ts";
@@ -16,6 +18,9 @@ import type { Fields, Store, StoredDocument, Value } from "./store/store.ts";
  * honors the batches that reserved its tasks, and forms the batches the pool's board completes,
  * in one transaction. GitHub stays the source of truth: the board is an index, and a reserved
  * task is checked again against GitHub before it runs. See docs/runs/batches.md.
+ *
+ * The same transaction claims each task the run starts, and leaves alone those another run claims
+ * (decision 2 of the plan to start a task's next run when it finishes; `claims.ts`).
  */
 
 /** How long a repository's snapshot is read without being rewritten (choice 26). */
@@ -107,6 +112,10 @@ export interface Exchange {
   waiting: Waiting[];
   unserved: number[];
   dispatches: Dispatch[];
+  /** The repository's ready tasks, of `own` and `others`, that another run claims. */
+  claimed: Claim[];
+  /** The tasks of `others` this run starts: those no other run claims. */
+  others: number[];
 }
 
 /**
@@ -149,7 +158,8 @@ export async function handshake(
  * In one transaction: honors the reservations of the repository's tasks that are still ready for
  * their batch, at its count and key, and drops the others; forms the batches the pool's board
  * completes with the repository's other tasks; rewrites the repository's snapshot without the
- * tasks it starts. `pool` names only the members that agree.
+ * tasks it starts. Claims each task it starts, and leaves out of all of that the tasks another
+ * run claims. `pool` names only the members that agree.
  */
 export function exchange(
   store: Store,
@@ -162,6 +172,12 @@ export function exchange(
     own: readonly OwnTask[];
     /** The places of the run for the tasks of new batches. */
     places: number;
+    /** The tasks the run would start without an agent, which take places of their own. */
+    others?: readonly number[];
+    /** The ready tasks with new commands: another run's claim on one is marked wanted. */
+    wanted?: readonly number[];
+    /** Until when the run claims a task it starts; `MAX_RESERVATION_MS` from now by default. */
+    claimUntil?: (number: number, started?: Started) => Date;
     /** The free seats of an offer's key, before any batch forms; unlimited without it. */
     seats?: (offer: Offer) => number;
     /** Until when an offer's provider has no room for a new pod. */
@@ -172,15 +188,48 @@ export function exchange(
   const repository = input.repository.toLowerCase();
   return store.transaction(
     async (tx) => {
-      const [boardDocuments, batchDocuments] = await Promise.all([
+      const [boardDocuments, batchDocuments, claimDocuments] = await Promise.all([
         tx.query(LAYOUT.board(pool.id)),
         tx.query(LAYOUT.batches(pool.id), {
           where: [{ field: "expiresAt", op: ">", value: now }],
         }),
+        readClaims(tx, repository),
       ]);
       const entries = boardDocuments.flatMap((document) => boardEntry(document) ?? []);
       const batches = batchDocuments.flatMap((document) => storedBatch(document) ?? []);
-      const ownTask = new Map(input.own.map((task) => [task.number, task]));
+
+      // The claims of other runs: their tasks are left to them, and hold places of the run's cap.
+      // Expired ones go, and so do an earlier attempt's of this run: a re-run of the whole
+      // workflow starts once every job of the attempt before it has ended.
+      const claims = new Map<number, Claim>();
+      const expired = new Map<string, string>();
+      for (const { document, claim } of claimDocuments) {
+        const stale =
+          !claim ||
+          claim.expiresAt <= now ||
+          (claim.workflowRun === input.run.id && claim.attempt < input.run.attempt);
+        if (!stale) claims.set(claim.number, claim);
+        else expired.set(document.path, document.version);
+      }
+      const wanted = new Set(input.wanted ?? []);
+      const claimed: Claim[] = [];
+      for (const number of [...input.own.map((task) => task.number), ...(input.others ?? [])]) {
+        const claim = claims.get(number);
+        if (!claim || claimed.includes(claim)) continue;
+        claimed.push(claim);
+        if (wanted.has(number) && !claim.wanted) {
+          tx.write({
+            op: "set",
+            path: claimPath(repository, number),
+            fields: { wanted: true },
+            merge: true,
+          });
+        }
+      }
+      const free = input.own.filter((task) => !claims.has(task.number));
+      const others = (input.others ?? []).filter((number) => !claims.has(number));
+      const places = input.places + ((input.others?.length ?? 0) - others.length) - claims.size;
+      const ownTask = new Map(free.map((task) => [task.number, task]));
 
       // The reservations of this repository's tasks: whichever run of it comes honors them.
       const honored: Started[] = [];
@@ -236,10 +285,10 @@ export function exchange(
       const sinceOf = (number: number) =>
         previous?.tasks.find((task) => task.number === number)?.since ?? now;
       const candidates: BatchCandidate[] = [];
-      // The repository's own ready tasks, except those this run honors: a task an earlier run of
-      // the repository started, whose batch has not expired, starts its next stage now. One run
-      // of a repository is active at a time, so that earlier run has ended.
-      for (const [rank, task] of input.own.entries()) {
+      // The repository's own ready tasks that no other run claims, except those this run honors:
+      // a task an earlier run of the repository started, whose batch has not expired, starts its
+      // next stage now, once that run's jobs ended its claim.
+      for (const [rank, task] of free.entries()) {
         if (honored.some((one) => one.number === task.number)) continue;
         candidates.push({
           repository,
@@ -271,7 +320,7 @@ export function exchange(
         }
       }
       const formation = formBatches(candidates, {
-        places: Math.max(0, input.places - honored.length),
+        places: Math.max(0, places - honored.length),
         limit: (other) => Math.max(0, MAX_TASKS - (reserved.get(other) ?? 0)),
         ...(input.seats ? { seats: input.seats } : {}),
         ...(input.unavailable ? { unavailable: input.unavailable } : {}),
@@ -319,9 +368,36 @@ export function exchange(
         });
       }
 
-      // The snapshot: the ready tasks a pod could serve that this run does not start.
+      // The claims of the tasks this run starts.
+      const claimUntil = input.claimUntil ?? (() => new Date(now.getTime() + MAX_RESERVATION_MS));
+      const claim = (number: number, started?: Started) => {
+        const path = claimPath(repository, number);
+        // Each document is written once: a claim the run takes again is not deleted first.
+        expired.delete(path);
+        tx.write({
+          op: "set",
+          path,
+          fields: claimFields({
+            repository,
+            number,
+            workflowRun: input.run.id,
+            attempt: input.run.attempt,
+            claimedAt: now,
+            expiresAt: claimUntil(number, started),
+            wanted: false,
+          }),
+        });
+      };
+      for (const number of others) claim(number);
+      for (const started of [...honored, ...formed]) claim(started.number, started);
+      for (const [path, version] of expired) {
+        tx.write({ op: "delete", path, if: { version } });
+      }
+
+      // The snapshot: the ready tasks a pod could serve that this run does not start, nor another
+      // run claims.
       const starting = new Set([...honored, ...formed].map((task) => task.number));
-      const listed = input.own.filter(
+      const listed = free.filter(
         (task) => !starting.has(task.number) && task.offers.some((offer) => offer.pod),
       );
       tx.write({
@@ -362,6 +438,8 @@ export function exchange(
         waiting: formation.waiting,
         unserved: formation.unserved,
         dispatches,
+        claimed,
+        others,
       };
     },
     { attempts: ATTEMPTS },

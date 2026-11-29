@@ -19928,7 +19928,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 var CODEMAN_REPOSITORY = "codenergy-dev/codeman";
-var TEMPLATE_VERSION = 4;
+var TEMPLATE_VERSION = 5;
 var ACTION_ROOT = fileURLToPath(new URL("..", import.meta.url));
 var FULL_SHA = /^[0-9a-f]{40}$/;
 function actionCommit(root = ACTION_ROOT) {
@@ -22747,7 +22747,6 @@ function taskFile(runtime2, task) {
   return join2(workdir(runtime2), "task", task === void 0 ? "task.json" : `${task}.json`);
 }
 var resultDir = (runtime2) => join2(workdir(runtime2), "result");
-var chainDir = (runtime2) => join2(workdir(runtime2), "chain");
 function readTask(runtime2) {
   const input = runtime2.input("task");
   if (input !== "" && !/^\d+$/.test(input)) throw new Error("Input task must be an issue number.");
@@ -23335,6 +23334,12 @@ var LAYOUT = {
   /** A run of a task's agent: one per task a workflow run's attempt picked for an agent. */
   runs: (owner) => `${LAYOUT.organization(owner)}/runs`,
   run: (owner, run2) => `${LAYOUT.runs(owner)}/${documentId(run2)}`,
+  /**
+   * The claims: each task a workflow run works on, from its `select` to its `release-pod` job,
+   * named by its repository (`owner/name`) and number, as in `owner/name#4` (`claims.ts`).
+   */
+  claims: (owner) => `${LAYOUT.organization(owner)}/claims`,
+  claim: (owner, id) => `${LAYOUT.claims(owner)}/${documentId(id)}`,
   /** What the jobs did, one document each, named after its run and what happened. */
   events: (owner) => `${LAYOUT.organization(owner)}/events`,
   event: (owner, event) => `${LAYOUT.events(owner)}/${documentId(event)}`,
@@ -25409,6 +25414,60 @@ function formBatches(candidates, options) {
   return { batches, waiting, unserved };
 }
 
+// src/claims.ts
+function claimPath(repository, number3) {
+  const name = repository.toLowerCase();
+  return LAYOUT.claim(name.slice(0, name.indexOf("/")), `${name}#${number3}`);
+}
+function claimFields(claim) {
+  return {
+    repository: claim.repository.toLowerCase(),
+    number: claim.number,
+    workflowRun: claim.workflowRun,
+    attempt: claim.attempt,
+    claimedAt: claim.claimedAt,
+    expiresAt: claim.expiresAt,
+    wanted: claim.wanted
+  };
+}
+function parseClaim(document) {
+  const { repository, number: number3, workflowRun, attempt, claimedAt, expiresAt: expiresAt2, wanted } = document.fields;
+  if (typeof repository !== "string" || typeof number3 !== "number") return void 0;
+  if (typeof workflowRun !== "string" || !(expiresAt2 instanceof Date)) return void 0;
+  return {
+    repository,
+    number: number3,
+    workflowRun,
+    attempt: typeof attempt === "number" ? attempt : 1,
+    claimedAt: claimedAt instanceof Date ? claimedAt : expiresAt2,
+    expiresAt: expiresAt2,
+    wanted: wanted === true
+  };
+}
+function claimsQuery(repository) {
+  const name = repository.toLowerCase();
+  return {
+    path: LAYOUT.claims(name.slice(0, name.indexOf("/"))),
+    query: { where: [{ field: "repository", op: "==", value: name }] }
+  };
+}
+async function readClaims(reader, repository) {
+  const { path, query } = claimsQuery(repository);
+  const documents = await reader.query(path, query);
+  return documents.map((document) => ({ document, claim: parseClaim(document) }));
+}
+function endClaim(store, task) {
+  const path = claimPath(task.repository, task.number);
+  return store.transaction(async (tx) => {
+    const document = await tx.get(path);
+    const claim = document && parseClaim(document);
+    if (!document || !claim) return { status: "none" };
+    if (claim.workflowRun !== task.workflowRun) return { status: "other", claim };
+    tx.write({ op: "delete", path, if: { version: document.version } });
+    return { status: "ended", claim };
+  });
+}
+
 // src/board.ts
 var BOARD_TTL_MS = 25 * 36e5;
 var RESERVATION_TTL_MS = 30 * 6e4;
@@ -25438,15 +25497,41 @@ function exchange(store, input) {
   const repository = input.repository.toLowerCase();
   return store.transaction(
     async (tx) => {
-      const [boardDocuments, batchDocuments] = await Promise.all([
+      const [boardDocuments, batchDocuments, claimDocuments] = await Promise.all([
         tx.query(LAYOUT.board(pool2.id)),
         tx.query(LAYOUT.batches(pool2.id), {
           where: [{ field: "expiresAt", op: ">", value: now }]
-        })
+        }),
+        readClaims(tx, repository)
       ]);
       const entries = boardDocuments.flatMap((document) => boardEntry(document) ?? []);
       const batches = batchDocuments.flatMap((document) => storedBatch(document) ?? []);
-      const ownTask = new Map(input.own.map((task) => [task.number, task]));
+      const claims = /* @__PURE__ */ new Map();
+      const expired2 = /* @__PURE__ */ new Map();
+      for (const { document, claim: claim2 } of claimDocuments) {
+        const stale = !claim2 || claim2.expiresAt <= now || claim2.workflowRun === input.run.id && claim2.attempt < input.run.attempt;
+        if (!stale) claims.set(claim2.number, claim2);
+        else expired2.set(document.path, document.version);
+      }
+      const wanted = new Set(input.wanted ?? []);
+      const claimed = [];
+      for (const number3 of [...input.own.map((task) => task.number), ...input.others ?? []]) {
+        const claim2 = claims.get(number3);
+        if (!claim2 || claimed.includes(claim2)) continue;
+        claimed.push(claim2);
+        if (wanted.has(number3) && !claim2.wanted) {
+          tx.write({
+            op: "set",
+            path: claimPath(repository, number3),
+            fields: { wanted: true },
+            merge: true
+          });
+        }
+      }
+      const free = input.own.filter((task) => !claims.has(task.number));
+      const others = (input.others ?? []).filter((number3) => !claims.has(number3));
+      const places = input.places + ((input.others?.length ?? 0) - others.length) - claims.size;
+      const ownTask = new Map(free.map((task) => [task.number, task]));
       const honored = [];
       const dropped = [];
       for (const batch of batches) {
@@ -25493,7 +25578,7 @@ function exchange(store, input) {
       const previous = entries.find((entry) => entry.repository === repository);
       const sinceOf = (number3) => previous?.tasks.find((task) => task.number === number3)?.since ?? now;
       const candidates = [];
-      for (const [rank, task] of input.own.entries()) {
+      for (const [rank, task] of free.entries()) {
         if (honored.some((one) => one.number === task.number)) continue;
         candidates.push({
           repository,
@@ -25522,7 +25607,7 @@ function exchange(store, input) {
         }
       }
       const formation = formBatches(candidates, {
-        places: Math.max(0, input.places - honored.length),
+        places: Math.max(0, places - honored.length),
         limit: (other) => Math.max(0, MAX_TASKS - (reserved.get(other) ?? 0)),
         ...input.seats ? { seats: input.seats } : {},
         ...input.unavailable ? { unavailable: input.unavailable } : {}
@@ -25568,8 +25653,31 @@ function exchange(store, input) {
           }
         });
       }
+      const claimUntil = input.claimUntil ?? (() => new Date(now.getTime() + MAX_RESERVATION_MS));
+      const claim = (number3, started) => {
+        const path = claimPath(repository, number3);
+        expired2.delete(path);
+        tx.write({
+          op: "set",
+          path,
+          fields: claimFields({
+            repository,
+            number: number3,
+            workflowRun: input.run.id,
+            attempt: input.run.attempt,
+            claimedAt: now,
+            expiresAt: claimUntil(number3, started),
+            wanted: false
+          })
+        });
+      };
+      for (const number3 of others) claim(number3);
+      for (const started of [...honored, ...formed]) claim(started.number, started);
+      for (const [path, version] of expired2) {
+        tx.write({ op: "delete", path, if: { version } });
+      }
       const starting = new Set([...honored, ...formed].map((task) => task.number));
-      const listed = input.own.filter(
+      const listed = free.filter(
         (task) => !starting.has(task.number) && task.offers.some((offer) => offer.pod)
       );
       tx.write({
@@ -25607,7 +25715,9 @@ function exchange(store, input) {
         batches: named2,
         waiting: formation.waiting,
         unserved: formation.unserved,
-        dispatches
+        dispatches,
+        claimed,
+        others
       };
     },
     { attempts: ATTEMPTS }
@@ -37362,7 +37472,7 @@ function repositoryRules(workspace) {
 }
 
 // src/steps/apply.ts
-import { existsSync as existsSync4, lstatSync as lstatSync4, mkdirSync as mkdirSync7, readFileSync as readFileSync6, writeFileSync as writeFileSync8 } from "node:fs";
+import { existsSync as existsSync4, lstatSync as lstatSync4, readFileSync as readFileSync6 } from "node:fs";
 import { join as join9 } from "node:path";
 
 // src/inference/spend.ts
@@ -38052,11 +38162,6 @@ async function apply(services) {
     else await applyPlan(task, io);
   }
   runtime2.output("chain", String(chain));
-  if (chain) {
-    mkdirSync7(chainDir(runtime2), { recursive: true });
-    writeFileSync8(join9(chainDir(runtime2), String(task.number)), `${task.number}
-`);
-  }
 }
 function jobResults(runtime2) {
   const amount3 = (name) => {
@@ -39231,9 +39336,44 @@ async function openRouterCosts(services, runs) {
 }
 async function release(services) {
   const { runtime: runtime2 } = services;
+  const task = positiveNumber(runtime2, "task");
+  let failure;
+  try {
+    await releaseKeptPod(services);
+  } catch (error3) {
+    failure = error3;
+  }
+  const ended3 = await endClaim(services.store(), {
+    repository: repositoryName(runtime2.repository),
+    number: task,
+    workflowRun: runtime2.run.id
+  });
+  const wanted = ended3.status === "ended" && ended3.claim.wanted;
+  runtime2.output("wanted", String(wanted));
+  if (ended3.status === "ended") runtime2.info(`Ended this run's claim on #${task}.`);
+  else if (ended3.status === "other") {
+    runtime2.info(`#${task} is claimed by run ${ended3.claim.workflowRun} now: left to it.`);
+  } else runtime2.info(`#${task} had no claim to end.`);
+  if (wanted) {
+    runtime2.info(
+      `Another run found new commands for #${task} while this run held it: the next run starts for them.`
+    );
+  }
+  if (failure !== void 0) throw failure;
+}
+async function releaseKeptPod(services) {
+  const { runtime: runtime2 } = services;
   const choice = parseInferenceChoice(runtime2.input("inference"));
   if (!onPod(choice)) {
-    runtime2.info("Nothing to release: the run had no pod.");
+    runtime2.info("No pod to release: the run had none.");
+    return;
+  }
+  if (runtime2.input("kept-pod") === "") {
+    runtime2.info("No pod to release: close-key kept none.");
+    return;
+  }
+  if (runtime2.input("continues") === "true") {
+    runtime2.info("No pod to release: the task goes on to another run, which the pod is kept for.");
     return;
   }
   const account = gpuAccount(runtime2, accountOf(choice.provider));
@@ -39252,9 +39392,36 @@ async function release(services) {
 }
 
 // src/steps/select.ts
-import { mkdirSync as mkdirSync8, writeFileSync as writeFileSync9 } from "node:fs";
+import { mkdirSync as mkdirSync7, writeFileSync as writeFileSync8 } from "node:fs";
 import { dirname as dirname2 } from "node:path";
 async function select(services) {
+  const written = [];
+  try {
+    await selectTasks(services, written);
+  } catch (error3) {
+    if (written.length > 0) await endWritten(services, written);
+    throw error3;
+  }
+}
+async function endWritten(services, numbers) {
+  const { runtime: runtime2 } = services;
+  const repository = repositoryName(services.platform().repository);
+  for (const number3 of numbers) {
+    try {
+      const ended3 = await endClaim(services.store(), {
+        repository,
+        number: number3,
+        workflowRun: runtime2.run.id
+      });
+      if (ended3.status === "ended") runtime2.info(`Ended this run's claim on #${number3}.`);
+    } catch (error3) {
+      runtime2.warning(
+        `Could not end this run's claim on #${number3}; it expires on its own: ${error3.message}`
+      );
+    }
+  }
+}
+async function selectTasks(services, written) {
   const { runtime: runtime2, conventions } = services;
   const ledger = services.ledger("select");
   await ledger.check(runtime2);
@@ -39428,6 +39595,7 @@ async function select(services) {
       rejected: settled.rejected,
       language: settled.resolved.settings.language,
       taskBudget: settled.resolved.settings["task-budget"],
+      agentJobMinutes: agentJobMinutes(settled.resolved.settings),
       counts: served.value
     };
   };
@@ -39469,6 +39637,20 @@ async function select(services) {
     if (!offer.pod) return instances * tasks2 - (open3.get(offer.key) ?? 0);
     return busy.free + Math.max(0, instances - busy.pods) * tasks2;
   };
+  const claimUntil = (number3, started) => {
+    const work = ready.find((one) => one.task.number === number3);
+    let minutes = work?.agentJobMinutes ?? MAX_JOB_MINUTES;
+    if (work?.agentStage && started) {
+      try {
+        const run2 = { stage: work.agentStage, tasks: started.size };
+        const { resolved } = resolveOwn(work.own, run2, { profile: started.profile });
+        minutes = agentJobMinutes(resolved.settings);
+      } catch {
+        minutes = MAX_JOB_MINUTES;
+      }
+    }
+    return new Date(now.getTime() + reservationMs(minutes));
+  };
   const board = await exchange(store, {
     pool: pool2,
     repository: repositoryName(repo.repository),
@@ -39476,9 +39658,18 @@ async function select(services) {
     now,
     own,
     places: cap - withoutAgent.length,
+    others: withoutAgent.map((work) => work.task.number),
+    wanted: candidates.flatMap((candidate) => candidate.pending ? [candidate.number] : []),
+    claimUntil,
     seats,
     unavailable
   });
+  written.push(...board.others, ...[...board.honored, ...board.formed].map((one) => one.number));
+  for (const claim of board.claimed) {
+    runtime2.info(
+      `#${claim.number} is claimed by run ${claim.workflowRun} until ${claim.expiresAt.toISOString()}: left to it${claim.wanted || candidates.some((one) => one.number === claim.number && one.pending) ? "; that run starts the next once it ends, for its new commands" : ""}.`
+    );
+  }
   for (const { number: number3, batch } of board.dropped) {
     runtime2.info(
       `#${number3} was reserved by batch ${batch}, but is no longer ready for it; released.`
@@ -39607,8 +39798,8 @@ async function select(services) {
           })
         );
       }
-      mkdirSync8(dirname2(taskFile(runtime2, task.number)), { recursive: true });
-      writeFileSync9(taskFile(runtime2, task.number), JSON.stringify(context3, null, 2));
+      mkdirSync7(dirname2(taskFile(runtime2, task.number)), { recursive: true });
+      writeFileSync8(taskFile(runtime2, task.number), JSON.stringify(context3, null, 2));
     };
     runtime2.info(
       model ? `Selected #${task.number} to ${action}, with model ${model}.` : `Selected #${task.number} to ${action}.`
@@ -39695,7 +39886,9 @@ async function select(services) {
     );
   };
   const picked = [];
-  for (const work of withoutAgent) picked.push(await prepare(work));
+  for (const work of withoutAgent) {
+    if (board.others.includes(work.task.number)) picked.push(await prepare(work));
+  }
   for (const { work, started } of starting) picked.push(await prepare(work, started));
   for (const number3 of board.unserved) {
     const work = workOf(number3);
@@ -39730,7 +39923,7 @@ async function select(services) {
   if (first && firstPicked) {
     for (const [name, value] of Object.entries(first)) runtime2.output(name, value);
     runtime2.output("model", firstPicked.model);
-    writeFileSync9(taskFile(runtime2), JSON.stringify(firstPicked.context, null, 2));
+    writeFileSync8(taskFile(runtime2), JSON.stringify(firstPicked.context, null, 2));
   }
   for (const one of picked) {
     ledger.pick(runOf(one), {

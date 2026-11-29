@@ -231,6 +231,16 @@ export class GitHubFake {
     this.world.updateRun(this.world.run(id), changes);
   }
 
+  /** A job's place in a job-level concurrency group; undefined once it left it. */
+  setJobGroup(
+    runId: number,
+    job: string,
+    group: string,
+    status: "pending" | "in_progress" | undefined,
+  ): void {
+    this.world.setJobGroup(this.world.run(runId), job, group, status);
+  }
+
   /** A job of a run, with the `ACTIONS_RUNTIME_TOKEN` its artifact actions need. */
   startJob(runId: number, name: string): { job: Job; runtimeToken: string } {
     return this.world.startJob(this.world.run(runId), name);
@@ -450,6 +460,17 @@ export class GitHubFake {
           : {}),
       });
       return runJson(world, run);
+    });
+    control("PUT", "/runs/{id}/groups", (request) => {
+      const value = body(request);
+      const status = value.status;
+      this.setJobGroup(
+        Number(request.params.id),
+        string(value, "job"),
+        string(value, "group"),
+        status === "pending" || status === "in_progress" ? status : undefined,
+      );
+      return undefined;
     });
     control("POST", "/runs/{id}/jobs", (request) => {
       const { job, runtimeToken } = this.startJob(

@@ -76,6 +76,10 @@ The rules by which `apply` keeps or drops each path the agent changed, stages th
 
 The name the platform interface gives a pull request, so that other platforms can map theirs. On GitHub, it is a pull request. See [platforms](development/platforms.md).
 
+### Claim
+
+A task that a [workflow run](#workflow-run) works on, from its `select` to its `release-pod` job, in Codeman's store: no other run's `select` picks it meanwhile. It expires after the task's agent job's timeout plus an hour. See [claims](runs/runs-and-jobs.md#claims).
+
 ### Codeman's commit
 
 The commit of Codeman that every job checks out and runs: a full SHA on Codeman's `main`, in the `CODEMAN_COMMIT_SHA` variable. It is what a "version of Codeman" means. See [installation](installation/setup.md#5-add-the-workflow-and-settings).
@@ -433,7 +437,7 @@ Always qualified: [Codeman's commit](#codemans-commit), the [template version](#
 
 ### Workflow run
 
-One run of the `codeman.yml` workflow: `select`, then the jobs of each task it picked, at once, then `next-run`. A repository has one active at a time, with as many tasks as the profiles' counts allow. See [runs](runs/runs-and-jobs.md#runs).
+One run of the `codeman.yml` workflow: `select`, then the jobs of each task it picked, at once, each ending with its own `next-run`. A repository may have several active at once, one `select` at a time, and at most as many tasks as the profiles' counts allow, which [claims](#claim) keep apart. See [runs](runs/runs-and-jobs.md#runs).
 
 ### Workload Identity pool
 

@@ -304,6 +304,19 @@ export class RemoteGitHub implements GitHubPort {
     this.#later(() => this.client.control("PATCH", `/github/runs/${id}`, { body: changes }));
   }
 
+  setJobGroup(
+    runId: number,
+    job: string,
+    group: string,
+    status: "pending" | "in_progress" | undefined,
+  ): void {
+    this.#later(() =>
+      this.client.control("PUT", `/github/runs/${runId}/groups`, {
+        body: { job, group, ...(status ? { status } : {}) },
+      }),
+    );
+  }
+
   async startJob(runId: number, name: string): Promise<JobRecord> {
     await this.#queue;
     return this.client.json("POST", `/github/runs/${runId}/jobs`, { name });
