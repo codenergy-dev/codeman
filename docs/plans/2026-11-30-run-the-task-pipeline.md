@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-30T16:55:00-03:00
-updated_at: 2026-11-30T16:55:00-03:00
+updated_at: 2026-11-30T21:30:00-03:00
 commit: e0779d5
 ---
 
@@ -24,7 +24,7 @@ None open: the umbrella plan answers them. The choices below are implementation 
 
 1. **Two branches.** The work does not fit one branch coherently, so it is split. The split differs from the one the brief suggested, because the graph's nodes, the template and idle nodes only make sense together, while running several stages in one run is a change of its own (claims, contexts refreshed between nodes, pods kept between nodes):
    - `features/run-the-task-pipeline` (this plan): the YAML reader, the graph, its validation, entries, the resume point, the record per node, `stage.yml` nodes with their decision job, idle nodes, recording answers and accepting workflows before the pipeline, the default pipeline. **One node works per run**, as one stage did before: behavior stays today's.
-   - `features/run-several-stages-per-run` (its own plan, cut from this branch): the nodes after the resume point work in the same run, until one stops the flow; the claim's leg ends with the last node; kept pods stay leased between nodes; answers and accepts go on to the resume point in the same run.
+   - `features/run-several-stages-per-run` (its own plan, `2026-11-30-run-several-stages-per-run.md`, on that branch, cut from this one): the nodes after the resume point work in the same run, until one stops the flow; the claim's leg ends with the last node; kept pods stay leased between nodes; answers and accepts go on to the resume point in the same run.
 2. **Nodes are named by their stage.** Stage names are unique in a pipeline, so the record, the task's JSON and the messages name a node by its stage. The job id only shapes the graph.
 3. **`stage.yml` replaces `task.yml`**, one stage per call. A first job, `start`, decides whether the node works and emits `works`; every other job needs it. It holds no secret and no token. In this branch a node works when it is the task's resume point.
 4. **Outputs.** `status` is the node's status in this run, or `idle`. `result` is the JSON of the node's outputs: `apply`'s when it worked, else the value `select` passed in the task's `results`, through `inputs`.
@@ -59,6 +59,17 @@ None open: the umbrella plan answers them. The choices below are implementation 
 6. **e2e.** The simulator runs the nodes; scenarios for a pipeline without route and an invalid pipeline. Done when the unit tests of the simulator pass and the scenarios validate.
 7. **Docs.** `docs/tasks/pipeline.md`, and stages, lifecycle, runs and jobs, glossary, profiles, upgrading, the docs index. Done when they match the code.
 8. **Complete.** Set `completed` once the e2e suite passed on GitHub Actions.
+
+## Progress
+
+- 2026-11-30: steps 1 to 7 are done (`5372e61` to `5884378`). `npm test`, `npm run lint` and `npm run typecheck` pass, but for `src/gateway/bootstrap.test.ts`'s python3 download, which fails on this machine at `e0779d5` too. `dist/` is rebuilt.
+- Choices made while building, within the decisions above:
+  - `stage.yml` takes the template version from the task's context, where `select` writes it: `select` checks the pipeline file itself, so the nodes carry no `template-version`.
+  - `select.yml`'s output for the settle job is `to-settle`: a job output named like the job would confuse readers of the file.
+  - A node that stops before its own logic runs, as without a key, keeps its leg in the record, so `/codeman continue` resumes it there.
+  - `select` writes the refusal of a pipeline, or of an older record, on the panel once, and keeps an older record's hidden block, so the comments it had handled stay handled.
+  - The e2e `push` action pins `<codeman-commit-sha>` in the files it pushes, so a scenario can install a pipeline of its own.
+- Step 8: the suite runs on GitHub Actions. Locally, `pipeline/invalid-refused` is the one scenario tried; see the report.
 
 ## Out of scope
 
