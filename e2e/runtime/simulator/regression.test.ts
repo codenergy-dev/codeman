@@ -14,8 +14,8 @@ import { byName, setup } from "./testing.ts";
  * The `always()` regression of the MVP plan: a run that only records answers skips `open-key`
  * and `agent`, and a job's implicit `success()` covers every job before it, so `next-run` was
  * skipped even though `apply` succeeded. `7ff267b` fixed it; the template before that commit
- * must skip `next-run`, and today's templates must run it: now each task's own, after its
- * `release-pod`.
+ * must skip `next-run`, and today's templates must start the next run: now from select.yml's
+ * settle job, which records the answers and ends the claim, since recording is no node.
  */
 const FIX = "7ff267b";
 /** The commit of Codeman the templates pin, whose workflows the simulator reads as the working tree's. */
@@ -55,6 +55,7 @@ function recordOnly() {
         "organization-monthly-budget": "",
         inference: "{}",
         "ledger-run": "",
+        "template-version": "7",
       };
       writeOutputs(command.env, {
         action: "record",
@@ -63,7 +64,9 @@ function recordOnly() {
         "base-sha": task["base-sha"],
         "task-budget": "2",
         "monthly-budget": "20",
-        tasks: JSON.stringify([task]),
+        // Older templates read every task from `tasks`; today's, those of the pipeline only.
+        tasks: JSON.stringify(old && command.inputs["template-version"] !== "7" ? [task] : []),
+        settle: JSON.stringify([task]),
         dispatches: "[]",
       });
     }
@@ -118,29 +121,33 @@ test("with the template before the fix, next-run is skipped after a record-only 
   assert.equal(result.graph["next-run"]?.result, "skipped");
 });
 
-test("with today's templates, next-run runs after a record-only run", { skip }, async () => {
+test("with today's templates, select's settle job starts the next run after recording", {
+  skip,
+}, async () => {
   const { result, executor } = await answer({
     ...installedTemplates(CODEMAN_SHA),
     ...codemanWorkflows(),
   });
   const jobs = byName(result);
-  const task = (job: string) => `#1 Answer / Codeman / ${job}`;
   const select = jobs["Codeman / Select tasks"];
   assert.equal(select?.result, "success", select?.log);
-  for (const job of ["Open key", "Agent ()", "Close key"]) {
-    assert.equal(jobs[task(job)]?.result, "skipped", job);
-  }
-  assert.equal(jobs[task("Apply")]?.result, "success", jobs[task("Apply")]?.log);
-  // release-pod ends the task's claim whatever ran before it; then next-run starts the next.
-  assert.equal(jobs[task("Release")]?.result, "success", jobs[task("Release")]?.log);
-  assert.equal(jobs[task("Next run")]?.result, "success", jobs[task("Next run")]?.log);
-  assert.deepEqual(Object.keys(result.graph), ["select", "task"]);
-  assert.equal(result.graph.task?.result, "success");
+  // Recording runs no node: the pipeline is not called.
+  const settle = jobs["Codeman / Settle #1 Answer"];
+  assert.equal(settle?.result, "success", settle?.log);
+  assert.equal(result.graph.task?.result, "skipped");
   assert.equal(result.jobs.find((job) => job.id === "dispatch")?.result, "skipped");
-  assert.match(executor.of(task("Next run"))[0]?.script ?? "", /gh workflow run codeman\.yml/);
+  // apply, then release-pod, which ends the claim whatever apply did, then the next run.
+  const steps = executor
+    .of("Codeman / Settle #1 Answer")
+    .map((command) =>
+      command.kind === "action" ? `step ${command.inputs?.step}` : command.script,
+    );
+  const apply = steps.indexOf("step apply");
+  const release = steps.indexOf("step release-pod");
+  const next = steps.findIndex((step) => /gh workflow run codeman\.yml/.test(step ?? ""));
+  assert.ok(apply >= 0 && apply < release && release < next, steps.join("\n"));
   assert.equal(result.conclusion, "success");
-  // apply's token has no permission, and only select's job got an OIDC request token.
-  assert.deepEqual(jobs[task("Apply")]?.permissions, {});
+  // Only select's and settle's jobs got an OIDC request token.
   assert.ok(select?.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
-  assert.equal(jobs[task("Apply")]?.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN, undefined);
+  assert.ok(settle?.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
 });

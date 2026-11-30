@@ -188,7 +188,7 @@ test("each action runs against the fakes, a run through the simulator included",
     await github.readFile(
       `${CODEMAN.owner}/${CODEMAN.name}`,
       codeman ?? "",
-      ".github/workflows/task.yml",
+      ".github/workflows/stage.yml",
     ),
   );
   assert.equal(world.vars("acme/app").EXTRA, "1");
@@ -286,15 +286,16 @@ test("a job fault fails the job without running it", { skip }, async () => {
 });
 
 /**
- * Codeman's steps as a record-only run answers them: the first select picks task 1 to record,
- * apply moves it, and `next-run` dispatches the workflow once, whose select then picks nothing.
+ * Codeman's steps as a run without a key answers them: the first select picks task 1 for its plan
+ * node, whose key opens nothing, apply moves it, and `next-run` dispatches the workflow once,
+ * whose select then picks nothing.
  */
 function chain(): Handler {
   let selects = 0;
   let dispatched = false;
   return async (command, job) => {
     const temp = command.env.RUNNER_TEMP ?? "";
-    // Each task's own next-run, as `#1 <title> / Codeman / Next run`.
+    // Each task's own next-run, as `#1 <title> / <node> / Next run`.
     if (command.kind === "run" && job.name.endsWith("/ Next run") && !dispatched) {
       dispatched = true;
       await fakes.github.request(
@@ -302,6 +303,11 @@ function chain(): Handler {
         "/api/v3/repos/acme/app/actions/workflows/codeman.yml/dispatches",
         { headers: { authorization: `Bearer ${command.env.GH_TOKEN}` }, body: { ref: "main" } },
       );
+      return undefined;
+    }
+    // Each node's start job, whose script this recording does not run: the plan node works.
+    if (command.kind === "run" && job.name.endsWith("/ Start")) {
+      writeOutputs(command.env, { works: String(command.env.NODE === command.env.STAGE) });
       return undefined;
     }
     if (command.kind !== "action") return undefined;
@@ -312,18 +318,22 @@ function chain(): Handler {
         number: "1",
         title: "Add a route",
         "codeman-commit": "",
-        action: "record",
-        "needs-agent": "false",
-        stage: "",
+        action: "plan",
+        "needs-agent": "true",
+        stage: "plan",
         "base-sha": "a".repeat(40),
         "task-budget": "2",
         "monthly-budget": "20",
         "organization-monthly-budget": "",
         inference: "{}",
+        "agent-job-minutes": "70",
         "ledger-run": "",
+        node: "plan",
+        results: {},
+        "template-version": "7",
       };
       writeOutputs(command.env, {
-        action: "record",
+        action: "plan",
         tasks: JSON.stringify([task]),
         dispatches: "[]",
       });
@@ -355,6 +365,7 @@ test("a run runs the chain its next-run dispatches at once, but not users' later
   // The labeled event's run, then the dispatched one; the comment waits for an advance.
   assert.deepEqual(
     run.results.map((result) => [result.event, result.conclusion]),
+
     [
       ["issues", "success"],
       ["workflow_dispatch", "success"],
@@ -389,29 +400,29 @@ test("apply: skip cancels the run as apply reaches Codeman's step; always() jobs
   assert.equal(first?.conclusion, "cancelled");
   const jobs = Object.fromEntries((first?.jobs ?? []).map((job) => [job.name, job]));
   assert.equal(
-    jobs["#1 Add a route / Codeman / Apply"]?.result,
+    jobs["#1 Add a route / plan / Apply"]?.result,
     "cancelled",
-    jobs["#1 Add a route / Codeman / Apply"]?.log,
+    jobs["#1 Add a route / plan / Apply"]?.log,
   );
   // apply's Codeman step never ran; release-pod, whose if: is always(), ran and ended the
   // claim; next-run, without apply's chain, started no run.
   assert.equal(
-    recording.of("#1 Add a route / Codeman / Apply").filter((one) => one.kind === "action").length,
+    recording.of("#1 Add a route / plan / Apply").filter((one) => one.kind === "action").length,
     0,
   );
-  const applySteps = jobs["#1 Add a route / Codeman / Apply"]?.steps.map((step) => step.outcome);
+  const applySteps = jobs["#1 Add a route / plan / Apply"]?.steps.map((step) => step.outcome);
   assert.ok(applySteps?.includes("cancelled"), JSON.stringify(applySteps));
   assert.equal(
-    jobs["#1 Add a route / Codeman / Release"]?.result,
+    jobs["#1 Add a route / plan / Release"]?.result,
     "success",
-    jobs["#1 Add a route / Codeman / Release"]?.log,
+    jobs["#1 Add a route / plan / Release"]?.log,
   );
   assert.equal(
-    jobs["#1 Add a route / Codeman / Next run"]?.result,
+    jobs["#1 Add a route / plan / Next run"]?.result,
     "cancelled",
     "a cancelled run's job that did not run",
   );
-  assert.equal(recording.of("#1 Add a route / Codeman / Next run").length, 0);
+  assert.equal(recording.of("#1 Add a route / plan / Next run").length, 0);
 });
 
 test("a cancelled job fault cancels its run before the job's Codeman step", { skip }, async () => {
