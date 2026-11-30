@@ -110,6 +110,10 @@ What serves the model on a pod: Ollama or vLLM, chosen with `engine`. A Serverle
 
 The `ollama` or `vllm` block of the settings, whose keys tune a pod's [engine](#engine). A layer or profile that names another provider drops it, and one that names another engine drops the other engine's block. See [the block](settings/pod-engines.md#the-block).
 
+### Entry
+
+The triggers that start the pipeline at a [node](#node): `new`, `replan`, `decisions`, `fix` and `changes`, each on exactly one node. See [entries](tasks/pipeline.md#entries).
+
 ### Estimate
 
 A run's cost that Codeman computes rather than reads from a bill: a Serverless run's share of the worker's estimated time, or a pod run's time when its gateway cannot report its share. On Salad, which has no billing API, every pod run's cost is one. The organization's [month](#month) reconciles the estimates with Runpod's hourly billing, and counts Salad's as they are. See [self-hosted runs](budget/spend.md#self-hosted-runs).
@@ -132,7 +136,7 @@ The context and parallel requests at which a pod's model and its K/V cache fit w
 
 ### Fixed order
 
-The routed stages in their order, which run without a route when the routing agent's result cannot be used. They start at design when the task was just planned, and at code otherwise, so web never runs. See [when its result cannot be used](tasks/stages.md#when-its-result-cannot-be-used).
+The routed nodes of the route's leg in the pipeline's order, which run without a route when the routing agent's result cannot be used. They start at design when the task was just planned, and at code otherwise, so web never runs. See [when its result cannot be used](tasks/stages.md#when-its-result-cannot-be-used).
 
 ### Flex price
 
@@ -171,6 +175,10 @@ The program that runs the agent in the sandbox, with the model and the task file
 The kinds of host a pod may run on, by preference, with the `hosts` setting: `secure`, data centers, the default; or `community`, machines that third parties own, which get the repository's code. Only the settings files set it. See [hosts](settings/providers.md#hosts).
 
 ## I
+
+### Idle node
+
+A [node](#node) that does not work in a run: it runs only its `start` job, gives `idle` as its status and its recorded result. See [idle nodes](tasks/pipeline.md#idle-nodes).
 
 ### Inference provider
 
@@ -216,6 +224,10 @@ The backend's records of agent runs and of what the jobs did, which the budgets 
 
 The ledger's document of one agent run, with its status, limit and cost. Its ID is `{workflow run}-{attempt}-{task}`. See [data layout](backend/data-layout.md).
 
+### Leg
+
+The nodes a trigger starts: its [entry](#entry) node, then the nodes after it in the pipeline, less the routed nodes the route did not choose. See [entries](tasks/pipeline.md#entries).
+
 ## M
 
 ### Maintainer
@@ -238,6 +250,12 @@ Always qualified, and always a calendar month in UTC. A ledger run counts in the
 - The organization's month: what all its repositories' runs spent, reconciled with the GPU accounts' billing, against `organization-monthly-budget`.
 
 See [the three budgets](budget/budget.md#the-three-budgets).
+
+## N
+
+### Node
+
+A job of the [pipeline](#pipeline) that calls Codeman's `stage.yml`: one [stage](#stage), named by it. It gives a `status` and a `result`. See [nodes](tasks/pipeline.md#nodes).
 
 ## O
 
@@ -265,7 +283,7 @@ The official image of an engine that pods run, pinned by its index digest in `EN
 
 ### Pipeline
 
-A repository's `codeman-task.yml`: the workflow that runs one [task](#task), which `codeman.yml` calls once per task `select` picked. It calls Codeman's `task.yml`. See [runs and jobs](runs/runs-and-jobs.md#jobs).
+A repository's `codeman-task.yml`: the workflow that runs one [task](#task), which `codeman.yml` calls once per task `select` picked. Its jobs are [nodes](#node), and any job of the repository's own. `select` reads it from the default branch. See [the pipeline](tasks/pipeline.md).
 
 ### Pod
 
@@ -313,9 +331,13 @@ What `open-key` checks of the releases a pod would run, before any pod: their ag
 
 Always qualified. A budget reservation is a run's limit, which `open-key` writes in the ledger before it opens the run ([budget](budget/budget.md)); a batch reservation is a task that another repository's batch reserved for this repository's next run ([reservations](runs/batches.md#reservations)).
 
+### Resume point
+
+The [node](#node) a task resumes at in a run: a trigger's [entry](#entry), or where its record says it stopped. See [the resume point](tasks/pipeline.md#the-resume-point).
+
 ### Review round
 
-One `changes` from review. The `max-runs`th round in a row blocks the task. The count starts over when review passes, and in the runs that carry out a `fix` or `continue` request. See [runs in a row and review rounds](tasks/stages.md#runs-in-a-row-and-review-rounds).
+One `changes` from review, which counts as one of review's [runs in a row](#runs-in-a-row). See [runs in a row](tasks/stages.md#runs-in-a-row).
 
 ### Routed stage
 
@@ -339,7 +361,7 @@ The most tasks a [workflow run](#workflow-run) takes: the largest `tasks` or `ma
 
 ### Runs in a row
 
-The runs of the same routed stage that end unfinished, `partial` or out of time, one after another. The `max-runs`th blocks the task. The count starts over when another stage runs, or when a `fix` or `continue` request resumes the task. See [runs in a row and review rounds](tasks/stages.md#runs-in-a-row-and-review-rounds).
+A node's runs that did not finish it, one count per node: `partial` or out of time, and review's `changes`. The `max-runs`th blocks the task. A node's count starts over when it finishes, and every node's when a `fix` or `continue` request resumes the task. See [runs in a row](tasks/stages.md#runs-in-a-row).
 
 ## S
 
@@ -381,7 +403,7 @@ The hash of what serves a task at a [count](#count): the profile, provider, mode
 
 ### Stage
 
-One of the seven steps of a task that an agent runs: `plan`, `route`, `web`, `design`, `code`, `test` and `review`. Every agent run is a stage; recording answers and accepting workflows are not. See [stages](tasks/stages.md).
+One of the seven steps of a task that an agent runs: `plan`, `route`, `web`, `design`, `code`, `test` and `review`. Each is one [node](#node) of the pipeline. Every agent run is a stage; recording answers and accepting workflows are not. See [stages](tasks/stages.md).
 
 ### Staged workflow
 
@@ -411,7 +433,7 @@ The OpenRouter key of one agent run, limited to what remains of the task's budge
 
 ### Task record
 
-The task's state beyond its labels, such as its branch, decisions, answers and spend, kept in a hidden block of the status comment. See [comments](tasks/comments.md#status-and-run-comments).
+The task's state beyond its labels, such as its branch, decisions, answers and spend, and each node's status, outputs and runs, kept in a hidden block of the status comment. See [comments](tasks/comments.md#status-and-run-comments).
 
 ### Task's commands
 
@@ -441,7 +463,7 @@ Always qualified: [Codeman's commit](#codemans-commit), the [template version](#
 
 ### Workflow run
 
-One run of the `codeman.yml` workflow: `select`, then the jobs of each task it picked, at once, each ending with its own `next-run`. A repository may have several active at once, one `select` at a time, and at most as many tasks as the profiles' counts allow, which [claims](#claim) keep apart. See [runs](runs/runs-and-jobs.md#runs).
+One run of the `codeman.yml` workflow: `select`, then each task it picked through its pipeline, at once, each ending with its own `next-run`. A repository may have several active at once, one `select` at a time, and at most as many tasks as the profiles' counts allow, which [claims](#claim) keep apart. See [runs](runs/runs-and-jobs.md#runs).
 
 ### Workload Identity pool
 

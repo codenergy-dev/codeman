@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { COMMIT_PLACEHOLDER } from "../../src/action.ts";
 import type { Store, Value } from "../../src/store/store.ts";
 import type { Act } from "../fakes/github/github.ts";
 import type { GitHubEvent } from "../fakes/github/world.ts";
@@ -164,10 +165,16 @@ export class ScenarioRun {
             throw new ScenarioFailure(`push: ${action.branch.task} has no task branch yet.`);
           branch = found;
         }
+        // A workflow file pushed by a scenario pins Codeman's commit as the templates do: the
+        // placeholder, replaced by the commit of Codeman's repository on the fake.
+        const pin = (text: string | null) =>
+          text === null ? null : text.replaceAll(COMMIT_PLACEHOLDER, this.context.world.codemanSha);
         return this.#act(action.repo, action.as, {
           action: "push",
           branch,
-          files: action.files,
+          files: Object.fromEntries(
+            Object.entries(action.files).map(([path, text]) => [path, pin(text)]),
+          ),
           ...(action.message !== undefined ? { message: action.message } : {}),
           ...(action.base !== undefined ? { base: action.base } : {}),
           force: action.force,

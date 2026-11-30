@@ -86,7 +86,7 @@ function hardRule(path: string): DropReason | undefined {
 }
 
 /**
- * The repository's setup action (`task.yml`'s `setup` input), checked: a path of the repository,
+ * The repository's setup action (a node's `setup` input, in `stage.yml`), checked: a path of the repository,
  * without a trailing slash; undefined when there is none. The agent job runs it outside the
  * sandbox, so a value that could reach outside the repository is refused.
  */

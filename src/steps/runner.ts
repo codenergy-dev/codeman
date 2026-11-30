@@ -6,7 +6,7 @@ import type { Services } from "../services.ts";
  * `check-runner`: the agent job's first Codeman step, before the repository's setup action and
  * any download. It checks that the runner can hold the agent's jail (src/sandbox.ts), and fails
  * at once, naming each prerequisite it lacks, rather than after the run opened its key. The
- * runner is the `runner` input of Codeman's task.yml, which may be another than GitHub's
+ * runner is the `runner` input of a node, in Codeman's stage.yml, which may be another than GitHub's
  * ubuntu-26.04.
  */
 

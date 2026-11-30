@@ -169,7 +169,7 @@ The gateway has its own entry point, [`src/gateway/main.ts`](../../src/gateway/m
 | `action.yml` | The action's metadata. It runs `dist/index.js` on Node 24 |
 | `dist/` | The bundled action and gateway |
 | `templates/` | The files that target repositories copy; see [template version](#template-version) |
-| `.github/workflows/select.yml`, `.github/workflows/task.yml` | Codeman's reusable workflows, which the templates call, pinned to a commit: every job that runs Codeman ([runs and jobs](../runs/runs-and-jobs.md)) |
+| `.github/workflows/select.yml`, `.github/workflows/stage.yml` | Codeman's reusable workflows, which the templates call, pinned to a commit: every job that runs Codeman ([runs and jobs](../runs/runs-and-jobs.md)) |
 | `firebase/firestore.rules` | The backend's security rules, which deny every client. [Installation](../installation/setup.md#4-set-up-the-backend) publishes them |
 | `scripts/scan-image.sh` | Scans an image with Trivy before it is pinned; see [pin a new engine version](../security/release-policy.md#pin-a-new-engine-version) |
 | `docker/runner/`, `scripts/runner.sh` | A local stand-in for GitHub's `ubuntu-26.04` runner, and the script that runs a command in it; see [running Actions locally](local-actions.md) |
@@ -192,7 +192,7 @@ The gateway has its own entry point, [`src/gateway/main.ts`](../../src/gateway/m
 Codeman has no tags or packages: every commit of `main` is a version that repositories may run.
 
 - **Merging to `main` releases.** Each repository runs the commit its workflow files pin in their calls to Codeman's workflows, its [Codeman's commit](../glossary.md#codemans-commit). It moves to a new one only when those files change ([installation](../installation/setup.md#5-add-the-workflow-and-settings)).
-- **Codeman's workflows are part of the release.** `.github/workflows/select.yml` and `task.yml` run every job of every repository at the commit it pins: a change to them reaches a repository only with that pin.
+- **Codeman's workflows are part of the release.** `.github/workflows/select.yml` and `stage.yml` run every job of every repository at the commit it pins: a change to them reaches a repository only with that pin.
 - **A user-facing change** goes in [upgrading](../installation/upgrading.md): what changed, and what to do.
 - **A change the templates must follow** bumps the [template version](#template-version).
 - **A change to the gateway** reaches new pods with the commit a repository runs. **A new engine or Node.js release** reaches them once it is pinned; see [pod images](#pod-images).
@@ -201,7 +201,7 @@ Codeman has no tags or packages: every commit of `main` is a version that reposi
 
 Repositories run the Codeman commit their workflow files pin. Those files were copied from `templates/` at some commit, maybe an older one. The template version tells the code, and Codeman's workflows of the same commit, whether those files fit them.
 
-- Each template passes `template-version` to the workflow of Codeman's it calls, `select.yml` or `task.yml`, which passes it on to every Codeman step.
+- `codeman.yml` passes `template-version` to `select.yml`, which passes it on to its Codeman steps; `select` writes it in each task's context, from which each node's `stage.yml` passes it on. `select` checks the pipeline itself, by its rules ([what Codeman enforces](../tasks/pipeline.md#what-codeman-enforces-and-what-it-teaches)).
 - `TEMPLATE_VERSION` in [`src/action.ts`](../../src/action.ts) is the version the code expects.
 - On any other value, every step fails before it starts. It says to copy `codeman.yml` and `codeman-task.yml` again from the pinned commit, and to pin it again ([installation](../installation/setup.md#5-add-the-workflow-and-settings)).
 

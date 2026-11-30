@@ -59,7 +59,7 @@ flowchart TD
 | A [Runpod](https://www.runpod.io) account | Serving models on your own GPUs ([Runpod setup](runpod.md)) | Yes |
 | A [Salad](https://salad.com) user and organization | Serving models on consumer GPUs that third parties own ([Salad setup](salad.md)) | Yes |
 
-Codeman's workflows run its jobs on GitHub's `ubuntu-26.04` runners, x64 ([GitHub-hosted runners](../web/github/github-hosted-runners-reference.md)). The pipeline may give the `agent` job another, such as `ubuntu-26.04-arm`, with the `runner` input of `task.yml`; it must hold the agent's jail ([what the runner needs](../runs/agent.md#what-the-runner-needs)).
+Codeman's workflows run its jobs on GitHub's `ubuntu-26.04` runners, x64 ([GitHub-hosted runners](../web/github/github-hosted-runners-reference.md)). The pipeline may give the `agent` job another, such as `ubuntu-26.04-arm`, with the `runner` input of its nodes; it must hold the agent's jail ([what the runner needs](../runs/agent.md#what-the-runner-needs)).
 
 > [!WARNING]
 > Codeman's sandbox is reviewed on each Ubuntu before its workflows move to it ([review of Ubuntu 26.04](../plans/2026-11-05-review-codeman-on-ubuntu-26-04.md)). They name the reviewed label rather than `ubuntu-latest`, which GitHub moves to the next Ubuntu without that review.
@@ -68,7 +68,7 @@ Before the first task, go through the [security checklist](../security/overview.
 
 ### Choose Codeman's commit
 
-Your workflow files call Codeman's own workflows, `select.yml` and `task.yml`, pinned to one commit of Codeman: that commit runs every job. Choose it now: the backend's rules (step 4) and the workflow templates (step 5) come from that same commit, and you pin it in step 5.
+Your workflow files call Codeman's own workflows, `select.yml` and `stage.yml`, pinned to one commit of Codeman: that commit runs every job. Choose it now: the backend's rules (step 4) and the workflow templates (step 5) come from that same commit, and you pin it in step 5.
 
 Take the latest commit of Codeman's `main`, and check that it is on `main`:
 
@@ -290,7 +290,7 @@ CONDITION="assertion.repository_owner_id == '$ORG_ID' && assertion.repository_id
 
 - **IDs, not names.** Someone else could take a name if the organization or repository were renamed or deleted. A user account has an ID too: `gh api users/<login> --jq .id`. GitHub's token carries the IDs as strings ([OpenID Connect](../web/github/openid-connect.md)), so the condition quotes them.
 - **The workflow.** `workflow_ref` names the run's workflow, `codeman.yml` for every job of a run, at its branch. Only `codeman.yml` on `main` gets in, which only a reviewed pull request changes. No other workflow of your repositories can reach the backend, not even one that runs code the agent wrote on a task branch.
-- **Codeman's own jobs.** `job_workflow_ref` names the file that defines the job: Codeman's `select.yml` or `task.yml`, at the commit you pinned ([OpenID Connect reference](../web/github/openid-connect-reference.md)). So a job of your own in the [pipeline](../glossary.md#pipeline), even with `id-token: write`, cannot reach the backend. `startsWith` is a standard function of CEL ([CEL](../web/cel-expr/cel-spec-doc-langdef-md-at-3dd8162.md)), the language of Google's conditions ([Workload Identity Federation](../web/google-cloud/workload-identity-federation.md#attribute-conditions)).
+- **Codeman's own jobs.** `job_workflow_ref` names the file that defines the job: Codeman's `select.yml` or `stage.yml`, at the commit you pinned ([OpenID Connect reference](../web/github/openid-connect-reference.md)). So a job of your own in the [pipeline](../glossary.md#pipeline), even with `id-token: write`, cannot reach the backend. `startsWith` is a standard function of CEL ([CEL](../web/cel-expr/cel-spec-doc-langdef-md-at-3dd8162.md)), the language of Google's conditions ([Workload Identity Federation](../web/google-cloud/workload-identity-federation.md#attribute-conditions)).
 - **The default branch.** If your default branch has another name, change `main`.
 - **Several organizations.** Use `assertion.repository_owner_id in ['<ID>', '<ID>']`, with either condition.
 - **The length.** A condition is at most 4096 characters ([update-oidc](../web/google-cloud/gcloud-iam-workload-identity-pools-providers-update-oidc.md)), about 280 repository IDs. Beyond that, see [many repositories](backend-maintenance.md#many-repositories).
@@ -363,7 +363,7 @@ You add two workflow files, optional settings and a label to the target reposito
    | Template | Copy to | Role |
    | --- | --- | --- |
    | [`templates/codeman.yml`](../../templates/codeman.yml) | `.github/workflows/codeman.yml` | The triggers and permissions. Calls Codeman's `select.yml`, then the pipeline once per task |
-   | [`templates/codeman-task.yml`](../../templates/codeman-task.yml) | `.github/workflows/codeman-task.yml` | The [pipeline](../glossary.md#pipeline): calls Codeman's `task.yml`, which runs the task's jobs and starts its next run |
+   | [`templates/codeman-task.yml`](../../templates/codeman-task.yml) | `.github/workflows/codeman-task.yml` | The [pipeline](../glossary.md#pipeline): one node per stage, each calling Codeman's `stage.yml`, which runs that stage's jobs and starts the task's next run ([the pipeline](../tasks/pipeline.md)) |
 
    > [!IMPORTANT]
    > Keep the name `codeman.yml`. If you copy it under another name, change the backend's [attribute condition](#choose-the-attribute-condition) to match it.
@@ -376,9 +376,9 @@ You add two workflow files, optional settings and a label to the target reposito
    grep -n "uses: codenergy-dev/codeman/" .github/workflows/codeman.yml .github/workflows/codeman-task.yml
    ```
 
-   **Expected:** two lines, `select.yml` and `task.yml`, each ending in `@` and your SHA. GitHub cannot resolve the placeholder: a run whose files still hold it fails at its start, with "reference to workflow should be either a valid branch, tag, or commit".
+   **Expected:** eight lines, `select.yml` once and `stage.yml` once per node, each ending in `@` and your SHA. GitHub cannot resolve the placeholder: a run whose files still hold it fails at its start, with "reference to workflow should be either a valid branch, tag, or commit".
 
-3. **Optional: tools for the agent, and its runner.** The `agent` job is Codeman's own. In the pipeline's call to `task.yml`, uncomment and set:
+3. **Optional: tools for the agent, and its runner.** The `agent` job is Codeman's own. In the nodes whose agent needs them, such as `code`, uncomment and set:
    - `setup`: the folder of a composite action of this repository that installs the tools the runner image lacks, such as `.github/actions/codeman-setup` with `actions/setup-node`. It runs from the default branch, before the agent's jail ([the repository's setup action](../runs/agent.md#the-repositorys-setup-action)). Install tools system-wide: tools installed in the runner's home are out of the agent's reach.
    - `runner`: the `agent` job's runner label ([what the runner needs](../runs/agent.md#what-the-runner-needs)).
 

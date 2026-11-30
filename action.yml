@@ -41,7 +41,7 @@ inputs:
   task:
     description: "(open-key, agent, apply, release-pod) Issue number of the job's task, one of select's tasks. agent and apply read its context; empty, as from older workflow files, reads the only one they had. release-pod ends this run's claim on it."
   setup-action:
-    description: "(agent, apply) The folder of the repository's setup action, as task.yml's setup input names it, such as .github/actions/codeman-setup. The agent's changes to it are always dropped. Empty is none."
+    description: "(agent, apply) The folder of the repository's setup action, as a node's setup input names it, such as .github/actions/codeman-setup. The agent's changes to it are always dropped. Empty is none."
   management-key:
     description: "(open-key, close-key) OpenRouter management key, for OpenRouter inference. Without it, open-key does not refresh what the task's expired OpenRouter runs cost."
   inference:

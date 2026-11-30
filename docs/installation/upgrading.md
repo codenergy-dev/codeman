@@ -102,6 +102,7 @@ flowchart TD
 | 2026-11-27 | [Each task starts its next run](#each-task-starts-its-next-run) | `02960fb` | Every installation; a pool together | Ordered steps: copy both templates | Yes: template version 5 |
 | 2026-11-28 | [Pods go to the runs that will use them](#pods-go-to-the-runs-that-will-use-them) | `6e5a22c` | Pod profiles | None beyond version 5's templates; set `warm-pods: in-order` to keep the profiles' strict order | No: tasks may run on a later profile's warm pod |
 | 2026-11-30 | [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha) | `4bfb317` | Every installation; a pool together; every backend | Ordered steps: copy both templates, pin the commit, delete `CODEMAN_COMMIT_SHA`, then tighten the backend's condition | Yes: template version 6 |
+| 2026-11-30 | [The task pipeline](#the-task-pipeline) | `8de1f7c` | Every installation; a pool together; tasks in flight | Copy both templates, pin the commit; replan or relabel tasks in flight | Yes: template version 7, record version 3 |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -612,6 +613,43 @@ Upgrade every repository of the pool, and of the backend, together, between runs
 
 To roll back, between runs: put the old condition back first, which admits the old files' jobs; then copy the older commit's templates, and set `CODEMAN_COMMIT_SHA` to that commit again.
 
+### The task pipeline
+
+- **Since:** 2026-11-30: template version 7 and record version 3 in `8de1f7c` ([plan to run the task pipeline](../plans/2026-11-30-run-the-task-pipeline.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md), decisions 1, 5 and 6).
+- **Who is affected:** every installation: the templates are version 7, and every task in flight. In a [pool of organizations](../glossary.md#pool-of-organizations), every member moves together.
+- **Breaking:** yes. Files of version 6 call `task.yml`, which this commit no longer has: their runs fail at their start. Tasks whose [record](../glossary.md#task-record) is from before this change wait for a maintainer.
+
+`codeman-task.yml` becomes the [pipeline](../tasks/pipeline.md) Codeman runs: one node per stage, each a call to Codeman's `stage.yml`, which `select` reads from the default branch.
+
+| | Before | Now |
+| --- | --- | --- |
+| `codeman-task.yml` | One job, calling `task.yml` | One node per stage, calling `stage.yml`, with the triggers in `entry`; the secrets and permissions once, with YAML anchors |
+| What `select` reads | The settings | Also `codeman.yml` and the pipeline, which it checks ([what Codeman enforces](../tasks/pipeline.md#what-codeman-enforces-and-what-it-teaches)) |
+| Recording answers, accepting workflows | The task's jobs, in the pipeline | `select.yml`'s `settle` job |
+| `setup` and `runner` | Inputs of the pipeline's one job | Inputs of each node: set them on the nodes that need them |
+| Job names | `#1 <title> / Codeman / Open key` | `#1 <title> / code / Open key`, and a `Start` job per node |
+| The task record | Version 2: `stage`, `route`, `handoff`, `runs`, `reviewRounds`, `reports` | Version 3: each node's status, outputs and runs, and the leg's `next` ([stages](../tasks/stages.md#runs-in-a-row)) |
+| `max-runs` | Two counts: a stage's runs in a row, review's rounds | One count per node: review's rounds and its unfinished runs count together |
+| `/codeman continue` on a done task | Ran the code stage | Starts the `decisions` entry: the routing agent |
+
+#### What to do
+
+1. **Wait until no run is in progress**, in every repository of the pool ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)).
+2. **Copy both templates again** from the new commit, and pin it, as in step 3 of [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha). Set `setup:` and `runner:` again, on each node whose agent needs them, such as `code` and `test`. Add the jobs you had added to the pipeline between the nodes they belong to.
+3. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and logs no error about the pipeline.
+4. **Move the tasks in flight.** A task whose record is from before this change says so on its status comment, and waits. For each one, either:
+   - comment `/codeman replan <what to change>`: Codeman plans it again with a new record, on the same branch; its decisions start at 1;
+   - or remove its state label: the next run plans it from the start.
+
+   Tasks that are `new`, or `codeman:done` with their pull request merged, need nothing.
+
+#### How to verify
+
+- The Actions tab shows, for each task of a run, its nodes, `plan` to `review`; all but one are idle, with only their `Start` job.
+- A task's status comment no longer says that its record is from an older version.
+
+To roll back, between runs: copy the older commit's templates, and pin it. Tasks planned since this change hold a version 3 record, which older commits do not read: replan them there.
+
 ### Runner label moved to Ubuntu 26.04
 
 - **Since:** 2026-11-25, `2a7af34` ([review of Ubuntu 26.04](../plans/2026-11-05-review-codeman-on-ubuntu-26-04.md)).
@@ -853,6 +891,9 @@ A run on a pod logs `The release policy passes ollama 0.40.10 and node 24.22.1.`
 ## Older versions
 
 What Codeman does with what older versions left: tasks, pod images and records. None asks for anything, except where a row says so.
+
+> [!NOTE]
+> Since [the task pipeline](#the-task-pipeline), Codeman reads no task record of version 2 or older: the rows below about records apply only to commits before it.
 
 ### Tasks from older versions
 

@@ -123,16 +123,15 @@ No setting is required. A provider may require some of its own settings ([provid
 
 | Setting | Type | Default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
-| `max-runs` | Whole number | `3` | 1 or more | Two limits before a task is blocked, below |
+| `max-runs` | Whole number | `3` | 1 or more | The runs in a row of one node that do not finish it, before the task is blocked, below |
 | `max-files` | Whole number | `300` | 1 or more | Files one agent run may change |
 | `max-file-bytes` | Whole number, bytes | `1048576` (1 MiB) | 1 or more | Size limit of each changed file |
 
-`max-runs` bounds two counts, and each blocks the task when it reaches `max-runs`: by default, at the 3rd.
+`max-runs` bounds each [node's](../glossary.md#node) count of [runs in a row](../tasks/stages.md#runs-in-a-row), and blocks the task when one reaches it: by default, at the 3rd.
 
 | It counts | A new count starts with |
 | --- | --- |
-| A [routed stage's](../glossary.md#routed-stage) agent runs in a row that end without finishing it: partial, or out of time | `/codeman fix` or `/codeman continue` |
-| Review's rounds in a row asking for changes | `/codeman fix`, `/codeman continue`, or a review that passes |
+| A node's agent runs in a row that end without finishing it: partial, or out of time; and review's rounds asking for changes | The node finishing, `/codeman fix`, `/codeman continue`, or a review that passes |
 
 ### Attachments
 

@@ -1,0 +1,69 @@
+# select refuses a pipeline it cannot run (docs/tasks/pipeline.md, what Codeman enforces): here a
+# node calls team.yml, reserved for a later version, and the review node is missing. select fails
+# before it picks anything: the errors name the file and line, in the run's log and on the task's
+# panel, and the task gets no state label. A later run writes the panel no second time.
+name: select refuses a pipeline it cannot run, and says why on the task's panel
+tags: [pipeline, failures, openrouter]
+runner: simulator
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output:
+              summary: Adds a health route.
+              decisions:
+                - { id: 1, title: Port, question: Which port?, options: [{ key: a, label: "8080" }, { key: b, label: "3000" }], recommendation: a }
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Try a team
+      files:
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+            team:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/team.yml@<codeman-commit-sha>
+              with:
+                task: ${{ inputs.task }}
+                entry: decisions fix changes
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - run: { event: issues.labeled }
+  - expect:
+      issue: i1
+      no-labels: [codeman:planning, codeman:blocked]
+      comments:
+        - { kind: status, contains: Codeman cannot run this repository's pipeline }
+        - { kind: status, contains: whose team nodes are not available yet }
+      fakes:
+        github:
+          runs: { where: { event: issues, conclusion: failure }, count: 1 }
+  - run: { event: workflow_dispatch }
+  - expect:
+      issue: i1
+      comments: [{ kind: status, count: 1 }]
+      fakes:
+        github:
+          runs: { where: { conclusion: failure }, count: 2 }
+      violations: none

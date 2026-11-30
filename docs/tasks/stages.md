@@ -1,10 +1,10 @@
 # Stages
 
-Every [agent run](../glossary.md#agent-run) is a [stage](../glossary.md#stage): one run, one agent. This page says what each stage does, how routing chooses them, and what each outcome leads to.
+Every [agent run](../glossary.md#agent-run) is a [stage](../glossary.md#stage): one run, one agent. Each stage is a [node](../glossary.md#node) of the repository's [pipeline](pipeline.md), which says their order and where each trigger starts. This page says what each stage does, how routing chooses them, and what each outcome leads to, in the default pipeline.
 
 ## The seven stages
 
-A [task](../glossary.md#task) goes through up to seven stages, in this order. Routing runs again whenever the task needs to know what comes next.
+A [task](../glossary.md#task) goes through up to seven stages, in the default pipeline's order. Routing runs again whenever the task needs to know what comes next.
 
 | Stage | Name | Routed | Does |
 | --- | --- | --- | --- |
@@ -16,10 +16,10 @@ A [task](../glossary.md#task) goes through up to seven stages, in this order. Ro
 | Test | `test` | Yes | Integration and end-to-end tests where they apply, more unit tests where coverage is thin, and every check the repository has. What can only be tested outside the [task branch](../glossary.md#task-branch) (a deploy, a release) goes in a "Manual tests" section of its report, which the pull request's description shows; it is no reason to block. |
 | Review | `review` | Yes, always last | A critical review against the plan and the decisions, and a merge of the default branch in its sandbox to find conflicts and integration problems early. It changes nothing; its report goes on the pull request. It is not an approval to merge. |
 
-- Five stages are [routed](../glossary.md#routed-stage). The routing stage chooses among the four before review.
-- Review always runs, last, and has the last word on whether the task is done.
+- Five stages are [routed](../glossary.md#routed-stage). The routing stage chooses among the routed nodes after it in the pipeline: in the default one, the four before review.
+- Review always runs, last, and has the last word on whether the task is done. A pipeline must have it last ([what Codeman enforces](pipeline.md#what-codeman-enforces-and-what-it-teaches)).
 - The others run only when the route chooses them.
-- Every task therefore goes through planning, routing and review, at least.
+- Every task of the default pipeline therefore goes through planning, routing and review, at least. A pipeline without a route runs every node of its leg ([without a route](pipeline.md#without-a-route)).
 
 ```mermaid
 flowchart TD
@@ -85,7 +85,7 @@ A revised plan comes from `/codeman replan`.
 
 ### When it runs
 
-The routing agent runs whenever the task needs to know what comes next:
+In the default pipeline, the route node holds the `decisions`, `fix` and `changes` [entries](pipeline.md#entries), so the routing agent runs whenever the task needs to know what comes next:
 
 - after the decisions are answered, or when the plan has none;
 - after a `fix` request;
@@ -95,8 +95,9 @@ It reads the plan, the decisions, the requests, the earlier run comments and the
 
 ### What it chooses
 
-- The routed stages that run, in the order above, each with a brief for its agent, always ending with review.
+- The routed stages that run, among the routed nodes after it in the pipeline and in their order, each with a brief for its agent, always ending with review. Its prompt lists only those.
 - The routed stages it leaves out, each with a reason. None of the routed stages before review is required: each task has its own needs.
+- The routed nodes it did not choose are idle in the runs that follow, until the next leg.
 
 Its run comment shows the route, the briefs and the reasons. Its file changes are discarded. The stages of a route read the requests the router handled, as well as newer ones.
 
@@ -106,7 +107,7 @@ A route without review is an invalid result.
 
 ### When its result cannot be used
 
-When the routing agent failed, ran out of time, or wrote an invalid output, the routed stages run in their fixed order, from where the task was. The run comment says so.
+When the routing agent failed, ran out of time, or wrote an invalid output, the routed nodes after it run in the pipeline's order, from where the task was. The run comment says so.
 
 | The task was | The fixed order starts at |
 | --- | --- |
@@ -117,11 +118,11 @@ The web stage never runs in this order.
 
 ### What does not route
 
-`/codeman continue`, accepting workflows and an unfinished stage go on with the stage they belong to; they do not route.
+`/codeman continue`, accepting workflows and an unfinished stage go on at the node where the task stopped ([the resume point](pipeline.md#the-resume-point)); they do not route, unless the route is that node.
 
 ## Running a routed stage
 
-1. `select` picks the task and its routed stage, from the task record, and sets the stage's label. The agent starts from the head of the task branch, with the default branch's history. It gets the notes the previous stage left and the router's brief.
+1. `select` picks the task and its node, the [resume point](pipeline.md#the-resume-point), and sets the stage's label. The agent starts from the head of the task branch, with the default branch's history. It gets the notes the previous node left and the router's brief.
 2. Each stage's agent but review's first decides whether its stage has work. When it does not, it reports `skipped` with the reason. It writes `.codeman/output.json`: a status, a summary and, when it changed files, a commit message.
 3. `apply` filters the changes through the [change policy](../runs/changes.md#change-policy) and commits the rest to the task branch through the Git Data API. It does so even when the agent failed or ran out of time, so no work is lost. Review's changes are discarded.
 
@@ -148,35 +149,36 @@ Each stage may report only some statuses.
 | `blocked` | Yes | Yes | Yes | Yes | Yes | It needs a maintainer; the reason is required. |
 | `awaiting-workflow` | No | No | Yes | Yes | No | It waits for workflows, which it names; the reason is required. |
 | `decisions` | No | Yes | No | No | Yes | The maintainers must choose. |
-| `changes` | No | No | No | No | Yes | The work goes back to routing; the reason is required. |
+| `changes` | No | No | No | No | Yes | The work goes back to the `changes` entry, routing in the default pipeline; the reason is required. |
 
 ### Outcomes
 
 | Outcome | Next state | What Codeman does |
 | --- | --- | --- |
-| `done` or `skipped`, but not from review | The route's next stage | Gives the next stage this stage's summary, or reason, as its notes. When code ends, it opens the [pull request](#the-pull-request) as a draft. |
+| `done` or `skipped`, but not from review | The next node of the leg | Gives the next node this stage's summary, or reason, as its notes. When code ends, it opens the [pull request](#the-pull-request) as a draft. |
 | `done` from review | `codeman:done` | Adds its proposed `.codemanignore` if the repository has none. Opens the pull request if there is none yet, or updates its description. Marks it ready for review, and posts review's report on it. |
 | `done` from review, while the agent's workflows are still staged | `codeman:awaiting-workflow` | Waits for them to be accepted; the pull request stays a draft. See [on-demand workflows](../runs/changes.md#on-demand-workflows). |
-| `changes` from review | `codeman:routing` | Posts the report on the pull request. The routing agent chooses what addresses it. At `max-runs` [review rounds](#runs-in-a-row-and-review-rounds) in a row, the task becomes `codeman:blocked` instead. |
-| `decisions` | `codeman:awaiting-decision` | Adds the new decisions after the plan's. When they are answered, the routing agent runs, with review's report if review asked them. |
-| `partial`, or out of [time](../runs/agent.md#time-limit) or budget | The same stage | Runs the stage again. At `max-runs` [runs in a row](#runs-in-a-row-and-review-rounds), the task becomes `codeman:blocked` instead. |
+| `changes` from review | The `changes` entry's: `codeman:routing` | Posts the report on the pull request. In the next run, the node whose entry lists `changes` addresses it, with review's report as its notes: the routing agent in the default pipeline. At review's `max-runs`th [run in a row](#runs-in-a-row), the task becomes `codeman:blocked` instead. |
+| `decisions` | `codeman:awaiting-decision` | Adds the new decisions after the plan's. When they are answered, the `decisions` entry runs, with review's report if review asked them. |
+| `partial`, or out of [time](../runs/agent.md#time-limit) or budget | The same stage | Runs the stage again. At `max-runs` [runs in a row](#runs-in-a-row), the task becomes `codeman:blocked` instead. |
 | `partial` from review | `codeman:reviewing` | Keeps review's summary as the notes of its next run, which starts from what it checked. It counts as a run in a row, like any `partial`. |
 | `awaiting-workflow` | `codeman:awaiting-workflow` | Waits for the workflows' runs. When they are still staged, the stage records the wait and the route goes on ([on-demand workflows](../runs/changes.md#on-demand-workflows)). A workflow that is neither on the branch nor staged blocks the task. |
 | `blocked`, or an invalid result | `codeman:blocked` | Gives the reason. `/codeman continue <guidance>` tries the stage again, and so does accepting the task's staged workflows. |
 
 When the agent reported `blocked`, the run comment also suggests `/codeman replan`. A request the plan does not cover, such as a `fix` that widens the task's scope, needs a revised plan.
 
-### Runs in a row and review rounds
+<a id="runs-in-a-row-and-review-rounds"></a>
 
-Two counters stop a task that does not converge. Both are bounded by `max-runs`, the same way: the `max-runs`th in a row blocks the task.
+### Runs in a row
 
-| | Runs in a row | Review rounds |
-| --- | --- | --- |
-| Counts | Each run of the same stage that ends unfinished (`partial` or out of time), from 1. A run that reports `awaiting-workflow` does not count. | Each `changes` from review |
-| Blocks the task | When the `max-runs`th run in a row ends unfinished: with `max-runs: 3`, the third | At the `max-runs`th `changes` in a row: with `max-runs: 3`, the third |
-| Starts over | When another stage runs, or a `fix` or `continue` request resumes the task | When review passes, and in the runs that carry out a `fix` or `continue` request |
+Each node counts its runs that did not finish it, in its task record, to stop a task that does not converge. The `max-runs`th in a row blocks the task: with `max-runs: 3`, the third.
 
-After either counter blocks a task, `/codeman continue <guidance>` grants `max-runs` more.
+| | A node's runs in a row |
+| --- | --- |
+| Counts | Each run that ends unfinished (`partial` or out of time), from 1, and each `changes` from review, a [review round](../glossary.md#review-round). A run that reports `awaiting-workflow` does not count. |
+| Starts over | When the node finishes (`done`, `skipped`, `decisions`); every node's, when review passes, and in the runs that carry out a `fix` or `continue` request |
+
+After a count blocks a task, `/codeman continue <guidance>` grants `max-runs` more. Before the pipeline, review's rounds and its unfinished runs were two counts; now they are one.
 
 ### The pull request
 
@@ -193,7 +195,7 @@ After the pull request is open, maintainers ask for changes in either of these w
 - a review that requests changes; its text is the request;
 - `/codeman fix <what to change>` in a comment on the pull request or the issue, or in a review's text.
 
-The routing agent chooses the routed stages that carry out the request.
+The node whose entry lists `fix` carries out the request: in the default pipeline, the routing agent chooses the routed stages that do.
 
 - Each of them gets the requests and every maintainer review since the last run that handled reviews, with the line comments and their file and line.
 - They push to the same branch.

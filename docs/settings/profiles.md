@@ -31,7 +31,7 @@ A profile's [conditions](../glossary.md#profile-condition) sit at its first leve
 
 | Condition | Holds when | Without it |
 | --- | --- | --- |
-| `stages` | The run's [stage](../tasks/stages.md) is one of the list: `plan` (planning), `route` (routing), `web`, `design`, `code`, `test` or `review` | Every stage |
+| `stages` | The run's [stage](../tasks/stages.md) is one of the list: `plan` (planning), `route` (routing), `web`, `design`, `code`, `test` or `review`. Each is a [node](../tasks/pipeline.md#nodes) of the pipeline, named by its stage, so a profile serves a node by its stage's name | Every stage |
 | `tasks` | The batch's count is exactly this, from 1 to 10 | Any count |
 | `min-tasks` | The batch's count is at least this, from 1 to 10 | No lower bound |
 | `max-tasks` | The batch's count is at most this, from 1 to 10 | No upper bound |

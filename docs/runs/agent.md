@@ -48,7 +48,7 @@ flowchart LR
 
 ### What the runner needs
 
-The `agent` job runs on the `runner` input of Codeman's `task.yml`, `ubuntu-26.04` by default; the jobs that hold keys always run on `ubuntu-26.04`. A pipeline may name another label, such as `ubuntu-26.04-arm` or a self-hosted runner's. The job's first Codeman step, `check-runner`, checks that the runner can hold the jail, and fails at once, naming each prerequisite it lacks ([`src/steps/runner.ts`](../../src/steps/runner.ts)):
+The `agent` job runs on the `runner` input of its node, which Codeman's `stage.yml` takes, `ubuntu-26.04` by default; the jobs that hold keys always run on `ubuntu-26.04`. A pipeline may name another label, such as `ubuntu-26.04-arm` or a self-hosted runner's. The job's first Codeman step, `check-runner`, checks that the runner can hold the jail, and fails at once, naming each prerequisite it lacks ([`src/steps/runner.ts`](../../src/steps/runner.ts)):
 
 | The jail needs | Why |
 | --- | --- |
@@ -62,7 +62,7 @@ The `agent` job runs on the `runner` input of Codeman's `task.yml`, `ubuntu-26.0
 
 ### The repository's setup action
 
-When the agent needs tools the runner image lacks, the pipeline names a composite action of the repository's own in the `setup` input of `task.yml`, such as `.github/actions/codeman-setup`. The `agent` job then, before Codeman's agent step:
+When the agent needs tools the runner image lacks, the pipeline names a composite action of the repository's own in the `setup` input of the nodes that need it, such as `.github/actions/codeman-setup`. The `agent` job then, before Codeman's agent step:
 
 1. checks the action's folder out from the run's commit, which is the default branch's, never from the task branch, with a sparse checkout;
 2. copies it to `.codeman/setup`, and runs it with `uses: ./.codeman/setup`;

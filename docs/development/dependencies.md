@@ -152,11 +152,11 @@ Pinned to full commit SHAs. The e2e workflow, [`.github/workflows/e2e.yml`](../.
 
 | Action | Version | Used in |
 | --- | --- | --- |
-| `actions/checkout` | v7.0.1 | CI, the e2e workflow's suite and pod check, Codeman's `select.yml` and `task.yml` (the repository in `agent`, and Codeman at its workflow's commit in each job that runs it) |
+| `actions/checkout` | v7.0.1 | CI, the e2e workflow's suite and pod check, Codeman's `select.yml` and `stage.yml` (the repository in `agent`, and Codeman at its workflow's commit in each job that runs it) |
 | `actions/setup-node` | v7.0.0 | CI, the e2e workflow's suite and pod check |
-| `actions/create-github-app-token` | v3.2.0 | Codeman's `select.yml` and `task.yml` |
+| `actions/create-github-app-token` | v3.2.0 | Codeman's `select.yml` and `stage.yml` |
 | `actions/upload-artifact` | v7.0.1 | The e2e workflow's suite, on a failure; Codeman's `select.yml`. Never in the pod check, which uploads nothing |
-| `actions/download-artifact` | v8.0.1 | Codeman's `task.yml` |
+| `actions/download-artifact` | v8.0.1 | Codeman's `select.yml` (`settle`) and `stage.yml` |
 
 ## External services
 

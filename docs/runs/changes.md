@@ -82,7 +82,7 @@ CLAUDE.md
 
 - They protect the harness's configuration and agent instructions. Agent instructions are protected because later runs would follow a changed version before anyone reviewed it.
 - When the repository's file stops protecting one of those paths, `select` warns in the run's summary.
-- The folder of the repository's [setup action](agent.md#the-repositorys-setup-action), the `setup` input of the pipeline's call to `task.yml`, is always protected, whatever this file says: it runs outside the sandbox.
+- The folder of the repository's [setup action](agent.md#the-repositorys-setup-action), the `setup` input of a node of the pipeline, is always protected, whatever this file says: it runs outside the sandbox.
 - The proposed rules protect all of `.github/`. To let the agent write workflows while keeping the rest of `.github/` protected, use `/.github/**`, `!/.github/workflows/` and `!/.github/workflows/**`.
 
 > [!NOTE]
