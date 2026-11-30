@@ -69,7 +69,8 @@ None open: the umbrella plan answers them. The choices below are implementation 
   - A node that stops before its own logic runs, as without a key, keeps its leg in the record, so `/codeman continue` resumes it there.
   - `select` writes the refusal of a pipeline, or of an older record, on the panel once, and keeps an older record's hidden block, so the comments it had handled stay handled.
   - The e2e `push` action pins `<codeman-commit-sha>` in the files it pushes, so a scenario can install a pipeline of its own.
-- Step 8: the suite runs on GitHub Actions. Locally, `pipeline/invalid-refused` is the one scenario tried; see the report.
+- Step 6, locally on 2026-11-30: `pipeline/invalid-refused` and `pipeline/without-route` pass in the simulator. The first try of `invalid-refused` showed that GitHub refuses at a run's start a node that calls a missing workflow, or grants its jobs less than they ask for, before `select` runs: the scenario now breaks only Codeman's own rules, and `docs/tasks/pipeline.md` says which checks are GitHub's. Each node run brings several label and comment runs, so `without-route` allows 40 runs in its chain.
+- Step 8: the full suite runs on GitHub Actions.
 
 ## Out of scope
 

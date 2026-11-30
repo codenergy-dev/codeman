@@ -94,7 +94,7 @@ actions:
   - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
   # The plan has no decisions: its run's next-run starts the next, which goes to code, then test
   # and review, one node per run; review's changes send the task back to code.
-  - run: { event: issues.labeled, max-runs: 10 }
+  - run: { event: issues.labeled, max-runs: 40 }
   - expect:
       issue: i1
       labels: [codeman:done]
