@@ -115,6 +115,9 @@ In this version, one node works per run: the resume point. Every other node is i
 | No node is review, a node other than the plan does not come before it, or a node of Codeman's comes after it | Review has the last word |
 | A node comes after no entry node | It would never work |
 
+> [!NOTE]
+> GitHub checks the called workflows when a run starts: a node that calls a file Codeman's commit does not have, such as `team.yml` today, or that grants a node's jobs less than they ask for, such as `id-token: write`, fails the whole run at its start, before `select` ([reusing workflow configurations](../web/github/reusing-workflow-configurations.md#access-and-permissions-for-nested-workflows)). The Actions tab shows the error, and no panel does. `select`'s checks cover what GitHub accepts.
+
 Codeman teaches the rest, and the maintainer answers for it:
 
 - Pin every `uses:` to a full commit SHA. `select` warns when `codeman.yml` calls a pipeline in another repository at a tag or a branch.

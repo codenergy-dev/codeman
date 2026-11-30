@@ -1,5 +1,6 @@
-# select refuses a pipeline it cannot run (docs/tasks/pipeline.md, what Codeman enforces): here a
-# node calls team.yml, reserved for a later version, and the review node is missing. select fails
+# select refuses a pipeline it cannot run (docs/tasks/pipeline.md, what Codeman enforces). GitHub
+# accepts this one: every node calls stage.yml, with its permissions and secrets. But no node lists
+# `changes` in its entry, and there is no review node, which must have the last word. select fails
 # before it picks anything: the errors name the file and line, in the run's log and on the task's
 # panel, and the task gets no state label. A later run writes the panel no second time.
 name: select refuses a pipeline it cannot run, and says why on the task's panel
@@ -24,7 +25,7 @@ actions:
       as: alice
       repo: acme/app
       branch: main
-      message: Try a team
+      message: Run Codeman without review
       files:
         .github/workflows/codeman-task.yml: |
           name: Codeman task
@@ -38,16 +39,32 @@ actions:
           jobs:
             plan:
               uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
               with:
                 task: ${{ inputs.task }}
                 stage: plan
                 entry: new replan
-            team:
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            code:
               needs: plan
-              uses: codenergy-dev/codeman/.github/workflows/team.yml@<codeman-commit-sha>
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
               with:
                 task: ${{ inputs.task }}
-                entry: decisions fix changes
+                stage: code
+                entry: decisions fix
+              secrets: *codeman
   - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
   - run: { event: issues.labeled }
   - expect:
@@ -55,7 +72,8 @@ actions:
       no-labels: [codeman:planning, codeman:blocked]
       comments:
         - { kind: status, contains: Codeman cannot run this repository's pipeline }
-        - { kind: status, contains: whose team nodes are not available yet }
+        - { kind: status, contains: "no node lists `changes` in its `entry`" }
+        - { kind: status, contains: no node is the review stage }
       fakes:
         github:
           runs: { where: { event: issues, conclusion: failure }, count: 1 }
