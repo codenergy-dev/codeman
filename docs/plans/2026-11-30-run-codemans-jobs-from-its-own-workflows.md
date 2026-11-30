@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-30T13:40:00-03:00
-updated_at: 2026-11-30T15:00:00-03:00
+updated_at: 2026-11-30T14:50:00-03:00
 commit: 2b99de7
 ---
 
@@ -84,8 +84,11 @@ Moving the jobs into Codeman's workflows (umbrella decision 1) takes two things 
 3. **Codeman's workflows.** `.github/workflows/select.yml` and `task.yml`, with the checks above. Done when every job keeps today's permissions, secrets, conditions and groups, and `src/templates.test.ts` checks them.
 4. **Thin templates.** `templates/codeman.yml` and `codeman-task.yml`, template version 6, `select`'s new task fields, `CODEMAN_COMMIT_SHA` gone from the code. Done when `npm test`, `npm run lint` and `npm run typecheck` pass, and `dist/` is rebuilt.
 5. **e2e.** The simulator, the world, the fake Google and the act driver run the new structure; their unit tests cover remote and nested calls, the `job` context and the condition. Done when `npm test` passes and the plan-only happy path passes locally.
+   - 2026-11-30: `npm test` passes. The local run of `happy-path/openrouter-plan-only` did not start: twice, building the runner's image waited for Docker Hub's metadata until stopped, before any scenario ran. The suite on GitHub Actions is the remaining check of this step.
 6. **Docs.** Runs and jobs, secrets, risks, setup, backend maintenance, upgrading (version 6), the development guide, the e2e docs, the glossary, the README and every other page that names `CODEMAN_COMMIT_SHA`. Done when no page names the variable but the upgrade entries, the risk that says it is gone, and older plans.
-7. **Complete.** Set this plan `completed`.
+7. **Complete.** Set this plan `completed`, once the e2e suite passed on GitHub Actions (step 5).
+
+Steps 1 to 4 and 6 are done (`5e73d25`, `4bfb317`, `23ab2db`).
 
 ## Out of scope
 
