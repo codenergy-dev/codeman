@@ -360,6 +360,22 @@ export class GitHubPlatform implements Platform {
     }
   }
 
+  async readPublicFile(
+    owner: string,
+    name: string,
+    ref: string,
+    path: string,
+  ): Promise<string | undefined> {
+    try {
+      const { data } = await this.#octokit.rest.repos.getContent({ owner, repo: name, path, ref });
+      if (Array.isArray(data) || data.type !== "file") return undefined;
+      return Buffer.from(data.content, "base64").toString("utf8");
+    } catch (error) {
+      if (status(error) === 404 || status(error) === 403) return undefined;
+      throw error;
+    }
+  }
+
   async filesUnder(ref: string, prefix: string): Promise<Map<string, TreeFile>> {
     const { data } = await this.#octokit.rest.git.getTree({
       ...this.#scope,

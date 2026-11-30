@@ -7,7 +7,7 @@ import { claimsOf, endClaim } from "../claims.ts";
 import type { Change, Manifest } from "../collect.ts";
 import { GITHUB } from "../platform/github/conventions.ts";
 import { stagePrompt } from "../prompt.ts";
-import { decodeStatus, encodeStatus, isStatusComment } from "../record.ts";
+import { decodeStatus, encodeStatus, handoffOf, isStatusComment, routeOf } from "../record.ts";
 import { parseSettings, servedCounts } from "../settings.ts";
 import { ROUTED_STAGES, type RoutedStage } from "../stages.ts";
 import { isRunComment } from "../status.ts";
@@ -261,7 +261,7 @@ test("plans, records answers, and works through the stages on a platform unlike 
   );
   assert.equal(revised?.spending?.rows.length, 5, "the earlier rows, and the replan's");
   assert.equal(revised?.pullRequest, 1001);
-  assert.equal(revised?.stage, undefined, "the stages start over");
+  assert.equal(revised?.next, undefined, "the stages start over");
   assert.deepEqual(stateLabels(platform, issue), ["codeman:awaiting-decision"]);
   const replanned = platform.botComments(issue).find((body) => body.includes("codeman:status"));
   assert.ok(!replanned?.includes("Runs without a row"), "every run keeps its row");
@@ -340,7 +340,7 @@ test("the routing agent chooses the stages, and review has the last word", async
   assert.equal(platform.changeRequests.get(1001)?.draft, false);
   assert.equal(platform.file(branch, ".codemanignore")?.includes("AGENTS.md"), true);
   assert.equal(platform.changeRequestComments.get(1001)?.length, 1, "review's report");
-  assert.equal(record(platform, issue)?.route, undefined);
+  assert.equal(routeOf(record(platform, issue)), undefined);
 
   // A fix goes to the router, and the stages it chooses read the request.
   platform.say(issue, "alice", "/codeman fix Rename the limiter.");
@@ -386,9 +386,10 @@ test("the routing agent chooses the stages, and review has the last word", async
     /could not use the routing agent's result, so the stages run in their fixed order: code, test, review\./,
   );
   assert.deepEqual(
-    record(platform, issue)?.route?.stages.map((step) => step.stage),
+    routeOf(record(platform, issue))?.stages.map((step) => step.stage),
     ["code", "test", "review"],
   );
+  assert.deepEqual(record(platform, issue)?.next, ["code", "test", "review"]);
 });
 
 test("a route of review alone lets review decide that nothing was needed", async () => {
@@ -409,7 +410,7 @@ test("a route of review alone lets review decide that nothing was needed", async
   assert.match(platform.botComments(issue).at(-1) ?? "", /The limiter already exists\./);
 });
 
-test("a task the router blocked before review always ran routes again on continue", async () => {
+test("a task blocked at its route routes again on continue", async () => {
   const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
   const { issue } = await plannedTask(platform);
   const panel = platform.comments.get(issue)?.find((comment) => isStatusComment(comment.body));
@@ -417,7 +418,11 @@ test("a task the router blocked before review always ran routes again on continu
   assert.ok(panel && before);
   panel.body = panel.body.replace(
     /<!-- codeman:status [A-Za-z0-9_-]* -->/,
-    encodeStatus({ ...before, route: { stages: [], skipped: [] } }),
+    encodeStatus({
+      ...before,
+      next: ["route", "web", "design", "code", "test", "review"],
+      nodes: { ...before.nodes, route: { status: "blocked", runs: 1 } },
+    }),
   );
   await platform.setState(issue, [], "blocked");
 
@@ -731,11 +736,11 @@ test("review's partial keeps the task in review, and the next review run gets it
   const comment = platform.botComments(issue).at(-1) ?? "";
   assert.match(comment, /Review did not finish/);
   assert.match(comment, /Checked the limiter; its tests are left to check\./);
-  assert.deepEqual(record(platform, issue)?.handoff, {
+  assert.deepEqual(handoffOf(record(platform, issue)), {
     stage: "review",
     text: "Checked the limiter; its tests are left to check.",
   });
-  assert.equal(record(platform, issue)?.runs, 1, "an unfinished run of the stage");
+  assert.equal(record(platform, issue)?.nodes?.review?.runs, 1, "an unfinished run of the node");
 
   const runtime = await selectStep(platform);
   assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "review"]);
@@ -789,7 +794,7 @@ test("max-runs blocks a stage at its max-runs-th unfinished run, and review at i
   agentResult({}, { status: "changes", summary: "Report.", reason: "Name the unit." });
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
-  assert.equal(record(platform, issue)?.reviewRounds, 1);
+  assert.equal(record(platform, issue)?.nodes?.review?.runs, 1, "review's rounds are its runs");
 
   // Its second changes in a row blocks the task.
   await routeStep(platform, ["review"]);
@@ -798,7 +803,7 @@ test("max-runs blocks a stage at its max-runs-th unfinished run, and review at i
   agentResult({}, { status: "changes", summary: "Report.", reason: "Name the unit." });
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
-  assert.equal(record(platform, issue)?.reviewRounds, 2);
+  assert.equal(record(platform, issue)?.nodes?.review?.runs, 2);
   assert.match(
     platform.botComments(issue).at(-1) ?? "",
     /Review asked for changes 2 times in a row \(`max-runs` is 2\)/,
@@ -814,7 +819,7 @@ test("continue after review blocks for its rounds gives review a fresh count", a
   assert.ok(panel && before);
   panel.body = panel.body.replace(
     /<!-- codeman:status [A-Za-z0-9_-]* -->/,
-    encodeStatus({ ...before, reviewRounds: 2 }),
+    encodeStatus({ ...before, nodes: { ...before.nodes, review: { status: "changes", runs: 2 } } }),
   );
 
   let runtime = await selectStep(platform);
@@ -830,7 +835,7 @@ test("continue after review blocks for its rounds gives review a fresh count", a
   agentResult({}, { status: "changes", summary: "Report.", reason: "Name the unit." });
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
-  assert.equal(record(platform, issue)?.reviewRounds, 1);
+  assert.equal(record(platform, issue)?.nodes?.review?.runs, 1);
 });
 
 test("the web stage commits only valid pages under docs/web/, and the panel lists old ones", async () => {
@@ -1194,7 +1199,7 @@ test("select resolves a task's commands, a manual run's inputs, the file, then t
   });
   await assert.rejects(select(fakeServices(platform, malformed)), {
     message:
-      "the `settings` input (organization variable CODEMAN_SETTINGS), line 2: the value of `gpu` is not a plain value.",
+      "the `settings` input (organization variable CODEMAN_SETTINGS), line 2: `gpu` must be a GPU type, such as `NVIDIA RTX A6000`.",
   });
 });
 
@@ -1803,7 +1808,7 @@ test("parallel tasks: a task's next-run starts another run only when the task mo
   platform.say(asked, "alice", "/codeman decide 1 b");
   const refused = platform.openIssue("alice", "Add a cache", "Cache responses.");
   const run = await selectStep(platform);
-  const tasks = JSON.parse(run.outputs.tasks ?? "") as Record<string, string>[];
+  const tasks = allPicked(run);
   assert.deepEqual(
     tasks.map((task) => [task.number, task.action, task["needs-agent"]]),
     [
@@ -1929,10 +1934,20 @@ function readyTasks(platform: FakePlatform, count: number): number[] {
   );
 }
 
+/**
+ * Every task a run picked: those it settles, recording answers or accepting workflows, then
+ * those a node of the pipeline works on.
+ */
+function allPicked(runtime: FakeRuntime): Record<string, string>[] {
+  return [
+    ...(JSON.parse(runtime.outputs.settle ?? "[]") as Record<string, string>[]),
+    ...(JSON.parse(runtime.outputs.tasks ?? "[]") as Record<string, string>[]),
+  ];
+}
+
 /** Each picked task's number, action and profile. */
 function pickedTasks(runtime: FakeRuntime): [string, string, string][] {
-  const tasks = JSON.parse(runtime.outputs.tasks ?? "[]") as Record<string, string>[];
-  return tasks.map((task) => [
+  return allPicked(runtime).map((task) => [
     task.number ?? "",
     task.action ?? "",
     JSON.parse(task.inference ?? "{}").profile ?? "",

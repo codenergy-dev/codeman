@@ -1,4 +1,4 @@
-import { isStage, STAGES, type Stage } from "./stages.ts";
+import { isRoutedStage, isStage, type RoutedStage, STAGES, type Stage } from "./stages.ts";
 import { parseYaml, type YamlEntry, type YamlMap, type YamlNode } from "./yaml.ts";
 
 /**
@@ -403,4 +403,9 @@ function escapeRegExp(text: string): string {
 
 function fail<T>(error: string): Read<T> {
   return { ok: false, errors: [error] };
+}
+
+/** The routed nodes a route chooses among: those after it in its leg, in order. */
+export function routeChoices(leg: readonly Stage[]): RoutedStage[] {
+  return leg.slice(1).filter(isRoutedStage);
 }

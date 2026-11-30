@@ -211,6 +211,11 @@ export const en: Messages = {
     `Waiting for ${profile === undefined ? "the top-level settings" : `profile \`${profile}\``}: ${instances === 1 ? "its one instance is" : `its ${instances} instances are`} busy, as many as its \`concurrency\` allows.${othersCannot(others)} Codeman checks again at every run.`,
   waitingForRoom: (profile, until, others = 0) =>
     `Waiting for ${profile === undefined ? "the top-level settings" : `profile \`${profile}\``}: its provider had no room for a pod, so Codeman tries it again from ${en.dateTime(until)}.${othersCannot(others)} Codeman checks again at every run.`,
+  olderRecord:
+    "This task's record is from an older version of Codeman, which this one does not read. Comment `/codeman replan` to plan it again, or remove its state label to start over.",
+  pipelineInvalid: (errors) =>
+    `Codeman cannot run this repository's pipeline, \`codeman-task.yml\`. Fix it on the default branch, and the next run goes on:\n\n${errors.map((error) => `- ${error.replace(/\s+/g, " ")}`).join("\n")}`,
+
   noSettingsForStage: (stage) =>
     `No settings apply to the ${STAGES[stage]} stage: no profile serves it with any number of tasks, and the top-level settings have no \`model\`. Add the stage to a profile, or a top-level \`model\`, in \`.codeman/settings.yml\` or the organization's settings.`,
 

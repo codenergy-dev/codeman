@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { actionCommit } from "../action.ts";
+import { actionCommit, TEMPLATE_VERSION } from "../action.ts";
 import { type FormedBatch, keySeats, type Skipped, type Waiting } from "../batches.ts";
 import { type Dispatch, exchange, handshake, type OwnTask, type Started } from "../board.ts";
 import { reservationMs } from "../budget.ts";
@@ -9,7 +9,17 @@ import { descriptionCommands } from "../commands.ts";
 import { type Messages, messages, taskLanguage } from "../i18n/index.ts";
 import { inferenceChoice } from "../inference/index.ts";
 import { PodRegistry } from "../inference/registry.ts";
-import type { WorkflowConventions } from "../platform/conventions.ts";
+import {
+  type Flow,
+  legOf,
+  type PipelineCall,
+  pipelineCall,
+  type Read,
+  readPipeline,
+  type Trigger,
+} from "../pipeline.ts";
+import type { Conventions, WorkflowConventions } from "../platform/conventions.ts";
+import type { Platform } from "../platform/platform.ts";
 import type { CiRun, Comment, Review, ReviewComment } from "../platform/types.ts";
 import { IGNORE_FILE, unprotected } from "../policy.ts";
 import { declaredPool, type Pool } from "../pool.ts";
@@ -19,6 +29,8 @@ import {
   type CommandSource,
   type Handled,
   pendingDecisions,
+  routeOf,
+  statusMarker,
   type TaskRecord,
 } from "../record.ts";
 import type { Runtime } from "../runtime/runtime.ts";
@@ -45,7 +57,13 @@ import {
   tasksPerRun,
   type WarmPods,
 } from "../settings.ts";
-import { ROUTED_STAGE_STATE, type RoutedStage, routedStageOfState, type Stage } from "../stages.ts";
+import {
+  isRoutedStage,
+  type RoutedStage,
+  routedStageOfState,
+  type Stage,
+  stageState,
+} from "../stages.ts";
 import { type State, stateOf } from "../state.ts";
 import { decisionsUrl, renderRefused, renderStatus, reportUrl } from "../status.ts";
 import { ledgerRunId, repositoryName } from "../store/layout.ts";
@@ -64,6 +82,7 @@ import {
   type Pending,
   pendingWork,
   type Request,
+  type RouteTrigger,
   replanRequests,
   resumeRequests,
   reviewCommands,
@@ -75,7 +94,7 @@ import {
   taskSettings,
   toTask,
 } from "../tasks.ts";
-import { oneLine, slugify } from "../text.ts";
+import { oneLine, safeInline, slugify } from "../text.ts";
 import { taskFile } from "./common.ts";
 
 /**
@@ -149,6 +168,10 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
   if (!fileSettings.ok) throw new Error(fileSettings.error);
   const ignore = (await repo.readFile(defaultBranch, IGNORE_FILE)) ?? null;
   await warnUnprotected(runtime, conventions.workflows, ignore);
+  // The pipeline, from the default branch too: how each task's nodes run (decision 5 of the plan
+  // to declare the task pipeline).
+  const pipeline = await readTaskPipeline(repo, conventions, defaultBranch, actionCommit());
+  for (const warning of pipeline.ok ? pipeline.warnings : []) runtime.warning(warning);
 
   const tasks = (await repo.listOptedIn()).map(toTask).filter((task) => task.kind === "issue");
   runtime.info(`Found ${tasks.length} open issue(s) labeled "codeman".`);
@@ -182,13 +205,12 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     return loaded;
   };
   const newCommands = (talk: Conversation, reviews: readonly TaskReview[]): CommandSource[] => {
-    const record = talk.status?.record;
-    if (!record) return [];
+    // A record of an older version still says which comments were handled.
+    const handled =
+      talk.status?.record?.processedCommentId ?? talk.status?.older?.processedCommentId;
+    if (handled === undefined) return [];
     return [
-      ...commandsAfter(
-        authorizedComments(talk.comments, talk.maintainers),
-        record.processedCommentId,
-      ),
+      ...commandsAfter(authorizedComments(talk.comments, talk.maintainers), handled),
       ...reviewCommands(reviews),
     ];
   };
@@ -211,6 +233,33 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     }
   };
 
+  /**
+   * Says on a task's panel that its record is from an older version, once, keeping that record's
+   * hidden block, which still says which comments were handled.
+   */
+  const refuseOlder = async (task: Task, talk: Conversation): Promise<void> => {
+    const t = messages(taskLanguage(languageOf(talk), undefined));
+    const marker = talk.status ? statusMarker(talk.status.body) : undefined;
+    if (!talk.status || !marker || talk.status.body.includes(t.olderRecord)) return;
+    const body = renderStatus({
+      t,
+      conventions,
+      state: fromStateOf(task.labels),
+      record: undefined,
+      model: "",
+      runUrl: runtime.run.url,
+      message: t.olderRecord,
+    });
+    const kept = body.replace(statusMarker(body) ?? "", marker);
+    await repo.upsertComment(task.number, talk.status.id, kept);
+  };
+  /** The language of a task's conversation, from its settings, before a run resolves them. */
+  const languageOf = (talk: Conversation): string =>
+    taskSettings(authorizedComments(talk.comments, talk.maintainers)).language ??
+    fileSettings.value.language ??
+    shared.value.language ??
+    "auto";
+
   // Finished runs of the workflows each waiting task asked for.
   const workflowRuns = new Map<number, CiRun[]>();
 
@@ -231,6 +280,19 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     if (result.state !== "new" && result.state !== "planning") {
       const talk = await conversation(task.number);
       const record = talk.status?.record;
+      // A record from before the pipeline is not read (decision 6 of the plan to declare the
+      // task pipeline): a replan starts a new one; else the task waits for a maintainer.
+      if (talk.status?.older) {
+        const replanned = newCommands(talk, []).some(({ command }) => command.kind === "replan");
+        if (!replanned) {
+          runtime.warning(
+            `${line}: its record is from an older version of Codeman, which this one does not read. Replan it with /codeman replan, or remove its state label to start over.`,
+          );
+          await refuseOlder(task, talk);
+          continue;
+        }
+        candidate.pending = "replan";
+      }
       if (record) {
         const reviews = authorizedReviews(
           talk.reviews,
@@ -284,6 +346,36 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     throw new Error(resolved.error);
   };
 
+  /** Says on a task's panel why the pipeline cannot run, when the panel does not say so yet. */
+  const refusePipeline = async (task: Task, errors: readonly string[]): Promise<void> => {
+    const talk = await conversation(task.number);
+    const record = talk.status?.record;
+    const t = messages(taskLanguage(languageOf(talk), record?.language));
+    // The file's text is the maintainers', but kept inert: no mentions nor references.
+    const message = t.pipelineInvalid(
+      errors.map((error) => safeInline(error, conventions.markdown)),
+    );
+    if (talk.status?.body.includes(message)) return;
+    const body = renderStatus({
+      t,
+      conventions,
+      state: fromStateOf(task.labels),
+      record,
+      model: "",
+      runUrl: runtime.run.url,
+      message,
+      reportUrl: reportUrl(record, (id) => repo.commentUrl(task.url, id)),
+      decisionsUrl: decisionsUrl(record, (id) => repo.commentUrl(task.url, id)),
+    });
+    // A record of an older version keeps its hidden block.
+    const marker = talk.status?.older ? statusMarker(talk.status.body) : undefined;
+    await repo.upsertComment(
+      task.number,
+      talk.status?.id ?? null,
+      marker ? body.replace(statusMarker(body) ?? "", marker) : body,
+    );
+  };
+
   /** What a ready task would do: its action, its stage, and what serves it. */
   const describe = async (choice: { number: number; action: Action }): Promise<Work> => {
     const task = tasks.find((candidate) => candidate.number === choice.number);
@@ -305,21 +397,18 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     );
     const sources = newCommands(talk, reviews);
     const newRequests = choice.action === "implement" ? resumeRequests(sources) : [];
-    const route =
-      choice.action === "implement" ? routing(task.labels, record, newRequests) : undefined;
-    const action = route ? "route" : choice.action;
-    // Without a route, a stage goes on where the task was.
-    const stage: RoutedStage | undefined =
-      action !== "implement"
-        ? undefined
-        : (record?.stage ??
-          routedStageOfState(fromStateOf(task.labels)) ??
-          firstStage(task.labels));
+    // The node the task resumes at, in the pipeline: a trigger's entry, or where it stopped.
+    const resume = resumePoint(flow, choice.action, task.labels, record, newRequests);
+    const node = resume?.node;
+    const action: Action =
+      node === "plan" ? "plan" : node === "route" ? "route" : node ? "implement" : choice.action;
+    const stage: RoutedStage | undefined = node && isRoutedStage(node) ? node : undefined;
+    const route = node === "route" ? resume?.route : undefined;
     // Settings may also come from the description, which the agent reads without command lines.
     const description = descriptionCommands(task.body);
     const settled = resolveOwn(taskSettings(maintainerComments, description.commands));
     // The profile depends on the stage the agent works on, and on how many agents the run has.
-    const agentStage: Stage | undefined = action === "plan" || action === "route" ? action : stage;
+    const agentStage: Stage | undefined = node;
     const served = agentStage
       ? servedCounts([settled.own, ...inherited], agentStage)
       : { ok: true as const, value: [] };
@@ -339,6 +428,8 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       action,
       stage,
       agentStage,
+      leg: resume?.leg ?? [],
+      trigger: resume?.trigger,
       description,
       own: settled.own,
       rejected: settled.rejected,
@@ -349,6 +440,19 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     };
   };
 
+  // A pipeline Codeman cannot run stops the run before it picks anything, and says why on the
+  // panel of each task it would have started.
+  if (!pipeline.ok) {
+    for (const choice of chooseTasks(candidates, candidates.length)) {
+      const task = tasks.find((candidate) => candidate.number === choice.number);
+      if (task) await refusePipeline(task, pipeline.errors);
+    }
+    for (const error of pipeline.errors) runtime.error(error);
+    throw new Error(
+      `Codeman cannot run this repository's pipeline: ${pipeline.errors.length} problem(s), above.`,
+    );
+  }
+  const flow = pipeline.value;
   const ready: Work[] = [];
   for (const choice of chooseTasks(candidates, candidates.length)) {
     ready.push(await describe(choice));
@@ -464,14 +568,14 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     const { choice, task, talk, record, maintainerComments, reviewComments, reviews } = work;
     const { sources, newRequests, route, action, stage, description, pending } = work;
     // A new plan keeps the answers given so far and says what to change.
-    const replan = choice.action === "plan" ? replanRequests(sources) : [];
+    const replan = action === "plan" ? replanRequests(sources) : [];
     const settled =
-      choice.action === "plan" && record
+      action === "plan" && record
         ? applyCommands(record, sources).record.decisions.filter((decision) => decision.answer)
         : [];
     const resume = pending === "resume";
     // A route's stages read the requests its router handled, then any newer ones.
-    const window = action === "implement" ? record?.route?.requests : undefined;
+    const window = action === "implement" ? routeOf(record)?.requests : undefined;
     const windowReviews = window
       ? authorizedReviews(
           talk.reviews,
@@ -542,6 +646,9 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       workflowRuns: action === "implement" ? workflowRuns.get(task.number) : undefined,
       history: action === "implement" || route ? runHistory(talk.comments, bot) : undefined,
       stage,
+      flow,
+      leg: work.leg,
+      trigger: work.trigger,
       route,
       processed: handled(work),
       problems,
@@ -568,7 +675,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     const start = async (): Promise<void> => {
       if (needsAgent) {
         const t = messages(taskLanguage(settings.language, record?.language));
-        const state = stage ? ROUTED_STAGE_STATE[stage] : route ? "routing" : "planning";
+        const state = stageState(work.agentStage ?? "plan");
         await repo.setState(task.number, task.labels, state);
         context.statusCommentId = await repo.upsertComment(
           task.number,
@@ -599,7 +706,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       number: task.number,
       action,
       needsAgent,
-      stage: stage ?? (action === "plan" || action === "route" ? action : ""),
+      stage: work.agentStage ?? "",
       baseSha,
       model,
       settings,
@@ -648,11 +755,14 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     // `continue` needs a record; a task never planned goes on once its label is removed.
     const hint = record ? t.continueHint : t.removeLabelHint;
     const processed = handled(work);
-    const updated = record
+    // It resumes at this node once a maintainer says to go on.
+    const updated: TaskRecord | undefined = record
       ? {
           ...record,
           processedCommentId: Math.max(record.processedCommentId, processed.commentId),
           processedReviewId: Math.max(record.processedReviewId ?? 0, processed.reviewId),
+          next: work.leg,
+          trigger: work.trigger ?? record.trigger,
         }
       : undefined;
     runtime.warning(
@@ -743,14 +853,21 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
   const runOf = (one: Picked) => ledgerRunId(runtime.run.id, runtime.run.attempt, one.number);
   const commit = actionCommit();
   const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool, warmPods, commit));
-  // The jobs of each task, a leg of the run's matrix, take its outputs from this list.
-  runtime.output("tasks", JSON.stringify(outputs));
+  // The pipeline runs each task a node works on, a leg of the run's matrix each; select.yml's
+  // settle job records answers and accepts workflows, which are not nodes.
+  runtime.output("tasks", JSON.stringify(outputs.filter((_, index) => picked[index]?.needsAgent)));
+  runtime.output(
+    "settle",
+    JSON.stringify(outputs.filter((_, index) => !picked[index]?.needsAgent)),
+  );
   // The first task's, as one output each, and its context as `task.json`, for workflow files
   // from before parallel tasks.
   const [first] = outputs;
   const [firstPicked] = picked;
   if (first && firstPicked) {
-    for (const [name, value] of Object.entries(first)) runtime.output(name, value);
+    for (const [name, value] of Object.entries(first)) {
+      runtime.output(name, typeof value === "string" ? value : JSON.stringify(value));
+    }
     runtime.output("model", firstPicked.model);
     writeFileSync(taskFile(runtime), JSON.stringify(firstPicked.context, null, 2));
   }
@@ -788,8 +905,12 @@ interface Work {
   route: TaskContext["route"];
   action: Action;
   stage: RoutedStage | undefined;
-  /** The stage its agent works on; undefined for a run without an agent. */
+  /** The stage its agent works on, its node; undefined for a run without an agent. */
   agentStage: Stage | undefined;
+  /** Its node and the nodes after it in its leg. */
+  leg: Stage[];
+  /** The trigger that starts its leg in this run, if one does. */
+  trigger: Trigger | undefined;
   description: ReturnType<typeof descriptionCommands>;
   /** The settings its commands set, without those that do not fit. */
   own: PartialSettings;
@@ -857,7 +978,7 @@ function taskOutputs(
   pool: Pool,
   warmPods: WarmPods,
   commit: string | undefined,
-): Record<string, string> {
+): Record<string, string | Record<string, string>> {
   const choice = inferenceChoice(task.settings, task.record, {
     profile: task.profile,
     accounts: task.accounts,
@@ -886,44 +1007,90 @@ function taskOutputs(
     "agent-job-minutes": String(agentJobMinutes(task.settings)),
     // The run's document in the ledger, which the key jobs add to; none without an agent.
     "ledger-run": task.needsAgent ? run : "",
+    // The node that works in this run: the others pass, idle (docs/tasks/pipeline.md).
+    node: task.stage,
+    // Each node's recorded outputs, as JSON, by stage: an idle node's `result`.
+    results: Object.fromEntries(
+      Object.entries(task.record?.nodes ?? {}).map(([stage, node]) => [
+        stage,
+        JSON.stringify(node.outputs ?? {}),
+      ]),
+    ),
+    "template-version": String(TEMPLATE_VERSION),
   };
 }
 
+/** Where a task resumes in the pipeline, and the leg it works through from there. */
+export interface ResumePoint {
+  node: Stage;
+  leg: Stage[];
+  /** The trigger that starts the leg in this run; none when the task goes on where it was. */
+  trigger?: Trigger | undefined;
+  /** For the route: why it runs, and the first routed node of its fallback. */
+  route?: TaskContext["route"];
+}
+
 /**
- * Whether the routing agent runs instead of a routed stage, and why: after decisions are answered
- * (or a plan has none), which leaves the task ready; after a `fix` request, or review asking for
- * changes, which leaves it routing; and on `continue` after the router blocked the task, or after
- * the task was blocked between its plan and its first route. The
- * fallback is the first routed stage of the fixed order, for when its result cannot be used.
+ * The node a task resumes at (docs/tasks/pipeline.md, the resume point):
+ * - a new task, or `/codeman replan`, at the plan's entry;
+ * - a `/codeman fix`, or a review requesting changes, at the `fix` entry;
+ * - a ready task, whose decisions are answered or which had none, at the `decisions` entry;
+ * - otherwise where it stopped, or the next node to work, as its record says: review's own
+ *   changes left it at the `changes` entry;
+ * - with nothing next, as when it is done or was blocked before any leg, at `decisions`.
+ * Undefined for recording answers and accepting workflows, which are not nodes.
  */
-export function routing(
+export function resumePoint(
+  flow: Flow,
+  action: Action,
   labels: readonly string[],
   record: TaskRecord | undefined,
   requests: readonly Request[],
-): TaskContext["route"] {
+): ResumePoint | undefined {
+  if (action === "record" || action === "accept") return undefined;
+  if (action === "plan") {
+    const trigger: Trigger = record ? "replan" : "new";
+    return { node: flow.entries[trigger], leg: [flow.entries[trigger]], trigger };
+  }
   const state = fromStateOf(labels);
-  if (requests.some((request) => request.kind === "fix")) {
-    return { trigger: "fix", fallback: "code" };
-  }
-  if (record?.route?.stages.length === 0) {
-    return { trigger: "continue", fallback: record.stage ?? "design" };
-  }
-  // Blocked after its plan, before any route, as when no settings served routing: route it.
-  if (state === "blocked" && record && !record.stage && !record.route) {
-    return { trigger: "continue", fallback: "design" };
-  }
-  if (state === "routing" && record?.handoff?.stage === "review") {
-    return { trigger: "changes", fallback: "code" };
-  }
-  if (state === "ready" || state === "routing") {
-    return { trigger: "decisions", fallback: record?.stage ?? "design" };
-  }
-  return undefined;
+  // The record's next nodes that the pipeline still has.
+  const next = (record?.next ?? []).filter((stage) => flow.order.includes(stage));
+  const stopped = routedStageOfState(state);
+  let trigger: Trigger | undefined;
+  let leg: Stage[] | undefined;
+  if (requests.some((request) => request.kind === "fix")) trigger = "fix";
+  else if (state === "ready") trigger = "decisions";
+  else if (next.length > 0) leg = next;
+  else if (stopped && flow.order.includes(stopped)) leg = flowFrom(flow, stopped);
+  else trigger = "decisions";
+  if (trigger) leg = legOf(flow, trigger);
+  const [node] = leg ?? [];
+  if (!node || !leg) return undefined;
+  const why: Trigger | undefined = trigger ?? record?.trigger;
+  const routeTrigger: RouteTrigger =
+    !trigger && requests.some((request) => request.kind === "continue")
+      ? "continue"
+      : why === "fix" || why === "changes"
+        ? why
+        : "decisions";
+  return {
+    node,
+    leg,
+    trigger,
+    ...(node === "route"
+      ? {
+          route: {
+            trigger: routeTrigger,
+            fallback: routeTrigger === "fix" || routeTrigger === "changes" ? "code" : "design",
+          },
+        }
+      : {}),
+  };
 }
 
-/** Where work starts without a recorded stage: design, or code once a task was done. */
-function firstStage(labels: readonly string[]): RoutedStage {
-  return fromStateOf(labels) === "done" ? "code" : "design";
+/** The leg from a node of the pipeline. */
+function flowFrom(flow: Flow, from: Stage): Stage[] {
+  return [from, ...(flow.after[from] ?? [])];
 }
 
 function fromStateOf(labels: readonly string[]): State | "new" {
@@ -948,6 +1115,42 @@ function startMessage(t: Messages, task: TaskContext): string {
     return task.resume ? t.startContinue : t.startStage(task.stage ?? "code");
   }
   return t.startPlan(task.replan.length > 0);
+}
+
+/**
+ * The repository's pipeline: the workflow its `codeman.yml` calls for each task, on the default
+ * branch, or in another repository at the ref it pins, read and checked.
+ */
+async function readTaskPipeline(
+  repo: Platform,
+  conventions: Conventions,
+  defaultBranch: string,
+  commit: string | undefined,
+): Promise<Read<Flow>> {
+  const file = `${conventions.workflows.dir}codeman.yml`;
+  const text = await repo.readFile(defaultBranch, file);
+  if (text === undefined) {
+    return { ok: false, errors: [`${file} is not on the default branch, ${defaultBranch}.`] };
+  }
+  const call = pipelineCall(text, file, conventions.workflows.dir);
+  if (!call.ok) return call;
+  const where: PipelineCall = call.value;
+  const name =
+    where.kind === "local" ? where.path : `${where.owner}/${where.repo}/${where.path}@${where.ref}`;
+  const source =
+    where.kind === "local"
+      ? await repo.readFile(defaultBranch, where.path)
+      : await repo.readPublicFile(where.owner, where.repo, where.ref, where.path);
+  if (source === undefined) {
+    return {
+      ok: false,
+      errors: [
+        `${file}, line ${where.line}: the pipeline ${name} cannot be read${where.kind === "remote" ? ": its repository must be public, and have the file at that ref" : ` on ${defaultBranch}`}.`,
+      ],
+    };
+  }
+  const read = readPipeline(source, name, commit);
+  return read.ok ? { ...read, warnings: [...call.warnings, ...read.warnings] } : read;
 }
 
 /** Settings given as workflow inputs. Empty inputs fall back to the settings file. */

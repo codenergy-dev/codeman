@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { COMMIT_PLACEHOLDER } from "../action.ts";
 import type { ProviderAccounts } from "../inference/budget.ts";
 import type { InferenceProvider } from "../inference/provider.ts";
 import { Ledger } from "../ledger.ts";
@@ -81,6 +83,29 @@ interface StoredChangeRequest extends ChangeRequest {
 }
 
 /** An in-memory platform with one repository. Comment and review IDs grow across it. */
+/** The commit of Codeman that the fake repositories' pipelines pin. */
+export const FAKE_CODEMAN_COMMIT = "c0de0000000000000000000000000000000000c0";
+
+/**
+ * The templates as a repository of this platform has them: in its workflow directory, with
+ * Codeman's commit pinned.
+ */
+export function pipelineFiles(
+  dir = FAKE_CONVENTIONS.workflows.dir,
+  commit = FAKE_CODEMAN_COMMIT,
+): Record<string, string> {
+  const read = (name: string) =>
+    readFileSync(new URL(`../../templates/${name}`, import.meta.url), "utf8")
+      .replaceAll(COMMIT_PLACEHOLDER, commit)
+      .replaceAll("./.github/workflows/", `./${dir}`);
+  return {
+    [`${dir}codeman.yml`]: read("codeman.yml"),
+    [`${dir}codeman-task.yml`]: read("codeman-task.yml"),
+  };
+}
+
+const PIPELINE_FILES = pipelineFiles();
+
 export class FakePlatform implements Platform {
   readonly repository: RepositoryRef;
   readonly issues = new Map<number, Issue>();
@@ -95,16 +120,23 @@ export class FakePlatform implements Platform {
   readonly blobs = new Map<string, Buffer>();
   readonly bot: User = { login: "codeman-bot", bot: true };
   readonly defaultBranchName = "main";
+  /** Files of other repositories, public, as `owner/name@ref:path`. */
+  readonly publicFiles = new Map<string, string>();
   #nextId = 1;
   #nextChangeRequest = 1001;
   #clock = Date.parse("2026-10-01T12:00:00Z");
 
+  /**
+   * A repository whose default branch has `files`, and the default pipeline unless `files` has a
+   * `codeman.yml` of its own.
+   */
   constructor(
     files: Record<string, string> = {},
     repository: RepositoryRef = { owner: "o", name: "r" },
   ) {
     this.repository = repository;
-    const sha = this.#store(undefined, "Initial commit", new Map(), files);
+    const pipeline = `${FAKE_CONVENTIONS.workflows.dir}codeman.yml` in files ? {} : PIPELINE_FILES;
+    const sha = this.#store(undefined, "Initial commit", new Map(), { ...pipeline, ...files });
     this.branches.set(this.defaultBranchName, sha);
   }
 
@@ -283,6 +315,15 @@ export class FakePlatform implements Platform {
   async readFile(ref: string, path: string): Promise<string | undefined> {
     const file = this.#commit(ref)?.files.get(path);
     return file ? this.blobs.get(file.sha)?.toString("utf8") : undefined;
+  }
+
+  async readPublicFile(
+    owner: string,
+    name: string,
+    ref: string,
+    path: string,
+  ): Promise<string | undefined> {
+    return this.publicFiles.get(`${owner}/${name}@${ref}:${path}`);
   }
 
   async filesUnder(ref: string, prefix: string): Promise<Map<string, TreeFile>> {
