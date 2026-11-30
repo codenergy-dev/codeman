@@ -100,7 +100,7 @@ Every job that runs Codeman also uses its `GITHUB_TOKEN` to check its own commit
 - **Why it is safe:** it has the same isolation as the [key encryption secret](#key-encryption-secret). The agent gets only a local URL and the run's token, which stops working when the run ends or its budget is spent.
 - **Gap:**
   - It does not expire and has no spending limit.
-  - A job of the repository's own that gets it, such as one added to the pipeline, can send it out ([risk 3](risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)), and run the endpoint at the account's cost until someone revokes it.
+  - The repository's setup action, and a job of the repository's own that gets it, such as one added to the pipeline, can send it out ([risk 3](risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)), and run the endpoint at the account's cost until someone revokes it.
 - **Mitigation:**
   - Restrict the key to the endpoint.
   - Keep the endpoint at one worker.
@@ -112,9 +112,9 @@ Every job that runs Codeman also uses its `GITHUB_TOKEN` to check its own commit
 `CODEMAN_KEY_ENCRYPTION_SECRET`.
 
 - **Used by:** `open-key`, and Codeman's step in `agent`.
-- **Why it is safe:** in `agent`, only Codeman's own step holds it, and a repository cannot add steps to that job, which is in Codeman's `task.yml`. The agent runs as another user, which cannot read that step's process ([agent sandbox](../runs/agent.md#agent-sandbox)).
-- **Gap:** a job of the repository's own that gets it, such as one added to the pipeline, can read it ([risk 3](risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)). With it, anyone can decrypt the task keys in the run logs, which are public on public repositories.
-- **Mitigation:** give your own jobs none of Codeman's secrets. If one got it, rotate the secret. Each key it protects is disabled when its run ends, and expires within 24 hours.
+- **Why it is safe:** in `agent`, only Codeman's own step holds it, in a job of Codeman's `task.yml`, where a repository adds only its [setup action](../runs/agent.md#the-repositorys-setup-action). The agent runs as another user, which cannot read that step's process ([agent sandbox](../runs/agent.md#agent-sandbox)).
+- **Gap:** the repository's setup action, and a job of the repository's own that gets it, such as one added to the pipeline, can read it ([risk 3](risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)). With it, anyone can decrypt the task keys in the run logs, which are public on public repositories.
+- **Mitigation:** make the setup action install tools only, and give your own jobs none of Codeman's secrets. If one ran repository code or got it, rotate the secret. Each key it protects is disabled when its run ends, and expires within 24 hours.
 
 ### The run's task key or run token
 

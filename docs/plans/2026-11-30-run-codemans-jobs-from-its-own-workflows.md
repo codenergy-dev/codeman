@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-30T13:40:00-03:00
-updated_at: 2026-11-30T14:50:00-03:00
+updated_at: 2026-11-30T16:30:00-03:00
 commit: 2b99de7
 ---
 
@@ -23,14 +23,14 @@ Codeman's jobs live in reusable workflows of Codeman's own repository, `select.y
 
 None open: the umbrella plan answers them. The choices below are implementation details with an obvious default, recorded so that the review can see them.
 
-### Consequences for the responsible person to confirm
+### Answered
 
-Moving the jobs into Codeman's workflows (umbrella decision 1) takes two things away from a repository's files. This plan takes the default below for each; the review confirms it, or turns it into a decision.
+Moving the jobs into Codeman's workflows took two things away from a repository's files. The responsible person answered both on 2026-11-30 (umbrella plan, decisions 9 and 10):
 
-| What a repository could do in version 5 | In version 6 | Default taken | Alternative |
-| --- | --- | --- | --- |
-| Add setup steps to the `agent` job, such as `actions/setup-node`, for tools the runner image lacks | Not possible: the job is Codeman's | None until plan 4's `tools:` ([umbrella plan](2026-11-29-declare-the-task-pipeline.md#child-plans)). A repository that needs a tool stays on version 5 | `task.yml` runs a composite action of the repository's own, read from the default branch at the run's commit, as the setup steps were |
-| Change `runs-on`, such as `ubuntu-26.04-arm` or a self-hosted runner | Not possible: Codeman's workflows name `ubuntu-26.04` | The reviewed label only | A `runner` input of `select.yml` and `task.yml`, limited to labels Codeman has reviewed |
+1. **The agent's tools: a hook only.** `task.yml` takes an optional `setup` input, the folder of a composite action of the repository's own. The `agent` job checks it out from the run's commit of the default branch with a sparse checkout, copies it to `.codeman/setup`, runs `uses: ./.codeman/setup` before the jail as the runner's user, and removes it before the agent's copy. The agent and apply steps get its folder as `setup-action`, and the change policy drops the agent's changes under it whatever `.codemanignore` says; the agent's prompt names it. No `tools:` shortcut, now or in plan 4. What it runs is the maintainer's responsibility (risk 3).
+2. **The agent's runner: an input for the agent job only.** `task.yml` takes an optional `runner` input, `ubuntu-26.04` by default, for the `agent` job's `runs-on`; the jobs that hold keys stay on `ubuntu-26.04`. The job's first Codeman step, `check-runner`, checks the jail's prerequisites (Linux, the programs in root's directories, `sudo` without a password with `useradd`, namespaces with mounts) and fails naming each one missing. The risks of self-hosted and persistent runners are documented as the maintainer's responsibility.
+
+The templates show both, commented out.
 
 ## Design
 
@@ -85,10 +85,11 @@ Moving the jobs into Codeman's workflows (umbrella decision 1) takes two things 
 4. **Thin templates.** `templates/codeman.yml` and `codeman-task.yml`, template version 6, `select`'s new task fields, `CODEMAN_COMMIT_SHA` gone from the code. Done when `npm test`, `npm run lint` and `npm run typecheck` pass, and `dist/` is rebuilt.
 5. **e2e.** The simulator, the world, the fake Google and the act driver run the new structure; their unit tests cover remote and nested calls, the `job` context and the condition. Done when `npm test` passes and the plan-only happy path passes locally.
    - 2026-11-30: `npm test` passes. The local run of `happy-path/openrouter-plan-only` did not start: twice, building the runner's image waited for Docker Hub's metadata until stopped, before any scenario ran. The suite on GitHub Actions is the remaining check of this step.
-6. **Docs.** Runs and jobs, secrets, risks, setup, backend maintenance, upgrading (version 6), the development guide, the e2e docs, the glossary, the README and every other page that names `CODEMAN_COMMIT_SHA`. Done when no page names the variable but the upgrade entries, the risk that says it is gone, and older plans.
-7. **Complete.** Set this plan `completed`, once the e2e suite passed on GitHub Actions (step 5).
+6. **Answers 9 and 10.** The setup hook and the `runner` input, with the change policy's protection, `check-runner`, their tests (`src/policy.test.ts`, `src/steps/runner.test.ts`, `src/prompt.test.ts`, `src/templates.test.ts`) and docs. Done when `npm test` and the linter pass.
+7. **Docs.** Runs and jobs, secrets, risks, setup, backend maintenance, upgrading (version 6), the development guide, the e2e docs, the glossary, the README and every other page that names `CODEMAN_COMMIT_SHA`. Done when no page names the variable but the upgrade entries, the risk that says it is gone, and older plans.
+8. **Complete.** Set this plan `completed`, once the e2e suite passed on GitHub Actions (step 5).
 
-Steps 1 to 4 and 6 are done (`5e73d25`, `4bfb317`, `23ab2db`).
+Steps 1 to 4, 6 and 7 are done (`5e73d25`, `4bfb317`, `23ab2db`).
 
 ## Out of scope
 

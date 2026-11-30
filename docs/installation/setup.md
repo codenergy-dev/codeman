@@ -59,7 +59,7 @@ flowchart TD
 | A [Runpod](https://www.runpod.io) account | Serving models on your own GPUs ([Runpod setup](runpod.md)) | Yes |
 | A [Salad](https://salad.com) user and organization | Serving models on consumer GPUs that third parties own ([Salad setup](salad.md)) | Yes |
 
-Codeman's workflows run its jobs on GitHub's `ubuntu-26.04` runners, x64 ([GitHub-hosted runners](../web/github/github-hosted-runners-reference.md)).
+Codeman's workflows run its jobs on GitHub's `ubuntu-26.04` runners, x64 ([GitHub-hosted runners](../web/github/github-hosted-runners-reference.md)). The pipeline may give the `agent` job another, such as `ubuntu-26.04-arm`, with the `runner` input of `task.yml`; it must hold the agent's jail ([what the runner needs](../runs/agent.md#what-the-runner-needs)).
 
 > [!WARNING]
 > Codeman's sandbox is reviewed on each Ubuntu before its workflows move to it ([review of Ubuntu 26.04](../plans/2026-11-05-review-codeman-on-ubuntu-26-04.md)). They name the reviewed label rather than `ubuntu-latest`, which GitHub moves to the next Ubuntu without that review.
@@ -378,12 +378,16 @@ You add two workflow files, optional settings and a label to the target reposito
 
    **Expected:** two lines, `select.yml` and `task.yml`, each ending in `@` and your SHA. GitHub cannot resolve the placeholder: a run whose files still hold it fails at its start, with "reference to workflow should be either a valid branch, tag, or commit".
 
-   > [!NOTE]
-   > The `agent` job is Codeman's own, in its `task.yml`: you cannot add steps to it, and the agent has the tools of the runner's image. Jobs of your own may go in the pipeline; give them none of Codeman's secrets ([risk 3](../security/risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)).
+3. **Optional: tools for the agent, and its runner.** The `agent` job is Codeman's own. In the pipeline's call to `task.yml`, uncomment and set:
+   - `setup`: the folder of a composite action of this repository that installs the tools the runner image lacks, such as `.github/actions/codeman-setup` with `actions/setup-node`. It runs from the default branch, before the agent's jail ([the repository's setup action](../runs/agent.md#the-repositorys-setup-action)). Install tools system-wide: tools installed in the runner's home are out of the agent's reach.
+   - `runner`: the `agent` job's runner label ([what the runner needs](../runs/agent.md#what-the-runner-needs)).
+
+   > [!WARNING]
+   > The setup action runs outside the sandbox, next to the job's secrets. Make it install tools only: a step that runs repository code, such as `npm ci`, may run code the agent wrote ([risk 3](../security/risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)). Jobs of your own may also go in the pipeline; give them none of Codeman's secrets.
 
 ### Add the settings
 
-3. **Optional: `.codeman/settings.yml`.** Without it, the organization's [shared settings](shared-settings.md) and Codeman's defaults apply. Every agent run needs a model from one of them.
+4. **Optional: `.codeman/settings.yml`.** Without it, the organization's [shared settings](shared-settings.md) and Codeman's defaults apply. Every agent run needs a model from one of them.
    - Without shared settings: write it with [`templates/settings.yml`](../../templates/settings.yml) as a guide, and choose the model.
    - With shared settings: write only the values this repository changes.
 
@@ -392,11 +396,11 @@ You add two workflow files, optional settings and a label to the target reposito
 
    See [settings](../settings/reference.md) for every value. To run several tasks at once, see [mixing providers](mixing-providers.md#several-tasks-at-once).
 
-4. **Optional: `.codemanignore`**, the paths the agent may not change ([change policy](../runs/changes.md#change-policy)).
+5. **Optional: `.codemanignore`**, the paths the agent may not change ([change policy](../runs/changes.md#change-policy)).
    - Without one, Codeman uses its own rules and proposes them in its first pull request.
    - Those rules keep the agent out of `.github/`, workflows included. To allow workflows, see [on-demand workflows](../runs/changes.md#on-demand-workflows).
-5. **Create the `codeman` label** in the target repository.
-6. **Commit everything to the default branch.** GitHub runs the default branch's copy of the workflow for comments, labels and the schedule, and starts a manual run only of a workflow there ([events](../web/github/events-that-trigger-workflows.md)).
+6. **Create the `codeman` label** in the target repository.
+7. **Commit everything to the default branch.** GitHub runs the default branch's copy of the workflow for comments, labels and the schedule, and starts a manual run only of a workflow there ([events](../web/github/events-that-trigger-workflows.md)).
 
 **You should now see** the **Codeman** workflow under the repository's **Actions** tab.
 

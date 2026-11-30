@@ -557,8 +557,8 @@ Codeman's jobs move into reusable workflows of Codeman's own repository, which y
 | Your files | Every job, its permissions and its secrets | `codeman.yml`: the triggers, the permissions, a call to `select.yml` and the `task` matrix. `codeman-task.yml`, the [pipeline](../glossary.md#pipeline): a call to `task.yml` |
 | [Codeman's commit](../glossary.md#codemans-commit) | The `CODEMAN_COMMIT_SHA` variable | The SHA after the `@` of both calls, the same in both files ([Codeman's commit](../runs/runs-and-jobs.md#codemans-commit)) |
 | The commit check | In your files, on the variable | In Codeman's workflows, on their own commit; also one commit per run, and a warning for a tag or branch |
-| Steps you added to the `agent` job | Ran in it, outside the sandbox | Not possible: the job is Codeman's. The agent has the runner image's tools |
-| The runner | Yours to change in `runs-on` | `ubuntu-26.04` in Codeman's workflows |
+| Steps you added to the `agent` job | Ran in it, outside the sandbox | A composite action of the repository's own, named by the pipeline's `setup`, run from the default branch before the jail; Codeman drops the agent's changes to it ([the repository's setup action](../runs/agent.md#the-repositorys-setup-action)) |
+| The runner | Yours to change in `runs-on` | The `agent` job's: the pipeline's `runner`, `ubuntu-26.04` by default, checked first by `check-runner` ([what the runner needs](../runs/agent.md#what-the-runner-needs)). The other jobs' stay on `ubuntu-26.04` |
 | The backend's condition | `workflow_ref` is `codeman.yml` on the default branch | Also: `job_workflow_ref` starts with `codenergy-dev/codeman/.github/workflows/`, so only Codeman's own jobs reach the backend |
 | Job names | `Select tasks`, `#1 / Open key` | `Codeman / Select tasks`, `#1 <title> / Codeman / Open key` |
 
@@ -581,7 +581,7 @@ Upgrade every repository of the pool, and of the backend, together, between runs
    rm .github/workflows/codeman.yml.bak .github/workflows/codeman-task.yml.bak
    ```
 
-   Steps you added to the `agent` job have no place in the new files. If the agent needs a tool the runner image lacks, stay on version 5 for that repository and its pool. Commit both files to the default branch.
+   Move the steps you added to the `agent` job into a composite action of the repository's own, such as `.github/actions/codeman-setup/action.yml` with `runs: using: composite`, on the default branch, and set `setup:` to its folder in `codeman-task.yml`. If your `agent` job ran on another runner, set `runner:`. Commit both files to the default branch.
 4. **Delete `CODEMAN_COMMIT_SHA`**, in the organization and in any repository that had its own ([gh variable delete](../web/github-cli/gh-variable-delete.md)). Nothing reads it any more.
 
    ```sh

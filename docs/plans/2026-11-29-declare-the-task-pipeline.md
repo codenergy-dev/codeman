@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-29T22:29:00-03:00
-updated_at: 2026-11-30T10:00:00-03:00
+updated_at: 2026-11-30T16:30:00-03:00
 commit: ffdf40f
 ---
 
@@ -140,6 +140,8 @@ The responsible person answered them in conversation on 2026-11-29 and 2026-11-3
    - **The chat:** a local MCP written in-house. Every agent takes part, the merge agent included.
    - **Status per member:** a member that asks for decisions stops, and the others go on. A `partial` member resumes in a later run.
 8. **Validation.** Unit tests, the e2e simulator extended to the new structure, and test repositories in both organizations for what only real GitHub shows. The maintainer runs the full e2e suite on GitHub Actions. **Answer:** approved.
+9. **The agent's tools.** With the `agent` job in Codeman's workflow, a repository can no longer add setup steps to it. **Answer (2026-11-30):** only a hook, in plan 1, and no `tools:` shortcut, now or in plan 4. `task.yml` takes an optional `setup` input: the folder of a composite action of the repository's own. The `agent` job checks it out from the default branch, never the task branch, runs it before the jail as the runner's user, as the steps of version 5 did, and Codeman drops the agent's changes to its folder whatever `.codemanignore` says. What it runs is the maintainer's responsibility: tools only, never the repository's code.
+10. **The agent's runner.** Codeman's workflows fix `runs-on`. **Answer (2026-11-30):** an optional `runner` input of `task.yml`, `ubuntu-26.04` by default, for the `agent` job only; the jobs that hold keys stay on `ubuntu-26.04`. The `agent` job first checks that the runner holds the jail, and fails early naming what is missing. The risks of self-hosted and persistent runners are the maintainer's responsibility, and documented.
 
 ## Child plans
 
@@ -150,7 +152,7 @@ Each plan has its own branch, cut from the previous one, since each builds on th
 | 1 | Run Codeman's jobs from its own workflows | `features/run-codemans-jobs-from-its-own-workflows` | Today's jobs in `select.yml` and a stage workflow, pinned by SHA. Thin templates. `CODEMAN_COMMIT_SHA` dropped. The backend's condition on `job_workflow_ref`. Behavior otherwise unchanged |
 | 2 | Run the task pipeline | `features/run-the-task-pipeline` | `select` reads the pipeline. Nodes, entries, idle nodes, the resume point, several stages per run, the record per node. The default pipeline reproduces today's flow |
 | 3 | Stage instructions as Markdown | `features/stage-instructions-as-markdown` | Built-ins in `stages/*.md`, overrides, `extends`, custom stages with declared outputs, changes, statuses and labels |
-| 4 | Checks around the agent | `features/checks-around-the-agent` | `check.yml` (merge, CI), before and after hooks in the jail that feed the fix pass, `tools:` |
+| 4 | Checks around the agent | `features/checks-around-the-agent` | `check.yml` (merge, CI), before and after hooks in the jail that feed the fix pass. No `tools:`: the agent's tools come from the setup hook of plan 1 (decision 9) |
 | 5 | Team mode | Its own plan, after validation | Several stages at once, in one job |
 
 ## Out of scope

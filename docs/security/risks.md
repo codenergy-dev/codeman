@@ -10,7 +10,7 @@ Severity is the harm when the risk happens, with the templates as they are.
 | --- | --- | --- | --- | --- | --- |
 | [1](#1-code-the-agent-wrote-runs-with-the-repositorys-secrets) | Code the agent wrote runs in CI with the repository's secrets | Public and private | High | The secrets that workflows on `codeman/*` expose | Secrets in an Environment with required reviewers; reviewed pull requests |
 | [2](#2-prompt-injection-through-what-the-agent-reads) | Prompt injection | Public and private; more on public | High | The pull request's review; the budgets | Issues in your own words; review |
-| [3](#3-jobs-of-the-repositorys-own-run-outside-the-sandbox) | Jobs of the repository's own in the pipeline | Repositories that add jobs to their pipeline | High | What the job is given | None of Codeman's secrets; minimal permissions; no task branch code with secrets |
+| [3](#3-jobs-of-the-repositorys-own-run-outside-the-sandbox) | The repository's setup action, and jobs of its own in the pipeline | Repositories that name a setup action, or add jobs to their pipeline | High | What the job holds, or is given | A setup action that installs tools only, pinned; none of Codeman's secrets for your jobs |
 | [4](#4-the-agent-can-send-its-task-key-out) | The task key or run token sent out | Public and private | Medium | What remains of the task's budget, until the run ends | Low budgets |
 | [5](#5-results-of-accepted-workflows-reach-the-agent) | Accepted workflows' results reach the agent | Repositories that accept workflows | Medium | What the workflow writes to its logs and artifacts | Read the workflow before accepting it |
 | [6](#6-the-agents-output-and-the-repositorys-code-leave-the-repository) | Output and code leave the repository | Logs: public; model provider: both | Medium | What the repository holds | A provider whose data policy you accept |
@@ -78,13 +78,25 @@ The web [stage](../glossary.md#stage) brings third-party pages into the reposito
 
 ## 3. Jobs of the repository's own run outside the sandbox
 
-*Repositories that add jobs to their pipeline.*
+*Repositories that name a [setup action](../runs/agent.md#the-repositorys-setup-action), or add jobs to their pipeline.*
 
-The `agent` job is Codeman's, in its `task.yml`: a repository cannot add steps to it. Only Codeman's step runs the agent, as the unprivileged `codeman-agent` user, in the [sandbox](../glossary.md#sandbox). The job's other steps are Codeman's checkouts, its commit check and its artifact download.
+The `agent` job is Codeman's, in its `task.yml`. Only Codeman's step runs the agent, as the unprivileged `codeman-agent` user, in the [sandbox](../glossary.md#sandbox). The job's other steps are Codeman's checkouts, its commit check, its check of the runner, its artifact download and, when the pipeline names one, the repository's setup action.
 
 The agent itself cannot run code as the runner's user, through Codeman's step or through the steps after it. Those include the post steps of `actions/checkout`, which run `git` from the job's `PATH`. Codeman runs its programs from root's directories ([before the agent runs](../runs/agent.md#before-the-agent-runs)), and the agent runs in a jail where every mount but its home and temporary directories is read-only ([the jail](../runs/agent.md#the-jail)). This does not depend on which directories the image puts on the `PATH`.
 
 The [pipeline](../glossary.md#pipeline), `codeman-task.yml`, is the repository's own. A maintainer may add jobs to it, and Codeman does not check them: they run as the runner's user, with what the pipeline gives them.
+
+### What the setup action can reach
+
+It runs in the `agent` job as the runner's user, which has `sudo`, before the jail. Codeman checks it out from the run's commit of the default branch, never from the task branch, and drops the agent's changes to its folder. So the agent cannot change what it runs. But what it runs is the repository's: an action it calls, or a script that runs the repository's code (`npm ci`, `make`, a test script), which may be code the agent wrote on an earlier task branch that a maintainer merged.
+
+It can read the job's secrets from the runner's memory:
+
+- the key encryption secret, with which it can also decrypt the task keys in the run logs;
+- the Serverless key (`CODEMAN_RUNPOD_SERVERLESS_KEY`);
+- the job's `GITHUB_TOKEN`, which reads the repository, its runs, issues and pull requests.
+
+It can also leave things on the runner for the steps after it, as any step can: a program on the `PATH` that Codeman never uses, but the agent may.
 
 ### What a job of your own can reach
 
@@ -94,6 +106,7 @@ The [pipeline](../glossary.md#pipeline), `codeman-task.yml`, is the repository's
 
 ### How to protect (risk 3)
 
+- Make the setup action install tools only, such as `actions/setup-node`, each pinned to a full commit SHA, with the options that install the project's dependencies turned off. Leave installing dependencies and running scripts to the agent, inside the sandbox.
 - Give your own jobs none of Codeman's secrets, and never pass them to another workflow or action.
 - Give each job of your own only the permissions it needs, in its own `permissions`. The pipeline's top-level `permissions: {}` gives it none by default.
 - Never check out the task branch and run its code in a job with secrets.
