@@ -12,7 +12,7 @@ Every dependency is audited before it is added (see `AGENTS.md`). This page reco
 | `@types/node` | npm, development | 24.13.6 | Node.js types | 2026-09-23 | None reported by `npm audit` | [Development](#development) |
 | `esbuild` | npm, development | 0.28.2 | Bundles the action and the gateway | 2026-09-23 | None reported by `npm audit` | [Development](#development) |
 | `@biomejs/biome` | npm, development | 2.5.14 | Lint and format | 2026-09-23 | None reported by `npm audit` | [Development](#development) |
-| `yaml` | npm, development | 2.9.1 | Parses the e2e suite's scenarios and the templates, in `e2e/` only | 2026-10-20 | One maintainer, no provenance attestation, accepted | [Development](#development) |
+| `yaml` | npm, development | 2.9.1 | Parses the e2e suite's scenarios, the templates and Codeman's workflows, in `e2e/` only | 2026-10-20 | One maintainer, no provenance attestation, accepted | [Development](#development) |
 | GitHub Actions, 5 | Actions | Full commit SHA | CI, the target repository's workflow | Not recorded | None recorded | [GitHub Actions](#github-actions) |
 | GitHub, OpenRouter, npm registry and the other APIs | Services | Not pinned | What Codeman calls with `fetch` or the packages | Not recorded | None recorded | [External services](#external-services) |
 | OpenCode | Harness, downloaded | 1.18.32, by npm integrity | Runs the agent | Advisories checked 2026-09-24 | CVE-2026-88624, accepted | [Agent harness](#agent-harness-opencode) |
@@ -29,11 +29,11 @@ Every dependency is audited before it is added (see `AGENTS.md`). This page reco
 | Cloud Firestore, STS, IAM Credentials | Services | REST API v1 | The backend | 2026-10-07 | None recorded | [Cloud Firestore](#cloud-firestore-in-a-firebase-project) |
 | Firestore's emulator | Test tool, in the e2e emulator image | v1.22.0 by SHA-256, on `eclipse-temurin:21.0.12_8-jre-noble` by digest | The store's tests and the e2e suite | 2026-10-20 | None recorded | [Firestore's emulator](#firestores-emulator) |
 | The local runner image, on `ubuntu:resolute-20261105.1` | Image, Codeman's own, local only | Base images by digest; Ubuntu's packages not pinned | Runs the tests that need GitHub's runner on a developer's machine | 2026-11-25 | None recorded | [The local runner image](#the-local-runner-image) |
-| act | Test tool, on the developer's machine and the e2e workflow's runner | 0.2.89, Homebrew's bottle; on the runner, the release's file by SHA-256 | Runs the real templates for the e2e smoke scenarios | 2026-10-20 | Injects the host's `gh` token when given no `GITHUB_TOKEN` secret; the driver always passes a fake one | [act](#act) |
+| act | Test tool, on the developer's machine and the e2e workflow's runner | 0.2.89, Homebrew's bottle; on the runner, the release's file by SHA-256 | Runs the real templates and Codeman's workflows for the e2e smoke scenarios | 2026-10-20 | Injects the host's `gh` token when given no `GITHUB_TOKEN` secret; the driver always passes a fake one | [act](#act) |
 | vLLM's CPU image | Image, e2e only | `vllm/vllm-openai-cpu:v0.32.0`, by index digest | vLLM on CPU in the e2e vLLM pod | 2026-10-30 | vLLM 0.32.0's, as above | [vLLM's CPU image](#vllms-cpu-image) |
 | `qwen2.5:0.5b` and `Qwen/Qwen2.5-0.5B-Instruct` | Models, e2e only | Ollama manifest digest; Hugging Face commit | The same tiny model on both e2e engines | 2026-10-20 | None recorded | [The e2e models](#the-e2e-models) |
 | Docker Compose | Tool, bundled with Docker Desktop | v5.1.0 on the machine of the audit, not pinned | Starts the e2e suite's infrastructure | 2026-10-20 | None for v5.1.0 | [Docker Compose](#docker-compose) |
-| GitHub CLI, `gh` | Tool, in the e2e runner image | v2.102.0, by SHA-256 | The templates' `run:` steps in the e2e suite | 2026-10-20 | None for v2.102.0 | [GitHub CLI](#github-cli) |
+| GitHub CLI, `gh` | Tool, in the e2e runner image | v2.102.0, by SHA-256 | The `run:` steps of Codeman's workflows in the e2e suite | 2026-10-20 | None for v2.102.0 | [GitHub CLI](#github-cli) |
 
 ## Audit log
 
@@ -132,7 +132,7 @@ The diagram shows where each dependency's code runs, and what it reaches. The [s
 | `@types/node` | 24.13.6 | Node.js types | Node 24 is the Actions runtime (`node24`). |
 | `esbuild` | 0.28.2 | Bundles `dist/index.js` and the gateway, `dist/gateway.js` | Its install script only verifies the binary; not needed. |
 | `@biomejs/biome` | 2.5.14 | Lint and format | One binary, from the one of its 8 platform packages (`@biomejs/cli-*`) that matches the machine; no other transitive dependencies. Chosen over ESLint + typescript-eslint (95 packages). |
-| `yaml` | 2.9.1 | Parses the e2e suite's scenario files and the templates, in `e2e/` only | ISC, no dependencies, no install scripts; ships a `yaml` CLI in `node_modules/.bin`. One maintainer (`eemeli`) and no provenance attestation, only registry signatures: accepted ([e2e plan](../plans/2026-10-20-end-to-end-test-suite.md#answered), decision 4). Node has no YAML parser, and `src/yaml.ts` rejects multi-line values on purpose. |
+| `yaml` | 2.9.1 | Parses the e2e suite's scenario files, the templates and Codeman's workflows, in `e2e/` only | ISC, no dependencies, no install scripts; ships a `yaml` CLI in `node_modules/.bin`. One maintainer (`eemeli`) and no provenance attestation, only registry signatures: accepted ([e2e plan](../plans/2026-10-20-end-to-end-test-suite.md#answered), decision 4). Node has no YAML parser, and `src/yaml.ts` rejects multi-line values on purpose. |
 
 Tests use the built-in `node:test` runner; Node 24 runs TypeScript directly.
 
@@ -152,11 +152,11 @@ Pinned to full commit SHAs. The e2e workflow, [`.github/workflows/e2e.yml`](../.
 
 | Action | Version | Used in |
 | --- | --- | --- |
-| `actions/checkout` | v7.0.1 | CI, the e2e workflow's suite and pod check, target repository workflow (the repository in `agent`, and Codeman at `CODEMAN_COMMIT_SHA` in each job that runs it) |
+| `actions/checkout` | v7.0.1 | CI, the e2e workflow's suite and pod check, Codeman's `select.yml` and `task.yml` (the repository in `agent`, and Codeman at its workflow's commit in each job that runs it) |
 | `actions/setup-node` | v7.0.0 | CI, the e2e workflow's suite and pod check |
-| `actions/create-github-app-token` | v3.2.0 | Target repository workflow |
-| `actions/upload-artifact` | v7.0.1 | The e2e workflow's suite, on a failure; target repository workflow. Never in the pod check, which uploads nothing |
-| `actions/download-artifact` | v8.0.1 | Target repository workflow |
+| `actions/create-github-app-token` | v3.2.0 | Codeman's `select.yml` and `task.yml` |
+| `actions/upload-artifact` | v7.0.1 | The e2e workflow's suite, on a failure; Codeman's `select.yml`. Never in the pod check, which uploads nothing |
+| `actions/download-artifact` | v8.0.1 | Codeman's `task.yml` |
 
 ## External services
 
@@ -478,13 +478,13 @@ Audited on 2026-10-20 for the [end-to-end test suite plan](../plans/2026-10-20-e
 ### act
 
 - **What:** [nektos/act](https://github.com/nektos/act), which reads `.github/workflows/` and runs each job in a Docker container.
-- **Why:** the e2e suite's smoke scenarios, `pods/ollama-keep-and-release.act` and `security/set-env-in-agent-output.act`, run the real templates under it, on success paths only (decision 10). The other scenarios run on the suite's own workflow simulator. This reverses decision 1 of [Run GitHub Actions locally](../plans/2026-10-19-run-github-actions-locally.md#decisions) for those scenarios only. How the driver runs it: [under act](e2e/suite.md#under-act).
+- **Why:** the e2e suite's smoke scenarios, `pods/ollama-keep-and-release.act` and `security/set-env-in-agent-output.act`, run the real templates and Codeman's workflows under it, on success paths only (decision 10). The other scenarios run on the suite's own workflow simulator. This reverses decision 1 of [Run GitHub Actions locally](../plans/2026-10-19-run-github-actions-locally.md#decisions) for those scenarios only. How the driver runs it: [under act](e2e/suite.md#under-act).
 - **Version and pin:** 0.2.89, the latest release (2026-06-01), installed from Homebrew's bottle, whose SHA-256 the formula records ([formula](../web/homebrew/formula-act.md)). The [e2e workflow](../../.github/workflows/e2e.yml) installs the same release's Linux file, checked against its SHA-256 ([the release](../web/nektos/act-v0-2-89.md)). Its source was read at the tag's commit `4f41128` ([cmd/root.go](../web/nektos/act-cmd-root-go-at-4f41128.md), [run_context.go](../web/nektos/act-pkg-runner-run-context-go-at-4f41128.md), [gh.go](../web/nektos/act-pkg-gh-gh-go-at-4f41128.md)).
 - **License and maintenance:** MIT, community maintained. No commit on `master` since 2026-06-01.
 - **Transitive code:** one Go binary, with 38 direct and 61 indirect modules ([audit of 2026-10-19](../plans/2026-10-19-run-github-actions-locally.md#audit)).
 - **Known vulnerabilities:** CVE-2026-34041 (`::set-env::` and `::add-path::` processed from any step's output, [advisory](../web/nektos/set-env-and-add-path-workflow-commands-unconditionally-processed.md)) and CVE-2026-34042 (an unauthenticated cache server on every interface, [advisory](../web/nektos/remote-code-execution-possible-actions-cache-server-allows-malicious-cache-injec.md)), both fixed in 0.2.86.
 - **Permissions:** it drives the Docker daemon. By default it mounts the Docker socket into each job, starts a cache server on the LAN address, binds its artifact server there too, and asks `api.nektosact.com` for notices at each start ([notices.go](../web/nektos/act-cmd-notices-go-at-4f41128.md)). The e2e driver passes `--container-daemon-socket -`, `--no-cache-server`, `--pull=false` and `ACT_DISABLE_VERSION_CHECK=1`, uses the fake GitHub's artifact API instead of act's server, and binds nothing beyond `127.0.0.1` ([step 6.1](../plans/2026-10-20-end-to-end-test-suite.md#61-add-the-act-driver)).
-- **Actions:** the four actions the templates pin, cloned once into the driver's action cache from github.com, anonymously, or from local clones, and checked out at their pinned commits (`node e2e/runtime/act/fill-cache.ts`). act runs in offline mode, and the driver checks every pin is there before act starts.
+- **Actions:** the four actions Codeman's workflows pin, cloned once into the driver's action cache from github.com, anonymously, or from local clones, and checked out at their pinned commits (`node e2e/runtime/act/fill-cache.ts`). act runs in offline mode, and the driver checks every pin is there before act starts.
 
 > [!WARNING]
 > When no `GITHUB_TOKEN` secret is given, act runs `gh auth token` on the host and injects the developer's real token into the jobs ([gh.go](../web/nektos/act-pkg-gh-gh-go-at-4f41128.md)). An action missing from its cache is cloned with the `GITHUB_TOKEN` secret as the password, from github.com when no other host is given. The driver always passes a fake token and explicit env, secret and variable files, from an empty directory, in offline mode with every pinned action checked in its cache before act starts.
@@ -531,7 +531,7 @@ The same model on both engines: Qwen2.5 0.5B Instruct, small enough for a CPU, w
 
 ### GitHub CLI
 
-- **What:** `gh`, GitHub's command-line client, which the templates' `run:` steps call: the commit check, `next-run`, `dispatch` and `forward-review`.
+- **What:** `gh`, GitHub's command-line client, which the `run:` steps of Codeman's workflows call: the commit check, `next-run`, `dispatch` and `forward-review`.
 - **Why:** the e2e runner image runs those steps against the fake GitHub, with `GH_HOST` on it, so `gh`'s own calls, such as its GraphQL query for the default branch, meet the fake's token permissions (decision 8). A shim would hide them.
 - **Version and pin:** v2.102.0, of 2026-09-30, the newest release at least two weeks old on 2026-10-20 ([release](../web/github-cli/cli-v2-102-0.md)). The image downloads the Linux archive and checks its SHA-256, from the release's checksums file:
   - `gh_2.102.0_linux_amd64.tar.gz`: `bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386`;

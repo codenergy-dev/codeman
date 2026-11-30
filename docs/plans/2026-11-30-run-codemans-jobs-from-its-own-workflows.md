@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-30T13:40:00-03:00
-updated_at: 2026-11-30T13:40:00-03:00
+updated_at: 2026-11-30T15:00:00-03:00
 commit: 2b99de7
 ---
 
@@ -22,6 +22,15 @@ Codeman's jobs live in reusable workflows of Codeman's own repository, `select.y
 ## Decisions
 
 None open: the umbrella plan answers them. The choices below are implementation details with an obvious default, recorded so that the review can see them.
+
+### Consequences for the responsible person to confirm
+
+Moving the jobs into Codeman's workflows (umbrella decision 1) takes two things away from a repository's files. This plan takes the default below for each; the review confirms it, or turns it into a decision.
+
+| What a repository could do in version 5 | In version 6 | Default taken | Alternative |
+| --- | --- | --- | --- |
+| Add setup steps to the `agent` job, such as `actions/setup-node`, for tools the runner image lacks | Not possible: the job is Codeman's | None until plan 4's `tools:` ([umbrella plan](2026-11-29-declare-the-task-pipeline.md#child-plans)). A repository that needs a tool stays on version 5 | `task.yml` runs a composite action of the repository's own, read from the default branch at the run's commit, as the setup steps were |
+| Change `runs-on`, such as `ubuntu-26.04-arm` or a self-hosted runner | Not possible: Codeman's workflows name `ubuntu-26.04` | The reviewed label only | A `runner` input of `select.yml` and `task.yml`, limited to labels Codeman has reviewed |
 
 ## Design
 
@@ -58,7 +67,8 @@ None open: the umbrella plan answers them. The choices below are implementation 
 
 - The attribute condition adds `assertion.job_workflow_ref.startsWith('codenergy-dev/codeman/.github/workflows/')`, and keeps the check of `workflow_ref`. A job of the maintainer's own in the pipeline, even with `id-token: write`, cannot reach the backend.
 - The mapping adds `attribute.job_workflow_ref=assertion.job_workflow_ref`: Google requires a mapping for each field a condition reads ([attribute condition](../web/google-cloud/configure-workload-identity-federation-with-deployment-pipelines.md#define-an-attribute-condition)).
-- `startsWith` is a standard CEL function ([CEL's language definition](../web/cel-expr/cel-spec-doc-langdef-md-at-3dd8162.md)), which Google's attribute expressions accept ([Workload Identity Federation](../web/google-cloud/workload-identity-federation.md#attribute-mappings)).
+- `startsWith` is a standard CEL function ([CEL's language definition](../web/cel-expr/cel-spec-doc-langdef-md-at-3dd8162.md)). Google takes conditions as CEL, and points to CEL's standard definitions for the functions its expressions use ([Workload Identity Federation](../web/google-cloud/workload-identity-federation.md#attribute-mappings), [attribute conditions](../web/google-cloud/workload-identity-federation.md#attribute-conditions)); its pages show no `startsWith` example, so the change of the condition is tested on a provider of its own first ([backend maintenance](../installation/backend-maintenance.md#change-the-attribute-condition), step 3).
+- The order of the upgrade: the new files work under the old condition, but the new condition refuses the old files' jobs. So the condition is tightened last ([upgrading](../installation/upgrading.md#codemans-workflows-pinned-by-sha)).
 
 ### e2e
 
@@ -74,7 +84,7 @@ None open: the umbrella plan answers them. The choices below are implementation 
 3. **Codeman's workflows.** `.github/workflows/select.yml` and `task.yml`, with the checks above. Done when every job keeps today's permissions, secrets, conditions and groups, and `src/templates.test.ts` checks them.
 4. **Thin templates.** `templates/codeman.yml` and `codeman-task.yml`, template version 6, `select`'s new task fields, `CODEMAN_COMMIT_SHA` gone from the code. Done when `npm test`, `npm run lint` and `npm run typecheck` pass, and `dist/` is rebuilt.
 5. **e2e.** The simulator, the world, the fake Google and the act driver run the new structure; their unit tests cover remote and nested calls, the `job` context and the condition. Done when `npm test` passes and the plan-only happy path passes locally.
-6. **Docs.** Runs and jobs, secrets, risks, setup, backend maintenance, upgrading (version 6), the development guide, the e2e docs, the glossary, the README and every other page that names `CODEMAN_COMMIT_SHA`. Done when no page names the variable but the upgrade entries that remove it.
+6. **Docs.** Runs and jobs, secrets, risks, setup, backend maintenance, upgrading (version 6), the development guide, the e2e docs, the glossary, the README and every other page that names `CODEMAN_COMMIT_SHA`. Done when no page names the variable but the upgrade entries, the risk that says it is gone, and older plans.
 7. **Complete.** Set this plan `completed`.
 
 ## Out of scope

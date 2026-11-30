@@ -184,7 +184,7 @@ The `agent` job puts Codeman's checkout in the workspace, at `.codeman/action`, 
 
 Every [agent run](../glossary.md#agent-run) gets Codeman's working rules: every `##` section of Codeman's own [`AGENTS.md`](../../AGENTS.md), after a short section on applying them without a person to ask. The sections are language, documentation, plans, commits, third-party code, third-party documentation, and decisions.
 
-- They come from Codeman's checkout at `CODEMAN_COMMIT_SHA`, so they change only when that variable does.
+- They come from Codeman's checkout at [Codeman's commit](../glossary.md#codemans-commit), so they change only when the workflow files pin another.
 - The agent job writes them to `.codeman/rules.md` in the agent's copy. The harness loads that file as instructions next to the repository's `AGENTS.md` (OpenCode: the `instructions` setting).
 - The repository's files are not changed.
 

@@ -123,8 +123,8 @@ A repository whose owner is no organization of the world belongs to a user accou
 
 ### What the runtime adds
 
-- Codeman's workflow templates in each repository's `.github/workflows/`.
-- Codeman's own repository on the fake, at the commit `CODEMAN_COMMIT_SHA` names.
+- Codeman's own repository on the fake, with its workflows `select.yml` and `task.yml` from the working tree.
+- Codeman's workflow templates in each repository's `.github/workflows/`, pinned to that repository's commit.
 - The App, its private key, the key encryption secret, and fake provider keys.
 - The Google side, which admits the world's repository owners, and a new Firestore project.
 
@@ -231,7 +231,7 @@ In `seed`'s `data`, `now`, `now-45m` and `now+1h` are times relative to when it 
 | `google` | `{ refuse-repositories, disabled-accounts, expiry }` | Refuses those repositories' tokens or those service accounts, or shortens the tokens' expiry |
 | `openrouter` | `{ lags: { usage, analytics } }` | Changes the lags from now on |
 | `pod` | `{ pod, action }` | The pod a ref names: `restart`, `exit` or `fail` |
-| `job` | `{ name, issue, conclusion, times }`, `name` required | The template's job, for one task or all. `failure`, the default: it fails instead of running. `cancelled`: the run is cancelled, as a user would, when the job reaches its Codeman step (its first step, for `next-run`, `dispatch` and `forward-review`); that step does not run, and the job's and the run's `always()` steps and jobs do |
+| `job` | `{ name, issue, conclusion, times }`, `name` required | A job of Codeman's workflows, for one task or all. `failure`, the default: it fails instead of running. `cancelled`: the run is cancelled, as a user would, when the job reaches its Codeman step (its first step, for `next-run`, `dispatch` and `forward-review`); that step does not run, and the job's and the run's `always()` steps and jobs do |
 | `firestore` | `down` or `up` | Takes the emulator off the jobs' network, or back |
 | `clear` | A list of fakes, or `all` | Clears their faults |
 
