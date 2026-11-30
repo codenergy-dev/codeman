@@ -1,0 +1,69 @@
+# The setup of profiles/warm-pod-first, with `warm-pods: in-order` in the organization's settings
+# (docs/settings/profiles.md, "Warm pods first"): the profiles' order holds. acme/app's task creates
+# `cold`'s pod, on an RTX A6000, though warm's pod, on an RTX 4090, has a free seat.
+name: "With `warm-pods: in-order`, a task keeps its first profile's new pod over a later warm one"
+tags: [profiles, fallback, ollama, pods, warm-pods]
+runner: simulator
+profiles: [ollama]
+timeout: 25m
+world:
+  organizations:
+    - name: acme
+      settings:
+        warm-pods: in-order
+        task-budget: 2
+        profiles:
+          - { name: cold, stages: [plan], tasks: 1, concurrency: 1, provider: runpod-pod, gpu: NVIDIA RTX A6000, model: qwen2.5:0.5b }
+          - { name: warm, stages: [plan], max-tasks: 2, concurrency: 1, provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+    # Its repository variable replaces the organization's settings: `warm` alone, the same profile.
+    - name: acme/web
+      fixture: node-small
+      maintainers: [alice]
+      settings:
+        task-budget: 2
+        profiles:
+          - { name: warm, stages: [plan], max-tasks: 2, concurrency: 1, provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b }
+agent:
+  w1:
+    plan:
+      - steps:
+          # Long enough for acme/app's run to find warm's pod with w1's run on it.
+          - delay: 90000
+          - bash: &plan plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# A small change\n' > "$plan"
+          - output: &output
+              summary: Plans a small change.
+              decisions:
+                - { id: 1, title: Port, question: Which port?, options: [{ key: a, label: "8080" }, { key: b, label: "3000" }], recommendation: a }
+  a1:
+    plan:
+      - steps:
+          - bash: *plan
+          - output: *output
+actions:
+  - open-issue: { ref: w1, repo: acme/web, as: alice, title: Add a version route, labels: [codeman] }
+  - parallel:
+      - - run: { event: issues.labeled, repo: acme/web }
+      - - wait: { until: { pods: [{ ref: p1, status: RUNNING }] }, timeout: 10m }
+        - open-issue: { ref: a1, repo: acme/app, as: alice, title: Add a health route, labels: [codeman] }
+        - run: { event: issues.labeled, repo: acme/app }
+  - expect: { issue: w1, labels: [codeman:awaiting-decision] }
+  - expect: { issue: a1, labels: [codeman:awaiting-decision], comments: [{ kind: decisions, contains: Which port? }] }
+  - expect:
+      pods:
+        # Two pods: warm's, and the one acme/app's task created for `cold`.
+        - { count: 2 }
+        - { status: TERMINATED, count: 2, where: { billing: stopped } }
+      store:
+        - { collection: pools/acme/pods, count: 2 }
+        - { collection: pools/acme/pods, where: { gpuType: NVIDIA GeForce RTX 4090, claimedBy: acme/web#1, seats: [acme/web#1] }, count: 1 }
+        - { collection: pools/acme/pods, where: { gpuType: NVIDIA RTX A6000, claimedBy: acme/app#1, seats: [acme/app#1] }, count: 1 }
+        - { collection: organizations/acme/events, where: { type: pod-created }, count: 2 }
+        - { collection: organizations/acme/runs, where: { repository: acme/app, provider: runpod-pod, status: closed, stage: plan, profile: cold }, count: 1 }
+        - { collection: organizations/acme/runs, where: { repository: acme/web, profile: warm }, count: 1 }
+      fakes:
+        runpod:
+          requests: { where: { method: POST, path: /v2/pods }, count: 2 }
+      ledger: { runs: 2 }
+      violations: none

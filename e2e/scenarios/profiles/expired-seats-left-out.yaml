@@ -1,0 +1,64 @@
+# Expired seats (docs/runs/batches.md, "Forming batches"): a live pod whose leases all expired has
+# no seat to give, since the next open-key's sweep ends it. The registry is seeded with such a pod
+# of `warm`'s batch key, as a pod left behind by a job that died. Counted, its free seats would make
+# it a warm pod, and the task would go to `warm` (docs/settings/profiles.md, "Warm pods first"),
+# where open-key's sweep would end it and create a new pod anyway. Left out, the task keeps its
+# first profile, `cold`. The seeded key is warm's batch key with these settings, which
+# e2e/runtime/scenario/scenarios.test.ts checks.
+name: A live pod whose leases all expired is no warm pod, and the task keeps its first profile
+tags: [profiles, ollama, pods, warm-pods]
+runner: simulator
+profiles: [ollama]
+timeout: 20m
+world:
+  organizations:
+    - name: acme
+      settings:
+        task-budget: 2
+        profiles:
+          - { name: cold, stages: [plan], tasks: 1, concurrency: 1, provider: runpod-pod, gpu: NVIDIA RTX A6000, model: qwen2.5:0.5b }
+          - { name: warm, stages: [plan], max-tasks: 2, concurrency: 1, provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  a1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# A small change\n' > "$plan"
+          - output:
+              summary: Plans a small change.
+              decisions:
+                - { id: 1, title: Port, question: Which port?, options: [{ key: a, label: "8080" }, { key: b, label: "3000" }], recommendation: a }
+actions:
+  # A warm pod of 2 seats whose task's keep lease expired an hour ago, still live in the registry;
+  # Runpod no longer has it.
+  - seed:
+      doc: pools/acme/pods/0123456789abcdef0123456789abcdef
+      age: 2h
+      data:
+        settings: e2e-expired
+        key: 1f47ec2abc8b390e
+        status: serving
+        live: true
+        pod: e2e-expired-pod
+        capacity: 2
+        createdAt: now
+        leases: [{ holder: acme/web#9, run: "7001", kind: keep, until: now+1h }]
+        seats: [acme/web#9]
+  - open-issue: { ref: a1, as: alice, title: Add a health route, labels: [codeman] }
+  - run: { event: issues.labeled }
+  - expect:
+      issue: a1
+      labels: [codeman:awaiting-decision]
+      pods:
+        # cold's pod: the RTX A6000.
+        - { count: 1 }
+        - { status: TERMINATED, count: 1, where: { billing: stopped } }
+      store:
+        - { collection: organizations/acme/runs, where: { provider: runpod-pod, status: closed, stage: plan, profile: cold }, count: 1 }
+        - { collection: organizations/acme/runs, where: { profile: warm }, count: 0 }
+        - { collection: pools/acme/pods, where: { gpuType: NVIDIA RTX A6000, claimedBy: acme/app#1 }, count: 1 }
+        # open-key's sweep ended the seeded pod, which Runpod no longer has.
+        - doc: pools/acme/pods/0123456789abcdef0123456789abcdef
+          fields: { live: false, status: ended, reason: { contains: no longer exists } }
+      violations: none

@@ -21,11 +21,19 @@ const ATTEMPTS = 20;
 export type RegistryStatus = "creating" | "serving" | "abandoned" | "ended";
 
 /**
+ * The holder of a pool keep lease: no task, but the pool's ready tasks that a batch on the pod's
+ * key would take, to which `release-pod` handed the pod over (decision 1 of the plan for keeping
+ * pods only for runs that will use them). The first task that joins the pod drops it.
+ */
+export const POOL_HOLDER = "pool";
+
+/**
  * A task's hold on a pod: `run` while a run of the task is open on it, `keep` while the task
- * keeps it for its next run. It ends at `until`, unless renewed.
+ * keeps it for its next run. It ends at `until`, unless renewed. A pool keep lease is a `keep`
+ * lease of `POOL_HOLDER`.
  */
 export interface Lease {
-  /** The task: `owner/name#7`, lowercase. */
+  /** The task: `owner/name#7`, lowercase; or `POOL_HOLDER`. */
   holder: string;
   /** The workflow run that took or renewed it. */
   run: string;
@@ -120,6 +128,8 @@ export interface KeyInstances {
    * next profile). Its live pods' seats stay free.
    */
   unavailableUntil?: Date | undefined;
+  /** The provider's IDs of its live pods that have a free seat, for the logs; absent when none. */
+  warmPods?: string[] | undefined;
 }
 
 /**
@@ -138,9 +148,13 @@ export interface Change {
   end?: string;
 }
 
-/** What a task's leave left: whether it ended the pod, and the tasks that still hold it. */
+/**
+ * What a task's leave left: whether it ended the pod, or handed it over to the pool with a pool
+ * keep lease, and the tasks that still hold it.
+ */
 export interface Left {
   ended: boolean;
+  handedOver: boolean;
   holders: string[];
   pod: RegisteredPod | undefined;
 }
@@ -240,7 +254,11 @@ export class PodRegistry {
         }
         if (serving) {
           const seats = serving.seats.includes(holder) ? serving.seats : [...serving.seats, holder];
-          const leases = [...serving.leases.filter((one) => one.holder !== holder), lease];
+          // A task that joins drops the pool's keep lease: the pod waits for a taker no more.
+          const leases = [
+            ...serving.leases.filter((one) => one.holder !== holder && one.holder !== POOL_HOLDER),
+            lease,
+          ];
           tx.write({
             op: "set",
             path: this.#path(serving.nonce),
@@ -335,14 +353,23 @@ export class PodRegistry {
   /**
    * The task leaves the pod: its lease becomes a keep lease until `keepUntil`, or ends; with
    * `onlyKeep`, only a keep lease ends, never a run's. With `abandon`, no task joins the pod any
-   * more. When no unexpired lease remains, the pod ends, and the caller terminates it.
+   * more. When no unexpired lease remains, the pod ends, and the caller terminates it; unless
+   * `poolKeepUntil` hands a serving pod over to the pool's ready tasks, with a pool keep lease
+   * until then (decision 1 of the plan for keeping pods only for runs that will use them).
    */
   async leave(
     nonce: string,
     holder: string,
-    options: { keepUntil?: Date | undefined; abandon?: boolean; onlyKeep?: boolean } = {},
+    options: {
+      keepUntil?: Date | undefined;
+      abandon?: boolean;
+      onlyKeep?: boolean;
+      poolKeepUntil?: Date | undefined;
+    } = {},
   ): Promise<Left> {
+    let handedOver = false;
     const { pod, change } = await this.change(nonce, (current, now) => {
+      handedOver = false;
       const mine = current.leases.find((one) => one.holder === holder);
       let leases = current.leases;
       if (!options.onlyKeep || mine?.kind === "keep") {
@@ -352,6 +379,16 @@ export class PodRegistry {
         }
       }
       if (current.status !== "creating" && heldBy(leases, now).length === 0) {
+        if (current.status === "serving" && options.poolKeepUntil) {
+          handedOver = true;
+          const kept: Lease = {
+            holder: POOL_HOLDER,
+            run: mine?.run ?? "",
+            kind: "keep",
+            until: options.poolKeepUntil,
+          };
+          return { leases: [...leases.filter((one) => one.holder !== POOL_HOLDER), kept] };
+        }
         return { leases, end: "no run uses it and no task keeps it" };
       }
       return {
@@ -363,9 +400,16 @@ export class PodRegistry {
     });
     return {
       ended: change?.end !== undefined,
+      handedOver: handedOver && change !== undefined,
       holders: pod?.live ? heldBy(pod.leases, this.#now()) : [],
       pod,
     };
+  }
+
+  /** A pod of the registry, live or not; undefined when it has no document. */
+  async pod(nonce: string): Promise<RegisteredPod | undefined> {
+    const document = await this.#store.get(this.#path(nonce));
+    return document ? registered(document) : undefined;
   }
 
   /** Ends the pod, such as one that did not serve its model: no task holds it any more. */
@@ -391,7 +435,9 @@ export class PodRegistry {
    * The live pods of each batch key, of every account, and their free seats (decision 5 of the
    * plan for limiting concurrent instances of a profile): what `select` holds tasks back by; and
    * the keys whose provider had no room lately (decision 4 of the plan for falling back to the
-   * next profile). A read, not a claim: `open-key` checks again.
+   * next profile). A pod whose leases all expired counts for nothing: the next `open-key`'s
+   * sweep ends it (decision 4 of the plan for keeping pods only for runs that will use them). A
+   * read, not a claim: `open-key` checks again.
    */
   async instances(): Promise<Map<string, KeyInstances>> {
     const now = this.#now();
@@ -409,12 +455,19 @@ export class PodRegistry {
     };
     for (const pod of await this.live()) {
       if (pod.key === undefined || !holds(pod, now)) continue;
+      if (pod.status !== "creating" && heldBy(pod.leases, now).length === 0) continue;
       const free =
         pod.status === "abandoned"
           ? 0
           : seatsLeft(pod, pod.batch ? await batchOf(pod.batch) : undefined, now);
       const before = counted.get(pod.key) ?? { pods: 0, free: 0 };
-      counted.set(pod.key, { ...before, pods: before.pods + 1, free: before.free + free });
+      const warmPods = [...(before.warmPods ?? []), ...(free > 0 && pod.pod ? [pod.pod] : [])];
+      counted.set(pod.key, {
+        ...before,
+        pods: before.pods + 1,
+        free: before.free + free,
+        ...(warmPods.length > 0 ? { warmPods } : {}),
+      });
     }
     const since = new Date(now.getTime() - UNAVAILABLE_MINUTES * 60_000);
     const ended = await this.#store.query(LAYOUT.pods(this.#pool), {

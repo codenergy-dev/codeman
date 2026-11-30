@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type BatchCandidate, formBatches, type Offer } from "./batches.ts";
+import { type BatchCandidate, formBatches, keySeats, type Offer } from "./batches.ts";
 
 const four: Offer = { tasks: 4, profile: "four", key: "k4", pod: true };
 const mig = (tasks: number): Offer => ({ tasks, profile: "mig", key: "k3", pod: true });
@@ -294,4 +294,124 @@ test("a batch that its first choice serves, or a smaller count of it, says nothi
     [[1, undefined]],
   );
   assert.equal("skipped" in (formed.batches[0] ?? {}), false);
+});
+
+test("a warm pod of a later profile comes before a new pod of an earlier one", () => {
+  // `cold` comes first, and would need a new pod; `warm`'s live pod has a free seat.
+  const cold: Offer = {
+    tasks: 1,
+    profile: "cold",
+    place: 0,
+    key: "kc",
+    pod: true,
+    concurrency: { instances: 1, tasks: 1 },
+  };
+  const warm: Offer = {
+    tasks: 1,
+    profile: "warm",
+    place: 1,
+    key: "kw",
+    pod: true,
+    concurrency: { instances: 1, tasks: 2 },
+  };
+  const live: Record<string, number> = { kw: 1 };
+  const options = {
+    ...unlimited,
+    seats: (offer: Offer) => ({ kc: 1, kw: 1 })[offer.key] ?? 0,
+    warm: (offer: Offer) => live[offer.key] ?? 0,
+  };
+  const shape = (formed: ReturnType<typeof formBatches>) =>
+    formed.batches.map((batch) => [batch.profile, batch.tasks.map((one) => one.number)]);
+  const one = formBatches([task("o/a", 1, [cold, warm])], options);
+  assert.deepEqual(shape(one), [["warm", [1]]]);
+  assert.deepEqual(one.batches[0]?.skipped, [
+    { profile: "cold", tasks: 1, reason: "cold", warm: "warm" },
+  ]);
+  // The warm seat taken, the next task creates the earlier profile's pod.
+  const two = formBatches([task("o/a", 1, [cold, warm]), task("o/a", 2, [cold, warm])], options);
+  assert.deepEqual(shape(two), [
+    ["warm", [1]],
+    ["cold", [2]],
+  ]);
+  assert.equal(two.batches[1]?.skipped, undefined);
+  // Without live seats to weigh (`warm-pods: in-order`), the list's order holds.
+  const { warm: _warm, ...inOrder } = options;
+  assert.deepEqual(shape(formBatches([task("o/a", 1, [cold, warm])], inOrder)), [["cold", [1]]]);
+});
+
+test("a warm choice keeps the earlier profile when it is warm, or when no later one is", () => {
+  const offer = (profile: string, place: number, tasks: number): Offer => ({
+    tasks,
+    profile,
+    place,
+    key: `k-${profile}`,
+    pod: true,
+    concurrency: { instances: 2, tasks: 2 },
+  });
+  const options = (live: Record<string, number>) => ({
+    ...unlimited,
+    seats: () => 4,
+    warm: (one: Offer) => live[one.key] ?? 0,
+  });
+  const shape = (formed: ReturnType<typeof formBatches>) =>
+    formed.batches.map((batch) => [batch.profile, batch.size, batch.skipped]);
+  const both = [offer("a", 0, 1), offer("b", 1, 1)];
+  // Both warm: the list's order.
+  assert.deepEqual(shape(formBatches([task("o/a", 1, both)], options({ "k-a": 1, "k-b": 1 }))), [
+    ["a", 1, undefined],
+  ]);
+  // Neither warm: the list's order, and no later profile is said to be skipped.
+  assert.deepEqual(shape(formBatches([task("o/a", 1, both)], options({}))), [["a", 1, undefined]]);
+  // A smaller count of the same profile on its warm pod is not a later profile: the larger count
+  // creates a pod.
+  const counts = [offer("p", 0, 2), { ...offer("p", 0, 1), key: "k-p" }];
+  assert.deepEqual(
+    shape(formBatches([task("o/a", 1, counts), task("o/a", 2, counts)], options({ "k-p": 1 }))),
+    [["p", 2, undefined]],
+  );
+  // An earlier profile off pods needs no pod: it keeps its place.
+  const local: Offer = { tasks: 1, profile: "local", place: 0, key: "k-l", pod: false };
+  assert.deepEqual(
+    shape(formBatches([task("o/a", 1, [local, offer("b", 1, 1)])], options({ "k-b": 1 }))),
+    [["local", 1, undefined]],
+  );
+  // A later warm profile that too few tasks offer does not form: the earlier one serves.
+  const pair = [offer("a", 0, 1), offer("b", 1, 2)];
+  assert.deepEqual(shape(formBatches([task("o/a", 1, pair)], options({ "k-b": 2 }))), [
+    ["a", 1, undefined],
+  ]);
+});
+
+test("the seats of each key come from the registry's live pods and the profiles' concurrency", () => {
+  const now = new Date("2026-11-28T12:00:00Z");
+  const offer = (key: string, pod = true): Offer => ({
+    tasks: 1,
+    key,
+    pod,
+    concurrency: { instances: 2, tasks: 4 },
+  });
+  const instances = new Map([
+    ["live", { pods: 1, free: 3 }],
+    ["aside", { pods: 1, free: 1, unavailableUntil: new Date(now.getTime() + 60_000) }],
+    ["past", { pods: 0, free: 0, unavailableUntil: new Date(now.getTime() - 60_000) }],
+  ]);
+  const { seats, unavailable, warm } = keySeats(instances, now, {
+    open: new Map([["local", 3]]),
+    warmFirst: true,
+  });
+  // Its live pods' free seats, and the pods its concurrency still allows.
+  assert.equal(seats(offer("live")), 3 + 4);
+  assert.equal(seats(offer("none")), 8);
+  // Set aside: its live pods' seats only.
+  assert.equal(seats(offer("aside")), 1);
+  assert.equal(unavailable(offer("past")), undefined);
+  assert.equal(seats(offer("past")), 8);
+  // Off a pod: its places less its open runs.
+  assert.equal(seats(offer("local", false)), 8 - 3);
+  assert.equal(seats({ tasks: 1, key: "free", pod: true }), Number.POSITIVE_INFINITY);
+  // The warm seats are the live pods' free seats.
+  assert.equal(warm?.(offer("live")), 3);
+  assert.equal(warm?.(offer("none")), 0);
+  assert.equal(warm?.(offer("local", false)), 0);
+  assert.equal(keySeats(instances, now, { warmFirst: false }).warm, undefined);
 });

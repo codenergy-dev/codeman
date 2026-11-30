@@ -51,7 +51,13 @@ export type SkipReason =
   /** It takes more of the forming repository's tasks than the run has places left. */
   | { reason: "places"; places: number }
   /** It takes more of another repository's tasks than that repository may take now. */
-  | { reason: "limit"; repository: string; left: number };
+  | { reason: "limit"; repository: string; left: number }
+  /**
+   * The later profile `warm` (undefined: the top level) has a live pod with a free seat, which
+   * comes before this one: the first that formed needed a new pod (decision 2 of the plan for
+   * keeping pods only for runs that will use them).
+   */
+  | { reason: "cold"; warm: string | undefined };
 
 /** A profile, or the top level, that a batch's first task passed over, at its smallest count. */
 export type Skipped = { tasks: number; profile?: string | undefined } & SkipReason;
@@ -105,6 +111,48 @@ export interface Formation {
   unserved: number[];
 }
 
+/** The live pods of a batch key, as the pod registry counts them (`KeyInstances`). */
+export interface KeyPods {
+  pods: number;
+  /** Their free seats in all. */
+  free: number;
+  /** Until when the key's provider is taken to have no room for another pod. */
+  unavailableUntil?: Date | undefined;
+}
+
+/**
+ * The free seats of each key, as `formBatches` takes them: on a pod, its live pods' free seats and
+ * the pods its `concurrency` still allows, or only the live pods' while its provider had no room
+ * lately (decision 4 of the plan for falling back to the next profile); off a pod, its places less
+ * its open runs (`open`); unlimited without a cap. With `warmFirst`, also the live pods' free seats
+ * alone (`warm`), which a later profile's warm pod is chosen by.
+ */
+export function keySeats(
+  instances: ReadonlyMap<string, KeyPods>,
+  now: Date,
+  options: { open?: ReadonlyMap<string, number> | undefined; warmFirst: boolean },
+): {
+  seats: (offer: Offer) => number;
+  unavailable: (offer: Offer) => Date | undefined;
+  warm?: (offer: Offer) => number;
+} {
+  const unavailable = (offer: Offer): Date | undefined => {
+    const until = offer.pod ? instances.get(offer.key)?.unavailableUntil : undefined;
+    return until && until > now ? until : undefined;
+  };
+  const seats = (offer: Offer): number => {
+    const live = instances.get(offer.key) ?? { pods: 0, free: 0 };
+    if (offer.pod && unavailable(offer)) return live.free;
+    if (!offer.concurrency) return Number.POSITIVE_INFINITY;
+    const { instances: most, tasks } = offer.concurrency;
+    if (!offer.pod) return most * tasks - (options.open?.get(offer.key) ?? 0);
+    return live.free + Math.max(0, most - live.pods) * tasks;
+  };
+  if (!options.warmFirst) return { seats, unavailable };
+  const warm = (offer: Offer): number => (offer.pod ? (instances.get(offer.key)?.free ?? 0) : 0);
+  return { seats, unavailable, warm };
+}
+
 /**
  * A task's offers in the order it tries them (decision 1 of the plan for falling back to the next
  * profile): by its profile's place in the list, then from the largest count down. Offers without a
@@ -126,13 +174,16 @@ export function byPriority(a: BatchCandidate, b: BatchCandidate): number {
 /**
  * Forms batches: in priority order, the first task that some offer completes takes the first such
  * offer, by its profile's place and then its largest count n (`byPreference`), with the first n
- * tasks that offer the same count and key (choice 25); then the next. A local offer (not on a pod) is completed only by the forming repository's own tasks.
- * The forming repository takes at most `places` tasks in all, and another repository at most
- * `limit(repository)`. A batch of n takes n of its key's free seats, `seats(offer)` before any
- * batch forms, and none forms without them (decision 5 of the plan for limiting concurrent
- * instances of a profile). Each batch says why its first task passed over the profiles before its
- * own (`skipped`). Then says which of the forming repository's other tasks wait, or are served by
- * nothing.
+ * tasks that offer the same count and key (choice 25); then the next. A local offer (not on a pod)
+ * is completed only by the forming repository's own tasks. The forming repository takes at most
+ * `places` tasks in all, and another repository at most `limit(repository)`. A batch of n takes n
+ * of its key's free seats, `seats(offer)` before any batch forms, and none forms without them
+ * (decision 5 of the plan for limiting concurrent instances of a profile). With `warm`, the free
+ * seats of a key's live pods: when the offer a task would take needs a new pod, the first offer of
+ * a later profile that its live pods' seats serve comes first (decision 2 of the plan for keeping
+ * pods only for runs that will use them). Each batch says why its first task passed over the
+ * profiles before its own (`skipped`). Then says which of the forming repository's other tasks
+ * wait, or are served by nothing.
  */
 export function formBatches(
   candidates: readonly BatchCandidate[],
@@ -142,6 +193,11 @@ export function formBatches(
     seats?: (offer: Offer) => number;
     /** Until when an offer's provider has no room for a new pod; undefined when it may. */
     unavailable?: (offer: Offer) => Date | undefined;
+    /**
+     * The free seats of the live pods of an offer's key, before any batch forms; without it, the
+     * profiles' order holds whatever pods are live (`warm-pods: in-order`).
+     */
+    warm?: (offer: Offer) => number;
   },
 ): Formation {
   const ordered = [...candidates].sort(byPriority);
@@ -150,6 +206,11 @@ export function formBatches(
   const seated = new Map<string, number>();
   const free = (offer: Offer) =>
     (options.seats?.(offer) ?? Number.POSITIVE_INFINITY) - (seated.get(offer.key) ?? 0);
+  // The batches formed this time take the live pods' seats first, as `open-key` joins before it
+  // creates.
+  const warm = options.warm;
+  const warmFree = (offer: Offer) =>
+    offer.pod && warm ? warm(offer) - (seated.get(offer.key) ?? 0) : 0;
   let places = options.places;
   const offering = (offer: Offer, from: BatchCandidate) =>
     ordered.filter(
@@ -158,6 +219,44 @@ export function formBatches(
         (offer.pod || (from.own && other.own)) &&
         other.offers.some((one) => one.tasks === offer.tasks && one.key === offer.key),
     );
+  /** The tasks an offer takes for a candidate, or why it cannot. */
+  const fit = (
+    offer: Offer,
+    candidate: BatchCandidate,
+  ):
+    | { tasks: BatchCandidate[]; own: number; counts: Map<string, number> }
+    | { why: SkipReason } => {
+    const eligible = offering(offer, candidate);
+    if (eligible.length < offer.tasks) return { why: { reason: "ready", ready: eligible.length } };
+    if (free(offer) < offer.tasks) {
+      const until = options.unavailable?.(offer);
+      return {
+        why: until
+          ? { reason: "unavailable", until }
+          : {
+              reason: "busy",
+              instances: offer.concurrency?.instances ?? 0,
+              free: Math.max(0, free(offer)),
+            },
+      };
+    }
+    const tasks = eligible.slice(0, offer.tasks);
+    const own = tasks.filter((task) => task.own).length;
+    if (own > places) return { why: { reason: "places", places } };
+    const counts = new Map<string, number>();
+    for (const task of tasks) {
+      if (!task.own) counts.set(task.repository, (counts.get(task.repository) ?? 0) + 1);
+    }
+    const over = [...counts].find(
+      ([repository, count]) => (used.get(repository) ?? 0) + count > options.limit(repository),
+    );
+    if (over) {
+      const [repository] = over;
+      const left = Math.max(0, options.limit(repository) - (used.get(repository) ?? 0));
+      return { why: { reason: "limit", repository, left } };
+    }
+    return { tasks, own, counts };
+  };
   const batches: FormedBatch[] = [];
   for (const candidate of ordered) {
     if (taken.has(candidate)) continue;
@@ -166,64 +265,58 @@ export function formBatches(
     const skipped = new Map<string | undefined, Skipped>();
     const skip = (offer: Offer, why: SkipReason) =>
       skipped.set(offer.profile, { profile: offer.profile, tasks: offer.tasks, ...why });
+    // The first offer that forms but needs a new pod, while a later profile may have a warm one;
+    // and why the profiles after it did not serve, kept only when a warm one does.
+    type Fitted = { offer: Offer; fitted: Exclude<ReturnType<typeof fit>, { why: SkipReason }> };
+    let cold: Fitted | undefined;
+    const after: [Offer, SkipReason][] = [];
+    let chosen: Fitted | undefined;
     for (const offer of offers) {
       if (!offer.pod && !candidate.own) continue;
-      const eligible = offering(offer, candidate);
-      if (eligible.length < offer.tasks) {
-        skip(offer, { reason: "ready", ready: eligible.length });
+      // Once an offer forms cold, only later profiles may take its place: a smaller count of its
+      // own profile is not a fallback.
+      if (cold && (offer.place ?? 0) <= (cold.offer.place ?? 0)) continue;
+      const fitted = fit(offer, candidate);
+      if ("why" in fitted) {
+        if (cold) after.push([offer, fitted.why]);
+        else skip(offer, fitted.why);
         continue;
       }
-      if (free(offer) < offer.tasks) {
-        const until = options.unavailable?.(offer);
-        skip(
-          offer,
-          until
-            ? { reason: "unavailable", until }
-            : {
-                reason: "busy",
-                instances: offer.concurrency?.instances ?? 0,
-                free: Math.max(0, free(offer)),
-              },
-        );
+      // Only an offer on a pod needs a new one: an earlier profile off pods keeps its place.
+      if (warm && warmFree(offer) < offer.tasks && (cold || offer.pod)) {
+        if (cold) after.push([offer, { reason: "cold", warm: undefined }]);
+        else cold = { offer, fitted };
         continue;
       }
-      const tasks = eligible.slice(0, offer.tasks);
-      const own = tasks.filter((task) => task.own).length;
-      if (own > places) {
-        skip(offer, { reason: "places", places });
-        continue;
-      }
-      const counts = new Map<string, number>();
-      for (const task of tasks) {
-        if (!task.own) counts.set(task.repository, (counts.get(task.repository) ?? 0) + 1);
-      }
-      const over = [...counts].find(
-        ([repository, count]) => (used.get(repository) ?? 0) + count > options.limit(repository),
-      );
-      if (over) {
-        const [repository] = over;
-        const left = Math.max(0, options.limit(repository) - (used.get(repository) ?? 0));
-        skip(offer, { reason: "limit", repository, left });
-        continue;
-      }
-      for (const task of tasks) taken.add(task);
-      for (const [repository, count] of counts) {
-        used.set(repository, (used.get(repository) ?? 0) + count);
-      }
-      places -= own;
-      seated.set(offer.key, (seated.get(offer.key) ?? 0) + offer.tasks);
-      skipped.delete(offer.profile);
-      const passed = [...skipped.values()];
-      batches.push({
-        size: offer.tasks,
-        key: offer.key,
-        profile: offer.profile,
-        pod: offer.pod,
-        tasks: tasks.map(({ repository, number }) => ({ repository, number })),
-        ...(passed.length > 0 ? { skipped: passed } : {}),
-      });
+      chosen = { offer, fitted };
       break;
     }
+    if (cold && chosen) {
+      const profile = chosen.offer.profile;
+      skip(cold.offer, { reason: "cold", warm: profile });
+      for (const [offer, why] of after) {
+        skip(offer, why.reason === "cold" ? { reason: "cold", warm: profile } : why);
+      }
+    } else if (cold) chosen = cold;
+    if (!chosen) continue;
+    const { offer } = chosen;
+    const { tasks, own, counts } = chosen.fitted;
+    for (const task of tasks) taken.add(task);
+    for (const [repository, count] of counts) {
+      used.set(repository, (used.get(repository) ?? 0) + count);
+    }
+    places -= own;
+    seated.set(offer.key, (seated.get(offer.key) ?? 0) + offer.tasks);
+    skipped.delete(offer.profile);
+    const passed = [...skipped.values()];
+    batches.push({
+      size: offer.tasks,
+      key: offer.key,
+      profile: offer.profile,
+      pod: offer.pod,
+      tasks: tasks.map(({ repository, number }) => ({ repository, number })),
+      ...(passed.length > 0 ? { skipped: passed } : {}),
+    });
   }
   const waiting: Waiting[] = [];
   const unserved: number[] = [];

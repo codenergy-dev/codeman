@@ -25,6 +25,7 @@ import {
   settingSources,
   TASK_SETTINGS,
   tasksPerRun,
+  WARM_PODS,
 } from "./settings.ts";
 import { STAGES, type Stage } from "./stages.ts";
 import { exampleSettings } from "./testing/settings-example.ts";
@@ -1962,6 +1963,34 @@ test("`pool` lists the organizations that batch together, only in the organizati
   const resolved = resolveSettings(...layers);
   assert.ok(resolved.ok && !("pool" in resolved.value));
   assert.ok(settingSources(layers).some((line) => line.includes("pool=[a, b]")));
+});
+
+test("`warm-pods` says whether a warm pod comes first, only in the organization's settings", () => {
+  for (const value of WARM_PODS) {
+    assert.deepEqual(parseSettings(`warm-pods: ${value}`, SHARED_SETTINGS), {
+      ok: true,
+      value: { "warm-pods": value },
+    });
+  }
+  assert.deepEqual(parseSettings("model: a/b\nwarm-pods: in-order"), {
+    ok: false,
+    error:
+      ".codeman/settings.yml, line 2: `warm-pods` can be set only in the organization's settings, the CODEMAN_SETTINGS variable.",
+  });
+  for (const value of ["last", "[first]", "true"]) {
+    const parsed = parseSettings(`warm-pods: ${value}`, SHARED_SETTINGS);
+    assert.ok(
+      !parsed.ok && parsed.error.endsWith("line 1: `warm-pods` must be `first` or `in-order`."),
+      value,
+    );
+  }
+  const profile = parseSettings("profiles:\n  - name: p\n    warm-pods: first", SHARED_SETTINGS);
+  assert.ok(!profile.ok && /unknown setting `warm-pods`/.test(profile.error));
+  // It is not a run's setting: the resolved settings leave it out, and the log names it.
+  const layers = [{}, {}, {}, { model: "a/b", "warm-pods": "in-order" as const }];
+  const resolved = resolveSettings(...layers);
+  assert.ok(resolved.ok && !("warm-pods" in resolved.value));
+  assert.ok(settingSources(layers).some((line) => line.includes("warm-pods=in-order")));
 });
 
 describe("hosts and priority", () => {

@@ -206,7 +206,7 @@ One source of settings, in this order: Codeman's defaults, the organization's se
 
 ### Lease
 
-A task's hold in the pod registry: a creation lease on a pod's settings while the task creates the pod (5 minutes), a run lease while its run is open (as long as its budget reservation), or a keep lease after the run (15 minutes). A pod that no unexpired lease holds is terminated. See [pods](inference/pods.md).
+A task's hold in the pod registry: a creation lease on a pod's settings while the task creates the pod (5 minutes), a run lease while its run is open (as long as its budget reservation), or a keep lease after the run (15 minutes). The pool's keep lease, which no task owns, holds a pod handed over to ready tasks until one joins it (15 minutes). A pod that no unexpired lease holds is terminated. See [pods](inference/pods.md#leases).
 
 ### Ledger
 
@@ -247,7 +247,7 @@ The token that GitHub gives a job granted `id-token: write`, which proves its re
 
 ### Organization's settings
 
-The settings an organization shares with its repositories, in its `CODEMAN_SETTINGS` variable, which the template passes as `select`'s `settings` input. They are the second layer, and the only one that sets `organization-monthly-budget` and `pool`. See [shared settings](installation/shared-settings.md).
+The settings an organization shares with its repositories, in its `CODEMAN_SETTINGS` variable, which the template passes as `select`'s `settings` input. They are the second layer, and the only one that sets `organization-monthly-budget`, `pool` and `warm-pods`. See [shared settings](installation/shared-settings.md).
 
 ### Orphan pod
 

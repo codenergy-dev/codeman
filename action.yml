@@ -192,6 +192,8 @@ outputs:
     description: "(apply) Whether the task goes on to another agent run: true or false."
   wanted:
     description: "(release-pod) Whether another run's select skipped the task while this run held it, and it had new commands: true or false. When true, the next run starts for them."
+  handed-over:
+    description: "(release-pod) Whether the kept pod went to ready tasks of the pool that a batch on its key takes now, with a pool keep lease, rather than being terminated: true or false. When true, the next run starts, and its select forms their batch."
 runs:
   using: node24
   main: dist/index.js

@@ -47,9 +47,19 @@ The gateway measures both runs' shares and the kept time, since it sees every ru
 
 A kept pod serves the next run on its settings, whichever task kept it, of whichever repository of the pool. Keep leases do not count against its capacity, so a kept pod also serves the next batch.
 
+A pod is kept only for runs that will use it ([plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)):
+
+| When | The pod |
+| --- | --- |
+| The task goes on to another run | Stays under the task's keep lease. The task's next run starts at once ([the next run](../runs/runs-and-jobs.md#the-next-run)) |
+| The task does not go on, and a batch on the pod's key would take ready tasks of the pool now | Goes to them, under a pool keep lease ([handing a pod over](../runs/batches.md#handing-a-pod-over)) |
+| Neither, and no other task uses or keeps it | Is terminated |
+
+`select` also leaves out the seats of a pod whose leases all expired, and prefers a later profile's live pod to a new pod of an earlier one ([warm pods first](../settings/profiles.md#warm-pods-first)).
+
 ## Leases
 
-A task holds one lease on a pod at a time.
+A task holds one lease on a pod at a time. The pool holds at most one, the pool keep lease, which no task owns.
 
 ```mermaid
 stateDiagram-v2
@@ -58,7 +68,9 @@ stateDiagram-v2
   run --> [*]: close-key, with pod-reuse run or a silent gateway
   run --> [*]: its reservation expires
   keep --> run: the task's next run joins the pod
+  keep --> pool: release-pod, when ready tasks of the pool take the pod
   keep --> [*]: release-pod, 15 minutes, or the sweep
+  pool --> [*]: a task joins the pod, or 15 minutes
 ```
 
 | Lease | Taken by | Lasts | Ends when | Counts against capacity |
@@ -66,9 +78,11 @@ stateDiagram-v2
 | Creation | The `open-key` that creates the pod, on its settings | 5 minutes | The pod is registered; or it expires, as when its job died, and the next task takes it | Not a run lease |
 | Run | `open-key`, when it joins or creates the pod | As long as the run's [budget reservation](../budget/budget.md#expiry): an hour past the `agent` job's timeout | `close-key` turns it into a keep lease or drops it | Yes |
 | Keep | `close-key`, with `pod-reuse: task` (the default) and a gateway that answered | 15 minutes | `release-pod`, the task's next run, its expiry, or the sweep when the task now runs on other settings | No |
+| Pool keep | `release-pod`, when its release would end a serving pod that ready tasks of the pool take ([handing a pod over](../runs/batches.md#handing-a-pod-over)). Its holder is `pool`, not a task | 15 minutes | The first task that joins the pod, or its expiry | No |
 
-- `release-pod` ends the task's keep lease when `apply` says the task does not go on: it is not ready, routing or in a routed stage.
-- The job that leaves no unexpired lease on the pod ends it in the registry and terminates it. That is `close-key` with `pod-reuse: run` or when the gateway does not answer, or `release-pod`.
+- `release-pod` ends the task's keep lease when `apply` says the task does not go on: it is not ready, routing or in a routed stage. When that would end the pod, it first looks for ready tasks of the pool that a batch on the pod's key takes now, and hands the pod over to them with a pool keep lease.
+- No task counts the pool keep lease's time: `release-pod` released the task on the gateway first. It is the pod's [untracked time](../budget/spend.md#untracked-time).
+- The job that leaves no unexpired lease on the pod ends it in the registry and terminates it. That is `close-key` with `pod-reuse: run` or when the gateway does not answer, or `release-pod`. `close-key` never hands a pod over: with `pod-reuse: run` a pod ends with its runs, and a silent gateway abandons it.
 - A pod whose gateway did not answer a close, or that a task could not join, takes no new task. It stays while other leases hold it.
 - When the job cannot reach the registry, the pod stays. It terminates itself once no run uses it, after 15 idle minutes ([self-termination](#self-termination)).
 
@@ -79,7 +93,7 @@ stateDiagram-v2
 | Creation lease | 5 minutes |
 | Claims while another task creates the pod | Every 10 seconds, 40 claims at most: about 7 minutes |
 | Run lease | An hour past the `agent` job's timeout: 2 hours 10 minutes with the default [agent time](../settings/reference.md#agent-time) |
-| Keep lease | 15 minutes |
+| Keep lease, and pool keep lease | 15 minutes |
 | The model served | Within 25 minutes of the pod's creation |
 | A failed start reported | 2 minutes, then the pod terminates itself |
 | A pod with no run served | 15 minutes, then it terminates itself |

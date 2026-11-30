@@ -1,3 +1,5 @@
+import { keySeats } from "../batches.ts";
+import { takers } from "../board.ts";
 import {
   type BilledHours,
   costsByWorkflowRun,
@@ -27,10 +29,12 @@ import {
 } from "../inference/provider.ts";
 import { accountOf, isHourlyAccount } from "../inference/providers.ts";
 import { PodRegistry, UNAVAILABLE_MINUTES } from "../inference/registry.ts";
-import { releasePod } from "../inference/selfhosted.ts";
+import { type PodTakers, releasePod } from "../inference/selfhosted.ts";
 import { type Ledger, ledgerRun } from "../ledger.ts";
+import type { Pool } from "../pool.ts";
 import type { Services } from "../services.ts";
 import { repositoryName } from "../store/layout.ts";
+import type { Store } from "../store/store.ts";
 import { oneLine } from "../text.ts";
 import { positiveNumber } from "./common.ts";
 
@@ -330,20 +334,27 @@ async function openRouterCosts(
 
 /**
  * Ends the task's jobs: releases the task's keep lease on the pod that `closeKey` kept, unless
- * `apply` says the task goes on to another run now, and terminates the pod when no other task
- * uses or keeps it; then ends this run's claim on the task, whatever the pod's release did, so the
- * next run may pick it. Says whether another run's `select` wanted the task meanwhile (`wanted`),
- * for the job that starts the next run. A kept pod that this job does not reach terminates itself
- * after its idle limit; a claim, at its expiry.
+ * `apply` says the task goes on to another run now, and hands the pod over to the pool's ready
+ * tasks that a batch on its key takes now, or terminates it when no other task uses or keeps it;
+ * then ends this run's claim on the task, whatever the pod's release did, so the next run may
+ * pick it. Says whether another run's `select` wanted the task meanwhile (`wanted`), and whether
+ * it handed the pod over (`handed-over`), for the job that starts the next run, whose `select`
+ * forms the takers' batch. A kept pod that this job does not reach terminates itself after its
+ * idle limit; a claim, at its expiry.
  */
 export async function release(services: Services): Promise<void> {
   const { runtime } = services;
   const task = positiveNumber(runtime, "task");
   let failure: unknown;
+  let handedOver = false;
   try {
-    await releaseKeptPod(services);
+    handedOver = await releaseKeptPod(services);
   } catch (error) {
     failure = error;
+  }
+  runtime.output("handed-over", String(handedOver));
+  if (handedOver) {
+    runtime.info("The next run starts now, and its select forms the batch that takes the pod.");
   }
   const ended = await endClaim(services.store(), {
     repository: repositoryName(runtime.repository),
@@ -364,32 +375,73 @@ export async function release(services: Services): Promise<void> {
   if (failure !== undefined) throw failure;
 }
 
-async function releaseKeptPod(services: Services): Promise<void> {
+/** Releases the kept pod; true when it handed the pod over to the pool's ready tasks. */
+async function releaseKeptPod(services: Services): Promise<boolean> {
   const { runtime } = services;
   const choice = parseInferenceChoice(runtime.input("inference"));
   if (!onPod(choice)) {
     runtime.info("No pod to release: the run had none.");
-    return;
+    return false;
   }
   if (runtime.input("kept-pod") === "") {
     runtime.info("No pod to release: close-key kept none.");
-    return;
+    return false;
   }
   if (runtime.input("continues") === "true") {
     runtime.info("No pod to release: the task goes on to another run, which the pod is kept for.");
-    return;
+    return false;
   }
   const account = gpuAccount(runtime, accountOf(choice.provider));
   const gpu = gpuProvider(accountOf(choice.provider), account);
   if (!gpu.pods) throw new Error(`${gpu.name} has no pods.`);
   const handle = runtime.input("handle", { required: true });
   const pool = choicePool(choice, runtime.repository.owner);
-  const registry = new PodRegistry(services.store(), pool.id);
-  const pods = await releasePod(gpu.pods, registry, handle, runtime, {
+  const store = services.store();
+  const registry = new PodRegistry(store, pool.id);
+  const released = await releasePod(gpu.pods, registry, handle, runtime, {
     provider: gpu.name,
     gateway: { accountKey: account.key },
+    takers: (pod) =>
+      podTakers(store, registry, {
+        pool,
+        key: pod.key ?? choice.concurrency?.key,
+        warmFirst: choice.warmPods !== "in-order",
+      }),
   });
   const ledger = services.ledger("release-pod", pool);
-  ledger.release(ledgerRun(runtime), pods);
+  ledger.release(ledgerRun(runtime), released.pods);
   await ledger.flush(runtime);
+  return released.handedOver !== undefined;
+}
+
+/**
+ * The ready tasks of the pool that a batch on a pod's key takes now, read as `select` reads them:
+ * the board, with the seats of the registry's live pods, this one included, and the organization's
+ * `warm-pods` (decision 1 of the plan for keeping pods only for runs that will use them). None for
+ * a pod of no key, from before keys.
+ */
+export async function podTakers(
+  store: Store,
+  registry: PodRegistry,
+  input: { pool: Pool; key: string | undefined; warmFirst: boolean; now?: Date },
+): Promise<PodTakers | undefined> {
+  const { key } = input;
+  if (key === undefined) return undefined;
+  const now = input.now ?? new Date();
+  const { seats, unavailable, warm } = keySeats(await registry.instances(), now, {
+    warmFirst: input.warmFirst,
+  });
+  const batch = await takers(store, {
+    pool: input.pool,
+    key,
+    now,
+    seats,
+    unavailable,
+    ...(warm ? { warm } : {}),
+  });
+  if (!batch) return undefined;
+  return {
+    tasks: batch.tasks.map((task) => `${task.repository}#${task.number}`),
+    profile: batch.profile,
+  };
 }

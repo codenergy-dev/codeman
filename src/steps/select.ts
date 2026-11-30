@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { FormedBatch, Offer, Skipped, Waiting } from "../batches.ts";
+import { type FormedBatch, keySeats, type Skipped, type Waiting } from "../batches.ts";
 import { type Dispatch, exchange, handshake, type OwnTask, type Started } from "../board.ts";
 import { reservationMs } from "../budget.ts";
 import { endClaim } from "../claims.ts";
@@ -42,6 +42,7 @@ import {
   servedCounts,
   settingSources,
   tasksPerRun,
+  type WarmPods,
 } from "../settings.ts";
 import { ROUTED_STAGE_STATE, type RoutedStage, routedStageOfState, type Stage } from "../stages.ts";
 import { type State, stateOf } from "../state.ts";
@@ -382,19 +383,14 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     runtime,
   );
   // A key whose provider had no room lately takes only its live pods' seats (decision 4 of the plan
-  // for falling back to the next profile).
-  const unavailable = (offer: Offer): Date | undefined => {
-    const until = offer.pod ? pods.get(offer.key)?.unavailableUntil : undefined;
-    return until && until > now ? until : undefined;
-  };
-  const seats = (offer: Offer): number => {
-    const busy = pods.get(offer.key) ?? { pods: 0, free: 0 };
-    if (offer.pod && unavailable(offer)) return busy.free;
-    if (!offer.concurrency) return Number.POSITIVE_INFINITY;
-    const { instances, tasks } = offer.concurrency;
-    if (!offer.pod) return instances * tasks - (open.get(offer.key) ?? 0);
-    return busy.free + Math.max(0, instances - busy.pods) * tasks;
-  };
+  // for falling back to the next profile). With `warm-pods: first`, the default, a later profile's
+  // live pod with a free seat comes before a new pod of an earlier one (decision 2 of the plan for
+  // keeping pods only for runs that will use them).
+  const warmPods = shared.value["warm-pods"] ?? "first";
+  const { seats, unavailable, warm } = keySeats(pods, now, {
+    open,
+    warmFirst: warmPods === "first",
+  });
   /**
    * Until when the run claims a task: the agent job's timeout and an hour, as the run's reservation
    * holds, from its settings with its batch's profile; the longest when they do not resolve.
@@ -425,6 +421,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     claimUntil,
     seats,
     unavailable,
+    ...(warm ? { warm } : {}),
   });
   written.push(...board.others, ...[...board.honored, ...board.formed].map((one) => one.number));
   for (const claim of board.claimed) {
@@ -448,7 +445,9 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
         `Formed batch ${batch.id}: ${batch.size} task(s) for profile \`${batch.profile ?? ""}\`, ${batch.tasks.map((task) => `${task.repository}#${task.number}`).join(", ")}.`,
       );
     }
-    for (const line of skippedLines(batch)) runtime.info(line);
+    for (const line of skippedLines(batch, (key) => pods.get(key)?.warmPods ?? [])) {
+      runtime.info(line);
+    }
   }
   const starting: { work: Work; started: Started }[] = [];
   for (const started of [...board.honored, ...board.formed]) {
@@ -741,7 +740,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
   );
   for (const one of picked) await one.start();
   const runOf = (one: Picked) => ledgerRunId(runtime.run.id, runtime.run.attempt, one.number);
-  const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool));
+  const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool, warmPods));
   // The jobs of each task, a leg of the run's matrix, take its outputs from this list.
   runtime.output("tasks", JSON.stringify(outputs));
   // The first task's, as one output each, and its context as `task.json`, for workflow files
@@ -844,7 +843,12 @@ interface Picked {
  * A task's outputs, which its jobs read from the `tasks` list. The run's tasks open their keys at
  * once; Codeman's ledger keeps them within the budgets together.
  */
-function taskOutputs(task: Picked, run: string, pool: Pool): Record<string, string> {
+function taskOutputs(
+  task: Picked,
+  run: string,
+  pool: Pool,
+  warmPods: WarmPods,
+): Record<string, string> {
   const choice = inferenceChoice(task.settings, task.record, {
     profile: task.profile,
     accounts: task.accounts,
@@ -852,6 +856,7 @@ function taskOutputs(task: Picked, run: string, pool: Pool): Record<string, stri
     pool,
     batch: task.batch,
     key: task.key,
+    warmPods,
   });
   return {
     task: String(task.number),
@@ -974,16 +979,31 @@ async function warnUnprotected(
 
 /**
  * Why a batch's first task passed over the profiles, or the top level, tried before its own: one
- * line each, with the figures that held it back.
+ * line each, with the figures that held it back. When it passed over them for a warm pod, a last
+ * line says so, with the live pods of its key that have a free seat (`warmPods`).
  */
-export function skippedLines(batch: FormedBatch): string[] {
+export function skippedLines(
+  batch: FormedBatch,
+  warmPods: (key: string) => readonly string[] = () => [],
+): string[] {
   const [first] = batch.tasks;
   if (!first) return [];
-  return (batch.skipped ?? []).map((skipped) => {
-    const named =
-      skipped.profile === undefined ? "the top-level settings" : `profile \`${skipped.profile}\``;
-    return `${first.repository}#${first.number} skipped ${named} at ${skipped.tasks} task(s): ${skipReason(skipped)}.`;
-  });
+  const named = (profile: string | undefined) =>
+    profile === undefined ? "the top-level settings" : `profile \`${profile}\``;
+  const task = `${first.repository}#${first.number}`;
+  const lines = (batch.skipped ?? []).map(
+    (skipped) =>
+      `${task} skipped ${named(skipped.profile)} at ${skipped.tasks} task(s): ${skipReason(skipped)}.`,
+  );
+  const cold = batch.skipped?.find((skipped) => skipped.reason === "cold");
+  if (cold) {
+    const pods = warmPods(batch.key);
+    const pod = pods.length > 0 ? `warm pod ${pods.join(" or ")}` : "warm pod";
+    lines.push(
+      `${task} chose the ${pod} of ${named(batch.profile)} rather than creating one for ${named(cold.profile)}.`,
+    );
+  }
+  return lines;
 }
 
 function skipReason(skipped: Skipped): string {
@@ -1000,5 +1020,7 @@ function skipReason(skipped: Skipped): string {
       return `this run has ${skipped.places} place(s) left (\`max-tasks\`)`;
     case "limit":
       return `${skipped.repository} may take ${skipped.left} more task(s) in batches now`;
+    case "cold":
+      return `${skipped.warm === undefined ? "the top-level settings have" : `profile \`${skipped.warm}\` has`} a warm pod with a free seat, which comes before a new pod (\`warm-pods\`)`;
   }
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { gatewayArtifact } from "../action.ts";
+import { exchange } from "../board.ts";
 import { claimFields, claimPath } from "../claims.ts";
 import { decrypt } from "../crypto.ts";
 import { ollama } from "../inference/ollama.ts";
@@ -597,6 +598,7 @@ test("release-pod opens the account of the kept pod's provider, and nothing for 
     "#7 had no claim to end.",
   ]);
   assert.equal(openrouter.runtime.outputs.wanted, "false");
+  assert.equal(openrouter.runtime.outputs["handed-over"], "false");
   // A Salad pod needs Salad's key, organization and project, not Runpod's key.
   const salad = JSON.stringify({
     ...JSON.parse(POD_CHOICE),
@@ -792,4 +794,87 @@ test("a run whose Codeman commit is unknown fails before any pod, at no cost", a
   assert.deepEqual([ledger?.status, ledger?.cost], ["failed", 0]);
   assert.deepEqual(gpu.created, []);
   assert.deepEqual(releases.osv.asked, []);
+});
+
+test("release-pod hands the pod it would end over to a ready task of its key, and the next run starts", async () => {
+  const store = new MemoryStore();
+  const now = Date.now();
+  const solo = {
+    tasks: 1,
+    profile: "solo",
+    place: 0,
+    key: "0123456789abcdef",
+    pod: true,
+    concurrency: { instances: 1, tasks: 1 },
+  };
+  // #8 waits on the board for solo's one busy instance, which #7 kept.
+  await exchange(store, {
+    pool: { id: "acme", members: ["acme"] },
+    repository: "acme/app",
+    run: { id: "299", attempt: 1 },
+    now: new Date(now - 60_000),
+    own: [{ number: 8, stage: "plan", offers: [solo] }],
+    places: 4,
+    seats: () => 0,
+  });
+  await store.write([
+    {
+      op: "set",
+      path: "pools/acme/pods/n1",
+      fields: {
+        status: "serving",
+        live: true,
+        pod: "pod-1",
+        key: "0123456789abcdef",
+        capacity: 1,
+        createdAt: new Date(now - 600_000),
+        leases: [
+          { holder: "acme/app#7", run: "300", kind: "keep", until: new Date(now + 600_000) },
+        ],
+        seats: ["acme/app#7"],
+      },
+    },
+  ]);
+  const handle = JSON.stringify({
+    mode: "pod",
+    podId: "pod-1",
+    nonce: "n1",
+    url: "http://127.0.0.1:9",
+    start: now - 600_000,
+    pricePerSecond: 0.0002,
+    reuse: "task",
+    holder: "acme/app#7",
+  });
+  const runtime = new FakeRuntime({
+    inputs: {
+      task: "7",
+      inference: JSON.stringify({
+        ...JSON.parse(POD_CHOICE),
+        concurrency: { key: "0123456789abcdef", instances: 1, tasks: 1 },
+      }),
+      "kept-pod": "pod-1",
+      handle,
+      "gpu-key": "rk",
+      "ledger-run": "300-1-7",
+    },
+    runId: "300",
+    repository: { owner: "acme", name: "app" },
+  });
+  const platform = new FakePlatform({}, { owner: "acme", name: "app" });
+  await release(fakeServices(platform, runtime, undefined, undefined, undefined, store));
+  assert.equal(runtime.outputs["handed-over"], "true");
+  const logged = runtime.logged("info");
+  assert.ok(
+    logged.some((line) => line.startsWith("Handed pod pod-1 to acme/app#8 of profile `solo`")),
+    logged.join("\n"),
+  );
+  const pod = await store.get("pools/acme/pods/n1");
+  assert.equal(pod?.fields.live, true);
+  assert.deepEqual(
+    ((pod?.fields.leases ?? []) as { holder: string; kind: string }[]).map((lease) => [
+      lease.holder,
+      lease.kind,
+    ]),
+    [["pool", "keep"]],
+  );
 });

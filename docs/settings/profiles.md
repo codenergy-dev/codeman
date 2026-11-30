@@ -112,12 +112,39 @@ profiles:
 | `salad`'s one pod is busy | `runpod`, without waiting |
 | Salad gives the group no node within 10 minutes | `runpod`, in the next run; `salad` is set aside for 15 minutes |
 | `salad` and `runpod` are both busy | OpenRouter, on the top level's model |
+| `salad` has its seat free but no live pod, and `runpod`'s live pod has a free seat | `runpod`, unless `warm-pods: in-order` ([warm pods first](#warm-pods-first)) |
 
 `select`'s log says why a task's batch skipped each profile before its own ([forming batches](../runs/batches.md#forming-batches)):
 
 ```text
 acme/app#4 skipped profile `salad` at 1 task(s): its 1 instance(s) are busy (`concurrency`).
 acme/app#4 skipped profile `runpod` at 1 task(s): its provider had no room for a pod, and is set aside until 2026-11-26T19:40:00.000Z.
+```
+
+### Warm pods first
+
+A [pod](../glossary.md#pod) that is live, with a free seat, saves the start of a new one: minutes that are paid for, and that delay the task. So, by default, a later profile's live pod comes before a new pod of an earlier profile ([decision 2 of the plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)).
+
+| The first profile that can serve the task | A later profile that holds | The task runs on |
+| --- | --- | --- |
+| Has a live pod with a free seat | Any | The first profile |
+| Would need a new pod | Has a live pod with a free seat | The later profile's pod |
+| Would need a new pod | Has none | The first profile, on a new pod |
+| Is not a pod provider, such as OpenRouter | Any | The first profile |
+
+- A smaller count of the same profile is not a later profile: a [batch](../glossary.md#batch) does not shrink to fit a live pod.
+- A pod whose [leases](../inference/pods.md#leases) all expired has no free seat: it is about to end.
+- When the profiles' order means quality rather than price, set `warm-pods: in-order` in the organization's settings, and the order holds.
+
+```yaml
+warm-pods: in-order   # the organization's settings (CODEMAN_SETTINGS) only
+```
+
+`select`'s log says so:
+
+```text
+acme/app#4 skipped profile `salad` at 1 task(s): profile `runpod` has a warm pod with a free seat, which comes before a new pod (`warm-pods`).
+acme/app#4 chose the warm pod abc123 of profile `runpod` rather than creating one for profile `salad`.
 ```
 
 What a `medium` priority means for a run on Salad is in [Salad's priority](../installation/salad.md#pods).

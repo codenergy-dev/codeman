@@ -8,6 +8,7 @@ import type { Change, Manifest } from "../collect.ts";
 import { GITHUB } from "../platform/github/conventions.ts";
 import { stagePrompt } from "../prompt.ts";
 import { decodeStatus, encodeStatus, isStatusComment } from "../record.ts";
+import { parseSettings, servedCounts } from "../settings.ts";
 import { ROUTED_STAGES, type RoutedStage } from "../stages.ts";
 import { isRunComment } from "../status.ts";
 import { MemoryStore } from "../store/memory.ts";
@@ -2244,6 +2245,80 @@ test("fallback: the log gives each skipped profile's reason, with its figures", 
     "o/r#4 skipped profile `wide` at 2 task(s): this run has 1 place(s) left (`max-tasks`).",
     "o/r#4 skipped the top-level settings at 2 task(s): o/s may take 0 more task(s) in batches now.",
   ]);
+});
+
+test("warm pods: a later profile's live pod with a free seat comes before a new pod of an earlier one", async () => {
+  const settings = [
+    "profiles:",
+    "  - name: cold",
+    "    stages: [route]",
+    "    provider: runpod-pod",
+    '    gpu: "GPU A"',
+    "    model: qwen3-coder:30b",
+    "  - name: warm",
+    "    stages: [route]",
+    "    max-tasks: 2",
+    "    provider: runpod-pod",
+    '    gpu: "GPU B"',
+    "    model: qwen3-coder:30b",
+  ].join("\n");
+  const layer = parseSettings(settings);
+  assert.ok(layer.ok);
+  const counts = servedCounts([{}, {}, layer.value, {}], "route");
+  assert.ok(counts.ok);
+  const warmKey = counts.value.find((count) => count.profile === "warm")?.key;
+  // warm's pod serves another task's run, and has one free seat.
+  const pod = (until: Date) => ({
+    op: "set" as const,
+    path: "pools/o/pods/n-warm",
+    fields: {
+      status: "serving",
+      live: true,
+      pod: "p-warm",
+      key: warmKey ?? "",
+      capacity: 2,
+      createdAt: new Date(Date.now() - 600_000),
+      leases: [{ holder: "o/s#9", run: "5", kind: "run", until }],
+      seats: ["o/s#9"],
+    },
+  });
+  const pick = async (store: MemoryStore, shared = "") => {
+    const platform = new FakePlatform({ ".codeman/settings.yml": settings });
+    readyTasks(platform, 1);
+    const runtime = new FakeRuntime({ inputs: { workdir, settings: shared }, runId: "1" });
+    await select(fakeServices(platform, runtime, undefined, undefined, undefined, store));
+    return runtime;
+  };
+
+  const store = new MemoryStore();
+  await store.write([pod(new Date(Date.now() + 3_600_000))]);
+  const warm = await pick(store);
+  assert.deepEqual(pickedTasks(warm), [["1", "route", "warm"]]);
+  const logged = warm.logged("info");
+  assert.ok(
+    logged.includes(
+      "o/r#1 skipped profile `cold` at 1 task(s): profile `warm` has a warm pod with a free seat, which comes before a new pod (`warm-pods`).",
+    ),
+    logged.join("\n"),
+  );
+  assert.ok(
+    logged.includes(
+      "o/r#1 chose the warm pod p-warm of profile `warm` rather than creating one for profile `cold`.",
+    ),
+  );
+
+  // `warm-pods: in-order` keeps the profiles' order.
+  const inOrder = new MemoryStore();
+  await inOrder.write([pod(new Date(Date.now() + 3_600_000))]);
+  const ordered = await pick(inOrder, "warm-pods: in-order");
+  assert.deepEqual(pickedTasks(ordered), [["1", "route", "cold"]]);
+  const choice = JSON.parse(JSON.parse(ordered.outputs.tasks ?? "[]")[0]?.inference ?? "{}");
+  assert.equal(choice.warmPods, "in-order", "release-pod's hand-over follows it too");
+
+  // A pod whose leases all expired has no seat to give: a sweep ends it.
+  const expired = new MemoryStore();
+  await expired.write([pod(new Date(Date.now() - 60_000))]);
+  assert.deepEqual(pickedTasks(await pick(expired)), [["1", "route", "cold"]]);
 });
 
 test("profiles pick the tasks: a stage nothing serves blocks the task, which continue resumes", async () => {

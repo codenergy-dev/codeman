@@ -54,11 +54,12 @@ After honoring its reservations (below), a `select` forms every batch that the b
 
 1. **Candidates.** Its own ready tasks, read from GitHub this run, except those it just honored and those another run claims; and the other snapshots' tasks that no unexpired batch holds. A task that an earlier run of the repository started is a candidate again for its next stage, even while that batch has not expired, once that run's jobs ended its claim.
 2. **Priority.** Oldest `since` first, then by repository, then by each repository's own order (planning before stages).
-3. **Forming.** In that order, the first task that some offer completes takes the first such offer, by its profile's place in the list and then its largest count n, with the first n tasks offering the same count and settings key; then the next ([which applies](../settings/profiles.md#which-applies)). A count on OpenRouter or Serverless is completed only by the forming repository's own tasks. Offers from snapshots of older versions have no place, and keep the largest count first.
+3. **Forming.** In that order, the first task that some offer completes takes the first such offer, by its profile's place in the list and then its largest count n, with the first n tasks offering the same count and settings key; then the next ([which applies](../settings/profiles.md#which-applies)). A count on OpenRouter or Serverless is completed only by the forming repository's own tasks. Offers from snapshots of older versions have no place, and keep the largest count first. When that offer would need a new pod, and a later profile's live pods have the seats, that later profile takes the task ([warm pods first](../settings/profiles.md#warm-pods-first)), unless the organization sets `warm-pods: in-order`.
 4. **Limits.**
    - The run's own tasks fit in the run's cap, after the tasks without an agent and the reserved ones.
    - Another repository's reserved tasks are at most 10.
    - A batch of n takes n free seats of its key: on a pod, the room of its key's live pods, and the pods its [concurrency](../settings/profiles.md#concurrency) still allows; on OpenRouter and Serverless, its open runs' places. Each offer on the board carries its profile's cap.
+   - A live pod whose [leases](../inference/pods.md#leases) all expired counts neither as a seat nor as a pod: the next `open-key`'s sweep ends it.
    - A pod key whose provider had [no room](../inference/pods.md#no-room) in the last 15 minutes has only its live pods' room.
 5. **Documents.** Each batch on a pod gets `pools/{pool}/batches/{run}-{attempt}-{n}`: its count, settings key and profile, who formed it, `expiresAt` 30 minutes later, and each task as `started` (the forming repository's) or `reserved` (the others').
 
@@ -72,6 +73,9 @@ After honoring its reservations (below), a `select` forms every batch that the b
 | Too few ready tasks | "… at 3 task(s): 1 is ready." |
 | The run's cap | "… at 2 task(s): this run has 1 place(s) left (`max-tasks`)." |
 | Another repository's reserved tasks | "… at 2 task(s): acme/web may take 0 more task(s) in batches now." |
+| A later profile's warm pod comes first | "… at 1 task(s): profile `runpod` has a warm pod with a free seat, which comes before a new pod (`warm-pods`)." |
+
+A batch that went to a warm pod adds a line: "acme/app#4 chose the warm pod abc123 of profile `runpod` rather than creating one for profile `salad`."
 
 A task that no offer completes waits, with the reason of the profile it prefers. Its panel says how many are ready, and where: "Waiting for 4 tasks ready for profile `parallel-tasks`; 3 are, in 2 repositories." A task whose batch would complete, but whose key has no free seat, waits for one: "Waiting for profile `parallel-tasks`: its one instance is busy, as many as its `concurrency` allows."
 
@@ -126,6 +130,17 @@ A dispatch can be refused: the App is not installed on the repository, its permi
 - its leg fails, visibly in the forming run;
 - the reservation expires after 30 minutes;
 - the forming repository's tasks run on their pod meanwhile.
+
+## Handing a pod over
+
+A pod that served a run is handed over to the pool's ready tasks rather than terminated, when a batch on its key would take them now ([decision 1 of the plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)):
+
+1. `release-pod` would end the pod: the task does not go on, and no other unexpired lease holds it.
+2. It reads the board as a `select` would: the snapshots of the members that agree, without the tasks an unexpired batch holds or a run [claims](runs-and-jobs.md#claims). It forms batches with the seats of the registry's live pods, this one included, and the organization's `warm-pods`.
+3. When a batch forms on the pod's key, the pod stays, under a [pool keep lease](../inference/pods.md#leases) of 15 minutes, and `release-pod` outputs `handed-over: true`. Otherwise it terminates the pod, as before.
+4. The task's `next-run` starts its own repository's `codeman.yml`. Its `select` forms the batch: it starts its own repository's tasks, and reserves the others', which its `dispatch` job wakes ([waking the other repositories](#waking-the-other-repositories)).
+
+No job gets a new token: `release-pod` keeps its secrets and `id-token: write` only, and `next-run` its `actions: write` only.
 
 ## On the pod
 

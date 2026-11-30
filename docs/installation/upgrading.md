@@ -91,6 +91,7 @@ flowchart TD
 | 2026-11-27 | [A margin on cached fits](#a-margin-on-cached-fits) | `a23660c` to `2f0a695` | Pod profiles whose model the GPU's memory bounds | None, or set `fit-margin` | No: pods start from the cache with a smaller context |
 | 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | `4b6ec7a` | Salad pod profiles | None | No: Salad runs and pods count less |
 | 2026-11-27 | [Each task starts its next run](#each-task-starts-its-next-run) | `e54b4c6` | Every installation; a pool together | Ordered steps: copy both templates | Yes: template version 5 |
+| 2026-11-28 | [Pods go to the runs that will use them](#pods-go-to-the-runs-that-will-use-them) | `2bed350` | Pod profiles | None beyond version 5's templates; set `warm-pods: in-order` to keep the profiles' strict order | No: tasks may run on a later profile's warm pod |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -486,6 +487,7 @@ A task's next run starts when its own jobs end, not when the slowest task of its
 | What keeps two runs off one task | The group | A [claim](../runs/runs-and-jobs.md#claims) in the backend, `organizations/{owner}/claims/`, written by `select` and ended by `release-pod` |
 | A task's next run | `next-run` in `codeman.yml`, once every task of the run ended | `next-run` in `codeman-task.yml`, once the task's own jobs ended |
 | `release-pod` | Only after a run whose task kept a pod | After every task: it ends the claim |
+| A pod the task kept, when the task does not go on | Terminated when no other task held it | Handed over to the pool's ready tasks that a batch on its key takes now, with a pool keep lease, and the task's `next-run` starts the run that forms their batch ([handing a pod over](../runs/batches.md#handing-a-pod-over)). |
 | `codeman-chain-` artifacts | Marked the tasks that moved | Gone: each task's `next-run` reads its `apply`'s output |
 | The tasks a run takes | Its cap | Its cap, less the tasks other runs of the repository claim |
 | Permissions | `codeman.yml` granted `codeman-task.yml` `actions: read` | `actions: write`, which only `next-run` asks for |
@@ -508,6 +510,28 @@ Upgrade every repository of the pool together, between runs:
 - A `select` that runs meanwhile logs "#<number> is claimed by run <ID> until <time>: left to it."
 
 To roll back, set the older commit and copy its templates between runs. Older versions do not read the claims; those left behind stay, unread.
+
+### Pods go to the runs that will use them
+
+- **Since:** 2026-11-28, `2bed350` ([plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)).
+- **Who is affected:** pod profiles.
+- **Breaking:** no. It is part of template version 5, released with [each task starts its next run](#each-task-starts-its-next-run): copying the version 5 templates brings both.
+
+| | Before | Now |
+| --- | --- | --- |
+| A kept pod whose task does not go on | Terminated when no other task held it | Handed over to the pool's ready tasks that a batch on its key takes now, under a pool keep lease of 15 minutes ([handing a pod over](../runs/batches.md#handing-a-pod-over)) |
+| `release-pod`'s outputs | `wanted` | Also `handed-over`, on which `next-run` starts the run that forms the takers' batch |
+| A later profile's live pod with a free seat | Used only when the earlier profiles could not serve | Comes before a new pod of an earlier profile ([warm pods first](../settings/profiles.md#warm-pods-first)) |
+| A live pod whose leases all expired | Its seats counted in `select` until a sweep ended it | Left out |
+
+#### What to do
+
+Nothing, beyond the version 5 templates. When the profiles' order means quality rather than price, add `warm-pods: in-order` to the organization's settings (`CODEMAN_SETTINGS`).
+
+#### How to verify
+
+- A `release-pod` that hands a pod over logs "Handed pod <ID> to <owner>/<name>#<number> of profile `<name>`", and the task's `Next run` job runs.
+- A `select` that chooses a warm pod logs "chose the warm pod <ID> of profile `<later>` rather than creating one for profile `<earlier>`."
 
 ### Runner label moved to Ubuntu 26.04
 
