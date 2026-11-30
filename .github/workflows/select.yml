@@ -116,7 +116,7 @@ jobs:
       # Each context of a task the pipeline works on, with the commit of Codeman that picked it.
       tasks: ${{ steps.codeman.outputs.tasks }}
       # Each context of a task whose answers to record, or workflows to accept: the settle job's.
-      settle: ${{ steps.codeman.outputs.settle }}
+      to-settle: ${{ steps.codeman.outputs.settle }}
       # The other repositories of the pool whose reserved tasks the dispatch job wakes.
       dispatches: ${{ steps.codeman.outputs.dispatches }}
     steps:
@@ -195,7 +195,7 @@ jobs:
   settle:
     name: "Settle #${{ matrix.task.number }} ${{ matrix.task.title }}"
     needs: select
-    if: needs.select.outputs.settle != '' && needs.select.outputs.settle != '[]'
+    if: needs.select.outputs.to-settle != '' && needs.select.outputs.to-settle != '[]'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -206,23 +206,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        task: ${{ fromJSON(needs.select.outputs.settle) }}
+        task: ${{ fromJSON(needs.select.outputs.to-settle) }}
     steps:
-      # This workflow's own commit, which select checked; checked again for this job's checkout.
+      # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
+      # main, since GitHub also serves its forks' commits under its name.
       - name: Check Codeman's commit
         run: |
           if [[ "$WORKFLOW_REPOSITORY" != "codenergy-dev/codeman" || ! "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Codeman runs only from codenergy-dev/codeman's own workflows, at a full commit SHA, but GitHub names this job's workflow \"${WORKFLOW_REPOSITORY:-none}\" at \"${WORKFLOW_SHA:-none}\". GitHub Enterprise Server gives neither."
             exit 1
           fi
-          if [[ "$WORKFLOW_SHA" != "$SELECT_SHA" ]]; then
-            echo "::error::One commit of Codeman per run: select ran \"${SELECT_SHA:-an unknown commit}\", but this job runs $WORKFLOW_SHA."
+          if [[ "${WORKFLOW_REF##*@}" != "$WORKFLOW_SHA" ]]; then
+            echo "::warning::Pin codenergy-dev/codeman's workflows to a full commit SHA, not to \"${WORKFLOW_REF##*@}\": a tag or a branch lets the code that holds your secrets change without you."
+          fi
+          status=$(gh api "repos/codenergy-dev/codeman/compare/main...$WORKFLOW_SHA" --jq .status) || status=""
+          if [[ "$status" != "behind" && "$status" != "identical" ]]; then
+            echo "::error::Codeman's commit $WORKFLOW_SHA must be a commit of codenergy-dev/codeman's main branch, but GitHub compares it with main as \"${status:-not found}\"."
             exit 1
           fi
         env:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_SHA: ${{ job.workflow_sha }}
-          SELECT_SHA: ${{ matrix.task.codeman-commit }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}

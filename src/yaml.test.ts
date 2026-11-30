@@ -151,7 +151,13 @@ test("keeps the settings' rules on lists, indentation and duplicates", () => {
 
 test("reads Codeman's own templates as YAML does", async () => {
   const { readFileSync } = await import("node:fs");
-  for (const file of ["templates/codeman.yml", "templates/codeman-task.yml"]) {
+  for (const file of [
+    "templates/codeman.yml",
+    "templates/codeman-task.yml",
+    ".github/workflows/select.yml",
+    ".github/workflows/stage.yml",
+    ".github/workflows/ci.yml",
+  ]) {
     same(readFileSync(file, "utf8"));
   }
 });

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { gzipSync } from "node:zlib";
 import { claimsOf, endClaim } from "../claims.ts";
 import type { Change, Manifest } from "../collect.ts";
 import { GITHUB } from "../platform/github/conventions.ts";
@@ -12,7 +13,7 @@ import { parseSettings, servedCounts } from "../settings.ts";
 import { ROUTED_STAGES, type RoutedStage } from "../stages.ts";
 import { isRunComment } from "../status.ts";
 import { MemoryStore } from "../store/memory.ts";
-import { FakePlatform, fakeServices } from "../testing/fake-platform.ts";
+import { FakePlatform, fakeServices, pipelineFiles } from "../testing/fake-platform.ts";
 import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { exampleSettings } from "../testing/settings-example.ts";
 import { apply } from "./apply.ts";
@@ -2429,4 +2430,149 @@ test("profiles pick the tasks: runs without an agent need no model, and go first
   const run = platform.botComments(issue).at(-1) ?? "";
   assert.match(run, /### Codeman · Answers recorded/);
   assert.ok(!run.includes("Model:"), "a run without an agent and without a model shows none");
+});
+
+/** The default pipeline's files, with `change` applied to the pipeline. */
+function pipelineWith(change: (text: string) => string): Record<string, string> {
+  const files = pipelineFiles();
+  const path = `${GITHUB_LIKE_DIR}codeman-task.yml`;
+  return { ...files, [path]: change(files[path] ?? "") };
+}
+const GITHUB_LIKE_DIR = ".ci/workflows/";
+
+/** A pipeline without route: answered decisions, fixes and review's changes go to code. */
+const WITHOUT_ROUTE = (text: string) =>
+  text
+    .replace(
+      /\n {2}# Chooses which[\s\S]*?\n {2}# Records the documentation/,
+      "\n  # Records the documentation",
+    )
+    .replace(
+      /\n {2}# Records the documentation[\s\S]*?\n {2}# Implements the plan/,
+      "\n  # Implements the plan",
+    )
+    .replace("    needs: design\n", "    needs: plan\n")
+    .replace("      stage: code\n", "      stage: code\n      entry: decisions fix changes\n");
+
+test("a pipeline without a route sends answered decisions, and review's changes, to code", async () => {
+  const platform = new FakePlatform({
+    ...pipelineWith(WITHOUT_ROUTE),
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue } = await plannedTask(platform);
+
+  let runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "code"]);
+  assert.deepEqual(readTask(runtime).leg, ["code", "test", "review"]);
+  assert.equal(JSON.parse(runtime.outputs.tasks ?? "[]")[0]?.node, "code");
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:testing"]);
+
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "test"]);
+  agentResult({}, { status: "done", summary: "Tested." });
+  await applyStep(platform);
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "review"]);
+  agentResult({}, { status: "changes", summary: "Report.", reason: "Name the unit." });
+  await applyStep(platform);
+  // Back to the node whose entry lists `changes`, with review's notes.
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
+  assert.deepEqual(record(platform, issue)?.next, ["code", "test", "review"]);
+  assert.equal(record(platform, issue)?.trigger, "changes");
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "code"]);
+  assert.match(stagePrompt(readTask(runtime), 50, GITHUB), /## Notes from the review stage/);
+  // Each node's recorded outputs, for its result when it is idle.
+  const results = JSON.parse(runtime.outputs.tasks ?? "[]")[0]?.results ?? {};
+  assert.deepEqual(JSON.parse(results.test ?? "{}"), { report: "Tested." });
+});
+
+test("select refuses a pipeline it cannot run, on the log and the task's panel", async () => {
+  const platform = new FakePlatform({
+    ...pipelineWith((text) =>
+      text.replace(
+        /stage\.yml(@\S+\n {4}permissions: \*permissions\n {4}with:\n {6}task: \S+ \S+ \S+\n {6}stage: test)/,
+        "team.yml$1",
+      ),
+    ),
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  platform.maintainers.add("alice");
+  const issue = platform.openIssue("alice", "Add a limiter", "Limit requests.");
+  const runtime = new FakeRuntime({ inputs: { workdir } });
+  await assert.rejects(
+    select(fakeServices(platform, runtime)),
+    /cannot run this repository's pipeline: 1 problem/,
+  );
+  assert.match(
+    runtime.logged("error").join("\n"),
+    /\.ci\/workflows\/codeman-task\.yml, line \d+: `test` calls Codeman's `team\.yml`, whose team nodes are not available yet/,
+  );
+  const panel = platform.botComments(issue).find((body) => isStatusComment(body)) ?? "";
+  assert.match(panel, /Codeman cannot run this repository's pipeline/);
+  assert.match(panel, /whose team nodes are not available yet/);
+  assert.deepEqual(stateLabels(platform, issue), [], "nothing started");
+  // The panel is written once.
+  await assert.rejects(select(fakeServices(platform, new FakeRuntime({ inputs: { workdir } }))));
+  assert.equal(platform.botComments(issue).length, 1);
+});
+
+test("a pipeline in another repository is read at the commit codeman.yml pins", async () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const files = pipelineFiles();
+  const caller = (files[`${GITHUB_LIKE_DIR}codeman.yml`] ?? "").replace(
+    `uses: ./${GITHUB_LIKE_DIR}codeman-task.yml`,
+    `uses: organization-a/repository-a/${GITHUB_LIKE_DIR}pipeline.yml@${sha}`,
+  );
+  const platform = new FakePlatform({
+    [`${GITHUB_LIKE_DIR}codeman.yml`]: caller,
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  platform.maintainers.add("alice");
+  platform.openIssue("alice", "Add a limiter", "Limit requests.");
+  await assert.rejects(selectStep(platform), /cannot run this repository's pipeline/);
+  platform.publicFiles.set(
+    `organization-a/repository-a@${sha}:${GITHUB_LIKE_DIR}pipeline.yml`,
+    WITHOUT_ROUTE(files[`${GITHUB_LIKE_DIR}codeman-task.yml`] ?? ""),
+  );
+  const runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.action, "plan");
+  assert.deepEqual(readTask(runtime).flow.entries.decisions, "code");
+});
+
+test("a record from before the pipeline waits for a replan, which starts a new one", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  const panel = platform.comments.get(issue)?.find((comment) => isStatusComment(comment.body));
+  const before = record(platform, issue);
+  assert.ok(panel && before);
+  const older = gzipSync(
+    JSON.stringify({ version: 2, record: { ...before, stage: "code" } }),
+  ).toString("base64url");
+  panel.body = panel.body.replace(
+    /<!-- codeman:status [A-Za-z0-9_-]* -->/,
+    `<!-- codeman:status ${older} -->`,
+  );
+  await platform.setState(issue, [], "coding");
+
+  let runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.action, "none");
+  assert.match(
+    runtime.logged("warning").join("\n"),
+    /its record is from an older version of Codeman/,
+  );
+  assert.match(panel.body, /This task's record is from an older version of Codeman/);
+  assert.ok(panel.body.includes(older), "the older record's block is kept");
+
+  platform.say(issue, "alice", "/codeman replan Start over.");
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["plan", "plan"]);
+  assert.deepEqual(readTask(runtime).replan, ["Start over."]);
+  assert.equal(readTask(runtime).record, null);
 });
