@@ -249,6 +249,7 @@ export const ptBR: Messages = {
     const why = {
       "invalid-path": "não é um caminho válido no repositório",
       "codeman-settings": "são as configurações do próprio Codeman",
+      "setup-action": "é a ação de preparação do repositório, que só um mantenedor muda",
       protected: "protegido pelo .codemanignore",
       "not-a-file": "não é um arquivo comum",
       "too-large": `maior que ${reason.kind === "too-large" ? number(0).format(reason.max) : 0} bytes`,

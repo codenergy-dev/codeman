@@ -240,6 +240,7 @@ export const en: Messages = {
     const why = {
       "invalid-path": "not a valid path in the repository",
       "codeman-settings": "Codeman's own settings",
+      "setup-action": "the repository's setup action, which only a maintainer changes",
       protected: "protected by .codemanignore",
       "not-a-file": "not a regular file",
       "too-large": `larger than ${reason.kind === "too-large" ? reason.max : 0} bytes`,

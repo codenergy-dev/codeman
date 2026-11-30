@@ -62,6 +62,8 @@ const PROBES = [
 export type DropReason =
   | { kind: "invalid-path" }
   | { kind: "codeman-settings" }
+  /** The repository's setup action, which the agent job runs outside the sandbox. */
+  | { kind: "setup-action" }
   | { kind: "protected" }
   | { kind: "not-a-file" }
   | { kind: "too-large"; max: number }
@@ -80,6 +82,33 @@ function hardRule(path: string): DropReason | undefined {
     return { kind: "invalid-path" };
   }
   if (path === IGNORE_FILE || segments[0] === ".codeman") return { kind: "codeman-settings" };
+  return undefined;
+}
+
+/**
+ * The repository's setup action (`task.yml`'s `setup` input), checked: a path of the repository,
+ * without a trailing slash; undefined when there is none. The agent job runs it outside the
+ * sandbox, so a value that could reach outside the repository is refused.
+ */
+export function setupActionPath(value: string): string | undefined {
+  const path = value.trim().replace(/\/+$/, "");
+  if (path === "") return undefined;
+  const segments = path.split("/");
+  if (
+    !/^[A-Za-z0-9._/-]+$/.test(path) ||
+    segments.some((part) => ["", ".", "..", ".git"].includes(part)) ||
+    segments[0] === ".codeman"
+  ) {
+    throw new Error(
+      `The setup action's path "${path}" must be a folder of the repository, such as .github/actions/codeman-setup: letters, digits, ".", "_", "-" and "/", outside .codeman/.`,
+    );
+  }
+  return path;
+}
+
+/** The setup action is the maintainers' alone: the agent never changes it, nor its folder. */
+function setupRule(path: string, setup: string | undefined): DropReason | undefined {
+  if (setup && (path === setup || path.startsWith(`${setup}/`))) return { kind: "setup-action" };
   return undefined;
 }
 
@@ -168,6 +197,8 @@ export interface Policy {
    * plan; `never` for the other stages, which read it as data.
    */
   webDocs?: "only" | "never" | undefined;
+  /** The repository's setup action, whose folder no change reaches, whatever the rules say. */
+  setupAction?: string | undefined;
 }
 
 /** apply's rules for the changes of a routed stage's run. */
@@ -176,6 +207,7 @@ export function stagePolicy(
     ignore: string | null;
     planPath: string;
     settings: { "max-files": number; "max-file-bytes": number };
+    setupAction?: string | undefined;
   },
   stage: string,
   workflows: WorkflowConventions,
@@ -187,6 +219,7 @@ export function stagePolicy(
     maxFileBytes: task.settings["max-file-bytes"],
     planPath: task.planPath,
     webDocs: stage === "web" ? "only" : "never",
+    setupAction: task.setupAction,
   };
 }
 
@@ -210,7 +243,10 @@ export function checkChanges(manifest: unknown, policy: Policy): Parsed<CheckedC
   const dropped: CheckedChanges["dropped"] = [];
   const candidates: Change[] = [];
   for (const change of manifest.changes) {
-    const reason = hardRule(change.path) ?? webRule(change.path, policy);
+    const reason =
+      hardRule(change.path) ??
+      setupRule(change.path, policy.setupAction) ??
+      webRule(change.path, policy);
     if (reason) dropped.push({ path: change.path, reason });
     else candidates.push(change);
   }

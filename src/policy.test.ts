@@ -6,6 +6,7 @@ import {
   checkChanges,
   defaultIgnore,
   ignoredPaths,
+  setupActionPath,
   stagedPath,
   unprotected,
   workflowPath,
@@ -205,4 +206,50 @@ test("the web stage changes only docs/web/ and the plan, and other stages never 
   assert.deepEqual(code.value.dropped, [
     { path: "docs/web/acme/acme-api.md", reason: { kind: "web-docs" } },
   ]);
+});
+
+test("the repository's setup action is dropped whatever .codemanignore says", () => {
+  const setup = setupActionPath(".github/actions/codeman-setup/") ?? "";
+  assert.equal(setup, ".github/actions/codeman-setup");
+  const changes = manifest([
+    file(".github/actions/codeman-setup/action.yml"),
+    file(".github/actions/codeman-setup/install.sh"),
+    file(".github/actions/codeman-setup-other/action.yml"),
+    file("src/index.ts"),
+  ]);
+  // Rules that let the agent change everything still keep it out of the setup action.
+  const checked = checkChanges(changes, { ...policy, ignore: "", setupAction: setup });
+  assert.ok(checked.ok);
+  assert.deepEqual(
+    checked.value.dropped,
+    [".github/actions/codeman-setup/action.yml", ".github/actions/codeman-setup/install.sh"].map(
+      (path) => ({ path, reason: { kind: "setup-action" } }),
+    ),
+  );
+  assert.deepEqual(
+    checked.value.accepted.map((change) => change.path),
+    [".github/actions/codeman-setup-other/action.yml", "src/index.ts"],
+  );
+  // Without one, nothing is dropped for it.
+  const none = checkChanges(changes, { ...policy, ignore: "" });
+  assert.ok(none.ok);
+  assert.equal(none.value.dropped.length, 0);
+});
+
+test("a setup action's path must stay inside the repository, outside .codeman/", () => {
+  assert.equal(setupActionPath(""), undefined);
+  assert.equal(setupActionPath("  "), undefined);
+  assert.equal(setupActionPath("tools/setup"), "tools/setup");
+  for (const bad of [
+    "/etc",
+    "../x",
+    "a/../b",
+    "a//b",
+    ".codeman/setup",
+    "a/.git/b",
+    "a b",
+    "$(x)",
+  ]) {
+    assert.throws(() => setupActionPath(bad), /must be a folder of the repository/, bad);
+  }
 });

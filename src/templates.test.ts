@@ -115,8 +115,11 @@ test("the run calls the pipeline per task with select's task as JSON, and the pi
   );
   assert.deepEqual(
     [...entries(task, ["on", "workflow_call", "inputs"]).keys()],
-    ["task", "template-version"],
+    ["task", "template-version", "setup", "runner"],
   );
+  // The setup action and the runner, shown commented out in the pipeline.
+  assert.match(pipeline, /^ {6}# setup: \.github\/actions\/codeman-setup$/m);
+  assert.match(pipeline, /^ {6}# runner: ubuntu-26\.04-arm$/m);
 
   // Each field task.yml reads is one of select's, which also gives the title for the job's name.
   const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
@@ -515,11 +518,12 @@ const CODEMAN_JOBS: [string, string, string][] = [
 test("each job runs Codeman from a checkout of its own workflow's commit, checked first", () => {
   for (const [file, job, text] of CODEMAN_JOBS) {
     const steps = stepsOf(text, job);
-    const at = steps.findIndex((step) => step[0] === "      - uses: ./.codeman/action");
+    const at = steps.findLastIndex((step) => step[0] === "      - uses: ./.codeman/action");
     assert.ok(at >= 2, `${file}: ${job} runs Codeman`);
+    // The agent job also runs Codeman's check of the runner first.
     assert.equal(
       steps.filter((step) => step.join("\n").includes(".codeman/action")).length,
-      2,
+      job === "agent" ? 3 : 2,
       `${file}: ${job} checks out and runs Codeman once`,
     );
     const expected = check(text === task);
@@ -560,7 +564,7 @@ test("no other job runs Codeman, and the templates pin Codeman's workflows by on
   for (const text of [select, task]) {
     assert.equal(
       [...text.matchAll(/uses: \.\/\.codeman\/action$/gm)].length,
-      CODEMAN_JOBS.filter(([, , source]) => source === text).length,
+      CODEMAN_JOBS.filter(([, , source]) => source === text).length + (text === task ? 1 : 0),
     );
   }
   // Each template calls Codeman's workflows only, each at the placeholder, and runs no step.
@@ -584,8 +588,16 @@ test("no other job runs Codeman, and the templates pin Codeman's workflows by on
 // e2e workflow name the reviewed label, never ubuntu-latest, which moves without a review. See
 // docs/plans/2026-11-05-review-codeman-on-ubuntu-26-04.md.
 test("Codeman's workflows and the workflows that test the sandbox run on Ubuntu 26.04", () => {
+  // The agent job's runner is the pipeline's to choose, ubuntu-26.04 by default; no other job's.
+  assert.equal(entries(task, ["jobs", "agent"]).get("runs-on"), `\${{ inputs.runner }}`);
+  assert.equal(
+    entries(task, ["on", "workflow_call", "inputs", "runner"]).get("default"),
+    "ubuntu-26.04",
+  );
   const labels = (file: string) =>
-    [...readFileSync(file, "utf8").matchAll(/^\s*runs-on:\s*(.+)$/gm)].map((match) => match[1]);
+    [...readFileSync(file, "utf8").matchAll(/^\s*runs-on:\s*(.+)$/gm)]
+      .map((match) => match[1])
+      .filter((label) => label !== `\${{ inputs.runner }}`);
   for (const file of [
     ".github/workflows/select.yml",
     ".github/workflows/task.yml",
@@ -621,4 +633,34 @@ test("checking Codeman out changes no job's permissions", () => {
     [task, "next-run", '[["actions","write"]]'],
   ];
   for (const [text, job, value] of expected) assert.equal(permissions(text, job), value, job);
+});
+
+test("the agent job checks its runner, then runs the repository's setup action from the run's commit", () => {
+  const steps = stepsOf(task, "agent").map((step) => step.join("\n"));
+  const index = (text: string) => steps.findIndex((step) => step.includes(text));
+  const checkout = index("path: .codeman/action");
+  const check = index("step: check-runner");
+  const source = index("path: .codeman/setup-source");
+  const run = index("uses: ./.codeman/setup");
+  const remove = index("rm -rf .codeman/setup .codeman/setup-source");
+  const agent = index("step: agent");
+  assert.ok(checkout < check && check < source && source < run && run < remove && remove < agent);
+  // Each setup step only when the pipeline names one; the action from the run's commit, which is
+  // the default branch's, never the task branch's base, and with a fixed path for uses:.
+  for (const at of [source, run, remove, source + 1]) {
+    assert.match(steps[at] ?? "", /if: inputs\.setup != ''/);
+  }
+  assert.match(steps[source] ?? "", /ref: \$\{\{ github\.sha \}\}/);
+  assert.match(steps[source] ?? "", /sparse-checkout: \$\{\{ inputs\.setup \}\}/);
+  assert.match(steps[source] ?? "", /persist-credentials: false/);
+  assert.doesNotMatch(steps[source] ?? "", /base-sha/);
+  // The path reaches the shell through the environment only, checked.
+  const place = steps[source + 1] ?? "";
+  assert.match(place, /SETUP: \$\{\{ inputs\.setup \}\}/);
+  assert.ok(!place.slice(0, place.indexOf("env:")).includes("${{"));
+  // The agent and apply steps protect its folder.
+  for (const job of ["agent", "apply"]) {
+    assert.equal(stepInput(task, job, "setup-action"), `\${{ inputs.setup }}`, job);
+  }
+  assert.match(readFileSync("action.yml", "utf8"), /^ {2}setup-action:$/m);
 });

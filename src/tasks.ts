@@ -392,6 +392,11 @@ export interface TaskContext {
    * `ATTACHMENTS_DIR` (`src/attachments.ts`), which the prompt tells the agent of.
    */
   attachments?: { files: number; missing: number } | undefined;
+  /**
+   * The repository's setup action, from the `setup-action` input of the agent and apply steps:
+   * a folder the agent's changes never reach.
+   */
+  setupAction?: string | undefined;
   /** For `implement`: Codeman's earlier run comments on the task, oldest first. */
   history?: TaskComment[] | undefined;
   fromState: State | "new";

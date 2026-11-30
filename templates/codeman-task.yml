@@ -34,6 +34,17 @@ jobs:
     with:
       task: ${{ inputs.task }}
       template-version: "6"
+      # Tools the agent needs that the runner image lacks: the folder of a composite action of
+      # this repository, run from the default branch before the agent's jail, as the runner's
+      # user, next to the job's secrets. Make it install tools only, such as actions/setup-node
+      # pinned to a full SHA, and never run the repository's code (npm ci, make, tests): that
+      # code may be the agent's. See docs/security/risks.md, risk 3.
+      # setup: .github/actions/codeman-setup
+      # The agent job's runner, ubuntu-26.04 by default; the jobs that hold keys stay on it. The
+      # job first checks that the runner holds the agent's jail. A self-hosted runner keeps what
+      # a job leaves on it and runs other work next to the agent: that is yours to secure. See
+      # docs/runs/agent.md, what the runner needs.
+      # runner: ubuntu-26.04-arm
     # Each by name, and only these: a call to another organization's workflow cannot inherit
     # secrets. Each of Codeman's jobs uses only the ones it needs.
     secrets:

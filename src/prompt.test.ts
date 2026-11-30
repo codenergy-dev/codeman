@@ -883,3 +883,17 @@ test("tells the agent where the attachments are, only when it downloaded some", 
     /missing or incomplete/,
   );
 });
+
+test("a stage's prompt names the repository's setup action among the paths it may not change", () => {
+  const setupAction = ".github/actions/codeman-setup";
+  const prompt = stagePrompt(
+    { ...task, action: "implement", stage: "code", setupAction },
+    45,
+    GITHUB,
+  );
+  assert.match(prompt, /under the repository's setup action `\.github\/actions\/codeman-setup\/`/);
+  assert.doesNotMatch(
+    stagePrompt({ ...task, action: "implement", stage: "code" }, 45, GITHUB),
+    /setup action/,
+  );
+});

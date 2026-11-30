@@ -12,6 +12,7 @@ import type { Services } from "./services.ts";
 import { agent } from "./steps/agent.ts";
 import { apply } from "./steps/apply.ts";
 import { closeKey, openKey, release } from "./steps/keys.ts";
+import { checkRunner } from "./steps/runner.ts";
 import { select } from "./steps/select.ts";
 import { backendStore } from "./store/backend.ts";
 import type { Store } from "./store/store.ts";
@@ -24,6 +25,7 @@ const STEPS: Record<string, (services: Services) => Promise<void>> = {
   apply,
   "close-key": closeKey,
   "release-pod": release,
+  "check-runner": checkRunner,
 };
 
 /**

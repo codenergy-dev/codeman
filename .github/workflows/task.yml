@@ -18,6 +18,22 @@ on:
       template-version:
         type: string
         required: false
+      # The folder of a composite action of the repository's own, such as
+      # .github/actions/codeman-setup, that installs the tools the agent needs. The agent job
+      # runs it from the run's commit of the default branch, never the task branch, before the
+      # jail, as the runner's user, next to the job's secrets: it must install tools only, and
+      # never run the repository's code. The agent's changes to it are dropped. Empty is none.
+      setup:
+        type: string
+        required: false
+        default: ""
+      # The agent job's runner label. The jobs that hold keys stay on ubuntu-26.04. Another
+      # runner must hold the agent's jail, which the job checks first; a self-hosted one keeps
+      # what a job leaves on it, and runs other work next to the agent.
+      runner:
+        type: string
+        required: false
+        default: ubuntu-26.04
     # The secrets these jobs use, each in the jobs that used it before parallel tasks. Unset
     # ones are empty, and the step that needs one says so. The caller passes them by name: a
     # repository of another organization cannot pass them with `secrets: inherit`.
@@ -131,7 +147,7 @@ jobs:
     name: Agent (${{ fromJSON(inputs.task).stage }})
     needs: open-key
     if: needs.open-key.outputs.status == 'opened'
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.runner }}
     # The settings' agent-minutes and wrap-up-minutes, and 10 minutes for the job's own steps.
     timeout-minutes: ${{ fromJSON(fromJSON(inputs.task).agent-job-minutes) }}
     permissions:
@@ -184,19 +200,58 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .codeman/action
           persist-credentials: false
+      # Fails at once, naming what is missing, when the runner cannot hold the agent's jail.
+      - uses: ./.codeman/action
+        with:
+          step: check-runner
+          template-version: ${{ inputs.template-version }}
+      # The repository's setup action, from the run's commit, which is the default branch's,
+      # never the task branch: the agent cannot change what runs here, outside its jail.
+      - name: Check out the setup action
+        if: inputs.setup != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .codeman/setup-source
+          sparse-checkout: ${{ inputs.setup }}
+          persist-credentials: false
+      - name: Place the setup action
+        if: inputs.setup != ''
+        run: |
+          setup="${SETUP%/}"
+          if [[ ! "$setup" =~ ^[A-Za-z0-9._/-]+$ || "/$setup/" == *"/../"* || "/$setup/" == *"/./"* || "$setup" == .codeman/* ]]; then
+            echo "::error::The setup input \"$setup\" must be a folder of the repository, such as .github/actions/codeman-setup, outside .codeman/."
+            exit 1
+          fi
+          if [[ ! -f ".codeman/setup-source/$setup/action.yml" && ! -f ".codeman/setup-source/$setup/action.yaml" ]]; then
+            echo "::error::The default branch has no action.yml in $setup, the setup input of codeman-task.yml."
+            exit 1
+          fi
+          rm -rf .codeman/setup
+          cp -R ".codeman/setup-source/$setup" .codeman/setup
+          rm -rf .codeman/setup-source
+        env:
+          SETUP: ${{ inputs.setup }}
+      - name: Run the setup action
+        if: inputs.setup != ''
+        uses: ./.codeman/setup
+      # Out of the agent's copy of the workspace.
+      - name: Remove the setup action
+        if: inputs.setup != ''
+        run: rm -rf .codeman/setup .codeman/setup-source
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: codeman-task
           path: ${{ runner.temp }}/codeman/task
       # The agent gets this job's PATH, except entries in the runner's home, and none of its other
-      # variables. A repository cannot add steps to this job: the agent has the runner image's
-      # tools only.
+      # variables: the setup action's tools, when they are on it.
       - uses: ./.codeman/action
         id: codeman
         with:
           step: agent
           template-version: ${{ inputs.template-version }}
           task: ${{ fromJSON(inputs.task).number }}
+          setup-action: ${{ inputs.setup }}
           github-token: ${{ github.token }}
           encrypted-key: ${{ needs.open-key.outputs.encrypted-key }}
           encryption-secret: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
@@ -372,6 +427,7 @@ jobs:
           step: apply
           template-version: ${{ inputs.template-version }}
           task: ${{ fromJSON(inputs.task).number }}
+          setup-action: ${{ inputs.setup }}
           github-token: ${{ steps.app-token.outputs.token }}
           workflow-token: ${{ steps.workflow-token.outputs.token }}
           key-job-result: ${{ needs.open-key.result }}
