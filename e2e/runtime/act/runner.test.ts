@@ -12,7 +12,13 @@ import { RemoteGitHub } from "../github.ts";
 import { fillCache } from "./cache.ts";
 import { type ActCommand, ActRefused } from "./driver.ts";
 import { parseActLog } from "./log.ts";
-import { type ActOutcome, ActRunner, actConclusion, shownArgv } from "./runner.ts";
+import {
+  type ActOutcome,
+  ActRunner,
+  type ActRunnerOptions,
+  actConclusion,
+  shownArgv,
+} from "./runner.ts";
 
 /**
  * The act runner against the fake GitHub in this process, with act replaced by a function that
@@ -162,7 +168,11 @@ function fakeAct(seen: Seen[], options: { log?: string[]; exitCode?: number } = 
   };
 }
 
-function runner(seen: Seen[], options: Parameters<typeof fakeAct>[1] = {}) {
+function runner(
+  seen: Seen[],
+  options: Parameters<typeof fakeAct>[1] = {},
+  spawnAct: ActRunnerOptions["spawnAct"] = fakeAct(seen, options),
+) {
   const identities: RunIdentity[] = [];
   const created = new ActRunner({
     github,
@@ -174,7 +184,7 @@ function runner(seen: Seen[], options: Parameters<typeof fakeAct>[1] = {}) {
       },
     },
     secrets: () => ({ CODEMAN_GITHUB_APP_PRIVATE_KEY: "-----BEGIN-----\nkey\n-----END-----\n" }),
-    vars: () => ({ CODEMAN_COMMIT_SHA: "a".repeat(40) }),
+    vars: () => ({ CODEMAN_GITHUB_APP_CLIENT_ID: "Iv1.e2e" }),
     act: "/usr/local/bin/act",
     image: "codeman-e2e-runner:local",
     network: "codeman-e2e-jobs",
@@ -191,7 +201,7 @@ function runner(seen: Seen[], options: Parameters<typeof fakeAct>[1] = {}) {
       actions,
     },
     prepare: { once: async () => undefined, each: async () => undefined },
-    spawnAct: fakeAct(seen, options),
+    spawnAct,
   });
   return { runner: created, identities };
 }
@@ -207,6 +217,76 @@ function dispatch(id?: number) {
     payload: { inputs: { model: "m" }, ref: "refs/heads/main", sender: { login: "alice" } },
   };
 }
+
+test("a workflow of another repository is in act's cache during the invocation, with the job's workflow identity", {
+  skip,
+}, async () => {
+  await world();
+  await github.addOrganization({ login: "codenergy-dev", owners: [], members: [] });
+  const codeman = await github.addRepository({
+    owner: "codenergy-dev",
+    name: "codeman",
+    private: false,
+    drafts: false,
+    files: {
+      ".github/workflows/inner.yml": `on: workflow_call
+jobs:
+  work:
+    runs-on: ubuntu-26.04
+    permissions: { id-token: write, issues: write }
+    steps:
+      - uses: acme/hello@${actionSha}
+        with:
+          repository: \${{ job.workflow_repository }}
+          ref: \${{ job.workflow_sha }}
+      - run: echo "\${{ job.workflow_ref }} \${{job.workflow_file_path}}"
+`,
+    },
+    collaborators: {},
+  });
+  const sha = (await github.resolve(codeman.fullName, codeman.defaultBranch)) ?? "";
+  const uses = `codenergy-dev/codeman/.github/workflows/inner.yml@${sha}`;
+  await github.addRepository({
+    owner: "acme",
+    name: "site",
+    private: true,
+    drafts: true,
+    files: {
+      ".github/workflows/codeman.yml": `name: Codeman
+on: workflow_dispatch
+jobs:
+  select:
+    uses: ${uses}
+`,
+    },
+    collaborators: { alice: "maintain" },
+  });
+  const dir = join(actions, `codenergy-dev-codeman@${sha}`);
+  let cached = "";
+  const { runner: act, identities } = runner([], {}, async () => {
+    cached = readFileSync(join(dir, ".github/workflows/inner.yml"), "utf8");
+    return { exitCode: 0, output: "" };
+  });
+  const run = await act.start({ ...dispatch(), repository: "acme/site" });
+  // No job in act's output: the run counts as skipped.
+  assert.equal((await run.finished).conclusion, "skipped");
+  // act reads it there, and clones it only when the directory is missing.
+  assert.match(cached, /repository: codenergy-dev\/codeman\n/);
+  assert.match(cached, new RegExp(`ref: ${sha}\n`));
+  assert.ok(cached.includes(`echo "${uses} .github/workflows/inner.yml"`));
+  assert.ok(!cached.includes("job.workflow"));
+  assert.throws(() => readdirSync(dir), /ENOENT/, "removed after the invocation");
+  // The one OIDC token names Codeman's workflow, and the token has its jobs' permissions.
+  assert.deepEqual(
+    identities.map((identity) => [identity.jobWorkflowRef, identity.jobWorkflowSha]),
+    [[uses, sha]],
+  );
+  const tokens = await client.json<{ job?: string; scopes?: string[] }[]>("GET", "/github/tokens");
+  assert.deepEqual(tokens.filter((token) => token.job === "act").at(-1)?.scopes, [
+    "issues=write",
+    "metadata=read",
+  ]);
+});
 
 test("each invocation runs alone, with its own run ID, tokens and files, all the fake's", {
   skip,
@@ -274,7 +354,7 @@ test("each invocation runs alone, with its own run ID, tokens and files, all the
     "-----BEGIN-----\nkey\n-----END-----\n",
   );
   assert.equal(first.secrets.GITHUB_TOKEN, undefined);
-  assert.equal(first.vars.CODEMAN_COMMIT_SHA, "a".repeat(40));
+  assert.equal(first.vars.CODEMAN_GITHUB_APP_CLIENT_ID, "Iv1.e2e");
   assert.deepEqual(first.event.inputs, { model: "m" });
   assert.equal((first.event.repository as { full_name?: string }).full_name, "acme/app");
 

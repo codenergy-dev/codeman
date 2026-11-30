@@ -1615,7 +1615,7 @@ test("parallel tasks: one run plans two, each in its own jobs, and one that fail
   const selected = await selectStep(platform);
   const tasks = JSON.parse(selected.outputs.tasks ?? "") as Record<string, string>[];
   assert.deepEqual(
-    tasks.map((task) => [task.task, task.action, task["needs-agent"], task.stage]),
+    tasks.map((task) => [task.number, task.action, task["needs-agent"], task.stage]),
     [
       ["1", "plan", "true", "plan"],
       ["2", "plan", "true", "plan"],
@@ -1628,7 +1628,7 @@ test("parallel tasks: one run plans two, each in its own jobs, and one that fail
   );
   // The first task's outputs, one each, for workflow files from before parallel tasks.
   assert.deepEqual(
-    [selected.outputs.task, selected.outputs.action, selected.outputs.inference],
+    [selected.outputs.number, selected.outputs.action, selected.outputs.inference],
     ["1", "plan", tasks[0]?.inference],
   );
   // Two agents at once: the profile for two tasks applies to both. The ledger keeps them within
@@ -1667,7 +1667,7 @@ test("parallel tasks: one run plans two, each in its own jobs, and one that fail
   const next = await selectStep(platform);
   assert.deepEqual(
     (JSON.parse(next.outputs.tasks ?? "") as Record<string, string>[]).map((task) => [
-      task.task,
+      task.number,
       task.action,
     ]),
     [
@@ -1805,7 +1805,7 @@ test("parallel tasks: a task's next-run starts another run only when the task mo
   const run = await selectStep(platform);
   const tasks = JSON.parse(run.outputs.tasks ?? "") as Record<string, string>[];
   assert.deepEqual(
-    tasks.map((task) => [task.task, task.action, task["needs-agent"]]),
+    tasks.map((task) => [task.number, task.action, task["needs-agent"]]),
     [
       ["1", "record", "false"],
       ["2", "plan", "true"],
@@ -1933,7 +1933,7 @@ function readyTasks(platform: FakePlatform, count: number): number[] {
 function pickedTasks(runtime: FakeRuntime): [string, string, string][] {
   const tasks = JSON.parse(runtime.outputs.tasks ?? "[]") as Record<string, string>[];
   return tasks.map((task) => [
-    task.task ?? "",
+    task.number ?? "",
     task.action ?? "",
     JSON.parse(task.inference ?? "{}").profile ?? "",
   ]);

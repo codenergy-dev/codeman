@@ -1,0 +1,230 @@
+# Codeman's selection: a repository's codeman.yml calls it on each of its events, pinned to a full
+# commit SHA of this repository. It forwards reviews, picks the tasks and wakes the pool's other
+# repositories. The `github` context and the variables are the calling repository's.
+# Setup: https://github.com/codenergy-dev/codeman/blob/main/docs/installation/setup.md
+name: Codeman select
+
+on:
+  workflow_call:
+    inputs:
+      # The template version of the calling files; a commit that expects another fails, saying
+      # to copy the templates again.
+      template-version:
+        type: string
+        required: false
+    secrets:
+      CODEMAN_GITHUB_APP_PRIVATE_KEY:
+        required: false
+    outputs:
+      # The first task's action, or none; empty when select did not run.
+      action:
+        value: ${{ jobs.select.outputs.action }}
+      # Each task's context, as JSON, for the pipeline: one entry per task.
+      tasks:
+        value: ${{ jobs.select.outputs.tasks }}
+
+permissions: {}
+
+jobs:
+  # A review runs the workflow file from the pull request's branch, which may be older than the
+  # default branch's. This job only starts the default branch's workflow, with no secrets. It
+  # runs for reviews on Codeman's own branches that request changes or mention /codeman.
+  forward-review:
+    name: Forward review
+    if: >-
+      github.event_name == 'pull_request_review' &&
+      github.event.review.user.type != 'Bot' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'codeman/') && (
+        github.event.review.state == 'changes_requested' ||
+        contains(github.event.review.body, '/codeman')
+      )
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run "$WORKFLOW" --repo "$REPOSITORY" --ref "$DEFAULT_BRANCH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW: ${{ github.workflow }}
+          REPOSITORY: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+
+  # Picks the tasks, as many as the profiles' counts allow, and decides what to do. No LLM. It
+  # claims each task it picks in Codeman's store, and leaves alone the tasks other runs claim.
+  select:
+    name: Select tasks
+    # Comments only start a run when they mention /codeman and are not from a bot. Whether the
+    # author may steer Codeman is checked in the job, from their permission on the repository:
+    # author_association hides private organization members. Issue events only when the
+    # codeman label changes, or a task is closed or reopened. Keep it as the concurrency group's.
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' || (
+        github.event_name == 'issue_comment' &&
+        contains(github.event.comment.body, '/codeman') &&
+        github.event.comment.user.type != 'Bot'
+      ) || (
+        github.event_name == 'issues' && (
+          (
+            (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
+            github.event.label.name == 'codeman'
+          ) || (
+            (github.event.action == 'closed' || github.event.action == 'reopened') &&
+            contains(github.event.issue.labels.*.name, 'codeman')
+          )
+        )
+      )
+    # One select per repository at a time, and one pending, replaced by the next: each reads the
+    # state of every task, so a pending run that GitHub replaces loses no work. A select that
+    # will be skipped (a comment without /codeman, another label, a review the forward-review
+    # job forwards) goes to a group of its own, so it never replaces a pending one. The condition
+    # is the job's if.
+    concurrency:
+      group: >-
+        ${{ (
+          github.event_name == 'schedule' ||
+          github.event_name == 'workflow_dispatch' || (
+            github.event_name == 'issue_comment' &&
+            contains(github.event.comment.body, '/codeman') &&
+            github.event.comment.user.type != 'Bot'
+          ) || (
+            github.event_name == 'issues' && (
+              (
+                (github.event.action == 'labeled' || github.event.action == 'unlabeled') &&
+                github.event.label.name == 'codeman'
+              ) || (
+                (github.event.action == 'closed' || github.event.action == 'reopened') &&
+                contains(github.event.issue.labels.*.name, 'codeman')
+              )
+            )
+          )
+        ) && 'codeman-select' || format('codeman-skipped-{0}', github.run_id) }}
+      cancel-in-progress: false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      # GitHub's OIDC token, which Codeman exchanges for access to its store (Firestore) as the
+      # backend's service account. It writes nothing on GitHub.
+      id-token: write
+    outputs:
+      # The first task's action, or none.
+      action: ${{ steps.codeman.outputs.action }}
+      # Each task's context, with the commit of Codeman that picked it.
+      tasks: ${{ steps.codeman.outputs.tasks }}
+      # The other repositories of the pool whose reserved tasks the dispatch job wakes.
+      dispatches: ${{ steps.codeman.outputs.dispatches }}
+    steps:
+      # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
+      # main, since GitHub also serves its forks' commits under its name.
+      - name: Check Codeman's commit
+        run: |
+          if [[ "$WORKFLOW_REPOSITORY" != "codenergy-dev/codeman" || ! "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Codeman runs only from codenergy-dev/codeman's own workflows, at a full commit SHA, but GitHub names this job's workflow \"${WORKFLOW_REPOSITORY:-none}\" at \"${WORKFLOW_SHA:-none}\". GitHub Enterprise Server gives neither."
+            exit 1
+          fi
+          if [[ "${WORKFLOW_REF##*@}" != "$WORKFLOW_SHA" ]]; then
+            echo "::warning::Pin codenergy-dev/codeman's workflows to a full commit SHA, not to \"${WORKFLOW_REF##*@}\": a tag or a branch lets the code that holds your secrets change without you."
+          fi
+          status=$(gh api "repos/codenergy-dev/codeman/compare/main...$WORKFLOW_SHA" --jq .status) || status=""
+          if [[ "$status" != "behind" && "$status" != "identical" ]]; then
+            echo "::error::Codeman's commit $WORKFLOW_SHA must be a commit of codenergy-dev/codeman's main branch, but GitHub compares it with main as \"${status:-not found}\"."
+            exit 1
+          fi
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .codeman/action
+          persist-credentials: false
+      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        id: app-token
+        with:
+          client-id: ${{ vars.CODEMAN_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          # Reads reviews on Codeman's pull requests.
+          permission-pull-requests: read
+          # Reads the runs of workflows the agent asked for.
+          permission-actions: read
+          # Reads commenters' permission on the repository.
+          permission-metadata: read
+      - uses: ./.codeman/action
+        id: codeman
+        with:
+          step: select
+          template-version: ${{ inputs.template-version }}
+          github-token: ${{ steps.app-token.outputs.token }}
+          app-slug: ${{ steps.app-token.outputs.app-slug }}
+          # Settings an organization shares with its repositories, in the format of
+          # .codeman/settings.yml; the repository's file overrides them. Unset is none. The
+          # variable is plain text, shown in the logs: never put secrets in it.
+          settings: ${{ vars.CODEMAN_SETTINGS }}
+          # Codeman's backend, where it records each run: required. Variables, not secrets.
+          firebase-project: ${{ vars.CODEMAN_FIREBASE_PROJECT }}
+          workload-identity-provider: ${{ vars.CODEMAN_WORKLOAD_IDENTITY_PROVIDER }}
+          service-account: ${{ vars.CODEMAN_SERVICE_ACCOUNT }}
+          # A manual run's inputs, from the caller's event; other runs have none.
+          model: ${{ github.event.inputs.model }}
+          task-budget: ${{ github.event.inputs.task-budget }}
+          monthly-budget: ${{ github.event.inputs.monthly-budget }}
+          max-runs: ${{ github.event.inputs.max-runs }}
+          batch: ${{ github.event.inputs.batch }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.codeman.outputs.action != 'none'
+        with:
+          name: codeman-task
+          path: ${{ runner.temp }}/codeman/task
+          retention-days: 1
+
+  # Starts the Codeman workflow of each repository of the pool whose tasks a batch this run formed
+  # reserved, so they join the batch's pod: one leg per repository. Each leg's token is for that
+  # repository alone and may only start workflows (Actions write); it is revoked when its job
+  # ends. No checkout, no OIDC token, no permission for the job's own token. The target's
+  # select starts only what Codeman's store reserved for it.
+  dispatch:
+    name: Wake ${{ matrix.owner }}/${{ matrix.repository }}
+    needs: select
+    if: needs.select.outputs.dispatches != '' && needs.select.outputs.dispatches != '[]'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.dispatches) }}
+    steps:
+      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        id: app-token
+        with:
+          client-id: ${{ vars.CODEMAN_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+          owner: ${{ matrix.owner }}
+          repositories: ${{ matrix.repository }}
+          permission-actions: write
+          # To read the repository's default branch, which the workflow starts on.
+          permission-metadata: read
+      - run: |
+          busy=$(gh api "repos/$OWNER/$REPOSITORY/actions/concurrency_groups/codeman-select" \
+            --jq '.group_members[] | "\(.status): \(.run_html_url)"' 2>/dev/null) || busy=""
+          if [ -n "$busy" ]; then
+            echo "Its select is busy; the run's select waits for it, or replaces the pending one, and the reservation lasts 30 minutes:"
+            echo "$busy"
+          fi
+          # Always Codeman's workflow on the default branch, the only one Workload Identity
+          # admits. Read through REST, which needs metadata: given no ref, gh would read it
+          # through GraphQL's defaultBranchRef, which this token cannot.
+          branch=$(gh api "repos/$OWNER/$REPOSITORY" --jq .default_branch)
+          gh workflow run codeman.yml --repo "$OWNER/$REPOSITORY" --ref "$branch" -f batch="$BATCHES"
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          OWNER: ${{ matrix.owner }}
+          REPOSITORY: ${{ matrix.repository }}
+          BATCHES: ${{ matrix.batches }}

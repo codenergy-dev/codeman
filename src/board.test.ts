@@ -509,7 +509,7 @@ function picked(runtime: FakeRuntime): [string, string, string | undefined][] {
   const tasks = JSON.parse(runtime.outputs.tasks ?? "[]") as Record<string, string>[];
   return tasks.map((task) => {
     const choice = JSON.parse(task.inference ?? "{}");
-    return [task.task ?? "", choice.profile, choice.batch];
+    return [task.number ?? "", choice.profile, choice.batch];
   });
 }
 

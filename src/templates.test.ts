@@ -3,20 +3,23 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { TEMPLATE_VERSION } from "./action.ts";
+import { COMMIT_PLACEHOLDER, TEMPLATE_VERSION } from "./action.ts";
 import { ACCOUNTS, PROVIDERS } from "./inference/providers.ts";
 import { renamedSetting } from "./settings.ts";
-import { select } from "./steps/select.ts";
+import { select as selectStep } from "./steps/select.ts";
 import { FakePlatform, fakeServices } from "./testing/fake-platform.ts";
 import { FakeRuntime } from "./testing/fake-runtime.ts";
 
 /**
- * Checks how the workflow templates fit together: `codeman.yml` calls `codeman-task.yml` once per
- * task, and each job keeps the secrets and permissions it had before parallel tasks. The
- * templates are read by indentation, without a YAML dependency.
+ * Checks how the workflow files fit together: a repository's `codeman.yml` calls Codeman's
+ * `select.yml`, then its pipeline, `codeman-task.yml`, once per task, which calls Codeman's
+ * `task.yml`; and each of Codeman's jobs keeps the secrets and permissions it had before parallel
+ * tasks. The files are read by indentation, without a YAML dependency.
  */
 const caller = readFileSync("templates/codeman.yml", "utf8");
-const task = readFileSync("templates/codeman-task.yml", "utf8");
+const pipeline = readFileSync("templates/codeman-task.yml", "utf8");
+const select = readFileSync(".github/workflows/select.yml", "utf8");
+const task = readFileSync(".github/workflows/task.yml", "utf8");
 
 /** The lines under the key at `path`, each key found below the one before it. */
 function block(text: string, path: readonly string[]): string[] {
@@ -63,35 +66,105 @@ function stepInput(text: string, job: string, input: string): string | undefined
 const workdir = mkdtempSync(join(tmpdir(), "codeman-templates-"));
 after(() => rmSync(workdir, { recursive: true, force: true }));
 
-test("the run calls the task's workflow with each of select's task outputs, from the matrix", async () => {
-  const inputs = entries(task, ["on", "workflow_call", "inputs"]);
-  const passed = entries(caller, ["jobs", "task", "with"]);
-  assert.deepEqual([...passed.keys()].sort(), [...inputs.keys()].sort());
-  for (const [name, value] of passed) assert.equal(value, `\${{ matrix.${name} }}`);
+/** The task's fields that a file reads from its `task` input. */
+function taskFields(text: string): string[] {
+  const names = text.matchAll(/fromJSON\(inputs\.task\)\.([a-z-]+)/g);
+  return [...new Set([...names].map((match) => match[1] ?? ""))].sort();
+}
 
+test("the run calls the pipeline per task with select's task as JSON, and the pipeline calls Codeman's task", async () => {
+  assert.deepEqual([...entries(caller, ["jobs"]).keys()], ["select", "task"]);
+  const call = entries(caller, ["jobs", "task"]);
+  assert.equal(call.get("uses"), "./.github/workflows/codeman-task.yml");
+  assert.equal(call.get("needs"), "select");
+  assert.equal(
+    call.get("if"),
+    "needs.select.outputs.action != '' && needs.select.outputs.action != 'none'",
+  );
+  assert.equal(call.get("secrets"), "inherit");
+  assert.equal(call.get("name"), `"#\${{ matrix.task.number }} \${{ matrix.task.title }}"`);
+  assert.deepEqual(
+    entries(caller, ["jobs", "task", "strategy"]),
+    new Map([
+      ["fail-fast", "false"],
+      ["matrix", ""],
+    ]),
+  );
+  assert.equal(
+    entries(caller, ["jobs", "task", "strategy", "matrix"]).get("task"),
+    `\${{ fromJSON(needs.select.outputs.tasks) }}`,
+  );
+  assert.deepEqual(
+    entries(caller, ["jobs", "task", "with"]),
+    new Map([["task", `\${{ toJSON(matrix.task) }}`]]),
+  );
+
+  // The pipeline passes the task on as it is, to Codeman's task.yml.
+  assert.deepEqual([...entries(pipeline, ["on", "workflow_call", "inputs"]).keys()], ["task"]);
+  assert.deepEqual([...entries(pipeline, ["jobs"]).keys()], ["codeman"]);
+  assert.equal(
+    entries(pipeline, ["jobs", "codeman"]).get("uses"),
+    `codenergy-dev/codeman/.github/workflows/task.yml@${COMMIT_PLACEHOLDER}`,
+  );
+  assert.deepEqual(
+    entries(pipeline, ["jobs", "codeman", "with"]),
+    new Map([
+      ["task", `\${{ inputs.task }}`],
+      ["template-version", `"${TEMPLATE_VERSION}"`],
+    ]),
+  );
+  assert.deepEqual(
+    [...entries(task, ["on", "workflow_call", "inputs"]).keys()],
+    ["task", "template-version"],
+  );
+
+  // Each field task.yml reads is one of select's, which also gives the title for the job's name.
   const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
   platform.maintainers.add("alice");
   platform.openIssue("alice", "Add a cache", "Cache responses.");
   const runtime = new FakeRuntime({ inputs: { workdir } });
-  await select(fakeServices(platform, runtime));
+  await selectStep(fakeServices(platform, runtime));
   const [first] = JSON.parse(runtime.outputs.tasks ?? "") as Record<string, string>[];
-  assert.deepEqual(Object.keys(first ?? {}).sort(), [...inputs.keys()].sort());
+  assert.deepEqual(Object.keys(first ?? {}).sort(), [...taskFields(task), "title"].sort());
+  assert.equal(first?.number, "1");
+  assert.equal(first?.title, "Add a cache");
+});
 
-  assert.equal(entries(caller, ["jobs", "task", "strategy"]).get("fail-fast"), "false");
+test("select calls Codeman's select.yml with the App's key only, whose outputs give the tasks", () => {
   assert.equal(
-    entries(caller, ["jobs", "task"]).get("uses"),
-    "./.github/workflows/codeman-task.yml",
+    entries(caller, ["jobs", "select"]).get("uses"),
+    `codenergy-dev/codeman/.github/workflows/select.yml@${COMMIT_PLACEHOLDER}`,
   );
+  assert.deepEqual(
+    entries(caller, ["jobs", "select", "with"]),
+    new Map([["template-version", `"${TEMPLATE_VERSION}"`]]),
+  );
+  assert.deepEqual(
+    entries(caller, ["jobs", "select", "secrets"]),
+    new Map([["CODEMAN_GITHUB_APP_PRIVATE_KEY", `\${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}`]]),
+  );
+  assert.deepEqual(
+    [...entries(select, ["on", "workflow_call", "secrets"]).keys()],
+    ["CODEMAN_GITHUB_APP_PRIVATE_KEY"],
+  );
+  const outputs = block(select, ["on", "workflow_call", "outputs"]).join("\n");
+  assert.match(outputs, /value: \$\{\{ jobs\.select\.outputs\.action \}\}/);
+  assert.match(outputs, /value: \$\{\{ jobs\.select\.outputs\.tasks \}\}/);
+  // A manual run's inputs reach select from the caller's event.
+  for (const name of ["model", "task-budget", "monthly-budget", "max-runs", "batch"]) {
+    assert.equal(stepInput(select, "select", name), `\${{ github.event.inputs.${name} }}`, name);
+    assert.ok(entries(caller, ["on", "workflow_dispatch", "inputs"]).has(name), name);
+  }
 });
 
 test("the agent job's timeout comes from the settings, and open-key reserves past it", () => {
   assert.equal(
     entries(task, ["jobs", "agent"]).get("timeout-minutes"),
-    `\${{ fromJSON(inputs.agent-job-minutes) }}`,
+    `\${{ fromJSON(fromJSON(inputs.task).agent-job-minutes) }}`,
   );
   assert.equal(
     stepInput(task, "open-key", "agent-job-minutes"),
-    `\${{ inputs.agent-job-minutes }}`,
+    `\${{ fromJSON(inputs.task).agent-job-minutes }}`,
   );
   // The agent's time is a setting the agent step reads from the task, not an input.
   assert.equal(stepInput(task, "agent", "agent-minutes"), undefined);
@@ -100,7 +173,7 @@ test("the agent job's timeout comes from the settings, and open-key reserves pas
 
 test("each job keeps the secrets it had before parallel tasks, and the agent job its permissions", () => {
   const declared = entries(task, ["on", "workflow_call", "secrets"]);
-  const passed = entries(caller, ["jobs", "task", "secrets"]);
+  const passed = entries(pipeline, ["jobs", "codeman", "secrets"]);
   assert.deepEqual([...passed.keys()].sort(), [...declared.keys()].sort());
   for (const [name, value] of passed) assert.equal(value, `\${{ secrets.${name} }}`);
 
@@ -125,17 +198,14 @@ test("each job keeps the secrets it had before parallel tasks, and the agent job
   for (const [job, secrets] of Object.entries(expected)) {
     assert.deepEqual(secretsOf(task, job), secrets, job);
   }
-  assert.deepEqual(secretsOf(caller, "select"), ["CODEMAN_GITHUB_APP_PRIVATE_KEY"]);
-  assert.deepEqual(secretsOf(caller, "dispatch"), ["CODEMAN_GITHUB_APP_PRIVATE_KEY"]);
-  assert.deepEqual(secretsOf(caller, "forward-review"), []);
-  assert.deepEqual(
-    [...entries(caller, ["jobs"]).keys()],
-    ["forward-review", "select", "dispatch", "task"],
-  );
+  assert.deepEqual(secretsOf(select, "select"), ["CODEMAN_GITHUB_APP_PRIVATE_KEY"]);
+  assert.deepEqual(secretsOf(select, "dispatch"), ["CODEMAN_GITHUB_APP_PRIVATE_KEY"]);
+  assert.deepEqual(secretsOf(select, "forward-review"), []);
+  assert.deepEqual([...entries(select, ["jobs"]).keys()], ["forward-review", "select", "dispatch"]);
 
   // No token permissions but the agent job's, and the store's OIDC token, which the call grants
   // at most.
-  assert.match(task, /^permissions: \{\}$/m);
+  for (const text of [select, task, pipeline]) assert.match(text, /^permissions: \{\}$/m);
   const read = new Map([
     ["contents", "read"],
     ["actions", "read"],
@@ -143,10 +213,11 @@ test("each job keeps the secrets it had before parallel tasks, and the agent job
     ["pull-requests", "read"],
   ]);
   // next-run starts workflows: the call grants actions: write, which only that job asks for.
-  assert.deepEqual(
-    entries(caller, ["jobs", "task", "permissions"]),
-    new Map([...read, ["actions", "write"], ["id-token", "write"]]),
-  );
+  const most = new Map([...read, ["actions", "write"], ["id-token", "write"]]);
+  assert.deepEqual(entries(pipeline, ["jobs", "codeman", "permissions"]), most);
+  assert.deepEqual(entries(caller, ["permissions"]), most);
+  assert.ok(!entries(caller, ["jobs", "select"]).has("permissions"));
+  assert.ok(!entries(caller, ["jobs", "task"]).has("permissions"));
   assert.deepEqual(entries(task, ["jobs", "agent", "permissions"]), read);
   assert.ok(!entries(task, ["jobs", "apply"]).has("permissions"));
 });
@@ -173,7 +244,7 @@ test("each provider's secrets reach the jobs that use them, under the inputs the
 test("the templates and the action name settings only as they are named now", () => {
   const settings = readFileSync("templates/settings.yml", "utf8");
   const action = readFileSync("action.yml", "utf8");
-  for (const [file, text] of Object.entries({ caller, task, settings, action })) {
+  for (const [file, text] of Object.entries({ caller, pipeline, select, task, settings, action })) {
     const names = [...text.matchAll(/[a-z][a-z-]*[a-z]/g)].map((match) => match[0]);
     const old = names.filter((name) => renamedSetting(name) !== undefined && name !== "inference");
     assert.deepEqual(old, [], file);
@@ -194,7 +265,7 @@ test("only the jobs that use Codeman's store get an OIDC token and the backend's
     return new Map([...backend].filter(([name]) => new RegExp(`^\\s+${name}:`, "m").test(lines)));
   };
   const using: [string, string][] = [
-    [caller, "select"],
+    [select, "select"],
     [task, "open-key"],
     [task, "close-key"],
     [task, "release-pod"],
@@ -211,13 +282,15 @@ test("only the jobs that use Codeman's store get an OIDC token and the backend's
     assert.deepEqual(settingsOf(task, job), new Map(), job);
   }
   for (const job of ["forward-review", "dispatch"]) {
-    assert.ok(!block(caller, ["jobs", job]).join("\n").includes("id-token"), job);
+    assert.ok(!block(select, ["jobs", job]).join("\n").includes("id-token"), job);
   }
   assert.ok(!block(task, ["jobs", "next-run"]).join("\n").includes("id-token"));
   // The run's document in the ledger reaches the jobs that add to it.
   for (const job of ["open-key", "close-key", "release-pod"]) {
     assert.ok(
-      block(task, ["jobs", job]).includes(`          ledger-run: \${{ inputs.ledger-run }}`),
+      block(task, ["jobs", job]).includes(
+        `          ledger-run: \${{ fromJSON(inputs.task).ledger-run }}`,
+      ),
     );
   }
   assert.ok(
@@ -229,14 +302,17 @@ test("only the jobs that use Codeman's store get an OIDC token and the backend's
 
 test("each task's jobs read its own context and result, end its claim, and start the next run", () => {
   for (const job of ["open-key", "agent", "apply", "release-pod"]) {
-    assert.ok(block(task, ["jobs", job]).includes(`          task: \${{ inputs.task }}`), job);
+    assert.ok(
+      block(task, ["jobs", job]).includes(`          task: \${{ fromJSON(inputs.task).number }}`),
+      job,
+    );
   }
   const agent = block(task, ["jobs", "agent"]).join("\n");
   const apply = block(task, ["jobs", "apply"]).join("\n");
-  assert.match(agent, /name: codeman-result-\$\{\{ inputs\.task \}\}/);
-  assert.match(apply, /name: codeman-result-\$\{\{ inputs\.task \}\}/);
+  assert.match(agent, /name: codeman-result-\$\{\{ fromJSON\(inputs\.task\)\.number \}\}/);
+  assert.match(apply, /name: codeman-result-\$\{\{ fromJSON\(inputs\.task\)\.number \}\}/);
   // No artifact marks a task that moved: its own next-run reads apply's output.
-  assert.ok(!task.includes("codeman-chain-") && !caller.includes("codeman-chain-"));
+  for (const text of [task, select, caller]) assert.ok(!text.includes("codeman-chain-"));
 
   // release-pod ends the claim at the end of every task's jobs, whatever happened, and releases
   // the kept pod when the task does not go on.
@@ -290,7 +366,6 @@ test("each task's jobs read its own context and result, end its claim, and start
   assert.match(run, /actions\/concurrency_groups\/codeman-select/);
   // Untrusted values reach the shell through the environment only.
   assert.ok(!/run: [^\n]*\$\{\{/.test(run));
-  assert.ok(!caller.includes("next-run:"));
 });
 
 /** A condition's text, without its layout. */
@@ -303,43 +378,43 @@ test("issue events start select only for the codeman label, and skipped runs nev
     entries(caller, ["on", "issues"]).get("types"),
     "[labeled, unlabeled, closed, reopened]",
   );
-  const select = condition(block(caller, ["jobs", "select", "if"]));
-  assert.match(select, /github\.event\.label\.name == 'codeman'/);
-  assert.match(select, /contains\(github\.event\.issue\.labels\.\*\.name, 'codeman'\)/);
+  const condition_ = condition(block(select, ["jobs", "select", "if"]));
+  assert.match(condition_, /github\.event\.label\.name == 'codeman'/);
+  assert.match(condition_, /contains\(github\.event\.issue\.labels\.\*\.name, 'codeman'\)/);
   // One select of a repository at a time: its group is `codeman-select` exactly when it runs;
-  // otherwise one of the run's own. The workflow has no group: each task's jobs end on their own.
-  assert.ok(!/^concurrency:/m.test(caller));
-  const group = condition(block(caller, ["jobs", "select", "concurrency", "group"]));
+  // otherwise one of the run's own. No workflow has a group: each task's jobs end on their own.
+  for (const text of [caller, pipeline, select, task]) assert.ok(!/^concurrency:/m.test(text));
+  const group = condition(block(select, ["jobs", "select", "concurrency", "group"]));
   assert.equal(
     group,
-    `\${{ (${select}) && 'codeman-select' || format('codeman-skipped-{0}', github.run_id) }}`,
+    `\${{ (${condition_}) && 'codeman-select' || format('codeman-skipped-{0}', github.run_id) }}`,
   );
   assert.equal(
-    entries(caller, ["jobs", "select", "concurrency"]).get("cancel-in-progress"),
+    entries(select, ["jobs", "select", "concurrency"]).get("cancel-in-progress"),
     "false",
   );
   // Each task's jobs in a group of their own, which act's schema reads: no `queue`.
   assert.deepEqual(
     entries(caller, ["jobs", "task", "concurrency"]),
     new Map([
-      ["group", `codeman-task-\${{ matrix.task }}`],
+      ["group", `codeman-task-\${{ matrix.task.number }}`],
       ["cancel-in-progress", "false"],
     ]),
   );
-  assert.ok(!/^\s+queue:/m.test(caller) && !/^\s+concurrency:/m.test(task));
+  for (const text of [caller, pipeline, select, task]) assert.ok(!/^\s+queue:/m.test(text));
+  assert.ok(!/^\s+concurrency:/m.test(task) && !/^\s+concurrency:/m.test(pipeline));
   // A dispatched run's batch reaches select, for its log only.
   assert.ok(entries(caller, ["on", "workflow_dispatch", "inputs"]).has("batch"));
-  assert.equal(stepInput(caller, "select", "batch"), `\${{ inputs.batch }}`);
 });
 
 test("the dispatch job wakes each repository with a token for it alone, that may only start workflows", () => {
-  const job = block(caller, ["jobs", "dispatch"]).join("\n");
+  const job = block(select, ["jobs", "dispatch"]).join("\n");
   assert.match(job, /needs: select/);
-  assert.equal(entries(caller, ["jobs", "dispatch"]).get("permissions"), "{}");
+  assert.equal(entries(select, ["jobs", "dispatch"]).get("permissions"), "{}");
   assert.ok(!job.includes("actions/checkout"), "no checkout");
   assert.ok(!job.includes("id-token"), "no OIDC token");
-  assert.ok(!job.includes("codenergy-dev/codeman@"), "no Codeman step");
-  const token = entries(caller, ["jobs", "dispatch", "steps", "with"]);
+  assert.ok(!job.includes("codeman/action"), "no Codeman step");
+  const token = entries(select, ["jobs", "dispatch", "steps", "with"]);
   assert.deepEqual(
     [...token.keys()].filter((key) => key.startsWith("permission-")),
     ["permission-actions", "permission-metadata"],
@@ -364,18 +439,8 @@ test("the dispatch job wakes each repository with a token for it alone, that may
   // It logs whether the target's select is busy, which its run waits for.
   assert.match(job, /actions\/concurrency_groups\/codeman-select/);
   assert.ok(!/concurrency_groups\/codeman\b(?!-)/.test(job));
-  // The agent's permissions stay as they were.
-  assert.deepEqual(
-    entries(task, ["jobs", "agent", "permissions"]),
-    new Map([
-      ["contents", "read"],
-      ["actions", "read"],
-      ["issues", "read"],
-      ["pull-requests", "read"],
-    ]),
-  );
   assert.equal(
-    entries(caller, ["jobs", "select", "outputs"]).get("dispatches"),
+    entries(select, ["jobs", "select", "outputs"]).get("dispatches"),
     `\${{ steps.codeman.outputs.dispatches }}`,
   );
 });
@@ -391,42 +456,63 @@ function stepsOf(text: string, job: string): string[][] {
   return steps;
 }
 
-const CHECK = [
-  "      - name: Check CODEMAN_COMMIT_SHA",
-  "        run: |",
-  '          if [[ ! "$CODEMAN_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]]; then',
-  '            echo "::error::Set the CODEMAN_COMMIT_SHA variable to a full commit SHA of codenergy-dev/codeman (40 lowercase hexadecimal characters), not a branch or tag."',
-  "            exit 1",
-  "          fi",
-  '          status=$(gh api "repos/codenergy-dev/codeman/compare/main...$CODEMAN_COMMIT_SHA" --jq .status) || status=""',
-  '          if [[ "$status" != "behind" && "$status" != "identical" ]]; then',
-  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's expansion, as the template has it.
-  '            echo "::error::CODEMAN_COMMIT_SHA must be a commit of codenergy-dev/codeman\'s main branch, but GitHub compares it with main as \\"${status:-not found}\\"."',
-  "            exit 1",
-  "          fi",
-  "        env:",
-  `          CODEMAN_COMMIT_SHA: \${{ vars.CODEMAN_COMMIT_SHA }}`,
-  `          GH_TOKEN: \${{ github.token }}`,
-];
+/** The check of Codeman's commit; task.yml's also checks that select ran the same commit. */
+function check(sameAsSelect: boolean): string[] {
+  return [
+    "      - name: Check Codeman's commit",
+    "        run: |",
+    '          if [[ "$WORKFLOW_REPOSITORY" != "codenergy-dev/codeman" || ! "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's expansion, as the file has it.
+    '            echo "::error::Codeman runs only from codenergy-dev/codeman\'s own workflows, at a full commit SHA, but GitHub names this job\'s workflow \\"${WORKFLOW_REPOSITORY:-none}\\" at \\"${WORKFLOW_SHA:-none}\\". GitHub Enterprise Server gives neither."',
+    "            exit 1",
+    "          fi",
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's expansion, as the file has it.
+    '          if [[ "${WORKFLOW_REF##*@}" != "$WORKFLOW_SHA" ]]; then',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's expansion, as the file has it.
+    '            echo "::warning::Pin codenergy-dev/codeman\'s workflows to a full commit SHA, not to \\"${WORKFLOW_REF##*@}\\": a tag or a branch lets the code that holds your secrets change without you."',
+    "          fi",
+    ...(sameAsSelect
+      ? [
+          '          if [[ "$WORKFLOW_SHA" != "$SELECT_SHA" ]]; then',
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's expansion, as the file has it.
+          '            echo "::error::One commit of Codeman per run: select ran \\"${SELECT_SHA:-an unknown commit}\\", but this job runs $WORKFLOW_SHA. Pin the same commit in every uses: of codenergy-dev/codeman\'s workflows, in codeman.yml and codeman-task.yml."',
+          "            exit 1",
+          "          fi",
+        ]
+      : []),
+    '          status=$(gh api "repos/codenergy-dev/codeman/compare/main...$WORKFLOW_SHA" --jq .status) || status=""',
+    '          if [[ "$status" != "behind" && "$status" != "identical" ]]; then',
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's expansion, as the file has it.
+    '            echo "::error::Codeman\'s commit $WORKFLOW_SHA must be a commit of codenergy-dev/codeman\'s main branch, but GitHub compares it with main as \\"${status:-not found}\\"."',
+    "            exit 1",
+    "          fi",
+    "        env:",
+    `          WORKFLOW_REPOSITORY: \${{ job.workflow_repository }}`,
+    `          WORKFLOW_SHA: \${{ job.workflow_sha }}`,
+    `          WORKFLOW_REF: \${{ job.workflow_ref }}`,
+    ...(sameAsSelect ? [`          SELECT_SHA: \${{ fromJSON(inputs.task).codeman-commit }}`] : []),
+    `          GH_TOKEN: \${{ github.token }}`,
+  ];
+}
 const CHECKOUT = [
   "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
   "        with:",
-  "          repository: codenergy-dev/codeman",
-  `          ref: \${{ vars.CODEMAN_COMMIT_SHA }}`,
+  `          repository: \${{ job.workflow_repository }}`,
+  `          ref: \${{ job.workflow_sha }}`,
   "          path: .codeman/action",
   "          persist-credentials: false",
 ];
 /** The jobs that run Codeman, by file. */
 const CODEMAN_JOBS: [string, string, string][] = [
-  ["codeman.yml", "select", caller],
-  ["codeman-task.yml", "open-key", task],
-  ["codeman-task.yml", "agent", task],
-  ["codeman-task.yml", "close-key", task],
-  ["codeman-task.yml", "apply", task],
-  ["codeman-task.yml", "release-pod", task],
+  ["select.yml", "select", select],
+  ["task.yml", "open-key", task],
+  ["task.yml", "agent", task],
+  ["task.yml", "close-key", task],
+  ["task.yml", "apply", task],
+  ["task.yml", "release-pod", task],
 ];
 
-test("each job runs Codeman from a checkout at CODEMAN_COMMIT_SHA, checked to be a full SHA first", () => {
+test("each job runs Codeman from a checkout of its own workflow's commit, checked first", () => {
   for (const [file, job, text] of CODEMAN_JOBS) {
     const steps = stepsOf(text, job);
     const at = steps.findIndex((step) => step[0] === "      - uses: ./.codeman/action");
@@ -436,14 +522,19 @@ test("each job runs Codeman from a checkout at CODEMAN_COMMIT_SHA, checked to be
       2,
       `${file}: ${job} checks out and runs Codeman once`,
     );
-    const check = steps.findIndex((step) => step[0] === CHECK[0]);
-    assert.deepEqual(steps[check], CHECK, `${file}: ${job} checks the variable`);
-    assert.deepEqual(steps[check + 1], CHECKOUT, `${file}: ${job} checks out right after`);
-    assert.ok(check + 1 < at, `${file}: ${job} checks out before it runs Codeman`);
+    const expected = check(text === task);
+    const at_ = steps.findIndex((step) => step[0] === expected[0]);
+    assert.deepEqual(steps[at_], expected, `${file}: ${job} checks the commit`);
+    assert.deepEqual(steps[at_ + 1], CHECKOUT, `${file}: ${job} checks out right after`);
+    assert.ok(at_ + 1 < at, `${file}: ${job} checks out before it runs Codeman`);
     // The values reach the shell through the environment only.
-    assert.ok(!steps[check]?.slice(1, -3).join("\n").includes("${{"), `${file}: ${job}`);
+    const script = steps[at_] ?? [];
     assert.ok(
-      steps[at]?.includes(`          template-version: ${TEMPLATE_VERSION}`),
+      !script.slice(1, script.indexOf("        env:")).join("\n").includes("${{"),
+      `${file}: ${job}`,
+    );
+    assert.ok(
+      steps[at]?.includes(`          template-version: \${{ inputs.template-version }}`),
       `${file}: ${job} passes the template version`,
     );
   }
@@ -451,38 +542,53 @@ test("each job runs Codeman from a checkout at CODEMAN_COMMIT_SHA, checked to be
   const agent = stepsOf(task, "agent");
   assert.equal(agent[0]?.[0], CHECKOUT[0]);
   assert.ok(!agent[0]?.join("\n").includes("repository:"));
-  assert.deepEqual(agent[1], CHECK);
+  assert.deepEqual(agent[1], check(true));
 });
 
-test("no other job runs Codeman, and no commit is written in the files", () => {
+test("no other job runs Codeman, and the templates pin Codeman's workflows by one placeholder", () => {
   for (const [text, jobs] of [
-    [caller, ["forward-review", "dispatch"]],
+    [select, ["forward-review", "dispatch"]],
     [task, ["next-run"]],
   ] as const) {
     for (const job of jobs)
       assert.ok(!block(text, ["jobs", job]).join("\n").includes("codeman/action"), job);
   }
-  assert.ok(!entries(caller, ["jobs", "task"]).get("uses")?.includes("codeman/action"));
-  for (const text of [caller, task]) {
-    assert.ok(!/(?<!CODEMAN_)COMMIT_SHA/.test(text), "no placeholder");
-    assert.ok(!text.includes("codenergy-dev/codeman@"), "no pinned Codeman");
+  for (const text of [caller, pipeline, select, task]) {
+    assert.ok(!text.includes("CODEMAN_COMMIT_SHA"), "no variable");
+    assert.ok(!text.includes("codenergy-dev/codeman@"), "no pinned action");
+  }
+  for (const text of [select, task]) {
     assert.equal(
       [...text.matchAll(/uses: \.\/\.codeman\/action$/gm)].length,
       CODEMAN_JOBS.filter(([, , source]) => source === text).length,
     );
   }
+  // Each template calls Codeman's workflows only, each at the placeholder, and runs no step.
+  const calls = (text: string) => [...text.matchAll(/^\s+uses: (.+)$/gm)].map((one) => one[1]);
+  assert.deepEqual(calls(caller), [
+    `codenergy-dev/codeman/.github/workflows/select.yml@${COMMIT_PLACEHOLDER}`,
+    "./.github/workflows/codeman-task.yml",
+  ]);
+  assert.deepEqual(calls(pipeline), [
+    `codenergy-dev/codeman/.github/workflows/task.yml@${COMMIT_PLACEHOLDER}`,
+  ]);
+  for (const text of [caller, pipeline]) assert.ok(!/^\s+(steps|runs-on):/m.test(text));
+  // Codeman's own workflows are called only.
+  for (const text of [select, task]) {
+    assert.deepEqual([...entries(text, ["on"]).keys()], ["workflow_call"]);
+  }
   assert.match(readFileSync("action.yml", "utf8"), /^ {2}template-version:$/m);
 });
 
-// The sandbox has been reviewed on Ubuntu 24.04 and then 26.04: the templates, CI and the e2e
-// workflow name the reviewed label, never ubuntu-latest, which moves without a review. See
+// The sandbox has been reviewed on Ubuntu 24.04 and then 26.04: Codeman's workflows, CI and the
+// e2e workflow name the reviewed label, never ubuntu-latest, which moves without a review. See
 // docs/plans/2026-11-05-review-codeman-on-ubuntu-26-04.md.
-test("the templates and the workflows that test the sandbox run on Ubuntu 26.04", () => {
+test("Codeman's workflows and the workflows that test the sandbox run on Ubuntu 26.04", () => {
   const labels = (file: string) =>
     [...readFileSync(file, "utf8").matchAll(/^\s*runs-on:\s*(.+)$/gm)].map((match) => match[1]);
   for (const file of [
-    "templates/codeman.yml",
-    "templates/codeman-task.yml",
+    ".github/workflows/select.yml",
+    ".github/workflows/task.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/e2e.yml",
   ]) {
@@ -500,14 +606,9 @@ test("checking Codeman out changes no job's permissions", () => {
       : inline;
   };
   const expected: [string, string, string][] = [
-    [caller, "forward-review", '[["actions","write"]]'],
-    [caller, "select", '[["id-token","write"]]'],
-    [caller, "dispatch", "{}"],
-    [
-      caller,
-      "task",
-      '[["contents","read"],["actions","write"],["issues","read"],["pull-requests","read"],["id-token","write"]]',
-    ],
+    [select, "forward-review", '[["actions","write"]]'],
+    [select, "select", '[["id-token","write"]]'],
+    [select, "dispatch", "{}"],
     [task, "open-key", '[["id-token","write"]]'],
     [
       task,
@@ -520,5 +621,4 @@ test("checking Codeman out changes no job's permissions", () => {
     [task, "next-run", '[["actions","write"]]'],
   ];
   for (const [text, job, value] of expected) assert.equal(permissions(text, job), value, job);
-  for (const text of [caller, task]) assert.match(text, /^permissions: \{\}$/m);
 });

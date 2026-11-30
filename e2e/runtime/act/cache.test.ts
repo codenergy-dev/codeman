@@ -1,3 +1,4 @@
+// biome-ignore-all lint/suspicious/noTemplateCurlyInString: the tests hold workflow expressions, not JavaScript templates.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -5,7 +6,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { hasGit } from "../../fakes/github/git.ts";
-import { cacheName, cacheProblems, cleanGit, fillCache, pinnedActions } from "./cache.ts";
+import {
+  actWorkflowText,
+  cacheName,
+  cacheProblems,
+  cleanGit,
+  fillCache,
+  pinnedActions,
+  remoteWorkflows,
+  workflowCacheName,
+} from "./cache.ts";
 
 const skip = hasGit() ? false : "git is not on the PATH";
 const SERVER = "https://github-e2e.localhost";
@@ -36,6 +46,34 @@ test("the pinned actions are the remote uses: of the workflows, each once", () =
     { uses: `owner/repo/sub@${sha}`, owner: "owner", repo: "repo", sha },
   ]);
   assert.equal(cacheName(`actions/checkout@${sha}`), `actions-checkout@${sha}`);
+  // A reusable workflow of another repository is not an action: act reads it from its own folder.
+  const called = {
+    "codeman.yml": `jobs:\n  select:\n    uses: codenergy-dev/codeman/.github/workflows/select.yml@${sha}\n`,
+  };
+  assert.deepEqual(pinnedActions(called), []);
+  const [select] = remoteWorkflows(called);
+  assert.deepEqual(select, {
+    uses: `codenergy-dev/codeman/.github/workflows/select.yml@${sha}`,
+    owner: "codenergy-dev",
+    repo: "codeman",
+    path: ".github/workflows/select.yml",
+    sha,
+  });
+  assert.equal(select && workflowCacheName(select), `codenergy-dev-codeman@${sha}`);
+  assert.throws(
+    () =>
+      remoteWorkflows({ "x.yml": "    uses: o/r/.github/workflows/w.yml@<codeman-commit-sha>\n" }),
+    /x\.yml: o\/r\/\.github\/workflows\/w\.yml@<codeman-commit-sha> is not pinned to a full commit SHA/,
+  );
+  // act's job context lacks the workflow identity: the driver writes it in.
+  assert.equal(
+    select &&
+      actWorkflowText(
+        "ref: ${{ job.workflow_sha }}\nrepository: ${{job.workflow_repository}}\nstatus: ${{ job.status }}\n",
+        select,
+      ),
+    `ref: ${sha}\nrepository: codenergy-dev/codeman\nstatus: \${{ job.status }}\n`,
+  );
   assert.throws(
     () => pinnedActions({ "x.yml": "      - uses: actions/checkout@v4\n" }),
     /x\.yml: actions\/checkout@v4 is not pinned to a full commit SHA/,

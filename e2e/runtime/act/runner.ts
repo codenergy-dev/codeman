@@ -13,7 +13,14 @@ import {
   type SimulatorEvents,
 } from "../simulator/simulator.ts";
 import { loadWorkflow, type Permissions, type Workflow } from "../simulator/workflow.ts";
-import { cacheProblems, pinnedActions } from "./cache.ts";
+import {
+  actWorkflowText,
+  cacheProblems,
+  pinnedActions,
+  type RemoteWorkflow,
+  remoteWorkflows,
+  workflowCacheName,
+} from "./cache.ts";
 import {
   ACT_STATE,
   type ActCommand,
@@ -269,12 +276,14 @@ export class ActRunner {
     };
     this.#checked ??= prepare.once();
     await this.#checked;
+    // The reusable workflows of other repositories they call, such as Codeman's, from the fake.
+    const remote = await this.#remoteWorkflows(context.workflows);
+    const texts = {
+      ...context.workflows,
+      ...Object.fromEntries(remote.map(({ workflow, text }) => [workflow.uses, text])),
+    };
     // Every action the workflows pin must be in the cache, or act would clone it with the token.
-    const problems = await cacheProblems(
-      state.actions,
-      pinnedActions(context.workflows),
-      github.urls.server,
-    );
+    const problems = await cacheProblems(state.actions, pinnedActions(texts), github.urls.server);
     if (problems.length > 0) {
       throw new ActRefused(
         `act does not start: its action cache lacks pinned actions (${problems.join("; ")}). Fill it once with \`node e2e/runtime/act/fill-cache.ts\`.`,
@@ -285,7 +294,12 @@ export class ActRunner {
     github.updateRun(run.id, { status: "in_progress" });
     options.events?.runStarted?.(run);
     const job = await github.startJob(run.id, "act");
-    const permissions = unionPermissions(run.workflow, context.workflows);
+    const permissions = unionPermissions(run.workflow, texts);
+    // The workflow of another repository the run's own file calls first, such as Codeman's
+    // select.yml: act gives the invocation one OIDC token, which names it as the jobs' workflow.
+    const [called] = remoteWorkflows({
+      [request.workflow]: context.workflows[request.workflow] ?? "",
+    });
     const token = await github.jobToken(repository.fullName, restNames(permissions), run.id, "act");
     const requestToken = await options.oidc.register({
       repository: repository.fullName,
@@ -296,8 +310,9 @@ export class ActRunner {
       workflowFile: posix.basename(request.workflow),
       workflow: run.workflow.name ?? request.workflow,
       ref: context.ref,
-      // act runs a called workflow's jobs with the caller's identity: one token per invocation.
+      // act runs a called workflow's jobs with one token per invocation.
       jobWorkflowFile: posix.basename(request.workflow),
+      ...(called ? { jobWorkflowRef: called.uses, jobWorkflowSha: called.sha } : {}),
       eventName: request.event,
     });
 
@@ -313,6 +328,16 @@ export class ActRunner {
     for (const [path, text] of Object.entries(context.workflows)) {
       mkdirSync(dirname(join(workdir, path)), { recursive: true });
       writeFileSync(join(workdir, path), text);
+    }
+    // act reads a remote reusable workflow from `<action cache>/<owner>-<repo>@<ref>/`, and clones
+    // it only when that directory is missing (reusable_workflow.go): the driver writes it, with the
+    // job context's workflow identity act lacks, and removes it after the invocation.
+    const written = new Set<string>();
+    for (const { workflow, text } of remote) {
+      const dir = join(state.actions, workflowCacheName(workflow));
+      written.add(dir);
+      mkdirSync(dirname(join(dir, workflow.path)), { recursive: true });
+      writeFileSync(join(dir, workflow.path), actWorkflowText(text, workflow));
     }
     const payload = { ...request.payload, ...repository.payload };
     writeFileSync(files.event, `${JSON.stringify(payload, null, 2)}\n`);
@@ -383,6 +408,7 @@ export class ActRunner {
       outcome = await (options.spawnAct ?? runAct)(command, run.controller.signal);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+      for (const one of written) rmSync(one, { recursive: true, force: true });
     }
     const parsed = parseActLog(outcome.output);
     const jobs = parsed.jobs.map((one) => jobResult(run, one, permissions));
@@ -407,6 +433,31 @@ export class ActRunner {
     });
     for (const one of jobs) options.events?.jobCompleted?.(one);
     return this.#finish(run, conclusion, jobs, error);
+  }
+
+  /** Each reusable workflow of another repository the files call, and those it calls, from the fake. */
+  async #remoteWorkflows(
+    files: Record<string, string>,
+  ): Promise<{ workflow: RemoteWorkflow; text: string }[]> {
+    const found = new Map<string, { workflow: RemoteWorkflow; text: string }>();
+    let pending = remoteWorkflows(files);
+    while (pending.length > 0) {
+      const next: Record<string, string> = {};
+      for (const workflow of pending) {
+        if (found.has(workflow.uses)) continue;
+        const repository = `${workflow.owner}/${workflow.repo}`;
+        const text = await this.#options.github.readFile(repository, workflow.sha, workflow.path);
+        if (text === undefined) {
+          throw new Error(
+            `No ${workflow.path} in ${repository} at ${workflow.sha}, which ${workflow.uses} calls.`,
+          );
+        }
+        found.set(workflow.uses, { workflow, text });
+        next[workflow.uses] = text;
+      }
+      pending = remoteWorkflows(next).filter((workflow) => !found.has(workflow.uses));
+    }
+    return [...found.values()];
   }
 
   #finish(run: SimRun, conclusion: RunConclusion, jobs: JobResult[], error?: string): RunResult {
@@ -494,7 +545,8 @@ export function unionPermissions(root: Workflow, files: Record<string, string>):
         if (name === "id-token") continue;
         if (union[name] !== "write") union[name] = level;
       }
-      const called = job.uses?.startsWith("./") ? posix.normalize(job.uses.slice(2)) : undefined;
+      // A local call by its path, another repository's by its uses:.
+      const called = job.uses?.startsWith("./") ? posix.normalize(job.uses.slice(2)) : job.uses;
       const text = called ? files[called] : undefined;
       if (called && text !== undefined) visit(loadWorkflow(text, called));
     }

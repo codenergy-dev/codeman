@@ -19928,7 +19928,8 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 var CODEMAN_REPOSITORY = "codenergy-dev/codeman";
-var TEMPLATE_VERSION = 5;
+var TEMPLATE_VERSION = 6;
+var COMMIT_PLACEHOLDER = "<codeman-commit-sha>";
 var ACTION_ROOT = fileURLToPath(new URL("..", import.meta.url));
 var FULL_SHA = /^[0-9a-f]{40}$/;
 function actionCommit(root = ACTION_ROOT) {
@@ -19943,7 +19944,7 @@ var GATEWAY_FILE = "dist/gateway.js";
 function gatewayArtifact(root = ACTION_ROOT, commit = actionCommit(root), repository = CODEMAN_REPOSITORY) {
   if (!commit || !FULL_SHA.test(commit)) {
     throw new Error(
-      `Codeman's commit is unknown: its checkout at ${root} is not of a full commit SHA, so a pod could not download this gateway from raw.githubusercontent.com, and no pod was created. Run Codeman from a checkout of the commit in CODEMAN_COMMIT_SHA, as the workflow templates do.`
+      `Codeman's commit is unknown: its checkout at ${root} is not of a full commit SHA, so a pod could not download this gateway from raw.githubusercontent.com, and no pod was created. Run Codeman from its own workflows, which check it out at their commit.`
     );
   }
   let file;
@@ -19963,11 +19964,11 @@ function gatewayArtifact(root = ACTION_ROOT, commit = actionCommit(root), reposi
 function templateVersionProblem(given, commit) {
   const version = given.trim();
   if (version === String(TEMPLATE_VERSION)) return void 0;
-  const at = commit ? `commit ${commit}` : "the commit in CODEMAN_COMMIT_SHA";
-  const templates = `https://github.com/${CODEMAN_REPOSITORY}/tree/${commit ?? "<CODEMAN_COMMIT_SHA>"}/templates`;
+  const at = commit ? `commit ${commit}` : "the commit your workflow files pin";
+  const templates = `https://github.com/${CODEMAN_REPOSITORY}/tree/${commit ?? COMMIT_PLACEHOLDER}/templates`;
   const files = version ? `This workflow's files are template version ${version}` : "This workflow's files pass no template version";
   const newer = /^\d+$/.test(version) && Number(version) > TEMPLATE_VERSION;
-  return `${files}, but Codeman at ${at} expects version ${TEMPLATE_VERSION}. Copy templates/codeman.yml and templates/codeman-task.yml from the commit in CODEMAN_COMMIT_SHA (${templates}) to .github/workflows/ again, keeping the steps you added to the agent job` + (newer ? "; or set CODEMAN_COMMIT_SHA to the commit these files come from." : ".");
+  return `${files}, but Codeman at ${at} expects version ${TEMPLATE_VERSION}. Copy templates/codeman.yml and templates/codeman-task.yml from that commit (${templates}) to .github/workflows/ again, with ${COMMIT_PLACEHOLDER} replaced by it, keeping the jobs you added to the pipeline` + (newer ? "; or pin the commit these files come from." : ".");
 }
 function actionPathIn(workspace, root = ACTION_ROOT) {
   const path = relative(workspace, root);
@@ -23994,7 +23995,7 @@ async function resolvePod(engine, image, releases, now, log) {
     for (const reason of reasons) log.error(`Release policy: ${reason.text}`);
     const text2 = reasons.map((reason) => reason.text).join(" ");
     throw new ReleaseBlocked(
-      unreadable ? `The release policy could not check ${names}, so no pod was created and the run stops: ${text2}` : `The release policy blocks ${names}, so no pod was created, and the run stops rather than fall back to another profile: ${text2} Codeman pins these releases (\`ENGINE_RELEASES\` and \`NODE_RELEASE\` in src/inference/images.ts): set CODEMAN_COMMIT_SHA to a commit of Codeman whose releases pass, or, for Ollama, choose an image with the \`pod-image\` input, which the policy does not check.`,
+      unreadable ? `The release policy could not check ${names}, so no pod was created and the run stops: ${text2}` : `The release policy blocks ${names}, so no pod was created, and the run stops rather than fall back to another profile: ${text2} Codeman pins these releases (\`ENGINE_RELEASES\` and \`NODE_RELEASE\` in src/inference/images.ts): pin a commit of Codeman whose releases pass, or, for Ollama, choose an image with the \`pod-image\` input, which the policy does not check.`,
       check
     );
   }
@@ -40110,7 +40111,8 @@ async function selectTasks(services, written) {
   );
   for (const one of picked) await one.start();
   const runOf = (one) => ledgerRunId(runtime2.run.id, runtime2.run.attempt, one.number);
-  const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool2, warmPods2));
+  const commit = actionCommit();
+  const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool2, warmPods2, commit));
   runtime2.output("tasks", JSON.stringify(outputs));
   const [first] = outputs;
   const [firstPicked] = picked;
@@ -40145,7 +40147,11 @@ function handled(work) {
     )
   };
 }
-function taskOutputs(task, run2, pool2, warmPods2) {
+function truncateTitle(title) {
+  const line = oneLine(title).trim();
+  return line.length > 60 ? `${line.slice(0, 59)}\u2026` : line;
+}
+function taskOutputs(task, run2, pool2, warmPods2, commit) {
   const choice = inferenceChoice(task.settings, task.record, {
     profile: task.profile,
     accounts: task.accounts,
@@ -40156,7 +40162,11 @@ function taskOutputs(task, run2, pool2, warmPods2) {
     warmPods: warmPods2
   });
   return {
-    task: String(task.number),
+    number: String(task.number),
+    // For the job's name in the Actions tab, on one line and short.
+    title: truncateTitle(task.context.title),
+    // The commit of Codeman that picked it: each of the task's jobs runs this one too.
+    "codeman-commit": commit ?? "",
     action: task.action,
     "needs-agent": String(task.needsAgent),
     stage: task.stage,
