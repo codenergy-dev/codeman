@@ -1,0 +1,131 @@
+# A stage of the repository's own after review (docs/tasks/stage-instructions.md): the pipeline
+# adds a `preview` node after review, with its instructions in `.codeman/stages/preview.md` on the
+# default branch. Its label is `codeman:preview`; it may change only `docs/preview/**`, so its
+# change to `src/` is dropped; its declared `summary` is validated and recorded. The pull request
+# is marked ready once preview ends, not when review passes.
+name: A custom preview stage after review changes only its own paths, then the task is done
+tags: [pipeline, openrouter]
+runner: simulator
+timeout: 20m
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    code:
+      - steps:
+          - write: { path: src/health.ts, content: "export const ok = true;\n" }
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+    test:
+      - steps: [{ output: { status: skipped, summary: Too small to test., reason: Too small. } }]
+    review:
+      - steps: [{ output: { status: done, summary: The route is right. } }]
+    preview:
+      - steps:
+          - write: { path: docs/preview/index.html, content: "<p>Health route</p>\n" }
+          - write: { path: src/preview.ts, content: "export const preview = true;\n" }
+          - output:
+              status: done
+              summary: Rendered the preview.
+              commitMessage: Render the preview
+              outputs: { summary: One page. }
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Add a preview stage after review
+      files:
+        .codeman/stages/preview.md: |
+          ---
+          changes:
+            - docs/preview/**
+          outputs:
+            summary:
+              type: string
+              max: 200
+              required: true
+          ---
+          Render a preview of the change into `docs/preview/index.html`.
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            code:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: code
+                entry: decisions fix changes
+              secrets: *codeman
+            test:
+              needs: code
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: test
+              secrets: *codeman
+            review:
+              needs: test
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
+              secrets: *codeman
+            preview:
+              needs: review
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: preview
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 40 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { ready: true, files: [src/health.ts, docs/preview/index.html] }
+      commits: { message: Render the preview, files: [docs/preview/index.html], no-files: [src/preview.ts] }
+      comments:
+        - { kind: run, contains: "Dropped the change to src/preview.ts: the preview stage's instructions do not allow it." }
+        - { kind: run, contains: "Instructions: the repository's `.codeman/stages/preview.md`" }
+      fakes:
+        llm:
+          turns: { where: { issue: i1, stage: preview }, count: { at-least: 1 } }
+      violations: none
