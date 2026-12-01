@@ -1,8 +1,9 @@
 # The pipeline: how Codeman works on one task. codeman.yml calls it once per task select picked,
 # at once. Copy it to .github/workflows/codeman-task.yml, next to codeman.yml.
 # Each job that calls Codeman's stage.yml is a node: one stage, run by its own agent. select reads
-# this file from the default branch and starts each task at one node, its resume point; the other
-# nodes pass, idle. A node's `entry` lists the triggers that start the pipeline at it.
+# this file from the default branch and starts each task at its resume point; the nodes after it
+# work one after another, until one stops the flow, and the others pass, idle. A node's `entry`
+# lists the triggers that start the pipeline at it.
 # Pin Codeman's commit after the @ of each uses: below: the same full commit SHA of
 # codenergy-dev/codeman's main as in codeman.yml. select refuses a pipeline that pins another.
 # What you may change, and what select checks:

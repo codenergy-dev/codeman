@@ -27,13 +27,15 @@ The repository's [`codeman.yml`](../../templates/codeman.yml) calls Codeman's [`
 
 ## Permissions each job requests
 
-`codeman.yml` sets at its top the most any of Codeman's jobs asks for: the `agent` job's read permissions, `actions: write` for `forward-review`, `settle` and `next-run`, and `id-token: write`, which only the jobs that use Codeman's [backend](../backend/backend.md) ask for. The pipeline and Codeman's workflows set `permissions: {}` at their top, and each node of the pipeline grants `stage.yml` the same most. Each of Codeman's jobs asks for its own, so its `GITHUB_TOKEN` has only that.
+`codeman.yml` sets at its top the most any of Codeman's jobs asks for: the `agent` job's read permissions, `actions: write` for `forward-review`, `settle`, `start` and `next-run`, and `id-token: write`, which only the jobs that use Codeman's [backend](../backend/backend.md) ask for. The pipeline and Codeman's workflows set `permissions: {}` at their top, and each node of the pipeline grants `stage.yml` the same most. Each of Codeman's jobs asks for its own, so its `GITHUB_TOKEN` has only that.
 
 | Workflow | Job | `GITHUB_TOKEN` | App token | OIDC token | Codeman's secrets |
 | --- | --- | --- | --- | --- | --- |
 | `select.yml` | `forward-review` | `actions: write` | — | No | None |
 | `select.yml` | `select` | Only `id-token: write` | Contents, pull requests, actions and metadata read; issues write | Yes | App key |
+| `select.yml` | `settle` | `id-token: write`, `actions: write` | Contents, issues and pull requests write; for `accept` only, a second token with contents and workflows write | Yes | App key |
 | `select.yml` | `dispatch` | None | For one repository of the pool: `actions: write`, `metadata: read` | No | App key |
+| `stage.yml` | `start` | `id-token: write`, `actions: write`, the next run when its admission stops the leg | Contents and pull requests read; issues write, for a later node's label | Yes | App key |
 | `stage.yml` | `open-key` | Only `id-token: write` | — | Yes | Management key, Runpod and Salad API keys, encryption secret |
 | `stage.yml` | `agent` | `contents: read`, `actions: read`, `issues: read`, `pull-requests: read` | — | No | Encryption secret, Serverless key |
 | `stage.yml` | `close-key` | Only `id-token: write` | — | Yes | Management key, Runpod and Salad API keys |

@@ -1,9 +1,9 @@
 # A node of a repository's pipeline, codeman-task.yml: one stage of one task, from key to apply,
 # pinned to the same full commit SHA of this repository as codeman.yml's call to select.yml. Its
-# first job decides whether the node works in this run: select starts each task at one node, its
-# resume point, and the others pass, idle, giving their recorded outputs. A node that works ends
-# the task's claim and, when the task moved, starts the next run, without waiting for the run's
-# other tasks. The `github` context and the variables are the calling repository's.
+# first job decides whether the node works in this run: the task goes through its leg from its
+# resume point, one node after another, each admitted when it is due; the others pass, idle,
+# giving their recorded outputs. The last node of the leg ends the task's claim and, when the
+# task moved, starts the next run, without waiting for the run's other tasks. The `github` context and the variables are the calling repository's.
 # The pipeline's nodes: https://github.com/codenergy-dev/codeman/blob/main/docs/tasks/pipeline.md
 name: Codeman stage
 

@@ -103,6 +103,7 @@ flowchart TD
 | 2026-11-28 | [Pods go to the runs that will use them](#pods-go-to-the-runs-that-will-use-them) | `6e5a22c` | Pod profiles | None beyond version 5's templates; set `warm-pods: in-order` to keep the profiles' strict order | No: tasks may run on a later profile's warm pod |
 | 2026-11-30 | [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha) | `4bfb317` | Every installation; a pool together; every backend | Ordered steps: copy both templates, pin the commit, delete `CODEMAN_COMMIT_SHA`, then tighten the backend's condition | Yes: template version 6 |
 | 2026-11-30 | [The task pipeline](#the-task-pipeline) | `8de1f7c` | Every installation; a pool together; tasks in flight | Copy both templates, pin the commit; replan or relabel tasks in flight | Yes: template version 7, record version 3 |
+| 2026-12-01 | [Several stages per run](#several-stages-per-run) | `4a24cc9` to `fbdcee0` | Every installation; a pool together | Pin the new commit in both files | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -649,6 +650,36 @@ To roll back, between runs: put the old condition back first, which admits the o
 - A task's status comment no longer says that its record is from an older version.
 
 To roll back, between runs: copy the older commit's templates, and pin it. Tasks planned since this change hold a version 3 record, which older commits do not read: replan them there.
+
+### Several stages per run
+
+- **Since:** 2026-12-01, from `4a24cc9` ([plan to run several stages per run](../plans/2026-11-30-run-several-stages-per-run.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md), decision 11).
+- **Who is affected:** every installation. In a [pool of organizations](../glossary.md#pool-of-organizations), every member moves together: a claim written by an older commit has no leg, which a node of this one reads as another run's.
+- **Breaking:** no. The templates stay version 7.
+
+A run now goes through the task's [leg](../glossary.md#leg), one node after another, until a node stops the flow ([several stages per run](../tasks/pipeline.md#several-stages-per-run)).
+
+| | Before | Now |
+| --- | --- | --- |
+| A run of a task | One node, the resume point | Every node of the leg, from the resume point, until a gate, `blocked`, `partial`, `changes` or done |
+| A later node's profile | Chosen by the next run's `select` | Chosen by the node's `start`, with `select`'s rules; without a seat, the leg stops there, and the next run resumes it ([admission](../tasks/pipeline.md#admission)) |
+| Each node's `start` | A shell step, no token | A Codeman job: an OIDC token, an App token that reads the task and sets its label, `actions: write` for the next run |
+| Answers and accepts | The task went on in the next run | It goes on in the same run, at the node their outcome resumes it at |
+| The claim | Ended by the working node | Records the leg; ended by its last node |
+| Ledger runs of later nodes | — | `{workflow run}-{attempt}-{stage}-{task}` |
+
+#### What to do
+
+1. **Wait until no run is in progress**, in every repository of the pool ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)).
+2. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both, as in step 3 of [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha), without copying the templates. Each node's permissions, `&permissions` in the template, already grant `start` its `id-token: write` and `actions: write`; a pipeline that narrowed a node's permissions grants them back.
+3. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and a task that goes on shows several nodes working in one run.
+
+#### How to verify
+
+- A task's run shows, after its first node, `Start` logs such as `#12's code node is admitted, with model …` or the reasons its leg stopped.
+- The panel of a task whose next stage's profile is busy says it waits for that profile, as before.
+
+To roll back, between runs: pin the older commit again.
 
 ### Runner label moved to Ubuntu 26.04
 
