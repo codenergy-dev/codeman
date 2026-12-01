@@ -3452,13 +3452,13 @@ var require_data_url = __commonJS({
     }
     function collectASequenceOfCodePointsFast(char, input, position) {
       const idx = input.indexOf(char, position.position);
-      const start = position.position;
+      const start2 = position.position;
       if (idx === -1) {
         position.position = input.length;
-        return input.slice(start);
+        return input.slice(start2);
       }
       position.position = idx;
-      return input.slice(start, position.position);
+      return input.slice(start2, position.position);
     }
     function stringPercentDecode(input) {
       const bytes = encoder.encode(input);
@@ -5464,11 +5464,11 @@ var require_formdata_parser = __commonJS({
       return name;
     }
     function collectASequenceOfBytes(condition2, input, position) {
-      let start = position.position;
-      while (start < input.length && condition2(input[start])) {
-        ++start;
+      let start2 = position.position;
+      while (start2 < input.length && condition2(input[start2])) {
+        ++start2;
       }
-      return input.subarray(position.position, position.position = start);
+      return input.subarray(position.position, position.position = start2);
     }
     function removeChars(buf, leading, trailing, predicate) {
       let lead = 0;
@@ -5481,12 +5481,12 @@ var require_formdata_parser = __commonJS({
       }
       return lead === 0 && trail === buf.length - 1 ? buf : buf.subarray(lead, trail + 1);
     }
-    function bufferStartsWith(buffer, start, position) {
-      if (buffer.length < start.length) {
+    function bufferStartsWith(buffer, start2, position) {
+      if (buffer.length < start2.length) {
         return false;
       }
-      for (let i = 0; i < start.length; i++) {
-        if (start[i] !== buffer[position.position + i]) {
+      for (let i = 0; i < start2.length; i++) {
+        if (start2[i] !== buffer[position.position + i]) {
           return false;
         }
       }
@@ -5892,8 +5892,8 @@ var require_client_h1 = __commonJS({
           },
           wasm_on_status: (p, at, len) => {
             assert(currentParser.ptr === p);
-            const start = at - currentBufferPtr + currentBufferRef.byteOffset;
-            return currentParser.onStatus(new FastBuffer(currentBufferRef.buffer, start, len)) || 0;
+            const start2 = at - currentBufferPtr + currentBufferRef.byteOffset;
+            return currentParser.onStatus(new FastBuffer(currentBufferRef.buffer, start2, len)) || 0;
           },
           wasm_on_message_begin: (p) => {
             assert(currentParser.ptr === p);
@@ -5901,13 +5901,13 @@ var require_client_h1 = __commonJS({
           },
           wasm_on_header_field: (p, at, len) => {
             assert(currentParser.ptr === p);
-            const start = at - currentBufferPtr + currentBufferRef.byteOffset;
-            return currentParser.onHeaderField(new FastBuffer(currentBufferRef.buffer, start, len)) || 0;
+            const start2 = at - currentBufferPtr + currentBufferRef.byteOffset;
+            return currentParser.onHeaderField(new FastBuffer(currentBufferRef.buffer, start2, len)) || 0;
           },
           wasm_on_header_value: (p, at, len) => {
             assert(currentParser.ptr === p);
-            const start = at - currentBufferPtr + currentBufferRef.byteOffset;
-            return currentParser.onHeaderValue(new FastBuffer(currentBufferRef.buffer, start, len)) || 0;
+            const start2 = at - currentBufferPtr + currentBufferRef.byteOffset;
+            return currentParser.onHeaderValue(new FastBuffer(currentBufferRef.buffer, start2, len)) || 0;
           },
           wasm_on_headers_complete: (p, statusCode, upgrade, shouldKeepAlive) => {
             assert(currentParser.ptr === p);
@@ -5915,8 +5915,8 @@ var require_client_h1 = __commonJS({
           },
           wasm_on_body: (p, at, len) => {
             assert(currentParser.ptr === p);
-            const start = at - currentBufferPtr + currentBufferRef.byteOffset;
-            return currentParser.onBody(new FastBuffer(currentBufferRef.buffer, start, len)) || 0;
+            const start2 = at - currentBufferPtr + currentBufferRef.byteOffset;
+            return currentParser.onBody(new FastBuffer(currentBufferRef.buffer, start2, len)) || 0;
           },
           wasm_on_message_complete: (p) => {
             assert(currentParser.ptr === p);
@@ -9364,8 +9364,8 @@ var require_retry_handler = __commonJS({
             this.abort(contentLengthError);
             return false;
           }
-          const { start, size, end = size - 1 } = contentRange;
-          if (this.start !== start || this.end != null && this.end !== end) {
+          const { start: start2, size, end = size - 1 } = contentRange;
+          if (this.start !== start2 || this.end != null && this.end !== end) {
             this.abort(
               new RequestRetryError("Content-Range mismatch", statusCode, {
                 headers,
@@ -9394,13 +9394,13 @@ var require_retry_handler = __commonJS({
               this.abort(contentLengthError);
               return false;
             }
-            const { start, size, end = size - 1 } = range;
+            const { start: start2, size, end = size - 1 } = range;
             assert(
-              start != null && Number.isFinite(start),
+              start2 != null && Number.isFinite(start2),
               "content-range mismatch"
             );
             assert(end != null && Number.isFinite(end), "invalid content-length");
-            this.start = start;
+            this.start = start2;
             this.end = end;
           }
           if (this.end == null) {
@@ -9726,9 +9726,9 @@ var require_readable = __commonJS({
       }
       const { _readableState: state } = consume2.stream;
       if (state.bufferIndex) {
-        const start = state.bufferIndex;
+        const start2 = state.bufferIndex;
         const end = state.buffer.length;
-        for (let n = start; n < end; n++) {
+        for (let n = start2; n < end; n++) {
           consumePush(consume2, state.buffer[n]);
         }
       } else {
@@ -9753,8 +9753,8 @@ var require_readable = __commonJS({
       }
       const buffer = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, length);
       const bufferLength = buffer.length;
-      const start = bufferLength > 2 && buffer[0] === 239 && buffer[1] === 187 && buffer[2] === 191 ? 3 : 0;
-      return buffer.utf8Slice(start, bufferLength);
+      const start2 = bufferLength > 2 && buffer[0] === 239 && buffer[1] === 187 && buffer[2] === 191 ? 3 : 0;
+      return buffer.utf8Slice(start2, bufferLength);
     }
     function chunksConcat(chunks, length) {
       if (chunks.length === 0 || length === 0) {
@@ -18404,19 +18404,19 @@ var require_eventsource_stream = __commonJS({
     var minParserItems = 1024;
     var maxParserItems = 131072;
     var bytesPerParserItem = 128;
-    function isASCIINumberBytes(buffer2, start) {
-      if (start >= buffer2.length) {
+    function isASCIINumberBytes(buffer2, start2) {
+      if (start2 >= buffer2.length) {
         return false;
       }
-      for (let i = start; i < buffer2.length; i++) {
+      for (let i = start2; i < buffer2.length; i++) {
         if (buffer2[i] < 48 || buffer2[i] > 57) {
           return false;
         }
       }
       return true;
     }
-    function isValidLastEventIdBytes(buffer2, start) {
-      for (let i = start; i < buffer2.length; i++) {
+    function isValidLastEventIdBytes(buffer2, start2) {
+      for (let i = start2; i < buffer2.length; i++) {
         if (buffer2[i] === 0) {
           return false;
         }
@@ -18719,9 +18719,9 @@ ${value}`;
         let length = 0;
         for (let i = this.lineChunkIndex; i <= this.chunkIndex; i++) {
           const chunk = this.chunks[i];
-          const start = i === this.lineChunkIndex ? this.linePos : 0;
+          const start2 = i === this.lineChunkIndex ? this.linePos : 0;
           const end = i === this.chunkIndex ? this.pos : chunk.length;
-          const slice = chunk.subarray(start, end);
+          const slice = chunk.subarray(start2, end);
           length += slice.length;
           chunks.push(slice);
         }
@@ -20536,8 +20536,8 @@ function endpointProblems(endpoint2) {
   }
   return problems;
 }
-function podCost(start, end, pricePerSecond) {
-  return Math.max(0, end.getTime() - start.getTime()) / 1e3 * pricePerSecond;
+function podCost(start2, end, pricePerSecond) {
+  return Math.max(0, end.getTime() - start2.getTime()) / 1e3 * pricePerSecond;
 }
 var PodStartFailure = class extends Error {
 };
@@ -20964,8 +20964,8 @@ var Runpod = class {
    * `GET /v2/billing`, by hour: the account's total for each hour from `start` (UTC). The API
    * snaps the window to whole hours, and takes `startTime` only with `endTime`.
    */
-  async billedHours(start, end) {
-    const from = new Date(start.getTime() - start.getTime() % HOUR_MS);
+  async billedHours(start2, end) {
+    const from = new Date(start2.getTime() - start2.getTime() % HOUR_MS);
     const to = new Date(Math.ceil(end.getTime() / HOUR_MS) * HOUR_MS);
     const response = await this.#request(`/billing?bucketSize=hour&${window(from, to)}`);
     const hours = /* @__PURE__ */ new Map();
@@ -21126,13 +21126,13 @@ var Runpod = class {
   /** `GET /v2/billing/pods`, by day, once for every pod; records are per pod per bucket. */
   async #podBilling(ids, since) {
     if (ids.length === 0) return {};
-    const start = new Date(
+    const start2 = new Date(
       Date.UTC(since.getUTCFullYear(), since.getUTCMonth(), since.getUTCDate())
     );
     const now = this.#now();
     const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
     const response = await this.#request(
-      `/billing/pods?bucketSize=day&${window(start, end)}`
+      `/billing/pods?bucketSize=day&${window(start2, end)}`
     );
     const wanted = new Set(ids);
     const billed = {};
@@ -21217,8 +21217,8 @@ function toPod(pod) {
 function timestamp(date) {
   return `${date.toISOString().slice(0, 19)}Z`;
 }
-function window(start, end) {
-  return `startTime=${encodeURIComponent(timestamp(start))}&endTime=${encodeURIComponent(timestamp(end))}`;
+function window(start2, end) {
+  return `startTime=${encodeURIComponent(timestamp(start2))}&endTime=${encodeURIComponent(timestamp(end))}`;
 }
 function describeProblem(body) {
   let problem2;
@@ -23414,31 +23414,31 @@ function estimated(runs, billed, now) {
       whole += group2.amount;
       continue;
     }
-    const start = Math.min(...group2.runs.map((run2) => run2.start.getTime()));
+    const start2 = Math.min(...group2.runs.map((run2) => run2.start.getTime()));
     const end = Math.max(...group2.runs.map((run2) => endOf(run2, now).getTime()));
     let estimate = estimates.get(first.account);
     if (!estimate) {
       estimate = /* @__PURE__ */ new Map();
       estimates.set(first.account, estimate);
     }
-    spread(estimate, group2.amount, start, end);
+    spread(estimate, group2.amount, start2, end);
   }
   return { whole, estimates };
 }
 function endOf(run2, now) {
   return run2.closedAt ?? (run2.expiresAt < now ? run2.expiresAt : now);
 }
-function spread(hours, amount3, start, end) {
+function spread(hours, amount3, start2, end) {
   if (amount3 <= 0) return;
   const add2 = (hour, part) => hours.set(hour, (hours.get(hour) ?? 0) + part);
-  const first = start - start % HOUR_MS2;
-  if (end <= start) {
+  const first = start2 - start2 % HOUR_MS2;
+  if (end <= start2) {
     add2(first, amount3);
     return;
   }
   for (let hour = first; hour < end; hour += HOUR_MS2) {
-    const overlap = Math.min(end, hour + HOUR_MS2) - Math.max(start, hour);
-    add2(hour, amount3 * overlap / (end - start));
+    const overlap = Math.min(end, hour + HOUR_MS2) - Math.max(start2, hour);
+    add2(hour, amount3 * overlap / (end - start2));
   }
 }
 function monthStart(date) {
@@ -23761,8 +23761,8 @@ var Osv = class {
   }
   async query(queries) {
     const ids = [];
-    for (let start = 0; start < queries.length; start += this.#limits.batchSize) {
-      ids.push(...await this.#batch(queries.slice(start, start + this.#limits.batchSize)));
+    for (let start2 = 0; start2 < queries.length; start2 += this.#limits.batchSize) {
+      ids.push(...await this.#batch(queries.slice(start2, start2 + this.#limits.batchSize)));
     }
     return ids;
   }
@@ -23949,8 +23949,8 @@ var LAYOUT = {
   endpointRuns: (pool2, endpoint2) => `${LAYOUT.endpoint(pool2, endpoint2)}/runs`,
   endpointRun: (pool2, endpoint2, id) => `${LAYOUT.endpointRuns(pool2, endpoint2)}/${documentId(id)}`
 };
-function ledgerRunId(workflowRun, attempt, task) {
-  return `${workflowRun}-${attempt}-${task}`;
+function ledgerRunId(workflowRun, attempt, task, node) {
+  return node ? `${workflowRun}-${attempt}-${node}-${task}` : `${workflowRun}-${attempt}-${task}`;
 }
 function ledgerMonth(date) {
   return date.toISOString().slice(0, 7);
@@ -24810,22 +24810,22 @@ function subtract(spans, holes) {
   const left = [];
   let first = 0;
   for (const [from, to] of spans) {
-    let start = from;
-    while (first < holes.length && holes[first][1] <= start) first++;
+    let start2 = from;
+    while (first < holes.length && holes[first][1] <= start2) first++;
     for (let i = first; i < holes.length && holes[i][0] < to; i++) {
       const [holeFrom, holeTo] = holes[i];
-      if (holeFrom > start) left.push([start, holeFrom]);
-      start = Math.max(start, holeTo);
+      if (holeFrom > start2) left.push([start2, holeFrom]);
+      start2 = Math.max(start2, holeTo);
     }
-    if (start < to) left.push([start, to]);
+    if (start2 < to) left.push([start2, to]);
   }
   return left;
 }
 function unbilled(sample) {
   return sample.workers === "starting" || sample.workers === "none";
 }
-function meterCost(meter, start, records, now, samples = []) {
-  const ms = meter.kind === "time" ? Math.max(0, now - start) : busyMs(records, meter.idleMs, now, samples);
+function meterCost(meter, start2, records, now, samples = []) {
+  const ms = meter.kind === "time" ? Math.max(0, now - start2) : busyMs(records, meter.idleMs, now, samples);
   return ms / 1e3 * meter.pricePerSecond;
 }
 function podShares(runs, kept, now, pricePerSecond) {
@@ -24881,7 +24881,7 @@ function busyShares(runs) {
   }
   return shares;
 }
-function summarize(records, meter, start, now, samples = []) {
+function summarize(records, meter, start2, now, samples = []) {
   let inputTokens = 0;
   let outputTokens = 0;
   let maxInputTokens;
@@ -24903,8 +24903,8 @@ function summarize(records, meter, start, now, samples = []) {
     outputTokens,
     maxInputTokens,
     tokensPerSecond: measured > 0 ? rates / measured : void 0,
-    cost: meterCost(meter, start, records, now, samples),
-    start,
+    cost: meterCost(meter, start2, records, now, samples),
+    start: start2,
     end: now,
     ...meter.kind === "busy" ? { busy: busySpans(records, meter.idleMs, now, samples) } : {}
   };
@@ -25477,15 +25477,15 @@ function parseJson(text2) {
 }
 function runSettings(body) {
   if (typeof body !== "object" || body === null) return void 0;
-  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group: group2 } = body;
+  const { tokenSha256, limit, start: start2, pricePerSecond, idleSeconds, task, group: group2 } = body;
   const positive3 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/.test(tokenSha256)) return void 0;
-  if (!positive3(limit) || !positive3(start) || !positive3(pricePerSecond)) return void 0;
+  if (!positive3(limit) || !positive3(start2) || !positive3(pricePerSecond)) return void 0;
   if (task !== void 0 && (typeof task !== "string" || !TASK.test(task))) return void 0;
   if (group2 !== void 0 && (typeof group2 !== "string" || !GROUP.test(group2))) return void 0;
   const named2 = { ...task ? { task } : {}, ...group2 ? { group: group2 } : {} };
   if (idleSeconds === void 0) {
-    return { tokenSha256, limit, start, meter: { kind: "time", pricePerSecond }, ...named2 };
+    return { tokenSha256, limit, start: start2, meter: { kind: "time", pricePerSecond }, ...named2 };
   }
   if (typeof idleSeconds !== "number" || !Number.isFinite(idleSeconds) || idleSeconds < 0) {
     return void 0;
@@ -25493,7 +25493,7 @@ function runSettings(body) {
   return {
     tokenSha256,
     limit,
-    start,
+    start: start2,
     meter: { kind: "busy", pricePerSecond, idleMs: idleSeconds * 1e3 },
     ...named2
   };
@@ -26026,11 +26026,13 @@ function claimFields(claim) {
     attempt: claim.attempt,
     claimedAt: claim.claimedAt,
     expiresAt: claim.expiresAt,
-    wanted: claim.wanted
+    wanted: claim.wanted,
+    // Text, as the board's offers: what the leg holds may grow.
+    ...claim.leg ? { leg: JSON.stringify(claim.leg) } : {}
   };
 }
 function parseClaim(document) {
-  const { repository, number: number3, workflowRun, attempt, claimedAt, expiresAt: expiresAt2, wanted } = document.fields;
+  const { repository, number: number3, workflowRun, attempt, claimedAt, expiresAt: expiresAt2, wanted, leg: leg2 } = document.fields;
   if (typeof repository !== "string" || typeof number3 !== "number") return void 0;
   if (typeof workflowRun !== "string" || !(expiresAt2 instanceof Date)) return void 0;
   return {
@@ -26040,8 +26042,25 @@ function parseClaim(document) {
     attempt: typeof attempt === "number" ? attempt : 1,
     claimedAt: claimedAt instanceof Date ? claimedAt : expiresAt2,
     expiresAt: expiresAt2,
-    wanted: wanted === true
+    wanted: wanted === true,
+    ...typeof leg2 === "string" ? { leg: parseLeg(leg2) } : {}
   };
+}
+function parseLeg(text2) {
+  try {
+    const value = JSON.parse(text2);
+    if (typeof value.first !== "string" || typeof value.nodes !== "object" || !value.nodes) {
+      return void 0;
+    }
+    return {
+      first: value.first,
+      settle: value.settle === true,
+      nodes: value.nodes,
+      ...typeof value.next === "string" ? { next: value.next } : {}
+    };
+  } catch {
+    return void 0;
+  }
 }
 function claimsQuery(repository) {
   const name = repository.toLowerCase();
@@ -26067,6 +26086,59 @@ function endClaim(store, task) {
     if (claim.workflowRun !== task.workflowRun) return { status: "other", claim };
     tx.write({ op: "delete", path, if: { version: document.version } });
     return { status: "ended", claim };
+  });
+}
+function decideNode(store, task, admit2) {
+  const path = claimPath(task.repository, task.number);
+  return store.transaction(async (tx) => {
+    const document = await tx.get(path);
+    const claim = document && parseClaim(document);
+    if (!document || !claim) return { works: false, why: "no-claim" };
+    if (claim.workflowRun !== task.workflowRun || !claim.leg) {
+      return { works: false, why: "other-run", claim };
+    }
+    const leg2 = claim.leg;
+    const mark = (state, more = {}) => tx.write({
+      op: "set",
+      path,
+      fields: claimFields({
+        ...claim,
+        ...more,
+        leg: { ...leg2, nodes: { ...leg2.nodes, [task.stage]: state } }
+      }),
+      if: { version: document.version }
+    });
+    if (leg2.nodes[task.stage]) return { works: false, why: "decided", claim };
+    if (leg2.next !== task.stage) {
+      mark("idle");
+      return { works: false, why: "not-due", claim };
+    }
+    const first = leg2.first === task.stage;
+    if (!first && admit2 && !await admit2(claim)) return { works: false, why: "not-due", claim };
+    mark("working", { expiresAt: task.until > claim.expiresAt ? task.until : claim.expiresAt });
+    return { works: true, first, settle: leg2.settle, claim };
+  });
+}
+function finishNode(store, task, next) {
+  const path = claimPath(task.repository, task.number);
+  return store.transaction(async (tx) => {
+    const document = await tx.get(path);
+    const claim = document && parseClaim(document);
+    if (!document || !claim || claim.workflowRun !== task.workflowRun || !claim.leg) {
+      return { goesOn: false, ...claim ? { claim } : {} };
+    }
+    const nodes = { ...claim.leg.nodes, [task.stage]: "finished" };
+    const goesOn2 = next !== void 0 && next !== task.stage && nodes[next] === void 0;
+    tx.write({
+      op: "set",
+      path,
+      fields: claimFields({
+        ...claim,
+        leg: { ...claim.leg, nodes, settle: false, ...goesOn2 ? { next } : { next: void 0 } }
+      }),
+      if: { version: document.version }
+    });
+    return { goesOn: goesOn2, claim };
   });
 }
 
@@ -26270,7 +26342,8 @@ function exchange(store, input) {
             attempt: input.run.attempt,
             claimedAt: now,
             expiresAt: claimUntil(number3, started),
-            wanted: false
+            wanted: false,
+            leg: input.leg?.(number3)
           })
         });
       };
@@ -27796,12 +27869,12 @@ var PodInference = class {
     const own = fields?.modelContextLength;
     const modelContext = Number.isSafeInteger(own) && own > 0 ? own : void 0;
     const margin = this.#settings.fitMargin ?? DEFAULT_FIT_MARGIN;
-    const start = marginContext(cached, modelContext, margin);
+    const start2 = marginContext(cached, modelContext, margin);
     const given = `The cache of fits gives these settings a context of ${cached} tokens`;
     log.info(
-      start < cached ? `${given}; with the margin of ${margin}% (\`fit-margin\`), the pod starts with ${start}${start === FLOOR_CONTEXT ? ", the floor" : ""}.` : modelContext !== void 0 && cached >= modelContext && margin > 0 ? `${given}, the model's own: the pod starts with it.` : `${given}.`
+      start2 < cached ? `${given}; with the margin of ${margin}% (\`fit-margin\`), the pod starts with ${start2}${start2 === FLOOR_CONTEXT ? ", the floor" : ""}.` : modelContext !== void 0 && cached >= modelContext && margin > 0 ? `${given}, the model's own: the pod starts with it.` : `${given}.`
     );
-    return start;
+    return start2;
   }
   /** The model's own context that a record of the cache of fits holds; undefined without one. */
   async #recordedModelContext(path) {
@@ -28371,10 +28444,10 @@ function providerAccounts(runtime2) {
       const { key } = credential("openrouter");
       return key === "" ? void 0 : openRouterProvider(runtime2, key).taskCosts(task);
     },
-    billedHours: async (name, start, end) => {
+    billedHours: async (name, start2, end) => {
       const gpu = isHourlyAccount(name) ? gpuProvider(name, { key: credential(name).key }) : void 0;
       if (!gpu?.billedHours) throw new Error(`${name} has no hourly billing.`);
-      return gpu.billedHours(start, end);
+      return gpu.billedHours(start2, end);
     }
   };
 }
@@ -28717,8 +28790,8 @@ var Ledger = class {
   async flush(log) {
     const writes = this.#writes;
     if (writes.length === 0) return;
-    for (let start = 0; start < writes.length; start += 500) {
-      const batch = writes.slice(start, start + 500);
+    for (let start2 = 0; start2 < writes.length; start2 += 500) {
+      const batch = writes.slice(start2, start2 + 500);
       await this.#retry(log, "write to Codeman's ledger", () => this.#store.write(batch));
     }
     this.#writes = [];
@@ -28995,8 +29068,8 @@ function ledgerRuns(documents) {
     const date = (value) => value instanceof Date ? value : void 0;
     const repository = text2(fields.repository);
     const task = fields.task;
-    const start = date(fields.reservedAt) ?? date(fields.openedAt) ?? date(fields.pickedAt);
-    if (!repository || typeof task !== "number" || !start) return [];
+    const start2 = date(fields.reservedAt) ?? date(fields.openedAt) ?? date(fields.pickedAt);
+    if (!repository || typeof task !== "number" || !start2) return [];
     return [
       {
         id,
@@ -29012,9 +29085,9 @@ function ledgerRuns(documents) {
         carried: amount3(fields.carried),
         pod: text2(fields.pod),
         podCost: amount3(fields.podCost),
-        start,
+        start: start2,
         // Runs opened before reservations expire as theirs would.
-        expiresAt: date(fields.expiresAt) ?? new Date(start.getTime() + EARLY_RESERVATION_MS),
+        expiresAt: date(fields.expiresAt) ?? new Date(start2.getTime() + EARLY_RESERVATION_MS),
         closedAt: date(fields.closedAt)
       }
     ];
@@ -30236,15 +30309,15 @@ function parseParameters(header2, type, index2, len, stopFlags) {
   }
   return { type, index: index2, parameters };
 }
-function unescapeQuotedPairs(str, start, end) {
+function unescapeQuotedPairs(str, start2, end) {
   let result2 = "";
-  for (let index2 = start; index2 < end; index2++) {
+  for (let index2 = start2; index2 < end; index2++) {
     if (str.charCodeAt(index2) === BSLASH) {
-      result2 += str.slice(start, index2);
-      start = ++index2;
+      result2 += str.slice(start2, index2);
+      start2 = ++index2;
     }
   }
-  return result2 + str.slice(start, end);
+  return result2 + str.slice(start2, end);
 }
 
 // node_modules/json-with-bigint/json-with-bigint.js
@@ -34246,9 +34319,9 @@ function readZip(archive, skipped) {
 }
 function zipData(archive, local, method, compressed, uncompressed, crc) {
   if (local + 30 > archive.length || archive.readUInt32LE(local) !== ZIP_LOCAL) return void 0;
-  const start = local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28);
-  if (start + compressed > archive.length) return void 0;
-  const body = archive.subarray(start, start + compressed);
+  const start2 = local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28);
+  if (start2 + compressed > archive.length) return void 0;
+  const body = archive.subarray(start2, start2 + compressed);
   let data;
   try {
     data = method === 0 ? body : inflateRawSync(body, { maxOutputLength: Math.max(uncompressed, 1) });
@@ -34273,12 +34346,12 @@ function readTar(archive, skipped) {
     if (!Number.isSafeInteger(size) || size < 0) {
       return { ok: false, error: "a tar entry has no valid size" };
     }
-    const start = at + 512;
-    if (start + size > archive.length) {
+    const start2 = at + 512;
+    if (start2 + size > archive.length) {
       return { ok: false, error: "the tar archive ends inside an entry" };
     }
-    const body = archive.subarray(start, start + size);
-    at = start + Math.ceil(size / 512) * 512;
+    const body = archive.subarray(start2, start2 + size);
+    at = start2 + Math.ceil(size / 512) * 512;
     const type = String.fromCharCode(header2[156] ?? 0);
     if (type === "L") {
       longName = text(body);
@@ -37178,10 +37251,10 @@ function writeAnswers(plan, record) {
     ];
   });
   const block2 = [ANSWERS_START, ...lines, ANSWERS_END].join("\n");
-  const start = plan.indexOf(ANSWERS_START);
+  const start2 = plan.indexOf(ANSWERS_START);
   const end = plan.indexOf(ANSWERS_END);
-  if (start !== -1 && end > start) {
-    return plan.slice(0, start) + block2 + plan.slice(end + ANSWERS_END.length);
+  if (start2 !== -1 && end > start2) {
+    return plan.slice(0, start2) + block2 + plan.slice(end + ANSWERS_END.length);
   }
   return `${plan.trimEnd()}
 
@@ -39361,7 +39434,7 @@ async function applyRoute(task, io) {
     upTo: task.processed
   } : void 0;
   const choices = routeChoices(task.leg);
-  const start = (route, view) => {
+  const start2 = (route, view) => {
     const chosen = new Set(route.stages.map((step) => step.stage));
     const after = task.leg.slice(1).filter((stage) => !isRoutedStage(stage) || chosen.has(stage));
     const next = after.length > 0 ? after : ["review"];
@@ -39380,7 +39453,7 @@ async function applyRoute(task, io) {
     const from = choices.indexOf(task.route?.fallback ?? "design");
     const stages2 = from === -1 ? choices : choices.slice(from);
     io.runtime.warning(oneLine(error3));
-    return start(
+    return start2(
       { stages: stages2.map((stage) => ({ stage, brief: "" })), skipped: [], requests: requests2 },
       {
         outcome: "failed",
@@ -39406,7 +39479,7 @@ async function applyRoute(task, io) {
     reason: truncate(reason, 1e3)
   }));
   const stages = value.route.map(({ stage, brief }) => ({ stage, brief: truncate(brief, 2e3) }));
-  return start(
+  return start2(
     { stages, skipped, requests: requests2 },
     {
       outcome: "done",
@@ -39723,6 +39796,7 @@ function blocked(io, task, error3, more = [], record) {
 }
 async function finish(io, task, state, view) {
   io.runtime.output("continues", String(goesOn(state)));
+  io.runtime.output("next", (view.record ?? task.record)?.next?.[0] ?? "");
   const node = nodeOf(task);
   if (node) {
     io.runtime.output("status", view.status ?? view.outcome ?? (view.retry ? "waiting" : "done"));
@@ -39852,7 +39926,8 @@ async function finish(io, task, state, view) {
 function runCosts(io, task) {
   const { taskSpent: before, runCost: runCost2, taskCosts: costs, taskTotal: taskTotal2 } = io.jobs;
   const id = io.runtime.runIdOf(task.runUrl);
-  const run2 = (id === void 0 ? void 0 : costs?.[id]) ?? runCost2;
+  const shared = task.record?.spending?.rows.some((row) => row.runUrl === task.runUrl);
+  const run2 = (id === void 0 || shared ? void 0 : costs?.[id]) ?? runCost2;
   if (taskTotal2 !== void 0) return { run: run2, task: taskTotal2 };
   if (before === void 0) return { run: run2, task: task.record?.spent };
   return { run: run2, task: before + (run2 ?? 0) };
@@ -40127,6 +40202,33 @@ async function openRouterCosts(services, runs) {
 async function release(services) {
   const { runtime: runtime2 } = services;
   const task = positiveNumber(runtime2, "task");
+  const stage = runtime2.input("stage");
+  const next = runtime2.input("next");
+  if (stage !== "" && runtime2.input("continues") === "true") {
+    const repository = repositoryName(runtime2.repository);
+    const finished = await finishNode(
+      services.store(),
+      { repository, number: task, workflowRun: runtime2.run.id, stage },
+      next || void 0
+    );
+    if (finished.goesOn) {
+      runtime2.info(`#${task}'s leg goes on in this run, at its ${next} node; the claim stays.`);
+      runtime2.output("goes-on", "true");
+      runtime2.output("handed-over", "false");
+      runtime2.output("wanted", "false");
+      return;
+    }
+  }
+  if (runtime2.input("expected") !== "" && runtime2.input("continues") === "true") {
+    runtime2.info(
+      `#${task} goes on in this run, at its ${runtime2.input("expected")} node; the claim stays.`
+    );
+    runtime2.output("goes-on", "true");
+    runtime2.output("handed-over", "false");
+    runtime2.output("wanted", "false");
+    return;
+  }
+  runtime2.output("goes-on", "false");
   let failure;
   let handedOver = false;
   try {
@@ -40302,6 +40404,80 @@ async function checkRunner(services, probe = realRunner) {
 // src/steps/select.ts
 import { mkdirSync as mkdirSync7, writeFileSync as writeFileSync8 } from "node:fs";
 import { dirname as dirname2 } from "node:path";
+
+// src/admission.ts
+async function readSeats(store, ledger, input) {
+  const pods = await new PodRegistry(store, input.pool.id).instances();
+  const open3 = await ledger.openRuns(
+    input.offers.filter((offer) => !offer.pod).map((offer) => offer.key),
+    input.log
+  );
+  return { pods, ...keySeats(pods, input.now, { open: open3, warmFirst: input.warmPods === "first" }) };
+}
+function admitNode(number3, offers, seats) {
+  const live = (offer) => offer.pod ? seats.pods.get(offer.key)?.free ?? 0 : 0;
+  const tried = [...offers].sort(byPreference).map((offer) => {
+    const at = { tasks: offer.tasks, profile: offer.profile };
+    if (offer.tasks > 1) {
+      return live(offer) > 0 ? { offer, cold: false } : { offer, why: { ...at, reason: "batch" } };
+    }
+    if (seats.seats(offer) < 1) {
+      const until = seats.unavailable(offer);
+      return {
+        offer,
+        why: until ? { ...at, reason: "unavailable", until } : { ...at, reason: "busy", instances: offer.concurrency?.instances ?? 0 }
+      };
+    }
+    return { offer, cold: offer.pod && live(offer) < 1 };
+  });
+  const fits = tried.filter((one) => !("why" in one));
+  const [first] = fits;
+  const reasons = (until) => tried.slice(0, until).flatMap((one) => "why" in one && one.why ? [one.why] : []);
+  if (!first) return { admitted: false, skipped: reasons(tried.length) };
+  const warm = seats.warm && "cold" in first && first.cold ? fits.find((one) => "cold" in one && !one.cold) : void 0;
+  const chosen = warm ?? first;
+  const skipped = reasons(tried.indexOf(chosen)).filter(
+    (skip) => skip.profile !== chosen.offer.profile
+  );
+  if (warm) {
+    skipped.push({
+      tasks: first.offer.tasks,
+      profile: first.offer.profile,
+      reason: "cold",
+      warm: warm.offer.profile
+    });
+  }
+  return {
+    admitted: true,
+    pod: chosen.offer.pod,
+    started: {
+      number: number3,
+      size: chosen.offer.tasks,
+      key: chosen.offer.key,
+      profile: chosen.offer.profile
+    },
+    skipped
+  };
+}
+function nodeSkipLines(task, stage, skipped) {
+  const named2 = (profile2) => profile2 === void 0 ? "the top-level settings" : `profile \`${profile2}\``;
+  const why = (skip) => {
+    if (skip.reason === "batch") {
+      return `it serves ${skip.tasks} tasks at once, and no live pod of its key has a free seat; a task arriving mid-run joins one, and forms no batch alone`;
+    }
+    if (skip.reason === "busy")
+      return `its ${skip.instances} instance(s) are busy (\`concurrency\`)`;
+    if (skip.reason === "unavailable") {
+      return `its provider had no room for a pod, and is set aside until ${skip.until.toISOString()}`;
+    }
+    return `${skip.warm === void 0 ? "the top-level settings have" : `profile \`${skip.warm}\` has`} a warm pod with a free seat, which comes before a new pod (\`warm-pods\`)`;
+  };
+  return skipped.map(
+    (skip) => `${task}'s ${stage} node skipped ${named2(skip.profile)} at ${skip.tasks} task(s): ${why(skip)}.`
+  );
+}
+
+// src/steps/select.ts
 async function select(services) {
   const written = [];
   try {
@@ -40529,6 +40705,13 @@ async function selectTasks(services, written) {
     const sources = newCommands(talk, reviews);
     const newRequests = choice.action === "implement" ? resumeRequests(sources) : [];
     const resume = resumePoint(flow, choice.action, task.labels, record, newRequests);
+    const then = record && !resume ? afterSettle(
+      flow,
+      choice.action,
+      task.labels,
+      record,
+      commandsAfter(maintainerComments, record.processedCommentId)
+    ) : void 0;
     const node = resume?.node;
     const action = node === "plan" ? "plan" : node === "route" ? "route" : node ? "implement" : choice.action;
     const stage = node && isRoutedStage(node) ? node : void 0;
@@ -40553,8 +40736,9 @@ async function selectTasks(services, written) {
       action,
       stage,
       agentStage,
-      leg: resume?.leg ?? [],
-      trigger: resume?.trigger,
+      leg: resume?.leg ?? then?.leg ?? [],
+      trigger: resume?.trigger ?? then?.trigger,
+      goesOn: then,
       description,
       own: settled.own,
       rejected: settled.rejected,
@@ -40596,15 +40780,13 @@ async function selectTasks(services, written) {
     updatedAt: work.task.updatedAt,
     offers: work.counts.filter((count3) => count3.tasks <= cap)
   }));
-  const pods = await new PodRegistry(store, pool2.id).instances();
-  const open3 = await ledger.openRuns(
-    own.flatMap((task) => task.offers.filter((offer) => !offer.pod).map((offer) => offer.key)),
-    runtime2
-  );
   const warmPods2 = shared.value["warm-pods"] ?? "first";
-  const { seats, unavailable, warm } = keySeats(pods, now, {
-    open: open3,
-    warmFirst: warmPods2 === "first"
+  const { pods, seats, unavailable, warm } = await readSeats(store, ledger, {
+    pool: pool2,
+    offers: own.flatMap((task) => task.offers),
+    warmPods: warmPods2,
+    now,
+    log: runtime2
   });
   const claimUntil = (number3, started) => {
     const work = ready.find((one) => one.task.number === number3);
@@ -40630,6 +40812,13 @@ async function selectTasks(services, written) {
     others: withoutAgent.map((work) => work.task.number),
     wanted: candidates.flatMap((candidate) => candidate.pending ? [candidate.number] : []),
     claimUntil,
+    leg: (number3) => {
+      const work = ready.find((one) => one.task.number === number3);
+      if (work?.agentStage) {
+        return { first: work.agentStage, next: work.agentStage, settle: false, nodes: {} };
+      }
+      return work?.goesOn ? { first: "", next: work.goesOn.node, settle: true, nodes: {} } : void 0;
+    },
     seats,
     unavailable,
     ...warm ? { warm } : {}
@@ -40748,10 +40937,13 @@ async function selectTasks(services, written) {
       replan,
       settled,
       statusCommentId: talk.status?.id ?? null,
-      runUrl: runtime2.run.url
+      runUrl: runtime2.run.url,
+      // What a later node of the run admits itself with (decision 1 of the plan to run several
+      // stages per run).
+      admission: { own: own2, inherited, pool: pool2, warmPods: warmPods2 }
     };
     const needsAgent = action === "plan" || action === "route" || action === "implement";
-    const start = async () => {
+    const start2 = async () => {
       if (needsAgent) {
         const t = messages(taskLanguage(settings.language, record?.language));
         const state = stageState(work.agentStage ?? "plan");
@@ -40782,6 +40974,7 @@ async function selectTasks(services, written) {
     return {
       number: task.number,
       action,
+      goesOn: work.goesOn,
       needsAgent,
       stage: work.agentStage ?? "",
       baseSha,
@@ -40794,7 +40987,7 @@ async function selectTasks(services, written) {
       batch: started?.batch,
       key: started?.key,
       context: context3,
-      start
+      start: start2
     };
   };
   const panel = (work, state, message, model, record = work.record) => {
@@ -40895,10 +41088,26 @@ async function selectTasks(services, written) {
   const runOf = (one) => ledgerRunId(runtime2.run.id, runtime2.run.attempt, one.number);
   const commit = services.commit;
   const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool2, warmPods2, commit));
-  runtime2.output("tasks", JSON.stringify(outputs.filter((_, index2) => picked[index2]?.needsAgent)));
+  const settling = (one) => one?.action === "record" || one?.action === "accept";
+  runtime2.output(
+    "tasks",
+    JSON.stringify(
+      outputs.flatMap((entry2, index2) => {
+        const one = picked[index2];
+        if (one?.needsAgent) return [entry2];
+        return one?.goesOn ? [{ ...entry2, action: actionOf(one.goesOn.node), node: one.goesOn.node }] : [];
+      })
+    )
+  );
   runtime2.output(
     "settle",
-    JSON.stringify(outputs.filter((_, index2) => !picked[index2]?.needsAgent))
+    JSON.stringify(
+      outputs.flatMap((entry2, index2) => {
+        const one = picked[index2];
+        if (!settling(one)) return [];
+        return [one?.goesOn ? { ...entry2, node: one.goesOn.node } : entry2];
+      })
+    )
   );
   const [first] = outputs;
   const [firstPicked] = picked;
@@ -41013,6 +41222,33 @@ function resumePoint(flow, action, labels, record, requests2) {
     } : {}
   };
 }
+function actionOf(node) {
+  return node === "plan" ? "plan" : node === "route" ? "route" : "implement";
+}
+function afterSettle(flow, action, labels, record, comments) {
+  if (action === "record") {
+    if (pendingDecisions(applyCommands(record, comments).record).length > 0) return void 0;
+    const leg2 = legOf(flow, "decisions");
+    const [node] = leg2;
+    if (!node) return void 0;
+    return {
+      node,
+      leg: leg2,
+      trigger: "decisions",
+      ...node === "route" ? { route: { trigger: "decisions", fallback: "design" } } : {}
+    };
+  }
+  const stopped2 = record.next?.[0];
+  if (action === "accept" && fromStateOf(labels) === "blocked" && stopped2 && flow.order.includes(stopped2)) {
+    const leg2 = record.next?.filter((stage) => flow.order.includes(stage)) ?? [];
+    return {
+      node: stopped2,
+      leg: leg2,
+      ...stopped2 === "route" ? { route: { trigger: "continue", fallback: "design" } } : {}
+    };
+  }
+  return void 0;
+}
 function flowFrom(flow, from) {
   return [from, ...flow.after[from] ?? []];
 }
@@ -41118,6 +41354,241 @@ function skipReason(skipped) {
     case "cold":
       return `${skipped.warm === void 0 ? "the top-level settings have" : `profile \`${skipped.warm}\` has`} a warm pod with a free seat, which comes before a new pod (\`warm-pods\`)`;
   }
+}
+
+// src/steps/start.ts
+import { mkdirSync as mkdirSync8, writeFileSync as writeFileSync9 } from "node:fs";
+import { dirname as dirname3 } from "node:path";
+async function start(services) {
+  const { runtime: runtime2 } = services;
+  const number3 = positiveNumber(runtime2, "task");
+  const stage = runtime2.input("stage", { required: true });
+  if (!isStage(stage))
+    throw new Error(`Input stage must be one of Codeman's stages, not ${stage}.`);
+  const entry2 = parseEntry(runtime2.input("task-entry"));
+  const base = readTask(runtime2);
+  const store = services.store();
+  const repository = repositoryName(runtime2.repository);
+  const now = /* @__PURE__ */ new Date();
+  const line = `#${number3}'s ${stage} node`;
+  let admission;
+  const decision = await decideNode(
+    store,
+    {
+      repository,
+      number: number3,
+      workflowRun: runtime2.run.id,
+      stage,
+      // The longest a node's run may last: its settings are resolved once it is admitted.
+      until: new Date(now.getTime() + reservationMs(MAX_JOB_MINUTES))
+    },
+    async () => {
+      admission = await admit(services, base, number3, stage, now);
+      return admission.admitted;
+    }
+  );
+  runtime2.output("works", String(decision.works));
+  if (!decision.works) {
+    if (admission && !admission.admitted) {
+      await stopLeg(services, base, number3, stage, admission, now);
+      runtime2.output("chain", "true");
+      return;
+    }
+    const why = {
+      "no-claim": "the task has no claim: its leg ended",
+      "other-run": "another run claims the task",
+      "not-due": `the node due next is ${decision.claim?.leg?.next ?? "none"}`,
+      decided: "it decided already in this run"
+    }[decision.why];
+    runtime2.info(`Idle: ${line} does not work in this run, since ${why}.`);
+    return;
+  }
+  let context3 = base;
+  let fields = entry2;
+  if (!decision.first || decision.settle) {
+    const started = admission?.admitted ? admission.started : void 0;
+    for (const text2 of nodeSkipLines(`#${number3}`, stage, admission?.skipped ?? [])) {
+      runtime2.info(text2);
+    }
+    context3 = await nodeContext(services, base, stage, started);
+    const run2 = ledgerRunId(runtime2.run.id, runtime2.run.attempt, number3, stage);
+    fields = { ...entry2, ...runFields(context3, run2, started) };
+    const ledger = services.ledger("start", context3.admission?.pool);
+    ledger.pick(run2, {
+      action: context3.action,
+      stage,
+      agent: true,
+      model: context3.model,
+      provider: context3.settings.provider,
+      profile: context3.profile,
+      key: started?.key
+    });
+    await ledger.flush(runtime2);
+    runtime2.info(
+      `${line} is admitted${started?.profile ? ` on profile \`${started.profile}\`` : ""}, with model ${context3.model}.`
+    );
+  } else {
+    runtime2.info(`${line} works in this run, as select admitted it.`);
+  }
+  mkdirSync8(dirname3(taskFile(runtime2, number3)), { recursive: true });
+  writeFileSync9(taskFile(runtime2, number3), JSON.stringify(context3, null, 2));
+  for (const name of RUN_FIELDS) runtime2.output(name, fields[name] ?? "");
+}
+var RUN_FIELDS = [
+  "base-sha",
+  "task-budget",
+  "monthly-budget",
+  "organization-monthly-budget",
+  "inference",
+  "agent-job-minutes",
+  "ledger-run"
+];
+function parseEntry(text2) {
+  if (text2 === "") return {};
+  const value = JSON.parse(text2);
+  return Object.fromEntries(
+    RUN_FIELDS.flatMap((name) => typeof value[name] === "string" ? [[name, value[name]]] : [])
+  );
+}
+function runFields(context3, run2, started) {
+  const admission = context3.admission;
+  const layers = admission ? [admission.own, ...admission.inherited] : [];
+  const resolved = admission ? resolveRun(
+    layers,
+    { stage: context3.stage ?? context3.action, tasks: started?.size ?? 1 },
+    {
+      profile: started?.profile
+    }
+  ) : void 0;
+  const choice = inferenceChoice(context3.settings, context3.record, {
+    profile: context3.profile,
+    accounts: resolved?.ok ? resolved.value.accounts : [],
+    parallel: admission ? mostTasks(layers, context3.profile) : void 0,
+    pool: admission?.pool,
+    key: started?.key,
+    warmPods: admission?.warmPods
+  });
+  return {
+    "base-sha": context3.baseSha,
+    "task-budget": String(context3.settings["task-budget"]),
+    "monthly-budget": String(context3.settings["monthly-budget"]),
+    "organization-monthly-budget": String(context3.settings["organization-monthly-budget"] ?? ""),
+    inference: JSON.stringify(choice),
+    "agent-job-minutes": String(agentJobMinutes(context3.settings)),
+    "ledger-run": run2
+  };
+}
+async function admit(services, base, number3, stage, now) {
+  const admission = base.admission;
+  if (!admission) throw new Error("The task's context lacks what a node admits itself with.");
+  const served = servedCounts([admission.own, ...admission.inherited], stage);
+  if (!served.ok) throw new Error(served.error);
+  const offers = served.value;
+  const seats = await readSeats(services.store(), services.ledger("start", admission.pool), {
+    pool: admission.pool,
+    offers,
+    warmPods: admission.warmPods,
+    now,
+    log: services.runtime
+  });
+  return { ...admitNode(number3, offers, seats), offers };
+}
+async function stopLeg(services, base, number3, stage, admission, now) {
+  const { runtime: runtime2 } = services;
+  const store = services.store();
+  const repository = repositoryName(runtime2.repository);
+  for (const text2 of nodeSkipLines(`#${number3}`, stage, admission.skipped)) runtime2.info(text2);
+  runtime2.info(
+    `#${number3}'s leg stops before its ${stage} node, which no seat admits now; the next run resumes it there.`
+  );
+  const pool2 = base.admission?.pool;
+  const pods = admission.offers.filter((offer) => offer.pod);
+  if (pool2 && pods.length > 0) {
+    const path = LAYOUT.boardEntry(pool2.id, repository);
+    await store.transaction(async (tx) => {
+      const document = await tx.get(path);
+      const entry2 = document ? boardEntry(document) : void 0;
+      const tasks = (entry2?.tasks ?? []).filter((task) => task.number !== number3);
+      tx.write({
+        op: "set",
+        path,
+        fields: {
+          repository,
+          updatedAt: now,
+          expiresAt: new Date(now.getTime() + BOARD_TTL_MS),
+          tasks: [
+            ...tasks.map((task) => ({
+              number: task.number,
+              stage: task.stage,
+              ...task.updatedAt ? { updatedAt: task.updatedAt } : {},
+              since: task.since,
+              offers: JSON.stringify(task.offers)
+            })),
+            { number: number3, stage, since: now, offers: JSON.stringify(pods) }
+          ]
+        }
+      });
+    });
+  }
+  const ended3 = await endClaim(store, { repository, number: number3, workflowRun: runtime2.run.id });
+  if (ended3.status === "ended") runtime2.info(`Ended this run's claim on #${number3}.`);
+}
+async function nodeContext(services, base, stage, started) {
+  const repo = services.platform();
+  const bot = repo.self();
+  const comments = await repo.listComments(base.number);
+  const status2 = findStatus(comments, bot);
+  const record = status2?.record;
+  if (!record) throw new Error(`#${base.number} has no record to go on with.`);
+  const labels = await repo.currentLabels(base.number);
+  const state = stateOf(labels);
+  const resume = resumePoint(base.flow, "implement", labels, record, []);
+  const leg2 = resume?.node === stage ? resume.leg : leg(base.flow, stage);
+  const head = await repo.branchSha(record.branch);
+  const admission = base.admission;
+  let settings = base.settings;
+  let profile2 = base.profile;
+  if (admission && started) {
+    const resolved = resolveRun(
+      [admission.own, ...admission.inherited],
+      { stage, tasks: started.size },
+      {
+        profile: started.profile
+      }
+    );
+    if (!resolved.ok) throw new Error(resolved.error);
+    settings = resolved.value.settings;
+    profile2 = resolved.value.profile;
+  }
+  if (!state.ok || state.state !== stageState(stage)) {
+    await repo.setState(base.number, labels, stageState(stage));
+  }
+  return {
+    ...base,
+    action: stage === "plan" ? "plan" : stage === "route" ? "route" : "implement",
+    stage: isRoutedStage(stage) ? stage : void 0,
+    leg: leg2,
+    trigger: resume?.node === stage ? resume.trigger : void 0,
+    route: stage === "route" ? resume?.route ?? { trigger: "decisions", fallback: "design" } : void 0,
+    record,
+    fromState: stageState(stage),
+    branch: record.branch,
+    planPath: record.planPath,
+    branchExists: head !== void 0,
+    baseSha: head ?? base.baseSha,
+    statusCommentId: status2?.id ?? base.statusCommentId,
+    history: runHistory(comments, bot),
+    // Counted, reported and handled by the run's first node.
+    resume: false,
+    problems: [],
+    accept: void 0,
+    workflowRuns: void 0,
+    replan: [],
+    settled: [],
+    settings,
+    profile: profile2,
+    model: settings.model
+  };
 }
 
 // src/store/firestore.ts
@@ -41486,6 +41957,7 @@ function backendStore(runtime2, fetchFn) {
 // src/main.ts
 var STEPS = {
   select,
+  start,
   "open-key": openKey,
   agent,
   apply,

@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-30T21:40:00-03:00
-updated_at: 2026-12-01T10:05:00-03:00
+updated_at: 2026-12-01T10:25:00-03:00
 commit: 7499fdf
 ---
 
@@ -44,11 +44,25 @@ Not asked, with a sensible default, for the review:
 3. **Admission.** The reads and rules `select` forms batches with, in `src/admission.ts`, which `select` and a node's `start` both call; `start` as a Codeman step: the decision, the admission of a later node, its context rebuilt.
 4. **`stage.yml`.** `start` with its token, per-node artifacts, `release-pod` ending the claim only at the end of the leg.
 5. **`settle`.** The leg after answers and accepts.
-6. **e2e.** The simulator's scenarios adapted to several stages per run, and one that goes route → code → test → review in one run.
+6. **e2e.** The simulator's scenarios adapted to several stages per run; `pipeline/one-run-route-to-review` and `pipeline/leg-stops-at-busy-profile`.
 7. **Docs.** The pipeline, runs and jobs, claims, the upgrade guide.
+8. **Complete.** Set `completed` once the e2e suite passed on GitHub Actions.
 
 ## Out of scope
 
 - Starting no runner for idle nodes, an optimization to verify on the maintainer's test repositories first.
 - **Pre-warming the next node's pod**: a provisional lease on the next stage's pod while the previous node works. A suggested improvement only; it needs review and a plan of its own.
 - Team mode, checks and stage instructions (plans 3 to 5).
+
+## Progress
+
+- 2026-12-01: steps 1 to 7 are done (`4a24cc9` to the commit that rebuilds `dist/`). `npm test`, lint and typecheck pass, but for `src/gateway/bootstrap.test.ts`'s python3 download, which fails on this machine before these changes too.
+- Choices made while building, within the decisions above:
+  - Admission reuses `formBatches`' order and `keySeats`' seats through `readSeats` in `src/admission.ts`, which `select` now calls too; `admitNode` adds only the rule for a task arriving alone. The board's transaction stays `select`'s: a node's admission writes nothing but its claim, and the board when its leg stops.
+  - The claim's `next`, set by `select` and by each working node's `release-pod` from `apply`'s new `next` output, decides which node works; the record's `next` stays the source of the leg's order.
+  - A node's run in the ledger is `{workflow run}-{attempt}-{stage}-{task}` after the first node, which keeps select's ID; the task stays last, as the ledger reads it.
+  - After an earlier node of the same workflow run, `apply` takes the run's cost from `close-key`, since the ledger's costs by workflow run sum the nodes'.
+  - A task `settle` works on goes on at the node `select` predicted, admitted on demand by its `start` like a later node, which also sets its state label.
+  - The templates stay version 7: each node already grants `start` its permissions.
+  - A kept pod of another key than the next node's idles out, as one kept for a next run that never comes does today.
+- Step 8 (e2e): see the report of this branch; the full suite runs on GitHub Actions.
