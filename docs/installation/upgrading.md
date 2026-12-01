@@ -104,6 +104,7 @@ flowchart TD
 | 2026-11-30 | [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha) | `4bfb317` | Every installation; a pool together; every backend | Ordered steps: copy both templates, pin the commit, delete `CODEMAN_COMMIT_SHA`, then tighten the backend's condition | Yes: template version 6 |
 | 2026-11-30 | [The task pipeline](#the-task-pipeline) | `8de1f7c` | Every installation; a pool together; tasks in flight | Copy both templates, pin the commit; replan or relabel tasks in flight | Yes: template version 7, record version 3 |
 | 2026-12-01 | [Several stages per run](#several-stages-per-run) | `4a24cc9` to `c60af04` | Every installation; a pool together | Pin the new commit in both files | No: template version 7 stays |
+| 2026-12-01 | [Stage instructions as Markdown](#stage-instructions-as-markdown) | `94669e3` and after | Every installation; repositories with `.codeman/stages/` | Pin the new commit in both files | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -680,6 +681,32 @@ A run now goes through the task's [leg](../glossary.md#leg), one node after anot
 - The panel of a task whose next stage's profile is busy says it waits for that profile, as before.
 
 To roll back, between runs: pin the older commit again.
+
+### Stage instructions as Markdown
+
+- **Since:** 2026-12-01, from `94669e3` ([plan for stage instructions as Markdown](../plans/2026-12-01-stage-instructions-as-markdown.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md), decision 4).
+- **Who is affected:** every installation; above all a repository that already has files under `.codeman/stages/` on its default branch, which now override Codeman's stages of the same names.
+- **Breaking:** no. The templates stay version 7, and a pipeline without files of its own runs Codeman's built-in stages, whose texts moved from code to [`stages/`](../../stages/code.md) unchanged.
+
+Each stage's instructions are now a Markdown file with a contract ([stage instructions](../tasks/stage-instructions.md)).
+
+| | Before | Now |
+| --- | --- | --- |
+| A stage's text | Code of Codeman | `stages/<name>.md` of Codeman, or the repository's `.codeman/stages/<name>.md`, or a node's `instructions` |
+| A node's `stage` | One of Codeman's seven | Any stage with instructions; the repository's own stages may come after review |
+| A node's `with` | `task`, `stage`, `entry`, `setup`, `runner` | Also `instructions` and `changes` |
+| The output's shape in a stage's prompt | Every field and status of every stage | The fields and statuses its contract allows, and its declared outputs |
+| A node's `result` | Its report, the route's choice | Also its declared outputs |
+| A profile's `stages` | Codeman's seven names | Any stage's name; `select` warns of one the pipeline has no node for |
+| The log, the panel, each run comment | — | Where the stage's instructions came from, with the file's blob SHA |
+
+#### What to do
+
+1. **Look under `.codeman/stages/`** on the default branch: a file there named after one of Codeman's stages now replaces its text. Remove it, or add `extends: codeman/<name>` to keep Codeman's text and add yours ([stage instructions](../tasks/stage-instructions.md#the-contract)).
+2. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both, without copying the templates.
+3. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and logs one line per node, such as ``The code stage's instructions: Codeman's built-in `stages/code.md` (blob …).``
+
+To roll back, between runs: pin the older commit again, and move any task left in a stage of your own back to a state of Codeman's by hand.
 
 ### Runner label moved to Ubuntu 26.04
 

@@ -31,7 +31,7 @@ A profile's [conditions](../glossary.md#profile-condition) sit at its first leve
 
 | Condition | Holds when | Without it |
 | --- | --- | --- |
-| `stages` | The run's [stage](../tasks/stages.md) is one of the list: `plan` (planning), `route` (routing), `web`, `design`, `code`, `test` or `review`. Each is a [node](../tasks/pipeline.md#nodes) of the pipeline, named by its stage, so a profile serves a node by its stage's name | Every stage |
+| `stages` | The run's [stage](../tasks/stages.md) is one of the list: `plan` (planning), `route` (routing), `web`, `design`, `code`, `test`, `review`, or a [stage of the repository's own](../tasks/stage-instructions.md#new-stages). Each is a [node](../tasks/pipeline.md#nodes) of the pipeline, named by its stage, so a profile serves a node by its stage's name | Every stage |
 | `tasks` | The batch's count is exactly this, from 1 to 10 | Any count |
 | `min-tasks` | The batch's count is at least this, from 1 to 10 | No lower bound |
 | `max-tasks` | The batch's count is at most this, from 1 to 10 | No upper bound |
@@ -42,6 +42,7 @@ A profile's [conditions](../glossary.md#profile-condition) sit at its first leve
   - Recording answers and accepting workflows are in no batch.
   - So a planning task on OpenRouter and three code tasks on a pod are two batches, of 1 and of 3.
 - **`tasks` goes alone.** `min-tasks` and `max-tasks` go together, as a range, or apart. `tasks` with either, or `min-tasks` above `max-tasks`, stops the run with an error.
+- **Any stage's name.** `stages` takes any name of lowercase letters, digits and hyphens, since an organization's settings serve repositories with different pipelines. `select` warns when a profile names a stage the repository's pipeline has no node for: it serves nothing there.
 - **Only profiles have conditions.** The top level applies when no profile does, so a condition at the top level stops the run with an error that says to write it in a profile.
 - **Old conditions.** `when` and `parallel-tasks` stop the run with an error that says what to write ([renamed and removed settings](reference.md#renamed-and-removed-settings)).
 

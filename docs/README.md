@@ -23,6 +23,7 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [Task lifecycle](tasks/lifecycle.md) | Follow a task's state labels, and unblock a blocked task |
 | [The pipeline](tasks/pipeline.md) | Know the nodes of `codeman-task.yml`, where each task resumes, and what you may change |
 | [Stages](tasks/stages.md) | Know what each stage does, and how routing chooses them |
+| [Stage instructions](tasks/stage-instructions.md) | Override, extend or add stages, with their instructions and contracts |
 | [Commands](tasks/commands.md) | Steer a task with `/codeman` commands |
 | [Comments](tasks/comments.md) | Read the status, decisions and run comments |
 | [Attachments](tasks/attachments.md) | Give the agent files, such as CSV data, by attaching them to the issue or linking a release |

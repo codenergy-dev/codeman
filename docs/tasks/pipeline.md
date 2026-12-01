@@ -31,10 +31,12 @@ A node is a job that calls Codeman's `stage.yml`, pinned to [Codeman's commit](.
 | Input | Required | Holds |
 | --- | --- | --- |
 | `task` | Yes | The task's context from `select`. Pass `${{ inputs.task }}` as it is. |
-| `stage` | Yes | The node's stage: `plan`, `route`, `web`, `design`, `code`, `test` or `review`. Each stage is one node. |
+| `stage` | Yes | The node's stage: `plan`, `route`, `web`, `design`, `code`, `test`, `review`, or one of the repository's own ([new stages](stage-instructions.md#new-stages)). Each stage is one node. |
 | `entry` | No | The [triggers](#entries) that start the pipeline at this node, separated by spaces. |
 | `setup` | No | The repository's [setup action](../runs/agent.md#the-repositorys-setup-action), for this node's agent. |
 | `runner` | No | The `agent` job's runner, `ubuntu-26.04` by default ([what the runner needs](../runs/agent.md#what-the-runner-needs)). |
+| `instructions` | No | Another file of the stage's [instructions](stage-instructions.md): a Markdown file of the repository, or `<owner>/<repository>/<path>@<commit>`. Without it, `.codeman/stages/<stage>.md`, else Codeman's built-in. |
+| `changes` | No | The paths the stage may change, in `.gitignore` syntax, separated by spaces or lines, or `none`. It narrows what its instructions allow, never widens it ([changes](stage-instructions.md#changes)). |
 
 The node takes the six secrets by name, which a call to another organization's workflow cannot inherit. The default pipeline writes them once, with the anchor `&codeman`, and every other node repeats them with `*codeman`; it does the same for the permissions ([YAML anchors](../web/github/reusing-workflow-configurations.md#yaml-anchors-and-aliases)).
 
@@ -43,7 +45,7 @@ The node takes the six secrets by name, which a call to another organization's w
 | Output | Holds |
 | --- | --- |
 | `status` | How the node ended in this run: `done`, `skipped`, `partial`, `out-of-time`, `out-of-budget`, `blocked`, `decisions`, `changes`, `awaiting-workflow`, `failed`, or `waiting` when a budget or a busy profile made it try later. `idle` when it did not work. |
-| `result` | The node's outputs, as JSON: its `report`, and the route's choice for the route. A node that did not work in this run gives the value its task record holds, which `select` passes in the task's `results`. |
+| `result` | The node's outputs, as JSON: its `report`, the route's choice for the route, and the stage's [declared outputs](stage-instructions.md#declared-outputs). A node that did not work in this run gives the value its task record holds, which `select` passes in the task's `results`. |
 
 A job of the repository's own reads them as `${{ needs.code.outputs.status }}`. A called workflow's outputs may read its `inputs`, which is how an idle node gives its recorded result ([contexts](../web/github/contexts-reference.md)).
 
@@ -133,12 +135,15 @@ A later node is admitted on demand, by its `start`, with the rules `select` form
 | A node calls `team.yml` or `check.yml` | Reserved: not available yet |
 | A node calls another of Codeman's workflows than `stage.yml` | It is no node |
 | A node pins a ref that is not a full commit SHA, the nodes pin different commits, or a commit other than `select`'s | One commit of Codeman per run |
-| A node has no `stage`, a stage that is not built in, or a stage another node has | A stage is one node, named by its stage |
+| A node has no `stage`, a stage whose name is not lowercase letters, digits and hyphens, or a stage another node has | A stage is one node, named by its stage |
+| A node's stage has no [instructions](stage-instructions.md), or their file is invalid, or its `instructions` or `changes` are | The agent must be told its work, and its contract must be clear; each error names the file and the line |
+| Two stages have one label | A label tells the task's state |
 | A trigger has no entry node, or more than one; an `entry` lists something that is not a trigger | Each trigger needs one place to start |
 | `new` or `replan` is on another node than the plan | A task without a plan starts there |
 | `decisions`, `fix` or `changes` is on the plan or on review | They need a node between the two |
 | No node is the plan, or a node comes before it | Every other stage works from the plan |
-| No node is review, a node other than the plan does not come before it, or a node of Codeman's comes after it | Review has the last word |
+| No node is review, a node other than the plan does not come before it, or a built-in stage comes after it | Review has the last word |
+| A node after review is routed, or may report `awaiting-workflow` | The route ends with review, which sees the workflows first |
 | A node comes after no entry node | It would never work |
 
 > [!NOTE]

@@ -14,7 +14,9 @@ flowchart TD
   setup -->|yes| d0["Dropped: setup action"]
   setup -->|no| web{"Breaks the docs/web/ rule?"}
   web -->|yes| d2["Dropped"]
-  web -->|no| ign{"Protected by .codemanignore,<br/>or the default rules?"}
+  web -->|no| stage{"Outside what the stage's<br/>instructions allow?"}
+  stage -->|yes| d7["Dropped: not the stage's"]
+  stage -->|no| ign{"Protected by .codemanignore,<br/>or the default rules?"}
   ign -->|yes| d3["Dropped: protected"]
   ign -->|no| reg{"A regular file, or a deletion?"}
   reg -->|no| d4["Dropped: not a regular file"]
@@ -32,13 +34,14 @@ flowchart TD
 
 1. **Codeman's own rules.** Whatever `.codemanignore` says, the agent never changes `.codemanignore` or `.codeman/`, since it must not change its own rules. Invalid paths are dropped too.
 2. **Third-party documentation.** Only the web stage changes `docs/web/`, and it changes nothing else but the plan; see [third-party documentation](#third-party-documentation).
-3. **Protected paths.** The paths that [`.codemanignore`](#protected-paths) protects are dropped. The plan file is always accepted.
-4. **Regular files.** Only regular files and deletions pass ([collecting](agent.md#collecting)).
-5. **Size.** Each file may have at most `max-file-bytes`.
-6. **Workflows.** Workflow files are never committed where they would run; see [on-demand workflows](#on-demand-workflows).
-7. **Count.** A run whose kept changes, accepted and staged after the drops above, are more than `max-files` files commits nothing and blocks the task.
+3. **The stage's own paths.** A stage whose [instructions](../tasks/stage-instructions.md#the-contract) or node list the paths it may change keeps only the changes that every list matches, and the plan, which it keeps current. The web stage's built-in list is `docs/web/**`; the others allow every path by default. A list only narrows the rules here, never widens them.
+4. **Protected paths.** The paths that [`.codemanignore`](#protected-paths) protects are dropped. The plan file is always accepted.
+5. **Regular files.** Only regular files and deletions pass ([collecting](agent.md#collecting)).
+6. **Size.** Each file may have at most `max-file-bytes`.
+7. **Workflows.** Workflow files are never committed where they would run; see [on-demand workflows](#on-demand-workflows).
+8. **Count.** A run whose kept changes, accepted and staged after the drops above, are more than `max-files` files commits nothing and blocks the task.
 
-Review's changes are all discarded. The web stage's pages are also checked for their format ([third-party documentation](#third-party-documentation)).
+Review's changes are all discarded, and so are those of a stage whose instructions say `changes: none`. The planning stage commits only its plan. The web stage's pages are also checked for their format ([third-party documentation](#third-party-documentation)).
 
 Before the session ends, the agent learns which of its changes these rules would drop, and why, in its [fix pass](agent.md#the-fix-pass). It can then move or undo them, and its summary does not claim them.
 
