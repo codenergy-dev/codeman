@@ -55,7 +55,7 @@ actions:
           dispatches: { count: 0 }
           runs: { where: { event: workflow_dispatch }, count: 0 }
   # A later run, here a manual one, picks the task up: it plans it again, and each run that moved
-  # it starts the next, to the end.
+  # it starts the next, to the end: the plan's run, then one run through route, code and review.
   - run: { event: workflow_dispatch }
   - expect:
       issue: i1
@@ -65,5 +65,5 @@ actions:
         - { collection: organizations/acme/runs, where: { status: closed, stage: plan }, count: 2 }
       fakes:
         github:
-          dispatches: { count: { at-least: 3 } }
+          dispatches: { count: { at-least: 2 } }
       violations: none
