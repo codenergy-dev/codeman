@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-30T21:40:00-03:00
-updated_at: 2026-12-01T10:25:00-03:00
+updated_at: 2026-12-01T11:10:00-03:00
 commit: 7499fdf
 ---
 
@@ -65,4 +65,5 @@ Not asked, with a sensible default, for the review:
   - A task `settle` works on goes on at the node `select` predicted, admitted on demand by its `start` like a later node, which also sets its state label.
   - The templates stay version 7: each node already grants `start` its permissions.
   - A kept pod of another key than the next node's idles out, as one kept for a next run that never comes does today.
-- Step 8 (e2e): see the report of this branch; the full suite runs on GitHub Actions.
+- Step 6, locally on 2026-12-01: `pipeline/one-run-route-to-review` and `pipeline/leg-stops-at-busy-profile` pass in the simulator. The first run of the former found that `open-key` refused a later node's ledger run ID, fixed in `c60af04`.
+- Step 8: the full e2e suite runs on GitHub Actions.
