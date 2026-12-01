@@ -1,8 +1,7 @@
 ---
-status: blocked
-reason: "Decision 1, how several stages per run meet per-stage profiles and batches, needs the responsible person's answer."
+status: in progress
 created_at: 2026-11-30T21:40:00-03:00
-updated_at: 2026-11-30T21:40:00-03:00
+updated_at: 2026-12-01T10:05:00-03:00
 commit: 7499fdf
 ---
 
@@ -22,25 +21,27 @@ In one workflow run, a task goes through its pipeline from its resume point unti
 ## Decisions
 
 1. **Several stages, several profiles.** A run that goes on from one node to the next may reach a stage that another profile serves, or that the run's batch does not.
-   - **Option A (recommended):** a node goes on in the same run only when its stage resolves to the same serving key as the run's batch: the same profile, provider, model and pod settings. Otherwise the leg stops before it, and the next run's `select` batches the task for that stage, as today. With one set of settings for every stage, as on OpenRouter without profiles, the whole leg runs in one run. Batches, `concurrency` seats and pods keep their meaning.
-   - **Option B:** each node resolves its own settings for its stage, for one task, and opens its own key or pod. The leg never stops for settings, but bypasses batches and `concurrency`, and may create a pod for one task.
-   - **Option C:** several stages per run only for pipelines without pod profiles; pod tasks keep one node per run.
-   - **Recommendation:** A. It keeps every guarantee of batches and pods, and gives the whole leg to the common case.
+   - The options were: A, go on only when the next stage resolves to the batch's serving key; B, each node opens its own key or pod for one task; C, several stages per run only without pod profiles.
+   - **Answer (2026-12-01): admit each node on demand.** Each node resolves the profile of its own stage when it is about to work, in the same run, through the same admission rules `select` uses: offers, the profiles' order, fallback, `warm-pods`, free seats from live pods, the pods `concurrency` still allows and open runs, set-aside providers, the run's claims.
+     - The first node of a leg is admitted by `select`, as today. A later node is admitted when it is due, by its `start` job, which gets `id-token: write`: a Codeman job, with no LLM and no repository code.
+     - It joins a live pod of the chosen key that has a free seat; or takes a new seat when `concurrency` allows and the profile serves a count of 1; or falls back to the next profile, as `select` would.
+     - Otherwise the leg stops there: the task goes back to the board with its reason, and the next run resumes it at that node. A profile whose `min-tasks` is above 1, with no live pod to join, stops the leg: a single task arriving mid-run never forms a new batch alone.
+     - `open-key` uses the seat the admission gave, as it uses `select`'s batch. The panel, the log lines and `open-key`'s refusals keep their meaning and wording; log lines say why an admission stopped the leg, as the lines of a profile `select` skipped do.
 
 Not asked, with a sensible default, for the review:
 
-2. **Who decides whether a node works.** `start` becomes a Codeman step, with an OIDC token: `select` records in the claim the leg it starts (the nodes from the resume point on, and their `needs` within Codeman's nodes). A node works when it is in the leg, no node it comes after stopped the flow, and the route chose it if it is routed. `start` marks it working in the claim, in a transaction.
+2. **Who decides whether a node works.** `start` becomes a Codeman step, with an OIDC token. The claim records the node due next (`next`) and what each node of the run decided. `select` sets the first; each working node's `release-pod` sets the next from `apply`'s record, in a transaction. A node works when it is the one due, its claim is the run's, and, after the first node, its admission gives it a seat; it is idle otherwise. Admission changes this default: the route's choice and the flow's stops need no claim fields, since `apply` writes them in the record's `next`. Nodes of the run work one at a time, in the leg's order: a parallel branch's node that is not due when GitHub starts it is idle, and resumes in the next run. Two agents never commit to the task branch at once.
 3. **Each node's context.** The first node reads `select`'s context. A later node's `start` rebuilds it from the issue and the branch, as `select` would for that node: the record, the state label, the branch's head, the history. It writes it as `codeman-task-<number>-<stage>`, and the result artifact becomes `codeman-result-<number>-<stage>`, since a run now holds several of each.
-4. **The end of the claim.** Each working node's `release-pod` marks the node finished in the claim; one that stopped the flow marks the nodes after it idle, and the route marks the routed nodes it did not choose idle. The `release-pod` that leaves no node of the leg pending or working ends the claim, releases a kept pod, and starts the next run when the task moved. Parallel branches of the graph thus never end the claim early.
-5. **Pods between nodes.** `close-key` keeps the pod while the task goes on (`continues`), and the next node's `open-key` joins it, as a next run does today.
-6. **Answers and accepts.** `select` predicts the task's resume point after them, from the pure `applyCommands` and `afterAccept`; `settle` records in the claim whether it succeeded, and the leg starts in the same run only then.
+4. **The end of the claim.** Each working node's `release-pod` marks it finished in the claim. When the task goes on and the node due next has not decided yet in this run, the leg goes on: the claim stays, the pod stays kept, and no next run starts. Otherwise it ends the claim, releases a kept pod, and starts the next run when the task moved, as today. A node due next that already decided idle, or a back-edge to a node before it, ends the leg. When the admission of the node due next stops the leg, its `start` ends the claim and starts the next run. Since nodes decide in transactions on the claim, parallel branches never end the claim early, and never leave it open.
+5. **Pods between nodes.** `close-key` keeps the pod while the task goes on (`continues`), and the next node's admission counts its free seat, as it counts any live pod's: when the next stage's profile chose the same key, `open-key` joins it. A kept pod of another key idles out, as one kept for a next run that never comes does today.
+6. **Answers and accepts.** `select` predicts the task's resume point after them: the `decisions` entry once every decision is answered, or, after an accept, the node a blocked task stopped at. It admits the task for that node with its batches, and gives the task to both `settle` and the pipeline. `settle` keeps the claim when the outcome is the predicted one, and ends it otherwise; the first node then rebuilds its context from the record `settle` wrote.
 7. **The claim's expiry** grows by each node's reservation when it starts working.
 
 ## Steps
 
-1. **Plan.** This file, reviewed, decision 1 answered.
+1. **Plan.** This file, reviewed, decision 1 answered (2026-12-01).
 2. **The claim's leg.** `src/claims.ts`: the leg, its nodes' states, the transactions of `start` and `release-pod`, and the end of the claim. Unit tests for chains and parallel branches.
-3. **`start` as a Codeman step.** The decision, the context rebuilt for later nodes, the settings check of decision 1.
+3. **Admission.** The reads and rules `select` forms batches with, in `src/admission.ts`, which `select` and a node's `start` both call; `start` as a Codeman step: the decision, the admission of a later node, its context rebuilt.
 4. **`stage.yml`.** `start` with its token, per-node artifacts, `release-pod` ending the claim only at the end of the leg.
 5. **`settle`.** The leg after answers and accepts.
 6. **e2e.** The simulator's scenarios adapted to several stages per run, and one that goes route → code → test → review in one run.
@@ -49,4 +50,5 @@ Not asked, with a sensible default, for the review:
 ## Out of scope
 
 - Starting no runner for idle nodes, an optimization to verify on the maintainer's test repositories first.
+- **Pre-warming the next node's pod**: a provisional lease on the next stage's pod while the previous node works. A suggested improvement only; it needs review and a plan of its own.
 - Team mode, checks and stage instructions (plans 3 to 5).
