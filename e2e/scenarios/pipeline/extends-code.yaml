@@ -25,6 +25,9 @@ agent:
           - write: { path: src/health.ts, content: "export const ok = true;\n" }
           - write: { path: CHANGES.md, content: "- Add a health route.\n" }
           - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+        # The fix pass names CHANGES.md, which the stage may not change: the agent leaves it.
+        fix:
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
     test:
       - steps: [{ output: { status: skipped, summary: Too small to test., reason: Too small. } }]
     review:
@@ -106,5 +109,5 @@ actions:
       commits: { message: Add a health route, files: [src/health.ts], no-files: [CHANGES.md] }
       comments:
         - { kind: run, contains: "Dropped the change to CHANGES.md: the code stage's instructions do not allow it." }
-        - { kind: run, contains: "extending Codeman's `stages/code.md`" }
+        - { kind: run, contains: "extending Codeman's stages/code.md" }
       violations: none

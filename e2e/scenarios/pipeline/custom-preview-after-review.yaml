@@ -35,6 +35,13 @@ agent:
               summary: Rendered the preview.
               commitMessage: Render the preview
               outputs: { summary: One page. }
+        # The fix pass names src/preview.ts, which preview may not change: the agent leaves it.
+        fix:
+          - output:
+              status: done
+              summary: Rendered the preview.
+              commitMessage: Render the preview
+              outputs: { summary: One page. }
 actions:
   - push:
       as: alice
@@ -124,7 +131,7 @@ actions:
       commits: { message: Render the preview, files: [docs/preview/index.html], no-files: [src/preview.ts] }
       comments:
         - { kind: run, contains: "Dropped the change to src/preview.ts: the preview stage's instructions do not allow it." }
-        - { kind: run, contains: "Instructions: the repository's `.codeman/stages/preview.md`" }
+        - { kind: run, contains: "Instructions: the repository's .codeman/stages/preview.md" }
       fakes:
         llm:
           turns: { where: { issue: i1, stage: preview }, count: { at-least: 1 } }
