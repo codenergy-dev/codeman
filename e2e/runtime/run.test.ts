@@ -305,12 +305,17 @@ function chain(): Handler {
       );
       return undefined;
     }
-    // Each node's start job, whose script this recording does not run: the plan node works.
-    if (command.kind === "run" && job.name.endsWith("/ Start")) {
-      writeOutputs(command.env, { works: String(command.env.NODE === command.env.STAGE) });
+    if (command.kind !== "action") return undefined;
+    // Each node's start: the plan node works, as the claim of the first select says.
+    if (command.inputs.step === "start") {
+      writeOutputs(command.env, {
+        works: String(command.inputs.stage === "plan"),
+        "agent-job-minutes": "70",
+        inference: "{}",
+        "ledger-run": "",
+      });
       return undefined;
     }
-    if (command.kind !== "action") return undefined;
     if (command.inputs.step === "select" && ++selects === 1) {
       mkdirSync(join(temp, "codeman", "task"), { recursive: true });
       writeFileSync(join(temp, "codeman", "task", "1.json"), "{}\n");

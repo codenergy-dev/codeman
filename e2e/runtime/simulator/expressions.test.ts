@@ -235,6 +235,10 @@ const SAMPLE: Contexts = {
         dispatches: "[]",
       },
     },
+    start: {
+      result: "success",
+      outputs: { works: "true", "agent-job-minutes": "70", inference: "{}", "ledger-run": "r" },
+    },
     "open-key": { result: "skipped", outputs: {} },
     agent: { result: "skipped", outputs: {} },
     "close-key": { result: "skipped", outputs: {} },
