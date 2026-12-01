@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-01T12:10:00-03:00
-updated_at: 2026-12-01T12:10:00-03:00
+updated_at: 2026-12-01T16:40:00-03:00
 commit: 6d693d6
 ---
 
@@ -63,3 +63,17 @@ The maintainer's answers above leave these to this plan. Each has a default, rec
 - Custom triggers or entries: custom stages use the existing triggers.
 - Declared inputs of a stage, and templating beyond the fixed placeholders.
 - Migrating tasks in flight (umbrella decision 6).
+
+## Progress
+
+- 2026-12-01: steps 1 to 8 are done (`c6c45b6` to the commit that rebuilds `dist/`). `npm test`, lint and typecheck pass, but for `src/gateway/bootstrap.test.ts`'s python3 download, which fails on this machine before these changes too.
+- Step 3: a snapshot of 38 prompts of the built-ins (plan, route for each trigger, each working stage with and without requests, history and a deadline, their wrap-ups and notices), taken at `6d693d6`, differs only in the working stages' output shape, which now follows the contract: the JSON example lists `workflows` and `decisions` only for a stage that may report `awaiting-workflow` or `decisions`; the status meanings are those of the stage's own statuses; the decisions' sizes are given only to a stage that may ask them. The bodies, the plan's and route's prompts, the wrap-ups and the notices are identical. `src/prompt.test.ts` passes unchanged.
+- Choices made while building, within the decisions above:
+  - `select` resolves every node's instructions with the pipeline, and the flow carries them in each task's context, so a later node's `start` needs no read (decision 10).
+  - A stage of the repository's own whose `changes` is `none` is handled as review is: its changes are discarded, its `partial` summary is its next run's notes, and its wrap-up reports what it did. Its prompt says so in the frame.
+  - A working built-in's file may add declared outputs (decision 5); the plan's and the route's may not.
+  - Codeman's labels, a custom stage's too, are still created by GitHub when a task first gets them; `setState` now clears the pipeline's own stage labels as it clears Codeman's.
+  - The panel and the run comment render the instructions' paths inert, as other repository text, so GitHub shows them without code formatting; the log shows them in backticks.
+  - The e2e runtime copies `stages/` into its checkout of Codeman, as it copies `AGENTS.md`.
+- Step 7, locally: see below.
+- Step 9: the full e2e suite runs on GitHub Actions.
