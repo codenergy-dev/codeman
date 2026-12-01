@@ -444,10 +444,10 @@ test("resolves each node's instructions: explicit, then the repository's, then t
 
 test("placeholders stand for this run's values; others are left as they are", () => {
   assert.equal(
-    fillPlaceholders("`git diff origin/{{default-branch}}...HEAD` {{unknown}} ${{ x }}", {
+    fillPlaceholders("`git diff origin/{{default-branch}}...HEAD` {{unknown}} {{ inputs.task }}", {
       "default-branch": "main",
     }),
-    "`git diff origin/main...HEAD` {{unknown}} ${{ x }}",
+    "`git diff origin/main...HEAD` {{unknown}} {{ inputs.task }}",
   );
   assert.equal(instructionsOf(undefined, "code"), builtInStage("code"));
   assert.throws(() => instructionsOf({ stages: {} }, "preview"), /no instructions for the preview/);

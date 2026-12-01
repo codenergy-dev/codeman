@@ -2895,7 +2895,7 @@ function customNode(stage: string, needs: string, more = ""): string {
     "    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<sha>",
     "    permissions: *permissions",
     "    with:",
-    "      task: ${{ inputs.task }}",
+    `      task: \${{ inputs.task }}`,
     `      stage: ${stage}${more}`,
     "    secrets: *codeman",
     "",
@@ -3001,7 +3001,10 @@ test("a stage of the repository's own after review: its own label, changes and d
     run,
     /Dropped the change to src\/limit\.ts: the preview stage's instructions do not allow it\./,
   );
-  assert.match(run, /Instructions: the repository's `?\.codeman\/stages\/preview\.md`? \([0-9a-f]{7}\)\./);
+  assert.match(
+    run,
+    /Instructions: the repository's `?\.codeman\/stages\/preview\.md`? \([0-9a-f]{7}\)\./,
+  );
   assert.deepEqual(JSON.parse(applied.outputs.result ?? "{}"), {
     report: "Rendered the preview.",
     summary: "Two pages.",
