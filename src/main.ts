@@ -14,12 +14,14 @@ import { apply } from "./steps/apply.ts";
 import { closeKey, openKey, release } from "./steps/keys.ts";
 import { checkRunner } from "./steps/runner.ts";
 import { select } from "./steps/select.ts";
+import { start } from "./steps/start.ts";
 import { backendStore } from "./store/backend.ts";
 import type { Store } from "./store/store.ts";
 
 /** Each job of the Codeman workflow runs one step. See docs/runs/runs-and-jobs.md#jobs. */
 const STEPS: Record<string, (services: Services) => Promise<void>> = {
   select,
+  start,
   "open-key": openKey,
   agent,
   apply,

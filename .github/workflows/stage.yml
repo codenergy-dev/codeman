@@ -69,29 +69,113 @@ on:
 permissions: {}
 
 jobs:
-  # Decides whether the node works in this run: it does when it is the task's resume point. It
-  # always runs, so the node never shows as skipped, which could skip the nodes after it. No
-  # secrets, no token, no checkout.
+  # Decides whether the node works in this run, in a transaction on the task's claim: the node due
+  # next works; the others are idle. The first node of a leg was admitted by select; a later one is
+  # admitted here, with the rules select forms batches by, and gets its context as the nodes
+  # before it left the task. When no seat admits it, the leg stops: the task goes back to the
+  # board, the claim ends, and this job starts the next run, which resumes the task here. It
+  # always runs, so the node never shows as skipped, which could skip the nodes after it. No LLM,
+  # and none of the repository's code.
   start:
     name: Start
     runs-on: ubuntu-26.04
-    timeout-minutes: 5
-    permissions: {}
+    timeout-minutes: 10
+    permissions:
+      # Reads and writes the task's claim, and admits a later node, in Codeman's store.
+      id-token: write
+      # Starts the next run when the node's admission stops the leg.
+      actions: write
     outputs:
-      works: ${{ steps.decide.outputs.works }}
+      works: ${{ steps.codeman.outputs.works }}
+      chain: ${{ steps.codeman.outputs.chain }}
+      base-sha: ${{ steps.codeman.outputs.base-sha }}
+      task-budget: ${{ steps.codeman.outputs.task-budget }}
+      monthly-budget: ${{ steps.codeman.outputs.monthly-budget }}
+      organization-monthly-budget: ${{ steps.codeman.outputs.organization-monthly-budget }}
+      inference: ${{ steps.codeman.outputs.inference }}
+      agent-job-minutes: ${{ steps.codeman.outputs.agent-job-minutes }}
+      ledger-run: ${{ steps.codeman.outputs.ledger-run }}
     steps:
-      - id: decide
+      # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
+      # main, since GitHub also serves its forks' commits under its name, and the one select ran.
+      - name: Check Codeman's commit
         run: |
-          if [[ "$NODE" == "$STAGE" ]]; then
-            echo "works=true" >> "$GITHUB_OUTPUT"
-            echo "The $STAGE stage works on this task in this run."
-          else
-            echo "works=false" >> "$GITHUB_OUTPUT"
-            echo "Idle: the task resumes at the ${NODE:-unknown} stage in this run."
+          if [[ "$WORKFLOW_REPOSITORY" != "codenergy-dev/codeman" || ! "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Codeman runs only from codenergy-dev/codeman's own workflows, at a full commit SHA, but GitHub names this job's workflow \"${WORKFLOW_REPOSITORY:-none}\" at \"${WORKFLOW_SHA:-none}\". GitHub Enterprise Server gives neither."
+            exit 1
+          fi
+          if [[ "${WORKFLOW_REF##*@}" != "$WORKFLOW_SHA" ]]; then
+            echo "::warning::Pin codenergy-dev/codeman's workflows to a full commit SHA, not to \"${WORKFLOW_REF##*@}\": a tag or a branch lets the code that holds your secrets change without you."
+          fi
+          if [[ "$WORKFLOW_SHA" != "$SELECT_SHA" ]]; then
+            echo "::error::One commit of Codeman per run: select ran \"${SELECT_SHA:-an unknown commit}\", but this job runs $WORKFLOW_SHA. Pin the same commit in every uses: of codenergy-dev/codeman's workflows, in codeman.yml and codeman-task.yml."
+            exit 1
+          fi
+          status=$(gh api "repos/codenergy-dev/codeman/compare/main...$WORKFLOW_SHA" --jq .status) || status=""
+          if [[ "$status" != "behind" && "$status" != "identical" ]]; then
+            echo "::error::Codeman's commit $WORKFLOW_SHA must be a commit of codenergy-dev/codeman's main branch, but GitHub compares it with main as \"${status:-not found}\"."
+            exit 1
           fi
         env:
-          NODE: ${{ fromJSON(inputs.task).node }}
-          STAGE: ${{ inputs.stage }}
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          SELECT_SHA: ${{ fromJSON(inputs.task).codeman-commit }}
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .codeman/action
+          persist-credentials: false
+      # Reads the task's record and state, and sets a later node's state label.
+      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        id: app-token
+        with:
+          client-id: ${{ vars.CODEMAN_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+          permission-pull-requests: read
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: codeman-task
+          path: ${{ runner.temp }}/codeman/task
+      - uses: ./.codeman/action
+        id: codeman
+        with:
+          step: start
+          template-version: ${{ fromJSON(inputs.task).template-version }}
+          task: ${{ fromJSON(inputs.task).number }}
+          stage: ${{ inputs.stage }}
+          task-entry: ${{ inputs.task }}
+          github-token: ${{ steps.app-token.outputs.token }}
+          app-slug: ${{ steps.app-token.outputs.app-slug }}
+          firebase-project: ${{ vars.CODEMAN_FIREBASE_PROJECT }}
+          workload-identity-provider: ${{ vars.CODEMAN_WORKLOAD_IDENTITY_PROVIDER }}
+          service-account: ${{ vars.CODEMAN_SERVICE_ACCOUNT }}
+      # The node's own context, for its agent and apply jobs.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.codeman.outputs.works == 'true'
+        with:
+          name: codeman-node-${{ fromJSON(inputs.task).number }}-${{ inputs.stage }}
+          path: ${{ runner.temp }}/codeman/task
+          retention-days: 1
+      # The leg stopped before this node: the next run resumes the task here. No secrets.
+      - name: Start the next run
+        if: steps.codeman.outputs.chain == 'true'
+        run: |
+          gh workflow run codeman.yml --repo "$REPOSITORY" --ref "$REF" \
+            -f model="$MODEL" -f task-budget="$TASK_BUDGET" \
+            -f monthly-budget="$MONTHLY_BUDGET" -f max-runs="$MAX_RUNS"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+          MODEL: ${{ github.event.inputs.model }}
+          TASK_BUDGET: ${{ github.event.inputs.task-budget }}
+          MONTHLY_BUDGET: ${{ github.event.inputs.monthly-budget }}
+          MAX_RUNS: ${{ github.event.inputs.max-runs }}
 
   # Gives this run access to its model, limited to what remains of the task's budget: an
   # OpenRouter key, or a token for a self-hosted model's gateway, on a pod the organization's
@@ -162,12 +246,12 @@ jobs:
           step: open-key
           template-version: ${{ fromJSON(inputs.task).template-version }}
           task: ${{ fromJSON(inputs.task).number }}
-          task-budget: ${{ fromJSON(inputs.task).task-budget }}
-          monthly-budget: ${{ fromJSON(inputs.task).monthly-budget }}
-          organization-monthly-budget: ${{ fromJSON(inputs.task).organization-monthly-budget }}
-          inference: ${{ fromJSON(inputs.task).inference }}
-          agent-job-minutes: ${{ fromJSON(inputs.task).agent-job-minutes }}
-          ledger-run: ${{ fromJSON(inputs.task).ledger-run }}
+          task-budget: ${{ needs.start.outputs.task-budget }}
+          monthly-budget: ${{ needs.start.outputs.monthly-budget }}
+          organization-monthly-budget: ${{ needs.start.outputs.organization-monthly-budget }}
+          inference: ${{ needs.start.outputs.inference }}
+          agent-job-minutes: ${{ needs.start.outputs.agent-job-minutes }}
+          ledger-run: ${{ needs.start.outputs.ledger-run }}
           firebase-project: ${{ vars.CODEMAN_FIREBASE_PROJECT }}
           workload-identity-provider: ${{ vars.CODEMAN_WORKLOAD_IDENTITY_PROVIDER }}
           service-account: ${{ vars.CODEMAN_SERVICE_ACCOUNT }}
@@ -185,11 +269,11 @@ jobs:
   # close-key splits that time in the ledger with the organization's other runs on the endpoint.
   agent:
     name: Agent (${{ inputs.stage }})
-    needs: open-key
+    needs: [start, open-key]
     if: needs.open-key.outputs.status == 'opened'
     runs-on: ${{ inputs.runner }}
     # The settings' agent-minutes and wrap-up-minutes, and 10 minutes for the job's own steps.
-    timeout-minutes: ${{ fromJSON(fromJSON(inputs.task).agent-job-minutes) }}
+    timeout-minutes: ${{ fromJSON(needs.start.outputs.agent-job-minutes) }}
     permissions:
       contents: read
       # Downloads the results of workflows the agent asked for. The agent never sees the token.
@@ -203,7 +287,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ fromJSON(inputs.task).base-sha }}
+          ref: ${{ needs.start.outputs.base-sha }}
           # All history, so the test and review stages can compare with the default branch
           # and merge it.
           fetch-depth: 0
@@ -281,7 +365,7 @@ jobs:
         run: rm -rf .codeman/setup .codeman/setup-source
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: codeman-task
+          name: codeman-node-${{ fromJSON(inputs.task).number }}-${{ inputs.stage }}
           path: ${{ runner.temp }}/codeman/task
       # The agent gets this job's PATH, except entries in the runner's home, and none of its other
       # variables: the setup action's tools, when they are on it.
@@ -303,7 +387,7 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: codeman-result-${{ fromJSON(inputs.task).number }}
+          name: codeman-result-${{ fromJSON(inputs.task).number }}-${{ inputs.stage }}
           path: ${{ runner.temp }}/codeman/result
           include-hidden-files: true
           if-no-files-found: ignore
@@ -317,11 +401,7 @@ jobs:
   close-key:
     name: Close key
     needs: [start, open-key, agent]
-    # works: an idle node opened no key. act gives a skipped job's outputs as their unevaluated
-    # text, which is not empty.
-    if: >-
-      always() && needs.start.outputs.works == 'true' &&
-      (needs.open-key.outputs.handle != '' || needs.open-key.outputs.key-hash != '')
+    if: always() && (needs.open-key.outputs.handle != '' || needs.open-key.outputs.key-hash != '')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -379,10 +459,10 @@ jobs:
           template-version: ${{ fromJSON(inputs.task).template-version }}
           handle: ${{ needs.open-key.outputs.handle }}
           key-hash: ${{ needs.open-key.outputs.key-hash }}
-          inference: ${{ fromJSON(inputs.task).inference }}
+          inference: ${{ needs.start.outputs.inference }}
           gateway-usage: ${{ needs.agent.outputs.gateway-usage }}
           agent-job-result: ${{ needs.agent.result }}
-          ledger-run: ${{ fromJSON(inputs.task).ledger-run }}
+          ledger-run: ${{ needs.start.outputs.ledger-run }}
           firebase-project: ${{ vars.CODEMAN_FIREBASE_PROJECT }}
           workload-identity-provider: ${{ vars.CODEMAN_WORKLOAD_IDENTITY_PROVIDER }}
           service-account: ${{ vars.CODEMAN_SERVICE_ACCOUNT }}
@@ -406,6 +486,8 @@ jobs:
       continues: ${{ steps.codeman.outputs.continues }}
       status: ${{ steps.codeman.outputs.status }}
       result: ${{ steps.codeman.outputs.result }}
+      # The node due next in the task's leg.
+      next: ${{ steps.codeman.outputs.next }}
     steps:
       # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
       # main, since GitHub also serves its forks' commits under its name, and the one select ran.
@@ -449,14 +531,14 @@ jobs:
           permission-pull-requests: write
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: codeman-task
+          name: codeman-node-${{ fromJSON(inputs.task).number }}-${{ inputs.stage }}
           path: ${{ runner.temp }}/codeman/task
       # A failed agent may still have left a result; apply decides what to keep.
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: needs.agent.result == 'success' || needs.agent.result == 'failure'
         continue-on-error: true
         with:
-          name: codeman-result-${{ fromJSON(inputs.task).number }}
+          name: codeman-result-${{ fromJSON(inputs.task).number }}-${{ inputs.stage }}
           path: ${{ runner.temp }}/codeman/result
       - uses: ./.codeman/action
         id: codeman
@@ -504,6 +586,8 @@ jobs:
       wanted: ${{ steps.codeman.outputs.wanted }}
       # The pod went to ready tasks of its key, whose batch the next run's select forms.
       handed-over: ${{ steps.codeman.outputs.handed-over }}
+      # The task's leg goes on in this run, at the node due next: no next run.
+      goes-on: ${{ steps.codeman.outputs.goes-on }}
     steps:
       # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
       # main, since GitHub also serves its forks' commits under its name, and the one select ran.
@@ -545,9 +629,11 @@ jobs:
           task: ${{ fromJSON(inputs.task).number }}
           kept-pod: ${{ needs.close-key.outputs.kept-pod }}
           continues: ${{ needs.apply.outputs.continues }}
+          stage: ${{ inputs.stage }}
+          next: ${{ needs.apply.outputs.next }}
           handle: ${{ needs.open-key.outputs.handle }}
-          inference: ${{ fromJSON(inputs.task).inference }}
-          ledger-run: ${{ fromJSON(inputs.task).ledger-run }}
+          inference: ${{ needs.start.outputs.inference }}
+          ledger-run: ${{ needs.start.outputs.ledger-run }}
           firebase-project: ${{ vars.CODEMAN_FIREBASE_PROJECT }}
           workload-identity-provider: ${{ vars.CODEMAN_WORKLOAD_IDENTITY_PROVIDER }}
           service-account: ${{ vars.CODEMAN_SERVICE_ACCOUNT }}
@@ -565,7 +651,7 @@ jobs:
     name: Next run
     needs: [apply, release-pod]
     # always(): the claim's end may have failed; the next run then leaves the task to its expiry.
-    if: always() && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true' || needs.release-pod.outputs.handed-over == 'true')
+    if: always() && needs.release-pod.outputs.goes-on != 'true' && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true' || needs.release-pod.outputs.handed-over == 'true')
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:

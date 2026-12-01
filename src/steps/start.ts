@@ -1,0 +1,315 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { admitNode, type NodeAdmission, nodeSkipLines, readSeats } from "../admission.ts";
+import type { Offer } from "../batches.ts";
+import { BOARD_TTL_MS, boardEntry, type Started } from "../board.ts";
+import { reservationMs } from "../budget.ts";
+import { decideNode, endClaim } from "../claims.ts";
+import { inferenceChoice } from "../inference/index.ts";
+import { leg as legFrom } from "../pipeline.ts";
+import type { Services } from "../services.ts";
+import {
+  agentJobMinutes,
+  MAX_JOB_MINUTES,
+  mostTasks,
+  resolveRun,
+  servedCounts,
+} from "../settings.ts";
+import { isRoutedStage, isStage, type Stage, stageState } from "../stages.ts";
+import { stateOf } from "../state.ts";
+import { LAYOUT, ledgerRunId, repositoryName } from "../store/layout.ts";
+import { findStatus, runHistory, type TaskContext } from "../tasks.ts";
+import { positiveNumber, readTask, taskFile } from "./common.ts";
+import { resumePoint } from "./select.ts";
+
+/**
+ * A node's first job (docs/tasks/pipeline.md, several stages per run): decides, in a transaction
+ * on the task's claim, whether the node works in this run. The first node of a leg was admitted by
+ * `select`; a later one is admitted here, on demand, with the rules `select` forms batches by
+ * (decision 1 of the plan to run several stages per run). When its admission finds no seat, the
+ * leg stops: the task goes back to the board, the claim ends, and the next run resumes it here.
+ * A node that works gets its context, `select`'s or rebuilt from the issue and the branch as the
+ * nodes before it left them, and its run's fields, for the node's other jobs. No LLM.
+ */
+export async function start(services: Services): Promise<void> {
+  const { runtime } = services;
+  const number = positiveNumber(runtime, "task");
+  const stage = runtime.input("stage", { required: true });
+  if (!isStage(stage))
+    throw new Error(`Input stage must be one of Codeman's stages, not ${stage}.`);
+  const entry = parseEntry(runtime.input("task-entry"));
+  const base = readTask(runtime);
+  const store = services.store();
+  const repository = repositoryName(runtime.repository);
+  const now = new Date();
+  const line = `#${number}'s ${stage} node`;
+
+  let admission: (NodeAdmission & { offers: Offer[] }) | undefined;
+  const decision = await decideNode(
+    store,
+    {
+      repository,
+      number,
+      workflowRun: runtime.run.id,
+      stage,
+      // The longest a node's run may last: its settings are resolved once it is admitted.
+      until: new Date(now.getTime() + reservationMs(MAX_JOB_MINUTES)),
+    },
+    async () => {
+      admission = await admit(services, base, number, stage, now);
+      return admission.admitted;
+    },
+  );
+  runtime.output("works", String(decision.works));
+  if (!decision.works) {
+    if (admission && !admission.admitted) {
+      await stopLeg(services, base, number, stage, admission, now);
+      runtime.output("chain", "true");
+      return;
+    }
+    const why = {
+      "no-claim": "the task has no claim: its leg ended",
+      "other-run": "another run claims the task",
+      "not-due": `the node due next is ${decision.claim?.leg?.next ?? "none"}`,
+      decided: "it decided already in this run",
+    }[decision.why];
+    runtime.info(`Idle: ${line} does not work in this run, since ${why}.`);
+    return;
+  }
+
+  // The first node after `select` keeps its context; a later one, or the first after `settle`,
+  // reads the task as the nodes before it left it.
+  let context = base;
+  let fields = entry;
+  if (!decision.first || decision.settle) {
+    const started = admission?.admitted ? admission.started : undefined;
+    for (const text of nodeSkipLines(`#${number}`, stage, admission?.skipped ?? [])) {
+      runtime.info(text);
+    }
+    context = await nodeContext(services, base, stage, started);
+    const run = ledgerRunId(runtime.run.id, runtime.run.attempt, number, stage);
+    fields = { ...entry, ...runFields(context, run, started) };
+    const ledger = services.ledger("start", context.admission?.pool);
+    ledger.pick(run, {
+      action: context.action,
+      stage,
+      agent: true,
+      model: context.model,
+      provider: context.settings.provider,
+      profile: context.profile,
+      key: started?.key,
+    });
+    await ledger.flush(runtime);
+    runtime.info(
+      `${line} is admitted${started?.profile ? ` on profile \`${started.profile}\`` : ""}, with model ${context.model}.`,
+    );
+  } else {
+    runtime.info(`${line} works in this run, as select admitted it.`);
+  }
+  mkdirSync(dirname(taskFile(runtime, number)), { recursive: true });
+  writeFileSync(taskFile(runtime, number), JSON.stringify(context, null, 2));
+  for (const name of RUN_FIELDS) runtime.output(name, fields[name] ?? "");
+}
+
+/** The task's fields that a node's jobs read from its `start`, as `select` outputs them. */
+const RUN_FIELDS = [
+  "base-sha",
+  "task-budget",
+  "monthly-budget",
+  "organization-monthly-budget",
+  "inference",
+  "agent-job-minutes",
+  "ledger-run",
+] as const;
+
+type Entry = Partial<Record<(typeof RUN_FIELDS)[number], string>>;
+
+function parseEntry(text: string): Entry {
+  if (text === "") return {};
+  const value = JSON.parse(text) as Record<string, unknown>;
+  return Object.fromEntries(
+    RUN_FIELDS.flatMap((name) => (typeof value[name] === "string" ? [[name, value[name]]] : [])),
+  );
+}
+
+/** The run's fields of a node admitted here, as `select`'s `taskOutputs` gives them. */
+function runFields(context: TaskContext, run: string, started: Started | undefined): Entry {
+  const admission = context.admission;
+  const layers = admission ? [admission.own, ...admission.inherited] : [];
+  const resolved = admission
+    ? resolveRun(
+        layers,
+        { stage: context.stage ?? (context.action as Stage), tasks: started?.size ?? 1 },
+        {
+          profile: started?.profile,
+        },
+      )
+    : undefined;
+  const choice = inferenceChoice(context.settings, context.record, {
+    profile: context.profile,
+    accounts: resolved?.ok ? resolved.value.accounts : [],
+    parallel: admission ? mostTasks(layers, context.profile) : undefined,
+    pool: admission?.pool,
+    key: started?.key,
+    warmPods: admission?.warmPods,
+  });
+  return {
+    "base-sha": context.baseSha,
+    "task-budget": String(context.settings["task-budget"]),
+    "monthly-budget": String(context.settings["monthly-budget"]),
+    "organization-monthly-budget": String(context.settings["organization-monthly-budget"] ?? ""),
+    inference: JSON.stringify(choice),
+    "agent-job-minutes": String(agentJobMinutes(context.settings)),
+    "ledger-run": run,
+  };
+}
+
+/** The node's admission: its stage's offers, from the task's settings, and their seats. */
+async function admit(
+  services: Services,
+  base: TaskContext,
+  number: number,
+  stage: Stage,
+  now: Date,
+): Promise<NodeAdmission & { offers: Offer[] }> {
+  const admission = base.admission;
+  if (!admission) throw new Error("The task's context lacks what a node admits itself with.");
+  const served = servedCounts([admission.own, ...admission.inherited], stage);
+  if (!served.ok) throw new Error(served.error);
+  // A task arriving alone: every count that serves it, as select's offers.
+  const offers: Offer[] = served.value;
+  const seats = await readSeats(services.store(), services.ledger("start", admission.pool), {
+    pool: admission.pool,
+    offers,
+    warmPods: admission.warmPods,
+    now,
+    log: services.runtime,
+  });
+  return { ...admitNode(number, offers, seats), offers };
+}
+
+/**
+ * The leg stops at a node that no seat admits (decision 1 of the plan to run several stages per
+ * run): says why, puts the task back on the pool's board when a pod could serve it, so batches
+ * may take it, and ends the claim. The next run, which `start`'s job starts, resumes it here.
+ */
+async function stopLeg(
+  services: Services,
+  base: TaskContext,
+  number: number,
+  stage: Stage,
+  admission: NodeAdmission & { offers: Offer[] },
+  now: Date,
+): Promise<void> {
+  const { runtime } = services;
+  const store = services.store();
+  const repository = repositoryName(runtime.repository);
+  for (const text of nodeSkipLines(`#${number}`, stage, admission.skipped)) runtime.info(text);
+  runtime.info(
+    `#${number}'s leg stops before its ${stage} node, which no seat admits now; the next run resumes it there.`,
+  );
+  const pool = base.admission?.pool;
+  const pods = admission.offers.filter((offer) => offer.pod);
+  if (pool && pods.length > 0) {
+    const path = LAYOUT.boardEntry(pool.id, repository);
+    await store.transaction(async (tx) => {
+      const document = await tx.get(path);
+      const entry = document ? boardEntry(document) : undefined;
+      const tasks = (entry?.tasks ?? []).filter((task) => task.number !== number);
+      tx.write({
+        op: "set",
+        path,
+        fields: {
+          repository,
+          updatedAt: now,
+          expiresAt: new Date(now.getTime() + BOARD_TTL_MS),
+          tasks: [
+            ...tasks.map((task) => ({
+              number: task.number,
+              stage: task.stage,
+              ...(task.updatedAt ? { updatedAt: task.updatedAt } : {}),
+              since: task.since,
+              offers: JSON.stringify(task.offers),
+            })),
+            { number, stage, since: now, offers: JSON.stringify(pods) },
+          ],
+        },
+      });
+    });
+  }
+  const ended = await endClaim(store, { repository, number, workflowRun: runtime.run.id });
+  if (ended.status === "ended") runtime.info(`Ended this run's claim on #${number}.`);
+}
+
+/**
+ * A later node's context: `select`'s, with what the nodes before it changed read again from the
+ * platform: the record, the state, the branch's head and the history; its stage, leg and route
+ * from the record; its settings for the seat it was admitted to. The requests and reviews are
+ * those `select` read: the run's.
+ */
+async function nodeContext(
+  services: Services,
+  base: TaskContext,
+  stage: Stage,
+  started: Started | undefined,
+): Promise<TaskContext> {
+  const repo = services.platform();
+  const bot = repo.self();
+  const comments = await repo.listComments(base.number);
+  const status = findStatus(comments, bot);
+  const record = status?.record;
+  if (!record) throw new Error(`#${base.number} has no record to go on with.`);
+  const labels = await repo.currentLabels(base.number);
+  const state = stateOf(labels);
+  const resume = resumePoint(base.flow, "implement", labels, record, []);
+  const leg = resume?.node === stage ? resume.leg : legFrom(base.flow, stage);
+  const head = await repo.branchSha(record.branch);
+  const admission = base.admission;
+  let settings = base.settings;
+  let profile = base.profile;
+  if (admission && started) {
+    const resolved = resolveRun(
+      [admission.own, ...admission.inherited],
+      { stage, tasks: started.size },
+      {
+        profile: started.profile,
+      },
+    );
+    if (!resolved.ok) throw new Error(resolved.error);
+    settings = resolved.value.settings;
+    profile = resolved.value.profile;
+  }
+  // The state label of the node, which `settle` may have left on another.
+  if (!state.ok || state.state !== stageState(stage)) {
+    await repo.setState(base.number, labels, stageState(stage));
+  }
+  return {
+    ...base,
+    action: stage === "plan" ? "plan" : stage === "route" ? "route" : "implement",
+    stage: isRoutedStage(stage) ? stage : undefined,
+    leg,
+    trigger: resume?.node === stage ? resume.trigger : undefined,
+    route:
+      stage === "route"
+        ? (resume?.route ?? { trigger: "decisions", fallback: "design" })
+        : undefined,
+    record,
+    fromState: stageState(stage),
+    branch: record.branch,
+    planPath: record.planPath,
+    branchExists: head !== undefined,
+    baseSha: head ?? base.baseSha,
+    statusCommentId: status?.id ?? base.statusCommentId,
+    history: runHistory(comments, bot),
+    // Counted, reported and handled by the run's first node.
+    resume: false,
+    problems: [],
+    accept: undefined,
+    workflowRuns: undefined,
+    replan: [],
+    settled: [],
+    settings,
+    profile,
+    model: settings.model,
+  };
+}
