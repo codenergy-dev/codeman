@@ -103,7 +103,7 @@ flowchart TD
 | 2026-11-28 | [Pods go to the runs that will use them](#pods-go-to-the-runs-that-will-use-them) | `6e5a22c` | Pod profiles | None beyond version 5's templates; set `warm-pods: in-order` to keep the profiles' strict order | No: tasks may run on a later profile's warm pod |
 | 2026-11-30 | [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha) | `4bfb317` | Every installation; a pool together; every backend | Ordered steps: copy both templates, pin the commit, delete `CODEMAN_COMMIT_SHA`, then tighten the backend's condition | Yes: template version 6 |
 | 2026-11-30 | [The task pipeline](#the-task-pipeline) | `8de1f7c` | Every installation; a pool together; tasks in flight | Copy both templates, pin the commit; replan or relabel tasks in flight | Yes: template version 7, record version 3 |
-| 2026-12-01 | [Several stages per run](#several-stages-per-run) | `4a24cc9` to `fbdcee0` | Every installation; a pool together | Pin the new commit in both files | No: template version 7 stays |
+| 2026-12-01 | [Several stages per run](#several-stages-per-run) | `4a24cc9` to `c60af04` | Every installation; a pool together | Pin the new commit in both files | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
