@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-01T12:10:00-03:00
-updated_at: 2026-12-01T16:40:00-03:00
+updated_at: 2026-12-01T17:30:00-03:00
 commit: 6d693d6
 ---
 
@@ -75,5 +75,5 @@ The maintainer's answers above leave these to this plan. Each has a default, rec
   - Codeman's labels, a custom stage's too, are still created by GitHub when a task first gets them; `setState` now clears the pipeline's own stage labels as it clears Codeman's.
   - The panel and the run comment render the instructions' paths inert, as other repository text, so GitHub shows them without code formatting; the log shows them in backticks.
   - The e2e runtime copies `stages/` into its checkout of Codeman, as it copies `AGENTS.md`.
-- Step 7, locally: see below.
+- Step 7, locally on 2026-12-01, with no Docker profile: `pipeline/extends-code` and `pipeline/custom-preview-after-review` pass in the simulator, and `pipeline/one-run-route-to-review` still passes. The first run of `extends-code` showed that a change the stage's paths drop starts the fix pass, which the scripted model must answer, and that the run comment shows the instructions' paths inert, without backticks: both scenarios now say so (`f3bdcbc`).
 - Step 9: the full e2e suite runs on GitHub Actions.
