@@ -168,8 +168,13 @@ export class GitHubPlatform implements Platform {
     return data.labels.map((label) => (typeof label === "string" ? label : (label.name ?? "")));
   }
 
-  async setState(issue: number, labels: readonly string[], state: State | "new"): Promise<void> {
-    for (const other of STATES) {
+  async setState(
+    issue: number,
+    labels: readonly string[],
+    state: State | "new",
+    custom: readonly string[] = [],
+  ): Promise<void> {
+    for (const other of new Set<State>([...STATES, ...custom])) {
       const label = stateLabel(other);
       if (other !== state && labels.includes(label)) {
         try {

@@ -931,8 +931,8 @@ test("rejects malformed profiles, naming the line", () => {
     ["profiles:\n  - name: a\n  - name: a", "line 3: two profiles are named `a`."],
     ["profiles:\n  - name: a b", "line 2: a profile's `name` must be"],
     [
-      "profiles:\n  - name: a\n    stages: [deploy]",
-      "line 3: `stages` must list some of the stages `plan`, `route`, `web`",
+      "profiles:\n  - name: a\n    stages: [Deploy_1]",
+      "line 3: `stages` must list stages by name, Codeman's `plan`, `route`, `web`",
     ],
     ["profiles:\n  - name: a\n    stages: []", "line 3: `stages` must list"],
     ["profiles:\n  - name: a\n    stages: code", "line 3: `stages` must list"],

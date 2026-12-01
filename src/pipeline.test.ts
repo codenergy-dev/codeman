@@ -2,7 +2,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { COMMIT_PLACEHOLDER } from "./action.ts";
-import { DEFAULT_FLOW, leg, legOf, pipelineCall, readPipeline } from "./pipeline.ts";
+import { builtInStage, stageFromFile } from "./instructions.ts";
+import {
+  checkStages,
+  DEFAULT_FLOW,
+  type Graph,
+  isRouted,
+  leg,
+  legOf,
+  pipelineCall,
+  readPipeline,
+  routeChoices,
+} from "./pipeline.ts";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const OTHER = "fedcba9876543210fedcba9876543210fedcba98";
@@ -28,6 +39,11 @@ function pipeline(nodes: [string, string, string[], string?][], extra = "", ref 
   return `on:\n  workflow_call:\njobs:\n${jobs.join("\n")}\n${extra}`;
 }
 
+/** The graph a read pipeline gives, without its nodes' inputs. */
+function graphOf(value: Graph): Graph {
+  return { order: value.order, entries: value.entries, after: value.after };
+}
+
 function errors(text: string, commit: string | undefined = SHA): string[] {
   const read = readPipeline(text, FILE, commit);
   assert.ok(!read.ok, "expected the pipeline to be refused");
@@ -37,7 +53,8 @@ function errors(text: string, commit: string | undefined = SHA): string[] {
 test("reads the default pipeline as today's flow", () => {
   const read = readPipeline(TEMPLATE, FILE, SHA);
   assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
-  assert.deepEqual(read.ok && read.value, DEFAULT_FLOW);
+  assert.deepEqual(read.ok && graphOf(read.value), graphOf(DEFAULT_FLOW));
+  assert.deepEqual(read.ok && read.value.nodes.map((node) => node.stage), DEFAULT_FLOW.order);
   assert.deepEqual(legOf(DEFAULT_FLOW, "changes"), [
     "route",
     "web",
@@ -70,7 +87,7 @@ test("reads a pipeline without a route, and the repository's own jobs between no
   );
   const read = readPipeline(text, FILE, SHA);
   assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
-  assert.deepEqual(read.ok && read.value, {
+  assert.deepEqual(read.ok && graphOf(read.value), {
     order: ["plan", "code", "review"],
     entries: { new: "plan", replan: "plan", decisions: "code", fix: "code", changes: "code" },
     after: { plan: ["code", "review"], code: ["review"], review: [] },
@@ -94,9 +111,11 @@ test("refuses what Codeman's machinery cannot run, naming the line", () => {
     `${FILE}, line 3: the jobs' \`needs\` make a cycle.`,
   ]);
   assert.match(
-    errors(ok.replace("stage: code", "stage: lint")).join("\n"),
-    /line 22: `code` names the stage `lint`, which is not one of Codeman's/,
+    errors(ok.replace("stage: code", "stage: Lint_1")).join("\n"),
+    /line 22: `code` names the stage `Lint_1`: a stage's name is lowercase letters/,
   );
+  // A stage of the repository's own is a node; its instructions are resolved after.
+  assert.ok(readPipeline(ok.replace("stage: code", "stage: lint"), FILE, SHA).ok);
   assert.match(
     errors(ok.replace("stage: code", "stage: route")).join("\n"),
     /`code` and `route` are both the route stage; a stage is one node\./,
@@ -208,7 +227,7 @@ test("refuses what Codeman's machinery cannot run, naming the line", () => {
         ["test", "test", ["review"]],
       ]),
     ).join("\n"),
-    /`test` comes after `review`: nothing of Codeman's comes after review/,
+    /`test` comes after `review`: none of Codeman's stages comes after review/,
   );
   assert.match(
     errors(
@@ -293,4 +312,105 @@ test("finds the pipeline codeman.yml calls, here or in another repository", () =
     ".github/workflows/",
   );
   assert.ok(!odd.ok && odd.errors[0]?.includes("which is neither"));
+});
+
+/** A pipeline with the repository's own `preview` node after review. */
+const WITH_PREVIEW = pipeline([
+  ["plan", "plan", [], "new replan"],
+  ["route", "route", ["plan"], "decisions fix changes"],
+  ["code", "code", ["route"]],
+  ["review", "review", ["code"]],
+  ["preview", "preview", ["review"]],
+]);
+
+test("a stage of the repository's own may come after review, and gives its inputs", () => {
+  const read = readPipeline(
+    WITH_PREVIEW.replace(
+      "      stage: preview",
+      "      stage: preview\n      instructions: shared/preview.md\n      changes: docs/preview/**",
+    ),
+    FILE,
+    SHA,
+  );
+  assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  assert.deepEqual(read.ok && read.value.after.review, ["preview"]);
+  assert.deepEqual(read.ok && read.value.nodes.find((node) => node.stage === "preview"), {
+    stage: "preview",
+    at: `${FILE}, line 29`,
+    instructions: { value: "shared/preview.md", at: `${FILE}, line 35` },
+    changes: { value: "docs/preview/**", at: `${FILE}, line 36` },
+  });
+});
+
+test("checks the contracts' places: labels, routed nodes and stages after review", () => {
+  const read = readPipeline(WITH_PREVIEW, FILE, SHA);
+  assert.ok(read.ok);
+  if (!read.ok) return;
+  const preview = (front: string) => {
+    const made = stageFromFile("preview", {
+      text: `---\n${front}\n---\nRender the preview.`,
+      path: ".codeman/stages/preview.md",
+      kind: "repository",
+    });
+    assert.ok(made.ok, made.ok ? "" : made.errors.join("\n"));
+    return made.ok ? made.value : builtInStage("code");
+  };
+  const stages = (front: string) => ({
+    plan: builtInStage("plan"),
+    route: builtInStage("route"),
+    code: builtInStage("code"),
+    review: builtInStage("review"),
+    preview: preview(front),
+  });
+  assert.deepEqual(
+    checkStages(read.value, read.value.nodes, stages("label: codeman:previewing")),
+    [],
+  );
+  assert.match(
+    checkStages(
+      read.value,
+      read.value.nodes,
+      stages("routed: true\ndescription: Previews."),
+    ).join(),
+    /line 29: the preview stage is routed, but comes after review/,
+  );
+  assert.match(
+    checkStages(
+      read.value,
+      read.value.nodes,
+      stages("statuses: [done, partial, blocked, awaiting-workflow]"),
+    ).join(),
+    /may report `awaiting-workflow`, but comes after review/,
+  );
+  // Two stages with one label.
+  const twin = {
+    ...stages(""),
+    preview: { ...preview(""), contract: { ...preview("").contract, label: "codeman:coding" } },
+  };
+  assert.match(
+    checkStages(read.value, read.value.nodes, twin).join(),
+    /the preview and code stages both have the label `codeman:coding`/,
+  );
+});
+
+test("the route chooses among the routed nodes after it, built-ins and the repository's own", () => {
+  const flow = {
+    stages: {
+      ...DEFAULT_FLOW.stages,
+      audit: {
+        ...builtInStage("code"),
+        contract: { ...builtInStage("code").contract, routed: true },
+      },
+      notes: {
+        ...builtInStage("code"),
+        contract: { ...builtInStage("code").contract, routed: false },
+      },
+    },
+  };
+  assert.ok(isRouted(flow, "audit") && !isRouted(flow, "notes") && !isRouted(flow, "plan"));
+  assert.deepEqual(routeChoices(flow, ["route", "code", "audit", "notes", "review"]), [
+    "code",
+    "audit",
+    "review",
+  ]);
 });

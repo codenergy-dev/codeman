@@ -13,7 +13,7 @@ const OUTCOMES = {
   failed: "failed",
 };
 
-const STAGES = {
+const BUILT_IN: Record<string, string> = {
   plan: "plan",
   route: "routing",
   web: "web",
@@ -22,6 +22,9 @@ const STAGES = {
   test: "test",
   review: "review",
 };
+
+/** A stage's name: a built-in's, or the repository's own stage's as it is. */
+const name = (stage: string): string => BUILT_IN[stage] ?? stage;
 
 const number = (digits: number) =>
   new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -37,7 +40,7 @@ export const en: Messages = {
   dateTime: (iso) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`,
   of: (part, whole) => `${part} of ${whole}`,
 
-  stage: (stage) => STAGES[stage],
+  stage: (stage) => name(stage),
   runTitle: ({ action, stage, revised, outcome }) => {
     const ended = outcome ? OUTCOMES[outcome] : "";
     switch (action) {
@@ -50,7 +53,7 @@ export const en: Messages = {
       case "route":
         return outcome === "done" ? "Next stages chosen" : `Routing: ${ended}`;
       case "implement":
-        return `${capitalize(STAGES[stage ?? "code"])} stage${ended ? `: ${ended}` : ""}`;
+        return `${capitalize(name(stage ?? "code"))} stage${ended ? `: ${ended}` : ""}`;
       case "record":
         return "Answers recorded";
       case "accept":
@@ -59,22 +62,24 @@ export const en: Messages = {
   },
 
   heading: (state) =>
-    ({
-      new: "Waiting to start",
-      planning: "Writing the plan",
-      "awaiting-decision": "Waiting for your decisions",
-      ready: "Ready to implement",
-      routing: "Choosing the next stages",
-      researching: "Recording third-party documentation",
-      designing: "Designing",
-      coding: "Writing the code",
-      testing: "Testing",
-      reviewing: "Reviewing",
-      "in-progress": "Implementing",
-      "awaiting-workflow": "Waiting for a workflow",
-      blocked: "Blocked",
-      done: "Done",
-    })[state],
+    (
+      ({
+        new: "Waiting to start",
+        planning: "Writing the plan",
+        "awaiting-decision": "Waiting for your decisions",
+        ready: "Ready to implement",
+        routing: "Choosing the next stages",
+        researching: "Recording third-party documentation",
+        designing: "Designing",
+        coding: "Writing the code",
+        testing: "Testing",
+        reviewing: "Reviewing",
+        "in-progress": "Implementing",
+        "awaiting-workflow": "Waiting for a workflow",
+        blocked: "Blocked",
+        done: "Done",
+      }) as Record<string, string>
+    )[state] ?? `Working: ${state}`,
   plan: "Plan",
   pullRequest: "Pull request",
   decisions: "Decisions",
@@ -109,22 +114,24 @@ export const en: Messages = {
 
   nextStepLabel: "Next step",
   nextStep: (state) =>
-    ({
-      new: "Codeman tries again in a later run.",
-      planning: "the plan.",
-      "awaiting-decision": "your decisions, in the task's decisions comment.",
-      ready: "the routing agent, which chooses the stages that run next.",
-      routing: "the routing agent, which chooses the stages that run next.",
-      researching: "the web stage.",
-      designing: "the design stage.",
-      coding: "the code stage.",
-      testing: "the test stage.",
-      reviewing: "the review stage.",
-      "in-progress": "the implementation.",
-      "awaiting-workflow": "the workflows: accept them, or wait for their runs.",
-      blocked: "a maintainer: see above how to go on.",
-      done: "your review of the pull request.",
-    })[state],
+    (
+      ({
+        new: "Codeman tries again in a later run.",
+        planning: "the plan.",
+        "awaiting-decision": "your decisions, in the task's decisions comment.",
+        ready: "the routing agent, which chooses the stages that run next.",
+        routing: "the routing agent, which chooses the stages that run next.",
+        researching: "the web stage.",
+        designing: "the design stage.",
+        coding: "the code stage.",
+        testing: "the test stage.",
+        reviewing: "the review stage.",
+        "in-progress": "the implementation.",
+        "awaiting-workflow": "the workflows: accept them, or wait for their runs.",
+        blocked: "a maintainer: see above how to go on.",
+        done: "your review of the pull request.",
+      }) as Record<string, string>
+    )[state] ?? `the stage labeled \`codeman:${state}\`.`,
   report: "Report",
   problems: "Problems",
   costHeading: "Cost",
@@ -187,13 +194,21 @@ export const en: Messages = {
       ? "Codeman is revising the plan, as requested."
       : "Codeman is reading the issue and writing a plan.",
   startStage: (stage) =>
-    ({
-      web: "Codeman is recording the third-party documentation the task relies on.",
-      design: "Codeman is designing: flows and screens, if the task needs them.",
-      code: "Codeman is writing the code.",
-      test: "Codeman is testing the work.",
-      review: "Codeman is reviewing the work.",
-    })[stage],
+    (
+      ({
+        web: "Codeman is recording the third-party documentation the task relies on.",
+        design: "Codeman is designing: flows and screens, if the task needs them.",
+        code: "Codeman is writing the code.",
+        test: "Codeman is testing the work.",
+        review: "Codeman is reviewing the work.",
+      }) as Record<string, string>
+    )[stage] ?? `Codeman is working on the ${stage} stage.`,
+  instructionsFrom: (kind, file, base) => {
+    const extending = base ? `, extending Codeman's ${base}` : "";
+    if (kind === "built-in") return `Instructions: Codeman's built-in ${file}.`;
+    if (kind === "repository") return `Instructions: the repository's ${file}${extending}.`;
+    return `Instructions: the node's \`instructions\`, ${file}${extending}.`;
+  },
   startRoute: "Codeman's routing agent is choosing the stages that run next.",
   startWithWorkflowResults: "Codeman is going on with the results of the workflows it asked for.",
   startWithChanges: "Codeman is working on the requested changes.",
@@ -217,7 +232,7 @@ export const en: Messages = {
     `Codeman cannot run this repository's pipeline, \`codeman-task.yml\`. Fix it on the default branch, and the next run goes on:\n\n${errors.map((error) => `- ${error.replace(/\s+/g, " ")}`).join("\n")}`,
 
   noSettingsForStage: (stage) =>
-    `No settings apply to the ${STAGES[stage]} stage: no profile serves it with any number of tasks, and the top-level settings have no \`model\`. Add the stage to a profile, or a top-level \`model\`, in \`.codeman/settings.yml\` or the organization's settings.`,
+    `No settings apply to the ${name(stage)} stage: no profile serves it with any number of tasks, and the top-level settings have no \`model\`. Add the stage to a profile, or a top-level \`model\`, in \`.codeman/settings.yml\` or the organization's settings.`,
 
   noKey:
     "Codeman could not give this run access to its model (an OpenRouter key, or a GPU). See the run log.",
@@ -252,6 +267,8 @@ export const en: Messages = {
       "workflow-deletion": "deleting a workflow is left to a maintainer",
       "web-stage-only": "the web stage changes only docs/web/",
       "web-docs": "only the web stage changes docs/web/",
+      "stage-only": `the ${"stage" in reason ? name(reason.stage) : ""} stage's instructions do not allow it`,
+      "stage-changes-nothing": `the ${"stage" in reason ? name(reason.stage) : ""} stage's changes are discarded`,
       "invalid-web-page": reason.kind === "invalid-web-page" ? reason.problem : "",
     }[reason.kind];
     return `Dropped the change to ${path}: ${why}.`;
@@ -295,8 +312,8 @@ export const en: Messages = {
   reviewPartial:
     "Review did not finish. What it checked is below, and the next review run starts from it.",
   maxRuns: (stage, runs, max) =>
-    `The ${STAGES[stage]} stage has run ${runs} times in a row without finishing (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more runs.`,
-  stageNeedsMaintainer: (stage) => `The ${STAGES[stage]} stage needs a maintainer.`,
+    `The ${name(stage)} stage has run ${runs} times in a row without finishing (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more runs.`,
+  stageNeedsMaintainer: (stage) => `The ${name(stage)} stage needs a maintainer.`,
   agentReports: (reason) => `The agent reports: ${reason}`,
   missingWorkflows: (paths) =>
     `The agent waits for workflows that are not on the branch: ${paths}.`,
@@ -309,13 +326,13 @@ export const en: Messages = {
         ? "The task branch moved again while Codeman committed this run's changes on the new commits."
         : "Codeman could not compare the new commits with this run's changes: the branch was rewritten, or they change too many files.",
   awaitingWorkflows: (stage, paths, reason) =>
-    `The ${STAGES[stage]} stage needs ${paths} to run: ${reason} Codeman goes on when their runs on the task branch finish. \`/codeman continue <guidance>\` goes on without them.`,
+    `The ${name(stage)} stage needs ${paths} to run: ${reason} Codeman goes on when their runs on the task branch finish. \`/codeman continue <guidance>\` goes on without them.`,
   deferredWorkflows: (stage, paths, reason, next) =>
-    `The ${STAGES[stage]} stage needs ${paths} to run: ${reason} The workflows are staged and wait for a maintainer, so the task goes on ${next ? `to the ${STAGES[next]} stage meanwhile, up to the end of its route` : "to the end of its route meanwhile"}. Once they are accepted and their runs finish, the ${STAGES[stage]} stage goes on with their results.`,
+    `The ${name(stage)} stage needs ${paths} to run: ${reason} The workflows are staged and wait for a maintainer, so the task goes on ${next ? `to the ${name(next)} stage meanwhile, up to the end of its route` : "to the end of its route meanwhile"}. Once they are accepted and their runs finish, the ${name(stage)} stage goes on with their results.`,
   acceptAfterReview: (paths) =>
     `Review passed. The task waits for the staged workflows to be accepted: ${paths}. Read them, with review's report on the pull request, and comment \`/codeman accept-workflows\`. The pull request stays a draft until then, since merged now they would never run.`,
   stageDecisions: (stage, count) =>
-    `The ${STAGES[stage]} stage needs ${count} decision(s) from the maintainers.`,
+    `The ${name(stage)} stage needs ${count} decision(s) from the maintainers.`,
   reviewRounds: (rounds, max) =>
     `Review asked for changes ${rounds} times in a row (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more rounds.`,
   skipped: (reason) => `Skipped: ${reason}`,
@@ -330,7 +347,7 @@ export const en: Messages = {
   accepted: (by, paths) =>
     `${by} accepted ${paths}, now in \`.github/workflows/\` on the task branch.`,
   acceptWaits: "Codeman goes on when their runs finish.",
-  acceptResumes: (stage) => `The ${STAGES[stage]} stage goes on.`,
+  acceptResumes: (stage) => `The ${name(stage)} stage goes on.`,
   nothingStaged: "There are no staged workflows to accept.",
   stagedChanged: "The staged workflows changed after they were accepted.",
   stagedChangedDetail: (paths) =>

@@ -2,7 +2,7 @@ import type { AttachmentProblem } from "../attachments.ts";
 import type { ProviderName } from "../inference/providers.ts";
 import type { DropReason } from "../policy.ts";
 import type { CommandProblem } from "../problems.ts";
-import type { RoutedStage, Stage } from "../stages.ts";
+import type { Stage } from "../stages.ts";
 import type { State } from "../state.ts";
 
 /** How a run ended. */
@@ -56,7 +56,7 @@ export interface Messages {
   /** What a run worked on and how it ended, such as "Design stage: skipped". */
   runTitle(run: {
     action: "plan" | "route" | "implement" | "record" | "accept";
-    stage?: RoutedStage | undefined;
+    stage?: Stage | undefined;
     revised: boolean;
     outcome?: RunOutcome | undefined;
   }): string;
@@ -146,7 +146,16 @@ export interface Messages {
 
   // Start of a run.
   startPlan(revising: boolean): string;
-  startStage(stage: RoutedStage): string;
+  startStage(stage: Stage): string;
+  /**
+   * Where the instructions of a stage came from: Codeman's built-in, the repository's file, or a
+   * node's `instructions`. `file` and `base` are rendered paths with their blob SHAs.
+   */
+  instructionsFrom(
+    kind: "built-in" | "repository" | "explicit",
+    file: string,
+    base: string | undefined,
+  ): string;
   startRoute: string;
   startWithWorkflowResults: string;
   startWithChanges: string;
@@ -230,25 +239,20 @@ export interface Messages {
   partial: string;
   /** Review's `partial`: it did not finish, and its next run starts from its notes. */
   reviewPartial: string;
-  maxRuns(stage: RoutedStage, runs: number, max: number): string;
-  stageNeedsMaintainer(stage: RoutedStage): string;
+  maxRuns(stage: Stage, runs: number, max: number): string;
+  stageNeedsMaintainer(stage: Stage): string;
   agentReports(reason: string): string;
   missingWorkflows(paths: string): string;
   /** The task branch moved during the run, and nothing of the run was committed. */
   branchMoved: string;
   /** Why, with paths that come from the repository: the caller makes them inert. */
   branchMovedReason(reason: BranchMoved): string;
-  awaitingWorkflows(stage: RoutedStage, paths: string, reason: string): string;
+  awaitingWorkflows(stage: Stage, paths: string, reason: string): string;
   /** A stage needs the runs of workflows that are still staged, so the task goes on meanwhile. */
-  deferredWorkflows(
-    stage: RoutedStage,
-    paths: string,
-    reason: string,
-    next: RoutedStage | undefined,
-  ): string;
+  deferredWorkflows(stage: Stage, paths: string, reason: string, next: Stage | undefined): string;
   /** Review passed, and the staged workflows wait to be accepted. */
   acceptAfterReview(paths: string): string;
-  stageDecisions(stage: RoutedStage, count: number): string;
+  stageDecisions(stage: Stage, count: number): string;
   reviewRounds(rounds: number, max: number): string;
   skipped(reason: string): string;
   workDone: string;
@@ -264,7 +268,7 @@ export interface Messages {
   // Accepting workflows.
   accepted(by: string, paths: string): string;
   acceptWaits: string;
-  acceptResumes(stage: RoutedStage): string;
+  acceptResumes(stage: Stage): string;
   nothingStaged: string;
   stagedChanged: string;
   stagedChangedDetail(paths: string): string;

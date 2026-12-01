@@ -57,7 +57,7 @@ test("an invalid script names the field at fault", () => {
     { i1: { code: [{ steps: [{ write: { content: "x" } }] }] } },
     /\$\.i1\.code\[0\]\.steps\[0\]\.write\.path/,
   );
-  rejects({ i1: { deploy: [] } }, /\$\.i1\.deploy: expected a stage/);
+  rejects({ i1: { Deploy_1: [] } }, /\$\.i1\.Deploy_1: expected a stage/);
   rejects({ i1: { plan: [{ steps: [{ jump: true }] }] } }, /steps\[0\]: expected one of/);
   rejects({ i1: { plan: [{ steps: [], usage: { prompt: -1, completion: 0 } }] } }, /usage\.prompt/);
   rejects({ "bad ref": {} }, /an issue ref/);

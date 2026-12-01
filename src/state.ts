@@ -20,7 +20,13 @@ export const STATES = [
   "done",
 ] as const;
 
-export type State = (typeof STATES)[number];
+export type BuiltInState = (typeof STATES)[number];
+
+/**
+ * A task's state: one of Codeman's, or a stage of the repository's pipeline at work, named by its
+ * label without `codeman:` (docs/tasks/stage-instructions.md).
+ */
+export type State = BuiltInState | (string & {});
 
 export type StateResult = { ok: true; state: State | "new" } | { ok: false; error: string };
 
@@ -28,9 +34,23 @@ export function stateLabel(state: State): string {
   return `${OPT_IN_LABEL}:${state}`;
 }
 
-/** Reads a task's state from its labels. A task without a state label has not started yet. */
-export function stateOf(labels: readonly string[]): StateResult {
-  const [first, ...rest] = STATES.filter((state) => labels.includes(stateLabel(state)));
+export function isBuiltInState(state: string): state is BuiltInState {
+  return (STATES as readonly string[]).includes(state);
+}
+
+/** A state of a stage of the repository's own: neither Codeman's own nor `new`. */
+export function isStageState(state: string): boolean {
+  return state !== "new" && !isBuiltInState(state);
+}
+
+/**
+ * Reads a task's state from its labels: Codeman's state labels, and the labels of the pipeline's
+ * own stages in `custom`. A task without a state label has not started yet.
+ */
+export function stateOf(labels: readonly string[], custom: readonly string[] = []): StateResult {
+  const [first, ...rest] = [...STATES, ...custom.filter((state) => !isBuiltInState(state))].filter(
+    (state) => labels.includes(stateLabel(state)),
+  );
   if (first === undefined) return { ok: true, state: "new" };
   if (rest.length === 0) return { ok: true, state: first };
   return {

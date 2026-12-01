@@ -19,8 +19,8 @@ import {
   type TaskRecord,
 } from "./record.ts";
 import type { PartialSettings, Settings, SettingsLayer, WarmPods } from "./settings.ts";
-import { type RoutedStage, routedStageOfState, type Stage } from "./stages.ts";
-import type { State } from "./state.ts";
+import { routedStageOfState, type Stage } from "./stages.ts";
+import { isStageState, type State } from "./state.ts";
 import { isRunComment, runCommentText } from "./status.ts";
 
 export interface Task {
@@ -329,7 +329,9 @@ export function chooseTask(
     sorted.find(
       (task) =>
         (task.pending === "resume" && task.planned) ||
-        ((routedStageOfState(task.state) !== undefined || task.state === "routing") &&
+        ((routedStageOfState(task.state) !== undefined ||
+          task.state === "routing" ||
+          isStageState(task.state)) &&
           !task.pending) ||
         (task.state === "awaiting-workflow" && task.workflowsDone && !task.pending),
     ) ?? sorted.find((task) => task.state === "ready" && !task.pending);
@@ -379,8 +381,8 @@ export interface TaskContext {
   processed: { commentId: number; reviewId: number };
   /** Problems with the new commands, for the run comment. */
   problems: CommandError[];
-  /** For `implement`: the stage this run works on. */
-  stage?: RoutedStage | undefined;
+  /** For `implement`: the stage this run works on, a routed built-in or the repository's own. */
+  stage?: Stage | undefined;
   /** The pipeline, as `select` read it from the default branch. */
   flow: Flow;
   /** The node this run works on and the nodes after it in its leg: what the task does next. */
@@ -398,7 +400,7 @@ export interface TaskContext {
    * For `route`: what made the router run, and the first stage of the fixed order that runs
    * when its result cannot be used.
    */
-  route?: { trigger: RouteTrigger; fallback: RoutedStage } | undefined;
+  route?: { trigger: RouteTrigger; fallback: Stage } | undefined;
   /** For `accept`: the comment that accepted the staged workflows. */
   accept?: TaskComment | undefined;
   /** Finished runs of the workflows the agent waited for, whose results it gets. */

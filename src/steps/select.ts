@@ -9,7 +9,9 @@ import { endClaim } from "../claims.ts";
 import { descriptionCommands } from "../commands.ts";
 import { type Messages, messages, taskLanguage } from "../i18n/index.ts";
 import { inferenceChoice } from "../inference/index.ts";
+import { resolveStages, sourceText } from "../instructions.ts";
 import {
+  checkStages,
   type Flow,
   legOf,
   type PipelineCall,
@@ -58,8 +60,8 @@ import {
   type WarmPods,
 } from "../settings.ts";
 import {
-  isRoutedStage,
-  type RoutedStage,
+  customStates,
+  isWorkStage,
   routedStageOfState,
   type Stage,
   stageState,
@@ -172,6 +174,19 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
   // to declare the task pipeline).
   const pipeline = await readTaskPipeline(repo, conventions, defaultBranch, services.commit);
   for (const warning of pipeline.ok ? pipeline.warnings : []) runtime.warning(warning);
+  // The labels of the pipeline's own stages, which are task states too.
+  const custom = pipeline.ok ? customStates(pipeline.value) : [];
+  if (pipeline.ok) {
+    for (const [stage, instructions] of Object.entries(pipeline.value.stages)) {
+      runtime.info(`The ${stage} stage's instructions: ${sourceText(instructions.source)}.`);
+    }
+    for (const warning of profileStageWarnings(
+      [inputs, fileSettings.value, shared.value],
+      pipeline.value,
+    )) {
+      runtime.warning(warning);
+    }
+  }
 
   const tasks = (await repo.listOptedIn()).map(toTask).filter((task) => task.kind === "issue");
   runtime.info(`Found ${tasks.length} open issue(s) labeled "codeman".`);
@@ -244,7 +259,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     const body = renderStatus({
       t,
       conventions,
-      state: fromStateOf(task.labels),
+      state: fromStateOf(task.labels, custom),
       record: undefined,
       model: "",
       runUrl: runtime.run.url,
@@ -271,7 +286,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       await refuse(task);
       continue;
     }
-    const result = stateOf(task.labels);
+    const result = stateOf(task.labels, custom);
     if (!result.ok) {
       runtime.warning(`${line}: ${result.error}`);
       continue;
@@ -359,7 +374,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     const body = renderStatus({
       t,
       conventions,
-      state: fromStateOf(task.labels),
+      state: fromStateOf(task.labels, custom),
       record,
       model: "",
       runUrl: runtime.run.url,
@@ -414,7 +429,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     const node = resume?.node;
     const action: Action =
       node === "plan" ? "plan" : node === "route" ? "route" : node ? "implement" : choice.action;
-    const stage: RoutedStage | undefined = node && isRoutedStage(node) ? node : undefined;
+    const stage: Stage | undefined = node && isWorkStage(node) ? node : undefined;
     const route = node === "route" ? resume?.route : undefined;
     // Settings may also come from the description, which the agent reads without command lines.
     const description = descriptionCommands(task.body);
@@ -618,7 +633,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     ].flatMap((command) =>
       command.kind === "invalid" ? [{ text: command.text, problem: command.problem }] : [],
     );
-    const fromState = stateOf(task.labels);
+    const fromState = stateOf(task.labels, custom);
     if (!fromState.ok) throw new Error(fromState.error);
 
     const slug = slugify(task.title);
@@ -696,8 +711,9 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     const start = async (): Promise<void> => {
       if (needsAgent) {
         const t = messages(taskLanguage(settings.language, record?.language));
-        const state = stageState(work.agentStage ?? "plan");
-        await repo.setState(task.number, task.labels, state);
+        const node = work.agentStage ?? "plan";
+        const state = stageState(node, flow);
+        await repo.setState(task.number, task.labels, state, custom);
         context.statusCommentId = await repo.upsertComment(
           task.number,
           context.statusCommentId,
@@ -709,6 +725,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
             model,
             runUrl: context.runUrl,
             message: startMessage(t, context),
+            instructions: flow.stages[node]?.source,
             cost: { task: record?.spent, budget: settings["task-budget"] },
             reportUrl: reportUrl(record, (id) => repo.commentUrl(task.url, id)),
             decisionsUrl: decisionsUrl(record, (id) => repo.commentUrl(task.url, id)),
@@ -790,7 +807,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     runtime.warning(
       `#${task.number} ${oneLine(task.title)}: no settings apply to the ${stage} stage at any count; blocked.`,
     );
-    await repo.setState(task.number, task.labels, "blocked");
+    await repo.setState(task.number, task.labels, "blocked", custom);
     await repo.upsertComment(
       task.number,
       talk.status?.id ?? null,
@@ -835,7 +852,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     await repo.upsertComment(
       task.number,
       talk.status?.id ?? null,
-      panel(work, fromStateOf(task.labels), message, served.resolved.settings.model),
+      panel(work, fromStateOf(task.labels, custom), message, served.resolved.settings.model),
     );
   };
 
@@ -948,7 +965,7 @@ interface Work {
   newRequests: Request[];
   route: TaskContext["route"];
   action: Action;
-  stage: RoutedStage | undefined;
+  stage: Stage | undefined;
   /** The stage its agent works on, its node; undefined for a run without an agent. */
   agentStage: Stage | undefined;
   /** Its node and the nodes after it in its leg. */
@@ -1100,10 +1117,10 @@ export function resumePoint(
     const trigger: Trigger = record ? "replan" : "new";
     return { node: flow.entries[trigger], leg: [flow.entries[trigger]], trigger };
   }
-  const state = fromStateOf(labels);
+  const state = fromStateOf(labels, customStates(flow));
   // The record's next nodes that the pipeline still has.
   const next = (record?.next ?? []).filter((stage) => flow.order.includes(stage));
-  const stopped = routedStageOfState(state);
+  const stopped = routedStageOfState(state, flow);
   let trigger: Trigger | undefined;
   let leg: Stage[] | undefined;
   if (requests.some((request) => request.kind === "fix")) trigger = "fix";
@@ -1169,7 +1186,7 @@ export function afterSettle(
   const stopped = record.next?.[0];
   if (
     action === "accept" &&
-    fromStateOf(labels) === "blocked" &&
+    fromStateOf(labels, customStates(flow)) === "blocked" &&
     stopped &&
     flow.order.includes(stopped)
   ) {
@@ -1188,9 +1205,32 @@ function flowFrom(flow: Flow, from: Stage): Stage[] {
   return [from, ...(flow.after[from] ?? [])];
 }
 
-function fromStateOf(labels: readonly string[]): State | "new" {
-  const result = stateOf(labels);
+function fromStateOf(labels: readonly string[], custom: readonly string[]): State | "new" {
+  const result = stateOf(labels, custom);
   return result.ok ? result.state : "new";
+}
+
+/**
+ * The stages that profiles name and the pipeline has no node for: their `stages` take any valid
+ * name, since an organization's settings serve several pipelines, but a typo would serve nothing.
+ */
+export function profileStageWarnings(
+  layers: readonly SettingsLayer[],
+  flow: Pick<Flow, "order">,
+): string[] {
+  const warnings: string[] = [];
+  for (const layer of layers) {
+    for (const profile of layer.profiles ?? []) {
+      for (const stage of profile.conditions.stages ?? []) {
+        if (!flow.order.includes(stage)) {
+          warnings.push(
+            `Profile \`${profile.name}\` names the stage \`${stage}\`, which is no node of the pipeline: it serves nothing here.`,
+          );
+        }
+      }
+    }
+  }
+  return [...new Set(warnings)];
 }
 
 interface Conversation {
@@ -1245,7 +1285,21 @@ async function readTaskPipeline(
     };
   }
   const read = readPipeline(source, name, commit);
-  return read.ok ? { ...read, warnings: [...call.warnings, ...read.warnings] } : read;
+  if (!read.ok) return read;
+  // Each node's instructions, from the default branch, or the repositories its nodes name.
+  const { nodes, ...graph } = read.value;
+  const stages = await resolveStages(nodes, {
+    repository: (path) => repo.readFile(defaultBranch, path),
+    public: (owner, name, ref, path) => repo.readPublicFile(owner, name, ref, path),
+  });
+  if (!stages.ok) return stages;
+  const errors = checkStages(graph, nodes, stages.value);
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: { ...graph, stages: stages.value },
+    warnings: [...call.warnings, ...read.warnings, ...stages.warnings],
+  };
 }
 
 /** Settings given as workflow inputs. Empty inputs fall back to the settings file. */

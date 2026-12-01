@@ -6,6 +6,7 @@ import { BOARD_TTL_MS, boardEntry, type Started } from "../board.ts";
 import { reservationMs } from "../budget.ts";
 import { decideNode, endClaim } from "../claims.ts";
 import { inferenceChoice } from "../inference/index.ts";
+import { sourceText } from "../instructions.ts";
 import { leg as legFrom } from "../pipeline.ts";
 import type { Services } from "../services.ts";
 import {
@@ -15,7 +16,7 @@ import {
   resolveRun,
   servedCounts,
 } from "../settings.ts";
-import { isRoutedStage, isStage, type Stage, stageState } from "../stages.ts";
+import { customStates, isWorkStage, STAGE_NAME, type Stage, stageState } from "../stages.ts";
 import { stateOf } from "../state.ts";
 import { LAYOUT, ledgerRunId, repositoryName } from "../store/layout.ts";
 import { findStatus, runHistory, type TaskContext } from "../tasks.ts";
@@ -35,8 +36,7 @@ export async function start(services: Services): Promise<void> {
   const { runtime } = services;
   const number = positiveNumber(runtime, "task");
   const stage = runtime.input("stage", { required: true });
-  if (!isStage(stage))
-    throw new Error(`Input stage must be one of Codeman's stages, not ${stage}.`);
+  if (!STAGE_NAME.test(stage)) throw new Error(`Input stage must be a stage's name, not ${stage}.`);
   const entry = parseEntry(runtime.input("task-entry"));
   const base = readTask(runtime);
   const store = services.store();
@@ -106,6 +106,8 @@ export async function start(services: Services): Promise<void> {
   } else {
     runtime.info(`${line} works in this run, as select admitted it.`);
   }
+  const instructions = context.flow.stages?.[stage]?.source;
+  if (instructions) runtime.info(`${line}'s instructions: ${sourceText(instructions)}.`);
   mkdirSync(dirname(taskFile(runtime, number)), { recursive: true });
   writeFileSync(taskFile(runtime, number), JSON.stringify(context, null, 2));
   for (const name of RUN_FIELDS) runtime.output(name, fields[name] ?? "");
@@ -260,7 +262,8 @@ async function nodeContext(
   const record = status?.record;
   if (!record) throw new Error(`#${base.number} has no record to go on with.`);
   const labels = await repo.currentLabels(base.number);
-  const state = stateOf(labels);
+  const custom = customStates(base.flow);
+  const state = stateOf(labels, custom);
   const resume = resumePoint(base.flow, "implement", labels, record, []);
   const leg = resume?.node === stage ? resume.leg : legFrom(base.flow, stage);
   const head = await repo.branchSha(record.branch);
@@ -280,13 +283,13 @@ async function nodeContext(
     profile = resolved.value.profile;
   }
   // The state label of the node, which `settle` may have left on another.
-  if (!state.ok || state.state !== stageState(stage)) {
-    await repo.setState(base.number, labels, stageState(stage));
+  if (!state.ok || state.state !== stageState(stage, base.flow)) {
+    await repo.setState(base.number, labels, stageState(stage, base.flow), custom);
   }
   return {
     ...base,
     action: stage === "plan" ? "plan" : stage === "route" ? "route" : "implement",
-    stage: isRoutedStage(stage) ? stage : undefined,
+    stage: isWorkStage(stage) ? stage : undefined,
     leg,
     trigger: resume?.node === stage ? resume.trigger : undefined,
     route:
@@ -295,7 +298,7 @@ async function nodeContext(
         : undefined,
     record,
     // Where it was before this node: a node refused its key goes back there (`apply`).
-    fromState: state.ok ? state.state : stageState(stage),
+    fromState: state.ok ? state.state : stageState(stage, base.flow),
     branch: record.branch,
     planPath: record.planPath,
     branchExists: head !== undefined,

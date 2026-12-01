@@ -1,7 +1,8 @@
+import type { Contract, OutputSpec } from "./instructions.ts";
 import type { WorkflowConventions } from "./platform/conventions.ts";
 import type { Decision } from "./record.ts";
 import { isLanguageTag, type Settings } from "./settings.ts";
-import { ROUTED_STAGES, type RoutedStage } from "./stages.ts";
+import { ROUTED_STAGES, type Stage } from "./stages.ts";
 import { truncate } from "./text.ts";
 
 /** What the agent reports after planning, in `.codeman/output.json`. */
@@ -120,9 +121,14 @@ export interface StageOutput {
   workflows?: string[];
   /** When asking the maintainers: the decisions, numbered from 1. */
   decisions?: Decision[];
+  /** The stage's declared outputs, as its contract types them; empty without any. */
+  outputs: DeclaredOutputs;
   /** Texts that were too long, and were cut. */
   cuts: Cut[];
 }
+
+/** A stage's declared outputs, by name: what its node records and gives in its `result`. */
+export type DeclaredOutputs = Record<string, string | number | boolean | string[]>;
 
 export type StageStatus =
   | "done"
@@ -141,7 +147,7 @@ export type StageStatus =
  */
 export function outputProblems(
   text: string | undefined,
-  stage: RoutedStage | "route" | undefined,
+  stage: { name: Stage; contract: Contract; choices?: readonly Stage[] } | undefined,
   limits: OutputLimits,
   workflows: WorkflowConventions,
   firstDecision = 1,
@@ -150,24 +156,12 @@ export function outputProblems(
   const parsed =
     stage === undefined
       ? parsePlanOutput(text, limits, firstDecision)
-      : stage === "route"
-        ? parseRouteOutput(text, limits)
-        : parseStageOutput(text, stage, limits, workflows);
+      : stage.contract.kind === "route"
+        ? parseRouteOutput(text, limits, stage.choices)
+        : parseStageOutput(text, stage.name, stage.contract, limits, workflows);
   if (!parsed.ok) return [parsed.error];
   return parsed.value.cuts.map(cutText);
 }
-
-/**
- * What each routed stage may report. Review leaves no work half done; it judges, and its
- * `partial` is a review cut short, which reports what it checked.
- */
-export const STAGE_STATUSES: Readonly<Record<RoutedStage, readonly StageStatus[]>> = {
-  web: ["done", "skipped", "partial", "blocked"],
-  design: ["done", "skipped", "partial", "blocked", "decisions"],
-  code: ["done", "skipped", "partial", "blocked", "awaiting-workflow"],
-  test: ["done", "skipped", "partial", "blocked", "awaiting-workflow"],
-  review: ["done", "changes", "partial", "blocked", "decisions"],
-};
 
 /** Statuses that must say why. */
 const NEEDS_REASON: ReadonlySet<StageStatus> = new Set([
@@ -176,9 +170,14 @@ const NEEDS_REASON: ReadonlySet<StageStatus> = new Set([
   "awaiting-workflow",
   "changes",
 ]);
+/**
+ * Validates a working stage's output strictly, with the statuses and the declared outputs its
+ * contract allows (docs/tasks/stage-instructions.md).
+ */
 export function parseStageOutput(
   text: string,
-  stage: RoutedStage,
+  stage: Stage,
+  contract: Pick<Contract, "statuses" | "outputs">,
   limits: OutputLimits,
   workflows: WorkflowConventions,
 ): Parsed<StageOutput> {
@@ -189,7 +188,7 @@ export function parseStageOutput(
     return { ok: false, error: "output.json is not valid JSON." };
   }
   if (!isObject(data)) return { ok: false, error: "output.json must be an object." };
-  const allowed = STAGE_STATUSES[stage];
+  const allowed = contract.statuses;
   if (typeof data.status !== "string" || !(allowed as readonly string[]).includes(data.status)) {
     return {
       ok: false,
@@ -200,7 +199,9 @@ export function parseStageOutput(
   const cuts: Cut[] = [];
   const summary = string(data.summary, "summary", limits.summary, cuts);
   if (!summary.ok) return summary;
-  const output: StageOutput = { status, summary: summary.value, cuts };
+  const outputs = parseDeclared(data.outputs, contract.outputs, cuts);
+  if (!outputs.ok) return outputs;
+  const output: StageOutput = { status, summary: summary.value, outputs: outputs.value, cuts };
 
   if (data.commitMessage !== undefined) {
     const message = string(data.commitMessage, "commitMessage", COMMIT_MESSAGE, cuts);
@@ -237,13 +238,97 @@ export function parseStageOutput(
   return { ok: true, value: output };
 }
 
+/**
+ * The declared outputs, strictly: each a value of its type, the required ones present, no other
+ * name; texts too long are cut, as other texts are, and lists too long refused, as counts are.
+ */
+function parseDeclared(
+  value: unknown,
+  specs: Readonly<Record<string, OutputSpec>>,
+  cuts: Cut[],
+): Parsed<DeclaredOutputs> {
+  const names = Object.keys(specs);
+  if (value === undefined) {
+    const required = names.filter((name) => specs[name]?.required);
+    return required.length > 0
+      ? { ok: false, error: `outputs must hold ${required.join(", ")}.` }
+      : { ok: true, value: {} };
+  }
+  if (!isObject(value)) return { ok: false, error: "outputs must be an object." };
+  const unknown = Object.keys(value).filter((name) => !names.includes(name));
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      error: `outputs has ${unknown.join(", ")}, which this stage does not declare${names.length > 0 ? `; it declares ${names.join(", ")}` : ""}.`,
+    };
+  }
+  const outputs: DeclaredOutputs = {};
+  for (const [name, spec] of Object.entries(specs)) {
+    const field = `outputs.${name}`;
+    const item = value[name];
+    if (item === undefined || item === null) {
+      if (spec.required) return { ok: false, error: `${field} is required.` };
+      continue;
+    }
+    switch (spec.type) {
+      case "string": {
+        const text = string(item, field, spec.max, cuts);
+        if (!text.ok) return text;
+        outputs[name] = text.value;
+        break;
+      }
+      case "boolean":
+        if (typeof item !== "boolean")
+          return { ok: false, error: `${field} must be true or false.` };
+        outputs[name] = item;
+        break;
+      case "number":
+        if (typeof item !== "number" || !Number.isFinite(item)) {
+          return { ok: false, error: `${field} must be a number.` };
+        }
+        outputs[name] = item;
+        break;
+      case "enum":
+        if (typeof item !== "string" || !spec.values.includes(item)) {
+          return { ok: false, error: `${field} must be one of ${spec.values.join(", ")}.` };
+        }
+        outputs[name] = item;
+        break;
+      case "list": {
+        if (!Array.isArray(item) || item.length > spec.maxItems) {
+          return { ok: false, error: `${field} must be a list of at most ${spec.maxItems}.` };
+        }
+        const items: string[] = [];
+        for (const [index, entry] of item.entries()) {
+          if (spec.items === "enum") {
+            if (typeof entry !== "string" || !spec.values.includes(entry)) {
+              return {
+                ok: false,
+                error: `${field}[${index}] must be one of ${spec.values.join(", ")}.`,
+              };
+            }
+            items.push(entry);
+          } else {
+            const text = string(entry, `${field}[${index}]`, spec.max, cuts);
+            if (!text.ok) return text;
+            items.push(text.value);
+          }
+        }
+        outputs[name] = items;
+        break;
+      }
+    }
+  }
+  return { ok: true, value: outputs };
+}
+
 /** What the routing agent reports, in `.codeman/output.json`. */
 export interface RouteOutput {
   summary: string;
   /** The stages to run, in the routed stages' order, each with a brief; review always ends it. */
-  route: { stage: RoutedStage; brief: string }[];
+  route: { stage: Stage; brief: string }[];
   /** Every other routed stage, with why it is left out. */
-  skipped: { stage: RoutedStage; reason: string }[];
+  skipped: { stage: Stage; reason: string }[];
   cuts: Cut[];
 }
 
@@ -256,7 +341,7 @@ export interface RouteOutput {
 export function parseRouteOutput(
   text: string,
   limits: OutputLimits,
-  choices: readonly RoutedStage[] = ROUTED_STAGES,
+  choices: readonly Stage[] = ROUTED_STAGES,
 ): Parsed<RouteOutput> {
   let data: unknown;
   try {
@@ -269,25 +354,25 @@ export function parseRouteOutput(
   const summary = string(data.summary, "summary", limits.summary, cuts);
   if (!summary.ok) return summary;
 
-  const seen = new Set<RoutedStage>();
+  const seen = new Set<Stage>();
   const steps = <T extends string>(
     value: unknown,
     name: "route" | "skipped",
     field: T,
-  ): Parsed<({ stage: RoutedStage } & Record<T, string>)[]> => {
+  ): Parsed<({ stage: Stage } & Record<T, string>)[]> => {
     if (!Array.isArray(value)) return { ok: false, error: `${name} must be a list.` };
-    const list: ({ stage: RoutedStage } & Record<T, string>)[] = [];
+    const list: ({ stage: Stage } & Record<T, string>)[] = [];
     for (const [index, item] of value.entries()) {
       const where = `${name}[${index}]`;
       if (!isObject(item) || !(choices as readonly unknown[]).includes(item.stage)) {
         return { ok: false, error: `${where}.stage must be one of ${choices.join(", ")}.` };
       }
-      const stage = item.stage as RoutedStage;
+      const stage = item.stage as Stage;
       if (seen.has(stage)) return { ok: false, error: `${where}: ${stage} is listed twice.` };
       seen.add(stage);
       const text = string(item[field], `${where}.${field}`, limits.summary, cuts);
       if (!text.ok) return text;
-      list.push({ stage, [field]: text.value } as { stage: RoutedStage } & Record<T, string>);
+      list.push({ stage, [field]: text.value } as { stage: Stage } & Record<T, string>);
     }
     return { ok: true, value: list };
   };

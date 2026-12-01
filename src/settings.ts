@@ -21,7 +21,7 @@ import {
 import { type VllmSettings, vllmSetting } from "./inference/vllm.ts";
 import type { Parsed } from "./output.ts";
 import { poolSetting } from "./pool.ts";
-import { isStage, STAGES, type Stage } from "./stages.ts";
+import { STAGE_NAME, STAGES, type Stage } from "./stages.ts";
 import { parseYaml, type YamlEntry, type YamlNode } from "./yaml.ts";
 
 export const SETTINGS_FILE = ".codeman/settings.yml";
@@ -484,7 +484,7 @@ function isConditionName(name: string): name is ConditionName {
 
 /** What a profile's conditions require; an absent one holds for every run. */
 export interface Conditions {
-  /** The stages it applies to, any of `STAGES`. */
+  /** The stages it applies to: Codeman's, or the pipeline's own, by name. */
   stages?: Stage[] | undefined;
   /** The run's batch has exactly this many tasks. */
   tasks?: number | undefined;
@@ -749,12 +749,13 @@ function condition(entry: YamlEntry, name: ConditionName): Read<Stage[] | number
   if (name === "stages") {
     const names = value.kind === "list" ? value.items : [];
     const stages = names.flatMap((item) => (item.kind === "scalar" ? [item.text] : []));
-    const valid = stages.length === names.length && stages.every(isStage);
+    // Any stage's name: Codeman's own, or one a pipeline declares, which `select` checks.
+    const valid = stages.length === names.length && stages.every((stage) => STAGE_NAME.test(stage));
     if (names.length === 0 || !valid) {
       return {
         ok: false,
         line,
-        error: `\`stages\` must list some of the stages ${STAGES.map((stage) => `\`${stage}\``).join(", ")}, such as \`[plan, route]\`.`,
+        error: `\`stages\` must list stages by name, Codeman's ${STAGES.map((stage) => `\`${stage}\``).join(", ")} or the pipeline's own, such as \`[plan, route]\`.`,
       };
     }
     return { ok: true, value: stages as Stage[] };

@@ -205,9 +205,14 @@ export class FakePlatform implements Platform {
     return [...this.#issue(issue).labels];
   }
 
-  async setState(issue: number, _labels: readonly string[], state: State | "new"): Promise<void> {
+  async setState(
+    issue: number,
+    _labels: readonly string[],
+    state: State | "new",
+    custom: readonly string[] = [],
+  ): Promise<void> {
     const stored = this.#issue(issue);
-    const states = new Set(STATES.map(stateLabel));
+    const states = new Set([...STATES, ...custom].map(stateLabel));
     stored.labels = stored.labels.filter((label) => !states.has(label));
     if (state !== "new") stored.labels.push(stateLabel(state));
   }

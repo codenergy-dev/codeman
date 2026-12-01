@@ -6,7 +6,7 @@ import {
   TASK_FILE,
   WRAP_UP_OPENING,
 } from "../../../src/prompt.ts";
-import { ROUTED_STAGES, type Stage } from "../../../src/stages.ts";
+import { STAGE_NAME, type Stage } from "../../../src/stages.ts";
 import type { ChatMessage, ChatRequest } from "../openrouter/chat.ts";
 import { MARKER } from "./script.ts";
 
@@ -57,7 +57,7 @@ export type Identified =
 
 /** The stage a task file's first heading names. */
 const HEADING =
-  /# Codeman task: (?:(plan) issue|choose the next stages of issue|(\w+) stage of issue) #\d+/;
+  /# Codeman task: (?:(plan) issue|choose the next stages of issue|([a-z][a-z0-9-]*) stage of issue) #\d+/;
 const NONCE = /<<<ISSUE BODY ([0-9a-f]+)/;
 const WORKDIR = /Working directory: (\S[^\n]*)/;
 /** OpenCode's title request starts with this user message (session/prompt.ts, `ensureTitle`). */
@@ -139,7 +139,7 @@ export function identify(request: ChatRequest): Identified {
   const heading = HEADING.exec(text);
   // Planning names itself in group 1, a routed stage in group 2; routing has neither.
   const stage = (heading?.[1] ?? heading?.[2] ?? "route") as Stage;
-  if (stage !== "plan" && stage !== "route" && !ROUTED_STAGES.includes(stage)) {
+  if (!STAGE_NAME.test(stage)) {
     return { kind: "unknown", reason: `The task file names an unknown stage, "${stage}".` };
   }
   const run = NONCE.exec(text)?.[1] ?? createHash("sha256").update(text).digest("hex").slice(0, 16);

@@ -1,4 +1,4 @@
-import { STAGES, type Stage } from "../../../src/stages.ts";
+import { STAGE_NAME, type Stage } from "../../../src/stages.ts";
 import { HttpError } from "../http.ts";
 
 /**
@@ -121,8 +121,8 @@ export function scriptOf(value: unknown): Script {
     const byStage: Partial<Record<Stage, Round[]>> = {};
     for (const [stage, rounds] of entries(stages, `$.${issue}`)) {
       const path = `$.${issue}.${stage}`;
-      if (!(STAGES as readonly string[]).includes(stage)) {
-        fail(path, `a stage: ${STAGES.join(", ")}`);
+      if (!STAGE_NAME.test(stage)) {
+        fail(path, "a stage's name: Codeman's, or the pipeline's own");
       }
       if (!Array.isArray(rounds)) fail(path, "a list of rounds");
       byStage[stage as Stage] = rounds.map((round, index) => roundOf(round, `${path}[${index}]`));
