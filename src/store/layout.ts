@@ -98,7 +98,8 @@ export function ledgerMonth(date: Date): string {
 }
 
 export function isLedgerRunId(text: string): boolean {
-  return /^\d+-\d+-\d+$/.test(text);
+  // A later node of a run's leg names its stage before the task.
+  return /^\d+-\d+-(?:[a-z]+-)?\d+$/.test(text);
 }
 
 /** The repository as the ledger names it in its documents' fields: `owner/name`, lowercase. */
