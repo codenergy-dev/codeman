@@ -49,6 +49,16 @@ inputs:
   when:
     description: "(start, check) The node's `when`, as GitHub evaluated it: `false`, `0`, `null` and an empty value make the node idle in this run, and skip it when it is due."
     default: "true"
+  before:
+    description: "(agent) The repository's commands to run before the agent's first session, one per line, in its jail, as the agent; their output goes into its task file."
+  after:
+    description: "(agent) The repository's commands to run after each of the agent's sessions with time left, one per line, in its jail, as the agent; a failure goes back to the agent through the fix pass."
+  after-attempts:
+    description: "(agent) The most fix passes that after hooks' failures start."
+    default: "2"
+  hook-minutes:
+    description: "(agent) Each hook's time limit, in minutes, out of the agent's own."
+    default: "10"
   check:
     description: "(check-start, check) What a check node checks: merge, ci or run."
   head:

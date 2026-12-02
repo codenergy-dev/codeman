@@ -204,7 +204,7 @@ test("without a wrap-up, as planning, the reserve stops nothing", async () => {
 
 test("the fix pass resumes the session, and is skipped once the budget is spent", async () => {
   const fix = supervision([async () => ({ exitCode: 0, timedOut: false }), async () => done], {
-    fixPrompt: () => "FIX",
+    fixPrompt: (pass: number) => (pass === 0 ? "FIX" : undefined),
   });
   await superviseAgent(fix.supervised);
   assert.deepEqual(fix.calls[1], { prompt: "FIX", resume: true, timeoutMs: 50 * MINUTE });
@@ -216,7 +216,7 @@ test("the fix pass resumes the session, and is skipped once the budget is spent"
         return { exitCode: 1, timedOut: false };
       },
     ],
-    { fixPrompt: () => "FIX", reserve: 0 },
+    { fixPrompt: (pass: number) => (pass === 0 ? "FIX" : undefined), reserve: 0 },
   );
   const result = await superviseAgent(spent.supervised);
   assert.deepEqual(result, {
@@ -238,14 +238,14 @@ test("a fix pass stopped at the reserve wraps up; one that fails keeps the first
       },
       async () => done,
     ],
-    { fixPrompt: () => "FIX" },
+    { fixPrompt: (pass: number) => (pass === 0 ? "FIX" : undefined) },
   );
   const result = await superviseAgent(reserve.supervised);
   assert.equal(result.wrappedUp, true);
   assert.equal(result.budget, "reserve");
 
   const failed = supervision([async () => done, async () => ({ exitCode: 1, timedOut: false })], {
-    fixPrompt: () => "FIX",
+    fixPrompt: (pass: number) => (pass === 0 ? "FIX" : undefined),
   });
   assert.deepEqual(await superviseAgent(failed.supervised), { run: done, wrappedUp: false });
   assert.ok(failed.logs.includes("The agent did not finish its fix pass."));
@@ -271,7 +271,7 @@ test("a wrap-up that fails leaves the run as it was; a run stopped by its gatewa
         return { exitCode: null, timedOut: false, stopped: "No worker." };
       },
     ],
-    { stopped: controller.signal, fixPrompt: () => "FIX" },
+    { stopped: controller.signal, fixPrompt: (pass: number) => (pass === 0 ? "FIX" : undefined) },
   );
   assert.deepEqual(await superviseAgent(stopped.supervised), {
     run: { exitCode: null, timedOut: false, stopped: "No worker." },
@@ -289,8 +289,30 @@ test("an agent that ends as the reserve is reached gets no fix pass, and keeps i
         return done;
       },
     ],
-    { fixPrompt: () => "FIX" },
+    { fixPrompt: (pass: number) => (pass === 0 ? "FIX" : undefined) },
   );
   assert.deepEqual(await superviseAgent(supervised), { run: done, wrappedUp: false });
   assert.equal(calls.length, 1, "no fix pass on the reserve");
+});
+
+test("after hooks that fail start fix passes while they fail, up to their attempts", async () => {
+  // The hooks fail after the first session, and pass after the first fix pass.
+  let hookRuns = 0;
+  const failing = () => hookRuns++ === 0;
+  const once = supervision([async () => done, async () => done], {
+    fixPrompt: (pass: number) => (failing() && pass < 2 ? "FIX HOOKS" : undefined),
+  });
+  await superviseAgent(once.supervised);
+  assert.deepEqual(
+    once.calls.map((call) => call.prompt),
+    [once.calls[0]?.prompt, "FIX HOOKS"],
+  );
+  assert.equal(hookRuns, 2, "the hooks ran after each session");
+
+  // Hooks that keep failing stop at their attempts.
+  const always = supervision([async () => done, async () => done, async () => done], {
+    fixPrompt: (pass: number) => (pass < 2 ? "FIX HOOKS" : undefined),
+  });
+  await superviseAgent(always.supervised);
+  assert.equal(always.calls.length, 3, "the session and two fix passes");
 });

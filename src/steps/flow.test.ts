@@ -49,7 +49,9 @@ async function selectStep(platform: FakePlatform): Promise<FakeRuntime> {
 function agentResult(
   files: Record<string, string | null>,
   output: unknown,
-  run: Pick<Manifest, "timedOut" | "wrappedUp" | "budget" | "attachments"> = { timedOut: false },
+  run: Pick<Manifest, "timedOut" | "wrappedUp" | "budget" | "attachments" | "hooks"> = {
+    timedOut: false,
+  },
 ): void {
   const dir = join(workdir, "result");
   rmSync(dir, { recursive: true, force: true });
@@ -2645,10 +2647,15 @@ class Leg {
   }
 
   /** A node that works: its agent's result, then apply and release-pod; release's outputs. */
-  async work(stage: string, files: Record<string, string | null>, output: unknown) {
+  async work(
+    stage: string,
+    files: Record<string, string | null>,
+    output: unknown,
+    run?: Parameters<typeof agentResult>[2],
+  ) {
     const started = await this.start(stage);
     assert.equal(started.outputs.works, "true", `${stage} works`);
-    agentResult(files, output);
+    agentResult(files, output, run);
     // The node's own context, which its start wrote.
     const applied = new FakeRuntime({
       inputs: {
@@ -2874,6 +2881,48 @@ test("a ci check waits for the pull request's checks, then a later run passes it
   const review = await next.work("review", {}, { status: "done", summary: "Looks right." });
   assert.equal(review.released.outputs["goes-on"], "false");
   assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+});
+
+test("the run comment shows an after hook that failed once and passed after the fix pass", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  const leg = new Leg(platform, "34");
+  await leg.select();
+  await leg.idle("plan");
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  await leg.idle("web");
+  await leg.idle("design");
+  const hook = { phase: "after" as const, command: "npm test @alice", timedOut: false };
+  await leg.work(
+    "code",
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+    {
+      timedOut: false,
+      hooks: [
+        { ...hook, exitCode: 1, durationMs: 4000, output: "1 failing\n```\n<img src=x>\n" },
+        { ...hook, exitCode: 0, durationMs: 3000, output: "ok\n" },
+      ],
+    },
+  );
+  const comments = platform.comments.get(issue) ?? [];
+  const run = comments.findLast((comment) => comment.body.includes("Repository commands"))?.body;
+  assert.ok(run, "the code run's comment lists the hooks");
+  assert.match(run, /- After the agent, failed with exit code 1 in 4 s: npm test @\u200balice/);
+  assert.match(run, /- After the agent, passed in 3 s: npm test/);
+  assert.match(run, / {2}````text\n {2}1 failing\n {2}```\n {2}<img src=x>\n {2}````/);
 });
 
 test("a leg stops before a node whose profile has no free seat, and the next run resumes there", async () => {

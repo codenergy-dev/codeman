@@ -25,6 +25,14 @@ import {
 } from "../collect.ts";
 import { decrypt } from "../crypto.ts";
 import { harnesses } from "../harness/index.ts";
+import {
+  beforeHooksSection,
+  type HookPhase,
+  type HookResult,
+  hookPassed,
+  hookResult,
+  parseHooks,
+} from "../hooks.ts";
 import { type AgentAccess, agentAccess } from "../inference/access.ts";
 import { ENGINES } from "../inference/engines.ts";
 import { inferenceChoice } from "../inference/index.ts";
@@ -56,10 +64,12 @@ import { agentRules, readRules } from "../rules.ts";
 import {
   AGENT_HOME,
   type AgentRun,
+  type CommandRun,
   copyToAgent,
   createAgentUser,
   installForAgent,
   runAsAgent,
+  runCommandAsAgent,
   sealAgentSandbox,
   writeAsAgent,
 } from "../sandbox.ts";
@@ -69,9 +79,34 @@ import { oneLine } from "../text.ts";
 import { Watch } from "../watch.ts";
 import { GENERIC_TOOL } from "../webdocs.ts";
 import { readTask, resultDir, workdir } from "./common.ts";
-import { type Supervised, superviseAgent } from "./supervise.ts";
+import { FIX_MS, type Supervised, superviseAgent } from "./supervise.ts";
 
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
+
+/** A hook needs at least this much of the agent's time left to start. */
+const MIN_HOOK_MS = 30_000;
+
+/** The node's hooks, from the agent step's inputs (docs/tasks/checks-and-hooks.md). */
+export function hookSettings(runtime: Services["runtime"]): {
+  before: string[];
+  after: string[];
+  afterAttempts: number;
+  ms: number;
+} {
+  const number = (name: string, fallback: number, most: number) => {
+    const value = Number(runtime.input(name) || fallback);
+    if (!Number.isInteger(value) || value < 0 || value > most) {
+      throw new Error(`Input ${name} must be a whole number from 0 to ${most}.`);
+    }
+    return value;
+  };
+  return {
+    before: parseHooks(runtime.input("before")),
+    after: parseHooks(runtime.input("after")),
+    afterAttempts: number("after-attempts", 2, 5),
+    ms: Math.max(1, number("hook-minutes", 10, 60)) * 60_000,
+  };
+}
 
 /**
  * Runs the harness on a copy of the checkout, as an unprivileged user, and collects what it
@@ -146,14 +181,41 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
         }
       : task;
   // The agent's time ends here, which its prompt gives in UTC: the harness starts moments later.
+  // The repository's hooks run within it, so the job keeps its timeout.
   const deadline = Date.now() + minutes * 60_000;
   const clock = { minutes, deadline: new Date(deadline) };
-  const prompt =
+  const hooks = hookSettings(runtime);
+  const hookResults: HookResult[] = [];
+  const runHooks = async (phase: HookPhase, commands: readonly string[]) => {
+    const runs: CommandRun[] = [];
+    for (const command of commands) {
+      const limit = Math.min(hooks.ms, deadline - Date.now() - FIX_MS);
+      if (limit < MIN_HOOK_MS) {
+        runtime.warning(`No time is left for the ${phase} hook \`${oneLine(command)}\`.`);
+        break;
+      }
+      runtime.startGroup(`Run the ${phase} hook, as the agent, in its jail: ${oneLine(command)}`);
+      try {
+        const run = await runCommandAsAgent(command, worktree, limit, runtime);
+        runs.push(run);
+        hookResults.push(hookResult(phase, run));
+        runtime.info(
+          `The ${phase} hook ${hookPassed(run) ? "passed" : run.timedOut ? "reached its time limit" : `exited with code ${run.exitCode}`}.`,
+        );
+      } finally {
+        runtime.endGroup();
+      }
+    }
+    return runs;
+  };
+  const before = await runHooks("before", hooks.before);
+  const framed =
     told.action === "implement"
       ? stagePrompt(told, minutes, conventions, clock.deadline)
       : told.action === "route"
         ? routePrompt(told, conventions, clock)
         : planPrompt(told, conventions, clock);
+  const prompt = before.length > 0 ? `${framed}\n\n${beforeHooksSection(before)}\n` : framed;
   writeAsAgent(`${worktree}/${TASK_FILE}`, prompt);
   if (task.action === "implement" && task.stage === "web") {
     writeAsAgent(`${worktree}/${WEB_TOOL_PATH}`, readFileSync(GENERIC_TOOL, "utf8"));
@@ -210,7 +272,16 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
       minutes,
       wrapUpMinutes,
       stopped: access.stopped,
-      fixPrompt: () => {
+      fixPrompt: async (pass) => {
+        // The after hooks run after each session with time left; their failures go back to the
+        // agent up to `after-attempts` times. The output and the changes get one pass, the first.
+        const after = hooks.after.length > 0 ? await runHooks("after", hooks.after) : [];
+        const failed = pass < hooks.afterAttempts ? after.filter((run) => !hookPassed(run)) : [];
+        if (pass > 0) {
+          if (failed.length === 0) return undefined;
+          runtime.info(`Asking the agent to fix what the after hooks found (pass ${pass + 1}).`);
+          return fixPrompt([], { dropped: [] }, failed);
+        }
         const name =
           task.action === "implement"
             ? (task.stage ?? "code")
@@ -234,7 +305,12 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
         const changes: DroppedChanges = baseline
           ? liveDroppedChanges(runtime, task, conventions, worktree, excluded)
           : { dropped: [] };
-        if (problems.length === 0 && changes.dropped.length === 0 && !changes.error) {
+        if (
+          problems.length === 0 &&
+          changes.dropped.length === 0 &&
+          !changes.error &&
+          failed.length === 0
+        ) {
           return undefined;
         }
         runtime.info("Asking the agent to fix its work:");
@@ -243,7 +319,8 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
         for (const { path, reason } of changes.dropped) {
           runtime.info(`  Dropped ${oneLine(path)}: ${dropReasonText(reason)}.`);
         }
-        return fixPrompt(problems, changes);
+        for (const run of failed) runtime.info(`  The after hook failed: ${oneLine(run.command)}`);
+        return fixPrompt(problems, changes, failed);
       },
       prompts: {
         notice: (alarm) =>
@@ -302,6 +379,7 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
     durationMs,
     changes,
     ...(missing.length > 0 ? { attachments: missing } : {}),
+    ...(hookResults.length > 0 ? { hooks: hookResults } : {}),
   };
   writeFileSync(join(out, "manifest.json"), JSON.stringify(manifest, null, 2));
 

@@ -140,6 +140,15 @@ export const ptBR: Messages = {
     )[state] ?? `a etapa com o rótulo \`codeman:${state}\`.`,
   report: "Relatório",
   problems: "Problemas",
+  hooksHeading: "Comandos do repositório",
+  hookResult: (phase, outcome, exitCode, seconds) =>
+    `${phase === "before" ? "Antes" : "Depois"} do agente, ${
+      outcome === "passed"
+        ? "passou"
+        : outcome === "timed-out"
+          ? "atingiu o limite de tempo"
+          : `falhou com código de saída ${exitCode ?? "nenhum"}`
+    } em ${seconds} s`,
   costHeading: "Custo",
   runFooter: (model, spent, runUrl) =>
     `<sub>${[model ? `Modelo: \`${model}\`` : "", spent ?? "", `[Rodada](${runUrl})`].filter(Boolean).join(" · ")}</sub>`,

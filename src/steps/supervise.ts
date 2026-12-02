@@ -27,8 +27,11 @@ export interface Supervision {
   wrapUpMinutes: number;
   /** Aborted when the run stops before the agent ends, as a Serverless run with no worker. */
   stopped?: AbortSignal | undefined;
-  /** The fix pass's prompt, when Codeman would reject or drop some of the agent's work. */
-  fixPrompt(): string | undefined;
+  /**
+   * The prompt of fix pass `pass` (0 for the first), when Codeman would reject or drop some of the
+   * agent's work, or the repository's `after` hooks fail; undefined to end. It may run the hooks.
+   */
+  fixPrompt(pass: number): string | undefined | Promise<string | undefined>;
   prompts: {
     notice(alarm: Extract<Alarm, { kind: "notice" }>): string;
     wrapUp(wrapUp: WrapUp): string;
@@ -55,7 +58,8 @@ export interface Supervised {
  *
  * 1. the notice, once 80% of the time or of the budget is used: the agent is interrupted and its
  *    session resumed with it;
- * 2. the fix pass, when the agent ended with time and budget left;
+ * 2. the fix passes, when the agent ended with time and budget left, while its output, its
+ *    changes or the repository's `after` hooks have problems;
  * 3. the wrap-up, when its time ran out or its spend reached the budget reserve: in its own
  *    session when the harness resumes one, else in a new one.
  */
@@ -91,19 +95,24 @@ export async function superviseAgent(s: Supervision): Promise<Supervised> {
     if (await s.watch.refused()) {
       budget = "spent";
       s.log.warning("The run's budget is spent: its provider refuses its requests. No fix pass.");
-    } else if (left() >= FIX_MS && !reserved) {
-      // Once, while time is left: an output Codeman would reject or cut, and the changes it would
-      // drop, go back to the agent.
-      const prompt = s.fixPrompt();
-      if (prompt) {
+    } else if (!reserved) {
+      // While time is left: an output Codeman would reject or cut, the changes it would drop, and
+      // the after hooks that fail go back to the agent, as long as `fixPrompt` gives a prompt.
+      for (let pass = 0; left() >= FIX_MS; pass++) {
+        const prompt = await s.fixPrompt(pass);
+        if (!prompt) break;
         const fix = await watched(s, prompt, true, left);
         if (fix.wrapUp) {
           reason = "budget";
           spent = fix.wrapUp.spent.spent / fix.wrapUp.spent.limit;
-        } else if (fix.run.exitCode === 0 && !fix.run.timedOut) {
-          // A fix can only help: one that fails leaves the first outcome, and apply validates both.
-          run = fix.run;
-        } else s.log.warning("The agent did not finish its fix pass.");
+          break;
+        }
+        if (fix.run.exitCode !== 0 || fix.run.timedOut) {
+          // A fix can only help: one that fails leaves the outcome before it, and apply validates.
+          s.log.warning("The agent did not finish its fix pass.");
+          break;
+        }
+        run = fix.run;
       }
     }
   }

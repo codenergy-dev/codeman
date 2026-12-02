@@ -55,6 +55,37 @@ on:
         type: string
         required: false
         default: ""
+      # Whether the node works in this run, as GitHub evaluates it, such as
+      # ${{ fromJSON(needs.merge-check.outputs.result).conflicts }}: false, 0, null or an empty value
+      # make it idle, and skip it when it is due, so the next node of its leg is due. select refuses
+      # it on a node that lists an entry.
+      when:
+        type: string
+        required: false
+        default: "true"
+      # The repository's commands to run before the agent's first session, one per line. They run
+      # in the agent's jail, as the agent, with its environment, in its working copy; their output
+      # goes into its task file, as untrusted text.
+      before:
+        type: string
+        required: false
+        default: ""
+      # The repository's commands that check the agent's work, one per line, run as the before
+      # hooks after each of its sessions that ends with time left. A failure goes back to the
+      # agent through the fix pass, up to after-attempts times.
+      after:
+        type: string
+        required: false
+        default: ""
+      after-attempts:
+        type: number
+        required: false
+        default: 2
+      # Each hook's time limit, in minutes, taken from the agent's own minutes.
+      hook-minutes:
+        type: number
+        required: false
+        default: 10
     # The secrets these jobs use, each in the jobs that used it before parallel tasks. Unset
     # ones are empty, and the step that needs one says so. The caller passes them by name: a
     # repository of another organization cannot pass them with `secrets: inherit`.
@@ -164,6 +195,7 @@ jobs:
           task: ${{ fromJSON(inputs.task).number }}
           stage: ${{ inputs.stage }}
           task-entry: ${{ inputs.task }}
+          when: ${{ inputs.when }}
           github-token: ${{ steps.app-token.outputs.token }}
           app-slug: ${{ steps.app-token.outputs.app-slug }}
           firebase-project: ${{ vars.CODEMAN_FIREBASE_PROJECT }}
@@ -391,6 +423,10 @@ jobs:
           template-version: ${{ fromJSON(inputs.task).template-version }}
           task: ${{ fromJSON(inputs.task).number }}
           setup-action: ${{ inputs.setup }}
+          before: ${{ inputs.before }}
+          after: ${{ inputs.after }}
+          after-attempts: ${{ inputs.after-attempts }}
+          hook-minutes: ${{ inputs.hook-minutes }}
           github-token: ${{ github.token }}
           encrypted-key: ${{ needs.open-key.outputs.encrypted-key }}
           encryption-secret: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}

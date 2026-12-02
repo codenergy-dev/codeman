@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { ATTACHMENTS_DIR } from "./attachments.ts";
+import { afterHooksSection } from "./hooks.ts";
 import { languageName, taskLanguage } from "./i18n/index.ts";
 import {
   type Contract,
@@ -21,6 +22,7 @@ import type { Conventions } from "./platform/conventions.ts";
 import { type DropReason, defaultIgnore, ignoredPaths } from "./policy.ts";
 import { handoffOf, nextDecisionId, routeOf } from "./record.ts";
 import { RESULTS_DIR } from "./results.ts";
+import type { CommandRun } from "./sandbox.ts";
 import { TEMP_DIRS } from "./sandbox.ts";
 import { isStage, type Stage } from "./stages.ts";
 import type { RouteTrigger, TaskContext } from "./tasks.ts";
@@ -87,8 +89,10 @@ export function dropReasonText(reason: DropReason): string {
 export function fixPrompt(
   problems: readonly string[],
   changes: DroppedChanges = { dropped: [] },
+  failedHooks: readonly CommandRun[] = [],
 ): string {
   const sections: string[] = [FIX_OPENING];
+  if (failedHooks.length > 0) sections.push(afterHooksSection(failedHooks));
   if (problems.length > 0) {
     sections.push(`Codeman cannot use ${OUTPUT_FILE} as it is:
 
@@ -118,7 +122,11 @@ ${listed.join("\n")}
 For each one: if the work belongs to the task, move the work to a path Codeman commits; otherwise undo it, with \`git checkout -- <path>\`, or by deleting a file you added. When neither works, as for a workflow file under protected paths, leave it, and say in \`${OUTPUT_FILE}\` what a maintainer must do. Then correct the summary in \`${OUTPUT_FILE}\`, the plan's progress notes and any doc that mentions it: none may claim a change that will not be committed.`);
   }
   sections.push(
-    dropped.length > 0 || error ? "Do not carry on the task otherwise." : "Change no other file.",
+    failedHooks.length > 0
+      ? "Change only what these problems need."
+      : dropped.length > 0 || error
+        ? "Do not carry on the task otherwise."
+        : "Change no other file.",
   );
   return sections.join("\n\n");
 }

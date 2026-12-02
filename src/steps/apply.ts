@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { RELEASES_DOCS_URL, refusedReference } from "../attachments.ts";
 import { MIN_RUN_BUDGET, runLimit } from "../budget.ts";
 import type { Change } from "../collect.ts";
+import { type HookResult, hookResultsOf } from "../hooks.ts";
 import {
   type BranchMoved,
   type Messages,
@@ -1424,6 +1425,7 @@ async function finish(
         instructions: node ? task.flow.stages?.[node]?.source : undefined,
         report: view.report,
         errors,
+        hooks: hookResultsOfRun(io),
         cost: spent,
         spend,
       }),
@@ -1546,6 +1548,12 @@ function readJson(file: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** The repository's hooks that ran around the agent, from its manifest, if it has one. */
+function hookResultsOfRun(io: Io): HookResult[] {
+  const manifest = readJson(join(io.resultDir, "manifest.json"));
+  return isManifest(manifest) ? hookResultsOf(manifest.hooks) : [];
 }
 
 /** The attachments the agent did not get whole, from the agent job's manifest, if it has one. */

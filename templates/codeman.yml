@@ -52,6 +52,9 @@ permissions:
   pull-requests: read
   # select and the key jobs record runs in Codeman's backend.
   id-token: write
+  # A ci check node reads the pull request's check runs and commit statuses.
+  checks: read
+  statuses: read
 
 jobs:
   # Forwards reviews to the default branch's workflow, picks the tasks and wakes the pool's other
