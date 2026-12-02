@@ -1,7 +1,14 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { StageStatus } from "./output.ts";
-import { type BuiltInStage, isStage, type Stage, stageState } from "./stages.ts";
+import {
+  type BuiltInStage,
+  isPackagedStage,
+  isStage,
+  type PackagedStage,
+  type Stage,
+  stageState,
+} from "./stages.ts";
 import { isBuiltInState } from "./state.ts";
 import { parseYaml, type YamlEntry, type YamlNode } from "./yaml.ts";
 
@@ -404,17 +411,17 @@ function outputSpec(node: YamlNode): OutputSpec | string {
 }
 
 /** The built-in stage's file, as Codeman publishes it. */
-export function builtInPath(name: BuiltInStage): string {
+export function builtInPath(name: BuiltInStage | PackagedStage): string {
   return `stages/${name}.md`;
 }
 
-const builtIns = new Map<BuiltInStage, StageInstructions>();
+const builtIns = new Map<BuiltInStage | PackagedStage, StageInstructions>();
 
 /**
  * A built-in stage's instructions, read once from the action's checkout. A built-in that breaks
  * the wiring its name has fails loudly: it is Codeman's own bug.
  */
-export function builtInStage(name: BuiltInStage): StageInstructions {
+export function builtInStage(name: BuiltInStage | PackagedStage): StageInstructions {
   const known = builtIns.get(name);
   if (known) return known;
   const path = builtInPath(name);
@@ -440,8 +447,16 @@ export function builtInStage(name: BuiltInStage): StageInstructions {
 }
 
 /** What a built-in's contract must say for Codeman's machinery to work, if it does not. */
-function wiringProblem(name: BuiltInStage, contract: Contract): string | undefined {
+function wiringProblem(name: BuiltInStage | PackagedStage, contract: Contract): string | undefined {
   if (contract.label !== `codeman:${stageState(name)}`) return "its label is not its state's.";
+  if (isPackagedStage(name)) {
+    if (contract.routed) return "a stage of no default pipeline is not routed.";
+    if (!commits(contract)) return "it commits its work.";
+    return REQUIRED_STATUSES.some((status) => !contract.statuses.includes(status)) ||
+      contract.statuses.includes("changes")
+      ? `its statuses must include ${REQUIRED_STATUSES.join(", ")}, and not changes.`
+      : undefined;
+  }
   if (name === "plan" && contract.changes.kind !== "plan") return "the plan changes only the plan.";
   if ((name === "route" || name === "review") && contract.changes.kind !== "none") {
     return "its changes are discarded: `changes: none`.";
@@ -469,7 +484,7 @@ export function instructionsOf(
 ): StageInstructions {
   const found = flow?.stages?.[stage];
   if (found) return found;
-  if (isStage(stage)) return builtInStage(stage);
+  if (isStage(stage) || isPackagedStage(stage)) return builtInStage(stage);
   throw new Error(`The pipeline has no instructions for the ${stage} stage.`);
 }
 
@@ -513,7 +528,7 @@ export function stageFromFile(
   let contract: Contract;
   let text = body;
   let extended: InstructionsSource["extends"];
-  if (isStage(name)) {
+  if (isStage(name) || isPackagedStage(name)) {
     const base = builtInStage(name);
     if (front.extends) {
       if (front.extends.name !== name) {
@@ -636,7 +651,7 @@ export function stageFromFile(
 
 /** A built-in stage, narrowed by its node's `changes`. */
 export function narrowedBuiltIn(
-  name: BuiltInStage,
+  name: BuiltInStage | PackagedStage,
   nodeChanges: { value: ChangeScope; at: string },
 ): Checked<StageInstructions> {
   const base = builtInStage(name);
@@ -723,6 +738,8 @@ export interface NodeInstructions {
   instructions?: { value: string; at: string } | undefined;
   /** Its `with.changes`, if it has one. */
   changes?: { value: string; at: string } | undefined;
+  /** Where its `with.after` hooks are, if it has some. */
+  after?: string | undefined;
 }
 
 /** How `resolveStages` reads the files it needs. */
@@ -821,7 +838,7 @@ export async function resolveStages(
     }
     let resolved: Checked<StageInstructions>;
     if (read) resolved = stageFromFile(node.stage, read, changes);
-    else if (isStage(node.stage)) {
+    else if (isStage(node.stage) || isPackagedStage(node.stage)) {
       resolved = changes
         ? narrowedBuiltIn(node.stage, changes)
         : { ok: true, value: builtInStage(node.stage) };

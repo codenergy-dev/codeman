@@ -16,6 +16,22 @@ export type RoutedStage = (typeof ROUTED_STAGES)[number];
 export const STAGES = ["plan", "route", ...ROUTED_STAGES] as const;
 export type BuiltInStage = (typeof STAGES)[number];
 
+/**
+ * The stages Codeman publishes besides those of the default pipeline: a pipeline places them, and
+ * Codeman reads their instructions from `stages/<name>.md` when the repository has none of its own.
+ * They are custom stages otherwise: their labels are their own, and they are not routed.
+ */
+export const PACKAGED_STAGES = ["resolve-conflicts"] as const;
+export type PackagedStage = (typeof PACKAGED_STAGES)[number];
+
+/** The stage whose agent resolves the default branch's merge into the task branch. */
+export const MERGE_STAGE: PackagedStage = "resolve-conflicts";
+
+/** Whether a name is one of the stages Codeman publishes besides the default pipeline's. */
+export function isPackagedStage(value: unknown): value is PackagedStage {
+  return typeof value === "string" && (PACKAGED_STAGES as readonly string[]).includes(value);
+}
+
 /** A stage of the pipeline: a built-in one, or one of the repository's own, by its name. */
 export type Stage = string;
 
