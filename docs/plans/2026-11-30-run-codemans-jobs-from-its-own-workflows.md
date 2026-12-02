@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-11-30T13:40:00-03:00
-updated_at: 2026-11-30T16:30:00-03:00
+updated_at: 2026-12-02T17:58:00-03:00
 commit: 2b99de7
 ---
 
@@ -85,11 +85,12 @@ The templates show both, commented out.
 4. **Thin templates.** `templates/codeman.yml` and `codeman-task.yml`, template version 6, `select`'s new task fields, `CODEMAN_COMMIT_SHA` gone from the code. Done when `npm test`, `npm run lint` and `npm run typecheck` pass, and `dist/` is rebuilt.
 5. **e2e.** The simulator, the world, the fake Google and the act driver run the new structure; their unit tests cover remote and nested calls, the `job` context and the condition. Done when `npm test` passes and the plan-only happy path passes locally.
    - 2026-11-30: `npm test` passes. The local run of `happy-path/openrouter-plan-only` did not start: twice, building the runner's image waited for Docker Hub's metadata until stopped, before any scenario ran. The suite on GitHub Actions is the remaining check of this step.
+   - 2026-12-02: the first suite on GitHub Actions failed 26 scenarios, all on their chain's `max-runs`. A run for the App's own label or comment skips every job of `select.yml`, and a call whose jobs all skipped concludes success, so the engine counted it. Since `143dd38`, a run counts only when a job in it ran: `happy-path/openrouter-to-done` and `failures/agent-exit` then passed locally, and the whole suite passed on GitHub Actions.
 6. **Answers 9 and 10.** The setup hook and the `runner` input, with the change policy's protection, `check-runner`, their tests (`src/policy.test.ts`, `src/steps/runner.test.ts`, `src/prompt.test.ts`, `src/templates.test.ts`) and docs. Done when `npm test` and the linter pass.
 7. **Docs.** Runs and jobs, secrets, risks, setup, backend maintenance, upgrading (version 6), the development guide, the e2e docs, the glossary, the README and every other page that names `CODEMAN_COMMIT_SHA`. Done when no page names the variable but the upgrade entries, the risk that says it is gone, and older plans.
 8. **Complete.** Set this plan `completed`, once the e2e suite passed on GitHub Actions (step 5).
 
-Steps 1 to 4, 6 and 7 are done (`5e73d25`, `4bfb317`, `23ab2db`).
+All steps are done (`5e73d25`, `4bfb317`, `23ab2db`, `143dd38`).
 
 ## Out of scope
 
