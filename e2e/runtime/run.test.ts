@@ -17,11 +17,12 @@ import type { JobFault } from "./faults.ts";
 import { FaultingExecutor } from "./faults.ts";
 import { RemoteGitHub } from "./github.ts";
 import { Timeline } from "./report.ts";
-import { ScenarioFailure, ScenarioRun } from "./run.ts";
+import { ScenarioFailure, ScenarioRun, worked } from "./run.ts";
 import { parseScenario, SCENARIOS_ROOT } from "./scenario/load.ts";
 import type { Scenario } from "./scenario/schema.ts";
 import { type Handler, RecordingExecutor } from "./simulator/executor.ts";
 import { writeOutputs } from "./simulator/files.ts";
+import type { JobResult, RunResult } from "./simulator/simulator.ts";
 import { Simulator } from "./simulator/simulator.ts";
 import { buildWorld, CODEMAN } from "./world.ts";
 
@@ -432,4 +433,16 @@ test("a cancelled job fault cancels its run before the job's Codeman step", { sk
     0,
   );
   assert.equal(recording.commands.filter((one) => one.job.endsWith("/ Next run")).length, 0);
+});
+
+test("a run counts toward max-runs only when a job in it ran", () => {
+  const job = (result: JobResult["result"]) => ({ result }) as JobResult;
+  const run = (conclusion: RunResult["conclusion"], jobs: JobResult[]) =>
+    ({ conclusion, jobs }) as RunResult;
+  // A call to select.yml whose jobs all skipped passes, as on GitHub, but did no work.
+  assert.equal(worked(run("success", [job("skipped"), job("skipped")])), false);
+  assert.equal(worked(run("skipped", [])), false);
+  assert.equal(worked(run("success", [job("skipped"), job("success")])), true);
+  assert.equal(worked(run("failure", [job("skipped"), job("failure")])), true);
+  assert.equal(worked(run("startup_failure", [])), true);
 });
