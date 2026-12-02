@@ -62,6 +62,41 @@ jobs:
       entry: decisions fix changes
     secrets: *codeman
 
+  # A check without an LLM: whether the task branch merges into the default branch, and which
+  # paths conflict. It reads through GitHub's API and runs git merge-tree, which runs none of the
+  # repository's code. To resolve conflicts early, uncomment it and resolve-conflicts below, and
+  # make web need resolve-conflicts. Other checks wait for the pull request's CI (check: ci), or
+  # run a command of the repository in the agent's jail (check: run, run: npm test). Their
+  # outputs feed the `when` of the nodes after them. See docs/tasks/checks-and-hooks.md.
+  # merge-check:
+  #   needs: route
+  #   uses: codenergy-dev/codeman/.github/workflows/check.yml@<codeman-commit-sha>
+  #   # What a check's jobs ask for: the claim's OIDC token, read access to the branches, the pull
+  #   # request and its checks, and actions: write to start the next run.
+  #   permissions:
+  #     contents: read
+  #     actions: write
+  #     pull-requests: read
+  #     checks: read
+  #     statuses: read
+  #     id-token: write
+  #   with:
+  #     task: ${{ inputs.task }}
+  #     check: merge
+
+  # Merges the default branch into the task branch and resolves the conflicts: it works only when
+  # the merge check found some, and is skipped otherwise, as its `when` says. Codeman commits the
+  # merge with both parents.
+  # resolve-conflicts:
+  #   needs: merge-check
+  #   uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+  #   permissions: *permissions
+  #   with:
+  #     task: ${{ inputs.task }}
+  #     stage: resolve-conflicts
+  #     when: ${{ fromJSON(needs.merge-check.outputs.result).conflicts }}
+  #   secrets: *codeman
+
   # Records the documentation of the third-party services the task relies on, in docs/web/.
   web:
     needs: route
@@ -107,6 +142,15 @@ jobs:
       # docs/tasks/stage-instructions.md. Any node takes them.
       # instructions: organization-a/repository-a/stages/code.md@<full commit SHA>
       # changes: src/** test/**
+      # The repository's commands around the agent, one per line, run in its jail, as the agent:
+      # `before` ones before its first session, whose output it reads; `after` ones after each
+      # session, whose failures go back to it through the fix pass, up to after-attempts times.
+      # See docs/tasks/checks-and-hooks.md. Any node takes before; nodes that commit, after.
+      # before: npm ci
+      # after: |
+      #   npm run lint
+      #   npm test
+      # after-attempts: 2
     secrets: *codeman
 
   # Adds integration and end-to-end tests, and runs every check the repository has.

@@ -90,8 +90,16 @@ export function fixPrompt(
   problems: readonly string[],
   changes: DroppedChanges = { dropped: [] },
   failedHooks: readonly CommandRun[] = [],
+  markers: readonly string[] = [],
 ): string {
   const sections: string[] = [FIX_OPENING];
+  if (markers.length > 0) {
+    sections.push(`Conflict markers remain in these paths, so Codeman cannot commit the merge:
+
+${markers.map((path) => `- \`${path.replace(/[\r\n`]+/g, " ")}\``).join("\n")}
+
+Resolve each conflict, and remove every line of its markers.`);
+  }
   if (failedHooks.length > 0) sections.push(afterHooksSection(failedHooks));
   if (problems.length > 0) {
     sections.push(`Codeman cannot use ${OUTPUT_FILE} as it is:
@@ -122,7 +130,7 @@ ${listed.join("\n")}
 For each one: if the work belongs to the task, move the work to a path Codeman commits; otherwise undo it, with \`git checkout -- <path>\`, or by deleting a file you added. When neither works, as for a workflow file under protected paths, leave it, and say in \`${OUTPUT_FILE}\` what a maintainer must do. Then correct the summary in \`${OUTPUT_FILE}\`, the plan's progress notes and any doc that mentions it: none may claim a change that will not be committed.`);
   }
   sections.push(
-    failedHooks.length > 0
+    failedHooks.length > 0 || markers.length > 0
       ? "Change only what these problems need."
       : dropped.length > 0 || error
         ? "Do not carry on the task otherwise."

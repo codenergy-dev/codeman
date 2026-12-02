@@ -7,6 +7,7 @@ import { gzipSync } from "node:zlib";
 import { claimsOf, endClaim } from "../claims.ts";
 import type { Change, Manifest } from "../collect.ts";
 import { GITHUB } from "../platform/github/conventions.ts";
+import { stagePolicy } from "../policy.ts";
 import { routePrompt, stagePrompt } from "../prompt.ts";
 import { decodeStatus, encodeStatus, handoffOf, isStatusComment, routeOf } from "../record.ts";
 import { parseSettings, servedCounts } from "../settings.ts";
@@ -15,6 +16,7 @@ import { isRunComment } from "../status.ts";
 import { MemoryStore } from "../store/memory.ts";
 import {
   FAKE_CODEMAN_COMMIT,
+  FAKE_CONVENTIONS,
   FakeCi,
   FakePlatform,
   fakeServices,
@@ -22,7 +24,7 @@ import {
 } from "../testing/fake-platform.ts";
 import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { exampleSettings } from "../testing/settings-example.ts";
-import { apply } from "./apply.ts";
+import { apply, checkMerge } from "./apply.ts";
 import { check, checkStart, checkStop } from "./check.ts";
 import { readTask } from "./common.ts";
 import { release } from "./keys.ts";
@@ -49,7 +51,7 @@ async function selectStep(platform: FakePlatform): Promise<FakeRuntime> {
 function agentResult(
   files: Record<string, string | null>,
   output: unknown,
-  run: Pick<Manifest, "timedOut" | "wrappedUp" | "budget" | "attachments" | "hooks"> = {
+  run: Pick<Manifest, "timedOut" | "wrappedUp" | "budget" | "attachments" | "hooks" | "merge"> = {
     timedOut: false,
   },
 ): void {
@@ -2718,6 +2720,8 @@ class Leg {
         ...inputs,
       },
       runId: this.runId,
+      // No checkout: git lists no paths.
+      workspace: workdir,
     });
     await check(services(checked));
     const status = checked.outputs.status ?? "";
@@ -2923,6 +2927,155 @@ test("the run comment shows an after hook that failed once and passed after the 
   assert.match(run, /- After the agent, failed with exit code 1 in 4 s: npm test @\u200balice/);
   assert.match(run, /- After the agent, passed in 3 s: npm test/);
   assert.match(run, / {2}````text\n {2}1 failing\n {2}```\n {2}<img src=x>\n {2}````/);
+});
+
+/** The default pipeline with its merge check and resolve-conflicts node uncommented. */
+const WITH_MERGE_CHECK = (text: string) =>
+  text
+    .replace(/\n {2}# merge-check:[\s\S]*?\n {2}# {3}secrets: \*codeman\n/, (block) =>
+      block.replace(/\n {2}# ((?:merge-check|resolve-conflicts):| {2})/g, "\n  $1"),
+    )
+    .replace("  web:\n    needs: route\n", "  web:\n    needs: resolve-conflicts\n");
+
+test("a merge check that finds conflicts sends the task to resolve-conflicts, which commits a merge", async () => {
+  const platform = new FakePlatform({
+    ...pipelineWith(WITH_MERGE_CHECK),
+    ".codeman/settings.yml": "model: a/b\n",
+    "src/limit.ts": "export const limit = 1;\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  const leg = new Leg(platform, "35");
+  const selected = await leg.select();
+  assert.equal(selected.outputs.action, "route", selected.logged("error").join("\n"));
+  await leg.idle("plan");
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Raise the limit." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  // Meanwhile the default branch moved, and the pull request conflicts with it.
+  const main = await platform.commit({
+    branch: "main",
+    baseSha: platform.branches.get("main") ?? "",
+    createBranch: false,
+    changes: [
+      { path: "src/limit.ts", content: Buffer.from("export const limit = 5;\n") },
+      { path: "README.md", content: Buffer.from("# Limits\n") },
+    ],
+    message: "Raise the limit on main",
+  });
+  const pullRequest = await platform.openChangeRequest({
+    head: branch,
+    base: "main",
+    title: "Raise the limit",
+    body: "",
+    draft: true,
+  });
+  platform.mergeability.set(pullRequest, false);
+  const found = await leg.check("merge");
+  assert.equal(found.status, "failed");
+  assert.deepEqual([found.result.conflicts, found.result.source], [true, "pull-request"]);
+
+  // resolve-conflicts works, as its `when` holds: the agent job's manifest records the merge.
+  const head = platform.branches.get(branch) ?? "";
+  const merge = {
+    base: head,
+    parent: main,
+    conflicts: ["src/limit.ts"],
+    merged: ["src/limit.ts", "README.md"],
+    fromDefault: ["README.md"],
+    markers: [],
+  };
+  const resolved = await leg.work(
+    "resolve-conflicts",
+    { "src/limit.ts": "export const limit = 10;\n", "README.md": "# Limits\n" },
+    { status: "done", summary: "Kept the task's limit.", commitMessage: "Merge main" },
+    { timedOut: false, merge },
+  );
+  assert.equal(resolved.released.outputs["goes-on"], "true");
+  const merged = platform.commits.get(platform.branches.get(branch) ?? "");
+  assert.deepEqual([merged?.parent, merged?.mergeParent], [head, main]);
+  assert.equal(platform.file(branch, "README.md"), "# Limits\n");
+  assert.equal(await platform.contains(branch, main), true);
+  await leg.idle("web");
+  await leg.idle("design");
+  assert.equal((await leg.start("code")).outputs.works, "true", "code is due next");
+  assert.ok(issue);
+});
+
+test("a merge that keeps conflict markers, or whose parent is not the default branch's, is refused", async () => {
+  const io = { repo: new FakePlatform(), conventions: FAKE_CONVENTIONS };
+  const base = io.repo.branches.get("main") ?? "";
+  const manifest: Manifest = {
+    version: 1,
+    harness: "test",
+    exitCode: 0,
+    timedOut: false,
+    changes: [{ path: "a.txt", status: "modified", type: "file", mode: "100644" }],
+    merge: {
+      base,
+      parent: base,
+      conflicts: ["a.txt"],
+      merged: ["a.txt"],
+      fromDefault: [],
+      markers: ["a.txt"],
+    },
+  };
+  const policy = stagePolicy(
+    {
+      ignore: null,
+      planPath: "docs/plans/x.md",
+      settings: { "max-files": 100, "max-file-bytes": 1e6 },
+    },
+    "resolve-conflicts",
+    FAKE_CONVENTIONS.workflows,
+  );
+  const task = { baseSha: base, defaultBranch: "main" };
+  const markers = await checkMerge(io, task, manifest, policy);
+  assert.match(!markers.ok ? markers.error : "", /Conflict markers remain in `a\.txt`/);
+  const stranger = await checkMerge(
+    io,
+    task,
+    { ...manifest, merge: { ...manifest.merge!, markers: [], parent: "f".repeat(40) } },
+    policy,
+  );
+  assert.match(!stranger.ok ? stranger.error : "", /is not a commit of the default branch/);
+  const workflow = await checkMerge(
+    io,
+    task,
+    {
+      ...manifest,
+      changes: [
+        {
+          path: `${FAKE_CONVENTIONS.workflows.dir}ci.yml`,
+          status: "added",
+          type: "file",
+          mode: "100644",
+        },
+      ],
+      merge: { ...manifest.merge!, markers: [] },
+    },
+    policy,
+  );
+  assert.match(
+    !workflow.ok ? workflow.error : "",
+    /needs a permission Codeman's apply job does not hold/,
+  );
+  const ok = await checkMerge(
+    io,
+    task,
+    { ...manifest, merge: { ...manifest.merge!, markers: [] } },
+    policy,
+  );
+  assert.ok(ok.ok);
 });
 
 test("a leg stops before a node whose profile has no free seat, and the next run resumes there", async () => {

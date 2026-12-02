@@ -99,8 +99,8 @@ const checks: Record<CheckKind, (services: Services, head: string) => Promise<Ch
 
 /**
  * Whether the task branch merges into the default branch: the pull request's mergeability when
- * GitHub knows it and it is clean; else `git merge-tree` on the checkout, which also lists the
- * paths, and runs no program the repository names.
+ * GitHub knows it, with the paths `git merge-tree` lists when it conflicts; else `git merge-tree`
+ * on the checkout, which runs no program the repository names.
  */
 async function mergeCheck(services: Services, head: string): Promise<CheckOutcome> {
   const { runtime } = services;
@@ -117,6 +117,14 @@ async function mergeCheck(services: Services, head: string): Promise<CheckOutcom
       return {
         status: "passed",
         result: { conflicts: false, paths: [], source: "pull-request", base, head },
+      };
+    }
+    if (mergeable === false) {
+      // GitHub's answer stands; git lists the paths when it can.
+      const paths = mergeTree(runtime.workspace(), head, base)?.paths ?? [];
+      return {
+        status: "failed",
+        result: { conflicts: true, paths, source: "pull-request", base, head },
       };
     }
   }
