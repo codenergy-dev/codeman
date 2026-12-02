@@ -23990,7 +23990,7 @@ function ledgerMonth(date) {
   return date.toISOString().slice(0, 7);
 }
 function isLedgerRunId(text2) {
-  return /^\d+-\d+-(?:[a-z]+-)?\d+$/.test(text2);
+  return /^\d+-\d+-(?:[a-z][a-z0-9-]{0,39}-)?\d+$/.test(text2);
 }
 function repositoryName(repository) {
   return `${repository.owner}/${repository.name}`.toLowerCase();
