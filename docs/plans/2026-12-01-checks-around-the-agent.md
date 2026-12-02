@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-02T09:10:00-03:00
-updated_at: 2026-12-02T09:10:00-03:00
+updated_at: 2026-12-02T13:30:00-03:00
 commit: 591b7bf
 ---
 
@@ -43,7 +43,8 @@ None needs the maintainer before work starts. These are the defaults this plan t
     - the second parent is the head the agent job recorded, and a commit of the default branch now;
     - no conflict marker is left in a conflicted path;
     - every changed path either equals the default branch's head (it comes from the merge) or is a resolution the stage's change policy allows;
-    - no path under the workflows directory changes: updating such a path needs the App's `workflows` permission, which `apply` does not hold. Such a merge stops `blocked`, and says to merge by hand.
+    - no path under the workflows directory changes: updating such a path needs the App's `workflows` permission, which `apply` does not hold. Such a merge stops `blocked`, and says to merge by hand;
+    - every path the merge brings is a regular file.
     Otherwise the run ends `blocked`, with the reason: a merge is never faked with a plain commit, nor committed half-resolved. With nothing to merge (the default branch's head is already in the branch), the stage reports `skipped`.
 11. **Hooks.** `before` and `after` inputs of `stage.yml`, one command per line, run by `bash -c` in the jail as `codeman-agent`, in the agent's working copy, with its environment, each within `hook-minutes` (10 by default). Their time comes out of the agent's minutes, so the job keeps its timeout.
     - `before` hooks run before the agent's first session; their exit codes and cut outputs go in its task file. A failure does not stop the agent.
@@ -75,4 +76,16 @@ None needs the maintainer before work starts. These are the defaults this plan t
 
 ## Progress
 
-- 2026-12-02: step 1.
+- 2026-12-02: steps 1 to 8 and 10 are done (`837ab79` to `f4d0a9f`); the scenarios of step 9 are written (`e9aefae`). `npm test`, lint and typecheck pass, but for `src/gateway/bootstrap.test.ts`'s python3 download, which fails on this machine before these changes too.
+- Choices made while building, within the decisions above:
+  - `when` is a string input, read as GitHub casts an expression's value; `action.yml` gives it `true` by default.
+  - A check's `start` also reads the task branch's and the default branch's heads, with `contents: read`, so its other jobs need no token beyond their own reads.
+  - With `mergeable: false`, the merge check trusts GitHub and lists the paths with `git merge-tree` when the checkout allows it; GitHub's fake on e2e answers `null`, so the e2e scenario takes the `merge-tree` path.
+  - `timeout-minutes` and `wait-minutes` are at most 60, which `select` checks, since GitHub's expressions cannot add them to a job's timeout: the check jobs time out at 75 minutes.
+  - `after-attempts` is 0 to 5, and `hook-minutes` 1 to 60. A hook starts only with 30 seconds of the agent's time left besides the two minutes of a fix pass. After hooks run once more after the last pass, so the run comment shows how they ended.
+  - The fix pass now loops: the output's and the changes' problems get the first pass, failing after hooks up to `after-attempts`.
+  - `resolve-conflicts` is a stage Codeman publishes outside the default pipeline (`PACKAGED_STAGES` in `src/stages.ts`): its label is `codeman:resolve-conflicts`, it is unrouted, and a repository's file of its name narrows it as a built-in's does.
+  - The merge's paths that equal the default branch's head are exempt from the stage's change policy, since they are the default branch's; a resolution the policy would drop refuses the merge.
+  - A merge is never moved onto a branch head that moved during the run.
+  - `templates/codeman.yml` grants `checks: read` and `statuses: read`, which a `ci` check's job asks for: GitHub refuses a run whose called jobs ask for more than their caller grants. The templates stay version 7: files of version 7 keep working.
+  - The e2e world installs `check.yml` with Codeman's other workflows.
