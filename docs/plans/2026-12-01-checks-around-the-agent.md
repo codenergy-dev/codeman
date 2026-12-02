@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-02T09:10:00-03:00
-updated_at: 2026-12-02T13:30:00-03:00
+updated_at: 2026-12-02T15:40:00-03:00
 commit: 591b7bf
 ---
 
@@ -89,3 +89,6 @@ None needs the maintainer before work starts. These are the defaults this plan t
   - A merge is never moved onto a branch head that moved during the run.
   - `templates/codeman.yml` grants `checks: read` and `statuses: read`, which a `ci` check's job asks for: GitHub refuses a run whose called jobs ask for more than their caller grants. The templates stay version 7: files of version 7 keep working.
   - The e2e world installs `check.yml` with Codeman's other workflows.
+- Step 9, locally on 2026-12-02, with no Docker profile and `--no-build` (building the runner's image waited on Docker Hub's metadata until stopped, as in plan 1): `checks/after-hook-fix-pass` passed at once. `checks/merge-check-resolves-conflicts` first found that `open-key` refused a later node's ledger run ID when its stage's name holds a hyphen or a digit, a bug since plan 2b that custom stages such as `resolve-conflicts` reach; fixed in `c2c23b8`, it then passed. `pipeline/one-run-route-to-review` still passes.
+- Also fixed: a linter finding in `e2e/fakes/github/git.test.ts` from before this branch (`feeb176`).
+- Step 11: the full e2e suite runs on GitHub Actions.
