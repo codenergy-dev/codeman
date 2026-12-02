@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   type Claim,
+  checkWorks,
   claimFields,
   claimPath,
   claimsOf,
@@ -9,6 +10,7 @@ import {
   endClaim,
   finishNode,
   parseClaim,
+  skipNode,
 } from "./claims.ts";
 import { MemoryStore } from "./store/memory.ts";
 
@@ -130,4 +132,63 @@ test("a run's leg: the node due next works, the others are idle, and the last on
   // Another run's claim is left alone.
   const other = await decideNode(store, { ...task, workflowRun: "21", stage: "review", until });
   assert.ok(!other.works && other.why === "other-run");
+});
+
+test("a skipped node that is due hands the leg to the next one, else stays idle", async () => {
+  const task = { repository: "acme/app", number: 1, workflowRun: "r1" };
+  const leg = {
+    first: "route",
+    next: "resolve-conflicts",
+    settle: false,
+    nodes: { route: "finished" as const },
+  };
+  const store = await stored({ ...claim(1, "r1"), leg });
+  const notDue = await skipNode(store, { ...task, stage: "web" }, async () => "code");
+  assert.deepEqual([notDue.skipped, !notDue.skipped && notDue.why], [false, "not-due"]);
+  const skipped = await skipNode(
+    store,
+    { ...task, stage: "resolve-conflicts" },
+    async () => "code",
+  );
+  assert.deepEqual(skipped.skipped && skipped.next, "code");
+  assert.deepEqual(await checkWorks(store, task), { works: true });
+  const after = await decideNode(
+    store,
+    { ...task, stage: "code", until: at(60) },
+    async () => true,
+  );
+  assert.equal(after.works, true);
+
+  // At the end of its leg, none is due: the caller ends the claim.
+  const last = await stored({ ...claim(2, "r1"), leg: { ...leg, next: "review" } });
+  const ended = await skipNode(
+    last,
+    { ...task, number: 2, stage: "review" },
+    async () => undefined,
+  );
+  assert.deepEqual(ended.skipped && ended.next, undefined);
+  assert.equal((await checkWorks(last, { ...task, number: 2 })).works, false);
+});
+
+test("a check works only while the run's claim holds a leg", async () => {
+  const store = await stored(claim(1, "r1"), {
+    ...claim(2, "r2"),
+    leg: { first: "code", next: "code", settle: false, nodes: {} },
+  });
+  assert.equal(
+    (await checkWorks(store, { repository: "acme/app", number: 2, workflowRun: "r1" })).works,
+    false,
+  );
+  assert.equal(
+    (await checkWorks(store, { repository: "acme/app", number: 2, workflowRun: "r2" })).works,
+    true,
+  );
+  assert.equal(
+    (await checkWorks(store, { repository: "acme/app", number: 1, workflowRun: "r1" })).works,
+    false,
+  );
+  assert.equal(
+    (await checkWorks(store, { repository: "acme/app", number: 3, workflowRun: "r1" })).works,
+    false,
+  );
 });

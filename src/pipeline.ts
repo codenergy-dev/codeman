@@ -565,3 +565,12 @@ export function isRouted(flow: Pick<Flow, "stages">, stage: Stage): boolean {
 export function routeChoices(flow: Pick<Flow, "stages">, leg: readonly Stage[]): Stage[] {
   return leg.slice(1).filter((stage) => isRouted(flow, stage));
 }
+
+/**
+ * Whether a node's `when` holds, as GitHub gave it to the workflow: an expression's value cast to
+ * a string, so `false`, `0`, `null`'s empty string and an empty input are false
+ * (docs/tasks/checks-and-hooks.md). An input left out is `true`, its default.
+ */
+export function whenHolds(value: string): boolean {
+  return !["", "false", "0", "-0", "null"].includes(value.trim().toLowerCase());
+}

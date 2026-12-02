@@ -2630,9 +2630,10 @@ class Leg {
     return runtime;
   }
 
-  async start(stage: string): Promise<FakeRuntime> {
+  /** A node's start, with its `when` as GitHub gives it: `true` by default. */
+  async start(stage: string, when = "true"): Promise<FakeRuntime> {
     const runtime = new FakeRuntime({
-      inputs: { workdir, task: "1", stage, "task-entry": this.entry },
+      inputs: { workdir, task: "1", stage, "task-entry": this.entry, when },
       runId: this.runId,
     });
     await start(fakeServices(this.platform, runtime, undefined, undefined, undefined, this.store));
@@ -2727,6 +2728,49 @@ test("several stages per run: route, code and review go one after another in one
   // Each node's agent run is its own run in the ledger.
   const runs = await leg.store.query("organizations/o/runs");
   assert.deepEqual(runs.map((run) => run.fields.stage).sort(), ["code", "review", "route"]);
+});
+
+test("a due node whose `when` is false is skipped: the next node of its leg works", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  const leg = new Leg(platform, "31");
+  await leg.select();
+  await leg.idle("plan");
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Test, code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "test", brief: "Test it." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  await leg.idle("web");
+  // Idle when not due, whatever its `when`.
+  assert.equal((await leg.start("design", "false")).outputs.works, "false");
+  const skipped = await leg.start("code", "false");
+  assert.equal(skipped.outputs.works, "false");
+  assert.match(
+    skipped.logged("info").join("\n"),
+    /#1's code node is skipped: its `when` is false\. Its test node is due next\./,
+  );
+  // Test is admitted on demand, and its leg follows the route's choice past the skipped node.
+  const test = await leg.work(
+    "test",
+    { "test/limit.test.ts": "// limit\n" },
+    { status: "done", summary: "Tested.", commitMessage: "Test the limiter" },
+  );
+  assert.equal(test.applied.outputs.next, "review");
+  // Review, skipped at the end of its leg, ends the claim: the next run finds it due again.
+  const last = await leg.start("review", "");
+  assert.match(last.logged("info").join("\n"), /no node of its leg is due after it/);
+  assert.deepEqual(await claimsOf(leg.store, "o/r", new Date()), []);
+  assert.deepEqual(record(platform, issue)?.next, ["review"]);
 });
 
 test("a leg stops before a node whose profile has no free seat, and the next run resumes there", async () => {

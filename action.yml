@@ -46,6 +46,9 @@ inputs:
     description: "(start) The task's entry of select's tasks output, as JSON: the fields the node's jobs read from start when select admitted it."
   next:
     description: "(release-pod) The node due next in the task's leg, as apply outputs it."
+  when:
+    description: "(start, check) The node's `when`, as GitHub evaluated it: `false`, `0`, `null` and an empty value make the node idle in this run, and skip it when it is due."
+    default: "true"
   expected:
     description: "(release-pod, in settle) The node select predicted the task goes on at in this run; empty when none."
   setup-action:

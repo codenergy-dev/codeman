@@ -13,6 +13,7 @@ import {
   pipelineCall,
   readPipeline,
   routeChoices,
+  whenHolds,
 } from "./pipeline.ts";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -517,4 +518,11 @@ test("refuses `after` hooks on a stage that commits nothing", () => {
     read(text.replace("      stage: review", "      stage: review\n      after: npm test")).join(),
     /line 23: the review node has `after` hooks, but its stage commits no change/,
   );
+});
+
+test("reads `when` as GitHub casts an expression's value to a string", () => {
+  for (const value of ["false", "0", "", "  ", "null", "FALSE"])
+    assert.equal(whenHolds(value), false, value);
+  for (const value of ["true", "1", "yes", "conflicts"])
+    assert.equal(whenHolds(value), true, value);
 });
