@@ -48,7 +48,7 @@ test("starts the merge in the checkout, lists its conflicts, and puts the checko
     assert.deepEqual(started.conflicts, ["a.txt"]);
     assert.deepEqual([...started.merged].sort(), ["a.txt", "b.txt"]);
     assert.ok(hasConflictMarker(readFileSync(join(dir, "a.txt"), "utf8")));
-    assert.match(mergeSection(started), /These paths conflict[^]*- `a\.txt`/);
+    assert.match(mergeSection(started), /These paths conflict[\s\S]*- `a\.txt`/);
     abortMerge(dir);
     assert.equal(git("status", "--porcelain"), "");
     assert.equal(readFileSync(join(dir, "a.txt"), "utf8"), "task\n");

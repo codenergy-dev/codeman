@@ -3039,12 +3039,14 @@ test("a merge that keeps conflict markers, or whose parent is not the default br
     FAKE_CONVENTIONS.workflows,
   );
   const task = { baseSha: base, defaultBranch: "main" };
+  const merge = manifest.merge;
+  assert.ok(merge);
   const markers = await checkMerge(io, task, manifest, policy);
   assert.match(!markers.ok ? markers.error : "", /Conflict markers remain in `a\.txt`/);
   const stranger = await checkMerge(
     io,
     task,
-    { ...manifest, merge: { ...manifest.merge!, markers: [], parent: "f".repeat(40) } },
+    { ...manifest, merge: { ...merge, markers: [], parent: "f".repeat(40) } },
     policy,
   );
   assert.match(!stranger.ok ? stranger.error : "", /is not a commit of the default branch/);
@@ -3061,7 +3063,7 @@ test("a merge that keeps conflict markers, or whose parent is not the default br
           mode: "100644",
         },
       ],
-      merge: { ...manifest.merge!, markers: [] },
+      merge: { ...merge, markers: [] },
     },
     policy,
   );
@@ -3069,12 +3071,7 @@ test("a merge that keeps conflict markers, or whose parent is not the default br
     !workflow.ok ? workflow.error : "",
     /needs a permission Codeman's apply job does not hold/,
   );
-  const ok = await checkMerge(
-    io,
-    task,
-    { ...manifest, merge: { ...manifest.merge!, markers: [] } },
-    policy,
-  );
+  const ok = await checkMerge(io, task, { ...manifest, merge: { ...merge, markers: [] } }, policy);
   assert.ok(ok.ok);
 });
 
