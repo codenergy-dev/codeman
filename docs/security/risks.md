@@ -104,6 +104,10 @@ It can also leave things on the runner for the steps after it, as any step can: 
 - **Its token's permissions**, up to what `codeman.yml` grants the pipeline: `actions: write` among them. An `id-token: write` gets it no access to the backend: the [attribute condition](../glossary.md#attribute-condition) admits only Codeman's own workflows.
 - **The agent's code.** A job that checks out the [task branch](../glossary.md#task-branch) and runs its code (`npm ci`, `make`, a test script) runs code the agent wrote, with whatever the job holds. A third-party action is code too, with the same reach.
 
+### Hooks and run checks
+
+A stage node's `before` and `after` hooks, and a `run` check's command, are the repository's code too, but Codeman runs them only in the agent's jail, as `codeman-agent`, with the agent's environment ([hooks](../tasks/checks-and-hooks.md#hooks)). They reach what the agent reaches: its working copy, the network, the run's model credential when they run in the agent job, and nothing of the job's secrets. A `run` check's job holds no secret and no OIDC token. Their output is quoted as untrusted wherever it goes, so it is one more path for [prompt injection](#2-prompt-injection-through-what-the-agent-reads): write hooks whose output you trust as much as the code they run.
+
 ### How to protect (risk 3)
 
 - Make the setup action install tools only, such as `actions/setup-node`, each pinned to a full commit SHA, with the options that install the project's dependencies turned off. Leave installing dependencies and running scripts to the agent, inside the sandbox.

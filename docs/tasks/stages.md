@@ -56,6 +56,10 @@ flowchart TD
 - A stage that no profile serves, at any count of the run's tasks, and that the top level cannot serve for want of a `model`, blocks the task when it reaches it ([how many tasks a run takes](../settings/profiles.md#how-many-tasks-a-run-takes)).
 - Each stage that works on a task sets its state label, from `codeman:planning` to `codeman:reviewing` ([states](lifecycle.md#tasks-and-states)).
 
+### Stages Codeman publishes besides the seven
+
+`resolve-conflicts` merges the default branch into the task branch and resolves the conflicts, and Codeman commits a real merge. It is in no default pipeline: a pipeline places it, usually after a merge check, with a `when` ([checks and hooks](checks-and-hooks.md#resolve-conflicts)). Its label is `codeman:resolve-conflicts`, and it is not routed.
+
 ### What is not a stage
 
 Recording the maintainers' answers and accepting workflows run no agent. So they are not stages, and no profile applies to them.

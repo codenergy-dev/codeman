@@ -84,6 +84,10 @@ The name the platform interface gives a pull request, so that other platforms ca
 
 A task that a [workflow run](#workflow-run) works on, from its `select` to the end of its [leg](#leg), in Codeman's store: no other run's `select` picks it meanwhile. It records the node due next and what each node of the run decided. It expires after the task's agent job's timeout plus an hour, which each node that works pushes on. See [claims](runs/runs-and-jobs.md#claims).
 
+### Check node
+
+A [node](#node) that calls Codeman's `check.yml`: a `merge`, `ci` or `run` check without an LLM, whose outputs feed the `when` of the nodes after it. It is no stage: legs pass through it. See [checks and hooks](tasks/checks-and-hooks.md#check-nodes).
+
 ### Codeman's commit
 
 The commit of Codeman that every job checks out and runs: a full SHA on Codeman's `main`, which the repository's workflow files pin in each `uses:` of Codeman's workflows. It is what a "version of Codeman" means. See [Codeman's commit](runs/runs-and-jobs.md#codemans-commit).
@@ -189,6 +193,10 @@ The program that runs the agent in the sandbox, with the model and the task file
 The kinds of host a pod may run on, by preference, with the `hosts` setting: `secure`, data centers, the default; or `community`, machines that third parties own, which get the repository's code. Only the settings files set it. See [hosts](settings/providers.md#hosts).
 
 ## I
+
+### Hook
+
+A command of the repository that a stage node runs around its agent, in the agent's jail, as the agent: `before` its first session, or `after` each session, whose failures feed the fix pass. See [hooks](tasks/checks-and-hooks.md#hooks).
 
 ### Idle node
 
@@ -478,6 +486,10 @@ The part of a pod's life, at its price, that no ledger run counts, such as the t
 Always qualified: [Codeman's commit](#codemans-commit), the [template version](#template-version), or a [pinned pod image](#pinned-pod-image).
 
 ## W
+
+### When
+
+A node's input that GitHub evaluates before the node starts. When it is false, the node is idle in the run; a node due next is skipped, and the next node of its leg becomes due. See [`when`](tasks/checks-and-hooks.md#when).
 
 ### Workflow run
 

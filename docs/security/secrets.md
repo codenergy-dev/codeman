@@ -27,7 +27,7 @@ The repository's [`codeman.yml`](../../templates/codeman.yml) calls Codeman's [`
 
 ## Permissions each job requests
 
-`codeman.yml` sets at its top the most any of Codeman's jobs asks for: the `agent` job's read permissions, `actions: write` for `forward-review`, `settle`, `start` and `next-run`, and `id-token: write`, which only the jobs that use Codeman's [backend](../backend/backend.md) ask for. The pipeline and Codeman's workflows set `permissions: {}` at their top, and each node of the pipeline grants `stage.yml` the same most. Each of Codeman's jobs asks for its own, so its `GITHUB_TOKEN` has only that.
+`codeman.yml` sets at its top the most any of Codeman's jobs asks for: the `agent` job's read permissions, `actions: write` for `forward-review`, `settle`, `start` and `next-run`, `id-token: write`, which only the jobs that use Codeman's [backend](../backend/backend.md) ask for, and `checks: read` and `statuses: read`, which only a `ci` check node's job asks for. The pipeline and Codeman's workflows set `permissions: {}` at their top, and each node of the pipeline grants `stage.yml` the same most. Each of Codeman's jobs asks for its own, so its `GITHUB_TOKEN` has only that.
 
 | Workflow | Job | `GITHUB_TOKEN` | App token | OIDC token | Codeman's secrets |
 | --- | --- | --- | --- | --- | --- |
@@ -42,6 +42,12 @@ The repository's [`codeman.yml`](../../templates/codeman.yml) calls Codeman's [`
 | `stage.yml` | `apply` | None | Contents, issues and pull requests write | No | App key |
 | `stage.yml` | `release-pod` | Only `id-token: write` | — | Yes | Runpod and Salad API keys |
 | `stage.yml` | `next-run` | `actions: write` | — | No | None |
+| `check.yml` | `start` | `id-token: write`, `contents: read` | — | Yes | None |
+| `check.yml` | `api-check` | `contents`, `pull-requests`, `checks` and `statuses` read | — | No | None |
+| `check.yml` | `run-check` | `contents: read`, not persisted by its checkout | — | No | None |
+| `check.yml` | `stop` | `id-token: write`, `actions: write` | — | Yes | None |
+
+`check.yml` takes no secret: a [check node](../tasks/checks-and-hooks.md#check-nodes) passes none. `codeman.yml` also grants `checks: read` and `statuses: read`, which only a `ci` check asks for.
 
 Every job that runs Codeman also uses its `GITHUB_TOKEN` to check its own commit against Codeman's public repository ([Codeman's commit](../runs/runs-and-jobs.md#codemans-commit)).
 
