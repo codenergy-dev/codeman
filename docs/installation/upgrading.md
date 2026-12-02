@@ -98,9 +98,9 @@ flowchart TD
 | 2026-11-26 | [Release assets reach the agent](#release-assets-reach-the-agent) | `50c20d2` | Private repositories whose issues attach files | Give such files through a release | No |
 | 2026-11-27 | [Runs wrap up before their budget runs out](#runs-wrap-up-before-their-budget-runs-out) | `6f8e966` to `2022adc` | Every installation | None, or set `budget-reserve` | No |
 | 2026-11-27 | [A margin on cached fits](#a-margin-on-cached-fits) | `a23660c` to `2f0a695` | Pod profiles whose model the GPU's memory bounds | None, or set `fit-margin` | No: pods start from the cache with a smaller context |
-| 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | `4b6ec7a` | Salad pod profiles | None | No: Salad runs and pods count less |
-| 2026-11-27 | [Each task starts its next run](#each-task-starts-its-next-run) | `e54b4c6` | Every installation; a pool together | Ordered steps: copy both templates | Yes: template version 5 |
-| 2026-11-28 | [Pods go to the runs that will use them](#pods-go-to-the-runs-that-will-use-them) | `2bed350` | Pod profiles | None beyond version 5's templates; set `warm-pods: in-order` to keep the profiles' strict order | No: tasks may run on a later profile's warm pod |
+| 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | `7a4a18b` | Salad pod profiles | None | No: Salad runs and pods count less |
+| 2026-11-27 | [Each task starts its next run](#each-task-starts-its-next-run) | `02960fb` | Every installation; a pool together | Ordered steps: copy both templates | Yes: template version 5 |
+| 2026-11-28 | [Pods go to the runs that will use them](#pods-go-to-the-runs-that-will-use-them) | `6e5a22c` | Pod profiles | None beyond version 5's templates; set `warm-pods: in-order` to keep the profiles' strict order | No: tasks may run on a later profile's warm pod |
 | 2026-11-30 | [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha) | `4bfb317` | Every installation; a pool together; every backend | Ordered steps: copy both templates, pin the commit, delete `CODEMAN_COMMIT_SHA`, then tighten the backend's condition | Yes: template version 6 |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
@@ -331,7 +331,7 @@ The `open-key` log of a task that creates a pod from the cache shows "The cache 
 
 ### Salad pods count as Salad bills them
 
-- **Since:** 2026-11-27, `4b6ec7a` ([plan to count Salad pods as Salad bills them](../plans/2026-11-27-count-salad-pods-as-salad-bills-them.md)).
+- **Since:** 2026-11-27, `7a4a18b` ([plan to count Salad pods as Salad bills them](../plans/2026-11-27-count-salad-pods-as-salad-bills-them.md)).
 - **Who is affected:** Salad pod profiles (`provider: salad-pod`). Runpod is unchanged.
 - **Breaking:** no. Settings and workflow files need no change, and the template version stays.
 
@@ -485,7 +485,7 @@ Attach a small CSV file to a task's issue, on a public repository; on a private 
 
 ### Each task starts its next run
 
-- **Since:** 2026-11-27: template version 5 in `e54b4c6` ([plan to start a task's next run when it finishes](../plans/2026-11-27-start-a-tasks-next-run-when-it-finishes.md)).
+- **Since:** 2026-11-27: template version 5 in `02960fb` ([plan to start a task's next run when it finishes](../plans/2026-11-27-start-a-tasks-next-run-when-it-finishes.md)).
 - **Who is affected:** every installation: the templates are version 5. In a [pool of organizations](../glossary.md#pool-of-organizations), every repository of every member moves together, as `CODEMAN_COMMIT_SHA` does.
 - **Breaking:** yes. Until the templates are copied again, every job fails saying the files are template version 4.
 
@@ -523,7 +523,7 @@ To roll back, set the older commit and copy its templates between runs. Older ve
 
 ### Pods go to the runs that will use them
 
-- **Since:** 2026-11-28, `2bed350` ([plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)).
+- **Since:** 2026-11-28, `6e5a22c` ([plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)).
 - **Who is affected:** pod profiles.
 - **Breaking:** no. It is part of template version 5, released with [each task starts its next run](#each-task-starts-its-next-run): copying the version 5 templates brings both.
 
