@@ -1,0 +1,145 @@
+# A merge check finds early that the task branch conflicts with the default branch
+# (docs/tasks/checks-and-hooks.md), and sends the task to resolve-conflicts, whose `when` reads the
+# check's result. Codeman starts the merge in the agent job; the agent resolves src/limit.ts; apply
+# commits a real merge, with both parents: against the default branch, the task branch then changes
+# src/limit.ts only, and no longer docs/limits.md, which the merge brought in. Then code works.
+name: A merge check finds conflicts, and resolve-conflicts commits a real merge
+tags: [pipeline, checks, openrouter]
+runner: simulator
+timeout: 25m
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Raise the limit\n' > "$plan"
+          - output:
+              summary: Raises the limit.
+              decisions:
+                - { id: 1, title: Limit, question: Which limit?, options: [{ key: a, label: "10" }, { key: b, label: "20" }], recommendation: a }
+    route:
+      - steps:
+          - output:
+              summary: Code, then review.
+              route: [{ stage: code, brief: Raise the limit. }, { stage: review, brief: Check it. }]
+              skipped: []
+    resolve-conflicts:
+      - steps:
+          # The task file names the merged commit and the conflicted path.
+          - bash: grep -q 'Codeman started the merge' .codeman/task.md && grep -q '`src/limit.ts`' .codeman/task.md && grep -q '<<<<<<<' src/limit.ts
+          - write: { path: src/limit.ts, content: "export const limit = 10;\n" }
+          - output: { status: done, summary: Kept the task's limit of 10., commitMessage: Merge the default branch }
+    code:
+      - steps:
+          - bash: test -f docs/limits.md
+          - output: { status: skipped, summary: The merge already holds the change., reason: Nothing left to do. }
+    review:
+      - steps: [{ output: { status: done, summary: The merge is right. } }]
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Add a limit, and a pipeline with a merge check
+      files:
+        src/limit.ts: "export const limit = 1;\n"
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            route:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: route
+                entry: decisions fix changes
+              secrets: *codeman
+            merge-check:
+              needs: route
+              uses: codenergy-dev/codeman/.github/workflows/check.yml@<codeman-commit-sha>
+              permissions:
+                contents: read
+                actions: write
+                pull-requests: read
+                checks: read
+                statuses: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                check: merge
+            resolve-conflicts:
+              needs: merge-check
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: resolve-conflicts
+                when: ${{ fromJSON(needs.merge-check.outputs.result).conflicts }}
+              secrets: *codeman
+            code:
+              needs: resolve-conflicts
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: code
+              secrets: *codeman
+            review:
+              needs: code
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Raise the limit, labels: [codeman] }
+  - run: { event: issues.labeled }
+  - expect: { issue: i1, labels: [codeman:awaiting-decision] }
+  # Both branches change src/limit.ts; the default branch also adds docs/limits.md.
+  - push: { as: alice, task: i1, message: Raise the limit, files: { src/limit.ts: "export const limit = 10;\n" } }
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Raise the limit on main
+      files: { src/limit.ts: "export const limit = 5;\n", docs/limits.md: "# Limits\n" }
+  - comment: { issue: i1, as: alice, body: /codeman decide 1 a }
+  - run: { event: issue_comment.created, max-runs: 10 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      commits: { message: Merge the default branch, files: [src/limit.ts], no-files: [docs/limits.md] }
+      comments:
+        - { kind: run, contains: "Codeman's built-in stages/resolve-conflicts.md" }
+      violations: none
