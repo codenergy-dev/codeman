@@ -8,11 +8,15 @@ export const CODEMAN_REPOSITORY = "codenergy-dev/codeman";
 
 /**
  * The version of the workflow templates (`templates/codeman.yml` and `templates/codeman-task.yml`)
- * this code runs with; every Codeman step of both passes it as `template-version`. Add one
- * whenever the templates change in a way this code depends on: an input, an output, a job, a
- * permission, a secret or a step that older copies lack. See docs/development/guide.md.
+ * this code runs with: each passes it to Codeman's workflow it calls (`select.yml`, `task.yml`) as
+ * `template-version`, which passes it on to every Codeman step. Add one whenever the templates
+ * change in a way this code or Codeman's workflows depend on: an input, an output, a job, a
+ * permission or a secret that older copies lack. See docs/development/guide.md.
  */
-export const TEMPLATE_VERSION = 5;
+export const TEMPLATE_VERSION = 6;
+
+/** What the templates name Codeman's commit with, until the maintainer pins one. */
+export const COMMIT_PLACEHOLDER = "<codeman-commit-sha>";
 
 /**
  * The action's own directory, the checkout of Codeman the job runs: one level above `src/` in
@@ -56,7 +60,7 @@ export function gatewayArtifact(
 ): GatewayArtifact {
   if (!commit || !FULL_SHA.test(commit)) {
     throw new Error(
-      `Codeman's commit is unknown: its checkout at ${root} is not of a full commit SHA, so a pod could not download this gateway from raw.githubusercontent.com, and no pod was created. Run Codeman from a checkout of the commit in CODEMAN_COMMIT_SHA, as the workflow templates do.`,
+      `Codeman's commit is unknown: its checkout at ${root} is not of a full commit SHA, so a pod could not download this gateway from raw.githubusercontent.com, and no pod was created. Run Codeman from its own workflows, which check it out at their commit.`,
     );
   }
   let file: Buffer;
@@ -84,17 +88,18 @@ export function templateVersionProblem(
 ): string | undefined {
   const version = given.trim();
   if (version === String(TEMPLATE_VERSION)) return undefined;
-  const at = commit ? `commit ${commit}` : "the commit in CODEMAN_COMMIT_SHA";
-  const templates = `https://github.com/${CODEMAN_REPOSITORY}/tree/${commit ?? "<CODEMAN_COMMIT_SHA>"}/templates`;
+  const at = commit ? `commit ${commit}` : "the commit your workflow files pin";
+  const templates = `https://github.com/${CODEMAN_REPOSITORY}/tree/${commit ?? COMMIT_PLACEHOLDER}/templates`;
   const files = version
     ? `This workflow's files are template version ${version}`
     : "This workflow's files pass no template version";
   const newer = /^\d+$/.test(version) && Number(version) > TEMPLATE_VERSION;
   return (
     `${files}, but Codeman at ${at} expects version ${TEMPLATE_VERSION}. Copy ` +
-    "templates/codeman.yml and templates/codeman-task.yml from the commit in CODEMAN_COMMIT_SHA " +
-    `(${templates}) to .github/workflows/ again, keeping the steps you added to the agent job` +
-    (newer ? "; or set CODEMAN_COMMIT_SHA to the commit these files come from." : ".")
+    `templates/codeman.yml and templates/codeman-task.yml from that commit (${templates}) to ` +
+    `.github/workflows/ again, with ${COMMIT_PLACEHOLDER} replaced by it, keeping the jobs you ` +
+    "added to the pipeline" +
+    (newer ? "; or pin the commit these files come from." : ".")
   );
 }
 

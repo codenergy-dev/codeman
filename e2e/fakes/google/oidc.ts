@@ -40,8 +40,20 @@ export interface RunIdentity {
   workflow?: string;
   /** `refs/heads/main` by default. */
   ref?: string;
-  /** The reusable workflow's file, for a job of `codeman-task.yml`; the workflow's by default. */
+  /**
+   * The file of the repository's own reusable workflow that defines the job, such as
+   * `codeman-task.yml`; the workflow's by default. `jobWorkflowRef` names one of another
+   * repository instead.
+   */
   jobWorkflowFile?: string;
+  /**
+   * The full ref of the workflow file that defines the job, such as
+   * `codenergy-dev/codeman/.github/workflows/task.yml@<sha>`, for a called workflow of another
+   * repository; `jobWorkflowFile`'s in the repository by default.
+   */
+  jobWorkflowRef?: string;
+  /** That file's commit; the run's by default. */
+  jobWorkflowSha?: string;
   eventName?: string;
   /** Claims to add or replace, for a scenario that forges one. */
   claims?: Claims;
@@ -73,8 +85,9 @@ export function githubClaims(run: RunIdentity): Claims {
     workflow: run.workflow ?? "Codeman",
     workflow_ref: workflowRef(run.workflowFile ?? "codeman.yml"),
     workflow_sha: sha,
-    job_workflow_ref: workflowRef(run.jobWorkflowFile ?? run.workflowFile ?? "codeman.yml"),
-    job_workflow_sha: sha,
+    job_workflow_ref:
+      run.jobWorkflowRef ?? workflowRef(run.jobWorkflowFile ?? run.workflowFile ?? "codeman.yml"),
+    job_workflow_sha: run.jobWorkflowSha ?? sha,
     event_name: run.eventName ?? "workflow_dispatch",
     head_ref: "",
     base_ref: "",

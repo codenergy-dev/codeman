@@ -86,7 +86,7 @@ export interface Organization {
   members: string[];
   /** `CODEMAN_SETTINGS`, in the settings file's format; undefined when unset. */
   settings: string | undefined;
-  /** Other organization variables, such as `CODEMAN_COMMIT_SHA`. */
+  /** Other organization variables, such as `CODEMAN_SALAD_PROJECT`. */
   variables: Record<string, string>;
   /** Undefined: every provider's secret. */
   secrets: ProviderSecret[] | undefined;

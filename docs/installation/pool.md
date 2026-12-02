@@ -28,11 +28,10 @@ For each organization of the pool:
    | `CODEMAN_OPENROUTER_MANAGEMENT_KEY` | The OpenRouter keys, as in [credentials](setup.md#secrets) |
    | `CODEMAN_KEY_ENCRYPTION_SECRET` | An encryption secret, which the members need not share |
    | `CODEMAN_FIREBASE_PROJECT`, `CODEMAN_WORKLOAD_IDENTITY_PROVIDER`, `CODEMAN_SERVICE_ACCOUNT` | The same project, provider and service account |
-   | `CODEMAN_COMMIT_SHA` | The same commit in every member: their runs share pods, the board and the batches, whose format a version may change |
 
 3. **Add its ID to the provider's condition**, as `assertion.repository_owner_id in ['<ID of A>', '<ID of B>']`. With the listed-repositories condition, also add the IDs of its repositories that run Codeman ([change the condition](backend-maintenance.md#change-the-attribute-condition)).
 4. **Set `pool`** to the same list in its `CODEMAN_SETTINGS`, such as `pool: [organization-a, organization-b]` ([shared settings](shared-settings.md#settings-only-the-organization-sets)).
-5. **Copy the same workflow files** into each repository that runs Codeman ([step 5](setup.md#5-add-the-workflow-and-settings)).
+5. **Copy the same workflow files** into each repository that runs Codeman, pinned to the same [commit of Codeman](../glossary.md#codemans-commit) as every member's: their runs share pods, the board and the batches, whose format a version may change ([step 5](setup.md#5-add-the-workflow-and-settings)).
 
 > [!IMPORTANT]
 > The attribute condition is the pool's real boundary. Only the owners and repositories it admits reach the [board](../glossary.md#board), the batches and the [pod registry](../glossary.md#pod-registry).

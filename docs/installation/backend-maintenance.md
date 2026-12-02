@@ -112,7 +112,7 @@ Could not read Codeman's store after 4 attempts: <message>
 
 | The message | Cause | See |
 | --- | --- | --- |
-| `Google's STS refused the request with <status>: <error>`, where the error is what Google's Security Token Service answered | The attribute condition refuses this repository: its owner ID, its repository ID, the workflow file's name or the branch. Or the provider or the pool is disabled or deleted, `CODEMAN_WORKLOAD_IDENTITY_PROVIDER` names another provider, or the STS API is disabled | [Change the attribute condition](#change-the-attribute-condition), [the pool](#the-workload-identity-pool), [the provider](#the-provider) |
+| `Google's STS refused the request with <status>: <error>`, where the error is what Google's Security Token Service answered | The attribute condition refuses this repository: its owner ID, its repository ID, the workflow file's name or the branch; or the job is not one of Codeman's own workflows, or the mapping lacks `attribute.job_workflow_ref`. Or the provider or the pool is disabled or deleted, `CODEMAN_WORKLOAD_IDENTITY_PROVIDER` names another provider, or the STS API is disabled | [Change the attribute condition](#change-the-attribute-condition), [the pool](#the-workload-identity-pool), [the provider](#the-provider) |
 | `IAM Credentials refused the request with <status>: <error>` | The binding was removed, the service account is disabled or deleted, or the IAM Credentials API is disabled | [Who may act as it](#who-may-act-as-it), [disable and enable it](#disable-and-enable-it), [the APIs](#the-apis) |
 | `Firestore batchGet failed with 403 PERMISSION_DENIED`, then Google's message ([`src/store/firestore.ts`](../../src/store/firestore.ts)) | The service account lacks `roles/datastore.user` | [Its role on the project](#its-role-on-the-project) |
 | `Firestore batchGet failed with <status>`, another status | The project may have no `(default)` database | [Firestore](#firestore) |
@@ -207,7 +207,7 @@ gcloud iam workload-identity-pools providers describe github --project="$PROJECT
   --location=global --workload-identity-pool=codeman --format='yaml(attributeMapping)'
 ```
 
-**Expected:** the condition you set ([the two conditions](setup.md#choose-the-attribute-condition)), and a mapping with `google.subject`, `attribute.repository`, `attribute.repository_id`, `attribute.repository_owner_id` and `attribute.workflow_ref`. A provider created before `attribute.repository_id` was in the installation's mapping lacks it ([upgrading](upgrading.md#backend-mapping-gains-repository_id)).
+**Expected:** the condition you set ([the two conditions](setup.md#choose-the-attribute-condition)), and a mapping with `google.subject`, `attribute.repository`, `attribute.repository_id`, `attribute.repository_owner_id`, `attribute.workflow_ref` and `attribute.job_workflow_ref`. A provider created before `attribute.repository_id` or `attribute.job_workflow_ref` was in the installation's mapping lacks it ([upgrading](upgrading.md#backend-mapping-gains-repository_id), [Codeman's workflows pinned by SHA](upgrading.md#codemans-workflows-pinned-by-sha)).
 
 ### Change the attribute condition
 
@@ -216,7 +216,8 @@ The condition decides which repositories reach the backend ([the two conditions]
 - add a repository, with the listed-repositories condition;
 - add an organization to a [pool](pool.md);
 - move from one condition to the other;
-- follow a renamed `codeman.yml` or default branch.
+- follow a renamed `codeman.yml` or default branch;
+- require that the job is one of Codeman's own workflows, `job_workflow_ref`, when it lacks that ([upgrading](upgrading.md#codemans-workflows-pinned-by-sha)).
 
 ```mermaid
 flowchart TD
@@ -249,7 +250,7 @@ flowchart TD
    - IDs are quoted, since the token's claims are strings.
 
    ```sh
-   CONDITION="assertion.repository_owner_id == '$ORG_ID' && assertion.repository_id in ['111111111', '222222222', '333333333'] && assertion.workflow_ref == assertion.repository + '/.github/workflows/codeman.yml@refs/heads/main'"
+   CONDITION="assertion.repository_owner_id == '$ORG_ID' && assertion.repository_id in ['111111111', '222222222', '333333333'] && assertion.workflow_ref == assertion.repository + '/.github/workflows/codeman.yml@refs/heads/main' && assertion.job_workflow_ref.startsWith('codenergy-dev/codeman/.github/workflows/')"
    printf %s "$CONDITION" | wc -c
    ```
 
@@ -262,7 +263,7 @@ flowchart TD
       gcloud iam workload-identity-pools providers create-oidc github-test --project="$PROJECT_ID" \
         --location=global --workload-identity-pool=codeman --display-name="GitHub test" \
         --issuer-uri="https://token.actions.githubusercontent.com" \
-        --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.repository_id=assertion.repository_id,attribute.repository_owner_id=assertion.repository_owner_id,attribute.workflow_ref=assertion.workflow_ref" \
+        --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.repository_id=assertion.repository_id,attribute.repository_owner_id=assertion.repository_owner_id,attribute.workflow_ref=assertion.workflow_ref,attribute.job_workflow_ref=assertion.job_workflow_ref" \
         --attribute-condition="$CONDITION"
       ```
 
@@ -286,7 +287,14 @@ flowchart TD
      --location=global --workload-identity-pool=codeman --attribute-condition="$CONDITION"
    ```
 
-   The condition may use only fields the mapping also maps ([attribute condition](../web/google-cloud/configure-workload-identity-federation-with-deployment-pipelines.md#define-an-attribute-condition)). If the mapping lacks `attribute.repository_id`, pass the whole mapping of step 3 with `--attribute-mapping` in the same command ([upgrading](upgrading.md#backend-mapping-gains-repository_id)).
+   The condition may use only fields the mapping also maps ([attribute condition](../web/google-cloud/configure-workload-identity-federation-with-deployment-pipelines.md#define-an-attribute-condition)). If the mapping lacks `attribute.repository_id` or `attribute.job_workflow_ref`, pass the whole mapping of step 3 with `--attribute-mapping` in the same command:
+
+   ```sh
+   gcloud iam workload-identity-pools providers update-oidc github --project="$PROJECT_ID" \
+     --location=global --workload-identity-pool=codeman \
+     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.repository_id=assertion.repository_id,attribute.repository_owner_id=assertion.repository_owner_id,attribute.workflow_ref=assertion.workflow_ref,attribute.job_workflow_ref=assertion.job_workflow_ref" \
+     --attribute-condition="$CONDITION"
+   ```
 
 5. **Check it.** Read the condition back, and run Codeman by hand in one repository the condition admits.
 

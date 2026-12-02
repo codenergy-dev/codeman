@@ -52,7 +52,12 @@ export interface ConditionSpec {
   workflowFile?: string;
   /** `refs/heads/main` by default. */
   branch?: string;
+  /** What `job_workflow_ref` starts with: Codeman's own workflows by default. */
+  jobWorkflows?: string;
 }
+
+/** The prefix of Codeman's own reusable workflows, which the condition requires of a job's. */
+export const CODEMAN_WORKFLOWS = "codenergy-dev/codeman/.github/workflows/";
 
 /** Faults for scenarios, cleared on reset. */
 export interface GoogleFaults {
@@ -68,6 +73,7 @@ export interface GoogleFaults {
 export function codemanCondition(spec: ConditionSpec): Condition {
   const workflow = spec.workflowFile ?? "codeman.yml";
   const branch = spec.branch ?? "refs/heads/main";
+  const jobWorkflows = spec.jobWorkflows ?? CODEMAN_WORKFLOWS;
   const listed = (list: string[] | undefined, value: unknown) =>
     !list || (typeof value === "string" && list.includes(value));
   return (assertion) =>
@@ -75,7 +81,9 @@ export function codemanCondition(spec: ConditionSpec): Condition {
     spec.ownerIds.includes(assertion.repository_owner_id) &&
     listed(spec.repositoryIds, assertion.repository_id) &&
     typeof assertion.repository === "string" &&
-    assertion.workflow_ref === `${assertion.repository}/.github/workflows/${workflow}@${branch}`;
+    assertion.workflow_ref === `${assertion.repository}/.github/workflows/${workflow}@${branch}` &&
+    typeof assertion.job_workflow_ref === "string" &&
+    assertion.job_workflow_ref.startsWith(jobWorkflows);
 }
 
 interface Federated {
@@ -314,7 +322,7 @@ function setupOf(value: unknown): GoogleSetup {
   ) {
     throw new HttpError(400, {
       message:
-        "A setup has provider, serviceAccounts and condition.ownerIds, and may have condition.repositoryIds, condition.workflowFile, condition.branch, accessToken and scopes.",
+        "A setup has provider, serviceAccounts and condition.ownerIds, and may have condition.repositoryIds, condition.workflowFile, condition.branch, condition.jobWorkflows, accessToken and scopes.",
     });
   }
   return {

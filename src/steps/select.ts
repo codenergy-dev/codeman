@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { actionCommit } from "../action.ts";
 import { type FormedBatch, keySeats, type Skipped, type Waiting } from "../batches.ts";
 import { type Dispatch, exchange, handshake, type OwnTask, type Started } from "../board.ts";
 import { reservationMs } from "../budget.ts";
@@ -740,7 +741,8 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
   );
   for (const one of picked) await one.start();
   const runOf = (one: Picked) => ledgerRunId(runtime.run.id, runtime.run.attempt, one.number);
-  const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool, warmPods));
+  const commit = actionCommit();
+  const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool, warmPods, commit));
   // The jobs of each task, a leg of the run's matrix, take its outputs from this list.
   runtime.output("tasks", JSON.stringify(outputs));
   // The first task's, as one output each, and its context as `task.json`, for workflow files
@@ -839,6 +841,12 @@ interface Picked {
   start: () => Promise<void>;
 }
 
+/** A task's title as its jobs' name shows it: one line, at most 60 characters. */
+function truncateTitle(title: string): string {
+  const line = oneLine(title).trim();
+  return line.length > 60 ? `${line.slice(0, 59)}…` : line;
+}
+
 /**
  * A task's outputs, which its jobs read from the `tasks` list. The run's tasks open their keys at
  * once; Codeman's ledger keeps them within the budgets together.
@@ -848,6 +856,7 @@ function taskOutputs(
   run: string,
   pool: Pool,
   warmPods: WarmPods,
+  commit: string | undefined,
 ): Record<string, string> {
   const choice = inferenceChoice(task.settings, task.record, {
     profile: task.profile,
@@ -859,7 +868,11 @@ function taskOutputs(
     warmPods,
   });
   return {
-    task: String(task.number),
+    number: String(task.number),
+    // For the job's name in the Actions tab, on one line and short.
+    title: truncateTitle(task.context.title),
+    // The commit of Codeman that picked it: each of the task's jobs runs this one too.
+    "codeman-commit": commit ?? "",
     action: task.action,
     "needs-agent": String(task.needsAgent),
     stage: task.stage,

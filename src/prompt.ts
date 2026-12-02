@@ -47,6 +47,8 @@ export function dropReasonText(reason: DropReason): string {
       return "not a valid path in the repository";
     case "codeman-settings":
       return "Codeman's own settings, which the agent never changes";
+    case "setup-action":
+      return "the repository's setup action, which runs outside the sandbox: only a maintainer changes it";
     case "protected":
       return `a protected path, under the protected paths in \`${TASK_FILE}\``;
     case "not-a-file":
@@ -626,7 +628,7 @@ ${RULES_RULE}
 ${untrustedRule(conventions)}
 - Leave your changes in the working tree. Do not commit, push, or change git's configuration. Codeman commits what you leave.
 - Keep scratch work out of the working tree: clones of other repositories, copies of this one, test output, probe scripts and backups go in a temporary directory, such as one \`mktemp -d\` creates under \`/tmp\`. Leave in the working tree only what belongs in the commit. ${OUTSIDE_TREE}.
-- Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.
+- Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), ${task.setupAction ? `under the repository's setup action \`${task.setupAction}/\`, ` : ""}symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.
 - Never write secrets or environment variable values into any file.
 ${conventions.workflows.agentRules(task.branch, staged)}
 - You have about ${minutes} minutes${untilText(deadline)}. Well before that, ${

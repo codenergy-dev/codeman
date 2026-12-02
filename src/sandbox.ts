@@ -136,8 +136,8 @@ function optionalProgram(name: string): string | undefined {
   }
 }
 
-/** The programs the agent job always needs; checked before the agent starts. */
-const REQUIRED_PROGRAMS = [
+/** The programs the agent job always needs; checked by check-runner and before the agent starts. */
+export const REQUIRED_PROGRAMS = [
   "sudo",
   "id",
   "useradd",

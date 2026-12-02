@@ -25,24 +25,24 @@ test("workflow files of the version the code expects run", () => {
   assert.equal(templateVersionProblem(` ${TEMPLATE_VERSION}\n`, undefined), undefined);
 });
 
-test("other workflow files fail, saying to copy the templates from the variable's commit", () => {
+test("other workflow files fail, saying to copy the templates from the pinned commit", () => {
   const link = `https://github.com/codenergy-dev/codeman/tree/${SHA}/templates`;
   assert.equal(
     templateVersionProblem("", SHA),
     `This workflow's files pass no template version, but Codeman at commit ${SHA} expects ` +
       `version ${TEMPLATE_VERSION}. Copy templates/codeman.yml and templates/codeman-task.yml ` +
-      `from the commit in CODEMAN_COMMIT_SHA (${link}) to .github/workflows/ again, keeping ` +
-      "the steps you added to the agent job.",
+      `from that commit (${link}) to .github/workflows/ again, with <codeman-commit-sha> ` +
+      "replaced by it, keeping the jobs you added to the pipeline.",
   );
   const older = templateVersionProblem(String(TEMPLATE_VERSION - 1), SHA) ?? "";
   assert.match(older, new RegExp(`files are template version ${TEMPLATE_VERSION - 1}, but`));
-  assert.ok(older.endsWith("agent job."));
-  // Files newer than the code may also keep the files and move the variable back.
+  assert.ok(older.endsWith("to the pipeline."));
+  // Files newer than the code may also keep the files and pin their commit back.
   const newer = templateVersionProblem(String(TEMPLATE_VERSION + 1), SHA) ?? "";
-  assert.ok(newer.endsWith("; or set CODEMAN_COMMIT_SHA to the commit these files come from."));
+  assert.ok(newer.endsWith("; or pin the commit these files come from."));
   const unknown = templateVersionProblem("x", undefined) ?? "";
-  assert.match(unknown, /but Codeman at the commit in CODEMAN_COMMIT_SHA expects/);
-  assert.match(unknown, /tree\/<CODEMAN_COMMIT_SHA>\/templates/);
+  assert.match(unknown, /but Codeman at the commit your workflow files pin expects/);
+  assert.match(unknown, /tree\/<codeman-commit-sha>\/templates/);
 });
 
 test("every step checks the version first, before its inputs", async () => {

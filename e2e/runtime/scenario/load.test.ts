@@ -210,7 +210,7 @@ world:
       owners: [olivia]
       members: [carol]
       settings: "task-budget: 2\\n"
-      variables: { CODEMAN_COMMIT_SHA: abc123 }
+      variables: { CODEMAN_EXTRA: abc123 }
       secrets: [openrouter, runpod]
   repositories:
     - name: acme/app
@@ -243,7 +243,7 @@ actions:
   - push: { task: i1, as: alice, files: { src/index.ts: "export {};\\n", README.md: null }, message: Move it }
   - push: { repo: acme/site, branch: main, as: alice, files: {}, force: true }
   - set-variable: { org: acme, value: { task-budget: 5 } }
-  - set-variable: { repo: acme/app, name: CODEMAN_COMMIT_SHA, value: def456 }
+  - set-variable: { repo: acme/app, name: CODEMAN_EXTRA, value: def456 }
   - set-variable: { repo: acme/site, value: null }
   - seed: { doc: pools/acme/pods/n1, age: 45m, data: { status: serving, leases: [{ kind: keep, until: now+15m }], createdAt: now } }
   - run: { repo: acme/app, event: workflow_dispatch, inputs: { task-budget: 3, model: m }, max-runs: 2 }

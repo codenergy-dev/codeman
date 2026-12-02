@@ -6,7 +6,13 @@ This page lists the changes of Codeman that ask something of an installation, an
 
 The version of Codeman a repository runs is [Codeman's commit](../glossary.md#codemans-commit).
 
-- **Since `7e2a137`** (2026-10-14), it is the `CODEMAN_COMMIT_SHA` variable. A repository's variable overrides the organization's ([gh variable list](../web/github-cli/gh-variable-list.md)):
+- **Since `4bfb317`** (2026-11-30), it is the SHA after the `@` of each `uses: codenergy-dev/codeman/.github/workflows/…` in your `codeman.yml` and `codeman-task.yml`:
+
+  ```sh
+  grep -n "uses: codenergy-dev/codeman/" .github/workflows/codeman.yml .github/workflows/codeman-task.yml
+  ```
+
+- **From `7e2a137`** (2026-10-14) **to then**, it is the `CODEMAN_COMMIT_SHA` variable. A repository's variable overrides the organization's ([gh variable list](../web/github-cli/gh-variable-list.md)):
 
   ```sh
   gh variable list --repo <owner>/<repository> --json name,value
@@ -26,14 +32,17 @@ The second prints `ahead` or `identical` when your commit includes the change, a
 
 ```mermaid
 flowchart TD
-  S["Your .github/workflows/codeman.yml"] --> Q{"Has uses: codenergy-dev/codeman@SHA?"}
+  S["Your .github/workflows/codeman.yml"] --> W1{"Has uses: codenergy-dev/codeman/<br/>.github/workflows/select.yml@SHA?"}
+  W1 -- yes --> N["Your version is that SHA"]
+  W1 -- no --> Q{"Has uses: codenergy-dev/codeman@SHA?"}
   Q -- yes --> O["Your version is that SHA, before 2026-10-14.<br/>You will copy the templates again:<br/>add CODEMAN_KEY_ENCRYPTION_SECRET first"]
   Q -- no --> V["Your version is CODEMAN_COMMIT_SHA"]
-  O --> T["Apply every change after it, oldest first"]
+  N --> T["Apply every change after it, oldest first"]
+  O --> T
   V --> T
   T --> P{"Is the organization in a pool?"}
-  P -- yes --> PA["Change CODEMAN_COMMIT_SHA<br/>in every member together"]
-  P -- no --> R["Change it in the organization<br/>or the repository"]
+  P -- yes --> PA["Pin the new commit<br/>in every member together"]
+  P -- no --> R["Pin it in the repository's files"]
   PA --> W["Run Codeman by hand: select passes"]
   R --> W
 ```
@@ -44,20 +53,20 @@ flowchart TD
 2. **Fix the settings** that an entry names. Old settings stop the [workflow run](../glossary.md#workflow-run) with an error that says what to write.
 3. **Add the secrets and variables** that an entry names, before copying any template that needs them.
 4. **Wait for the [pods](../glossary.md#pod) to end**, when an entry says so. Runpod's console shows none.
-5. **Set `CODEMAN_COMMIT_SHA`** to the new commit, between runs ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)). In a [pool of organizations](../glossary.md#pool-of-organizations), set the same commit in every member together ([pool](pool.md#add-an-organization)).
-6. **Copy both templates again** from the new commit, when an entry says so, or when a job fails with `This workflow's files are template version …, but Codeman at commit … expects version …` ([template version](../glossary.md#template-version)).
+5. **Pin the new commit** in both workflow files, in place of the old SHA after each `@` of Codeman's workflows, between runs ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)). Check it first, as in [choose Codeman's commit](setup.md#choose-codemans-commit). In a [pool of organizations](../glossary.md#pool-of-organizations), pin the same commit in every member together ([pool](pool.md#add-an-organization)). Before [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha), set `CODEMAN_COMMIT_SHA` instead.
+6. **Copy both templates again** from the new commit, and pin it in them, when an entry says so, or when a job fails with `This workflow's files are template version …, but Codeman at commit … expects version …` ([template version](../glossary.md#template-version)).
 7. **Check it.** Run Codeman by hand, as in [check the setup](setup.md#6-check-the-setup): `select` passes.
 
 > [!IMPORTANT]
-> Copying the templates again replaces the steps you added to the `agent` job. Keep them: copy them into the new `codeman-task.yml`.
+> Copying the templates again replaces the jobs you added to the pipeline, `codeman-task.yml`. Keep them: copy them into the new one.
 
 > [!IMPORTANT]
 > Templates copied from `362a8da` on pass only `CODEMAN_KEY_ENCRYPTION_SECRET`. Add it before copying them, or every `open-key` fails ([secret renamed](#secret-renamed)).
 
 ### Roll back
 
-1. Set `CODEMAN_COMMIT_SHA` back to the commit you ran, between runs, in every member of the pool together.
-2. If you copied the templates again and their template version differs from the older commit's, copy the older commit's templates too. The failing job says so.
+1. Pin back the commit you ran, between runs, in every member of the pool together.
+2. If you copied the templates again and their template version differs from the older commit's, copy the older commit's templates too. The failing job says so. Rolling back across [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha) has steps of its own.
 3. Do not roll back across an entry whose [backend](../glossary.md#backend) data moved: [GPU batches across repositories](#gpu-batches-across-repositories). Older versions do not read `pools/`, and older and newer versions do not share pods.
 
 ## Changes
@@ -89,9 +98,10 @@ flowchart TD
 | 2026-11-26 | [Release assets reach the agent](#release-assets-reach-the-agent) | `50c20d2` | Private repositories whose issues attach files | Give such files through a release | No |
 | 2026-11-27 | [Runs wrap up before their budget runs out](#runs-wrap-up-before-their-budget-runs-out) | `6f8e966` to `2022adc` | Every installation | None, or set `budget-reserve` | No |
 | 2026-11-27 | [A margin on cached fits](#a-margin-on-cached-fits) | `a23660c` to `2f0a695` | Pod profiles whose model the GPU's memory bounds | None, or set `fit-margin` | No: pods start from the cache with a smaller context |
-| 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | `4b6ec7a` | Salad pod profiles | None | No: Salad runs and pods count less |
-| 2026-11-27 | [Each task starts its next run](#each-task-starts-its-next-run) | `e54b4c6` | Every installation; a pool together | Ordered steps: copy both templates | Yes: template version 5 |
-| 2026-11-28 | [Pods go to the runs that will use them](#pods-go-to-the-runs-that-will-use-them) | `2bed350` | Pod profiles | None beyond version 5's templates; set `warm-pods: in-order` to keep the profiles' strict order | No: tasks may run on a later profile's warm pod |
+| 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | `7a4a18b` | Salad pod profiles | None | No: Salad runs and pods count less |
+| 2026-11-27 | [Each task starts its next run](#each-task-starts-its-next-run) | `02960fb` | Every installation; a pool together | Ordered steps: copy both templates | Yes: template version 5 |
+| 2026-11-28 | [Pods go to the runs that will use them](#pods-go-to-the-runs-that-will-use-them) | `6e5a22c` | Pod profiles | None beyond version 5's templates; set `warm-pods: in-order` to keep the profiles' strict order | No: tasks may run on a later profile's warm pod |
+| 2026-11-30 | [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha) | `4bfb317` | Every installation; a pool together; every backend | Ordered steps: copy both templates, pin the commit, delete `CODEMAN_COMMIT_SHA`, then tighten the backend's condition | Yes: template version 6 |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -321,7 +331,7 @@ The `open-key` log of a task that creates a pod from the cache shows "The cache 
 
 ### Salad pods count as Salad bills them
 
-- **Since:** 2026-11-27, `4b6ec7a` ([plan to count Salad pods as Salad bills them](../plans/2026-11-27-count-salad-pods-as-salad-bills-them.md)).
+- **Since:** 2026-11-27, `7a4a18b` ([plan to count Salad pods as Salad bills them](../plans/2026-11-27-count-salad-pods-as-salad-bills-them.md)).
 - **Who is affected:** Salad pod profiles (`provider: salad-pod`). Runpod is unchanged.
 - **Breaking:** no. Settings and workflow files need no change, and the template version stays.
 
@@ -475,7 +485,7 @@ Attach a small CSV file to a task's issue, on a public repository; on a private 
 
 ### Each task starts its next run
 
-- **Since:** 2026-11-27: template version 5 in `e54b4c6` ([plan to start a task's next run when it finishes](../plans/2026-11-27-start-a-tasks-next-run-when-it-finishes.md)).
+- **Since:** 2026-11-27: template version 5 in `02960fb` ([plan to start a task's next run when it finishes](../plans/2026-11-27-start-a-tasks-next-run-when-it-finishes.md)).
 - **Who is affected:** every installation: the templates are version 5. In a [pool of organizations](../glossary.md#pool-of-organizations), every repository of every member moves together, as `CODEMAN_COMMIT_SHA` does.
 - **Breaking:** yes. Until the templates are copied again, every job fails saying the files are template version 4.
 
@@ -513,7 +523,7 @@ To roll back, set the older commit and copy its templates between runs. Older ve
 
 ### Pods go to the runs that will use them
 
-- **Since:** 2026-11-28, `2bed350` ([plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)).
+- **Since:** 2026-11-28, `6e5a22c` ([plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)).
 - **Who is affected:** pod profiles.
 - **Breaking:** no. It is part of template version 5, released with [each task starts its next run](#each-task-starts-its-next-run): copying the version 5 templates brings both.
 
@@ -532,6 +542,75 @@ Nothing, beyond the version 5 templates. When the profiles' order means quality 
 
 - A `release-pod` that hands a pod over logs "Handed pod <ID> to <owner>/<name>#<number> of profile `<name>`", and the task's `Next run` job runs.
 - A `select` that chooses a warm pod logs "chose the warm pod <ID> of profile `<later>` rather than creating one for profile `<earlier>`."
+
+### Codeman's workflows pinned by SHA
+
+- **Since:** 2026-11-30: template version 6 in `4bfb317` ([plan to run Codeman's jobs from its own workflows](../plans/2026-11-30-run-codemans-jobs-from-its-own-workflows.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md), decisions 1 to 3).
+- **Who is affected:** every installation: the templates are version 6. In a [pool of organizations](../glossary.md#pool-of-organizations), every repository of every member moves together, and so does every repository that uses the same backend.
+- **Breaking:** yes. Files of version 5 keep running the commit in `CODEMAN_COMMIT_SHA`. Pointed at a commit since this change, their jobs fail at once, saying the files are template version 5.
+
+Codeman's jobs move into reusable workflows of Codeman's own repository, which your files call ([runs and jobs](../runs/runs-and-jobs.md)). What tasks do does not change.
+
+| | Before | Now |
+| --- | --- | --- |
+| Codeman's jobs | In your `codeman.yml` and `codeman-task.yml` | In Codeman's `select.yml` and `task.yml`, which your files call |
+| Your files | Every job, its permissions and its secrets | `codeman.yml`: the triggers, the permissions, a call to `select.yml` and the `task` matrix. `codeman-task.yml`, the [pipeline](../glossary.md#pipeline): a call to `task.yml` |
+| [Codeman's commit](../glossary.md#codemans-commit) | The `CODEMAN_COMMIT_SHA` variable | The SHA after the `@` of both calls, the same in both files ([Codeman's commit](../runs/runs-and-jobs.md#codemans-commit)) |
+| The commit check | In your files, on the variable | In Codeman's workflows, on their own commit; also one commit per run, and a warning for a tag or branch |
+| Steps you added to the `agent` job | Ran in it, outside the sandbox | A composite action of the repository's own, named by the pipeline's `setup`, run from the default branch before the jail; Codeman drops the agent's changes to it ([the repository's setup action](../runs/agent.md#the-repositorys-setup-action)) |
+| The runner | Yours to change in `runs-on` | The `agent` job's: the pipeline's `runner`, `ubuntu-26.04` by default, checked first by `check-runner` ([what the runner needs](../runs/agent.md#what-the-runner-needs)). The other jobs' stay on `ubuntu-26.04` |
+| The backend's condition | `workflow_ref` is `codeman.yml` on the default branch | Also: `job_workflow_ref` starts with `codenergy-dev/codeman/.github/workflows/`, so only Codeman's own jobs reach the backend |
+| Job names | `Select tasks`, `#1 / Open key` | `Codeman / Select tasks`, `#1 <title> / Codeman / Open key` |
+
+#### What to do
+
+Upgrade every repository of the pool, and of the backend, together, between runs. The new files work with the old condition, but the new condition refuses the old files' jobs: tighten it last.
+
+1. **Wait until no run is in progress** in any repository that uses the backend ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)).
+2. **Choose and check the commit**, as in [choose Codeman's commit](setup.md#choose-codemans-commit):
+
+   ```sh
+   SHA=<the new commit>
+   gh api "repos/codenergy-dev/codeman/compare/main...$SHA" --jq .status   # identical or behind
+   ```
+
+3. **Copy both templates again** from that commit, in each repository, and **pin it** in both files ([add the workflow files](setup.md#add-the-workflow-files)):
+
+   ```sh
+   sed -i.bak "s/<codeman-commit-sha>/$SHA/" .github/workflows/codeman.yml .github/workflows/codeman-task.yml
+   rm .github/workflows/codeman.yml.bak .github/workflows/codeman-task.yml.bak
+   ```
+
+   Move the steps you added to the `agent` job into a composite action of the repository's own, such as `.github/actions/codeman-setup/action.yml` with `runs: using: composite`, on the default branch, and set `setup:` to its folder in `codeman-task.yml`. If your `agent` job ran on another runner, set `runner:`. Commit both files to the default branch.
+4. **Delete `CODEMAN_COMMIT_SHA`**, in the organization and in any repository that had its own ([gh variable delete](../web/github-cli/gh-variable-delete.md)). Nothing reads it any more.
+
+   ```sh
+   gh variable delete CODEMAN_COMMIT_SHA --org <organization>
+   gh variable delete CODEMAN_COMMIT_SHA --repo <organization>/<repository>   # where one exists
+   ```
+
+5. **Check it.** Run Codeman by hand, as in [check the setup](setup.md#6-check-the-setup): `Codeman / Select tasks` passes.
+6. **Tighten the backend's condition**, once per backend, between runs. Map `job_workflow_ref` and require it, with the names and variables of [backend maintenance](backend-maintenance.md#where-to-run-the-commands), following [change the attribute condition](backend-maintenance.md#change-the-attribute-condition):
+
+   ```sh
+   gcloud iam workload-identity-pools providers describe github --project="$PROJECT_ID" \
+     --location=global --workload-identity-pool=codeman \
+     --format='value(attributeCondition)' > condition-before.txt
+   CONDITION="$(cat condition-before.txt) && assertion.job_workflow_ref.startsWith('codenergy-dev/codeman/.github/workflows/')"
+   gcloud iam workload-identity-pools providers update-oidc github --project="$PROJECT_ID" \
+     --location=global --workload-identity-pool=codeman \
+     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.repository_id=assertion.repository_id,attribute.repository_owner_id=assertion.repository_owner_id,attribute.workflow_ref=assertion.workflow_ref,attribute.job_workflow_ref=assertion.job_workflow_ref" \
+     --attribute-condition="$CONDITION"
+   ```
+
+   Then run Codeman by hand again: `select` passes. If it fails, put `condition-before.txt` back, as in step 6 of that procedure.
+
+#### How to verify
+
+- The Actions tab names the jobs `Codeman / Select tasks` and `#<number> <title> / Codeman / Open key`, and the log of `Check Codeman's commit` shows no warning.
+- The provider's `describe`, with `--format='yaml(attributeMapping)'`, lists `attribute.job_workflow_ref: assertion.job_workflow_ref`, and its condition ends with the `startsWith` clause.
+
+To roll back, between runs: put the old condition back first, which admits the old files' jobs; then copy the older commit's templates, and set `CODEMAN_COMMIT_SHA` to that commit again.
 
 ### Runner label moved to Ubuntu 26.04
 

@@ -10,7 +10,9 @@ This page says which of the agent's changes Codeman commits, how workflows the a
 flowchart TD
   path["A changed path"] --> hard{"Absolute, '..' or '.git',<br/>or .codemanignore or .codeman/?"}
   hard -->|yes| d1["Dropped"]
-  hard -->|no| web{"Breaks the docs/web/ rule?"}
+  hard -->|no| setup{"Under the repository's<br/>setup action?"}
+  setup -->|yes| d0["Dropped: setup action"]
+  setup -->|no| web{"Breaks the docs/web/ rule?"}
   web -->|yes| d2["Dropped"]
   web -->|no| ign{"Protected by .codemanignore,<br/>or the default rules?"}
   ign -->|yes| d3["Dropped: protected"]
@@ -80,6 +82,7 @@ CLAUDE.md
 
 - They protect the harness's configuration and agent instructions. Agent instructions are protected because later runs would follow a changed version before anyone reviewed it.
 - When the repository's file stops protecting one of those paths, `select` warns in the run's summary.
+- The folder of the repository's [setup action](agent.md#the-repositorys-setup-action), the `setup` input of the pipeline's call to `task.yml`, is always protected, whatever this file says: it runs outside the sandbox.
 - The proposed rules protect all of `.github/`. To let the agent write workflows while keeping the rest of `.github/` protected, use `/.github/**`, `!/.github/workflows/` and `!/.github/workflows/**`.
 
 > [!NOTE]

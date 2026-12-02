@@ -30,7 +30,7 @@ A token of the [GitHub App](#github-app)'s installation, which a job requests wi
 
 ### Attribute condition
 
-The expression on the Workload Identity provider that decides which GitHub OIDC tokens reach the backend: those of the organization's repositories, or of listed ones, from `codeman.yml` on the default branch. It is not a profile condition. See [installation](installation/setup.md#4-set-up-the-backend).
+The expression on the Workload Identity provider that decides which GitHub OIDC tokens reach the backend: those of the organization's repositories, or of listed ones, from `codeman.yml` on the default branch, and from a job of Codeman's own workflows. It is not a profile condition. See [installation](installation/setup.md#4-set-up-the-backend).
 
 ## B
 
@@ -82,7 +82,7 @@ A task that a [workflow run](#workflow-run) works on, from its `select` to its `
 
 ### Codeman's commit
 
-The commit of Codeman that every job checks out and runs: a full SHA on Codeman's `main`, in the `CODEMAN_COMMIT_SHA` variable. It is what a "version of Codeman" means. See [installation](installation/setup.md#5-add-the-workflow-and-settings).
+The commit of Codeman that every job checks out and runs: a full SHA on Codeman's `main`, which the repository's workflow files pin in each `uses:` of Codeman's workflows. It is what a "version of Codeman" means. See [Codeman's commit](runs/runs-and-jobs.md#codemans-commit).
 
 ### Condition
 
@@ -263,6 +263,10 @@ How many requests a pod's engine serves at once: Ollama's `num-parallel` or vLLM
 
 The official image of an engine that pods run, pinned by its index digest in `ENGINE_RELEASES`, not the latest release. A new engine release reaches pods only once it is pinned. See [pod images](settings/pod-engines.md#pod-images).
 
+### Pipeline
+
+A repository's `codeman-task.yml`: the workflow that runs one [task](#task), which `codeman.yml` calls once per task `select` picked. It calls Codeman's `task.yml`. See [runs and jobs](runs/runs-and-jobs.md#jobs).
+
 ### Pod
 
 A GPU container that Codeman creates, from its engine's official image, to serve the pool's tasks with the same pod settings: a pod on Runpod, or a container group of one replica on Salad. It runs on the [hosts](#hosts) its settings allow. Runpod bills every second it exists, Salad every second its container runs. See [pods](inference/pods.md).
@@ -415,7 +419,7 @@ The `/codeman set` commands of a [task](#task), in its issue's description and c
 
 ### Template version
 
-The version of the workflow templates a repository copied, which every Codeman step passes as `template-version`. A Codeman commit that expects another version fails at its first job. See [template version](development/guide.md#template-version).
+The version of the workflow templates a repository copied, which they pass to Codeman's workflows, and those to every Codeman step, as `template-version`. A Codeman commit that expects another version fails at its first job. See [template version](development/guide.md#template-version).
 
 ### Top level
 

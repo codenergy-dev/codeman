@@ -123,8 +123,8 @@ A repository whose owner is no organization of the world belongs to a user accou
 
 ### What the runtime adds
 
-- Codeman's workflow templates in each repository's `.github/workflows/`.
-- Codeman's own repository on the fake, at the commit `CODEMAN_COMMIT_SHA` names.
+- Codeman's own repository on the fake, with its workflows `select.yml` and `task.yml` from the working tree.
+- Codeman's workflow templates in each repository's `.github/workflows/`, pinned to that repository's commit.
 - The App, its private key, the key encryption secret, and fake provider keys.
 - The Google side, which admits the world's repository owners, and a new Firestore project.
 
@@ -206,7 +206,7 @@ Each one runs on the fake GitHub as the user `as:` names, and records the events
 
 - **Events:** `issues.labeled`, `issues.unlabeled`, `issues.closed`, `issues.reopened`, `issue_comment.created`, `pull_request_review.submitted`, `schedule` and `workflow_dispatch`.
 - **`inputs`** are only for `workflow_dispatch`: the [manual run's inputs](../../glossary.md#manual-runs-inputs) `model`, `task-budget`, `monthly-budget`, `max-runs` and `batch`.
-- **`max-runs`** counts runs that were not skipped. `advance` fails when it is reached, or when nothing is left to run. `run`'s, 10 by default, counts the runs its chain starts, beyond its first.
+- **`max-runs`** counts runs in which a job ran: a run whose jobs were all skipped, at any depth, does not count, even when it concludes success, as a call to a workflow whose jobs all skipped does. `advance` fails when it is reached, or when nothing is left to run. `run`'s, 10 by default, counts the runs its chain starts, beyond its first.
 - **A `run`'s chain:** on GitHub, each task's `next-run`'s and `dispatch`'s dispatches, and the events Codeman's App causes, start their runs at once. So `run` runs them too, those that appeared since it began, until none is left. Users' events, such as a comment made after the `run`, wait for an `advance`.
 - **When the chain starts:** `run` starts its chain only once all its runs ended. A task's `next-run` that dispatches while another task of the same run still works starts its run then on GitHub, not later. To check that, `wait` for the dispatch and `advance` it in another list of a `parallel`, as `parallel/short-task-goes-on` does; `run`'s chain then goes on from the dispatches after.
 - **`parallel`:** each list sees the refs defined before it. After it, every list's new refs are defined.
@@ -231,7 +231,7 @@ In `seed`'s `data`, `now`, `now-45m` and `now+1h` are times relative to when it 
 | `google` | `{ refuse-repositories, disabled-accounts, expiry }` | Refuses those repositories' tokens or those service accounts, or shortens the tokens' expiry |
 | `openrouter` | `{ lags: { usage, analytics } }` | Changes the lags from now on |
 | `pod` | `{ pod, action }` | The pod a ref names: `restart`, `exit` or `fail` |
-| `job` | `{ name, issue, conclusion, times }`, `name` required | The template's job, for one task or all. `failure`, the default: it fails instead of running. `cancelled`: the run is cancelled, as a user would, when the job reaches its Codeman step (its first step, for `next-run`, `dispatch` and `forward-review`); that step does not run, and the job's and the run's `always()` steps and jobs do |
+| `job` | `{ name, issue, conclusion, times }`, `name` required | A job of Codeman's workflows, for one task or all. `failure`, the default: it fails instead of running. `cancelled`: the run is cancelled, as a user would, when the job reaches its Codeman step (its first step, for `next-run`, `dispatch` and `forward-review`); that step does not run, and the job's and the run's `always()` steps and jobs do |
 | `firestore` | `down` or `up` | Takes the emulator off the jobs' network, or back |
 | `clear` | A list of fakes, or `all` | Clears their faults |
 

@@ -105,7 +105,7 @@ export async function resolvePod(
     throw new ReleaseBlocked(
       unreadable
         ? `The release policy could not check ${names}, so no pod was created and the run stops: ${text}`
-        : `The release policy blocks ${names}, so no pod was created, and the run stops rather than fall back to another profile: ${text} Codeman pins these releases (\`ENGINE_RELEASES\` and \`NODE_RELEASE\` in src/inference/images.ts): set CODEMAN_COMMIT_SHA to a commit of Codeman whose releases pass, or, for Ollama, choose an image with the \`pod-image\` input, which the policy does not check.`,
+        : `The release policy blocks ${names}, so no pod was created, and the run stops rather than fall back to another profile: ${text} Codeman pins these releases (\`ENGINE_RELEASES\` and \`NODE_RELEASE\` in src/inference/images.ts): pin a commit of Codeman whose releases pass, or, for Ollama, choose an image with the \`pod-image\` input, which the policy does not check.`,
       check,
     );
   }

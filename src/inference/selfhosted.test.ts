@@ -2188,7 +2188,7 @@ test("a release the policy blocks stops the run before any pod, naming the advis
   assert.ok(error instanceof OpenFailure && !(error instanceof ProfileUnavailable));
   assert.equal(
     error.message,
-    "The release policy blocks ollama 0.40.10 and node 24.22.1, so no pod was created, and the run stops rather than fall back to another profile: ollama 0.40.10: it has GHSA-aaaa-bbbb-cccc (high): Ollama leaks the model's files. It is fixed in 0.41.0; pin that release, or add an exception for GHSA-aaaa-bbbb-cccc with its reason. Codeman pins these releases (`ENGINE_RELEASES` and `NODE_RELEASE` in src/inference/images.ts): set CODEMAN_COMMIT_SHA to a commit of Codeman whose releases pass, or, for Ollama, choose an image with the `pod-image` input, which the policy does not check.",
+    "The release policy blocks ollama 0.40.10 and node 24.22.1, so no pod was created, and the run stops rather than fall back to another profile: ollama 0.40.10: it has GHSA-aaaa-bbbb-cccc (high): Ollama leaks the model's files. It is fixed in 0.41.0; pin that release, or add an exception for GHSA-aaaa-bbbb-cccc with its reason. Codeman pins these releases (`ENGINE_RELEASES` and `NODE_RELEASE` in src/inference/images.ts): pin a commit of Codeman whose releases pass, or, for Ollama, choose an image with the `pod-image` input, which the policy does not check.",
   );
   assert.deepEqual(runtime.logged("error"), [
     "Release policy: ollama 0.40.10: it has GHSA-aaaa-bbbb-cccc (high): Ollama leaks the model's files. It is fixed in 0.41.0; pin that release, or add an exception for GHSA-aaaa-bbbb-cccc with its reason.",

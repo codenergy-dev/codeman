@@ -42,7 +42,7 @@ jobs:
       - uses: actions/checkout@${PIN}
         with:
           repository: codenergy-dev/codeman
-          ref: \${{ vars.CODEMAN_COMMIT_SHA }}
+          ref: ${"a".repeat(40)}
           path: .codeman/action
           persist-credentials: false
       - id: codeman

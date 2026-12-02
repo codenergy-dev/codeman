@@ -405,7 +405,7 @@ export class ScenarioRun {
         );
       }
       const results = await this.#settle(await this.#start(repository, pending));
-      counted += results.filter((result) => result.conclusion !== "skipped").length;
+      counted += results.filter(worked).length;
     }
   }
 
@@ -465,7 +465,7 @@ export class ScenarioRun {
         );
       }
       const results = await this.#settle(await this.#start(repository, pending));
-      counted += results.filter((result) => result.conclusion !== "skipped").length;
+      counted += results.filter(worked).length;
     }
   }
 
@@ -591,6 +591,17 @@ export class ScenarioRun {
 type Pending =
   | { kind: "event"; event: GitHubEvent; at: string; key: string }
   | { kind: "dispatch"; dispatch: DispatchRecord; at: string; key: string };
+
+/**
+ * Whether a run counts toward `max-runs`: it was not skipped, and some job in it, at any depth, ran
+ * or failed to start. A run whose jobs were all skipped, such as one for the App's own label that
+ * select.yml skips, can conclude success: a skipped job reports success, so a call to a workflow
+ * whose jobs all skipped passes.
+ */
+export function worked(result: RunResult): boolean {
+  if (result.conclusion === "skipped") return false;
+  return result.jobs.length === 0 || result.jobs.some((job) => job.result !== "skipped");
+}
 
 function sender(event: GitHubEvent): string {
   return String((event.payload.sender as { login?: unknown } | undefined)?.login ?? "");

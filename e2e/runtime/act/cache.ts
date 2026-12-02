@@ -27,10 +27,65 @@ export interface PinnedAction {
 const USES = /^\s*(?:-\s+)?uses:\s*["']?([^\s"'#]+)["']?/;
 const FULL_SHA = /^[0-9a-f]{40}$/;
 
+/** A reusable workflow of another repository, as `uses: <owner>/<repo>/<path>@<sha>` names it. */
+export interface RemoteWorkflow {
+  uses: string;
+  owner: string;
+  repo: string;
+  /** Such as `.github/workflows/task.yml`. */
+  path: string;
+  sha: string;
+}
+
+const REMOTE_WORKFLOW = /^([^/@]+)\/([^/@]+)\/(\.github\/workflows\/[^@]+)@(.+)$/;
+
+/**
+ * The reusable workflows of other repositories the workflows call, each once. One pinned to
+ * anything but a full SHA is an error, as for actions.
+ */
+export function remoteWorkflows(workflows: Record<string, string>): RemoteWorkflow[] {
+  const found = new Map<string, RemoteWorkflow>();
+  for (const [file, text] of Object.entries(workflows)) {
+    for (const line of text.split("\n")) {
+      const uses = USES.exec(line)?.[1];
+      const match = uses ? REMOTE_WORKFLOW.exec(uses) : null;
+      if (!uses || !match) continue;
+      const [, owner = "", repo = "", path = "", sha = ""] = match;
+      if (!FULL_SHA.test(sha))
+        throw new Error(`${file}: ${uses} is not pinned to a full commit SHA.`);
+      found.set(uses, { uses, owner, repo, path, sha });
+    }
+  }
+  return [...found.values()].sort((a, b) => a.uses.localeCompare(b.uses));
+}
+
+/**
+ * A remote reusable workflow as the driver writes it into act's cache: act 0.2.89's `job` context
+ * has only `status`, `container` and `services` (docs/web/nektos/act-pkg-model-job-context-go-at-4f41128.md),
+ * so each `${{ job.workflow_* }}` becomes the value GitHub gives it.
+ */
+export function actWorkflowText(text: string, workflow: RemoteWorkflow): string {
+  const values: Record<string, string> = {
+    workflow_repository: `${workflow.owner}/${workflow.repo}`,
+    workflow_sha: workflow.sha,
+    workflow_ref: workflow.uses,
+    workflow_file_path: workflow.path,
+  };
+  return text.replace(
+    /\$\{\{\s*job\.(workflow_repository|workflow_sha|workflow_ref|workflow_file_path)\s*\}\}/g,
+    (_, name: string) => values[name] ?? "",
+  );
+}
+
+/** act's directory for a remote reusable workflow's repository: `<owner>-<repo>@<sha>`. */
+export function workflowCacheName(workflow: RemoteWorkflow): string {
+  return cacheName(`${workflow.owner}/${workflow.repo}@${workflow.sha}`);
+}
+
 /**
  * The remote actions the workflows use, each once. A local action (`./…`), a reusable workflow
- * and a Docker action (`docker://…`) are not cached. A remote action pinned to anything but a full
- * SHA is an error: act would resolve a tag or branch against the network.
+ * and a Docker action (`docker://…`) are not cached here. A remote action pinned to anything but a
+ * full SHA is an error: act would resolve a tag or branch against the network.
  */
 export function pinnedActions(workflows: Record<string, string>): PinnedAction[] {
   const found = new Map<string, PinnedAction>();
@@ -38,6 +93,7 @@ export function pinnedActions(workflows: Record<string, string>): PinnedAction[]
     for (const line of text.split("\n")) {
       const uses = USES.exec(line)?.[1];
       if (!uses || uses.startsWith("./") || uses.startsWith("docker://")) continue;
+      if (REMOTE_WORKFLOW.test(uses)) continue;
       const at = uses.lastIndexOf("@");
       const [owner = "", repo = ""] = uses.slice(0, Math.max(at, 0)).split("/");
       const sha = uses.slice(at + 1);

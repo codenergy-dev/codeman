@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setupActionPath } from "../policy.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import type { TaskContext } from "../tasks.ts";
 
@@ -35,5 +36,6 @@ export function readTask(runtime: Runtime): TaskContext {
   if (number !== undefined && task.number !== number) {
     throw new Error(`The task file of #${number} holds #${task.number}.`);
   }
-  return task;
+  const setupAction = setupActionPath(runtime.input("setup-action"));
+  return setupAction ? { ...task, setupAction } : task;
 }

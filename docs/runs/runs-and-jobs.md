@@ -2,9 +2,17 @@
 
 This page says what starts a [workflow run](../glossary.md#workflow-run), which tasks it takes, and what each of its jobs does.
 
-Codeman is a GitHub Action written in TypeScript. A workflow in the target repository runs it; see [installation](../installation/setup.md).
+Codeman is a GitHub Action written in TypeScript. The target repository's workflows call Codeman's own reusable workflows, which run it; see [installation](../installation/setup.md).
 
-- The workflow templates are [`templates/codeman.yml`](../../templates/codeman.yml) and [`templates/codeman-task.yml`](../../templates/codeman-task.yml), which runs each task's jobs.
+| File | Where | Holds |
+| --- | --- | --- |
+| [`templates/codeman.yml`](../../templates/codeman.yml) | The target repository, as `.github/workflows/codeman.yml` | The triggers, the permissions, a call to `select.yml`, and the `task` matrix that calls the pipeline once per task |
+| [`templates/codeman-task.yml`](../../templates/codeman-task.yml) | The target repository, as `.github/workflows/codeman-task.yml` | The pipeline: a call to `task.yml` |
+| [`.github/workflows/select.yml`](../../.github/workflows/select.yml) | Codeman's repository | `forward-review`, `select` and `dispatch` |
+| [`.github/workflows/task.yml`](../../.github/workflows/task.yml) | Codeman's repository | Each task's jobs, from `open-key` to `next-run` |
+
+- The target repository pins Codeman's workflows by full commit SHA, the same in both files: [Codeman's commit](#codemans-commit).
+- A called workflow runs with the caller's `github` context and the caller repository's variables ([variables](../web/github/variables-reference.md)), so Codeman's jobs act on the target repository as they did in its own files.
 - Codeman's logic reaches GitHub only through interfaces, so other platforms can be added; see [platforms](../development/platforms.md).
 
 ## Runs
@@ -29,8 +37,8 @@ Several runs of a repository may be active at once: each task's jobs end on thei
 
 | What | Guarantees | Where |
 | --- | --- | --- |
-| `codeman-select` | One `select` per repository at a time | The `select` job's `concurrency` |
-| `codeman-task-<number>` | Never two runs of one task's jobs at once, should a claim fail | The `task` job's `concurrency`, per leg. GitHub holds it for the whole called workflow |
+| `codeman-select` | One `select` per repository at a time | The `select` job's `concurrency`, in `select.yml` |
+| `codeman-task-<number>` | Never two runs of one task's jobs at once, should a claim fail | The `task` job's `concurrency` in `codeman.yml`, per leg. GitHub holds it for the whole called pipeline |
 | [Claims](#claims) | No `select` picks a task that another run works on | Codeman's store |
 
 - GitHub keeps at most one pending job per group, and replaces an older pending one ([concurrency](../web/github/control-the-concurrency-of-workflows-and-jobs.md)). A replaced `select` cancels its run, which loses no work: each `select` reads the state of every task from GitHub instead of reacting only to the event that started it, so the next one picks it up. A failed run loses no work either.
@@ -75,7 +83,7 @@ The choice was made in the [parallel tasks plan](../plans/2026-10-06-parallel-ta
 
 ### The next run
 
-When a task moved, its own `next-run` job, the last of `codeman-task.yml`, starts another run with `workflow_dispatch`, carrying over a manual run's inputs. It runs after `release-pod`, so the task's claim has ended before that run's `select` reads it. That run's `select` picks the next tasks, or stops without an LLM when none can move.
+When a task moved, its own `next-run` job, the last of `task.yml`, starts another run with `workflow_dispatch`, carrying over a manual run's inputs. It runs after `release-pod`, so the task's claim has ended before that run's `select` reads it. That run's `select` picks the next tasks, or stops without an LLM when none can move.
 
 | A task that | Counts as moved | Why |
 | --- | --- | --- |
@@ -95,18 +103,27 @@ Each part of a run, from picking the tasks to applying the agent's work, is its 
 
 ```mermaid
 flowchart LR
-  subgraph main["codeman.yml"]
-    select["select"] --> task["task<br/>one per task, at once"]
-    select --> dispatch["dispatch<br/>one per repository to wake"]
-    forward["forward-review<br/>review events only"]
+  subgraph main["codeman.yml, the repository's"]
+    callSelect["select"] --> task["task<br/>one per task, at once"]
   end
-  subgraph perTask["codeman-task.yml"]
+  subgraph selectYml["select.yml, Codeman's"]
+    forward["forward-review<br/>review events only"]
+    select["select"] --> dispatch["dispatch<br/>one per repository to wake"]
+  end
+  subgraph pipeline["codeman-task.yml, the repository's pipeline"]
+    node["codeman"]
+  end
+  subgraph taskYml["task.yml, Codeman's"]
     openkey["open-key"] --> agent["agent"] --> closekey["close-key"] --> apply["apply"] --> release["release-pod"] --> nextrun["next-run"]
   end
-  task -.->|calls| openkey
+  callSelect -.->|calls| select
+  task -.->|calls, per task| node
+  node -.->|calls| openkey
 ```
 
-`codeman.yml` calls `codeman-task.yml`, a reusable workflow, once per task `select` picked, as a matrix (`fail-fast: false`), each leg in its task's group.
+- `codeman.yml` calls `select.yml`, then the pipeline once per task `select` picked, as a matrix (`fail-fast: false`), each leg in its task's group. A leg is named after its task: `#<number> <title>`.
+- The pipeline calls `task.yml` with the task as it came from `select`, one JSON input, and with the secrets by name. It may also name the repository's setup action (`setup`) and the `agent` job's runner (`runner`).
+- GitHub names each job after the jobs that call it: `Codeman / Select tasks`, or `#1 Add a cache / Codeman / Open key`.
 
 One run of one task that runs an agent goes like this:
 
@@ -160,7 +177,7 @@ Jobs that do not apply to a task are skipped:
 | `select` | The event passes its condition, one at a time per repository | Reads the settings and `.codemanignore` from the default branch, and the organization's settings from its `settings` input. Declares the organization's [pool](batches.md#pools). Picks the tasks and each one's action, batch and [profile](../settings/profiles.md), leaving alone the tasks other runs [claim](#claims). Updates the pool's board and batches, and claims the tasks it picks. Sets the stage's label (`codeman:planning`, `codeman:routing`, `codeman:coding`, ...). Writes each task's context as an artifact, and lists the repositories to wake (`dispatches`). |
 | `dispatch` | `select` listed repositories to wake | Starts the Codeman workflow of each repository of the pool whose tasks a batch this run formed reserved, with the batch IDs as its `batch` input. Logs whether that repository's `codeman-select` group is busy. |
 | `open-key` | The task's action runs an agent | Checks the task's and the months' budgets against Codeman's ledger, where it reserves the run's limit. Gives the run access to its model: an OpenRouter key, or a token for a self-hosted model's gateway, on a pod of the [pod registry](../inference/pods.md) that it joins or creates. It first terminates the pool's pods that nothing holds. |
-| `agent` | `open-key` opened the run's access | Runs the harness on a copy of the checkout, and uploads what it changed as an artifact, even when the agent fails or runs out of time. For a Serverless run, also runs the gateway, outside the sandbox. See [the agent](agent.md). |
+| `agent` | `open-key` opened the run's access | On the pipeline's `runner`, `ubuntu-26.04` by default: checks that the runner holds the jail ([what the runner needs](agent.md#what-the-runner-needs)), and runs the repository's [setup action](agent.md#the-repositorys-setup-action) when the pipeline names one. Then runs the harness on a copy of the checkout, and uploads what it changed as an artifact, even when the agent fails or runs out of time. For a Serverless run, also runs the gateway, outside the sandbox. See [the agent](agent.md). |
 | `close-key` | `open-key` created a key or a gateway run, whatever happened after | Ends the run's access: disables the key, or ends the run on its gateway. Reads what the run spent, and records it in the ledger with what the providers say now of the task's earlier runs. For Serverless, splits the worker's time with the runs that shared it. Reports the task's spend from the ledger. Keeps the pod for the next run on its settings (a keep lease) or leaves it, and terminates it when no other task uses or keeps it. |
 | `apply` | Always, once the jobs before it end | Validates the agent's result and writes it to its own task: commits, pull request, labels, run and status comments, spend. When the action is `record`, it applies the maintainers' answers instead; when it is `accept`, it moves the accepted workflows. Says whether the task goes on to another agent run (`continues`), and whether it moved (`chain`). |
 | `release-pod` | Always, once the jobs before it end | When `close-key` kept a pod, and the task does not go on to another run now or `apply` failed, ends the task's keep lease on that pod. When no other task uses or keeps it, hands it over to the pool's ready tasks that a batch on its key takes now ([handing a pod over](batches.md#handing-a-pod-over)), or terminates it. Then ends this run's [claim](#claims) on the task, and says whether another run wanted it (`wanted`), and whether it handed the pod over (`handed-over`). |
@@ -170,7 +187,7 @@ Jobs that do not apply to a task are skipped:
 
 - Only `agent` runs an LLM. The jobs that write to GitHub never run one, and they treat everything the agent produced as untrusted.
 - `select`, `open-key`, `close-key` and `release-pod` also record what they did in Codeman's ledger, through the [backend](../backend/backend.md), after their GitHub writes. `agent` never reaches the backend.
-- Only `next-run`, in `codeman-task.yml`, may start workflows with its token: `codeman.yml` grants the called workflow `actions: write` for it alone, and every other job asks for less.
+- Only `forward-review` and `next-run` may start workflows with their token. `codeman.yml` and the pipeline grant `actions: write` for them alone, and every other job asks for less.
 
 ### Tokens and permissions
 
@@ -194,7 +211,7 @@ A task's jobs pass their outputs to each other as one workflow's jobs do. GitHub
 
 | Data | Written by | Read by |
 | --- | --- | --- |
-| `tasks` output: each task's inputs | `select` | The `task` matrix |
+| `tasks` output: each task's context as JSON, with its `number`, its `title` and the `codeman-commit` that picked it | `select`, through `select.yml`'s outputs | The `task` matrix, which passes each entry to the pipeline as its `task` input, and the pipeline to `task.yml` |
 | `dispatches` output | `select` | `dispatch` |
 | `codeman-task` artifact: each task's context, in `task/<number>.json` | `select` | `agent`, `apply` |
 | `open-key`'s outputs: the encrypted key, the gateway's handle and URL, the budget's figures | `open-key` | `agent`, `close-key`, `apply` |
@@ -208,13 +225,19 @@ A task's jobs pass their outputs to each other as one workflow's jobs do. GitHub
 
 The artifacts are kept for one day.
 
-### Codeman's checkout
+<a id="codemans-checkout"></a>
 
-Each job that runs Codeman first checks the `CODEMAN_COMMIT_SHA` variable:
+### Codeman's commit
 
-1. It is a full commit SHA.
-2. It is a commit of Codeman's `main` ([Codeman's own code](../security/risks.md#7-codemans-own-code-and-dependencies)).
+The target repository pins Codeman's workflows in their `uses:` lines, by full commit SHA: `codenergy-dev/codeman/.github/workflows/select.yml@<sha>` in `codeman.yml`, and `task.yml@<sha>` in the pipeline. That SHA is [Codeman's commit](../glossary.md#codemans-commit). Each job that runs Codeman learns it from GitHub's `job` context ([contexts](../web/github/contexts-reference.md#job-context)), and checks it before anything else:
 
-The job then checks Codeman out at that commit into `.codeman/action`, and runs it from there. The `agent` job does so after checking out the repository.
+| Check | From | On failure |
+| --- | --- | --- |
+| The job's workflow is Codeman's own: `job.workflow_repository` is `codenergy-dev/codeman`, and `job.workflow_sha` is a full SHA | GitHub's `job` context, which GitHub Enterprise Server lacks | The job fails |
+| The pin is that full SHA, not a tag or a branch | The ref in `job.workflow_ref` | A warning only |
+| The commit is on Codeman's `main` ([Codeman's own code](../security/risks.md#7-codemans-own-code-and-dependencies)) | GitHub's comparison of `main` with the commit | The job fails |
+| One commit per run: the commit `select` ran, which it writes in each task's `codeman-commit` | The task's input, in `task.yml`'s jobs | The job fails, saying to pin the same commit in both files |
 
-Every Codeman step passes the version of the templates its file was copied from. It fails before doing anything when the commit expects another one ([installation](../installation/setup.md#5-add-the-workflow-and-settings)).
+The job then checks Codeman out at `job.workflow_sha` into `.codeman/action`, and runs it from there. The `agent` job does so after checking out the repository.
+
+Every Codeman step passes the [template version](../glossary.md#template-version) that the calling files pass to Codeman's workflows. It fails before doing anything when the commit expects another one ([installation](../installation/setup.md#5-add-the-workflow-and-settings)).

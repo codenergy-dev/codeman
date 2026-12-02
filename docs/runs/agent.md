@@ -46,6 +46,33 @@ flowchart LR
 - Nothing else from the runner passes, including what `sudo`'s PAM session adds from `/etc/environment`.
 - Its credential is the run's OpenRouter key, or its token for a self-hosted gateway. It reaches the agent only through its environment, and it is the only credential the agent holds.
 
+### What the runner needs
+
+The `agent` job runs on the `runner` input of Codeman's `task.yml`, `ubuntu-26.04` by default; the jobs that hold keys always run on `ubuntu-26.04`. A pipeline may name another label, such as `ubuntu-26.04-arm` or a self-hosted runner's. The job's first Codeman step, `check-runner`, checks that the runner can hold the jail, and fails at once, naming each prerequisite it lacks ([`src/steps/runner.ts`](../../src/steps/runner.ts)):
+
+| The jail needs | Why |
+| --- | --- |
+| Linux | Namespaces, `setpriv`, `useradd` |
+| Each program Codeman runs (`sudo`, `useradd`, `unshare`, `mount`, `setpriv`, `bash`, `git` and the others of `REQUIRED_PROGRAMS` in [`src/sandbox.ts`](../../src/sandbox.ts)) in `/usr/bin`, `/usr/sbin`, `/bin` or `/sbin`, owned by root and writable only by it | Codeman runs nothing from the job's `PATH` ([before the agent runs](#before-the-agent-runs)) |
+| `sudo` without a password for the runner's user, including `useradd` | Codeman creates `codeman-agent`, and builds the jail as root |
+| New mount, PID and IPC namespaces as root, with mounts inside them | [The jail](#the-jail). A container runner needs `SYS_ADMIN`, and seccomp and AppArmor that allow it |
+
+> [!WARNING]
+> A runner other than GitHub's hosted ones is yours to secure. A self-hosted or persistent runner keeps what a job leaves on it: the agent's user and home, files in `/tmp` and the tool cache, and anything a step installed, for the next job, the agent's included. Other work on the same machine runs next to the agent, and next to the job's secrets. GitHub's hosted runners give each job a new machine. Codeman's sandbox is reviewed on GitHub's Ubuntu 26.04 images only ([review](../plans/2026-11-05-review-codeman-on-ubuntu-26-04.md)).
+
+### The repository's setup action
+
+When the agent needs tools the runner image lacks, the pipeline names a composite action of the repository's own in the `setup` input of `task.yml`, such as `.github/actions/codeman-setup`. The `agent` job then, before Codeman's agent step:
+
+1. checks the action's folder out from the run's commit, which is the default branch's, never from the task branch, with a sparse checkout;
+2. copies it to `.codeman/setup`, and runs it with `uses: ./.codeman/setup`;
+3. removes it, so it stays out of the agent's copy.
+
+It runs as the runner's user, outside the jail, next to the job's secrets, as the steps a repository added to the `agent` job before version 6 did. The agent gets the job's `PATH`, so the tools it installs on the `PATH` reach the agent ([before the agent runs](#before-the-agent-runs)); tools installed in the runner's home do not.
+
+- **Codeman protects its folder.** `apply` drops every change the agent makes under it, whatever `.codemanignore` says, and the agent's prompt says so ([change policy](changes.md#change-policy)).
+- **What it runs is yours.** Make it install tools only, such as `actions/setup-node` pinned to a full commit SHA. Never run the repository's code in it (`npm ci`, `make`, tests): that code may be the agent's ([risk 3](../security/risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)).
+
 ### What the agent gets besides the checkout
 
 Codeman's step downloads these with the job's `GITHUB_TOKEN`, before the agent starts, and copies them into the agent's copy, under `.codeman/`, which is never collected:
@@ -184,7 +211,7 @@ The `agent` job puts Codeman's checkout in the workspace, at `.codeman/action`, 
 
 Every [agent run](../glossary.md#agent-run) gets Codeman's working rules: every `##` section of Codeman's own [`AGENTS.md`](../../AGENTS.md), after a short section on applying them without a person to ask. The sections are language, documentation, plans, commits, third-party code, third-party documentation, and decisions.
 
-- They come from Codeman's checkout at `CODEMAN_COMMIT_SHA`, so they change only when that variable does.
+- They come from Codeman's checkout at [Codeman's commit](../glossary.md#codemans-commit), so they change only when the workflow files pin another.
 - The agent job writes them to `.codeman/rules.md` in the agent's copy. The harness loads that file as instructions next to the repository's `AGENTS.md` (OpenCode: the `instructions` setting).
 - The repository's files are not changed.
 

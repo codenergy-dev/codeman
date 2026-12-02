@@ -2,7 +2,7 @@
 
 This page sets Codeman up on a repository, step by step, and ends with a first [task](../glossary.md#task). To serve models on your own rented GPUs instead of OpenRouter, see [self-hosted inference on Runpod](runpod.md) or [on Salad](salad.md) once you are done here.
 
-Codeman has five parts: a GitHub App, an OpenRouter account, credentials in the repository or organization, a [backend](../glossary.md#backend) where Codeman records its runs, and a workflow, which runs the [commit of Codeman](../glossary.md#codemans-commit) that a variable names.
+Codeman has five parts: a GitHub App, an OpenRouter account, credentials in the repository or organization, a [backend](../glossary.md#backend) where Codeman records its runs, and two workflow files, which call Codeman's own workflows at the [commit of Codeman](../glossary.md#codemans-commit) they pin.
 
 ```mermaid
 flowchart LR
@@ -59,28 +59,34 @@ flowchart TD
 | A [Runpod](https://www.runpod.io) account | Serving models on your own GPUs ([Runpod setup](runpod.md)) | Yes |
 | A [Salad](https://salad.com) user and organization | Serving models on consumer GPUs that third parties own ([Salad setup](salad.md)) | Yes |
 
-The `agent` job needs a Linux runner, x64 or arm64. The templates use `ubuntu-26.04`; on arm64, use `ubuntu-26.04-arm` ([GitHub-hosted runners](../web/github/github-hosted-runners-reference.md)).
+Codeman's workflows run its jobs on GitHub's `ubuntu-26.04` runners, x64 ([GitHub-hosted runners](../web/github/github-hosted-runners-reference.md)). The pipeline may give the `agent` job another, such as `ubuntu-26.04-arm`, with the `runner` input of `task.yml`; it must hold the agent's jail ([what the runner needs](../runs/agent.md#what-the-runner-needs)).
 
 > [!WARNING]
-> Codeman's sandbox is reviewed on each Ubuntu before the templates move to it ([review of Ubuntu 26.04](../plans/2026-11-05-review-codeman-on-ubuntu-26-04.md)). Keep the templates' label rather than `ubuntu-latest`, which GitHub moves to the next Ubuntu without that review.
+> Codeman's sandbox is reviewed on each Ubuntu before its workflows move to it ([review of Ubuntu 26.04](../plans/2026-11-05-review-codeman-on-ubuntu-26-04.md)). They name the reviewed label rather than `ubuntu-latest`, which GitHub moves to the next Ubuntu without that review.
 
 Before the first task, go through the [security checklist](../security/overview.md#checklist).
 
 ### Choose Codeman's commit
 
-Every job runs the commit of Codeman that the `CODEMAN_COMMIT_SHA` variable names. Choose it now: the backend's rules (step 4) and the workflow templates (step 5) come from that same commit, and you set the variable in step 3.
+Your workflow files call Codeman's own workflows, `select.yml` and `task.yml`, pinned to one commit of Codeman: that commit runs every job. Choose it now: the backend's rules (step 4) and the workflow templates (step 5) come from that same commit, and you pin it in step 5.
 
-Take the latest commit of Codeman's `main`:
+Take the latest commit of Codeman's `main`, and check that it is on `main`:
 
 ```sh
-gh api repos/codenergy-dev/codeman/commits/main --jq .sha
+SHA=$(gh api repos/codenergy-dev/codeman/commits/main --jq .sha)
+gh api "repos/codenergy-dev/codeman/compare/main...$SHA" --jq .status   # identical, or behind for an older commit
 ```
 
-Each job checks the value, checks Codeman out at it into `.codeman/action`, and runs it from there. The job fails when the value is:
+> [!IMPORTANT]
+> Check any commit before you pin it. GitHub also serves the commits of Codeman's forks under its name, and a fork's workflows would run with your secrets ([risk 7](../security/risks.md#the-commit-check)).
 
-- unset;
-- not a full SHA, 40 lowercase hexadecimal characters, since a branch or tag would let the code change by itself;
-- not a commit of Codeman's `main` branch, since GitHub also serves the commits of Codeman's forks under its name.
+Each job checks its own workflow's commit, checks Codeman out at it into `.codeman/action`, and runs it from there ([Codeman's commit](../runs/runs-and-jobs.md#codemans-commit)). The job fails when the commit is:
+
+- not Codeman's own workflow's, at a full SHA, as on GitHub Enterprise Server, which does not tell the job;
+- not a commit of Codeman's `main` branch;
+- in a task's jobs, not the commit `select` ran: `codeman.yml` and `codeman-task.yml` pin different commits.
+
+It warns when you pinned a tag or a branch instead of a full SHA: either lets the code change by itself.
 
 ## 1. Register the GitHub App
 
@@ -159,7 +165,6 @@ It encrypts each run's OpenRouter key, or self-hosted [run token](../glossary.md
 | Variable | Value | Needed when |
 | --- | --- | --- |
 | `CODEMAN_GITHUB_APP_CLIENT_ID` | The App's Client ID | Always |
-| `CODEMAN_COMMIT_SHA` | The commit you chose in [Before you start](#choose-codemans-commit) | Always |
 | `CODEMAN_FIREBASE_PROJECT`, `CODEMAN_WORKLOAD_IDENTITY_PROVIDER`, `CODEMAN_SERVICE_ACCOUNT` | The backend; you add them at the end of [step 4](#4-set-up-the-backend) | Always |
 | `CODEMAN_SETTINGS` | Settings the organization's repositories share; see [shared settings](shared-settings.md) | Optional, in the organization |
 | `CODEMAN_SALAD_ORGANIZATION`, `CODEMAN_SALAD_PROJECT` | The Salad organization and project where Codeman creates its pods | The settings or a profile use `salad-pod` |
@@ -188,7 +193,7 @@ ORG=<organization>
 REPOS=<repository-a>,<repository-b>   # the repositories that run Codeman
 gh secret set CODEMAN_GITHUB_APP_PRIVATE_KEY --org "$ORG" --visibility selected --repos "$REPOS" < private-key.pem
 gh secret set CODEMAN_KEY_ENCRYPTION_SECRET --org "$ORG" --visibility selected --repos "$REPOS"
-gh variable set CODEMAN_COMMIT_SHA --org "$ORG" --visibility selected --repos "$REPOS" --body <commit SHA>
+gh variable set CODEMAN_GITHUB_APP_CLIENT_ID --org "$ORG" --visibility selected --repos "$REPOS" --body <client ID>
 ```
 
 - Each command sets the value and the list of repositories together, replacing the previous list.
@@ -202,7 +207,7 @@ To add a repository without setting the values again, add its ID to each secret 
 ```sh
 REPO_ID=$(gh api repos/$ORG/<repository> --jq .id)
 gh api --method PUT orgs/$ORG/actions/secrets/CODEMAN_GITHUB_APP_PRIVATE_KEY/repositories/$REPO_ID
-gh api --method PUT orgs/$ORG/actions/variables/CODEMAN_COMMIT_SHA/repositories/$REPO_ID
+gh api --method PUT orgs/$ORG/actions/variables/CODEMAN_GITHUB_APP_CLIENT_ID/repositories/$REPO_ID
 ```
 
 With the [listed-repositories condition](#choose-the-attribute-condition), add the ID to the backend's condition too.
@@ -252,7 +257,7 @@ The commands below run in [Cloud Shell](https://shell.cloud.google.com), or anyw
 
 ### Choose the attribute condition
 
-The [Workload Identity provider](../glossary.md#workload-identity-provider) admits GitHub's OIDC tokens from Codeman's workflow on the default branch, of the repositories its attribute condition admits. Choose one of two conditions:
+The [Workload Identity provider](../glossary.md#workload-identity-provider) admits GitHub's OIDC tokens from the jobs of Codeman's own workflows, in a run of `codeman.yml` on the default branch, of the repositories its attribute condition admits. Choose one of two conditions:
 
 | Condition | Admits | A new repository, or a fork inside the organization | Recommended for |
 | --- | --- | --- | --- |
@@ -270,7 +275,7 @@ Any repository of the organization:
 
 ```sh
 ORG_ID=123456789   # your organization's numeric ID: gh api orgs/<organization> --jq .id
-CONDITION="assertion.repository_owner_id == '$ORG_ID' && assertion.workflow_ref == assertion.repository + '/.github/workflows/codeman.yml@refs/heads/main'"
+CONDITION="assertion.repository_owner_id == '$ORG_ID' && assertion.workflow_ref == assertion.repository + '/.github/workflows/codeman.yml@refs/heads/main' && assertion.job_workflow_ref.startsWith('codenergy-dev/codeman/.github/workflows/')"
 ```
 
 Only listed repositories:
@@ -278,13 +283,14 @@ Only listed repositories:
 ```sh
 ORG_ID=123456789   # your organization's numeric ID: gh api orgs/<organization> --jq .id
 # Each repository's ID: gh api repos/<organization>/<repository> --jq .id
-CONDITION="assertion.repository_owner_id == '$ORG_ID' && assertion.repository_id in ['111111111', '222222222'] && assertion.workflow_ref == assertion.repository + '/.github/workflows/codeman.yml@refs/heads/main'"
+CONDITION="assertion.repository_owner_id == '$ORG_ID' && assertion.repository_id in ['111111111', '222222222'] && assertion.workflow_ref == assertion.repository + '/.github/workflows/codeman.yml@refs/heads/main' && assertion.job_workflow_ref.startsWith('codenergy-dev/codeman/.github/workflows/')"
 ```
 
 ### What the condition checks
 
 - **IDs, not names.** Someone else could take a name if the organization or repository were renamed or deleted. A user account has an ID too: `gh api users/<login> --jq .id`. GitHub's token carries the IDs as strings ([OpenID Connect](../web/github/openid-connect.md)), so the condition quotes them.
-- **The workflow.** `workflow_ref` names the workflow that runs the job, the caller's for the jobs of `codeman-task.yml`, at its branch. Only `codeman.yml` on `main` gets in, which only a reviewed pull request changes. No other workflow of your repositories can reach the backend, not even one that runs code the agent wrote on a task branch.
+- **The workflow.** `workflow_ref` names the run's workflow, `codeman.yml` for every job of a run, at its branch. Only `codeman.yml` on `main` gets in, which only a reviewed pull request changes. No other workflow of your repositories can reach the backend, not even one that runs code the agent wrote on a task branch.
+- **Codeman's own jobs.** `job_workflow_ref` names the file that defines the job: Codeman's `select.yml` or `task.yml`, at the commit you pinned ([OpenID Connect reference](../web/github/openid-connect-reference.md)). So a job of your own in the [pipeline](../glossary.md#pipeline), even with `id-token: write`, cannot reach the backend. `startsWith` is a standard function of CEL ([CEL](../web/cel-expr/cel-spec-doc-langdef-md-at-3dd8162.md)), the language of Google's conditions ([Workload Identity Federation](../web/google-cloud/workload-identity-federation.md#attribute-conditions)).
 - **The default branch.** If your default branch has another name, change `main`.
 - **Several organizations.** Use `assertion.repository_owner_id in ['<ID>', '<ID>']`, with either condition.
 - **The length.** A condition is at most 4096 characters ([update-oidc](../web/google-cloud/gcloud-iam-workload-identity-pools-providers-update-oidc.md)), about 280 repository IDs. Beyond that, see [many repositories](backend-maintenance.md#many-repositories).
@@ -317,7 +323,7 @@ CONDITION="assertion.repository_owner_id == '$ORG_ID' && assertion.repository_id
    gcloud iam workload-identity-pools providers create-oidc github --project="$PROJECT_ID" \
      --location=global --workload-identity-pool=codeman --display-name="GitHub" \
      --issuer-uri="https://token.actions.githubusercontent.com" \
-     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.repository_id=assertion.repository_id,attribute.repository_owner_id=assertion.repository_owner_id,attribute.workflow_ref=assertion.workflow_ref" \
+     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.repository_id=assertion.repository_id,attribute.repository_owner_id=assertion.repository_owner_id,attribute.workflow_ref=assertion.workflow_ref,attribute.job_workflow_ref=assertion.job_workflow_ref" \
      --attribute-condition="$CONDITION"
    ```
 
@@ -342,13 +348,13 @@ CONDITION="assertion.repository_owner_id == '$ORG_ID' && assertion.repository_id
    | `CODEMAN_WORKLOAD_IDENTITY_PROVIDER` | What the last command printed: `projects/<project number>/locations/global/workloadIdentityPools/codeman/providers/github` |
    | `CODEMAN_SERVICE_ACCOUNT` | `codeman@<project ID>.iam.gserviceaccount.com` |
 
-The workflow templates pass these variables to the jobs that record runs, and give those jobs, and only those, the `id-token: write` permission. The first run that finds a task writes the first documents: **Databases & Storage → Firestore → Data** shows `organizations/<owner>/runs` and `events`.
+Codeman's workflows read these variables, the calling repository's ([variables](../web/github/variables-reference.md)), in the jobs that record runs, and give those jobs, and only those, the `id-token: write` permission. The first run that finds a task writes the first documents: **Databases & Storage → Firestore → Data** shows `organizations/<owner>/runs` and `events`.
 
 To read, change, delete or restore any of this later, and to see who changed it, see [backend maintenance](backend-maintenance.md).
 
 ## 5. Add the workflow and settings
 
-You add two workflow files, optional settings and a label to the target repository. Everything goes on the **default branch**: Codeman reads its configuration from there, and the backend admits only `codeman.yml` on that branch.
+You add two workflow files, optional settings and a label to the target repository. Everything goes on the **default branch**: Codeman reads its configuration from there, and the backend admits only runs of `codeman.yml` on that branch.
 
 ### Add the workflow files
 
@@ -356,22 +362,32 @@ You add two workflow files, optional settings and a label to the target reposito
 
    | Template | Copy to | Role |
    | --- | --- | --- |
-   | [`templates/codeman.yml`](../../templates/codeman.yml) | `.github/workflows/codeman.yml` | Picks the tasks, one `select` at a time |
-   | [`templates/codeman-task.yml`](../../templates/codeman-task.yml) | `.github/workflows/codeman-task.yml` | Runs each task's jobs, and starts the task's next run once they end |
-
-   Nothing in the templates needs replacing.
+   | [`templates/codeman.yml`](../../templates/codeman.yml) | `.github/workflows/codeman.yml` | The triggers and permissions. Calls Codeman's `select.yml`, then the pipeline once per task |
+   | [`templates/codeman-task.yml`](../../templates/codeman-task.yml) | `.github/workflows/codeman-task.yml` | The [pipeline](../glossary.md#pipeline): calls Codeman's `task.yml`, which runs the task's jobs and starts its next run |
 
    > [!IMPORTANT]
    > Keep the name `codeman.yml`. If you copy it under another name, change the backend's [attribute condition](#choose-the-attribute-condition) to match it.
 
-2. **Optional: tools for the agent.** If the agent needs tools that the runner image lacks, set them up in the `agent` job of `codeman-task.yml`, where the template marks the place, for example with `actions/setup-node`. Install them system-wide: tools installed inside the runner's home, such as Rust through `rustup`, are out of the agent's reach.
+2. **Pin Codeman's commit.** Replace `<codeman-commit-sha>` in both files with the commit you chose, the same in both:
+
+   ```sh
+   sed -i.bak "s/<codeman-commit-sha>/$SHA/" .github/workflows/codeman.yml .github/workflows/codeman-task.yml
+   rm .github/workflows/codeman.yml.bak .github/workflows/codeman-task.yml.bak
+   grep -n "uses: codenergy-dev/codeman/" .github/workflows/codeman.yml .github/workflows/codeman-task.yml
+   ```
+
+   **Expected:** two lines, `select.yml` and `task.yml`, each ending in `@` and your SHA. GitHub cannot resolve the placeholder: a run whose files still hold it fails at its start, with "reference to workflow should be either a valid branch, tag, or commit".
+
+3. **Optional: tools for the agent, and its runner.** The `agent` job is Codeman's own. In the pipeline's call to `task.yml`, uncomment and set:
+   - `setup`: the folder of a composite action of this repository that installs the tools the runner image lacks, such as `.github/actions/codeman-setup` with `actions/setup-node`. It runs from the default branch, before the agent's jail ([the repository's setup action](../runs/agent.md#the-repositorys-setup-action)). Install tools system-wide: tools installed in the runner's home are out of the agent's reach.
+   - `runner`: the `agent` job's runner label ([what the runner needs](../runs/agent.md#what-the-runner-needs)).
 
    > [!WARNING]
-   > Add only steps that install tools. A step that runs repository code, such as `npm ci`, runs code the agent wrote outside its [sandbox](../glossary.md#sandbox), where it can read the job's secrets. See [risk 3](../security/risks.md#3-steps-added-to-the-agent-job-run-outside-the-sandbox).
+   > The setup action runs outside the sandbox, next to the job's secrets. Make it install tools only: a step that runs repository code, such as `npm ci`, may run code the agent wrote ([risk 3](../security/risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)). Jobs of your own may also go in the pipeline; give them none of Codeman's secrets.
 
 ### Add the settings
 
-3. **Optional: `.codeman/settings.yml`.** Without it, the organization's [shared settings](shared-settings.md) and Codeman's defaults apply. Every agent run needs a model from one of them.
+4. **Optional: `.codeman/settings.yml`.** Without it, the organization's [shared settings](shared-settings.md) and Codeman's defaults apply. Every agent run needs a model from one of them.
    - Without shared settings: write it with [`templates/settings.yml`](../../templates/settings.yml) as a guide, and choose the model.
    - With shared settings: write only the values this repository changes.
 
@@ -380,11 +396,11 @@ You add two workflow files, optional settings and a label to the target reposito
 
    See [settings](../settings/reference.md) for every value. To run several tasks at once, see [mixing providers](mixing-providers.md#several-tasks-at-once).
 
-4. **Optional: `.codemanignore`**, the paths the agent may not change ([change policy](../runs/changes.md#change-policy)).
+5. **Optional: `.codemanignore`**, the paths the agent may not change ([change policy](../runs/changes.md#change-policy)).
    - Without one, Codeman uses its own rules and proposes them in its first pull request.
    - Those rules keep the agent out of `.github/`, workflows included. To allow workflows, see [on-demand workflows](../runs/changes.md#on-demand-workflows).
-5. **Create the `codeman` label** in the target repository.
-6. **Commit everything to the default branch.** GitHub runs the default branch's copy of the workflow for comments, labels and the schedule, and starts a manual run only of a workflow there ([events](../web/github/events-that-trigger-workflows.md)).
+6. **Create the `codeman` label** in the target repository.
+7. **Commit everything to the default branch.** GitHub runs the default branch's copy of the workflow for comments, labels and the schedule, and starts a manual run only of a workflow there ([events](../web/github/events-that-trigger-workflows.md)).
 
 **You should now see** the **Codeman** workflow under the repository's **Actions** tab.
 
@@ -393,13 +409,13 @@ You add two workflow files, optional settings and a label to the target reposito
 | What | Read from | Overridden by |
 | --- | --- | --- |
 | `.codeman/settings.yml`, `.codemanignore` | The default branch | A manual run (**Actions → Codeman → Run workflow**): the model and the budgets, for that run only |
-| Codeman's code | The commit in `CODEMAN_COMMIT_SHA` | A repository variable of the same name, over the organization's |
+| Codeman's code | The commit the workflow files pin | A change to the files on the default branch |
 
 ### Move to another version
 
 1. Before moving, read what changed ([risk 7](../security/risks.md#7-codemans-own-code-and-dependencies)) and the [upgrade notes](upgrading.md).
-2. Change `CODEMAN_COMMIT_SHA` **between runs**. A change made during a run reaches the jobs that start after it.
-3. Copy the templates again **only when Codeman asks**. Each Codeman step passes the [template version](../glossary.md#template-version) its file was copied from (`template-version`). A commit that expects another version fails at its first job, with a link to the templates at that commit. Copy both files then, keeping the steps you added to the `agent` job.
+2. Change the SHA in both files, in one commit to the default branch, **between runs**. A run that started before the change runs the older commit to its end.
+3. Copy the templates again **only when Codeman asks**. Your files pass Codeman's workflows the [template version](../glossary.md#template-version) they were copied from (`template-version`). A commit that expects another version fails at its first job, with a link to the templates at that commit. Copy both files then, pin the commit again, and keep the jobs you added to the pipeline.
 
 ## 6. Check the setup
 
@@ -407,24 +423,27 @@ A manual run with no labeled issue checks the commit, the templates, the App and
 
 1. Check that no open issue of the repository has the `codeman` label.
 2. Under **Actions → Codeman → Run workflow**, run the workflow on the default branch, with every input empty.
-3. Open the run. The **Select tasks** job succeeds, and the other jobs are skipped. Its log shows:
+3. Open the run. The **Codeman / Select tasks** job succeeds, and the other jobs are skipped. Its log shows:
 
    ```text
    Found 0 open issue(s) labeled "codeman".
    ```
 
-If **Select tasks** fails, its log names the problem:
+If **Codeman / Select tasks** fails, or the run fails at its start, its log names the problem:
 
 | The log says | Cause | Fix |
 | --- | --- | --- |
-| `Set the CODEMAN_COMMIT_SHA variable to a full commit SHA of codenergy-dev/codeman (40 lowercase hexadecimal characters), not a branch or tag.` | The variable is unset, or is not a full SHA | Set it as in [Before you start](#choose-codemans-commit), visible to this repository |
-| `CODEMAN_COMMIT_SHA must be a commit of codenergy-dev/codeman's main branch, but GitHub compares it with main as "…".` | The commit is not on Codeman's `main` | Take a commit of `main` |
+| The run fails at its start: "reference to workflow should be either a valid branch, tag, or commit" | A file still holds `<codeman-commit-sha>`, or pins a commit that does not exist | Pin a commit of `main`, as in [add the workflow files](#add-the-workflow-files) |
+| `Codeman runs only from codenergy-dev/codeman's own workflows, at a full commit SHA, but GitHub names this job's workflow …` | A copy of Codeman's workflow runs from elsewhere, or GitHub Enterprise Server gives no workflow identity | Call `codenergy-dev/codeman`'s workflows on github.com |
+| `Codeman's commit … must be a commit of codenergy-dev/codeman's main branch, but GitHub compares it with main as "…".` | The commit is not on Codeman's `main`, such as a fork's | Pin a commit of `main` |
+| `One commit of Codeman per run: select ran "…", but this job runs …` | `codeman.yml` and `codeman-task.yml` pin different commits | Pin the same commit in both |
+| The warning `Pin codenergy-dev/codeman's workflows to a full commit SHA, not to "…"` | A `uses:` pins a tag or a branch | Pin a full SHA |
 | The step **Run actions/create-github-app-token** fails | The App's Client ID or private key is wrong or missing, or the App is not installed on the repository | Check [step 1](#1-register-the-github-app) and [step 3](#3-add-the-credentials) |
-| `This workflow's files are template version …, but Codeman at commit … expects version …` | The workflow files come from another commit | Copy both templates from the commit in `CODEMAN_COMMIT_SHA` |
+| `This workflow's files are template version …, but Codeman at commit … expects version …` | The workflow files come from another commit | Copy both templates from the commit you pin, and pin it again |
 | `Codeman's backend is not set up: this step has no …` | Backend variables are missing, or the workflow files do not pass them | Add the variables it names ([step 4](#4-set-up-the-backend), 7), or copy the templates again |
 | `Codeman's backend settings are wrong: …` | A backend variable has the wrong form | Compare it with [step 4](#4-set-up-the-backend), 7 |
 | ``The job could not get GitHub's OIDC token: give it the `id-token: write` permission, as the templates do.`` | The workflow file was changed | Copy the templates again |
-| `Could not read Codeman's store after 4 attempts: Google's STS refused the request …` | The attribute condition refuses the token: the owner ID, a repository ID, the file's name or the branch | Check the [condition](#choose-the-attribute-condition) |
+| `Could not read Codeman's store after 4 attempts: Google's STS refused the request …` | The attribute condition refuses the token: the owner ID, a repository ID, the file's name, the branch, or a job that is not Codeman's own | Check the [condition](#choose-the-attribute-condition) and its mapping |
 | `Could not read Codeman's store after 4 attempts: IAM Credentials refused the request …` | The pool's identities cannot act as the service account | Run [step 4](#4-set-up-the-backend), 6, again |
 | `Could not read Codeman's store after 4 attempts: Firestore batchGet failed with …` | The service account lacks Cloud Datastore User, or the project has no `(default)` database | Check [step 4](#4-set-up-the-backend), 2 and 4 |
 | An error naming ``the `settings` input (organization variable CODEMAN_SETTINGS)`` | The organization's settings are malformed | Fix the variable ([shared settings](shared-settings.md)) |

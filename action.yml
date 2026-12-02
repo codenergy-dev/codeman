@@ -3,7 +3,7 @@ description: Runs an AI agent on opted-in issues and pull requests, asking a hum
 author: codenergy
 inputs:
   step:
-    description: "Which job of the Codeman workflow this is: select, open-key, agent, close-key, apply or release-pod."
+    description: "Which job of the Codeman workflow this is: select, open-key, agent, close-key, apply or release-pod; or check-runner, the agent job's first step, which checks that the runner can hold the agent's jail."
     required: true
   template-version:
     description: "The version of the workflow templates the workflow files were copied from; the templates pass it in every Codeman step. A step whose files are not the version this commit of Codeman expects fails, saying to copy the templates again."
@@ -40,6 +40,8 @@ inputs:
     default: "24"
   task:
     description: "(open-key, agent, apply, release-pod) Issue number of the job's task, one of select's tasks. agent and apply read its context; empty, as from older workflow files, reads the only one they had. release-pod ends this run's claim on it."
+  setup-action:
+    description: "(agent, apply) The folder of the repository's setup action, as task.yml's setup input names it, such as .github/actions/codeman-setup. The agent's changes to it are always dropped. Empty is none."
   management-key:
     description: "(open-key, close-key) OpenRouter management key, for OpenRouter inference. Without it, open-key does not refresh what the task's expired OpenRouter runs cost."
   inference:
