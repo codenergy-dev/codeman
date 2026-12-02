@@ -415,6 +415,24 @@ export class GitHubPlatform implements Platform {
     );
   }
 
+  async contains(branch: string, sha: string): Promise<boolean> {
+    try {
+      const { data } = await this.#octokit.rest.repos.compareCommitsWithBasehead({
+        ...this.#scope,
+        basehead: `${branch}...${sha}`,
+        per_page: 1,
+      });
+      return data.status === "behind" || data.status === "identical";
+    } catch {
+      return false;
+    }
+  }
+
+  async mergeable(number: number): Promise<boolean | undefined> {
+    const { data } = await this.#octokit.rest.pulls.get({ ...this.#scope, pull_number: number });
+    return data.mergeable ?? undefined;
+  }
+
   /**
    * Through the Git Data API, so GitHub signs the commit as the App. `updateRef` without `force`
    * fails if the branch moved since `baseSha`.
@@ -425,6 +443,7 @@ export class GitHubPlatform implements Platform {
     createBranch: boolean;
     changes: readonly FileChange[];
     message: string;
+    mergeParent?: string | undefined;
   }): Promise<string> {
     const git = this.#octokit.rest.git;
     const base = await git.getCommit({ ...this.#scope, commit_sha: options.baseSha });
@@ -452,7 +471,7 @@ export class GitHubPlatform implements Platform {
       ...this.#scope,
       message: options.message,
       tree: newTree.data.sha,
-      parents: [options.baseSha],
+      parents: options.mergeParent ? [options.baseSha, options.mergeParent] : [options.baseSha],
     });
     if (options.createBranch) {
       await git.createRef({

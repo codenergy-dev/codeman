@@ -475,6 +475,10 @@ test("refuses check nodes without what they need", () => {
     /`with\.run` belongs to `check: run`/,
   );
   assert.match(errors(withCheck(["check: ci", "entry: fix"])).join(), /a check, which is no entry/);
+  assert.match(
+    errors(withCheck(["check: ci", "wait-minutes: 90"])).join(),
+    /`wait-minutes` is 90: a whole number of minutes from 0 to 60/,
+  );
   // A check pins Codeman's commit, as a stage node does.
   assert.match(
     errors(withCheck(["check: ci"]).replace(`check.yml@${SHA}`, `check.yml@${OTHER}`)).join(),

@@ -15,6 +15,7 @@ import { isRunComment } from "../status.ts";
 import { MemoryStore } from "../store/memory.ts";
 import {
   FAKE_CODEMAN_COMMIT,
+  FakeCi,
   FakePlatform,
   fakeServices,
   pipelineFiles,
@@ -22,6 +23,7 @@ import {
 import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { exampleSettings } from "../testing/settings-example.ts";
 import { apply } from "./apply.ts";
+import { check, checkStart, checkStop } from "./check.ts";
 import { readTask } from "./common.ts";
 import { release } from "./keys.ts";
 import { select, skippedLines } from "./select.ts";
@@ -2613,14 +2615,16 @@ test("a record from before the pipeline waits for a replan, which starts a new o
 
 /** A run of several nodes: select, then each node's start, its agent's result, apply and release. */
 class Leg {
-  readonly store = new MemoryStore();
+  readonly store: MemoryStore;
   readonly runId: string;
   readonly platform: FakePlatform;
   entry = "";
 
-  constructor(platform: FakePlatform, runId: string) {
+  /** A run of `runId`; `store` is an earlier run's, for a run that follows it. */
+  constructor(platform: FakePlatform, runId: string, store = new MemoryStore()) {
     this.platform = platform;
     this.runId = runId;
+    this.store = store;
   }
 
   async select(): Promise<FakeRuntime> {
@@ -2675,6 +2679,46 @@ class Leg {
 
   async idle(stage: string): Promise<void> {
     assert.equal((await this.start(stage)).outputs.works, "false", `${stage} is idle`);
+  }
+
+  /**
+   * A check node: its start, its check with `inputs`, and its stop when it waits, as check.yml
+   * runs them; the check's outputs, `idle` when it did not work.
+   */
+  async check(
+    kind: string,
+    inputs: Record<string, string> = {},
+    ci: FakeCi = new FakeCi(),
+  ): Promise<{ status: string; result: Record<string, unknown>; stopped?: FakeRuntime }> {
+    const services = (runtime: FakeRuntime) =>
+      fakeServices(this.platform, runtime, ci, undefined, undefined, this.store);
+    const started = new FakeRuntime({
+      inputs: { workdir, task: "1", check: kind, when: inputs.when ?? "true" },
+      runId: this.runId,
+    });
+    await checkStart(services(started));
+    if (started.outputs.works !== "true") return { status: "idle", result: {} };
+    const checked = new FakeRuntime({
+      inputs: {
+        workdir,
+        task: "1",
+        check: kind,
+        branch: started.outputs.branch ?? "",
+        head: started.outputs.head ?? "",
+        "default-head": started.outputs["default-head"] ?? "",
+        "poll-ms": "1",
+        "wait-minutes": "0",
+        ...inputs,
+      },
+      runId: this.runId,
+    });
+    await check(services(checked));
+    const status = checked.outputs.status ?? "";
+    const result = JSON.parse(checked.outputs.result ?? "{}") as Record<string, unknown>;
+    if (status !== "waiting") return { status, result };
+    const stopped = new FakeRuntime({ inputs: { task: "1" }, runId: this.runId });
+    await checkStop(services(stopped));
+    return { status, result, stopped };
   }
 }
 
@@ -2771,6 +2815,65 @@ test("a due node whose `when` is false is skipped: the next node of its leg work
   assert.match(last.logged("info").join("\n"), /no node of its leg is due after it/);
   assert.deepEqual(await claimsOf(leg.store, "o/r", new Date()), []);
   assert.deepEqual(record(platform, issue)?.next, ["review"]);
+});
+
+test("a ci check waits for the pull request's checks, then a later run passes it", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  const ci = new FakeCi();
+  const leg = new Leg(platform, "32");
+  await leg.select();
+  await leg.idle("plan");
+  // No pull request yet before the route: the check passes.
+  const early = await leg.check("ci", {}, ci);
+  assert.deepEqual([early.status, early.result.pullRequest], ["passed", false]);
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  await leg.idle("web");
+  await leg.idle("design");
+  await leg.work(
+    "code",
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  const record0 = record(platform, issue);
+  const head = platform.branches.get(record0?.branch ?? "") ?? "";
+  ci.checks.set(head, [
+    { name: "build", state: "passed" },
+    { name: "test", state: "pending" },
+  ]);
+  const waiting = await leg.check("ci", {}, ci);
+  assert.equal(waiting.status, "waiting");
+  assert.deepEqual(waiting.result.pending, ["test"]);
+  assert.equal(waiting.stopped?.outputs.chain, "false", "no run starts to poll the checks");
+  // The leg stopped: review is idle, and the claim is gone.
+  await leg.idle("test");
+  await leg.idle("review");
+  assert.deepEqual(await claimsOf(leg.store, "o/r", new Date()), []);
+  assert.deepEqual(record(platform, issue)?.next, ["review"]);
+
+  // A later run resumes the task at review; the check runs again, and passes.
+  ci.checks.set(head, [
+    { name: "build", state: "passed" },
+    { name: "test", state: "passed" },
+  ]);
+  const next = new Leg(platform, "33", leg.store);
+  await next.select();
+  assert.equal((await next.check("ci", {}, ci)).status, "passed");
+  const review = await next.work("review", {}, { status: "done", summary: "Looks right." });
+  assert.equal(review.released.outputs["goes-on"], "false");
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
 });
 
 test("a leg stops before a node whose profile has no free seat, and the next run resumes there", async () => {

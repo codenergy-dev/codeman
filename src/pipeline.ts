@@ -508,6 +508,17 @@ function readCheck(
   if (check !== "run" && run !== undefined) {
     return `${at(run.line)}: \`${id}\` is a \`${check}\` check, which runs no command: \`with.run\` belongs to \`check: run\`.`;
   }
+  for (const [key, least] of [
+    ["timeout-minutes", 1],
+    ["wait-minutes", 0],
+  ] as const) {
+    const node = entry(options, key);
+    const value = scalarOf(node);
+    if (value === undefined || value.includes("${{")) continue;
+    if (!/^\d+$/.test(value) || Number(value) < least || Number(value) > 60) {
+      return `${at(node?.line ?? line)}: \`${id}\`'s \`${key}\` is ${value}: a whole number of minutes from ${least} to 60.`;
+    }
+  }
   const entryNode = entry(options, "entry");
   if (entryNode !== undefined) {
     return `${at(entryNode.line)}: \`${id}\` is a check, which is no entry: list triggers on a stage node.`;

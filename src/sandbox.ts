@@ -429,7 +429,7 @@ export function jailArgs(
   const keep = Object.keys(command.env);
   return [
     "-n",
-    `--preserve-env=${keep.join(",")}`,
+    ...(keep.length > 0 ? [`--preserve-env=${keep.join(",")}`] : []),
     "--",
     resolve("unshare"),
     "--mount",
@@ -464,6 +464,7 @@ export async function runAsAgent(
   log: Log,
   stop?: AbortSignal,
   interrupt?: AbortSignal,
+  onLine?: (line: string) => void,
 ): Promise<AgentRun> {
   const args = jailArgs(
     command,
@@ -477,7 +478,10 @@ export async function runAsAgent(
 
   // Agent output is untrusted: prefix every line so it cannot issue workflow commands.
   for (const stream of [child.stdout, child.stderr]) {
-    createInterface({ input: stream }).on("line", (line) => log.info(`│ ${truncate(line, 4000)}`));
+    createInterface({ input: stream }).on("line", (line) => {
+      log.info(`│ ${truncate(line, 4000)}`);
+      onLine?.(line);
+    });
   }
 
   // SIGTERM to the agent's processes, each second for 10 seconds, then SIGKILL, until the jail
@@ -543,4 +547,51 @@ export interface AgentRun {
   stopped?: string;
   /** Codeman interrupted it, to give the agent a notice or to wrap up. */
   interrupted?: boolean;
+}
+
+/** How a repository command ended, run as the agent in its jail. */
+export interface CommandRun {
+  command: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  durationMs: number;
+  /** The last characters of its output, stdout and stderr as they came; untrusted text. */
+  output: string;
+}
+
+/** The most output a command keeps: the end, which says most about a failure. */
+export const COMMAND_OUTPUT_CHARS = 16_000;
+
+/**
+ * Runs a repository command with `bash -c`, as the agent, in its jail, in `cwd`, with the agent's
+ * environment, within `timeoutMs` (docs/tasks/checks-and-hooks.md). The kernel kills what it
+ * leaves running when it ends. Its output goes to the log, each line prefixed, and its end is kept.
+ */
+export async function runCommandAsAgent(
+  command: string,
+  cwd: string,
+  timeoutMs: number,
+  log: Log,
+): Promise<CommandRun> {
+  let output = "";
+  const started = Date.now();
+  const run = await runAsAgent(
+    { file: program("bash"), args: ["-c", command], env: {} },
+    cwd,
+    timeoutMs,
+    log,
+    undefined,
+    undefined,
+    (line) => {
+      output += `${line}\n`;
+      if (output.length > 2 * COMMAND_OUTPUT_CHARS) output = output.slice(-COMMAND_OUTPUT_CHARS);
+    },
+  );
+  return {
+    command,
+    exitCode: run.exitCode,
+    timedOut: run.timedOut,
+    durationMs: Date.now() - started,
+    output: output.slice(-COMMAND_OUTPUT_CHARS),
+  };
 }
