@@ -401,7 +401,11 @@ jobs:
   close-key:
     name: Close key
     needs: [start, open-key, agent]
-    if: always() && (needs.open-key.outputs.handle != '' || needs.open-key.outputs.key-hash != '')
+    # works: an idle node opened no key. act gives a skipped job's outputs as their unevaluated
+    # text, which is not empty.
+    if: >-
+      always() && needs.start.outputs.works == 'true' &&
+      (needs.open-key.outputs.handle != '' || needs.open-key.outputs.key-hash != '')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
