@@ -2871,4 +2871,18 @@ test("answers that leave no decision pending go on to the route in the same run"
   assert.deepEqual(context.route, { trigger: "decisions", fallback: "design" });
   assert.equal(context.record?.decisions[0]?.answer?.option, "b");
   assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
+  // The state it came from is settle's: a key the month refuses sends it back there, to wait.
+  assert.equal(context.fromState, "ready");
+  const refused = new FakeRuntime({
+    inputs: {
+      workdir,
+      task: "1",
+      "key-job-result": "success",
+      "key-status": "over-budget",
+      "agent-job-result": "skipped",
+    },
+    runId: "50",
+  });
+  await apply(fakeServices(platform, refused, undefined, undefined, undefined, leg.store));
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:ready"]);
 });

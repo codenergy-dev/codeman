@@ -294,7 +294,8 @@ async function nodeContext(
         ? (resume?.route ?? { trigger: "decisions", fallback: "design" })
         : undefined,
     record,
-    fromState: stageState(stage),
+    // Where it was before this node: a node refused its key goes back there (`apply`).
+    fromState: state.ok ? state.state : stageState(stage),
     branch: record.branch,
     planPath: record.planPath,
     branchExists: head !== undefined,

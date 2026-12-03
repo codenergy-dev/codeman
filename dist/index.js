@@ -41571,7 +41571,8 @@ async function nodeContext(services, base, stage, started) {
     trigger: resume?.node === stage ? resume.trigger : void 0,
     route: stage === "route" ? resume?.route ?? { trigger: "decisions", fallback: "design" } : void 0,
     record,
-    fromState: stageState(stage),
+    // Where it was before this node: a node refused its key goes back there (`apply`).
+    fromState: state.ok ? state.state : stageState(stage),
     branch: record.branch,
     planPath: record.planPath,
     branchExists: head !== void 0,
