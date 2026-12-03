@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { actionCommit, TEMPLATE_VERSION } from "../action.ts";
+import { TEMPLATE_VERSION } from "../action.ts";
 import { type FormedBatch, keySeats, type Skipped, type Waiting } from "../batches.ts";
 import { type Dispatch, exchange, handshake, type OwnTask, type Started } from "../board.ts";
 import { reservationMs } from "../budget.ts";
@@ -170,7 +170,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
   await warnUnprotected(runtime, conventions.workflows, ignore);
   // The pipeline, from the default branch too: how each task's nodes run (decision 5 of the plan
   // to declare the task pipeline).
-  const pipeline = await readTaskPipeline(repo, conventions, defaultBranch, actionCommit());
+  const pipeline = await readTaskPipeline(repo, conventions, defaultBranch, services.commit);
   for (const warning of pipeline.ok ? pipeline.warnings : []) runtime.warning(warning);
 
   const tasks = (await repo.listOptedIn()).map(toTask).filter((task) => task.kind === "issue");
@@ -851,7 +851,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
   );
   for (const one of picked) await one.start();
   const runOf = (one: Picked) => ledgerRunId(runtime.run.id, runtime.run.attempt, one.number);
-  const commit = actionCommit();
+  const commit = services.commit;
   const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool, warmPods, commit));
   // The pipeline runs each task a node works on, a leg of the run's matrix each; select.yml's
   // settle job records answers and accepts workflows, which are not nodes.

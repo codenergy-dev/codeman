@@ -40353,7 +40353,7 @@ async function selectTasks(services, written) {
   if (!fileSettings.ok) throw new Error(fileSettings.error);
   const ignore = await repo.readFile(defaultBranch, IGNORE_FILE) ?? null;
   await warnUnprotected(runtime2, conventions.workflows, ignore);
-  const pipeline = await readTaskPipeline(repo, conventions, defaultBranch, actionCommit());
+  const pipeline = await readTaskPipeline(repo, conventions, defaultBranch, services.commit);
   for (const warning2 of pipeline.ok ? pipeline.warnings : []) runtime2.warning(warning2);
   const tasks = (await repo.listOptedIn()).map(toTask).filter((task) => task.kind === "issue");
   runtime2.info(`Found ${tasks.length} open issue(s) labeled "codeman".`);
@@ -40893,7 +40893,7 @@ async function selectTasks(services, written) {
   );
   for (const one of picked) await one.start();
   const runOf = (one) => ledgerRunId(runtime2.run.id, runtime2.run.attempt, one.number);
-  const commit = actionCommit();
+  const commit = services.commit;
   const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool2, warmPods2, commit));
   runtime2.output("tasks", JSON.stringify(outputs.filter((_, index2) => picked[index2]?.needsAgent)));
   runtime2.output(
@@ -41508,6 +41508,7 @@ function gitHubServices(runtime2) {
   return {
     runtime: runtime2,
     conventions: GITHUB,
+    commit: actionCommit(),
     platform: (access2 = "default") => new GitHubPlatform(
       client(access2 === "workflows" ? "workflow-token" : "github-token"),
       runtime2.repository,

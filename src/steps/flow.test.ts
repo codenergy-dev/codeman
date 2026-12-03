@@ -13,7 +13,12 @@ import { parseSettings, servedCounts } from "../settings.ts";
 import { ROUTED_STAGES, type RoutedStage } from "../stages.ts";
 import { isRunComment } from "../status.ts";
 import { MemoryStore } from "../store/memory.ts";
-import { FakePlatform, fakeServices, pipelineFiles } from "../testing/fake-platform.ts";
+import {
+  FAKE_CODEMAN_COMMIT,
+  FakePlatform,
+  fakeServices,
+  pipelineFiles,
+} from "../testing/fake-platform.ts";
 import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { exampleSettings } from "../testing/settings-example.ts";
 import { apply } from "./apply.ts";
@@ -2521,6 +2526,26 @@ test("select refuses a pipeline it cannot run, on the log and the task's panel",
   // The panel is written once.
   await assert.rejects(select(fakeServices(platform, new FakeRuntime({ inputs: { workdir } }))));
   assert.equal(platform.botComments(issue).length, 1);
+});
+
+test("select checks the nodes' pin against the commit Codeman runs from, not the checkout", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  platform.maintainers.add("alice");
+  platform.openIssue("alice", "Add a limiter", "Limit requests.");
+  const other = "0123456789abcdef0123456789abcdef01234567";
+  const runtime = new FakeRuntime({ inputs: { workdir } });
+  await assert.rejects(
+    select({ ...fakeServices(platform, runtime), commit: other }),
+    /cannot run this repository's pipeline: 1 problem/,
+  );
+  assert.match(
+    runtime.logged("error").join("\n"),
+    new RegExp(`the nodes pin Codeman at ${FAKE_CODEMAN_COMMIT}, but select runs ${other}`),
+  );
+  const same = new FakeRuntime({ inputs: { workdir } });
+  await select({ ...fakeServices(platform, same), commit: FAKE_CODEMAN_COMMIT });
+  const [task] = JSON.parse(same.outputs.tasks ?? "") as Record<string, string>[];
+  assert.equal(task?.["codeman-commit"], FAKE_CODEMAN_COMMIT);
 });
 
 test("a pipeline in another repository is read at the commit codeman.yml pins", async () => {

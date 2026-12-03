@@ -49,6 +49,7 @@ export function gitHubServices(runtime: Runtime): Services {
   return {
     runtime,
     conventions: GITHUB,
+    commit: actionCommit(),
     platform: (access = "default") =>
       new GitHubPlatform(
         client(access === "workflows" ? "workflow-token" : "github-token"),

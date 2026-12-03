@@ -579,6 +579,8 @@ export function fakeServices(
   return {
     runtime,
     conventions: FAKE_CONVENTIONS,
+    // Not the checkout's: a test's select must not depend on how the repository was checked out.
+    commit: undefined,
     platform: () => platform,
     ci: () => ci,
     attachments: () => attachments,
