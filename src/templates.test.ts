@@ -753,6 +753,11 @@ test("each node's start job decides whether it works, with no token, and the oth
     entries(task, ["jobs", "open-key"]).get("if"),
     "needs.start.outputs.works == 'true'",
   );
+  assert.equal(entries(task, ["jobs", "close-key"]).get("needs"), "[start, open-key, agent]");
+  assert.match(
+    block(task, ["jobs", "close-key"]).join("\n"),
+    /always\(\) && needs\.start\.outputs\.works == 'true' &&\n\s+\(needs\.open-key\.outputs\.handle != ''/,
+  );
   assert.equal(
     entries(task, ["jobs", "apply"]).get("needs"),
     "[start, open-key, agent, close-key]",
