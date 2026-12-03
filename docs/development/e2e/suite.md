@@ -6,10 +6,10 @@ This page is for whoever changes Codeman and wants to see a [task](../../glossar
 
 Codeman's bundles of the [e2e build](../guide.md#the-e2e-build) run the jobs of the templates and of Codeman's workflows, one container per job, against local fakes of GitHub, OpenRouter, Runpod, Salad, Google, Hugging Face's Hub, OSV.dev and nodejs.org. The bugs it is for showed only on real repositories; the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#context) lists them.
 
-- **The workflows:** the job order, `if:` rules, matrices, the reusable workflows and the concurrency groups of runs and of jobs, read from `templates/codeman.yml` and `codeman-task.yml`, pinned to Codeman's repository on the fake, which holds `.github/workflows/select.yml` and `task.yml` of the working tree. Each job gets its own workflow's identity in `job.workflow_*` and in its OIDC token's `job_workflow_ref`. Real outputs and artifacts cross the jobs. The fake GitHub lists the jobs that hold or wait for a group, as `gh api .../concurrency_groups/<group>` reads them.
+- **The workflows:** the job order, `if:` rules, matrices, the reusable workflows and the concurrency groups of runs and of jobs, read from `templates/codeman.yml` and `codeman-task.yml`, pinned to Codeman's repository on the fake, which holds `.github/workflows/select.yml` and `stage.yml` of the working tree. Each job gets its own workflow's identity in `job.workflow_*` and in its OIDC token's `job_workflow_ref`. Real outputs and artifacts cross the jobs. The fake GitHub lists the jobs that hold or wait for a group, as `gh api .../concurrency_groups/<group>` reads them.
 - **The jobs:** in the local runner image, plus `gh`, with the agent's [jail](../../runs/agent.md#the-jail).
 - **The agent:** OpenCode itself, downloaded from a local npm cache and checked against its pinned integrity. A scripted model gives its replies.
-- **GitHub:** every App token's permissions and every user's collaborator role, enforced. A token the fake did not give fails the scenario. The fake lists each token with the job that asked for it, as `<workflow file>/<job>`, such as `task.yml/apply`, so a scenario checks that each job's token holds only what its workflow declares (`security/token-permissions`).
+- **GitHub:** every App token's permissions and every user's collaborator role, enforced. A token the fake did not give fails the scenario. The fake lists each token with the job that asked for it, as `<workflow file>/<job>`, such as `stage.yml/apply`, so a scenario checks that each job's token holds only what its workflow declares (`security/token-permissions`).
 - **Google:** the OIDC, STS and IAM Credentials path, with its signature, audience and [attribute condition](../../glossary.md#attribute-condition). Firestore's emulator runs Codeman's security rules.
 - **Pods:** the engines' official images, Ollama 0.40.10's and vLLM 0.32.0's CPU image, started by Codeman's bootstrap as on a real pod: it downloads Node.js and the e2e [gateway](../../glossary.md#gateway) from the fakes, checks their SHA-256, and runs the gateway, in front of the real engine on the CPU, with the same tiny model on both.
 - **The release policy:** `open-key` checks the pinned releases against the fake OSV.dev before any pod, with the catalog's exceptions; `failures/release-blocked` adds an advisory that blocks.
@@ -300,7 +300,7 @@ A failing scenario prints what did not hold, the timeline's last 20 events and t
   - i1 lacks the label codeman:done; it has codeman, codeman:blocked.
 
   The timeline's last 20 events:
-     90.1s  job        #1 Add a health route / Codeman / Agent (code): failure
+     90.1s  job        #1 Add a health route / code / Agent (code): failure
   ...
   The report: e2e/.out/happy-path/openrouter-to-done/
 ```
@@ -387,7 +387,7 @@ Where act differs from GitHub in a way a scenario cannot avoid. Each is from act
 | act | On Codeman's workflows | So |
 | --- | --- | --- |
 | A failed job inside a reusable workflow stops the whole run | `release-pod`, `next-run` and every other `always()` job after a failed job never start | Failure scenarios run on the simulator only |
-| A skipped job's outputs are their unevaluated text, such as `${{ steps.codeman.outputs.handle }}` ([expression.go](../../web/nektos/act-pkg-runner-expression-go-at-4f41128.md)) | A run that skips `open-key`, such as the one that records a decision's answer, runs `close-key` with that text as the handle; it fails, which stops the run | No scenario with decisions to answer runs under act: `happy-path/openrouter-to-done` stays on the simulator |
+| A skipped job's outputs are their unevaluated text, such as `${{ steps.codeman.outputs.handle }}` ([expression.go](../../web/nektos/act-pkg-runner-expression-go-at-4f41128.md)) | A run that skips `open-key` would run `close-key` with that text as the handle; it fails, which stops the run. An idle node skips `open-key` | `close-key` also asks for `start`'s `works`, so an idle node skips it under act too. No scenario with decisions to answer runs under act: `happy-path/openrouter-to-done` stays on the simulator |
 | It evaluates a job's `strategy.matrix` before its `if:` ([runner.go](../../web/nektos/act-pkg-runner-runner-go-at-4f41128.md)) | A run whose `select` is skipped, or picks nothing, leaves `tasks` unset: act stops with exit code 1, "Error while evaluating matrix", as it plans the `task` job | A run in which no job ran counts as skipped, as on GitHub; one where `select` ran then fails. The timeline keeps act's error |
 | It ignores `permissions` | Every job of a run gets the one `GITHUB_TOKEN`, with the union of the jobs' permissions (`actions: write`, `contents: read`), and `GH_ENTERPRISE_TOKEN` in every step | `security/token-permissions` runs on the simulator only |
 | No OIDC of its own | One request token per invocation, for every job | The driver names the first workflow of Codeman's the run's file calls, `select.yml`, as its `job_workflow_ref`, which the fake's attribute condition requires: every job that reaches the backend is Codeman's |

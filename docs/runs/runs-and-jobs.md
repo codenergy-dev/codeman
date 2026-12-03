@@ -7,11 +7,12 @@ Codeman is a GitHub Action written in TypeScript. The target repository's workfl
 | File | Where | Holds |
 | --- | --- | --- |
 | [`templates/codeman.yml`](../../templates/codeman.yml) | The target repository, as `.github/workflows/codeman.yml` | The triggers, the permissions, a call to `select.yml`, and the `task` matrix that calls the pipeline once per task |
-| [`templates/codeman-task.yml`](../../templates/codeman-task.yml) | The target repository, as `.github/workflows/codeman-task.yml` | The pipeline: a call to `task.yml` |
-| [`.github/workflows/select.yml`](../../.github/workflows/select.yml) | Codeman's repository | `forward-review`, `select` and `dispatch` |
-| [`.github/workflows/task.yml`](../../.github/workflows/task.yml) | Codeman's repository | Each task's jobs, from `open-key` to `next-run` |
+| [`templates/codeman-task.yml`](../../templates/codeman-task.yml) | The target repository, as `.github/workflows/codeman-task.yml` | The [pipeline](../tasks/pipeline.md): one node per stage, each a call to `stage.yml` |
+| [`.github/workflows/select.yml`](../../.github/workflows/select.yml) | Codeman's repository | `forward-review`, `select`, `settle` and `dispatch` |
+| [`.github/workflows/stage.yml`](../../.github/workflows/stage.yml) | Codeman's repository | One node's jobs, from `start` to `next-run` |
 
 - The target repository pins Codeman's workflows by full commit SHA, the same in both files: [Codeman's commit](#codemans-commit).
+- `select` reads the pipeline from the default branch, checks it, and starts each task at one of its nodes ([the pipeline](../tasks/pipeline.md)).
 - A called workflow runs with the caller's `github` context and the caller repository's variables ([variables](../web/github/variables-reference.md)), so Codeman's jobs act on the target repository as they did in its own files.
 - Codeman's logic reaches GitHub only through interfaces, so other platforms can be added; see [platforms](../development/platforms.md).
 
@@ -49,11 +50,11 @@ The choice was made in the [plan to start a task's next run when it finishes](..
 
 ### Claims
 
-A claim says that a run works on a task, from its `select` to its `release-pod` job.
+A claim says that a run works on a task, from its `select` to the `release-pod` job of the node that works, or to its `settle` job.
 
 - `select` claims each task it picks, in the store transaction that forms its [batches](batches.md), and leaves alone the tasks another run claims: it does not pick them, write their panel, or list them on the [board](batches.md#the-board).
 - The run's cap counts them: a `select` takes at most its cap less the tasks that other runs of the repository claim. A repository still runs at most its cap of tasks at once.
-- `release-pod` ends the claim at the end of the task's jobs, whatever happened to them, once `apply` wrote to GitHub. It ends only its own run's claim.
+- The working node's `release-pod` ends the claim at the end of its jobs, whatever happened to them, once `apply` wrote to GitHub; `settle` does so after recording answers or accepting workflows. Each ends only its own run's claim. Idle nodes leave it alone.
 - A claim that no job ends expires: after the task's agent job's timeout plus an hour, as its run's [reservation](../budget/budget.md#reservations) does. The next `select` deletes it.
 - A `select` that fails after its transaction ends the claims it wrote, so its tasks do not wait for the expiry.
 - A `select` that skips a claimed task with new commands, such as `/codeman continue` posted during its run, marks the claim `wanted`: the task's own jobs then start the next run, which handles them.
@@ -67,7 +68,7 @@ The claims are in `organizations/{owner}/claims/` ([data layout](../backend/data
 
 A run works on as many tasks as the [profiles' counts](../settings/profiles.md#how-many-tasks-a-run-takes) allow, or one when no profile has a count, less the tasks that other runs of the repository [claim](#claims). It picks them in this order:
 
-1. Accepting workflows and recording answers, because they need no LLM.
+1. Accepting workflows and recording answers, because they need no LLM. They are no node of the pipeline: `select.yml`'s `settle` job does them.
 2. The tasks that another repository's batch reserved for this one ([reservations](batches.md#reservations)).
 3. [Batches](batches.md). A profile's count is the size of a [batch](../glossary.md#batch): the tasks that run at once with the same settings. On a pod, a batch may take tasks of the pool's other repositories; on other providers, it is tasks of this run.
 
@@ -75,7 +76,7 @@ A task that no batch of its count completes waits, and so does one whose profile
 
 Once picked:
 
-- Each task runs its own jobs, at once with the others'. One that fails leaves the others.
+- Each task runs through its pipeline, at once with the others'. One that fails leaves the others. One node works per task and run: the task's [resume point](../tasks/pipeline.md#the-resume-point).
 - Each task's jobs end its claim and start its next run when they end, whatever the run's other tasks do. The run ends when its slowest task does.
 - Tasks on pods with the same settings share one pod, whatever run or repository they belong to ([shared pods](../inference/pods.md#shared-pods)).
 
@@ -83,7 +84,7 @@ The choice was made in the [parallel tasks plan](../plans/2026-10-06-parallel-ta
 
 ### The next run
 
-When a task moved, its own `next-run` job, the last of `task.yml`, starts another run with `workflow_dispatch`, carrying over a manual run's inputs. It runs after `release-pod`, so the task's claim has ended before that run's `select` reads it. That run's `select` picks the next tasks, or stops without an LLM when none can move.
+When a task moved, the `next-run` job of the node that worked, the last of `stage.yml`, starts another run with `workflow_dispatch`, carrying over a manual run's inputs; after recording answers or accepting workflows, `settle`'s last step does. It runs after `release-pod`, so the task's claim has ended before that run's `select` reads it. That run's `select` picks the next tasks, or stops without an LLM when none can move.
 
 | A task that | Counts as moved | Why |
 | --- | --- | --- |
@@ -108,22 +109,24 @@ flowchart LR
   end
   subgraph selectYml["select.yml, Codeman's"]
     forward["forward-review<br/>review events only"]
-    select["select"] --> dispatch["dispatch<br/>one per repository to wake"]
+    select["select"] --> settle["settle<br/>answers and accepts"]
+    select --> dispatch["dispatch<br/>one per repository to wake"]
   end
   subgraph pipeline["codeman-task.yml, the repository's pipeline"]
-    node["codeman"]
+    plan["plan"] --> route["route"] --> more["web, design, code, test"] --> review["review"]
   end
-  subgraph taskYml["task.yml, Codeman's"]
-    openkey["open-key"] --> agent["agent"] --> closekey["close-key"] --> apply["apply"] --> release["release-pod"] --> nextrun["next-run"]
+  subgraph stageYml["stage.yml, Codeman's, per node"]
+    start["start"] --> openkey["open-key"] --> agent["agent"] --> closekey["close-key"] --> apply["apply"] --> release["release-pod"] --> nextrun["next-run"]
   end
   callSelect -.->|calls| select
-  task -.->|calls, per task| node
-  node -.->|calls| openkey
+  task -.->|calls, per task| plan
+  route -.->|each node calls| start
 ```
 
-- `codeman.yml` calls `select.yml`, then the pipeline once per task `select` picked, as a matrix (`fail-fast: false`), each leg in its task's group. A leg is named after its task: `#<number> <title>`.
-- The pipeline calls `task.yml` with the task as it came from `select`, one JSON input, and with the secrets by name. It may also name the repository's setup action (`setup`) and the `agent` job's runner (`runner`).
-- GitHub names each job after the jobs that call it: `Codeman / Select tasks`, or `#1 Add a cache / Codeman / Open key`.
+- `codeman.yml` calls `select.yml`, then the pipeline once per task a node works on, as a matrix (`fail-fast: false`), each leg in its task's group. A leg is named after its task: `#<number> <title>`.
+- Each node calls `stage.yml` with the task as it came from `select`, one JSON input, its stage, its entries, and the secrets by name. It may also name the repository's setup action (`setup`) and the `agent` job's runner (`runner`).
+- GitHub names each job after the jobs that call it: `Codeman / Select tasks`, or `#1 Add a cache / code / Open key`.
+- In each node, `start` decides whether it works. In an [idle node](../glossary.md#idle-node), every other job is skipped.
 
 One run of one task that runs an agent goes like this:
 
@@ -165,7 +168,8 @@ sequenceDiagram
 
 Jobs that do not apply to a task are skipped:
 
-- a task that only records answers or accepts workflows skips `open-key`, `agent` and `close-key`, and goes straight to `apply`;
+- a task that only records answers or accepts workflows goes through `settle` in `select.yml`, and not through the pipeline;
+- every node but the task's resume point is idle: only its `start` runs;
 - `release-pod` always runs, but releases a pod only after a run whose task kept one; see [self-hosted inference](../inference/self-hosted.md);
 - `next-run` runs only when the task moved, its claim was `wanted`, or its pod was handed over.
 
@@ -175,19 +179,21 @@ Jobs that do not apply to a task are skipped:
 | --- | --- | --- |
 | `forward-review` | A review event passes its condition ([what starts a run](#what-starts-a-run)) | Starts the default branch's workflow with `workflow_dispatch`. |
 | `select` | The event passes its condition, one at a time per repository | Reads the settings and `.codemanignore` from the default branch, and the organization's settings from its `settings` input. Declares the organization's [pool](batches.md#pools). Picks the tasks and each one's action, batch and [profile](../settings/profiles.md), leaving alone the tasks other runs [claim](#claims). Updates the pool's board and batches, and claims the tasks it picks. Sets the stage's label (`codeman:planning`, `codeman:routing`, `codeman:coding`, ...). Writes each task's context as an artifact, and lists the repositories to wake (`dispatches`). |
+| `settle` | `select` picked tasks to record answers for, or to accept workflows of | Runs `apply` for them: applies the maintainers' answers to the plan, or moves the accepted workflows. Then ends the task's [claim](#claims), and starts the next run, which resumes the task in its pipeline. |
+| `start` | Always, in each node | Says whether the node works in this run: it does when it is the task's resume point. No token, no secret. |
 | `dispatch` | `select` listed repositories to wake | Starts the Codeman workflow of each repository of the pool whose tasks a batch this run formed reserved, with the batch IDs as its `batch` input. Logs whether that repository's `codeman-select` group is busy. |
-| `open-key` | The task's action runs an agent | Checks the task's and the months' budgets against Codeman's ledger, where it reserves the run's limit. Gives the run access to its model: an OpenRouter key, or a token for a self-hosted model's gateway, on a pod of the [pod registry](../inference/pods.md) that it joins or creates. It first terminates the pool's pods that nothing holds. |
+| `open-key` | The node works | Checks the task's and the months' budgets against Codeman's ledger, where it reserves the run's limit. Gives the run access to its model: an OpenRouter key, or a token for a self-hosted model's gateway, on a pod of the [pod registry](../inference/pods.md) that it joins or creates. It first terminates the pool's pods that nothing holds. |
 | `agent` | `open-key` opened the run's access | On the pipeline's `runner`, `ubuntu-26.04` by default: checks that the runner holds the jail ([what the runner needs](agent.md#what-the-runner-needs)), and runs the repository's [setup action](agent.md#the-repositorys-setup-action) when the pipeline names one. Then runs the harness on a copy of the checkout, and uploads what it changed as an artifact, even when the agent fails or runs out of time. For a Serverless run, also runs the gateway, outside the sandbox. See [the agent](agent.md). |
 | `close-key` | `open-key` created a key or a gateway run, whatever happened after | Ends the run's access: disables the key, or ends the run on its gateway. Reads what the run spent, and records it in the ledger with what the providers say now of the task's earlier runs. For Serverless, splits the worker's time with the runs that shared it. Reports the task's spend from the ledger. Keeps the pod for the next run on its settings (a keep lease) or leaves it, and terminates it when no other task uses or keeps it. |
-| `apply` | Always, once the jobs before it end | Validates the agent's result and writes it to its own task: commits, pull request, labels, run and status comments, spend. When the action is `record`, it applies the maintainers' answers instead; when it is `accept`, it moves the accepted workflows. Says whether the task goes on to another agent run (`continues`), and whether it moved (`chain`). |
-| `release-pod` | Always, once the jobs before it end | When `close-key` kept a pod, and the task does not go on to another run now or `apply` failed, ends the task's keep lease on that pod. When no other task uses or keeps it, hands it over to the pool's ready tasks that a batch on its key takes now ([handing a pod over](batches.md#handing-a-pod-over)), or terminates it. Then ends this run's [claim](#claims) on the task, and says whether another run wanted it (`wanted`), and whether it handed the pod over (`handed-over`). |
+| `apply` | The node works, once the jobs before it end | Validates the agent's result and writes it to its own task: commits, pull request, labels, run and status comments, spend, and the node's status, outputs and runs in the task record. Says whether the task goes on to another agent run (`continues`), whether it moved (`chain`), and the node's `status` and `result`. |
+| `release-pod` | The node works, once the jobs before it end | When `close-key` kept a pod, and the task does not go on to another run now or `apply` failed, ends the task's keep lease on that pod. When no other task uses or keeps it, hands it over to the pool's ready tasks that a batch on its key takes now ([handing a pod over](batches.md#handing-a-pod-over)), or terminates it. Then ends this run's [claim](#claims) on the task, and says whether another run wanted it (`wanted`), and whether it handed the pod over (`handed-over`). |
 | `next-run` | `apply` says the task moved, or `release-pod` that its claim was wanted or that it handed the pod over | Starts another run, after `release-pod`. Logs when a run already waits for `select`. |
 
-`select`'s actions are `plan`, `route`, `implement` (with its routed stage), `record` and `accept`, or `none` when nothing can move.
+`select`'s actions are `plan`, `route`, `implement` (with its routed stage), `record` and `accept`, or `none` when nothing can move. The first three are the stage of the task's resume point.
 
 - Only `agent` runs an LLM. The jobs that write to GitHub never run one, and they treat everything the agent produced as untrusted.
 - `select`, `open-key`, `close-key` and `release-pod` also record what they did in Codeman's ledger, through the [backend](../backend/backend.md), after their GitHub writes. `agent` never reaches the backend.
-- Only `forward-review` and `next-run` may start workflows with their token. `codeman.yml` and the pipeline grant `actions: write` for them alone, and every other job asks for less.
+- Only `forward-review`, `settle` and `next-run` may start workflows with their token. `codeman.yml` and the pipeline grant `actions: write` for them alone, and every other job asks for less.
 
 ### Tokens and permissions
 
@@ -195,11 +201,13 @@ Jobs that do not apply to a task are skipped:
 | --- | --- | --- |
 | `forward-review` | `GITHUB_TOKEN` with `actions: write` only | No |
 | `select` | App token: issues write; contents, pull requests, actions and metadata read | Yes, for the [backend](../backend/backend.md) |
+| `settle` | App token: contents, issues and pull requests write; for `accept` only, a second token with contents and workflows write. `GITHUB_TOKEN` with `actions: write`, for the next run | Yes, to end the claim |
+| `start` | None | No |
 | `dispatch` | App token for that owner, limited to that repository, `actions: write` and `metadata: read`, revoked when its step ends. No permission for its `GITHUB_TOKEN`, and no checkout. | No |
 | `open-key` | — | Yes |
 | `agent` | `GITHUB_TOKEN` with contents, actions, issues and pull requests read, for workflow results, [attachments](../tasks/attachments.md) and release assets. The agent never sees it. | No |
 | `close-key` | — | Yes |
-| `apply` | App token: contents, issues and pull requests write. For `accept` only, a second token with contents and workflows write. | No |
+| `apply` | App token: contents, issues and pull requests write | No |
 | `release-pod` | — | Yes |
 | `next-run` | `GITHUB_TOKEN` with `actions: write`, which also reads `codeman-select`'s pending jobs | No |
 
@@ -211,7 +219,9 @@ A task's jobs pass their outputs to each other as one workflow's jobs do. GitHub
 
 | Data | Written by | Read by |
 | --- | --- | --- |
-| `tasks` output: each task's context as JSON, with its `number`, its `title` and the `codeman-commit` that picked it | `select`, through `select.yml`'s outputs | The `task` matrix, which passes each entry to the pipeline as its `task` input, and the pipeline to `task.yml` |
+| `tasks` output: the context as JSON of each task a node works on, with its `number`, its `title`, the `codeman-commit` that picked it, its resume point (`node`), each node's recorded outputs (`results`) and the `template-version` | `select`, through `select.yml`'s outputs | The `task` matrix, which passes each entry to the pipeline as its `task` input, and each node to `stage.yml` |
+| `to-settle` output: the same, for the tasks whose answers to record or workflows to accept | `select` | `settle` |
+| `works` output | `start` | The node's other jobs, and its outputs |
 | `dispatches` output | `select` | `dispatch` |
 | `codeman-task` artifact: each task's context, in `task/<number>.json` | `select` | `agent`, `apply` |
 | `open-key`'s outputs: the encrypted key, the gateway's handle and URL, the budget's figures | `open-key` | `agent`, `close-key`, `apply` |
@@ -220,6 +230,7 @@ A task's jobs pass their outputs to each other as one workflow's jobs do. GitHub
 | `close-key`'s outputs: the run's cost and tokens, the task's spend, the kept pod | `close-key` | `apply`, `release-pod` |
 | `continues` output | `apply` | `release-pod` |
 | `chain` output | `apply` | `next-run` |
+| `status` and `result` outputs | `apply` | The node's outputs, which the pipeline's jobs after it read ([outputs](../tasks/pipeline.md#outputs)) |
 | `wanted` output | `release-pod` | `next-run` |
 | `handed-over` output | `release-pod` | `next-run` |
 
@@ -229,15 +240,15 @@ The artifacts are kept for one day.
 
 ### Codeman's commit
 
-The target repository pins Codeman's workflows in their `uses:` lines, by full commit SHA: `codenergy-dev/codeman/.github/workflows/select.yml@<sha>` in `codeman.yml`, and `task.yml@<sha>` in the pipeline. That SHA is [Codeman's commit](../glossary.md#codemans-commit). Each job that runs Codeman learns it from GitHub's `job` context ([contexts](../web/github/contexts-reference.md#job-context)), and checks it before anything else:
+The target repository pins Codeman's workflows in their `uses:` lines, by full commit SHA: `codenergy-dev/codeman/.github/workflows/select.yml@<sha>` in `codeman.yml`, and `stage.yml@<sha>` in each node of the pipeline. `select` refuses a pipeline whose nodes pin another commit than its own ([what Codeman enforces](../tasks/pipeline.md#what-codeman-enforces-and-what-it-teaches)). That SHA is [Codeman's commit](../glossary.md#codemans-commit). Each job that runs Codeman learns it from GitHub's `job` context ([contexts](../web/github/contexts-reference.md#job-context)), and checks it before anything else:
 
 | Check | From | On failure |
 | --- | --- | --- |
 | The job's workflow is Codeman's own: `job.workflow_repository` is `codenergy-dev/codeman`, and `job.workflow_sha` is a full SHA | GitHub's `job` context, which GitHub Enterprise Server lacks | The job fails |
 | The pin is that full SHA, not a tag or a branch | The ref in `job.workflow_ref` | A warning only |
 | The commit is on Codeman's `main` ([Codeman's own code](../security/risks.md#7-codemans-own-code-and-dependencies)) | GitHub's comparison of `main` with the commit | The job fails |
-| One commit per run: the commit `select` ran, which it writes in each task's `codeman-commit` | The task's input, in `task.yml`'s jobs | The job fails, saying to pin the same commit in both files |
+| One commit per run: the commit `select` ran, which it writes in each task's `codeman-commit` | The task's input, in `stage.yml`'s jobs | The job fails, saying to pin the same commit in both files |
 
 The job then checks Codeman out at `job.workflow_sha` into `.codeman/action`, and runs it from there. The `agent` job does so after checking out the repository.
 
-Every Codeman step passes the [template version](../glossary.md#template-version) that the calling files pass to Codeman's workflows. It fails before doing anything when the commit expects another one ([installation](../installation/setup.md#5-add-the-workflow-and-settings)).
+Every Codeman step passes the [template version](../glossary.md#template-version): `select.yml`'s from `codeman.yml`, and each node's from the task's context, where `select` writes it. A step fails before doing anything when the commit expects another one ([installation](../installation/setup.md#5-add-the-workflow-and-settings)). `select` checks the pipeline itself when it reads it.

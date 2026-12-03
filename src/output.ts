@@ -248,11 +248,16 @@ export interface RouteOutput {
 }
 
 /**
- * Validates the routing agent's output strictly. Every routed stage is either in the route or left
- * out with a reason; the route keeps the routed stages' order; and it always ends with review,
- * which has the last word on the task. A route of review alone means no other stage has work.
+ * Validates the routing agent's output strictly. Every stage of `choices`, the routed nodes after
+ * the route in the pipeline, is either in the route or left out with a reason; the route keeps
+ * their order; and it always ends with review, which has the last word on the task. A route of
+ * review alone means no other stage has work.
  */
-export function parseRouteOutput(text: string, limits: OutputLimits): Parsed<RouteOutput> {
+export function parseRouteOutput(
+  text: string,
+  limits: OutputLimits,
+  choices: readonly RoutedStage[] = ROUTED_STAGES,
+): Parsed<RouteOutput> {
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -274,8 +279,8 @@ export function parseRouteOutput(text: string, limits: OutputLimits): Parsed<Rou
     const list: ({ stage: RoutedStage } & Record<T, string>)[] = [];
     for (const [index, item] of value.entries()) {
       const where = `${name}[${index}]`;
-      if (!isObject(item) || !(ROUTED_STAGES as readonly unknown[]).includes(item.stage)) {
-        return { ok: false, error: `${where}.stage must be one of ${ROUTED_STAGES.join(", ")}.` };
+      if (!isObject(item) || !(choices as readonly unknown[]).includes(item.stage)) {
+        return { ok: false, error: `${where}.stage must be one of ${choices.join(", ")}.` };
       }
       const stage = item.stage as RoutedStage;
       if (seen.has(stage)) return { ok: false, error: `${where}: ${stage} is listed twice.` };
@@ -288,11 +293,11 @@ export function parseRouteOutput(text: string, limits: OutputLimits): Parsed<Rou
   };
   const route = steps(data.route, "route", "brief");
   if (!route.ok) return route;
-  const order = route.value.map((step) => ROUTED_STAGES.indexOf(step.stage));
+  const order = route.value.map((step) => choices.indexOf(step.stage));
   if (order.some((position, index) => index > 0 && position < (order[index - 1] ?? 0))) {
     return {
       ok: false,
-      error: `route must keep the order of the routed stages: ${ROUTED_STAGES.join(", ")}.`,
+      error: `route must keep the order of the routed stages: ${choices.join(", ")}.`,
     };
   }
   if (route.value.at(-1)?.stage !== "review") {
@@ -300,7 +305,7 @@ export function parseRouteOutput(text: string, limits: OutputLimits): Parsed<Rou
   }
   const skipped = steps(data.skipped ?? [], "skipped", "reason");
   if (!skipped.ok) return skipped;
-  const missing = ROUTED_STAGES.filter((stage) => !seen.has(stage));
+  const missing = choices.filter((stage) => !seen.has(stage));
   if (missing.length > 0) {
     return {
       ok: false,

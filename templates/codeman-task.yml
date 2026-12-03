@@ -1,9 +1,12 @@
 # The pipeline: how Codeman works on one task. codeman.yml calls it once per task select picked,
 # at once. Copy it to .github/workflows/codeman-task.yml, next to codeman.yml.
-# Pin Codeman's commit after the @ of its uses: below: the same full commit SHA of
-# codenergy-dev/codeman's main as in codeman.yml. A run whose files pin different commits stops
-# with an error.
-# Setup: https://github.com/codenergy-dev/codeman/blob/main/docs/installation/setup.md
+# Each job that calls Codeman's stage.yml is a node: one stage, run by its own agent. select reads
+# this file from the default branch and starts each task at one node, its resume point; the other
+# nodes pass, idle. A node's `entry` lists the triggers that start the pipeline at it.
+# Pin Codeman's commit after the @ of each uses: below: the same full commit SHA of
+# codenergy-dev/codeman's main as in codeman.yml. select refuses a pipeline that pins another.
+# What you may change, and what select checks:
+# https://github.com/codenergy-dev/codeman/blob/main/docs/tasks/pipeline.md
 name: Codeman task
 
 on:
@@ -18,14 +21,14 @@ on:
 permissions: {}
 
 jobs:
-  # Codeman's jobs for the task, from key to apply, then the next run: Codeman's task.yml.
-  codeman:
-    name: Codeman
-    uses: codenergy-dev/codeman/.github/workflows/task.yml@<codeman-commit-sha>
-    # The most its jobs ask for: the agent job's, the OIDC token of the jobs that use Codeman's
-    # store, which the agent job never gets, and next-run's actions: write, which no other job
-    # gets. Each job asks for its own.
-    permissions:
+  # Writes the plan and asks the maintainers its decisions. New tasks and /codeman replan start
+  # here.
+  plan:
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    # The most a node's jobs ask for: the agent job's, the OIDC token of the jobs that use
+    # Codeman's store, which the agent job never gets, and next-run's actions: write, which no
+    # other job gets. Each job asks for its own.
+    permissions: &permissions
       contents: read
       actions: write
       issues: read
@@ -33,24 +36,89 @@ jobs:
       id-token: write
     with:
       task: ${{ inputs.task }}
-      template-version: "6"
-      # Tools the agent needs that the runner image lacks: the folder of a composite action of
-      # this repository, run from the default branch before the agent's jail, as the runner's
-      # user, next to the job's secrets. Make it install tools only, such as actions/setup-node
-      # pinned to a full SHA, and never run the repository's code (npm ci, make, tests): that
-      # code may be the agent's. See docs/security/risks.md, risk 3.
-      # setup: .github/actions/codeman-setup
-      # The agent job's runner, ubuntu-26.04 by default; the jobs that hold keys stay on it. The
-      # job first checks that the runner holds the agent's jail. A self-hosted runner keeps what
-      # a job leaves on it and runs other work next to the agent: that is yours to secure. See
-      # docs/runs/agent.md, what the runner needs.
-      # runner: ubuntu-26.04-arm
+      stage: plan
+      entry: new replan
     # Each by name, and only these: a call to another organization's workflow cannot inherit
     # secrets. Each of Codeman's jobs uses only the ones it needs.
-    secrets:
+    secrets: &codeman
       CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
       CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
       CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
       CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
       CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
       CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+
+  # Chooses which of the stages after it carry out the plan, each with a brief. Answered
+  # decisions, /codeman fix and review's changes start here. Without it, list these triggers in
+  # the first stage after the plan.
+  route:
+    needs: plan
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: route
+      entry: decisions fix changes
+    secrets: *codeman
+
+  # Records the documentation of the third-party services the task relies on, in docs/web/.
+  web:
+    needs: route
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: web
+    secrets: *codeman
+
+  # Draws flows and screens, when the task has any.
+  design:
+    needs: web
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: design
+    secrets: *codeman
+
+  # Implements the plan, with unit tests.
+  code:
+    needs: design
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: code
+      # Tools the agent needs that the runner image lacks: the folder of a composite action of
+      # this repository, run from the default branch before the agent's jail, as the runner's
+      # user, next to the job's secrets. Make it install tools only, such as actions/setup-node
+      # pinned to a full SHA, and never run the repository's code (npm ci, make, tests): that
+      # code may be the agent's. See docs/security/risks.md, risk 3. Any node takes it.
+      # setup: .github/actions/codeman-setup
+      # The agent job's runner, ubuntu-26.04 by default; the jobs that hold keys stay on it. The
+      # job first checks that the runner holds the agent's jail. A self-hosted runner keeps what
+      # a job leaves on it and runs other work next to the agent: that is yours to secure. See
+      # docs/runs/agent.md, what the runner needs. Any node takes it.
+      # runner: ubuntu-26.04-arm
+    secrets: *codeman
+
+  # Adds integration and end-to-end tests, and runs every check the repository has.
+  test:
+    needs: code
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: test
+    secrets: *codeman
+
+  # Reviews the work against the plan, and has the last word: it passes the task, asks the
+  # maintainers, or sends it back to the node whose entry lists `changes`.
+  review:
+    needs: test
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: review
+    secrets: *codeman

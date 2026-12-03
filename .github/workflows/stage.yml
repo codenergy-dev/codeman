@@ -1,10 +1,11 @@
-# One task's jobs of a Codeman run, from key to apply: a repository's pipeline,
-# codeman-task.yml, calls it once per task select picked, pinned to the same full commit SHA of
-# this repository as codeman.yml's call to select.yml. Its last jobs end the task's claim and,
-# when the task moved, start the next run, without waiting for the run's other tasks. The
-# `github` context and the variables are the calling repository's.
-# Setup: https://github.com/codenergy-dev/codeman/blob/main/docs/installation/setup.md
-name: Codeman task
+# A node of a repository's pipeline, codeman-task.yml: one stage of one task, from key to apply,
+# pinned to the same full commit SHA of this repository as codeman.yml's call to select.yml. Its
+# first job decides whether the node works in this run: select starts each task at one node, its
+# resume point, and the others pass, idle, giving their recorded outputs. A node that works ends
+# the task's claim and, when the task moved, starts the next run, without waiting for the run's
+# other tasks. The `github` context and the variables are the calling repository's.
+# The pipeline's nodes: https://github.com/codenergy-dev/codeman/blob/main/docs/tasks/pipeline.md
+name: Codeman stage
 
 on:
   workflow_call:
@@ -13,11 +14,16 @@ on:
       task:
         type: string
         required: true
-      # The template version of the calling files; a commit that expects another fails, saying
-      # to copy the templates again.
-      template-version:
+      # The node's stage, one of Codeman's: plan, route, web, design, code, test or review.
+      stage:
+        type: string
+        required: true
+      # The triggers that start the pipeline at this node, separated by spaces: new, replan,
+      # decisions, fix, changes. select reads them from the pipeline's file.
+      entry:
         type: string
         required: false
+        default: ""
       # The folder of a composite action of the repository's own, such as
       # .github/actions/codeman-setup, that installs the tools the agent needs. The agent job
       # runs it from the run's commit of the default branch, never the task branch, before the
@@ -50,10 +56,43 @@ on:
         required: false
       CODEMAN_SALAD_API_KEY:
         required: false
+    outputs:
+      # This run's status of the node: done, skipped, partial, out-of-time, out-of-budget,
+      # blocked, decisions, changes, awaiting-workflow, failed, or waiting to try again; idle when
+      # it did not work.
+      status:
+        value: ${{ jobs.start.outputs.works == 'true' && (jobs.apply.outputs.status || 'failed') || 'idle' }}
+      # The node's recorded outputs, as JSON: this run's when it worked, else the task's record's.
+      result:
+        value: ${{ jobs.start.outputs.works == 'true' && jobs.apply.outputs.result || fromJSON(inputs.task).results[inputs.stage] || '{}' }}
 
 permissions: {}
 
 jobs:
+  # Decides whether the node works in this run: it does when it is the task's resume point. It
+  # always runs, so the node never shows as skipped, which could skip the nodes after it. No
+  # secrets, no token, no checkout.
+  start:
+    name: Start
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      works: ${{ steps.decide.outputs.works }}
+    steps:
+      - id: decide
+        run: |
+          if [[ "$NODE" == "$STAGE" ]]; then
+            echo "works=true" >> "$GITHUB_OUTPUT"
+            echo "The $STAGE stage works on this task in this run."
+          else
+            echo "works=false" >> "$GITHUB_OUTPUT"
+            echo "Idle: the task resumes at the ${NODE:-unknown} stage in this run."
+          fi
+        env:
+          NODE: ${{ fromJSON(inputs.task).node }}
+          STAGE: ${{ inputs.stage }}
+
   # Gives this run access to its model, limited to what remains of the task's budget: an
   # OpenRouter key, or a token for a self-hosted model's gateway, on a pod the organization's
   # tasks with the same pod settings share, which it finds or creates in Codeman's pod registry;
@@ -64,7 +103,8 @@ jobs:
   # empty.
   open-key:
     name: Open key
-    if: fromJSON(inputs.task).needs-agent == 'true'
+    needs: start
+    if: needs.start.outputs.works == 'true'
     runs-on: ubuntu-26.04
     # A new pod may take up to 25 minutes to serve its model.
     timeout-minutes: 35
@@ -120,7 +160,7 @@ jobs:
         id: codeman
         with:
           step: open-key
-          template-version: ${{ inputs.template-version }}
+          template-version: ${{ fromJSON(inputs.task).template-version }}
           task: ${{ fromJSON(inputs.task).number }}
           task-budget: ${{ fromJSON(inputs.task).task-budget }}
           monthly-budget: ${{ fromJSON(inputs.task).monthly-budget }}
@@ -144,7 +184,7 @@ jobs:
   # usage, with the times the endpoint's worker was billed for the run, leaves as its output, and
   # close-key splits that time in the ledger with the organization's other runs on the endpoint.
   agent:
-    name: Agent (${{ fromJSON(inputs.task).stage }})
+    name: Agent (${{ inputs.stage }})
     needs: open-key
     if: needs.open-key.outputs.status == 'opened'
     runs-on: ${{ inputs.runner }}
@@ -204,7 +244,7 @@ jobs:
       - uses: ./.codeman/action
         with:
           step: check-runner
-          template-version: ${{ inputs.template-version }}
+          template-version: ${{ fromJSON(inputs.task).template-version }}
       # The repository's setup action, from the run's commit, which is the default branch's,
       # never the task branch: the agent cannot change what runs here, outside its jail.
       - name: Check out the setup action
@@ -249,7 +289,7 @@ jobs:
         id: codeman
         with:
           step: agent
-          template-version: ${{ inputs.template-version }}
+          template-version: ${{ fromJSON(inputs.task).template-version }}
           task: ${{ fromJSON(inputs.task).number }}
           setup-action: ${{ inputs.setup }}
           github-token: ${{ github.token }}
@@ -276,8 +316,12 @@ jobs:
   # shared it, and reports the task's spend from there; apply waits for it.
   close-key:
     name: Close key
-    needs: [open-key, agent]
-    if: always() && (needs.open-key.outputs.handle != '' || needs.open-key.outputs.key-hash != '')
+    needs: [start, open-key, agent]
+    # works: an idle node opened no key. act gives a skipped job's outputs as their unevaluated
+    # text, which is not empty.
+    if: >-
+      always() && needs.start.outputs.works == 'true' &&
+      (needs.open-key.outputs.handle != '' || needs.open-key.outputs.key-hash != '')
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -332,7 +376,7 @@ jobs:
         id: codeman
         with:
           step: close-key
-          template-version: ${{ inputs.template-version }}
+          template-version: ${{ fromJSON(inputs.task).template-version }}
           handle: ${{ needs.open-key.outputs.handle }}
           key-hash: ${{ needs.open-key.outputs.key-hash }}
           inference: ${{ fromJSON(inputs.task).inference }}
@@ -352,14 +396,16 @@ jobs:
   # No LLM.
   apply:
     name: Apply
-    needs: [open-key, agent, close-key]
-    # always(): a run that only records answers has no key or agent.
-    if: always()
+    needs: [start, open-key, agent, close-key]
+    # always(): a key refused, or an agent that failed, still ends in a run comment.
+    if: always() && needs.start.outputs.works == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       chain: ${{ steps.codeman.outputs.chain }}
       continues: ${{ steps.codeman.outputs.continues }}
+      status: ${{ steps.codeman.outputs.status }}
+      result: ${{ steps.codeman.outputs.result }}
     steps:
       # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
       # main, since GitHub also serves its forks' commits under its name, and the one select ran.
@@ -401,15 +447,6 @@ jobs:
           permission-contents: write
           permission-issues: write
           permission-pull-requests: write
-      # Only when a maintainer accepted staged workflows: a token that may write them.
-      - uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        id: workflow-token
-        if: fromJSON(inputs.task).action == 'accept'
-        with:
-          client-id: ${{ vars.CODEMAN_GITHUB_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-workflows: write
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: codeman-task
@@ -425,11 +462,10 @@ jobs:
         id: codeman
         with:
           step: apply
-          template-version: ${{ inputs.template-version }}
+          template-version: ${{ fromJSON(inputs.task).template-version }}
           task: ${{ fromJSON(inputs.task).number }}
           setup-action: ${{ inputs.setup }}
           github-token: ${{ steps.app-token.outputs.token }}
-          workflow-token: ${{ steps.workflow-token.outputs.token }}
           key-job-result: ${{ needs.open-key.result }}
           key-status: ${{ needs.open-key.outputs.status }}
           key-reason: ${{ needs.open-key.outputs.reason }}
@@ -456,8 +492,8 @@ jobs:
   # apply's writes, so the next run may pick it.
   release-pod:
     name: Release
-    needs: [open-key, close-key, apply]
-    if: always()
+    needs: [start, open-key, close-key, apply]
+    if: always() && needs.start.outputs.works == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -505,7 +541,7 @@ jobs:
         id: codeman
         with:
           step: release-pod
-          template-version: ${{ inputs.template-version }}
+          template-version: ${{ fromJSON(inputs.task).template-version }}
           task: ${{ fromJSON(inputs.task).number }}
           kept-pod: ${{ needs.close-key.outputs.kept-pod }}
           continues: ${{ needs.apply.outputs.continues }}

@@ -7,7 +7,7 @@ This page lists the credentials Codeman's jobs use, the permissions each job req
 
 ## Where each credential goes
 
-The repository's [`codeman.yml`](../../templates/codeman.yml) calls Codeman's [`select.yml`](../../.github/workflows/select.yml), with the App's private key only, then its pipeline, [`codeman-task.yml`](../../templates/codeman-task.yml), once per task, with `secrets: inherit`. The pipeline calls Codeman's [`task.yml`](../../.github/workflows/task.yml), which runs each task's jobs (`open-key`, `agent`, `close-key`, `apply`, `release-pod`, `next-run`), and passes it its six secrets by name: a workflow of another organization cannot receive them with `inherit` ([reuse workflows](../web/github/reuse-workflows.md)). The jobs are described in [runs and jobs](../runs/runs-and-jobs.md#jobs). Each of Codeman's jobs references only the secrets this table names.
+The repository's [`codeman.yml`](../../templates/codeman.yml) calls Codeman's [`select.yml`](../../.github/workflows/select.yml), with the App's private key only, then its pipeline, [`codeman-task.yml`](../../templates/codeman-task.yml), once per task, with `secrets: inherit`. Each node of the pipeline calls Codeman's [`stage.yml`](../../.github/workflows/stage.yml), which runs that stage's jobs (`start`, `open-key`, `agent`, `close-key`, `apply`, `release-pod`, `next-run`), and passes it its six secrets by name, written once with a YAML anchor: a workflow of another organization cannot receive them with `inherit` ([reuse workflows](../web/github/reuse-workflows.md)). The jobs are described in [runs and jobs](../runs/runs-and-jobs.md#jobs). Each of Codeman's jobs references only the secrets this table names.
 
 > [!WARNING]
 > A job you add to the pipeline gets only what you give it. Give it none of Codeman's secrets, and never pass them to another workflow or action: Codeman's guarantees below hold only for its own jobs.
@@ -27,19 +27,19 @@ The repository's [`codeman.yml`](../../templates/codeman.yml) calls Codeman's [`
 
 ## Permissions each job requests
 
-`codeman.yml` sets at its top the most any of Codeman's jobs asks for: the `agent` job's read permissions, `actions: write` for `forward-review` and `next-run`, and `id-token: write`, which only the jobs that use Codeman's [backend](../backend/backend.md) ask for. The pipeline and Codeman's workflows set `permissions: {}` at their top, and the pipeline's job grants `task.yml` the same most. Each of Codeman's jobs asks for its own, so its `GITHUB_TOKEN` has only that.
+`codeman.yml` sets at its top the most any of Codeman's jobs asks for: the `agent` job's read permissions, `actions: write` for `forward-review`, `settle` and `next-run`, and `id-token: write`, which only the jobs that use Codeman's [backend](../backend/backend.md) ask for. The pipeline and Codeman's workflows set `permissions: {}` at their top, and each node of the pipeline grants `stage.yml` the same most. Each of Codeman's jobs asks for its own, so its `GITHUB_TOKEN` has only that.
 
 | Workflow | Job | `GITHUB_TOKEN` | App token | OIDC token | Codeman's secrets |
 | --- | --- | --- | --- | --- | --- |
 | `select.yml` | `forward-review` | `actions: write` | — | No | None |
 | `select.yml` | `select` | Only `id-token: write` | Contents, pull requests, actions and metadata read; issues write | Yes | App key |
 | `select.yml` | `dispatch` | None | For one repository of the pool: `actions: write`, `metadata: read` | No | App key |
-| `task.yml` | `open-key` | Only `id-token: write` | — | Yes | Management key, Runpod and Salad API keys, encryption secret |
-| `task.yml` | `agent` | `contents: read`, `actions: read`, `issues: read`, `pull-requests: read` | — | No | Encryption secret, Serverless key |
-| `task.yml` | `close-key` | Only `id-token: write` | — | Yes | Management key, Runpod and Salad API keys |
-| `task.yml` | `apply` | None | Contents, issues and pull requests write; for `accept` only, a second token with contents and workflows write | No | App key |
-| `task.yml` | `release-pod` | Only `id-token: write` | — | Yes | Runpod and Salad API keys |
-| `task.yml` | `next-run` | `actions: write` | — | No | None |
+| `stage.yml` | `open-key` | Only `id-token: write` | — | Yes | Management key, Runpod and Salad API keys, encryption secret |
+| `stage.yml` | `agent` | `contents: read`, `actions: read`, `issues: read`, `pull-requests: read` | — | No | Encryption secret, Serverless key |
+| `stage.yml` | `close-key` | Only `id-token: write` | — | Yes | Management key, Runpod and Salad API keys |
+| `stage.yml` | `apply` | None | Contents, issues and pull requests write | No | App key |
+| `stage.yml` | `release-pod` | Only `id-token: write` | — | Yes | Runpod and Salad API keys |
+| `stage.yml` | `next-run` | `actions: write` | — | No | None |
 
 Every job that runs Codeman also uses its `GITHUB_TOKEN` to check its own commit against Codeman's public repository ([Codeman's commit](../runs/runs-and-jobs.md#codemans-commit)).
 
@@ -112,7 +112,7 @@ Every job that runs Codeman also uses its `GITHUB_TOKEN` to check its own commit
 `CODEMAN_KEY_ENCRYPTION_SECRET`.
 
 - **Used by:** `open-key`, and Codeman's step in `agent`.
-- **Why it is safe:** in `agent`, only Codeman's own step holds it, in a job of Codeman's `task.yml`, where a repository adds only its [setup action](../runs/agent.md#the-repositorys-setup-action). The agent runs as another user, which cannot read that step's process ([agent sandbox](../runs/agent.md#agent-sandbox)).
+- **Why it is safe:** in `agent`, only Codeman's own step holds it, in a job of Codeman's `stage.yml`, where a repository adds only its [setup action](../runs/agent.md#the-repositorys-setup-action). The agent runs as another user, which cannot read that step's process ([agent sandbox](../runs/agent.md#agent-sandbox)).
 - **Gap:** the repository's setup action, and a job of the repository's own that gets it, such as one added to the pipeline, can read it ([risk 3](risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)). With it, anyone can decrypt the task keys in the run logs, which are public on public repositories.
 - **Mitigation:** make the setup action install tools only, and give your own jobs none of Codeman's secrets. If one ran repository code or got it, rotate the secret. Each key it protects is disabled when its run ends, and expires within 24 hours.
 

@@ -21,20 +21,25 @@ export interface JobFault {
   times: number | undefined;
 }
 
-/** A task's jobs, as `#<number> <title> / Codeman / <job>`: the pipeline's job calls task.yml. */
-const TASK = String.raw`#\d+ .* \/ Codeman \/ `;
+/**
+ * A task's jobs, as `#<number> <title> / <node> / <job>`: each node of the pipeline, named by its
+ * job's id, calls stage.yml.
+ */
+const TASK = String.raw`#\d+ .* \/ (?:plan|route|web|design|code|test|review) \/ `;
 
 /** The jobs without a Codeman step: a cancel reaches their first step. */
 const WITHOUT_CODEMAN = new RegExp(
-  String.raw`^(Codeman \/ Forward review|${TASK}Next run|Codeman \/ Wake .*)$`,
+  String.raw`^(Codeman \/ Forward review|${TASK}Start|${TASK}Next run|Codeman \/ Wake .*)$`,
 );
 
 /** How GitHub names each job of the templates and Codeman's workflows, as the simulator does. */
 const NAMES: Record<JobName, RegExp> = {
   "forward-review": /^Codeman \/ Forward review$/,
   select: /^Codeman \/ Select tasks$/,
+  settle: /^Codeman \/ Settle #/,
   dispatch: /^Codeman \/ Wake /,
   task: /^#\d+ /,
+  start: new RegExp(`^${TASK}Start$`),
   "next-run": new RegExp(`^${TASK}Next run$`),
   "open-key": new RegExp(`^${TASK}Open key$`),
   agent: new RegExp(String.raw`^${TASK}Agent \(`),

@@ -1,4 +1,5 @@
 import { type Command, parseCommands } from "./commands.ts";
+import type { Flow, Trigger } from "./pipeline.ts";
 import type {
   CiRun,
   Comment,
@@ -13,10 +14,11 @@ import {
   type Decision,
   decodeStatus,
   isStatusComment,
+  olderRecord,
   type TaskRecord,
 } from "./record.ts";
 import type { PartialSettings, Settings } from "./settings.ts";
-import { type RoutedStage, routedStageOfState } from "./stages.ts";
+import { type RoutedStage, routedStageOfState, type Stage } from "./stages.ts";
 import type { State } from "./state.ts";
 import { isRunComment, runCommentText } from "./status.ts";
 
@@ -378,6 +380,12 @@ export interface TaskContext {
   problems: CommandError[];
   /** For `implement`: the stage this run works on. */
   stage?: RoutedStage | undefined;
+  /** The pipeline, as `select` read it from the default branch. */
+  flow: Flow;
+  /** The node this run works on and the nodes after it in its leg: what the task does next. */
+  leg: Stage[];
+  /** The trigger that started this leg in this run, if one did. */
+  trigger?: Trigger | undefined;
   /**
    * For `route`: what made the router run, and the first stage of the fixed order that runs
    * when its result cannot be used.
@@ -454,10 +462,20 @@ export function runHistory(
 export function findStatus(
   comments: readonly Comment[],
   bot: string,
-): { id: number; record: TaskRecord | undefined; body: string } | undefined {
+):
+  | {
+      id: number;
+      record: TaskRecord | undefined;
+      body: string;
+      /** A record of an older version, which is not read: what is left of it. */
+      older?: { processedCommentId: number } | undefined;
+    }
+  | undefined {
   const comment = comments.find(
     (candidate) => candidate.author?.login === bot && isStatusComment(candidate.body),
   );
   const body = comment?.body ?? "";
-  return comment ? { id: comment.id, record: decodeStatus(body), body } : undefined;
+  if (!comment) return undefined;
+  const older = olderRecord(body);
+  return { id: comment.id, record: decodeStatus(body), body, ...(older ? { older } : {}) };
 }

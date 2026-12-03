@@ -11,7 +11,7 @@ This page says what makes an issue a task, which state labels a task moves throu
 
 ## Tasks and states
 
-Each task has at most one state label. A task without one has not started yet (`new`).
+Each task has at most one state label. A task without one has not started yet (`new`). The labels follow the [nodes](../glossary.md#node) of the repository's [pipeline](pipeline.md); the diagram shows the default pipeline's.
 
 ```mermaid
 stateDiagram-v2
@@ -35,7 +35,7 @@ stateDiagram-v2
   ready --> routing: the next run
   routing --> stage: the route, or the fixed order
   stage --> stage: next stage, partial, out of time
-  stage --> routing: fix, or review asks for changes
+  stage --> routing: fix, or review asks for changes (the entries)
   stage --> awaiting: design or review asks decisions
   stage --> workflow: waits for workflows
   workflow --> stage: awaited runs finished, or continue
@@ -44,8 +44,7 @@ stateDiagram-v2
   stage --> blocked: blocked, invalid result, max-runs, branch moved
   blocked --> stage: continue, or workflows accepted
   blocked --> routing: fix, or continue before the first route
-  done --> routing: fix
-  done --> stage: continue runs the code stage
+  done --> routing: fix, or continue
   done --> [*]: the issue closes
 ```
 
@@ -66,12 +65,25 @@ stateDiagram-v2
 | `codeman:blocked` | Needs human attention. The status comment says how to go on, and the last run comment says why; see [below](#blocked-and-how-to-go-on). |
 | `codeman:done` | Reviewed; the pull request is ready for a human review. |
 
-- `select` sets the label of the [stage](../glossary.md#stage) a run starts: `codeman:planning`, `codeman:routing` or a routed stage's.
+- `select` sets the label of the [stage](../glossary.md#stage) a run starts, at the task's [resume point](pipeline.md#the-resume-point): `codeman:planning`, `codeman:routing` or a routed stage's.
 - `apply` sets the label the run ends in.
 - When no settings serve the task's next stage, `select` sets `codeman:blocked` before any run, and the status comment says why.
 
 > [!NOTE]
 > A task with more than one state label is invalid: Codeman reports a warning and leaves it alone.
+
+### Tasks from before the pipeline
+
+A task whose [record](../glossary.md#task-record) is from before the pipeline (record version 2 or older) is not read, and nothing moves it on its own. Its status comment says so, and keeps the old record's hidden block.
+
+- `/codeman replan <what to change>` plans it again, with a new record: its decisions start at 1, and its spend table starts over.
+- Removing its state label makes it `new`, and the next run plans it from the start.
+
+Its branch and pull request stay: the new plan commits on the same branch when its name is the same.
+
+### A pipeline Codeman cannot run
+
+When `select` cannot run the repository's pipeline, it fails before it picks anything. Each task it would have started keeps its label, and its status comment lists the errors, each with its file and line ([what Codeman enforces](pipeline.md#what-codeman-enforces-and-what-it-teaches)). Fixing the pipeline on the default branch is enough: the next run goes on.
 
 ### Waiting for a batch
 
@@ -108,4 +120,4 @@ How to go on from `codeman:blocked` depends on why the task blocked.
 | The task's budget is spent | `/codeman set task-budget <usd>`, then `/codeman continue` |
 | No settings serve the task's next stage | Add the stage to a profile, or a top-level `model`. Then `/codeman continue`, or remove the label when the task was never planned. |
 
-Each [agent run](../glossary.md#agent-run) is a stage. What each one does, from planning to review, is in [stages](stages.md).
+Each [agent run](../glossary.md#agent-run) is a stage, and each stage a node of the [pipeline](pipeline.md). What each one does, from planning to review, is in [stages](stages.md).

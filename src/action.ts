@@ -8,12 +8,13 @@ export const CODEMAN_REPOSITORY = "codenergy-dev/codeman";
 
 /**
  * The version of the workflow templates (`templates/codeman.yml` and `templates/codeman-task.yml`)
- * this code runs with: each passes it to Codeman's workflow it calls (`select.yml`, `task.yml`) as
- * `template-version`, which passes it on to every Codeman step. Add one whenever the templates
+ * this code runs with: `codeman.yml` passes it to `select.yml` as `template-version`, and `select`
+ * gives it to the pipeline's nodes in each task's context, which pass it on to every Codeman
+ * step. `select` checks the pipeline itself when it reads it. Add one whenever the templates
  * change in a way this code or Codeman's workflows depend on: an input, an output, a job, a
  * permission or a secret that older copies lack. See docs/development/guide.md.
  */
-export const TEMPLATE_VERSION = 6;
+export const TEMPLATE_VERSION = 7;
 
 /** What the templates name Codeman's commit with, until the maintainer pins one. */
 export const COMMIT_PLACEHOLDER = "<codeman-commit-sha>";

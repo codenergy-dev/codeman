@@ -84,6 +84,16 @@ export interface Platform {
   branchSha(branch: string): Promise<string | undefined>;
   /** A text file at a branch or commit, or undefined if it is missing. */
   readFile(ref: string, path: string): Promise<string | undefined>;
+  /**
+   * A text file of another repository, public, at a ref: a pipeline that `codeman.yml` calls
+   * there. Undefined if it is missing, or the repository cannot be read.
+   */
+  readPublicFile(
+    owner: string,
+    name: string,
+    ref: string,
+    path: string,
+  ): Promise<string | undefined>;
   /** Regular files under `prefix` in a branch or commit. */
   filesUnder(ref: string, prefix: string): Promise<Map<string, TreeFile>>;
   /**

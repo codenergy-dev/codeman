@@ -8,6 +8,7 @@ import {
   decodeStatus,
   encodeStatus,
   nextDecisionId,
+  olderRecord,
   PLAN_RESETS,
   pendingDecisions,
   planRecord,
@@ -121,13 +122,24 @@ test("encodes and decodes the status block", () => {
   assert.equal(decodeStatus("no marker"), undefined);
 });
 
-test("compresses the record, and still reads uncompressed ones", () => {
+test("compresses the record, and leaves older versions to a replan", () => {
   const large = { ...record, summary: "The same sentence again. ".repeat(400) };
   const block = encodeStatus(large);
   assert.ok(block.length < large.summary.length / 10, `${block.length} characters`);
   assert.deepEqual(decodeStatus(block), large);
+  assert.equal(olderRecord(block), undefined);
+  // Records from before the pipeline, compressed (2) or not (1), are not read: what is left of
+  // them is the comments they had handled.
   const v1 = Buffer.from(JSON.stringify({ version: 1, record })).toString("base64url");
-  assert.deepEqual(decodeStatus(`<!-- codeman:status ${v1} -->`), record);
+  assert.equal(decodeStatus(`<!-- codeman:status ${v1} -->`), undefined);
+  assert.deepEqual(olderRecord(`<!-- codeman:status ${v1} -->`), {
+    processedCommentId: record.processedCommentId,
+  });
+  const v2 = gzipSync(JSON.stringify({ version: 2, record })).toString("base64url");
+  assert.equal(decodeStatus(`<!-- codeman:status ${v2} -->`), undefined);
+  assert.deepEqual(olderRecord(`<!-- codeman:status ${v2} -->`), {
+    processedCommentId: record.processedCommentId,
+  });
   const bomb = gzipSync(Buffer.alloc(5 * 1024 * 1024, 32)).toString("base64url");
   assert.equal(decodeStatus(`<!-- codeman:status ${bomb} -->`), undefined);
 });
@@ -153,10 +165,10 @@ test("spend rows keep their inference, and rows recorded before it still read", 
     [undefined, "openrouter", "serverless"],
   );
   // A record written before rows kept their inference, as JSON without the field.
-  const v1 = Buffer.from(
-    JSON.stringify({ version: 1, record: { ...record, spending: { rows: [row] } } }),
+  const v3 = gzipSync(
+    JSON.stringify({ version: 3, record: { ...record, spending: { rows: [row] } } }),
   ).toString("base64url");
-  const old = decodeStatus(`<!-- codeman:status ${v1} -->`)?.spending?.rows[0];
+  const old = decodeStatus(`<!-- codeman:status ${v3} -->`)?.spending?.rows[0];
   assert.deepEqual(old, row);
   assert.ok(old && !("inference" in old));
 });
@@ -201,20 +213,25 @@ test("a new plan keeps the task's history and starts the stages over", () => {
   const previous: TaskRecord = {
     ...record,
     pullRequest: 12,
-    runs: 2,
     spent: 0.42,
     spending: { rows: [], earlier: { runs: 3, cost: 0.42 } },
     acceptedCommentId: 30,
-    reports: { code: "Added x." },
+    nodes: {
+      code: { status: "done", runs: 2, outputs: { report: "Added x." } },
+      route: {
+        status: "done",
+        runs: 1,
+        outputs: { route: { stages: [{ stage: "test", brief: "Brief." }], skipped: [] } },
+      },
+    },
     commitMessage: "Add x",
     accepted: { by: "alice", workflows: [".github/workflows/ios.yml"] },
     language: "pt-BR",
     decisionsCommentId: 20,
     reportCommentId: 21,
-    stage: "test",
-    route: { stages: [{ stage: "test", brief: "Brief." }], skipped: [] },
-    handoff: { stage: "code", text: "Notes." },
-    reviewRounds: 1,
+    next: ["test", "review"],
+    trigger: "decisions",
+    last: "code",
     awaiting: [".github/workflows/ios.yml"],
     deferred: { stage: "test", workflows: [".github/workflows/ios.yml"] },
     reviewed: true,
@@ -233,11 +250,14 @@ test("a new plan keeps the task's history and starts the stages over", () => {
     ...plan,
     language: undefined,
     pullRequest: 12,
-    runs: 0,
     spent: 0.42,
     spending: previous.spending,
     acceptedCommentId: 30,
-    reports: previous.reports,
+    // Each node keeps its report and starts its runs over; the route's choice goes.
+    nodes: {
+      code: { status: "done", runs: 0, outputs: { report: "Added x." } },
+      route: { status: "done", runs: 0, outputs: { route: undefined } },
+    },
     commitMessage: "Add x",
     accepted: previous.accepted,
     decisionsCommentId: 20,
@@ -245,7 +265,7 @@ test("a new plan keeps the task's history and starts the stages over", () => {
   for (const field of PLAN_RESETS.filter((name) => name !== "decisionsCommentId")) {
     assert.ok(!(field in revised), `${field} is reset`);
   }
-  assert.deepEqual(planRecord(null, plan), { ...plan, runs: 0 }, "a first plan");
+  assert.deepEqual(planRecord(null, plan), plan, "a first plan");
   assert.equal(
     planRecord(previous, { ...plan, decisions: record.decisions }).decisionsCommentId,
     undefined,

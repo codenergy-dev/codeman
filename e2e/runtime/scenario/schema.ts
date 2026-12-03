@@ -371,12 +371,14 @@ export const FAKES = [
 ] as const;
 export type FakeName = (typeof FAKES)[number];
 
-/** The template's jobs (templates/codeman.yml and codeman-task.yml). */
+/** The jobs of the templates and of Codeman's workflows (select.yml and each node's stage.yml). */
 export const JOBS = [
   "forward-review",
   "select",
+  "settle",
   "dispatch",
   "task",
+  "start",
   "next-run",
   "open-key",
   "agent",

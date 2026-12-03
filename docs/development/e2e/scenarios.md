@@ -123,7 +123,7 @@ A repository whose owner is no organization of the world belongs to a user accou
 
 ### What the runtime adds
 
-- Codeman's own repository on the fake, with its workflows `select.yml` and `task.yml` from the working tree.
+- Codeman's own repository on the fake, with its workflows `select.yml` and `stage.yml` from the working tree. A `push` of a workflow file pins it as the templates do: `<codeman-commit-sha>` becomes that repository's commit.
 - Codeman's workflow templates in each repository's `.github/workflows/`, pinned to that repository's commit.
 - The App, its private key, the key encryption secret, and fake provider keys.
 - The Google side, which admits the world's repository owners, and a new Firestore project.

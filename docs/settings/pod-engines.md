@@ -32,7 +32,7 @@ ollama:
 ```
 
 - **Where.** The block goes at the top level or in a [profile](profiles.md), on indented lines.
-- **No braces.** `ollama: { num-parallel: 4 }` is outside the settings' YAML subset. Its error says: "the value of `ollama` is in braces, which the settings do not read: write each `name: value` on its own line, indented under `ollama:`."
+- **No braces.** `ollama: { num-parallel: 4 }` is outside the settings' YAML subset. Its error says: "the value of `ollama` is in braces, which Codeman does not read: write each `name: value` on its own line, indented under `ollama:`."
 - **A block, not a value.** `ollama: 4` stops the run: "`ollama` must be a block of Ollama's settings, one `name: value` per line, indented under it, such as `num-parallel: 4`." The `vllm` block has the same message, with `tool-call-parser: qwen3_xml` as its example.
 - **Layers.** Each key is inherited like a provider setting: a [layer](../glossary.md#layer) or profile on the same provider and engine keeps the keys it inherits, and replaces those it sets. So an organization's `num-parallel` and a profile's `context-length` both apply.
 - **Another provider or engine.** A layer or profile that names another provider drops the block. One that names another engine drops the other engine's block ([provider settings across layers](provider-settings-across-layers.md)).

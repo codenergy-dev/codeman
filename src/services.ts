@@ -15,6 +15,11 @@ export interface Services {
   runtime: Runtime;
   conventions: Conventions;
   /**
+   * The commit of Codeman the step runs from, when the action's checkout is one: the commit the
+   * pipeline's nodes must pin. Undefined in a local build, and in tests unless one sets it.
+   */
+  commit: string | undefined;
+  /**
    * The platform's API with the step's credentials. `workflows` asks for credentials that may
    * also write CI configuration, which only accepting staged workflows needs.
    */

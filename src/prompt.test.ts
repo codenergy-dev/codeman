@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DEFAULT_FLOW, legOf } from "./pipeline.ts";
 import { GITHUB } from "./platform/github/conventions.ts";
 import {
   FIX_OPENING,
@@ -32,6 +33,8 @@ const task: TaskContext = {
   resume: false,
   processed: { commentId: 1, reviewId: 0 },
   problems: [],
+  flow: DEFAULT_FLOW,
+  leg: legOf(DEFAULT_FLOW, "decisions"),
   fromState: "new",
   model: "a/b",
   settings: { ...DEFAULTS, model: "a/b" },
@@ -380,7 +383,8 @@ test("the next stage gets the notes of the previous one", () => {
         summary: "",
         decisions: [],
         processedCommentId: 0,
-        handoff: { stage: "code", text: "Added the limiter; no integration tests yet." },
+        last: "code",
+        nodes: { code: { outputs: { report: "Added the limiter; no integration tests yet." } } },
       },
     },
     45,
@@ -663,9 +667,15 @@ test("a stage gets the routing agent's brief as data", () => {
       stage: "code",
       record: {
         ...planned,
-        route: {
-          stages: [{ stage: "code", brief: "Only rename the limiter." }],
-          skipped: [{ stage: "design", reason: "No screen." }],
+        nodes: {
+          route: {
+            outputs: {
+              route: {
+                stages: [{ stage: "code", brief: "Only rename the limiter." }],
+                skipped: [{ stage: "design", reason: "No screen." }],
+              },
+            },
+          },
         },
       },
     },
@@ -679,7 +689,12 @@ test("a stage gets the routing agent's brief as data", () => {
       ...task,
       action: "implement",
       stage: "code",
-      record: { ...planned, route: { stages: [{ stage: "code", brief: "" }], skipped: [] } },
+      record: {
+        ...planned,
+        nodes: {
+          route: { outputs: { route: { stages: [{ stage: "code", brief: "" }], skipped: [] } } },
+        },
+      },
     },
     45,
     GITHUB,

@@ -200,29 +200,40 @@ const SAMPLE: Contexts = {
     "monthly-budget": "",
     "max-runs": "",
     batch: "",
-    "template-version": "6",
-    // An entry of select's tasks, as JSON; select outputs every field for every task, one
-    // without an agent too.
+    "template-version": "7",
+    // An entry of select's tasks, as JSON, for a node of the pipeline.
     task: JSON.stringify({
       number: "1",
       title: "Add a cache",
       "codeman-commit": "0".repeat(40),
-      action: "record",
-      "needs-agent": "false",
-      stage: "",
+      action: "implement",
+      "needs-agent": "true",
+      stage: "code",
       "base-sha": "abc",
       "task-budget": "2",
       "monthly-budget": "20",
       "organization-monthly-budget": "",
       inference: "{}",
       "agent-job-minutes": "70",
-      "ledger-run": "",
+      "ledger-run": "9001-1-1",
+      node: "code",
+      results: { plan: '{"report":"Adds a cache."}' },
+      "template-version": "7",
     }),
+    stage: "test",
+    entry: "",
+    setup: "",
+    runner: "ubuntu-26.04",
   },
   needs: {
     select: {
       result: "success",
-      outputs: { action: "record", tasks: '[{"number":"1"}]', dispatches: "[]" },
+      outputs: {
+        action: "record",
+        tasks: '[{"number":"1"}]',
+        "to-settle": '[{"number":"2","action":"record"}]',
+        dispatches: "[]",
+      },
     },
     "open-key": { result: "skipped", outputs: {} },
     agent: { result: "skipped", outputs: {} },
@@ -247,12 +258,16 @@ const SAMPLE: Contexts = {
   runner: { temp: "/home/runner/work/_temp" },
   job: {
     status: "success",
-    workflow_ref: `codenergy-dev/codeman/.github/workflows/task.yml@${"0".repeat(40)}`,
+    workflow_ref: `codenergy-dev/codeman/.github/workflows/stage.yml@${"0".repeat(40)}`,
     workflow_sha: "0".repeat(40),
     workflow_repository: "codenergy-dev/codeman",
-    workflow_file_path: ".github/workflows/task.yml",
+    workflow_file_path: ".github/workflows/stage.yml",
   },
-  jobs: {},
+  jobs: {
+    start: { result: "success", outputs: { works: "false" } },
+    apply: { result: "skipped", outputs: {} },
+    select: { result: "success", outputs: { action: "none", tasks: "[]" } },
+  },
 };
 
 /** Expressions the simulator cannot evaluate from a sample, with why; none today. */
@@ -265,7 +280,7 @@ test("every expression of the templates and Codeman's workflows is in the subset
     "templates/codeman.yml",
     "templates/codeman-task.yml",
     ".github/workflows/select.yml",
-    ".github/workflows/task.yml",
+    ".github/workflows/stage.yml",
   ]) {
     const source = readFileSync(file, "utf8");
     loadWorkflow(source, file);
@@ -292,6 +307,37 @@ test("every expression of the templates and Codeman's workflows is in the subset
   }
   assert.ok(count > 150, `only ${count} expressions found`);
   for (const expression of KNOWN.keys()) assert.ok(seen.has(expression), `stale: ${expression}`);
+});
+
+test("a node's outputs are idle and its recorded result when it does not work", () => {
+  const file = ".github/workflows/stage.yml";
+  const expressions = workflowExpressions(readFileSync(file, "utf8"), file);
+  const output = (name: string) => {
+    const located = expressions.find((one) => one.key === `on.workflow_call.outputs.${name}.value`);
+    assert.ok(located, name);
+    return (jobs: Record<string, unknown>, stage: string) =>
+      evaluate(
+        located.expression,
+        {
+          jobs,
+          inputs: { task: (SAMPLE.inputs as { task?: string }).task, stage },
+          github: SAMPLE.github,
+        },
+        scopeOf(file, located),
+      );
+  };
+  const idle = { start: { outputs: { works: "false" } }, apply: { outputs: {} } };
+  assert.equal(output("status")(idle, "plan"), "idle");
+  assert.equal(output("result")(idle, "plan"), '{"report":"Adds a cache."}');
+  assert.equal(output("result")(idle, "test"), "{}", "a node that never worked");
+  const worked = {
+    start: { outputs: { works: "true" } },
+    apply: { outputs: { status: "partial", result: '{"report":"Half."}' } },
+  };
+  assert.equal(output("status")(worked, "code"), "partial");
+  assert.equal(output("result")(worked, "code"), '{"report":"Half."}');
+  const failed = { start: { outputs: { works: "true" } }, apply: { outputs: {} } };
+  assert.equal(output("status")(failed, "code"), "failed");
 });
 
 test("select's group is codeman-select exactly when select runs, and each task has its own", () => {

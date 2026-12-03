@@ -12,7 +12,7 @@ import { COMMIT_PLACEHOLDER } from "../../src/action.ts";
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 /** Codeman's reusable workflows, which the templates call, by path in its repository. */
-export const CODEMAN_WORKFLOWS = [".github/workflows/select.yml", ".github/workflows/task.yml"];
+export const CODEMAN_WORKFLOWS = [".github/workflows/select.yml", ".github/workflows/stage.yml"];
 
 /** Codeman's reusable workflows from the working tree, by path. */
 export function codemanWorkflows(): Record<string, string> {

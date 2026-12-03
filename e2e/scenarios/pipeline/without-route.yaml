@@ -1,0 +1,108 @@
+# A pipeline without the route node (docs/tasks/pipeline.md, examples): the code node holds the
+# `decisions`, `fix` and `changes` entries, so answered decisions start it, and review's changes
+# send the task back to it, without a routing agent. The maintainer pushes the pipeline to the
+# default branch, pinned to Codeman's commit, before the task starts; select reads it there.
+name: A pipeline without a route sends the task from its plan to code, and review's changes back
+tags: [pipeline, openrouter]
+runner: simulator
+timeout: 20m
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    code:
+      - steps:
+          - write: { path: src/health.ts, content: "export default true;\n" }
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+      - steps:
+          - edit: { path: src/health.ts, old: "export default true;", new: "export const ok = true;" }
+          - output: { status: done, summary: Uses a named export., commitMessage: Use a named export }
+    test:
+      - steps: [{ output: { status: skipped, summary: Too small to test., reason: Too small. } }]
+      - steps: [{ output: { status: skipped, summary: Too small to test., reason: Too small. } }]
+    review:
+      - steps: [{ output: { status: changes, summary: Use a named export., reason: A default export hides the name. } }]
+      - steps: [{ output: { status: done, summary: The export is named now. } }]
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Run Codeman without a route
+      files:
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            code:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: code
+                entry: decisions fix changes
+              secrets: *codeman
+            test:
+              needs: code
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: test
+              secrets: *codeman
+            review:
+              needs: test
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  # The plan has no decisions: its run's next-run starts the next, which goes to code, then test
+  # and review, one node per run; review's changes send the task back to code.
+  - run: { event: issues.labeled, max-runs: 40 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { ready: true, files: [src/health.ts] }
+      commits: { message: Use a named export, files: [src/health.ts] }
+      comments: [{ kind: run, contains: The export is named now. }]
+      fakes:
+        llm:
+          # No routing agent ever ran.
+          turns: { where: { issue: i1, stage: route }, count: 0 }
+      violations: none

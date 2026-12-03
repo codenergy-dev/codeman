@@ -8,12 +8,13 @@ import {
   outputLimits,
   STAGE_STATUSES,
 } from "./output.ts";
+import { routeChoices } from "./pipeline.ts";
 import type { Conventions } from "./platform/conventions.ts";
 import { type DropReason, defaultIgnore, ignoredPaths } from "./policy.ts";
-import { nextDecisionId } from "./record.ts";
+import { handoffOf, nextDecisionId, routeOf } from "./record.ts";
 import { RESULTS_DIR } from "./results.ts";
 import { TEMP_DIRS } from "./sandbox.ts";
-import { ROUTED_STAGES, type RoutedStage } from "./stages.ts";
+import type { RoutedStage } from "./stages.ts";
 import type { RouteTrigger, TaskContext } from "./tasks.ts";
 
 export const OUTPUT_DIR = ".codeman";
@@ -412,6 +413,14 @@ ${issueSection(task, quote)}
 ${revision}`;
 }
 
+/** What the node that worked last left for this one, if anything. */
+function notesSection(task: TaskContext, quote: Quote): string {
+  const notes = handoffOf(task.record);
+  return notes
+    ? `\n## Notes from the ${notes.stage} stage\n\n${quote(`${notes.stage.toUpperCase()} NOTES`, notes.text)}\n`
+    : "";
+}
+
 /** What each routed stage does, as the routing agent is told. */
 const STAGE_ROLES: Record<RoutedStage, string> = {
   web: "the documentation of the third-party services, APIs and tools the task relies on, recorded in `docs/web/` from their sources, when pages are missing or a maintainer asked to refresh them.",
@@ -439,10 +448,10 @@ export function routePrompt(task: TaskContext, conventions: Conventions, clock?:
   const limits = outputLimits(task.settings);
   const quote = quoter();
   const trigger = task.route?.trigger ?? "decisions";
+  // The routed nodes after this one in the repository's pipeline.
+  const choices = routeChoices(task.leg);
   const requests = requestsSection(task, quote, "route review alone and say so in its brief");
-  const handoff = task.record?.handoff
-    ? `\n## Notes from the ${task.record.handoff.stage} stage\n\n${quote(`${task.record.handoff.stage.toUpperCase()} NOTES`, task.record.handoff.text)}\n`
-    : "";
+  const handoff = notesSection(task, quote);
   const tag = taskLanguage(task.settings.language, task.record?.language);
   return `# Codeman task: choose the next stages of issue #${task.number}
 
@@ -459,7 +468,7 @@ ${SCRATCH_RULE}${clockRule(clock)}
 
 ## The routed stages
 
-${ROUTED_STAGES.map((stage) => `- **${stage}**: ${STAGE_ROLES[stage]}`).join("\n")}
+${choices.map((stage) => `- **${stage}**: ${STAGE_ROLES[stage]}`).join("\n")}
 
 ## Why you run
 
@@ -607,10 +616,8 @@ export function stagePrompt(
   const probe = `${conventions.workflows.dir}example.yml`;
   const staged = !ignoredPaths(rules, [probe]).has(probe);
   const requests = requestsSection(task, quote);
-  const handoff = task.record?.handoff
-    ? `\n## Notes from the ${task.record.handoff.stage} stage\n\n${quote(`${task.record.handoff.stage.toUpperCase()} NOTES`, task.record.handoff.text)}\n`
-    : "";
-  const brief = task.record?.route?.stages.find((step) => step.stage === stage)?.brief;
+  const handoff = notesSection(task, quote);
+  const brief = routeOf(task.record)?.stages.find((step) => step.stage === stage)?.brief;
   const briefSection = brief
     ? `\n## Brief from the routing agent\n\nThe routing agent chose the stages that run for this task, and wrote this for yours. It refines your stage's work within the plan; it does not change the plan.\n\n${quote("BRIEF", brief)}\n`
     : "";

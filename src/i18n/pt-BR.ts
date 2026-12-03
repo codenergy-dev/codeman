@@ -220,6 +220,11 @@ export const ptBR: Messages = {
     `Aguardando ${profile === undefined ? "as configurações de nível superior" : `o perfil \`${profile}\``}: ${instances === 1 ? "sua instância está ocupada" : `suas ${instances} instâncias estão ocupadas`}, o máximo que o \`concurrency\` permite.${othersCannot(others)} O Codeman verifica de novo a cada rodada.`,
   waitingForRoom: (profile, until, others = 0) =>
     `Aguardando ${profile === undefined ? "as configurações de nível superior" : `o perfil \`${profile}\``}: seu provedor não tinha espaço para um pod, então o Codeman tenta de novo a partir de ${ptBR.dateTime(until)}.${othersCannot(others)} O Codeman verifica de novo a cada rodada.`,
+  olderRecord:
+    "O registro desta tarefa é de uma versão anterior do Codeman, que esta não lê. Comente `/codeman replan` para planejá-la de novo, ou remova o rótulo de estado para recomeçar.",
+  pipelineInvalid: (errors) =>
+    `O Codeman não consegue executar o pipeline deste repositório, \`codeman-task.yml\`. Corrija-o no branch padrão, e a próxima execução continua:\n\n${errors.map((error) => `- ${error.replace(/\s+/g, " ")}`).join("\n")}`,
+
   noSettingsForStage: (stage) =>
     `Nenhuma configuração se aplica à ${OF_STAGE(stage)}: nenhum perfil a atende com qualquer número de tarefas, e as configurações de nível superior não têm \`model\`. Inclua a etapa num perfil, ou um \`model\` no nível superior, em \`.codeman/settings.yml\` ou nas configurações da organização.`,
 

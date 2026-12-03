@@ -184,6 +184,11 @@ export interface Messages {
    */
   waitingForRoom(profile: string | undefined, until: string, others?: number): string;
   /** A task whose stage no profile, nor the top level, serves at any count. */
+  /** A record from before the pipeline, which Codeman does not read. */
+  olderRecord: string;
+  /** The repository's pipeline cannot run: its problems, each naming a file and a line. */
+  pipelineInvalid(errors: readonly string[]): string;
+
   noSettingsForStage(stage: Stage): string;
 
   // Keys and budget.

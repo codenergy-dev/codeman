@@ -62,13 +62,14 @@ test("rejects anything outside the flat subset", () => {
     "max-runs: 1.5",
     "max-files: many",
     "model: [a/b]",
-    "model: &anchor a/b",
     "model: !!str a/b",
     "- model: a/b",
     "model: a/b\\c",
     'model: "a/b',
   ].map((text) => parseSettings(text));
   for (const result of errors) assert.equal(result.ok, false, JSON.stringify(result));
+  // Anchors mean the same in YAML: the value they name.
+  assert.deepEqual(parseSettings("model: &anchor a/b"), { ok: true, value: { model: "a/b" } });
   const unknown = parseSettings("model: a/b\nsecret: x");
   assert.ok(!unknown.ok && unknown.error.includes("line 2"));
 });
@@ -1673,7 +1674,7 @@ describe("Ollama settings on pods", () => {
       [["ollama:"], "line 1: `ollama` must be a block of Ollama's settings"],
       [
         ["ollama: { num-parallel: 4 }"],
-        "line 1: the value of `ollama` is in braces, which the settings do not read: write each `name: value` on its own line, indented under `ollama:`.",
+        "line 1: the value of `ollama` is in braces, which Codeman does not read: write each `name: value` on its own line, indented under `ollama:`.",
       ],
       [
         ["profiles:", "  - name: a", "    ollama:", "      host: x"],

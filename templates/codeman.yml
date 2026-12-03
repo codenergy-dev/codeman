@@ -60,18 +60,20 @@ jobs:
     name: Codeman
     uses: codenergy-dev/codeman/.github/workflows/select.yml@<codeman-commit-sha>
     with:
-      template-version: "6"
+      template-version: "7"
     secrets:
       CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
 
   # Runs each task select picked in the pipeline, codeman-task.yml: one leg of the matrix per
   # task, at once. A task that fails leaves the others. Each task's jobs end its claim and start
-  # the next run on their own, without waiting for the other tasks.
+  # the next run on their own, without waiting for the other tasks. select reads the pipeline
+  # from this job's uses:, here or in another repository, pinned to a full commit SHA there.
   task:
     name: "#${{ matrix.task.number }} ${{ matrix.task.title }}"
     needs: select
-    # Empty when select was skipped: an event that is not for Codeman.
-    if: needs.select.outputs.action != '' && needs.select.outputs.action != 'none'
+    # Empty when select was skipped, an event that is not for Codeman, or when no task has a node
+    # to run: answers and accepted workflows run in select.
+    if: needs.select.outputs.tasks != '' && needs.select.outputs.tasks != '[]'
     # Never two runs of one task's jobs at once, should its claim in Codeman's store fail: GitHub
     # holds the group for the whole called workflow.
     concurrency:

@@ -80,7 +80,7 @@ The web [stage](../glossary.md#stage) brings third-party pages into the reposito
 
 *Repositories that name a [setup action](../runs/agent.md#the-repositorys-setup-action), or add jobs to their pipeline.*
 
-The `agent` job is Codeman's, in its `task.yml`. Only Codeman's step runs the agent, as the unprivileged `codeman-agent` user, in the [sandbox](../glossary.md#sandbox). The job's other steps are Codeman's checkouts, its commit check, its check of the runner, its artifact download and, when the pipeline names one, the repository's setup action.
+The `agent` job is Codeman's, in its `stage.yml`. Only Codeman's step runs the agent, as the unprivileged `codeman-agent` user, in the [sandbox](../glossary.md#sandbox). The job's other steps are Codeman's checkouts, its commit check, its check of the runner, its artifact download and, when the pipeline names one, the repository's setup action.
 
 The agent itself cannot run code as the runner's user, through Codeman's step or through the steps after it. Those include the post steps of `actions/checkout`, which run `git` from the job's `PATH`. Codeman runs its programs from root's directories ([before the agent runs](../runs/agent.md#before-the-agent-runs)), and the agent runs in a jail where every mount but its home and temporary directories is read-only ([the jail](../runs/agent.md#the-jail)). This does not depend on which directories the image puts on the `PATH`.
 
@@ -216,7 +216,7 @@ Each job that runs Codeman, before its checkout, checks the commit of its own wo
 - Its workflow must be `codenergy-dev/codeman`'s, at a full SHA.
 - A pin by tag or branch lets the code change without a change to the files: the job warns.
 - GitHub also serves its forks' commits under Codeman's name. So the step asks GitHub to compare the commit with `main`, and the answer must be `behind` or `identical`.
-- In `task.yml`, the commit must be the one `select` ran: one commit per run.
+- In `stage.yml` and `settle`, the commit must be the one `select` ran: one commit per run. `select` also refuses a pipeline whose nodes pin another ([what Codeman enforces](../tasks/pipeline.md#what-codeman-enforces-and-what-it-teaches)).
 
 ```text
 GET /repos/codenergy-dev/codeman/compare/main...<sha>
@@ -228,7 +228,7 @@ flowchart LR
   own -->|"no"| fail["The job fails"]
   own -->|"yes"| compare{"compare main...SHA:<br/>behind or identical?"}
   compare -->|"no: ahead, diverged or not found"| fail
-  compare -->|"yes"| same{"task.yml: the commit<br/>select ran?"}
+  compare -->|"yes"| same{"stage.yml: the commit<br/>select ran?"}
   same -->|"no"| fail
   same -->|"yes"| run["Check out codenergy-dev/codeman<br/>at the SHA, and run it"]
 ```

@@ -1,3 +1,4 @@
+import { DEFAULT_FLOW } from "../../../src/pipeline.ts";
 import { GITHUB } from "../../../src/platform/github/conventions.ts";
 import {
   HARNESS_PROMPT,
@@ -55,6 +56,8 @@ export function task(scenario: string, issue: string): TaskContext {
     resume: false,
     processed: { commentId: 0, reviewId: 0 },
     problems: [],
+    flow: DEFAULT_FLOW,
+    leg: ["plan"],
     fromState: "new",
     model: "e2e-model",
     settings: { ...DEFAULTS, model: "e2e-model" },
