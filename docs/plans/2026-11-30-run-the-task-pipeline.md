@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-11-30T16:55:00-03:00
-updated_at: 2026-11-30T21:30:00-03:00
+updated_at: 2026-12-03T09:31:00-03:00
 commit: e0779d5
 ---
 
@@ -70,7 +70,7 @@ None open: the umbrella plan answers them. The choices below are implementation 
   - `select` writes the refusal of a pipeline, or of an older record, on the panel once, and keeps an older record's hidden block, so the comments it had handled stay handled.
   - The e2e `push` action pins `<codeman-commit-sha>` in the files it pushes, so a scenario can install a pipeline of its own.
 - Step 6, locally on 2026-11-30: `pipeline/invalid-refused` and `pipeline/without-route` pass in the simulator. The first try of `invalid-refused` showed that GitHub refuses at a run's start a node that calls a missing workflow, or grants its jobs less than they ask for, before `select` runs: the scenario now breaks only Codeman's own rules, and `docs/tasks/pipeline.md` says which checks are GitHub's. Each node run brings several label and comment runs, so `without-route` allows 40 runs in its chain.
-- Step 8: the full suite runs on GitHub Actions.
+- Step 8, on GitHub Actions on 2026-12-02: the first suite failed the two scenarios that run under act, `security/set-env-in-agent-output.act` and `pods/ollama-keep-and-release.act`. An idle node skips `open-key`, whose outputs act gives as their unevaluated text, so `close-key` ran, failed and stopped the run. Since `8787e0f`, `close-key` also asks for `start`'s `works`; the former then passed locally, and the whole suite passed on GitHub Actions on 2026-12-03.
 
 ## Out of scope
 
