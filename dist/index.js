@@ -40434,7 +40434,7 @@ function admitNode(number3, offers, seats) {
   const [first] = fits;
   const reasons = (until) => tried.slice(0, until).flatMap((one) => "why" in one && one.why ? [one.why] : []);
   if (!first) return { admitted: false, skipped: reasons(tried.length) };
-  const warm = seats.warm && "cold" in first && first.cold ? fits.find((one) => "cold" in one && !one.cold) : void 0;
+  const warm = seats.warm && "cold" in first && first.cold ? fits.find((one) => one.offer.pod && "cold" in one && !one.cold) : void 0;
   const chosen = warm ?? first;
   const skipped = reasons(tried.indexOf(chosen)).filter(
     (skip) => skip.profile !== chosen.offer.profile

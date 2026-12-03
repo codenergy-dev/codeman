@@ -101,10 +101,11 @@ export function admitNode(number: number, offers: readonly Offer[], seats: Seats
   const reasons = (until: number): NodeSkip[] =>
     tried.slice(0, until).flatMap((one) => ("why" in one && one.why ? [one.why] : []));
   if (!first) return { admitted: false, skipped: reasons(tried.length) };
-  // `warm-pods: first`: a fit that needs a new pod gives way to the first fit on a live pod.
+  // `warm-pods: first`: a fit that needs a new pod gives way to the first fit on a live pod. An
+  // offer off pods is no warm pod: it keeps its place after the new pod, as in `select`.
   const warm =
     seats.warm && "cold" in first && first.cold
-      ? fits.find((one) => "cold" in one && !one.cold)
+      ? fits.find((one) => one.offer.pod && "cold" in one && !one.cold)
       : undefined;
   const chosen = warm ?? first;
   // The profiles tried before the chosen one, and why; a larger count of its own is no fallback.

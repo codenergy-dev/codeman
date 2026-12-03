@@ -78,6 +78,12 @@ test("warm-pods: a later profile's live pod comes before a new pod; a set-aside 
   const inOrder = admitNode(1, [cold, warm], seats(pods, {}, false));
   assert.ok(inOrder.admitted && inOrder.started.profile === "first");
 
+  // The top level off pods, after a profile on pods, has no warm pod: the new pod comes first.
+  const top = one("top", 1, { profile: undefined, key: "top" });
+  const offPods = admitNode(1, [cold, top], seats());
+  assert.ok(offPods.admitted && offPods.started.profile === "first");
+  assert.deepEqual(offPods.skipped, []);
+
   const until = new Date(NOW.getTime() + 600_000);
   const aside = admitNode(
     1,
