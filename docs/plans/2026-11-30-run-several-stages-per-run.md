@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-30T21:40:00-03:00
-updated_at: 2026-12-01T11:10:00-03:00
+updated_at: 2026-12-03T20:31:00-03:00
 commit: 7499fdf
 ---
 
@@ -66,4 +66,7 @@ Not asked, with a sensible default, for the review:
   - The templates stay version 7: each node already grants `start` its permissions.
   - A kept pod of another key than the next node's idles out, as one kept for a next run that never comes does today.
 - Step 6, locally on 2026-12-01: `pipeline/one-run-route-to-review` and `pipeline/leg-stops-at-busy-profile` pass in the simulator. The first run of the former found that `open-key` refused a later node's ledger run ID, fixed in `c60af04`.
-- Step 8: the full e2e suite runs on GitHub Actions.
+- Step 8, on GitHub Actions on 2026-12-03: the first suite failed three scenarios.
+  - `budgets/wrap-up-at-the-reserve-on-a-pod`: with `warm-pods: first`, a later node's admission took the top level, off pods, for a warm pod, and ran the code node on OpenRouter instead of its profile's new pod. Since `16acbea`, only an offer on a pod is warm, as in `select`.
+  - `budgets/routing-quiet`: a route node after `settle` that the month's budget refused went back to `routing`, its own state, instead of `ready`. Since `d0c8137`, a later node's context keeps the state the task had before it.
+  - `parallel/short-task-goes-on` still expected one stage per run; since `78c0efc`, its short task is done after its next run.
