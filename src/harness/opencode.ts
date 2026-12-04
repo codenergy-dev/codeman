@@ -41,6 +41,7 @@ export function openCodeConfig(
   model: string,
   instructions?: string,
   provider?: HarnessOptions["provider"] & { apiKey: string },
+  chat?: HarnessOptions["chat"],
 ): Record<string, unknown> {
   const id = provider ? SELF_HOSTED_PROVIDER : "openrouter";
   const limit = provider?.contextLength
@@ -82,6 +83,20 @@ export function openCodeConfig(
             models: { [model]: {} },
           },
         },
+    // A team's chat: a local server OpenCode starts over stdio, whose tools are named
+    // `<server>_<tool>` (docs/web/opencode/, mcp/catalog.ts and session/tools.ts).
+    ...(chat
+      ? {
+          mcp: {
+            [chat.name]: {
+              type: "local",
+              command: chat.command,
+              enabled: true,
+              timeout: chat.timeoutMs,
+            },
+          },
+        }
+      : {}),
     permission: {
       read: "allow",
       edit: "allow",
@@ -98,10 +113,14 @@ export function openCodeConfig(
       // external-directory.ts and permission/index.ts).
       external_directory: {
         "*": "deny",
-        ...Object.fromEntries(TEMP_DIRS.map((dir) => [`${dir}/*`, "allow"])),
+        ...Object.fromEntries(
+          [...TEMP_DIRS, ...(chat?.directories ?? [])].map((dir) => [`${dir}/*`, "allow"]),
+        ),
       },
       question: "deny",
       doom_loop: "deny",
+      // MCP tools ask by default: nobody is there to answer.
+      ...(chat ? { [`${chat.name}_*`]: "allow" } : {}),
     },
   };
 }
@@ -150,8 +169,9 @@ export const openCode: Harness = {
     prompt,
     instructions,
     resume,
+    chat,
   }: HarnessOptions): HarnessCommand {
-    const config = openCodeConfig(model, instructions, provider && { ...provider, apiKey });
+    const config = openCodeConfig(model, instructions, provider && { ...provider, apiKey }, chat);
     return {
       file: executable,
       // `--continue` takes the last session that is not a subagent's.

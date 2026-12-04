@@ -60,7 +60,26 @@ export interface NodeOutputs {
   report?: string | undefined;
   /** The route's choice, while the nodes it chose work; review passing ends it. */
   route?: Route | undefined;
-  [declared: string]: string | number | boolean | string[] | Route | undefined;
+  /**
+   * A team's node: each member's status, report and declared outputs in this run
+   * (docs/tasks/teams.md).
+   */
+  members?: Record<Stage, TeamMemberOutputs> | undefined;
+  [declared: string]:
+    | string
+    | number
+    | boolean
+    | string[]
+    | Route
+    | Record<Stage, TeamMemberOutputs>
+    | undefined;
+}
+
+/** A team member's part of the team's outputs. */
+export interface TeamMemberOutputs {
+  status: NodeStatus | "waiting";
+  report?: string | undefined;
+  [declared: string]: string | number | boolean | string[] | undefined;
 }
 
 /** A node of the pipeline, by its stage, in the task's record. */

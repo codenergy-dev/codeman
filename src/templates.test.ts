@@ -22,6 +22,7 @@ const caller = readFileSync("templates/codeman.yml", "utf8");
 const pipeline = readFileSync("templates/codeman-task.yml", "utf8");
 const select = readFileSync(".github/workflows/select.yml", "utf8");
 const task = readFileSync(".github/workflows/stage.yml", "utf8");
+const team = readFileSync(".github/workflows/team.yml", "utf8");
 
 /** A node of the pipeline as plain data, its aliases read. */
 function node(id: string): Record<string, unknown> {
@@ -159,10 +160,11 @@ test("the run calls the pipeline per task with select's task as JSON, whose node
       "hook-minutes",
     ],
   );
-  // Each node's outputs: its status or idle, and its result, recorded when it did not work.
+  // Each node's outputs: its status or idle, its result, recorded when it did not work, and a
+  // route's chosen stages, for a dynamic team.
   assert.deepEqual(
     [...entries(task, ["on", "workflow_call", "outputs"]).keys()],
-    ["status", "result"],
+    ["status", "result", "stages"],
   );
   const outputs = block(task, ["on", "workflow_call", "outputs"]).join("\n");
   assert.match(
@@ -623,6 +625,12 @@ const CODEMAN_JOBS: [string, string, string][] = [
   ["stage.yml", "close-key", task],
   ["stage.yml", "apply", task],
   ["stage.yml", "release-pod", task],
+  ["team.yml", "start", team],
+  ["team.yml", "open-key", team],
+  ["team.yml", "agent", team],
+  ["team.yml", "close-key", team],
+  ["team.yml", "apply", team],
+  ["team.yml", "release", team],
 ];
 
 test("each job runs Codeman from a checkout of its own workflow's commit, checked first", () => {
@@ -636,7 +644,7 @@ test("each job runs Codeman from a checkout of its own workflow's commit, checke
       job === "agent" || job === "settle" ? 3 : 2,
       `${file}: ${job} checks out and runs Codeman once`,
     );
-    const expected = check(text === task);
+    const expected = check(text !== select);
     const at_ = steps.findIndex((step) => step[0] === expected[0]);
     assert.deepEqual(steps[at_], expected, `${file}: ${job} checks the commit`);
     assert.deepEqual(steps[at_ + 1], CHECKOUT, `${file}: ${job} checks out right after`);
@@ -649,7 +657,7 @@ test("each job runs Codeman from a checkout of its own workflow's commit, checke
     );
     // select's from codeman.yml; each node's from select, in the task.
     const version =
-      text === task
+      text !== select
         ? `          template-version: \${{ fromJSON(inputs.task).template-version }}`
         : `          template-version: \${{ inputs.template-version }}`;
     assert.ok(steps[at]?.includes(version), `${file}: ${job} passes the template version`);
@@ -665,15 +673,16 @@ test("no other job runs Codeman, and the templates pin Codeman's workflows by on
   for (const [text, jobs] of [
     [select, ["forward-review", "dispatch"]],
     [task, ["next-run"]],
+    [team, ["next-run"]],
   ] as const) {
     for (const job of jobs)
       assert.ok(!block(text, ["jobs", job]).join("\n").includes("codeman/action"), job);
   }
-  for (const text of [caller, pipeline, select, task]) {
+  for (const text of [caller, pipeline, select, task, team]) {
     assert.ok(!text.includes("CODEMAN_COMMIT_SHA"), "no variable");
     assert.ok(!text.includes("codenergy-dev/codeman@"), "no pinned action");
   }
-  for (const text of [select, task]) {
+  for (const text of [select, task, team]) {
     assert.equal(
       [...text.matchAll(/uses: \.\/\.codeman\/action$/gm)].length,
       CODEMAN_JOBS.filter(([, , source]) => source === text).length + 1,
@@ -691,7 +700,7 @@ test("no other job runs Codeman, and the templates pin Codeman's workflows by on
   );
   for (const text of [caller, pipeline]) assert.ok(!/^\s+(steps|runs-on):/m.test(text));
   // Codeman's own workflows are called only.
-  for (const text of [select, task]) {
+  for (const text of [select, task, team]) {
     assert.deepEqual([...entries(text, ["on"]).keys()], ["workflow_call"]);
   }
   assert.match(readFileSync("action.yml", "utf8"), /^ {2}template-version:$/m);
@@ -714,6 +723,7 @@ test("Codeman's workflows and the workflows that test the sandbox run on Ubuntu 
   for (const file of [
     ".github/workflows/select.yml",
     ".github/workflows/stage.yml",
+    ".github/workflows/team.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/e2e.yml",
   ]) {
@@ -746,6 +756,18 @@ test("checking Codeman out changes no job's permissions", () => {
     [task, "apply", "none"],
     [task, "release-pod", '[["id-token","write"]]'],
     [task, "next-run", '[["actions","write"]]'],
+    // A team's jobs hold what a stage's do.
+    [team, "start", '[["id-token","write"],["actions","write"]]'],
+    [team, "open-key", '[["id-token","write"]]'],
+    [
+      team,
+      "agent",
+      '[["contents","read"],["actions","read"],["issues","read"],["pull-requests","read"]]',
+    ],
+    [team, "close-key", '[["id-token","write"]]'],
+    [team, "apply", "none"],
+    [team, "release", '[["id-token","write"]]'],
+    [team, "next-run", '[["actions","write"]]'],
   ];
   for (const [text, job, value] of expected) assert.equal(permissions(text, job), value, job);
 });

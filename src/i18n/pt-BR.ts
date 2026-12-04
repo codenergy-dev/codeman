@@ -330,6 +330,15 @@ export const ptBR: Messages = {
   maxRuns: (stage, runs, max) =>
     `A ${OF_STAGE(stage)} rodou ${runs} vezes seguidas sem terminar (\`max-runs\` é ${max}). Comente \`/codeman continue <orientação>\` para permitir mais ${max} rodadas.`,
   stageNeedsMaintainer: (stage) => `A ${OF_STAGE(stage)} precisa de um mantenedor.`,
+  teamMember: (stage) => `O membro ${stage}`,
+  teamMergeAgent: "O agente de integração",
+  teamNoReport: "Sem relatório.",
+  teamNoSeat: "Nenhuma vaga o atendeu nesta execução: uma execução posterior o retoma.",
+  teamNoKey: "Ele não recebeu chave nesta execução: uma execução posterior o retoma.",
+  teamUnintegrated:
+    "Seu commit não pôde ser integrado a tempo: uma execução posterior refaz o trabalho.",
+  teamPartial:
+    "O trabalho até aqui está no branch da tarefa. Uma execução posterior retoma os membros que não terminaram.",
   agentReports: (reason) => `O agente relata: ${reason}`,
   missingWorkflows: (paths) => `O agente aguarda workflows que não estão na branch: ${paths}.`,
   branchMoved:

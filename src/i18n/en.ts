@@ -323,6 +323,14 @@ export const en: Messages = {
   maxRuns: (stage, runs, max) =>
     `The ${name(stage)} stage has run ${runs} times in a row without finishing (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more runs.`,
   stageNeedsMaintainer: (stage) => `The ${name(stage)} stage needs a maintainer.`,
+  teamMember: (stage) => `The ${stage} member`,
+  teamMergeAgent: "The merge agent",
+  teamNoReport: "No report.",
+  teamNoSeat: "No seat served it in this run: a later run resumes it.",
+  teamNoKey: "It got no key in this run: a later run resumes it.",
+  teamUnintegrated: "Its commit could not be integrated in time: a later run does its work again.",
+  teamPartial:
+    "Work so far is committed to the task branch. A later run resumes the members that did not finish.",
   agentReports: (reason) => `The agent reports: ${reason}`,
   missingWorkflows: (paths) =>
     `The agent waits for workflows that are not on the branch: ${paths}.`,

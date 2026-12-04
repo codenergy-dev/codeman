@@ -250,6 +250,18 @@ export interface Messages {
   reviewPartial: string;
   maxRuns(stage: Stage, runs: number, max: number): string;
   stageNeedsMaintainer(stage: Stage): string;
+  /** A team's run comment (docs/tasks/teams.md): a member's section heading, and the merge agent's. */
+  teamMember(stage: Stage): string;
+  teamMergeAgent: string;
+  /** A section without a report. */
+  teamNoReport: string;
+  /** A member that found no seat, or no key, in this run. */
+  teamNoSeat: string;
+  teamNoKey: string;
+  /** A member whose commit Codeman could not integrate in time. */
+  teamUnintegrated: string;
+  /** A team with members left to work: a later run resumes them. */
+  teamPartial: string;
   agentReports(reason: string): string;
   missingWorkflows(paths: string): string;
   /** The task branch moved during the run, and nothing of the run was committed. */

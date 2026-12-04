@@ -73,10 +73,12 @@ export function roundMembers(
   if (!node) throw new Error(`${team} is not a team of the pipeline.`);
   const left: { stage: Stage; why: string }[] = [];
   const asked = stages.split(/\s+/).filter((stage) => stage !== "");
-  // A dynamic team works on the stages its `stages` gives, of those it may run.
-  const candidates = node.dynamic
-    ? node.members.filter((stage) => asked.includes(stage))
-    : node.members;
+  // A dynamic team works on the stages its `stages` gives, of those it may run; on the route's
+  // choice alone when the route did not work in this run, and its `stages` is empty.
+  const candidates =
+    node.dynamic && asked.length > 0
+      ? node.members.filter((stage) => asked.includes(stage))
+      : node.members;
   const route = routeOf(record);
   const chosen = route ? new Set(route.stages.map((one) => one.stage)) : undefined;
   const round = record?.nodes?.[team]?.members ?? {};
