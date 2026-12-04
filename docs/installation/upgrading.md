@@ -105,6 +105,7 @@ flowchart TD
 | 2026-11-30 | [The task pipeline](#the-task-pipeline) | `8de1f7c` | Every installation; a pool together; tasks in flight | Copy both templates, pin the commit; replan or relabel tasks in flight | Yes: template version 7, record version 3 |
 | 2026-12-01 | [Several stages per run](#several-stages-per-run) | `4a24cc9` to `c60af04` | Every installation; a pool together | Pin the new commit in both files | No: template version 7 stays |
 | 2026-12-01 | [Stage instructions as Markdown](#stage-instructions-as-markdown) | `94669e3` and after | Every installation; repositories with `.codeman/stages/` | Pin the new commit in both files | No: template version 7 stays |
+| 2026-12-02 | [Checks and hooks](#checks-and-hooks) | `eb60a5c` and after | Every installation | Pin the new commit in both files; add two permissions to `codeman.yml` before a `ci` check | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -681,6 +682,32 @@ A run now goes through the task's [leg](../glossary.md#leg), one node after anot
 - The panel of a task whose next stage's profile is busy says it waits for that profile, as before.
 
 To roll back, between runs: pin the older commit again.
+
+### Checks and hooks
+
+- **Since:** 2026-12-02, from `eb60a5c` ([plan for checks around the agent](../plans/2026-12-01-checks-around-the-agent.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md)).
+- **Who is affected:** every installation, which may now use them.
+- **Breaking:** no. The templates stay version 7. The default pipeline is unchanged: the new nodes and inputs are shown commented out.
+
+A pipeline can now check a task without an LLM, skip nodes, resolve conflicts with a real merge, and run the repository's commands around an agent ([checks and hooks](../tasks/checks-and-hooks.md)).
+
+| | Before | Now |
+| --- | --- | --- |
+| `check.yml` | Refused as not available yet | [Check nodes](../tasks/checks-and-hooks.md#check-nodes): `merge`, `ci`, `run` |
+| A node's `with` | No `when` | `when`, on every node but one that lists an `entry` |
+| A stage node's `with` | — | `before`, `after`, `after-attempts`, `hook-minutes` |
+| The fix pass | Once, for the output and the changes | Also for failing `after` hooks, up to `after-attempts` passes, and for conflict markers |
+| Stages | Seven | Also [`resolve-conflicts`](../tasks/checks-and-hooks.md#resolve-conflicts), which a pipeline places |
+| `templates/codeman.yml` | — | Grants `checks: read` and `statuses: read`, which a `ci` check's job asks for |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **Before adding a check node**, add `checks: read` and `statuses: read` to the top `permissions` of `codeman.yml`, as the template now has, and give the node's job the permissions the template's commented `merge-check` shows: GitHub refuses a run whose called jobs ask for more than their caller grants.
+3. **To use them**, uncomment the template's `merge-check` and `resolve-conflicts` nodes and make `web` need `resolve-conflicts`, or add a node's `before` and `after` hooks ([checks and hooks](../tasks/checks-and-hooks.md)).
+4. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and a check node's `Start` logs whether it works.
+
+To roll back, between runs: remove the check nodes, `when` and the hooks, and pin the older commit again. A task left with `codeman:resolve-conflicts` goes back to a state of Codeman's by hand.
 
 ### Stage instructions as Markdown
 

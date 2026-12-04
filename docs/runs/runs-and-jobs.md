@@ -190,6 +190,15 @@ Jobs that do not apply to a task are skipped:
 | `release-pod` | The node works, once the jobs before it end; when the task goes on to the node due next in this run, it keeps the claim and the pod and stops there (`goes-on`) | When `close-key` kept a pod, and the task does not go on to another run now or `apply` failed, ends the task's keep lease on that pod. When no other task uses or keeps it, hands it over to the pool's ready tasks that a batch on its key takes now ([handing a pod over](batches.md#handing-a-pod-over)), or terminates it. Then ends this run's [claim](#claims) on the task, and says whether another run wanted it (`wanted`), and whether it handed the pod over (`handed-over`). |
 | `next-run` | `apply` says the task moved, or `release-pod` that its claim was wanted or that it handed the pod over | Starts another run, after `release-pod`. Logs when a run already waits for `select`. |
 
+A [check node](../tasks/checks-and-hooks.md#check-nodes) calls `check.yml`, whose jobs run no LLM:
+
+| Job | Runs when | Does |
+| --- | --- | --- |
+| `start` | Always | Decides whether the check works: its `when` holds, and the run's claim holds a leg. Reads the task branch's and the default branch's heads. |
+| `api-check` | A `merge` or `ci` check works, and the task branch exists | Checks through GitHub's API; the `merge` check also runs `git merge-tree` on a checkout. |
+| `run-check` | A `run` check works, and the task branch exists | Checks out the branch's head, checks the runner, and runs the command in the agent's jail. |
+| `stop` | A `ci` check waits | Ends the claim; starts the next run only when another run wanted the task. |
+
 `select`'s actions are `plan`, `route`, `implement` (with its routed stage), `record` and `accept`, or `none` when nothing can move. The first three are the stage of the task's resume point.
 
 - Only `agent` runs an LLM. The jobs that write to GitHub never run one, and they treat everything the agent produced as untrusted.
@@ -211,6 +220,12 @@ Jobs that do not apply to a task are skipped:
 | `apply` | App token: contents, issues and pull requests write | No |
 | `release-pod` | — | Yes |
 | `next-run` | `GITHUB_TOKEN` with `actions: write`, which also reads `codeman-select`'s pending jobs | No |
+| A check's `start` | `GITHUB_TOKEN` with `contents: read` | Yes, to read the claim |
+| `api-check` | `GITHUB_TOKEN` with contents, pull requests, checks and statuses read | No |
+| `run-check` | `GITHUB_TOKEN` with `contents: read`, for the checkout, which persists no credentials | No |
+| A check's `stop` | `GITHUB_TOKEN` with `actions: write`, for the next run | Yes, to end the claim |
+
+`check.yml` takes no secret, so a check node passes none. A check node's job in the pipeline grants contents, pull requests, checks and statuses read, `actions: write` and `id-token: write`; `codeman.yml` grants `checks: read` and `statuses: read` for it.
 
 This table lists only GitHub permissions and the OIDC token. The secrets each job receives, such as the providers' keys and the encryption secret, are in [secrets](../security/secrets.md#permissions-each-job-requests).
 

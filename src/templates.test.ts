@@ -144,7 +144,20 @@ test("the run calls the pipeline per task with select's task as JSON, whose node
   assert.equal(pipeline.match(/^ {4}permissions: \*permissions$/gm)?.length, NODES.length - 1);
   assert.deepEqual(
     [...entries(task, ["on", "workflow_call", "inputs"]).keys()],
-    ["task", "stage", "entry", "setup", "runner", "instructions", "changes"],
+    [
+      "task",
+      "stage",
+      "entry",
+      "setup",
+      "runner",
+      "instructions",
+      "changes",
+      "when",
+      "before",
+      "after",
+      "after-attempts",
+      "hook-minutes",
+    ],
   );
   // Each node's outputs: its status or idle, and its result, recorded when it did not work.
   assert.deepEqual(
@@ -301,7 +314,11 @@ test("each job keeps the secrets it had before parallel tasks, and the agent job
   for (const id of NODES) {
     assert.deepEqual(new Map(Object.entries(node(id).permissions as object)), most, id);
   }
-  assert.deepEqual(entries(caller, ["permissions"]), most);
+  // The caller also grants what a check node's jobs read: check runs and commit statuses.
+  assert.deepEqual(
+    entries(caller, ["permissions"]),
+    new Map([...most, ["checks", "read"], ["statuses", "read"]]),
+  );
   assert.ok(!entries(caller, ["jobs", "select"]).has("permissions"));
   assert.ok(!entries(caller, ["jobs", "task"]).has("permissions"));
   assert.deepEqual(entries(task, ["jobs", "agent", "permissions"]), read);
@@ -836,4 +853,45 @@ test("select.yml settles answers and accepts before the pipeline, then ends the 
     /if: always\(\) && steps\.release\.outputs\.goes-on != 'true' && \(steps\.codeman\.outputs\.chain == 'true' \|\| steps\.release\.outputs\.wanted == 'true'\)/,
   );
   assert.ok(!/run: [^\n]*\$\{\{/.test(steps[next] ?? ""));
+});
+
+test("a check node's jobs ask for the least they need, and the run check for no secret", () => {
+  const checkFile = readFileSync(".github/workflows/check.yml", "utf8");
+  assert.match(checkFile, /^permissions: \{\}$/m);
+  assert.ok(!entries(checkFile, ["on", "workflow_call"]).has("secrets"), "no secrets");
+  assert.doesNotMatch(checkFile, /secrets\./);
+  assert.deepEqual(
+    entries(checkFile, ["jobs", "start", "permissions"]),
+    new Map([
+      ["id-token", "write"],
+      ["contents", "read"],
+    ]),
+  );
+  assert.deepEqual(
+    entries(checkFile, ["jobs", "api-check", "permissions"]),
+    new Map([
+      ["contents", "read"],
+      ["pull-requests", "read"],
+      ["checks", "read"],
+      ["statuses", "read"],
+    ]),
+  );
+  assert.deepEqual(
+    entries(checkFile, ["jobs", "run-check", "permissions"]),
+    new Map([["contents", "read"]]),
+  );
+  assert.deepEqual(
+    entries(checkFile, ["jobs", "stop", "permissions"]),
+    new Map([
+      ["id-token", "write"],
+      ["actions", "write"],
+    ]),
+  );
+  // No checkout persists its credentials.
+  const checkouts = checkFile.match(/uses: actions\/checkout@/g)?.length ?? 0;
+  assert.equal(checkFile.match(/persist-credentials: false/g)?.length, checkouts);
+  assert.deepEqual(
+    [...entries(checkFile, ["on", "workflow_call", "inputs"]).keys()],
+    ["task", "check", "when", "run", "timeout-minutes", "wait-minutes", "runner"],
+  );
 });

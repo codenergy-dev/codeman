@@ -4,10 +4,11 @@ import { admitNode, type NodeAdmission, nodeSkipLines, readSeats } from "../admi
 import type { Offer } from "../batches.ts";
 import { BOARD_TTL_MS, boardEntry, type Started } from "../board.ts";
 import { reservationMs } from "../budget.ts";
-import { decideNode, endClaim } from "../claims.ts";
+import { decideNode, endClaim, skipNode } from "../claims.ts";
 import { inferenceChoice } from "../inference/index.ts";
 import { sourceText } from "../instructions.ts";
-import { leg as legFrom } from "../pipeline.ts";
+import { type Flow, leg as legFrom, whenHolds } from "../pipeline.ts";
+import type { TaskRecord } from "../record.ts";
 import type { Services } from "../services.ts";
 import {
   agentJobMinutes,
@@ -43,6 +44,11 @@ export async function start(services: Services): Promise<void> {
   const repository = repositoryName(runtime.repository);
   const now = new Date();
   const line = `#${number}'s ${stage} node`;
+
+  if (!whenHolds(runtime.input("when"))) {
+    await skip(services, base, number, stage);
+    return;
+  }
 
   let admission: (NodeAdmission & { offers: Offer[] }) | undefined;
   const decision = await decideNode(
@@ -265,7 +271,7 @@ async function nodeContext(
   const custom = customStates(base.flow);
   const state = stateOf(labels, custom);
   const resume = resumePoint(base.flow, "implement", labels, record, []);
-  const leg = resume?.node === stage ? resume.leg : legFrom(base.flow, stage);
+  const leg = legAt(base.flow, resume, stage);
   const head = await repo.branchSha(record.branch);
   const admission = base.admission;
   let settings = base.settings;
@@ -316,4 +322,84 @@ async function nodeContext(
     profile,
     model: settings.model,
   };
+}
+
+/**
+ * The leg from a node: the record's, from that node, when the record's leg passes through it, as
+ * when a node before it was skipped by its `when`; else the graph's.
+ */
+function legAt(
+  flow: Flow,
+  resume: { node: Stage; leg: Stage[] } | undefined,
+  stage: Stage,
+): Stage[] {
+  if (resume?.node === stage) return resume.leg;
+  const at = resume?.leg.indexOf(stage) ?? -1;
+  return at >= 0 && resume ? resume.leg.slice(at) : legFrom(flow, stage);
+}
+
+/**
+ * A node whose `when` is false (docs/tasks/checks-and-hooks.md): it is idle in this run. When it is
+ * the node due next, it is skipped, and the node after it in its leg becomes due; when none is,
+ * the leg ends here: the claim ends, and the next run starts only when another run wanted the
+ * task. The record is not changed: the next node's `apply` moves it on.
+ */
+async function skip(
+  services: Services,
+  base: TaskContext,
+  number: number,
+  stage: Stage,
+): Promise<void> {
+  const { runtime } = services;
+  const repository = repositoryName(runtime.repository);
+  const line = `#${number}'s ${stage} node`;
+  runtime.output("works", "false");
+  const decision = await skipNode(
+    services.store(),
+    { repository, number, workflowRun: runtime.run.id, stage },
+    async () => {
+      // The first node's leg is select's; a later node's, the record's.
+      if (base.leg?.[0] === stage) return base.leg[1];
+      const leg = legAt(base.flow, await recordedResume(services, base), stage);
+      return leg[1];
+    },
+  );
+  if (!decision.skipped) {
+    runtime.info(`Idle: ${line} does not work in this run, and its \`when\` is false.`);
+    return;
+  }
+  if (decision.next !== undefined) {
+    runtime.info(
+      `${line} is skipped: its \`when\` is false. Its ${decision.next} node is due next.`,
+    );
+    return;
+  }
+  runtime.info(
+    `${line} is skipped: its \`when\` is false, and no node of its leg is due after it. The leg ends here.`,
+  );
+  const ended = await endClaim(services.store(), {
+    repository,
+    number,
+    workflowRun: runtime.run.id,
+  });
+  if (ended.status === "ended") {
+    runtime.info(`Ended this run's claim on #${number}.`);
+    if (ended.claim.wanted) {
+      runtime.info(`Another run found new commands for #${number}: the next run starts for them.`);
+      runtime.output("chain", "true");
+    }
+  }
+}
+
+/** Where the task's record resumes it, read from the platform as the nodes before left it. */
+async function recordedResume(
+  services: Services,
+  base: TaskContext,
+): Promise<{ node: Stage; leg: Stage[] } | undefined> {
+  const repo = services.platform();
+  const comments = await repo.listComments(base.number);
+  const record: TaskRecord | undefined = findStatus(comments, repo.self())?.record;
+  if (!record) return undefined;
+  const labels = await repo.currentLabels(base.number);
+  return resumePoint(base.flow, "implement", labels, record, []);
 }

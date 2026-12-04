@@ -122,3 +122,9 @@ export interface CiArtifact {
   bytes: number;
   expired: boolean;
 }
+
+/** A check of a commit, as a CI check reads it: a check run's, or a commit status's. */
+export interface CommitCheck {
+  name: string;
+  state: "pending" | "passed" | "failed";
+}

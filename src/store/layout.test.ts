@@ -31,6 +31,9 @@ test("runs belong to the lowercase organization, by workflow run, attempt and ta
   assert.ok(isLedgerRunId("300-2-7"));
   assert.ok(isLedgerRunId("300-2-code-7"), "a later node of the run's leg");
   assert.equal(ledgerRunId("300", 2, 7, "code"), "300-2-code-7");
+  assert.ok(isLedgerRunId("300-2-resolve-conflicts-7"), "a stage whose name has hyphens");
+  assert.ok(isLedgerRunId("300-2-step2-7"), "and digits");
+  assert.ok(!isLedgerRunId("300-2-Code-7"));
   assert.ok(!isLedgerRunId("300-2"));
   assert.ok(!isLedgerRunId("300-2-7/x"));
 });

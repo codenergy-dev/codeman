@@ -61,6 +61,7 @@ stateDiagram-v2
 | `codeman:coding` | The code stage is working. |
 | `codeman:testing` | The test stage is working. |
 | `codeman:reviewing` | The review stage is working. |
+| `codeman:resolve-conflicts` | The [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts) stage is merging the default branch, in a pipeline that places it. |
 | `codeman:<name>` | A [stage of the repository's own](stage-instructions.md#new-stages) is working: `codeman:<stage>` by default, or the `label` of its instructions. |
 | `codeman:awaiting-workflow` | Waiting for workflows the agent asked for; see [on-demand workflows](../runs/changes.md#on-demand-workflows). |
 | `codeman:blocked` | Needs human attention. The status comment says how to go on, and the last run comment says why; see [below](#blocked-and-how-to-go-on). |

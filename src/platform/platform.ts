@@ -5,6 +5,7 @@ import type {
   CiJob,
   CiRun,
   Comment,
+  CommitCheck,
   FileChange,
   Issue,
   RepositoryRef,
@@ -109,9 +110,17 @@ export interface Platform {
    * Undefined if `head` does not descend from `base`, or if the platform cannot list them all.
    */
   changedPaths(base: string, head: string): Promise<string[] | undefined>;
+  /** Whether commit `sha` is `branch`'s head or one of its ancestors. */
+  contains(branch: string, sha: string): Promise<boolean>;
+  /**
+   * Whether the open change request merges into its base without conflicts; undefined while the
+   * platform computes it.
+   */
+  mergeable(number: number): Promise<boolean | undefined>;
   /**
    * Commits every change at once, without running git on files the agent produced, and returns
-   * the new commit. Fails, changing nothing, if the branch moved since `baseSha`.
+   * the new commit. Fails, changing nothing, if the branch moved since `baseSha`. With
+   * `mergeParent`, the commit is a merge: its parents are `baseSha`, then `mergeParent`.
    */
   commit(options: {
     branch: string;
@@ -119,6 +128,7 @@ export interface Platform {
     createBranch: boolean;
     changes: readonly FileChange[];
     message: string;
+    mergeParent?: string | undefined;
   }): Promise<string>;
 
   // Links and references, as the platform renders them.
@@ -203,6 +213,8 @@ export interface Attachments {
 /** The results of a repository's CI: runs on a commit, their jobs, logs and artifacts. */
 export interface CiResults {
   runsForCommit(sha: string): Promise<CiRun[]>;
+  /** Every check of a commit: its check runs and its commit statuses, each by its latest state. */
+  checksForCommit(sha: string): Promise<CommitCheck[]>;
   runJobs(runId: number): Promise<CiJob[]>;
   jobLog(jobId: number): Promise<string>;
   runArtifacts(runId: number): Promise<CiArtifact[]>;

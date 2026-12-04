@@ -73,6 +73,16 @@ It runs as the runner's user, outside the jail, next to the job's secrets, as th
 - **Codeman protects its folder.** `apply` drops every change the agent makes under it, whatever `.codemanignore` says, and the agent's prompt says so ([change policy](changes.md#change-policy)).
 - **What it runs is yours.** Make it install tools only, such as `actions/setup-node` pinned to a full commit SHA. Never run the repository's code in it (`npm ci`, `make`, tests): that code may be the agent's ([risk 3](../security/risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)).
 
+### The repository's hooks
+
+A stage node's `before` and `after` hooks are the repository's commands ([hooks](../tasks/checks-and-hooks.md#hooks)). They run in the same jail as the agent, as `codeman-agent`, in its working copy, with its environment: never as the runner's user, and never next to a secret. A `run` check node runs its command the same way, in a job of its own with no secret.
+
+- `before` hooks run before the agent's first session; their exit codes and the end of their output go into its task file, quoted as untrusted.
+- `after` hooks run after each session that ends with time left; their failures feed the [fix pass](#the-fix-pass).
+- Their time comes out of the agent's minutes.
+
+For the `resolve-conflicts` stage, Codeman starts the merge of the default branch in the trusted checkout before the agent's copy is made, with no hooks and no outside git configuration, then puts the checkout back ([how the merge is made](../tasks/checks-and-hooks.md#how-the-merge-is-made)).
+
 ### What the agent gets besides the checkout
 
 Codeman's step downloads these with the job's `GITHUB_TOKEN`, before the agent starts, and copies them into the agent's copy, under `.codeman/`, which is never collected:
@@ -248,14 +258,15 @@ The margin is not told to the agent: LLMs count characters poorly, and a text a 
 
 ### The fix pass
 
-When the harness exits, the agent job checks the agent's work as `apply` will, and continues the agent's session once with what it found: its output's problems and the changes Codeman would drop, in one prompt.
+When the harness exits, the agent job checks the agent's work as `apply` will, and continues the agent's session with what it found: its output's problems, the changes Codeman would drop, the [`after` hooks](../tasks/checks-and-hooks.md#hooks) that fail and, for `resolve-conflicts`, the conflicted paths that still hold markers, in one prompt.
 
 1. **The output.** The job reads the file as the agent, while the sandbox is still live. If the output is missing or invalid, or a text would be cut, the prompt gives the problems. It gives each text that is too long with its length and its target, and asks the agent to shorten it to about that target.
 2. **The changes.** In web, design, code, test and any stage whose changes are committed, the job lists the agent's changes and checks them with the [change policy](changes.md#change-policy) of the task's stage. The prompt names each change that would be dropped, with its reason, or says that a run over `max-files` would commit nothing.
 3. For each dropped change, the agent moves the work to a path Codeman commits, or undoes it. When neither works, as for a workflow under protected paths, it says in its output what a maintainer must do. It then corrects its summary, the plan's progress notes and any doc that mentions the change.
 4. The job logs what it asks for, under "Asking the agent to fix its work".
 5. It does so only when the harness did not run out of time nor reach the budget reserve, its provider still serves it, and at least two minutes of the agent's time are left. A fix pass that reaches the reserve goes to the wrap-up.
-6. A fix that fails or runs out of time leaves the first outcome.
+6. A fix that fails or runs out of time leaves the outcome before it.
+7. The output and the changes get one pass, the first. While `after` hooks fail, the job asks again, up to the node's `after-attempts` passes; the hooks run after each pass.
 
 `apply` decides again from what is collected after the [seal](#sealing): the fix pass only informs the agent. It validates the output again. A text still longer than twice its limit is cut, and the run comment lists it under Problems. Any other problem blocks the task.
 

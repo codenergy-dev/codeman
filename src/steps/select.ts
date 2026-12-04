@@ -1287,7 +1287,7 @@ async function readTaskPipeline(
   const read = readPipeline(source, name, commit);
   if (!read.ok) return read;
   // Each node's instructions, from the default branch, or the repositories its nodes name.
-  const { nodes, ...graph } = read.value;
+  const { nodes, checks: _checks, ...graph } = read.value;
   const stages = await resolveStages(nodes, {
     repository: (path) => repo.readFile(defaultBranch, path),
     public: (owner, name, ref, path) => repo.readPublicFile(owner, name, ref, path),

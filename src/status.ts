@@ -1,3 +1,5 @@
+import { fenced } from "./checks.ts";
+import type { HookResult } from "./hooks.ts";
 import type { Messages } from "./i18n/index.ts";
 import type { InstructionsSource } from "./instructions.ts";
 import type { Conventions, MarkdownDialect } from "./platform/conventions.ts";
@@ -235,6 +237,8 @@ export interface RunView {
   report?: string | undefined;
   /** Problems with commands or the agent's output. Rendered as untrusted text. */
   errors?: readonly string[] | undefined;
+  /** The repository's hooks that ran around the agent, from its manifest. */
+  hooks?: readonly HookResult[] | undefined;
   cost?: Cost | undefined;
   /** The run's row of the spend table, for a run that used the agent. */
   spend?: SpendRow | undefined;
@@ -253,6 +257,7 @@ export function renderRun(view: RunView): string {
     for (const error of view.errors) lines.push(`- ${safeInline(error, md)}`);
     lines.push("");
   }
+  if (view.hooks && view.hooks.length > 0) lines.push(...hooksSection(t, md, view.hooks));
   lines.push(`**${t.nextStepLabel}:** ${t.nextStep(view.state)}`, "");
   if (view.spend) {
     const spending = { rows: [view.spend] };
@@ -292,6 +297,30 @@ function oldDocsSection(
 /** The notes under a spend table, each a paragraph. */
 function notes(t: Messages, spending: Spending | undefined): string[] {
   return spendNotes(t, spending).flatMap((note) => [note, ""]);
+}
+
+/**
+ * The repository's hooks that ran around the agent: each command, made inert, how it ended, and
+ * the end of a failure's output in a code block, which renders it literally.
+ */
+function hooksSection(t: Messages, md: MarkdownDialect, hooks: readonly HookResult[]): string[] {
+  const lines = [`#### ${t.hooksHeading}`, ""];
+  for (const run of hooks) {
+    const outcome = run.timedOut ? "timed-out" : run.exitCode === 0 ? "passed" : "failed";
+    lines.push(
+      `- ${t.hookResult(run.phase, outcome, run.exitCode, Math.round(run.durationMs / 1000))}: ${inlineText(run.command, md)}`,
+    );
+    if (outcome !== "passed" && run.output.trim() !== "") {
+      lines.push(
+        "",
+        ...fenced(run.output)
+          .split("\n")
+          .map((line) => `  ${line}`),
+        "",
+      );
+    }
+  }
+  return [...lines, ""];
 }
 
 /**

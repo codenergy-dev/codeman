@@ -37,6 +37,9 @@ A node is a job that calls Codeman's `stage.yml`, pinned to [Codeman's commit](.
 | `runner` | No | The `agent` job's runner, `ubuntu-26.04` by default ([what the runner needs](../runs/agent.md#what-the-runner-needs)). |
 | `instructions` | No | Another file of the stage's [instructions](stage-instructions.md): a Markdown file of the repository, or `<owner>/<repository>/<path>@<commit>`. Without it, `.codeman/stages/<stage>.md`, else Codeman's built-in. |
 | `changes` | No | The paths the stage may change, in `.gitignore` syntax, separated by spaces or lines, or `none`. It narrows what its instructions allow, never widens it ([changes](stage-instructions.md#changes)). |
+| `when` | No | Whether the node works in this run, as GitHub evaluates it; `true` by default. A due node whose `when` is false is skipped ([`when`](checks-and-hooks.md#when)). |
+| `before`, `after` | No | The repository's commands around the agent, one per line, run in its jail ([hooks](checks-and-hooks.md#hooks)). |
+| `after-attempts`, `hook-minutes` | No | The most fix passes the `after` hooks start, 2 by default, and each hook's limit, 10 minutes by default. |
 
 The node takes the six secrets by name, which a call to another organization's workflow cannot inherit. The default pipeline writes them once, with the anchor `&codeman`, and every other node repeats them with `*codeman`; it does the same for the permissions ([YAML anchors](../web/github/reusing-workflow-configurations.md#yaml-anchors-and-aliases)).
 
@@ -47,7 +50,7 @@ The node takes the six secrets by name, which a call to another organization's w
 | `status` | How the node ended in this run: `done`, `skipped`, `partial`, `out-of-time`, `out-of-budget`, `blocked`, `decisions`, `changes`, `awaiting-workflow`, `failed`, or `waiting` when a budget or a busy profile made it try later. `idle` when it did not work. |
 | `result` | The node's outputs, as JSON: its `report`, the route's choice for the route, and the stage's [declared outputs](stage-instructions.md#declared-outputs). A node that did not work in this run gives the value its task record holds, which `select` passes in the task's `results`. |
 
-A job of the repository's own reads them as `${{ needs.code.outputs.status }}`. A called workflow's outputs may read its `inputs`, which is how an idle node gives its recorded result ([contexts](../web/github/contexts-reference.md)).
+A job of the repository's own reads them as `${{ needs.code.outputs.status }}`, and a node's `when` as well. A called workflow's outputs may read its `inputs`, which is how an idle node gives its recorded result ([contexts](../web/github/contexts-reference.md)).
 
 ### What runs in a node
 
@@ -55,6 +58,10 @@ A job of the repository's own reads them as `${{ needs.code.outputs.status }}`. 
 
 - `start` decides whether the node works in this run, and admits a later node of the run; every other job needs it. It holds an OIDC token for Codeman's store, an App token that reads the task and sets the node's label, and `actions: write` to start the next run when its admission stops the leg. It runs no LLM and none of the repository's code.
 - `start` always runs, even for an idle node. A node whose jobs are all skipped may show as skipped, and skip the nodes after it; that is not verified on GitHub, so Codeman does not rely on it.
+
+### Check nodes
+
+A job that calls Codeman's `check.yml` is a check node: a `merge`, `ci` or `run` check without an LLM, whose outputs feed the `when` of the nodes after it. It is no stage: legs pass through it. See [checks and hooks](checks-and-hooks.md).
 
 ## Entries
 
@@ -87,9 +94,10 @@ Recording answers and accepting workflows are not nodes: they run in `select.yml
 A run goes through the task's leg from the resume point, one node after another, until a node stops the flow. Each node's `start` decides, in a transaction on the task's [claim](../runs/runs-and-jobs.md#claims):
 
 1. The node due next works. `select` admitted the first node of the leg with its batches; a later node is [admitted](#admission) by its own `start`, when it is due.
-2. Every other node is idle: one before the resume point, a routed node the route did not choose, one after a node that stopped the flow, and a node of a parallel branch that is not due when GitHub starts it. Nodes of a run work one at a time, so two agents never commit to the task branch at once.
-3. When a node finishes and the task goes on to the node due next, its `release-pod` keeps the claim, and the pod it kept; that node works next, in the same run.
-4. Otherwise the leg ends: the node's `release-pod` ends the claim, releases a kept pod, and starts the next run when the task moved. The leg ends after a gate, `blocked`, `partial`, review's `changes` or done, and when the node due next already decided idle in this run, such as a back-edge to a node before it.
+2. A node due next whose `when` is false is skipped: the next node of its leg becomes due, or the leg ends there ([`when`](checks-and-hooks.md#when)).
+3. Every other node is idle: one before the resume point, a routed node the route did not choose, one after a node that stopped the flow, and a node of a parallel branch that is not due when GitHub starts it. Nodes of a run work one at a time, so two agents never commit to the task branch at once.
+4. When a node finishes and the task goes on to the node due next, its `release-pod` keeps the claim, and the pod it kept; that node works next, in the same run.
+5. Otherwise the leg ends: the node's `release-pod` ends the claim, releases a kept pod, and starts the next run when the task moved. The leg ends after a gate, `blocked`, `partial`, review's `changes` or done, and when the node due next already decided idle in this run, such as a back-edge to a node before it. A `ci` check that still waits also ends it ([checks](checks-and-hooks.md#what-a-check-does-to-the-flow)).
 
 ```mermaid
 sequenceDiagram
@@ -132,8 +140,11 @@ A later node is admitted on demand, by its `start`, with the rules `select` form
 | --- | --- |
 | `codeman.yml` has no job that calls a pipeline, or more than one, or calls it otherwise than `./.github/workflows/<file>` or `<owner>/<repository>/.github/workflows/<file>@<ref>` | It must know the graph it runs |
 | A job's `needs` names no job of the pipeline, or the `needs` make a cycle | GitHub would refuse it too |
-| A node calls `team.yml` or `check.yml` | Reserved: not available yet |
-| A node calls another of Codeman's workflows than `stage.yml` | It is no node |
+| A node calls `team.yml` | Reserved: not available yet |
+| A node calls another of Codeman's workflows than `stage.yml` or `check.yml` | It is no node |
+| A check node's `check` is not `merge`, `ci` or `run`; a `run` check has no `run`, or another check has one; a check lists an `entry`; its `timeout-minutes` or `wait-minutes` is not a whole number up to 60 | Its jobs need them ([check nodes](checks-and-hooks.md#check-nodes)) |
+| A node that lists an `entry` has a `when` | A skip would lose the trigger that starts the leg |
+| A node whose stage commits nothing has `after` hooks | Their fix pass could change nothing |
 | A node pins a ref that is not a full commit SHA, the nodes pin different commits, or a commit other than `select`'s | One commit of Codeman per run |
 | A node has no `stage`, a stage whose name is not lowercase letters, digits and hyphens, or a stage another node has | A stage is one node, named by its stage |
 | A node's stage has no [instructions](stage-instructions.md), or their file is invalid, or its `instructions` or `changes` are | The agent must be told its work, and its contract must be clear; each error names the file and the line |

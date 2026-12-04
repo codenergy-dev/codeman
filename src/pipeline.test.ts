@@ -13,6 +13,7 @@ import {
   pipelineCall,
   readPipeline,
   routeChoices,
+  whenHolds,
 } from "./pipeline.ts";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -136,7 +137,7 @@ test("refuses what Codeman's machinery cannot run, naming the line", () => {
         `check.yml@${SHA}$1`,
       ),
     ).join("\n"),
-    /whose check nodes are not available yet/,
+    /`code` calls check\.yml with `check: `: a check is merge, ci, run\./,
   );
   assert.match(
     errors(
@@ -413,4 +414,119 @@ test("the route chooses among the routed nodes after it, built-ins and the repos
     "audit",
     "review",
   ]);
+});
+
+/** A check node's job, after `needs`, with `with` lines of its own. */
+function checkJob(id: string, needs: string, lines: string[]): string {
+  return [
+    `  ${id}:`,
+    `    needs: ${needs}`,
+    `    uses: codenergy-dev/codeman/.github/workflows/check.yml@${SHA}`,
+    "    with:",
+    `      task: \${{ inputs.task }}`,
+    ...lines.map((line) => `      ${line}`),
+  ].join("\n");
+}
+
+test("reads check nodes, which legs pass through", () => {
+  const text = pipeline(
+    [
+      ["plan", "plan", [], "new replan"],
+      ["route", "route", ["plan"], "decisions fix changes"],
+      ["resolve", "resolve-conflicts", ["merge-check"]],
+      ["code", "code", ["resolve", "tests"]],
+      ["review", "review", ["code", "ci"]],
+    ],
+    [
+      checkJob("merge-check", "route", ["check: merge"]),
+      checkJob("tests", "plan", ["check: run", "run: npm test"]),
+      checkJob("ci", "code", ["check: ci", `when: \${{ needs.code.outputs.status == 'done' }}`]),
+    ].join("\n"),
+  );
+  const read = readPipeline(text, FILE, SHA);
+  assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  assert.deepEqual(read.ok && read.value.order, [
+    "plan",
+    "route",
+    "resolve-conflicts",
+    "code",
+    "review",
+  ]);
+  assert.deepEqual(read.ok && read.value.after.route, ["resolve-conflicts", "code", "review"]);
+  assert.deepEqual(read.ok && read.value.checks.map((check) => [check.id, check.check]), [
+    ["merge-check", "merge"],
+    ["tests", "run"],
+    ["ci", "ci"],
+  ]);
+});
+
+test("refuses check nodes without what they need", () => {
+  const base: [string, string, string[], string?][] = [
+    ["plan", "plan", [], "new replan"],
+    ["code", "code", ["plan"], "decisions fix changes"],
+    ["review", "review", ["code"]],
+  ];
+  const withCheck = (lines: string[]) => pipeline(base, checkJob("check", "code", lines));
+  assert.ok(readPipeline(withCheck(["check: ci"]), FILE, SHA).ok);
+  assert.match(errors(withCheck(["check: lint"])).join(), /a check is merge, ci, run/);
+  assert.match(errors(withCheck(["check: run"])).join(), /a `run` check without a command/);
+  assert.match(
+    errors(withCheck(["check: merge", "run: make"])).join(),
+    /`with\.run` belongs to `check: run`/,
+  );
+  assert.match(errors(withCheck(["check: ci", "entry: fix"])).join(), /a check, which is no entry/);
+  assert.match(
+    errors(withCheck(["check: ci", "wait-minutes: 90"])).join(),
+    /`wait-minutes` is 90: a whole number of minutes from 0 to 60/,
+  );
+  // A check pins Codeman's commit, as a stage node does.
+  assert.match(
+    errors(withCheck(["check: ci"]).replace(`check.yml@${SHA}`, `check.yml@${OTHER}`)).join(),
+    /the nodes pin 2 commits of Codeman/,
+  );
+});
+
+test("refuses `when` on an entry node, and takes it elsewhere", () => {
+  const text = pipeline([
+    ["plan", "plan", [], "new replan"],
+    ["code", "code", ["plan"], "decisions fix changes"],
+    ["test", "test", ["code"]],
+    ["review", "review", ["test"]],
+  ]);
+  const when = `      when: \${{ needs.code.outputs.status == 'done' }}`;
+  assert.ok(
+    readPipeline(text.replace("      stage: test", `      stage: test\n${when}`), FILE, SHA).ok,
+  );
+  assert.match(
+    errors(text.replace("      stage: code", `      stage: code\n${when}`)).join(),
+    /`code` lists an `entry` and has a `when`/,
+  );
+});
+
+test("refuses `after` hooks on a stage that commits nothing", () => {
+  const text = pipeline([
+    ["plan", "plan", [], "new replan"],
+    ["code", "code", ["plan"], "decisions fix changes"],
+    ["review", "review", ["code"]],
+  ]);
+  const read = (from: string) => {
+    const one = readPipeline(from, FILE, SHA);
+    assert.ok(one.ok, one.ok ? "" : one.errors.join("\n"));
+    return one.ok ? checkStages(one.value, one.value.nodes, DEFAULT_FLOW.stages) : [];
+  };
+  assert.deepEqual(
+    read(text.replace("      stage: code", "      stage: code\n      after: npm test")),
+    [],
+  );
+  assert.match(
+    read(text.replace("      stage: review", "      stage: review\n      after: npm test")).join(),
+    /line 23: the review node has `after` hooks, but its stage commits no change/,
+  );
+});
+
+test("reads `when` as GitHub casts an expression's value to a string", () => {
+  for (const value of ["false", "0", "", "  ", "null", "FALSE"])
+    assert.equal(whenHolds(value), false, value);
+  for (const value of ["true", "1", "yes", "conflicts"])
+    assert.equal(whenHolds(value), true, value);
 });

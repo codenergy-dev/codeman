@@ -2,7 +2,8 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { RELEASES_DOCS_URL, refusedReference } from "../attachments.ts";
 import { MIN_RUN_BUDGET, runLimit } from "../budget.ts";
-import type { Change } from "../collect.ts";
+import type { Change, Manifest } from "../collect.ts";
+import { type HookResult, hookResultsOf } from "../hooks.ts";
 import {
   type BranchMoved,
   type Messages,
@@ -31,6 +32,7 @@ import {
   checkChanges,
   defaultIgnore,
   IGNORE_FILE,
+  type Policy,
   STAGED_WORKFLOWS_DIR,
   stagedPath,
   stagePolicy,
@@ -57,6 +59,7 @@ import { addRow, parseCosts, refreshCosts, type SpendRow } from "../spend.ts";
 import {
   customStates,
   isWorkStage,
+  MERGE_STAGE,
   routedStageOfState,
   type Stage,
   stageState,
@@ -359,10 +362,19 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
       message: `${t.noResult} ${retryHint(t, task)}`,
     });
   }
+  const policy = stagePolicy(task, stage, io.conventions.workflows, contract.changes);
+  // The resolve-conflicts stage's merge, committed with two parents once it is checked.
+  const merge =
+    commitsWork && stage === MERGE_STAGE && manifest.merge && !manifest.merge.nothing
+      ? await checkMerge(io, task, manifest, policy)
+      : undefined;
+  if (merge && !merge.ok) return blocked(io, task, merge.error);
   // Review's merge and checks stay in its sandbox.
   const checked = !commitsWork
     ? { ok: true as const, value: { accepted: [], staged: [], dropped: [] } }
-    : checkChanges(manifest, stagePolicy(task, stage, io.conventions.workflows, contract.changes));
+    : merge
+      ? { ok: true as const, value: merge.value }
+      : checkChanges(manifest, policy);
   if (!checked.ok) return blocked(io, task, checked.error);
   if (stage === "web") {
     checked.value = await checkWebFiles(io.repo, task.baseSha, join(dir, "tree"), checked.value);
@@ -447,8 +459,17 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
       errors: [t.branchMovedReason(reason), ...warnings],
     });
   let head = task.baseSha;
+  // A merge is committed only once its agent resolved it: never half-resolved.
+  const mergeDone = output.ok && output.value.status === "done";
+  if (merge && !mergeDone) {
+    changes.length = 0;
+    warnings.push(
+      "The merge of the default branch is not committed: the agent did not resolve it. The next run starts it again.",
+    );
+  }
   if (changes.length > 0) {
     const committed = await commitOnBranch(io, {
+      ...(merge ? { mergeParent: merge.parent } : {}),
       branch: task.branch,
       baseSha: head,
       createBranch: !task.branchExists,
@@ -735,6 +756,8 @@ async function commitOnBranch(
   } catch (error) {
     if (commit.createBranch) throw error;
     const head = await movedTo(io, commit.branch, commit.baseSha, error);
+    // A merge's first parent is the head it was resolved on: it is never moved to another.
+    if (commit.mergeParent) return { ok: false, reason: { kind: "moved-again" } };
     const changed = await io.repo.changedPaths(commit.baseSha, head);
     if (changed === undefined) return { ok: false, reason: { kind: "not-compared" } };
     const ours = new Set(paths);
@@ -756,6 +779,71 @@ async function movedTo(io: Io, branch: string, baseSha: string, error: unknown):
   if (head === undefined || head === baseSha) throw error;
   io.runtime.warning(`${branch} moved during the run: ${oneLine(String(error))}`);
   return head;
+}
+
+/**
+ * Checks the resolve-conflicts stage's merge before it is committed with two parents
+ * (docs/tasks/checks-and-hooks.md): its first parent is the head the job started from, its second
+ * a commit of the default branch, no conflict marker is left, no path of the workflows directory
+ * changes, and every change is either the default branch's content or a resolution the stage's
+ * policy keeps. The changes to commit, or why the merge cannot be.
+ */
+export async function checkMerge(
+  io: Pick<Io, "repo" | "conventions">,
+  task: Pick<TaskContext, "baseSha" | "defaultBranch">,
+  manifest: Manifest,
+  policy: Policy,
+): Promise<
+  | { ok: true; parent: string; value: { accepted: Change[]; staged: Change[]; dropped: [] } }
+  | { ok: false; error: string }
+> {
+  const merge = manifest.merge;
+  const sha = /^[0-9a-f]{40}$/;
+  const fail = (error: string) => ({
+    ok: false as const,
+    error: `${error} Merge the default branch into the task branch by hand, or with /codeman fix.`,
+  });
+  if (!merge || !sha.test(merge.parent) || merge.base !== task.baseSha) {
+    return fail("The merge does not start from the task branch's head the job checked out.");
+  }
+  if (!(await io.repo.contains(task.defaultBranch, merge.parent))) {
+    return fail(`The merged commit ${merge.parent} is not a commit of the default branch.`);
+  }
+  if (merge.markers.length > 0) {
+    return fail(
+      `Conflict markers remain in ${merge.markers.map((path) => `\`${oneLine(path)}\``).join(", ")}.`,
+    );
+  }
+  const workflows = io.conventions.workflows.dir;
+  const touched = manifest.changes.filter((change) => change.path.startsWith(workflows));
+  if (touched.length > 0) {
+    return fail(
+      `The merge changes ${touched.map((change) => `\`${oneLine(change.path)}\``).join(", ")}, under ${workflows}: committing it needs a permission Codeman's apply job does not hold.`,
+    );
+  }
+  const fromDefault = new Set(merge.fromDefault);
+  const merged = manifest.changes.filter((change) => fromDefault.has(change.path));
+  if (merged.some((change) => change.status !== "deleted" && change.type !== "file")) {
+    return fail("The merge brings a path that is not a regular file.");
+  }
+  const ours = checkChanges(
+    { ...manifest, changes: manifest.changes.filter((change) => !fromDefault.has(change.path)) },
+    policy,
+  );
+  if (!ours.ok) return fail(ours.error);
+  if (ours.value.dropped.length > 0 || ours.value.staged.length > 0) {
+    const paths = [...ours.value.dropped, ...ours.value.staged].map(
+      (change) => `\`${oneLine(change.path)}\``,
+    );
+    return fail(
+      `The merge's resolution changes ${paths.join(", ")}, which the stage may not change.`,
+    );
+  }
+  return {
+    ok: true,
+    parent: merge.parent,
+    value: { accepted: [...merged, ...ours.value.accepted], staged: [], dropped: [] },
+  };
 }
 
 /**
@@ -1424,6 +1512,7 @@ async function finish(
         instructions: node ? task.flow.stages?.[node]?.source : undefined,
         report: view.report,
         errors,
+        hooks: hookResultsOfRun(io),
         cost: spent,
         spend,
       }),
@@ -1546,6 +1635,12 @@ function readJson(file: string): unknown {
   } catch {
     return undefined;
   }
+}
+
+/** The repository's hooks that ran around the agent, from its manifest, if it has one. */
+function hookResultsOfRun(io: Io): HookResult[] {
+  const manifest = readJson(join(io.resultDir, "manifest.json"));
+  return isManifest(manifest) ? hookResultsOf(manifest.hooks) : [];
 }
 
 /** The attachments the agent did not get whole, from the agent job's manifest, if it has one. */

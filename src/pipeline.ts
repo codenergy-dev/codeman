@@ -1,4 +1,9 @@
-import { builtInStages, type NodeInstructions, type StageInstructions } from "./instructions.ts";
+import {
+  builtInStages,
+  commits,
+  type NodeInstructions,
+  type StageInstructions,
+} from "./instructions.ts";
 import { isStage, STAGE_NAME, STAGES, type Stage } from "./stages.ts";
 import { parseYaml, type YamlEntry, type YamlMap, type YamlNode } from "./yaml.ts";
 
@@ -16,8 +21,21 @@ export type Trigger = (typeof TRIGGERS)[number];
 /** Where Codeman's reusable workflows are, as a `uses:` names them. */
 export const CODEMAN_WORKFLOWS = "codenergy-dev/codeman/.github/workflows/";
 
-/** Codeman's node workflows: the one a stage node calls, and those reserved for later. */
+/** Codeman's node workflows: a stage's, a check's, and team mode's, reserved for later. */
 const NODE_WORKFLOWS = { "stage.yml": "stage", "team.yml": "team", "check.yml": "check" } as const;
+
+/** What a check node checks (docs/tasks/checks-and-hooks.md). */
+export const CHECKS = ["merge", "ci", "run"] as const;
+export type CheckKind = (typeof CHECKS)[number];
+
+/** A check node: a job that calls `check.yml`. It is no stage, and legs pass through it. */
+export interface CheckNode {
+  /** Its job's id. */
+  id: string;
+  check: CheckKind;
+  /** The pipeline's file and the node's line. */
+  at: string;
+}
 
 /** What `codeman.yml`'s pipeline job calls: a file of the repository, or of another one. */
 export type PipelineCall =
@@ -111,6 +129,7 @@ interface Node {
   entry: Trigger[];
   instructions?: { value: string; line: number } | undefined;
   changes?: { value: string; line: number } | undefined;
+  after?: { value: string; line: number } | undefined;
 }
 
 /**
@@ -122,7 +141,7 @@ export function readPipeline(
   text: string,
   file: string,
   commit: string | undefined,
-): Read<Graph & { nodes: NodeInstructions[] }> {
+): Read<Graph & { nodes: NodeInstructions[]; checks: CheckNode[] }> {
   const parsed = parseYaml(text);
   if (!parsed.ok) return fail(`${file}, line ${parsed.line}: ${parsed.error}`);
   const at = (line: number) => `${file}, line ${line}`;
@@ -164,6 +183,7 @@ export function readPipeline(
 
   // Codeman's nodes: their workflow, its commit, their stage and their entries.
   const nodes: Node[] = [];
+  const checks: CheckNode[] = [];
   const pins = new Map<string, number>();
   for (const job of jobs.entries) {
     const map = mapOf(job.value);
@@ -179,7 +199,7 @@ export function readPipeline(
       );
       continue;
     }
-    if (kind !== "stage") {
+    if (kind === "team") {
       errors.push(
         `${at(line)}: \`${job.key}\` calls Codeman's \`${name}\`, whose ${kind} nodes are not available yet: use stage.yml nodes.`,
       );
@@ -193,6 +213,12 @@ export function readPipeline(
       pins.set(ref, line);
     }
     const options = mapOf(entry(map, "with"));
+    if (kind === "check") {
+      const check = readCheck(job.key, options, job.line, at);
+      if (typeof check === "string") errors.push(check);
+      else checks.push(check);
+      continue;
+    }
     const stageNode = entry(options, "stage");
     const stage = scalarOf(stageNode);
     if (stage === undefined || stage === "") {
@@ -233,6 +259,13 @@ export function readPipeline(
         ? undefined
         : { value, line: node?.line ?? job.line };
     };
+    // A skip would lose the trigger that starts the leg at this node.
+    const when = input("when");
+    if (when && triggers.length > 0) {
+      errors.push(
+        `${at(when.line)}: \`${job.key}\` lists an \`entry\` and has a \`when\`: a trigger's entry node always works, so put the \`when\` on a node after it.`,
+      );
+    }
     nodes.push({
       id: job.key,
       line: job.line,
@@ -240,6 +273,7 @@ export function readPipeline(
       entry: triggers,
       instructions: input("instructions"),
       changes: input("changes"),
+      after: input("after"),
     });
   }
 
@@ -257,7 +291,7 @@ export function readPipeline(
   }
   if (nodes.length === 0 && errors.length === 0) {
     errors.push(
-      `${at(jobsEntry.line)}: no job is a node of Codeman's: a node calls ${CODEMAN_WORKFLOWS}stage.yml.`,
+      `${at(jobsEntry.line)}: no job is a stage node of Codeman's: a stage node calls ${CODEMAN_WORKFLOWS}stage.yml.`,
     );
   }
   if (errors.length > 0) return { ok: false, errors };
@@ -378,7 +412,9 @@ export function readPipeline(
         ...(node.changes
           ? { changes: { value: node.changes.value, at: at(node.changes.line) } }
           : {}),
+        ...(node.after ? { after: at(node.after.line) } : {}),
       })),
+      checks,
     },
     warnings: [],
   };
@@ -414,6 +450,12 @@ export function checkStages(
         `${at(stage)}: the ${stage} stage is routed, but comes after review: the route ends with review, so a routed node comes before it.`,
       );
     }
+    const after = nodes.find((node) => node.stage === stage)?.after;
+    if (after && (contract.kind !== "work" || stage === "review" || !commits(contract))) {
+      errors.push(
+        `${after}: the ${stage} node has \`after\` hooks, but its stage commits no change, so the fix pass they feed could change nothing: give them to a stage that commits its work.`,
+      );
+    }
     if (afterReview && contract.statuses.includes("awaiting-workflow")) {
       errors.push(
         `${at(stage)}: the ${stage} stage may report \`awaiting-workflow\`, but comes after review, which would have to see the workflows first: leave it out of its \`statuses\`.`,
@@ -445,6 +487,44 @@ export const DEFAULT_FLOW: Flow = {
     return builtInStages();
   },
 };
+
+/** A check node's `with`, or why it is wrong. */
+function readCheck(
+  id: string,
+  options: YamlMap | undefined,
+  line: number,
+  at: (line: number) => string,
+): CheckNode | string {
+  const checkNode = entry(options, "check");
+  const check = scalarOf(checkNode);
+  if (!(CHECKS as readonly string[]).includes(check ?? "")) {
+    return `${at(checkNode?.line ?? line)}: \`${id}\` calls check.yml with \`check: ${check ?? ""}\`: a check is ${CHECKS.join(", ")}.`;
+  }
+  const run = entry(options, "run");
+  const command = scalarOf(run)?.trim() ?? "";
+  if (check === "run" && command === "") {
+    return `${at(run?.line ?? line)}: \`${id}\` is a \`run\` check without a command: give it in \`with.run\`.`;
+  }
+  if (check !== "run" && run !== undefined) {
+    return `${at(run.line)}: \`${id}\` is a \`${check}\` check, which runs no command: \`with.run\` belongs to \`check: run\`.`;
+  }
+  for (const [key, least] of [
+    ["timeout-minutes", 1],
+    ["wait-minutes", 0],
+  ] as const) {
+    const node = entry(options, key);
+    const value = scalarOf(node);
+    if (value === undefined || value.includes("${{")) continue;
+    if (!/^\d+$/.test(value) || Number(value) < least || Number(value) > 60) {
+      return `${at(node?.line ?? line)}: \`${id}\`'s \`${key}\` is ${value}: a whole number of minutes from ${least} to 60.`;
+    }
+  }
+  const entryNode = entry(options, "entry");
+  if (entryNode !== undefined) {
+    return `${at(entryNode.line)}: \`${id}\` is a check, which is no entry: list triggers on a stage node.`;
+  }
+  return { id, check: check as CheckKind, at: at(line) };
+}
 
 function byStage(nodes: readonly Node[], stage: Stage | undefined): Node | undefined {
   return nodes.find((node) => node.stage === stage);
@@ -495,4 +575,13 @@ export function isRouted(flow: Pick<Flow, "stages">, stage: Stage): boolean {
 /** The routed nodes a route chooses among: those after it in its leg, in order. */
 export function routeChoices(flow: Pick<Flow, "stages">, leg: readonly Stage[]): Stage[] {
   return leg.slice(1).filter((stage) => isRouted(flow, stage));
+}
+
+/**
+ * Whether a node's `when` holds, as GitHub gave it to the workflow: an expression's value cast to
+ * a string, so `false`, `0`, `null`'s empty string and an empty input are false
+ * (docs/tasks/checks-and-hooks.md). An input left out is `true`, its default.
+ */
+export function whenHolds(value: string): boolean {
+  return !["", "false", "0", "-0", "null"].includes(value.trim().toLowerCase());
 }

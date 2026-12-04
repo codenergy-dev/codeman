@@ -11,6 +11,7 @@ import type { Runtime } from "./runtime/runtime.ts";
 import type { Services } from "./services.ts";
 import { agent } from "./steps/agent.ts";
 import { apply } from "./steps/apply.ts";
+import { check, checkStart, checkStop } from "./steps/check.ts";
 import { closeKey, openKey, release } from "./steps/keys.ts";
 import { checkRunner } from "./steps/runner.ts";
 import { select } from "./steps/select.ts";
@@ -28,6 +29,9 @@ const STEPS: Record<string, (services: Services) => Promise<void>> = {
   "close-key": closeKey,
   "release-pod": release,
   "check-runner": checkRunner,
+  "check-start": checkStart,
+  check,
+  "check-stop": checkStop,
 };
 
 /**

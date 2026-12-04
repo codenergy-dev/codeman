@@ -21,6 +21,7 @@ import type {
   CiJob,
   CiRun,
   Comment,
+  CommitCheck,
   FileChange,
   FileMode,
   Issue,
@@ -69,6 +70,8 @@ interface File {
 interface Commit {
   sha: string;
   parent: string | undefined;
+  /** A merge's second parent. */
+  mergeParent?: string | undefined;
   message: string;
   /** ISO 8601. */
   time: string;
@@ -350,12 +353,34 @@ export class FakePlatform implements Platform {
     });
   }
 
+  /** Change requests' mergeability: false when they conflict, undefined while computed. */
+  readonly mergeability = new Map<number, boolean | undefined>();
+
+  async contains(branch: string, sha: string): Promise<boolean> {
+    const seen = new Set<string>();
+    const pending = [this.branches.get(branch)];
+    for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+      if (at === sha) return true;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      const commit = this.commits.get(at);
+      pending.push(commit?.parent, commit?.mergeParent);
+    }
+    return false;
+  }
+
+  async mergeable(number: number): Promise<boolean | undefined> {
+    this.#changeRequest(number);
+    return this.mergeability.has(number) ? this.mergeability.get(number) : true;
+  }
+
   async commit(options: {
     branch: string;
     baseSha: string;
     createBranch: boolean;
     changes: readonly FileChange[];
     message: string;
+    mergeParent?: string | undefined;
   }): Promise<string> {
     const head = this.branches.get(options.branch);
     if (options.createBranch ? head !== undefined : head !== options.baseSha) {
@@ -377,7 +402,10 @@ export class FakePlatform implements Platform {
         });
       }
     }
-    const sha = this.#store(options.baseSha, options.message, files, {});
+    if (options.mergeParent && !this.commits.has(options.mergeParent)) {
+      throw new Error(`No commit ${options.mergeParent}.`);
+    }
+    const sha = this.#store(options.baseSha, options.message, files, {}, options.mergeParent);
     this.branches.set(options.branch, sha);
     return sha;
   }
@@ -443,6 +471,7 @@ export class FakePlatform implements Platform {
     message: string,
     files: Map<string, File>,
     added: Record<string, string>,
+    mergeParent?: string,
   ): string {
     for (const [path, text] of Object.entries(added)) {
       files.set(path, { sha: this.#blob(Buffer.from(text, "utf8")), mode: "100644" });
@@ -451,7 +480,7 @@ export class FakePlatform implements Platform {
     const sha = createHash("sha1")
       .update(`${parent ?? ""}\n${message}\n${time}\n${this.commits.size}`)
       .digest("hex");
-    this.commits.set(sha, { sha, parent, message, time, files });
+    this.commits.set(sha, { sha, parent, message, time, files, mergeParent });
     return sha;
   }
 
@@ -468,6 +497,12 @@ export class FakeCi implements CiResults {
   readonly jobs = new Map<number, CiJob[]>();
   readonly logs = new Map<number, string>();
   readonly artifacts = new Map<number, (CiArtifact & { zip: Buffer })[]>();
+  /** Each commit's checks, by its SHA. */
+  readonly checks = new Map<string, CommitCheck[]>();
+
+  async checksForCommit(sha: string): Promise<CommitCheck[]> {
+    return this.checks.get(sha) ?? [];
+  }
 
   async runsForCommit(sha: string): Promise<CiRun[]> {
     return this.runs.filter((run) => run.sha === sha).map(({ sha: _, ...run }) => run);

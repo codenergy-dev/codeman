@@ -7,6 +7,7 @@ import { gzipSync } from "node:zlib";
 import { claimsOf, endClaim } from "../claims.ts";
 import type { Change, Manifest } from "../collect.ts";
 import { GITHUB } from "../platform/github/conventions.ts";
+import { stagePolicy } from "../policy.ts";
 import { routePrompt, stagePrompt } from "../prompt.ts";
 import { decodeStatus, encodeStatus, handoffOf, isStatusComment, routeOf } from "../record.ts";
 import { parseSettings, servedCounts } from "../settings.ts";
@@ -15,13 +16,16 @@ import { isRunComment } from "../status.ts";
 import { MemoryStore } from "../store/memory.ts";
 import {
   FAKE_CODEMAN_COMMIT,
+  FAKE_CONVENTIONS,
+  FakeCi,
   FakePlatform,
   fakeServices,
   pipelineFiles,
 } from "../testing/fake-platform.ts";
 import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { exampleSettings } from "../testing/settings-example.ts";
-import { apply } from "./apply.ts";
+import { apply, checkMerge } from "./apply.ts";
+import { check, checkStart, checkStop } from "./check.ts";
 import { readTask } from "./common.ts";
 import { release } from "./keys.ts";
 import { select, skippedLines } from "./select.ts";
@@ -47,7 +51,9 @@ async function selectStep(platform: FakePlatform): Promise<FakeRuntime> {
 function agentResult(
   files: Record<string, string | null>,
   output: unknown,
-  run: Pick<Manifest, "timedOut" | "wrappedUp" | "budget" | "attachments"> = { timedOut: false },
+  run: Pick<Manifest, "timedOut" | "wrappedUp" | "budget" | "attachments" | "hooks" | "merge"> = {
+    timedOut: false,
+  },
 ): void {
   const dir = join(workdir, "result");
   rmSync(dir, { recursive: true, force: true });
@@ -2613,14 +2619,16 @@ test("a record from before the pipeline waits for a replan, which starts a new o
 
 /** A run of several nodes: select, then each node's start, its agent's result, apply and release. */
 class Leg {
-  readonly store = new MemoryStore();
+  readonly store: MemoryStore;
   readonly runId: string;
   readonly platform: FakePlatform;
   entry = "";
 
-  constructor(platform: FakePlatform, runId: string) {
+  /** A run of `runId`; `store` is an earlier run's, for a run that follows it. */
+  constructor(platform: FakePlatform, runId: string, store = new MemoryStore()) {
     this.platform = platform;
     this.runId = runId;
+    this.store = store;
   }
 
   async select(): Promise<FakeRuntime> {
@@ -2630,9 +2638,10 @@ class Leg {
     return runtime;
   }
 
-  async start(stage: string): Promise<FakeRuntime> {
+  /** A node's start, with its `when` as GitHub gives it: `true` by default. */
+  async start(stage: string, when = "true"): Promise<FakeRuntime> {
     const runtime = new FakeRuntime({
-      inputs: { workdir, task: "1", stage, "task-entry": this.entry },
+      inputs: { workdir, task: "1", stage, "task-entry": this.entry, when },
       runId: this.runId,
     });
     await start(fakeServices(this.platform, runtime, undefined, undefined, undefined, this.store));
@@ -2640,10 +2649,15 @@ class Leg {
   }
 
   /** A node that works: its agent's result, then apply and release-pod; release's outputs. */
-  async work(stage: string, files: Record<string, string | null>, output: unknown) {
+  async work(
+    stage: string,
+    files: Record<string, string | null>,
+    output: unknown,
+    run?: Parameters<typeof agentResult>[2],
+  ) {
     const started = await this.start(stage);
     assert.equal(started.outputs.works, "true", `${stage} works`);
-    agentResult(files, output);
+    agentResult(files, output, run);
     // The node's own context, which its start wrote.
     const applied = new FakeRuntime({
       inputs: {
@@ -2674,6 +2688,48 @@ class Leg {
 
   async idle(stage: string): Promise<void> {
     assert.equal((await this.start(stage)).outputs.works, "false", `${stage} is idle`);
+  }
+
+  /**
+   * A check node: its start, its check with `inputs`, and its stop when it waits, as check.yml
+   * runs them; the check's outputs, `idle` when it did not work.
+   */
+  async check(
+    kind: string,
+    inputs: Record<string, string> = {},
+    ci: FakeCi = new FakeCi(),
+  ): Promise<{ status: string; result: Record<string, unknown>; stopped?: FakeRuntime }> {
+    const services = (runtime: FakeRuntime) =>
+      fakeServices(this.platform, runtime, ci, undefined, undefined, this.store);
+    const started = new FakeRuntime({
+      inputs: { workdir, task: "1", check: kind, when: inputs.when ?? "true" },
+      runId: this.runId,
+    });
+    await checkStart(services(started));
+    if (started.outputs.works !== "true") return { status: "idle", result: {} };
+    const checked = new FakeRuntime({
+      inputs: {
+        workdir,
+        task: "1",
+        check: kind,
+        branch: started.outputs.branch ?? "",
+        head: started.outputs.head ?? "",
+        "default-head": started.outputs["default-head"] ?? "",
+        "poll-ms": "1",
+        "wait-minutes": "0",
+        ...inputs,
+      },
+      runId: this.runId,
+      // No checkout: git lists no paths.
+      workspace: workdir,
+    });
+    await check(services(checked));
+    const status = checked.outputs.status ?? "";
+    const result = JSON.parse(checked.outputs.result ?? "{}") as Record<string, unknown>;
+    if (status !== "waiting") return { status, result };
+    const stopped = new FakeRuntime({ inputs: { task: "1" }, runId: this.runId });
+    await checkStop(services(stopped));
+    return { status, result, stopped };
   }
 }
 
@@ -2727,6 +2783,296 @@ test("several stages per run: route, code and review go one after another in one
   // Each node's agent run is its own run in the ledger.
   const runs = await leg.store.query("organizations/o/runs");
   assert.deepEqual(runs.map((run) => run.fields.stage).sort(), ["code", "review", "route"]);
+});
+
+test("a due node whose `when` is false is skipped: the next node of its leg works", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  const leg = new Leg(platform, "31");
+  await leg.select();
+  await leg.idle("plan");
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Test, code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "test", brief: "Test it." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  await leg.idle("web");
+  // Idle when not due, whatever its `when`.
+  assert.equal((await leg.start("design", "false")).outputs.works, "false");
+  const skipped = await leg.start("code", "false");
+  assert.equal(skipped.outputs.works, "false");
+  assert.match(
+    skipped.logged("info").join("\n"),
+    /#1's code node is skipped: its `when` is false\. Its test node is due next\./,
+  );
+  // Test is admitted on demand, and its leg follows the route's choice past the skipped node.
+  const test = await leg.work(
+    "test",
+    { "test/limit.test.ts": "// limit\n" },
+    { status: "done", summary: "Tested.", commitMessage: "Test the limiter" },
+  );
+  assert.equal(test.applied.outputs.next, "review");
+  // Review, skipped at the end of its leg, ends the claim: the next run finds it due again.
+  const last = await leg.start("review", "");
+  assert.match(last.logged("info").join("\n"), /no node of its leg is due after it/);
+  assert.deepEqual(await claimsOf(leg.store, "o/r", new Date()), []);
+  assert.deepEqual(record(platform, issue)?.next, ["review"]);
+});
+
+test("a ci check waits for the pull request's checks, then a later run passes it", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  const ci = new FakeCi();
+  const leg = new Leg(platform, "32");
+  await leg.select();
+  await leg.idle("plan");
+  // No pull request yet before the route: the check passes.
+  const early = await leg.check("ci", {}, ci);
+  assert.deepEqual([early.status, early.result.pullRequest], ["passed", false]);
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  await leg.idle("web");
+  await leg.idle("design");
+  await leg.work(
+    "code",
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  const record0 = record(platform, issue);
+  const head = platform.branches.get(record0?.branch ?? "") ?? "";
+  ci.checks.set(head, [
+    { name: "build", state: "passed" },
+    { name: "test", state: "pending" },
+  ]);
+  const waiting = await leg.check("ci", {}, ci);
+  assert.equal(waiting.status, "waiting");
+  assert.deepEqual(waiting.result.pending, ["test"]);
+  assert.equal(waiting.stopped?.outputs.chain, "false", "no run starts to poll the checks");
+  // The leg stopped: review is idle, and the claim is gone.
+  await leg.idle("test");
+  await leg.idle("review");
+  assert.deepEqual(await claimsOf(leg.store, "o/r", new Date()), []);
+  assert.deepEqual(record(platform, issue)?.next, ["review"]);
+
+  // A later run resumes the task at review; the check runs again, and passes.
+  ci.checks.set(head, [
+    { name: "build", state: "passed" },
+    { name: "test", state: "passed" },
+  ]);
+  const next = new Leg(platform, "33", leg.store);
+  await next.select();
+  assert.equal((await next.check("ci", {}, ci)).status, "passed");
+  const review = await next.work("review", {}, { status: "done", summary: "Looks right." });
+  assert.equal(review.released.outputs["goes-on"], "false");
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+});
+
+test("the run comment shows an after hook that failed once and passed after the fix pass", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  const leg = new Leg(platform, "34");
+  await leg.select();
+  await leg.idle("plan");
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  await leg.idle("web");
+  await leg.idle("design");
+  const hook = { phase: "after" as const, command: "npm test @alice", timedOut: false };
+  await leg.work(
+    "code",
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+    {
+      timedOut: false,
+      hooks: [
+        { ...hook, exitCode: 1, durationMs: 4000, output: "1 failing\n```\n<img src=x>\n" },
+        { ...hook, exitCode: 0, durationMs: 3000, output: "ok\n" },
+      ],
+    },
+  );
+  const comments = platform.comments.get(issue) ?? [];
+  const run = comments.findLast((comment) => comment.body.includes("Repository commands"))?.body;
+  assert.ok(run, "the code run's comment lists the hooks");
+  assert.match(run, /- After the agent, failed with exit code 1 in 4 s: npm test @\u200balice/);
+  assert.match(run, /- After the agent, passed in 3 s: npm test/);
+  assert.match(run, / {2}````text\n {2}1 failing\n {2}```\n {2}<img src=x>\n {2}````/);
+});
+
+/** The default pipeline with its merge check and resolve-conflicts node uncommented. */
+const WITH_MERGE_CHECK = (text: string) =>
+  text
+    .replace(/\n {2}# merge-check:[\s\S]*?\n {2}# {3}secrets: \*codeman\n/, (block) =>
+      block.replace(/\n {2}# ((?:merge-check|resolve-conflicts):| {2})/g, "\n  $1"),
+    )
+    .replace("  web:\n    needs: route\n", "  web:\n    needs: resolve-conflicts\n");
+
+test("a merge check that finds conflicts sends the task to resolve-conflicts, which commits a merge", async () => {
+  const platform = new FakePlatform({
+    ...pipelineWith(WITH_MERGE_CHECK),
+    ".codeman/settings.yml": "model: a/b\n",
+    "src/limit.ts": "export const limit = 1;\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  const leg = new Leg(platform, "35");
+  const selected = await leg.select();
+  assert.equal(selected.outputs.action, "route", selected.logged("error").join("\n"));
+  await leg.idle("plan");
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Raise the limit." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  // Meanwhile the default branch moved, and the pull request conflicts with it.
+  const main = await platform.commit({
+    branch: "main",
+    baseSha: platform.branches.get("main") ?? "",
+    createBranch: false,
+    changes: [
+      { path: "src/limit.ts", content: Buffer.from("export const limit = 5;\n") },
+      { path: "README.md", content: Buffer.from("# Limits\n") },
+    ],
+    message: "Raise the limit on main",
+  });
+  const pullRequest = await platform.openChangeRequest({
+    head: branch,
+    base: "main",
+    title: "Raise the limit",
+    body: "",
+    draft: true,
+  });
+  platform.mergeability.set(pullRequest, false);
+  const found = await leg.check("merge");
+  assert.equal(found.status, "failed");
+  assert.deepEqual([found.result.conflicts, found.result.source], [true, "pull-request"]);
+
+  // resolve-conflicts works, as its `when` holds: the agent job's manifest records the merge.
+  const head = platform.branches.get(branch) ?? "";
+  const merge = {
+    base: head,
+    parent: main,
+    conflicts: ["src/limit.ts"],
+    merged: ["src/limit.ts", "README.md"],
+    fromDefault: ["README.md"],
+    markers: [],
+  };
+  const resolved = await leg.work(
+    "resolve-conflicts",
+    { "src/limit.ts": "export const limit = 10;\n", "README.md": "# Limits\n" },
+    { status: "done", summary: "Kept the task's limit.", commitMessage: "Merge main" },
+    { timedOut: false, merge },
+  );
+  assert.equal(resolved.released.outputs["goes-on"], "true");
+  const merged = platform.commits.get(platform.branches.get(branch) ?? "");
+  assert.deepEqual([merged?.parent, merged?.mergeParent], [head, main]);
+  assert.equal(platform.file(branch, "README.md"), "# Limits\n");
+  assert.equal(await platform.contains(branch, main), true);
+  await leg.idle("web");
+  await leg.idle("design");
+  assert.equal((await leg.start("code")).outputs.works, "true", "code is due next");
+  assert.ok(issue);
+});
+
+test("a merge that keeps conflict markers, or whose parent is not the default branch's, is refused", async () => {
+  const io = { repo: new FakePlatform(), conventions: FAKE_CONVENTIONS };
+  const base = io.repo.branches.get("main") ?? "";
+  const manifest: Manifest = {
+    version: 1,
+    harness: "test",
+    exitCode: 0,
+    timedOut: false,
+    changes: [{ path: "a.txt", status: "modified", type: "file", mode: "100644" }],
+    merge: {
+      base,
+      parent: base,
+      conflicts: ["a.txt"],
+      merged: ["a.txt"],
+      fromDefault: [],
+      markers: ["a.txt"],
+    },
+  };
+  const policy = stagePolicy(
+    {
+      ignore: null,
+      planPath: "docs/plans/x.md",
+      settings: { "max-files": 100, "max-file-bytes": 1e6 },
+    },
+    "resolve-conflicts",
+    FAKE_CONVENTIONS.workflows,
+  );
+  const task = { baseSha: base, defaultBranch: "main" };
+  const merge = manifest.merge;
+  assert.ok(merge);
+  const markers = await checkMerge(io, task, manifest, policy);
+  assert.match(!markers.ok ? markers.error : "", /Conflict markers remain in `a\.txt`/);
+  const stranger = await checkMerge(
+    io,
+    task,
+    { ...manifest, merge: { ...merge, markers: [], parent: "f".repeat(40) } },
+    policy,
+  );
+  assert.match(!stranger.ok ? stranger.error : "", /is not a commit of the default branch/);
+  const workflow = await checkMerge(
+    io,
+    task,
+    {
+      ...manifest,
+      changes: [
+        {
+          path: `${FAKE_CONVENTIONS.workflows.dir}ci.yml`,
+          status: "added",
+          type: "file",
+          mode: "100644",
+        },
+      ],
+      merge: { ...merge, markers: [] },
+    },
+    policy,
+  );
+  assert.match(
+    !workflow.ok ? workflow.error : "",
+    /needs a permission Codeman's apply job does not hold/,
+  );
+  const ok = await checkMerge(io, task, { ...manifest, merge: { ...merge, markers: [] } }, policy);
+  assert.ok(ok.ok);
 });
 
 test("a leg stops before a node whose profile has no free seat, and the next run resumes there", async () => {

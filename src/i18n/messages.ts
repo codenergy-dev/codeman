@@ -102,6 +102,15 @@ export interface Messages {
   nextStep(state: State | "new"): string;
   report: string;
   problems: string;
+  /** The heading of the repository's hooks in a run comment. */
+  hooksHeading: string;
+  /** How a hook ended: its phase, outcome, exit code and seconds. */
+  hookResult: (
+    phase: "before" | "after",
+    outcome: "passed" | "failed" | "timed-out",
+    exitCode: number | null,
+    seconds: number,
+  ) => string;
   costHeading: string;
   /** With an empty `model`, as for a run without an agent and without one, it is left out. */
   runFooter(model: string, spent: string | undefined, runUrl: string): string;

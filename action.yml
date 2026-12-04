@@ -46,6 +46,35 @@ inputs:
     description: "(start) The task's entry of select's tasks output, as JSON: the fields the node's jobs read from start when select admitted it."
   next:
     description: "(release-pod) The node due next in the task's leg, as apply outputs it."
+  when:
+    description: "(start, check) The node's `when`, as GitHub evaluated it: `false`, `0`, `null` and an empty value make the node idle in this run, and skip it when it is due."
+    default: "true"
+  before:
+    description: "(agent) The repository's commands to run before the agent's first session, one per line, in its jail, as the agent; their output goes into its task file."
+  after:
+    description: "(agent) The repository's commands to run after each of the agent's sessions with time left, one per line, in its jail, as the agent; a failure goes back to the agent through the fix pass."
+  after-attempts:
+    description: "(agent) The most fix passes that after hooks' failures start."
+    default: "2"
+  hook-minutes:
+    description: "(agent) Each hook's time limit, in minutes, out of the agent's own."
+    default: "10"
+  check:
+    description: "(check-start, check) What a check node checks: merge, ci or run."
+  head:
+    description: "(check) The task branch's head, as check-start read it; empty when the branch does not exist."
+  branch:
+    description: "(check) The task branch."
+  default-head:
+    description: "(check) The default branch's head, as check-start read it."
+  run:
+    description: "(check) A run check's command, from the node's `run`; it runs in the agent's jail."
+  timeout-minutes:
+    description: "(check) A run check's time limit, in minutes."
+    default: "10"
+  wait-minutes:
+    description: "(check) How long a ci check polls checks that are pending, in minutes."
+    default: "10"
   expected:
     description: "(release-pod, in settle) The node select predicted the task goes on at in this run; empty when none."
   setup-action:

@@ -134,6 +134,15 @@ export const en: Messages = {
     )[state] ?? `the stage labeled \`codeman:${state}\`.`,
   report: "Report",
   problems: "Problems",
+  hooksHeading: "Repository commands",
+  hookResult: (phase, outcome, exitCode, seconds) =>
+    `${phase === "before" ? "Before" : "After"} the agent, ${
+      outcome === "passed"
+        ? "passed"
+        : outcome === "timed-out"
+          ? "reached its time limit"
+          : `failed with exit code ${exitCode ?? "none"}`
+    } in ${seconds} s`,
   costHeading: "Cost",
   runFooter: (model, spent, runUrl) =>
     `<sub>${[model ? `Model: \`${model}\`` : "", spent ?? "", `[Run](${runUrl})`].filter(Boolean).join(" · ")}</sub>`,

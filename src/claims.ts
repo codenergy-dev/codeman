@@ -233,3 +233,64 @@ export function finishNode(
     return { goesOn, claim };
   });
 }
+
+/** What a node whose `when` is false found in the claim. */
+export type SkipDecision =
+  | { skipped: true; next: string | undefined; claim: Claim }
+  | { skipped: false; why: "no-claim" | "other-run" | "not-due" | "decided"; claim?: Claim };
+
+/**
+ * A node whose `when` is false, in a transaction on the claim (docs/tasks/checks-and-hooks.md): it
+ * is idle in this run. When it is the node due next, it is skipped: `following()`, the node after
+ * it in its leg, becomes due when it has not decided yet in this run; otherwise none is, and the
+ * claim is the caller's to end.
+ */
+export function skipNode(
+  store: Store,
+  task: { repository: string; number: number; workflowRun: string; stage: string },
+  following: () => Promise<string | undefined>,
+): Promise<SkipDecision> {
+  const path = claimPath(task.repository, task.number);
+  return store.transaction(async (tx) => {
+    const document = await tx.get(path);
+    const claim = document && parseClaim(document);
+    if (!document || !claim) return { skipped: false, why: "no-claim" };
+    if (claim.workflowRun !== task.workflowRun || !claim.leg) {
+      return { skipped: false, why: "other-run", claim };
+    }
+    const leg = claim.leg;
+    if (leg.nodes[task.stage]) return { skipped: false, why: "decided", claim };
+    const nodes = { ...leg.nodes, [task.stage]: "idle" as const };
+    const due = leg.next === task.stage;
+    const after = due ? await following() : undefined;
+    const next = after !== undefined && nodes[after] === undefined ? after : undefined;
+    tx.write({
+      op: "set",
+      path,
+      fields: claimFields({
+        ...claim,
+        leg: { ...leg, nodes, ...(due ? { next } : {}) },
+      }),
+      if: { version: document.version },
+    });
+    return due ? { skipped: true, next, claim } : { skipped: false, why: "not-due", claim };
+  });
+}
+
+/**
+ * Whether a check node works in this run (docs/tasks/checks-and-hooks.md): the task's claim is the
+ * run's, and its leg has not ended. A check is no node of the leg, so it writes nothing.
+ */
+export async function checkWorks(
+  store: StoreReader,
+  task: { repository: string; number: number; workflowRun: string },
+): Promise<{ works: boolean; why?: string }> {
+  const document = await store.get(claimPath(task.repository, task.number));
+  const claim = document && parseClaim(document);
+  if (!claim) return { works: false, why: "the task has no claim: its leg ended" };
+  if (claim.workflowRun !== task.workflowRun || !claim.leg) {
+    return { works: false, why: "another run claims the task" };
+  }
+  if (claim.leg.next === undefined) return { works: false, why: "its leg ended" };
+  return { works: true };
+}

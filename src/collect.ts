@@ -2,6 +2,8 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, rmSync, type Stats, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { MissingAttachment } from "./attachments.ts";
+import type { HookResult } from "./hooks.ts";
+import type { MergeRecord } from "./merge.ts";
 import { AGENT_USER, program, sudo, sudoArgs, sudoCapture } from "./sandbox.ts";
 
 export interface Change {
@@ -33,6 +35,10 @@ export interface Manifest {
   changes: Change[];
   /** The attachments the agent did not get whole, for the run comment. */
   attachments?: MissingAttachment[];
+  /** The repository's hooks that ran around the agent, in order, for the run comment. */
+  hooks?: HookResult[];
+  /** The resolve-conflicts stage's merge, which apply commits with two parents. */
+  merge?: MergeRecord;
 }
 
 /**
