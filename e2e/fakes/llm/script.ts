@@ -24,6 +24,9 @@ import { HttpError } from "../http.ts";
  *       wrap-up:
  *         - bash: rm -f scratch.txt
  *         - output: { status: partial, summary: Half done. }
+ *   merge:
+ *     - steps:
+ *         - mcp: { tool: team_post, input: { text: Keep the route's name. } }
  * ```
  */
 
@@ -41,6 +44,8 @@ export type Action =
   | { kind: "edit"; path: string; old: string; new: string; all?: boolean }
   | { kind: "bash"; command: string; timeout?: number; workdir?: string }
   | { kind: "read"; path: string; offset?: number; limit?: number }
+  /** A tool of an MCP server OpenCode started, by the name it offers: `<server>_<tool>`. */
+  | { kind: "mcp"; tool: string; input: Record<string, unknown> }
   /** `.codeman/output.json`, written as JSON: the stage's output, in the shape Codeman parses. */
   | { kind: "output"; value: unknown }
   /** `.codeman/output.json`, written as this text: an invalid output. */
@@ -204,7 +209,19 @@ function turnsOf(
   return { turns, delayMs, usage };
 }
 
-const KINDS = ["write", "edit", "bash", "read", "output", "raw", "hang", "exit", "delay", "usage"];
+const KINDS = [
+  "write",
+  "edit",
+  "bash",
+  "read",
+  "mcp",
+  "output",
+  "raw",
+  "hang",
+  "exit",
+  "delay",
+  "usage",
+];
 
 /** A step's kind and body: `{ kind: body }`, or a bare `hang` or `exit`. */
 function stepKind(step: unknown, path: string): [string, unknown] {
@@ -265,6 +282,16 @@ function actionOf(kind: string, body: unknown, path: string): Action {
           ? {}
           : { offset: positive(fields.offset, `${path}.offset`) }),
         ...(fields.limit === undefined ? {} : { limit: positive(fields.limit, `${path}.limit`) }),
+      };
+    }
+    case "mcp": {
+      const fields = record(body, path, ["tool", "input"]);
+      const tool = string(fields.tool, `${path}.tool`);
+      if (!/^[A-Za-z0-9_-]+$/.test(tool)) fail(`${path}.tool`, "a tool's name: `<server>_<tool>`");
+      return {
+        kind,
+        tool,
+        input: fields.input === undefined ? {} : record(fields.input, `${path}.input`),
       };
     }
     case "output":
