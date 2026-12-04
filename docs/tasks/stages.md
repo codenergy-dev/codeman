@@ -2,6 +2,8 @@
 
 Every [agent run](../glossary.md#agent-run) is a [stage](../glossary.md#stage): one run, one agent. Each stage is a [node](../glossary.md#node) of the repository's [pipeline](pipeline.md), which says their order and where each trigger starts. This page says what each stage does, how routing chooses them, and what each outcome leads to, in the default pipeline.
 
+Each stage's work is in its [instructions](stage-instructions.md), a Markdown file: Codeman's built-ins are in [`stages/`](../../stages/plan.md), and a repository may override or extend them, or add stages of its own. The texts this page describes are the built-ins'.
+
 ## The seven stages
 
 A [task](../glossary.md#task) goes through up to seven stages, in the default pipeline's order. Routing runs again whenever the task needs to know what comes next.
@@ -49,7 +51,8 @@ flowchart TD
 
 ### Stage names
 
-- The name is how the settings and Codeman's outputs refer to a stage. A [profile](../glossary.md#profile)'s `stages` condition takes any of them ([profiles](../settings/profiles.md)).
+- The name is how the settings and Codeman's outputs refer to a stage. A [profile](../glossary.md#profile)'s `stages` condition takes any of them, and the names of the pipeline's own stages ([profiles](../settings/profiles.md)).
+- A name that is not one of the seven is a stage of the repository's own, with its own instructions, label, statuses and outputs ([new stages](stage-instructions.md#new-stages)).
 - A stage that no profile serves, at any count of the run's tasks, and that the top level cannot serve for want of a `model`, blocks the task when it reaches it ([how many tasks a run takes](../settings/profiles.md#how-many-tasks-a-run-takes)).
 - Each stage that works on a task sets its state label, from `codeman:planning` to `codeman:reviewing` ([states](lifecycle.md#tasks-and-states)).
 
@@ -95,7 +98,7 @@ It reads the plan, the decisions, the requests, the earlier run comments and the
 
 ### What it chooses
 
-- The routed stages that run, among the routed nodes after it in the pipeline and in their order, each with a brief for its agent, always ending with review. Its prompt lists only those.
+- The routed stages that run, among the routed nodes after it in the pipeline and in their order, each with a brief for its agent, always ending with review. Its prompt lists only those, each with its instructions' `description`: built-ins, and the repository's own stages whose instructions say `routed: true`.
 - The routed stages it leaves out, each with a reason. None of the routed stages before review is required: each task has its own needs.
 - The routed nodes it did not choose are idle in the runs that follow, until the next leg.
 
@@ -139,7 +142,7 @@ The web stage never runs in this order.
 
 ### Statuses by stage
 
-Each stage may report only some statuses.
+Each stage may report only some statuses: those its [instructions' contract](stage-instructions.md#the-contract) lists. The built-ins' are:
 
 | Status | Web | Design | Code | Test | Review | Means |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -151,17 +154,20 @@ Each stage may report only some statuses.
 | `decisions` | No | Yes | No | No | Yes | The maintainers must choose. |
 | `changes` | No | No | No | No | Yes | The work goes back to the `changes` entry, routing in the default pipeline; the reason is required. |
 
+A stage of the repository's own chooses among all of them but `changes`, and always reports `done`, `partial` and `blocked`.
+
 ### Outcomes
 
 | Outcome | Next state | What Codeman does |
 | --- | --- | --- |
 | `done` or `skipped`, but not from review | The next node of the leg | Gives the next node this stage's summary, or reason, as its notes. When code ends, it opens the [pull request](#the-pull-request) as a draft. |
 | `done` from review | `codeman:done` | Adds its proposed `.codemanignore` if the repository has none. Opens the pull request if there is none yet, or updates its description. Marks it ready for review, and posts review's report on it. |
+| `done` from review, with stages of the repository's own after it | Their node's label | Posts review's report on the pull request, which stays a draft. The last of them to end with `done` or `skipped` does what review's `done` does, but post the report again. |
 | `done` from review, while the agent's workflows are still staged | `codeman:awaiting-workflow` | Waits for them to be accepted; the pull request stays a draft. See [on-demand workflows](../runs/changes.md#on-demand-workflows). |
 | `changes` from review | The `changes` entry's: `codeman:routing` | Posts the report on the pull request. In the next run, the node whose entry lists `changes` addresses it, with review's report as its notes: the routing agent in the default pipeline. At review's `max-runs`th [run in a row](#runs-in-a-row), the task becomes `codeman:blocked` instead. |
 | `decisions` | `codeman:awaiting-decision` | Adds the new decisions after the plan's. When they are answered, the `decisions` entry runs, with review's report if review asked them. |
 | `partial`, or out of [time](../runs/agent.md#time-limit) or budget | The same stage | Runs the stage again. At `max-runs` [runs in a row](#runs-in-a-row), the task becomes `codeman:blocked` instead. |
-| `partial` from review | `codeman:reviewing` | Keeps review's summary as the notes of its next run, which starts from what it checked. It counts as a run in a row, like any `partial`. |
+| `partial` from review | `codeman:reviewing` | Keeps review's summary as the notes of its next run, which starts from what it checked. It counts as a run in a row, like any `partial`. A stage whose changes are discarded does the same. |
 | `awaiting-workflow` | `codeman:awaiting-workflow` | Waits for the workflows' runs. When they are still staged, the stage records the wait and the route goes on ([on-demand workflows](../runs/changes.md#on-demand-workflows)). A workflow that is neither on the branch nor staged blocks the task. |
 | `blocked`, or an invalid result | `codeman:blocked` | Gives the reason. `/codeman continue <guidance>` tries the stage again, and so does accepting the task's staged workflows. |
 

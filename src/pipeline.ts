@@ -1,4 +1,5 @@
-import { isRoutedStage, isStage, type RoutedStage, STAGES, type Stage } from "./stages.ts";
+import { builtInStages, type NodeInstructions, type StageInstructions } from "./instructions.ts";
+import { isStage, STAGE_NAME, STAGES, type Stage } from "./stages.ts";
 import { parseYaml, type YamlEntry, type YamlMap, type YamlNode } from "./yaml.ts";
 
 /**
@@ -23,14 +24,22 @@ export type PipelineCall =
   | { kind: "local"; path: string; line: number }
   | { kind: "remote"; owner: string; repo: string; path: string; ref: string; line: number };
 
-/** The pipeline as Codeman runs it: what each task's context carries. */
-export interface Flow {
+/** The pipeline's graph, as `readPipeline` reads it from the file. */
+export interface Graph {
   /** Codeman's nodes, named by their stage, in an order that respects every job's `needs`. */
   order: Stage[];
   /** Each trigger's entry node. */
   entries: Record<Trigger, Stage>;
   /** Each node's Codeman nodes after it in the graph, through any job, in `order`. */
   after: Partial<Record<Stage, Stage[]>>;
+}
+
+/**
+ * The pipeline as Codeman runs it, what each task's context carries: its graph, and each node's
+ * instructions, resolved by `select` (docs/tasks/stage-instructions.md).
+ */
+export interface Flow extends Graph {
+  stages: Record<Stage, StageInstructions>;
 }
 
 export type Read<T> = { ok: true; value: T; warnings: string[] } | { ok: false; errors: string[] };
@@ -100,6 +109,8 @@ interface Node {
   line: number;
   stage: Stage;
   entry: Trigger[];
+  instructions?: { value: string; line: number } | undefined;
+  changes?: { value: string; line: number } | undefined;
 }
 
 /**
@@ -107,7 +118,11 @@ interface Node {
  * Codeman enforces). `commit` is the commit of Codeman that reads it, which every node must pin,
  * when it is known.
  */
-export function readPipeline(text: string, file: string, commit: string | undefined): Read<Flow> {
+export function readPipeline(
+  text: string,
+  file: string,
+  commit: string | undefined,
+): Read<Graph & { nodes: NodeInstructions[] }> {
   const parsed = parseYaml(text);
   if (!parsed.ok) return fail(`${file}, line ${parsed.line}: ${parsed.error}`);
   const at = (line: number) => `${file}, line ${line}`;
@@ -184,9 +199,9 @@ export function readPipeline(text: string, file: string, commit: string | undefi
       errors.push(`${at(job.line)}: \`${job.key}\` has no \`with.stage\`.`);
       continue;
     }
-    if (!isStage(stage)) {
+    if (!STAGE_NAME.test(stage)) {
       errors.push(
-        `${at(stageNode?.line ?? job.line)}: \`${job.key}\` names the stage \`${stage}\`, which is not one of Codeman's: ${STAGES.join(", ")}.`,
+        `${at(stageNode?.line ?? job.line)}: \`${job.key}\` names the stage \`${stage}\`: a stage's name is lowercase letters, digits and hyphens, such as one of Codeman's, ${STAGES.join(", ")}, or one of the repository's own.`,
       );
       continue;
     }
@@ -211,7 +226,21 @@ export function readPipeline(text: string, file: string, commit: string | undefi
         triggers.push(word as Trigger);
       }
     }
-    nodes.push({ id: job.key, line: job.line, stage, entry: triggers });
+    const input = (key: string) => {
+      const node = entry(options, key);
+      const value = scalarOf(node);
+      return value === undefined || value.trim() === ""
+        ? undefined
+        : { value, line: node?.line ?? job.line };
+    };
+    nodes.push({
+      id: job.key,
+      line: job.line,
+      stage,
+      entry: triggers,
+      instructions: input("instructions"),
+      changes: input("changes"),
+    });
   }
 
   // One commit of Codeman per run.
@@ -304,18 +333,19 @@ export function readPipeline(text: string, file: string, commit: string | undefi
     }
   }
   if (review) {
+    // The repository's own stages may come after review; they cannot ask it for changes.
+    const later = sorted.filter((node) => descendants(review.id).has(node.id));
     for (const node of sorted) {
-      if (node === review || node === plan) continue;
+      if (node === review || node === plan || later.includes(node)) continue;
       if (!descendants(node.id).has(review.id)) {
         errors.push(
           `${at(node.line)}: \`${node.id}\` does not come before \`${review.id}\`: review comes after every stage but the plan, to have the last word.`,
         );
       }
     }
-    const later = sorted.filter((node) => descendants(review.id).has(node.id));
-    for (const node of later) {
+    for (const node of later.filter((one) => isStage(one.stage))) {
       errors.push(
-        `${at(node.line)}: \`${node.id}\` comes after \`${review.id}\`: nothing of Codeman's comes after review, which has the last word.`,
+        `${at(node.line)}: \`${node.id}\` comes after \`${review.id}\`: none of Codeman's stages comes after review, which has the last word.`,
       );
     }
   }
@@ -339,9 +369,58 @@ export function readPipeline(text: string, file: string, commit: string | undefi
       order: sorted.map((node) => node.stage),
       entries: entries as Record<Trigger, Stage>,
       after,
+      nodes: sorted.map((node) => ({
+        stage: node.stage,
+        at: at(node.line),
+        ...(node.instructions
+          ? { instructions: { value: node.instructions.value, at: at(node.instructions.line) } }
+          : {}),
+        ...(node.changes
+          ? { changes: { value: node.changes.value, at: at(node.changes.line) } }
+          : {}),
+      })),
     },
     warnings: [],
   };
+}
+
+/**
+ * What the nodes' contracts need of their places in the graph, once their instructions are
+ * resolved (docs/tasks/stage-instructions.md): a label per stage; routed nodes between the route
+ * and review; after review, only the repository's own stages, unrouted, which never wait for
+ * workflows that review would have to see first.
+ */
+export function checkStages(
+  graph: Graph,
+  nodes: readonly NodeInstructions[],
+  stages: Readonly<Record<Stage, StageInstructions>>,
+): string[] {
+  const errors: string[] = [];
+  const at = (stage: Stage) => nodes.find((node) => node.stage === stage)?.at ?? stage;
+  const labels = new Map<string, Stage>();
+  for (const stage of graph.order) {
+    const contract = stages[stage]?.contract;
+    if (!contract) continue;
+    const twin = labels.get(contract.label);
+    if (twin) {
+      errors.push(
+        `${at(stage)}: the ${stage} and ${twin} stages both have the label \`${contract.label}\`; give each stage its own.`,
+      );
+    }
+    labels.set(contract.label, stage);
+    const afterReview = (graph.after.review ?? []).includes(stage);
+    if (afterReview && contract.routed) {
+      errors.push(
+        `${at(stage)}: the ${stage} stage is routed, but comes after review: the route ends with review, so a routed node comes before it.`,
+      );
+    }
+    if (afterReview && contract.statuses.includes("awaiting-workflow")) {
+      errors.push(
+        `${at(stage)}: the ${stage} stage may report \`awaiting-workflow\`, but comes after review, which would have to see the workflows first: leave it out of its \`statuses\`.`,
+      );
+    }
+  }
+  return errors;
 }
 
 /** A leg: the node `from` and the nodes after it, in order. */
@@ -356,12 +435,15 @@ export function legOf(flow: Flow, trigger: Trigger): Stage[] {
 
 /**
  * The default pipeline's flow: the built-in stages in their order, `new` and `replan` on plan,
- * the others on route. Tests and older contexts use it.
+ * the others on route, with Codeman's own instructions, read when first needed. Tests use it.
  */
 export const DEFAULT_FLOW: Flow = {
   order: [...STAGES],
   entries: { new: "plan", replan: "plan", decisions: "route", fix: "route", changes: "route" },
   after: Object.fromEntries(STAGES.map((stage, index) => [stage, STAGES.slice(index + 1)])),
+  get stages() {
+    return builtInStages();
+  },
 };
 
 function byStage(nodes: readonly Node[], stage: Stage | undefined): Node | undefined {
@@ -405,7 +487,12 @@ function fail<T>(error: string): Read<T> {
   return { ok: false, errors: [error] };
 }
 
+/** Whether a node of the flow is routed: its contract says so. */
+export function isRouted(flow: Pick<Flow, "stages">, stage: Stage): boolean {
+  return flow.stages?.[stage]?.contract.routed ?? false;
+}
+
 /** The routed nodes a route chooses among: those after it in its leg, in order. */
-export function routeChoices(leg: readonly Stage[]): RoutedStage[] {
-  return leg.slice(1).filter(isRoutedStage);
+export function routeChoices(flow: Pick<Flow, "stages">, leg: readonly Stage[]): Stage[] {
+  return leg.slice(1).filter((stage) => isRouted(flow, stage));
 }

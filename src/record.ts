@@ -4,7 +4,7 @@ import type { PodSpend } from "./inference/spend.ts";
 import type { Trigger } from "./pipeline.ts";
 import type { CommandError } from "./problems.ts";
 import type { Spending } from "./spend.ts";
-import type { RoutedStage, Stage } from "./stages.ts";
+import type { Stage } from "./stages.ts";
 import type { WebPage } from "./webdocs.ts";
 
 export interface Option {
@@ -28,9 +28,9 @@ export interface Handled {
 /** The stages the routing agent chose to run next, and the ones it left out. */
 export interface Route {
   /** The stages to run, in the routed stages' order, each with the router's brief for its agent. */
-  stages: { stage: RoutedStage; brief: string }[];
+  stages: { stage: Stage; brief: string }[];
   /** The stages left out, each with the router's reason. */
-  skipped: { stage: RoutedStage; reason: string }[];
+  skipped: { stage: Stage; reason: string }[];
   /**
    * The requests the route answers: maintainer comments after `after` and up to `upTo`, and
    * reviews likewise. The router handled them, and its stages read them again.
@@ -51,12 +51,16 @@ export type NodeStatus =
   | "awaiting-workflow"
   | "failed";
 
-/** What a node recorded: the pipeline's `result` for it. */
+/**
+ * What a node recorded: the pipeline's `result` for it. Besides its report and the route's
+ * choice, a stage's declared outputs, by name (docs/tasks/stage-instructions.md).
+ */
 export interface NodeOutputs {
   /** Its report: the next node's notes, and the pull request's description for code and test. */
   report?: string | undefined;
   /** The route's choice, while the nodes it chose work; review passing ends it. */
   route?: Route | undefined;
+  [declared: string]: string | number | boolean | string[] | Route | undefined;
 }
 
 /** A node of the pipeline, by its stage, in the task's record. */
@@ -101,7 +105,7 @@ export interface TaskRecord {
   /** Workflows (paths in the platform's workflow directory) whose runs the agent waits for. */
   awaiting?: string[] | undefined;
   /** Each node of the pipeline that worked on the task, by its stage. */
-  nodes?: Partial<Record<Stage, NodeRecord>> | undefined;
+  nodes?: Record<Stage, NodeRecord> | undefined;
   /**
    * The nodes that work next, in order: the first is where the task resumes without a trigger,
    * the node that stopped or the next one to work. Empty when the task waits for a trigger.
@@ -125,7 +129,7 @@ export interface TaskRecord {
    * A stage that needs the runs of workflows still staged: the task goes on to review, and this
    * stage goes on with their results once they are accepted.
    */
-  deferred?: { stage: RoutedStage; workflows: string[] } | undefined;
+  deferred?: { stage: Stage; workflows: string[] } | undefined;
   /** Review passed, and the task waits for its staged workflows to be accepted. */
   reviewed?: boolean | undefined;
   /**

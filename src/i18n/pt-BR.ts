@@ -1,6 +1,6 @@
 import type { Messages } from "./messages.ts";
 
-const STAGES = {
+const STAGES: Record<string, string> = {
   plan: "plano",
   route: "roteamento",
   web: "pesquisa",
@@ -25,7 +25,8 @@ const OUTCOMES = {
 };
 
 /** Stage names after "etapa de": "etapa de código", "etapa de revisão". */
-const OF_STAGE = (stage: keyof typeof STAGES) => `etapa de ${STAGES[stage]}`;
+const OF_STAGE = (stage: string) =>
+  STAGES[stage] ? `etapa de ${STAGES[stage]}` : `etapa ${stage}`;
 
 const number = (digits: number) =>
   new Intl.NumberFormat("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -42,7 +43,7 @@ export const ptBR: Messages = {
     `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)} ${iso.slice(11, 16)} UTC`,
   of: (part, whole) => `${part} de ${whole}`,
 
-  stage: (stage) => STAGES[stage],
+  stage: (stage) => STAGES[stage] ?? stage,
   runTitle: ({ action, stage, revised, outcome }) => {
     const ended = outcome ? OUTCOMES[outcome] : "";
     switch (action) {
@@ -66,22 +67,24 @@ export const ptBR: Messages = {
   },
 
   heading: (state) =>
-    ({
-      new: "Aguardando o início",
-      planning: "Escrevendo o plano",
-      "awaiting-decision": "Aguardando as suas decisões",
-      ready: "Pronto para implementar",
-      routing: "Escolhendo as próximas etapas",
-      researching: "Registrando documentação de terceiros",
-      designing: "Desenhando",
-      coding: "Escrevendo o código",
-      testing: "Testando",
-      reviewing: "Revisando",
-      "in-progress": "Implementando",
-      "awaiting-workflow": "Aguardando um workflow",
-      blocked: "Bloqueado",
-      done: "Concluído",
-    })[state],
+    (
+      ({
+        new: "Aguardando o início",
+        planning: "Escrevendo o plano",
+        "awaiting-decision": "Aguardando as suas decisões",
+        ready: "Pronto para implementar",
+        routing: "Escolhendo as próximas etapas",
+        researching: "Registrando documentação de terceiros",
+        designing: "Desenhando",
+        coding: "Escrevendo o código",
+        testing: "Testando",
+        reviewing: "Revisando",
+        "in-progress": "Implementando",
+        "awaiting-workflow": "Aguardando um workflow",
+        blocked: "Bloqueado",
+        done: "Concluído",
+      }) as Record<string, string>
+    )[state] ?? `Trabalhando: ${state}`,
   plan: "Plano",
   pullRequest: "Pull request",
   decisions: "Decisões",
@@ -117,22 +120,24 @@ export const ptBR: Messages = {
 
   nextStepLabel: "Próximo passo",
   nextStep: (state) =>
-    ({
-      new: "o Codeman tenta de novo numa próxima rodada.",
-      planning: "o plano.",
-      "awaiting-decision": "as suas decisões, no comentário de decisões da tarefa.",
-      ready: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
-      routing: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
-      researching: "etapa de pesquisa.",
-      designing: "etapa de design.",
-      coding: "etapa de código.",
-      testing: "etapa de testes.",
-      reviewing: "etapa de revisão.",
-      "in-progress": "a implementação.",
-      "awaiting-workflow": "os workflows: aceite-os ou aguarde as execuções.",
-      blocked: "um mantenedor: veja acima como continuar.",
-      done: "a sua revisão do pull request.",
-    })[state],
+    (
+      ({
+        new: "o Codeman tenta de novo numa próxima rodada.",
+        planning: "o plano.",
+        "awaiting-decision": "as suas decisões, no comentário de decisões da tarefa.",
+        ready: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
+        routing: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
+        researching: "etapa de pesquisa.",
+        designing: "etapa de design.",
+        coding: "etapa de código.",
+        testing: "etapa de testes.",
+        reviewing: "etapa de revisão.",
+        "in-progress": "a implementação.",
+        "awaiting-workflow": "os workflows: aceite-os ou aguarde as execuções.",
+        blocked: "um mantenedor: veja acima como continuar.",
+        done: "a sua revisão do pull request.",
+      }) as Record<string, string>
+    )[state] ?? `a etapa com o rótulo \`codeman:${state}\`.`,
   report: "Relatório",
   problems: "Problemas",
   costHeading: "Custo",
@@ -196,13 +201,21 @@ export const ptBR: Messages = {
       ? "O Codeman está revisando o plano, como pedido."
       : "O Codeman está lendo a issue e escrevendo um plano.",
   startStage: (stage) =>
-    ({
-      web: "O Codeman está registrando a documentação de terceiros de que a tarefa depende.",
-      design: "O Codeman está desenhando: fluxos e telas, se a tarefa precisar.",
-      code: "O Codeman está escrevendo o código.",
-      test: "O Codeman está testando o trabalho.",
-      review: "O Codeman está revisando o trabalho.",
-    })[stage],
+    (
+      ({
+        web: "O Codeman está registrando a documentação de terceiros de que a tarefa depende.",
+        design: "O Codeman está desenhando: fluxos e telas, se a tarefa precisar.",
+        code: "O Codeman está escrevendo o código.",
+        test: "O Codeman está testando o trabalho.",
+        review: "O Codeman está revisando o trabalho.",
+      }) as Record<string, string>
+    )[stage] ?? `O Codeman está trabalhando na etapa ${stage}.`,
+  instructionsFrom: (kind, file, base) => {
+    const extending = base ? `, que estende ${base} do Codeman` : "";
+    if (kind === "built-in") return `Instruções: ${file}, do próprio Codeman.`;
+    if (kind === "repository") return `Instruções: ${file}, do repositório${extending}.`;
+    return `Instruções: ${file}, das \`instructions\` do nó${extending}.`;
+  },
   startRoute: "O agente de roteamento do Codeman está escolhendo as etapas que rodam em seguida.",
   startWithWorkflowResults: "O Codeman está continuando com os resultados dos workflows que pediu.",
   startWithChanges: "O Codeman está trabalhando nas mudanças pedidas.",
@@ -261,6 +274,8 @@ export const ptBR: Messages = {
       "workflow-deletion": "apagar um workflow fica a cargo de um mantenedor",
       "web-stage-only": "a etapa de pesquisa só muda docs/web/",
       "web-docs": "só a etapa de pesquisa muda docs/web/",
+      "stage-only": `as instruções da ${"stage" in reason ? OF_STAGE(reason.stage) : "etapa"} não o permitem`,
+      "stage-changes-nothing": `as mudanças da ${"stage" in reason ? OF_STAGE(reason.stage) : "etapa"} são descartadas`,
       "invalid-web-page": reason.kind === "invalid-web-page" ? reason.problem : "",
     }[reason.kind];
     return `Mudança em ${path} descartada: ${why}.`;

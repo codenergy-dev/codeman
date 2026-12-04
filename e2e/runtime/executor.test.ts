@@ -77,5 +77,7 @@ test("Codeman's action copies the bundle into its checkout and runs the runner's
   );
   // The gateway a pod downloads, whose SHA-256 Codeman takes from its checkout.
   assert.match(argv[2] ?? "", /cp \/opt\/codeman-e2e\/dist\/gateway\.js "\$a\/dist\/gateway\.js"/);
+  // The built-in stages, which select reads beside dist/.
+  assert.match(argv[2] ?? "", /cp \/opt\/codeman-e2e\/stages\/\*\.md "\$a\/stages\/"/);
   assert.equal(argv.at(-1), "/home/runner/work/app/app/.codeman/action/");
 });

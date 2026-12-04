@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -300,6 +300,7 @@ export class Session {
               dir: BUILD,
               rules: join(ROOT, "AGENTS.md"),
               tools: join(ROOT, "docs", "web", "tools"),
+              stages: join(ROOT, "stages"),
             },
             env: jobEnv,
             labels,
@@ -673,6 +674,12 @@ function codemanAction(): Record<string, string> {
     "dist/index.js": read(BUILD, "index.js"),
     "AGENTS.md": read(ROOT, "AGENTS.md"),
     "docs/web/tools/fetch-markdown.md": read(ROOT, "docs", "web", "tools", "fetch-markdown.md"),
+    // The built-in stages, which select reads beside dist/.
+    ...Object.fromEntries(
+      readdirSync(join(ROOT, "stages"))
+        .filter((name) => name.endsWith(".md"))
+        .map((name) => [`stages/${name}`, read(ROOT, "stages", name)]),
+    ),
   };
 }
 

@@ -33,15 +33,10 @@ test("a task in any routed stage goes on", () => {
 });
 
 test("each stage sets its state label while it works", () => {
-  assert.deepEqual(STAGES.map(stageState), [
-    "planning",
-    "routing",
-    "researching",
-    "designing",
-    "coding",
-    "testing",
-    "reviewing",
-  ]);
+  assert.deepEqual(
+    STAGES.map((stage) => stageState(stage)),
+    ["planning", "routing", "researching", "designing", "coding", "testing", "reviewing"],
+  );
 });
 
 test("a task left routing goes on routing", () => {

@@ -14,7 +14,8 @@ on:
       task:
         type: string
         required: true
-      # The node's stage, one of Codeman's: plan, route, web, design, code, test or review.
+      # The node's stage: one of Codeman's, plan, route, web, design, code, test or review, or one
+      # of the repository's own, with instructions in .codeman/stages/<name>.md or `instructions`.
       stage:
         type: string
         required: true
@@ -40,6 +41,20 @@ on:
         type: string
         required: false
         default: ubuntu-26.04
+      # Another file of the stage's instructions than .codeman/stages/<stage>.md or Codeman's own:
+      # a Markdown file of the repository, or <owner>/<repository>/<path>@<commit>. select reads
+      # it from the pipeline's file, with the default branch's files.
+      instructions:
+        type: string
+        required: false
+        default: ""
+      # The paths the stage may change, in .gitignore syntax, separated by spaces or lines, or
+      # none: it narrows what the stage's instructions allow, and never widens it. select reads it
+      # from the pipeline's file.
+      changes:
+        type: string
+        required: false
+        default: ""
     # The secrets these jobs use, each in the jobs that used it before parallel tasks. Unset
     # ones are empty, and the step that needs one says so. The caller passes them by name: a
     # repository of another organization cannot pass them with `secrets: inherit`.

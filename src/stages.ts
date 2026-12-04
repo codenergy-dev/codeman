@@ -1,15 +1,26 @@
 import type { State } from "./state.ts";
 
 /**
- * The stages a route chooses among, in order: web, design, code, test and review, which always
- * runs last. Each runs its own agent, one run at a time.
+ * Codeman's built-in stages, whose instructions it publishes in `stages/<name>.md`. A repository's
+ * pipeline may add stages of its own, with a name of `STAGE_NAME` (docs/tasks/stage-instructions.md).
+ */
+
+/**
+ * The built-in stages a route chooses among, in order: web, design, code, test and review, which
+ * always runs last. Each runs its own agent, one run at a time.
  */
 export const ROUTED_STAGES = ["web", "design", "code", "test", "review"] as const;
 export type RoutedStage = (typeof ROUTED_STAGES)[number];
 
-/** Every stage: each agent run is one. Planning and routing come before the routed stages. */
+/** Every built-in stage: each agent run is one. Planning and routing come before the routed ones. */
 export const STAGES = ["plan", "route", ...ROUTED_STAGES] as const;
-export type Stage = (typeof STAGES)[number];
+export type BuiltInStage = (typeof STAGES)[number];
+
+/** A stage of the pipeline: a built-in one, or one of the repository's own, by its name. */
+export type Stage = string;
+
+/** A stage's name: lowercase letters, digits and hyphens, starting with a letter. */
+export const STAGE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 
 /** The state label of a task while a routed stage works on it. */
 export const ROUTED_STAGE_STATE: Readonly<Record<RoutedStage, State>> = {
@@ -20,16 +31,26 @@ export const ROUTED_STAGE_STATE: Readonly<Record<RoutedStage, State>> = {
   review: "reviewing",
 };
 
-/**
- * The routed stage a state belongs to. `in-progress` is the single implementation stage from
- * before the routed stages existed.
- */
-export function routedStageOfState(state: State | "new"): RoutedStage | undefined {
-  if (state === "in-progress") return "code";
-  return ROUTED_STAGES.find((stage) => ROUTED_STAGE_STATE[stage] === state);
+/** What a stage's state label is, for the stages of a pipeline: its contract's label. */
+export interface StageLabels {
+  stages?: Readonly<Record<Stage, { contract: { label: string } }>> | undefined;
 }
 
-export function isStage(value: unknown): value is Stage {
+/**
+ * The stage a state belongs to: a routed built-in's, or a stage of `flow` whose label it is.
+ * `in-progress` is the single implementation stage from before the routed stages existed.
+ */
+export function routedStageOfState(state: State | "new", flow?: StageLabels): Stage | undefined {
+  if (state === "in-progress") return "code";
+  const builtIn = ROUTED_STAGES.find((stage) => ROUTED_STAGE_STATE[stage] === state);
+  if (builtIn) return builtIn;
+  return Object.entries(flow?.stages ?? {}).find(
+    ([name, stage]) => !isStage(name) && stage.contract.label === `codeman:${state}`,
+  )?.[0];
+}
+
+/** Whether a name is one of Codeman's built-in stages. */
+export function isStage(value: unknown): value is BuiltInStage {
   return typeof value === "string" && (STAGES as readonly string[]).includes(value);
 }
 
@@ -37,9 +58,23 @@ export function isRoutedStage(value: unknown): value is RoutedStage {
   return typeof value === "string" && (ROUTED_STAGES as readonly string[]).includes(value);
 }
 
-/** The state label of a task while a stage works on it. */
-export function stageState(stage: Stage): State {
+/** Whether a stage works on the plan's steps: any stage but planning and routing. */
+export function isWorkStage(stage: Stage): boolean {
+  return stage !== "plan" && stage !== "route";
+}
+
+/** The state label of a task while a stage works on it: a built-in's, or its contract's label. */
+export function stageState(stage: Stage, flow?: StageLabels): State {
   if (stage === "plan") return "planning";
   if (stage === "route") return "routing";
-  return ROUTED_STAGE_STATE[stage];
+  if (isRoutedStage(stage)) return ROUTED_STAGE_STATE[stage];
+  const label = flow?.stages?.[stage]?.contract.label ?? `codeman:${stage}`;
+  return label.slice("codeman:".length);
+}
+
+/** The states of a pipeline's own stages, from their labels: what `stateOf` reads besides its own. */
+export function customStates(flow: StageLabels | undefined): string[] {
+  return Object.entries(flow?.stages ?? {}).flatMap(([name, stage]) =>
+    isStage(name) ? [] : [stage.contract.label.slice("codeman:".length)],
+  );
 }

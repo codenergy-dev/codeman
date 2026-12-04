@@ -230,7 +230,7 @@ The agent reports in `.codeman/output.json`.
 | --- | --- |
 | Planning | A summary and decisions |
 | Routing | A summary and the route ([routing](../tasks/stages.md#routing)) |
-| A routed stage | A status, a summary, a reason, a commit message and decisions |
+| A routed stage, or one of the repository's own | A status, a summary, a reason, a commit message and decisions, among what its [contract](../tasks/stage-instructions.md#the-contract) allows, and its [declared outputs](../tasks/stage-instructions.md#declared-outputs) |
 
 What it writes there ends up in comments on GitHub, which hold at most 65,536 characters, so each text has a limit; see [settings](../settings/reference.md).
 
@@ -251,7 +251,7 @@ The margin is not told to the agent: LLMs count characters poorly, and a text a 
 When the harness exits, the agent job checks the agent's work as `apply` will, and continues the agent's session once with what it found: its output's problems and the changes Codeman would drop, in one prompt.
 
 1. **The output.** The job reads the file as the agent, while the sandbox is still live. If the output is missing or invalid, or a text would be cut, the prompt gives the problems. It gives each text that is too long with its length and its target, and asks the agent to shorten it to about that target.
-2. **The changes.** In web, design, code and test, the job lists the agent's changes and checks them with the [change policy](changes.md#change-policy) of the task's stage. The prompt names each change that would be dropped, with its reason, or says that a run over `max-files` would commit nothing.
+2. **The changes.** In web, design, code, test and any stage whose changes are committed, the job lists the agent's changes and checks them with the [change policy](changes.md#change-policy) of the task's stage. The prompt names each change that would be dropped, with its reason, or says that a run over `max-files` would commit nothing.
 3. For each dropped change, the agent moves the work to a path Codeman commits, or undoes it. When neither works, as for a workflow under protected paths, it says in its output what a maintainer must do. It then corrects its summary, the plan's progress notes and any doc that mentions the change.
 4. The job logs what it asks for, under "Asking the agent to fix its work".
 5. It does so only when the harness did not run out of time nor reach the budget reserve, its provider still serves it, and at least two minutes of the agent's time are left. A fix pass that reaches the reserve goes to the wrap-up.

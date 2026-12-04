@@ -101,6 +101,12 @@ jobs:
       # a job leaves on it and runs other work next to the agent: that is yours to secure. See
       # docs/runs/agent.md, what the runner needs. Any node takes it.
       # runner: ubuntu-26.04-arm
+      # The stage's instructions come from .codeman/stages/code.md on the default branch when it
+      # has one, else from Codeman's own; `instructions` names another file, here or in a public
+      # repository pinned by commit. `changes` narrows the paths the stage may change. See
+      # docs/tasks/stage-instructions.md. Any node takes them.
+      # instructions: organization-a/repository-a/stages/code.md@<full commit SHA>
+      # changes: src/** test/**
     secrets: *codeman
 
   # Adds integration and end-to-end tests, and runs every check the repository has.

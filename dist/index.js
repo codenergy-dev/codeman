@@ -1453,15 +1453,15 @@ var require_util = __commonJS({
         size: m[3] ? parseInt(m[3]) : null
       } : null;
     }
-    function addListener(obj, name, listener) {
+    function addListener(obj, name2, listener) {
       const listeners = obj[kListeners] ??= [];
-      listeners.push([name, listener]);
-      obj.on(name, listener);
+      listeners.push([name2, listener]);
+      obj.on(name2, listener);
       return obj;
     }
     function removeAllListeners(obj) {
-      for (const [name, listener] of obj[kListeners] ?? []) {
-        obj.removeListener(name, listener);
+      for (const [name2, listener] of obj[kListeners] ?? []) {
+        obj.removeListener(name2, listener);
       }
       obj[kListeners] = null;
     }
@@ -3629,9 +3629,9 @@ var require_data_url = __commonJS({
       assert(mimeType !== "failure");
       const { parameters, essence } = mimeType;
       let serialization = essence;
-      for (let [name, value] of parameters.entries()) {
+      for (let [name2, value] of parameters.entries()) {
         serialization += ";";
-        serialization += name;
+        serialization += name2;
         serialization += "=";
         if (!HTTP_TOKEN_CODEPOINTS.test(value)) {
           value = value.replace(/(\\|")/g, "\\$1");
@@ -4079,11 +4079,11 @@ var require_webidl = __commonJS({
       }
       return V;
     };
-    webidl.converters.TypedArray = function(V, T, prefix, name, opts) {
+    webidl.converters.TypedArray = function(V, T, prefix, name2, opts) {
       if (webidl.util.Type(V) !== "Object" || !types.isTypedArray(V) || V.constructor.name !== T.name) {
         throw webidl.errors.conversionFailed({
           prefix,
-          argument: `${name} ("${webidl.util.Stringify(V)}")`,
+          argument: `${name2} ("${webidl.util.Stringify(V)}")`,
           types: [T.name]
         });
       }
@@ -4101,11 +4101,11 @@ var require_webidl = __commonJS({
       }
       return V;
     };
-    webidl.converters.DataView = function(V, prefix, name, opts) {
+    webidl.converters.DataView = function(V, prefix, name2, opts) {
       if (webidl.util.Type(V) !== "Object" || !types.isDataView(V)) {
         throw webidl.errors.exception({
           header: prefix,
-          message: `${name} is not a DataView.`
+          message: `${name2} is not a DataView.`
         });
       }
       if (opts?.allowShared === false && types.isSharedArrayBuffer(V.buffer)) {
@@ -4122,19 +4122,19 @@ var require_webidl = __commonJS({
       }
       return V;
     };
-    webidl.converters.BufferSource = function(V, prefix, name, opts) {
+    webidl.converters.BufferSource = function(V, prefix, name2, opts) {
       if (types.isAnyArrayBuffer(V)) {
-        return webidl.converters.ArrayBuffer(V, prefix, name, { ...opts, allowShared: false });
+        return webidl.converters.ArrayBuffer(V, prefix, name2, { ...opts, allowShared: false });
       }
       if (types.isTypedArray(V)) {
-        return webidl.converters.TypedArray(V, V.constructor, prefix, name, { ...opts, allowShared: false });
+        return webidl.converters.TypedArray(V, V.constructor, prefix, name2, { ...opts, allowShared: false });
       }
       if (types.isDataView(V)) {
-        return webidl.converters.DataView(V, prefix, name, { ...opts, allowShared: false });
+        return webidl.converters.DataView(V, prefix, name2, { ...opts, allowShared: false });
       }
       throw webidl.errors.conversionFailed({
         prefix,
-        argument: `${name} ("${webidl.util.Stringify(V)}")`,
+        argument: `${name2} ("${webidl.util.Stringify(V)}")`,
         types: ["BufferSource"]
       });
     };
@@ -4578,7 +4578,7 @@ var require_util2 = __commonJS({
       return result2;
     }
     var esIteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
-    function createIterator(name, kInternalIterator, keyIndex = 0, valueIndex = 1) {
+    function createIterator(name2, kInternalIterator, keyIndex = 0, valueIndex = 1) {
       class FastIterableIterator {
         /** @type {any} */
         #target;
@@ -4599,7 +4599,7 @@ var require_util2 = __commonJS({
         next() {
           if (typeof this !== "object" || this === null || !(#target in this)) {
             throw new TypeError(
-              `'next' called on an object that does not implement interface ${name} Iterator.`
+              `'next' called on an object that does not implement interface ${name2} Iterator.`
             );
           }
           const index2 = this.#index;
@@ -4638,7 +4638,7 @@ var require_util2 = __commonJS({
           writable: false,
           enumerable: false,
           configurable: true,
-          value: `${name} Iterator`
+          value: `${name2} Iterator`
         },
         next: { writable: true, enumerable: true, configurable: true }
       });
@@ -4646,8 +4646,8 @@ var require_util2 = __commonJS({
         return new FastIterableIterator(target, kind);
       };
     }
-    function iteratorMixin(name, object, kInternalIterator, keyIndex = 0, valueIndex = 1) {
-      const makeIterator = createIterator(name, kInternalIterator, keyIndex, valueIndex);
+    function iteratorMixin(name2, object, kInternalIterator, keyIndex = 0, valueIndex = 1) {
+      const makeIterator = createIterator(name2, kInternalIterator, keyIndex, valueIndex);
       const properties = {
         keys: {
           writable: true,
@@ -4682,10 +4682,10 @@ var require_util2 = __commonJS({
           configurable: true,
           value: function forEach(callbackfn, thisArg = globalThis) {
             webidl.brandCheck(this, object);
-            webidl.argumentLengthCheck(arguments, 1, `${name}.forEach`);
+            webidl.argumentLengthCheck(arguments, 1, `${name2}.forEach`);
             if (typeof callbackfn !== "function") {
               throw new TypeError(
-                `Failed to execute 'forEach' on '${name}': parameter 1 is not of type 'Function'.`
+                `Failed to execute 'forEach' on '${name2}': parameter 1 is not of type 'Function'.`
               );
             }
             for (const { 0: key, 1: value } of makeIterator(this, "key+value")) {
@@ -4937,8 +4937,8 @@ var require_util2 = __commonJS({
       }
       return values;
     }
-    function getDecodeSplit(name, list4) {
-      const value = list4.get(name, true);
+    function getDecodeSplit(name2, list4) {
+      const value = list4.get(name2, true);
       if (value === null) {
         return null;
       }
@@ -5125,7 +5125,7 @@ var require_formdata = __commonJS({
         }
         this[kState] = [];
       }
-      append(name, value, filename = void 0) {
+      append(name2, value, filename = void 0) {
         webidl.brandCheck(this, _FormData);
         const prefix = "FormData.append";
         webidl.argumentLengthCheck(arguments, 2, prefix);
@@ -5134,45 +5134,45 @@ var require_formdata = __commonJS({
             "Failed to execute 'append' on 'FormData': parameter 2 is not of type 'Blob'"
           );
         }
-        name = webidl.converters.USVString(name, prefix, "name");
+        name2 = webidl.converters.USVString(name2, prefix, "name");
         value = isBlobLike(value) ? webidl.converters.Blob(value, prefix, "value", { strict: false }) : webidl.converters.USVString(value, prefix, "value");
         filename = arguments.length === 3 ? webidl.converters.USVString(filename, prefix, "filename") : void 0;
-        const entry2 = makeEntry(name, value, filename);
+        const entry2 = makeEntry(name2, value, filename);
         this[kState].push(entry2);
       }
-      delete(name) {
+      delete(name2) {
         webidl.brandCheck(this, _FormData);
         const prefix = "FormData.delete";
         webidl.argumentLengthCheck(arguments, 1, prefix);
-        name = webidl.converters.USVString(name, prefix, "name");
-        this[kState] = this[kState].filter((entry2) => entry2.name !== name);
+        name2 = webidl.converters.USVString(name2, prefix, "name");
+        this[kState] = this[kState].filter((entry2) => entry2.name !== name2);
       }
-      get(name) {
+      get(name2) {
         webidl.brandCheck(this, _FormData);
         const prefix = "FormData.get";
         webidl.argumentLengthCheck(arguments, 1, prefix);
-        name = webidl.converters.USVString(name, prefix, "name");
-        const idx = this[kState].findIndex((entry2) => entry2.name === name);
+        name2 = webidl.converters.USVString(name2, prefix, "name");
+        const idx = this[kState].findIndex((entry2) => entry2.name === name2);
         if (idx === -1) {
           return null;
         }
         return this[kState][idx].value;
       }
-      getAll(name) {
+      getAll(name2) {
         webidl.brandCheck(this, _FormData);
         const prefix = "FormData.getAll";
         webidl.argumentLengthCheck(arguments, 1, prefix);
-        name = webidl.converters.USVString(name, prefix, "name");
-        return this[kState].filter((entry2) => entry2.name === name).map((entry2) => entry2.value);
+        name2 = webidl.converters.USVString(name2, prefix, "name");
+        return this[kState].filter((entry2) => entry2.name === name2).map((entry2) => entry2.value);
       }
-      has(name) {
+      has(name2) {
         webidl.brandCheck(this, _FormData);
         const prefix = "FormData.has";
         webidl.argumentLengthCheck(arguments, 1, prefix);
-        name = webidl.converters.USVString(name, prefix, "name");
-        return this[kState].findIndex((entry2) => entry2.name === name) !== -1;
+        name2 = webidl.converters.USVString(name2, prefix, "name");
+        return this[kState].findIndex((entry2) => entry2.name === name2) !== -1;
       }
-      set(name, value, filename = void 0) {
+      set(name2, value, filename = void 0) {
         webidl.brandCheck(this, _FormData);
         const prefix = "FormData.set";
         webidl.argumentLengthCheck(arguments, 2, prefix);
@@ -5181,16 +5181,16 @@ var require_formdata = __commonJS({
             "Failed to execute 'set' on 'FormData': parameter 2 is not of type 'Blob'"
           );
         }
-        name = webidl.converters.USVString(name, prefix, "name");
+        name2 = webidl.converters.USVString(name2, prefix, "name");
         value = isBlobLike(value) ? webidl.converters.Blob(value, prefix, "name", { strict: false }) : webidl.converters.USVString(value, prefix, "name");
         filename = arguments.length === 3 ? webidl.converters.USVString(filename, prefix, "name") : void 0;
-        const entry2 = makeEntry(name, value, filename);
-        const idx = this[kState].findIndex((entry3) => entry3.name === name);
+        const entry2 = makeEntry(name2, value, filename);
+        const idx = this[kState].findIndex((entry3) => entry3.name === name2);
         if (idx !== -1) {
           this[kState] = [
             ...this[kState].slice(0, idx),
             entry2,
-            ...this[kState].slice(idx + 1).filter((entry3) => entry3.name !== name)
+            ...this[kState].slice(idx + 1).filter((entry3) => entry3.name !== name2)
           ];
         } else {
           this[kState].push(entry2);
@@ -5228,7 +5228,7 @@ var require_formdata = __commonJS({
         configurable: true
       }
     });
-    function makeEntry(name, value, filename) {
+    function makeEntry(name2, value, filename) {
       if (typeof value === "string") {
       } else {
         if (!isFileLike(value)) {
@@ -5242,7 +5242,7 @@ var require_formdata = __commonJS({
           value = value instanceof NativeFile ? new File([value], filename, options) : new FileLike(value, filename, options);
         }
       }
-      return { name, value };
+      return { name: name2, value };
     }
     module.exports = { FormData, makeEntry };
   }
@@ -5321,7 +5321,7 @@ var require_formdata_parser = __commonJS({
         if (result2 === "failure") {
           return "failure";
         }
-        let { name, filename, contentType, encoding } = result2;
+        let { name: name2, filename, contentType, encoding } = result2;
         position.position += 2;
         let body;
         {
@@ -5350,22 +5350,22 @@ var require_formdata_parser = __commonJS({
         } else {
           value = utf8DecodeBytes(Buffer.from(body));
         }
-        assert(isUSVString(name));
+        assert(isUSVString(name2));
         assert(typeof value === "string" && isUSVString(value) || isFileLike(value));
-        entryList.push(makeEntry(name, value, filename));
+        entryList.push(makeEntry(name2, value, filename));
       }
     }
     function parseMultipartFormDataHeaders(input, position) {
-      let name = null;
+      let name2 = null;
       let filename = null;
       let contentType = null;
       let encoding = null;
       while (true) {
         if (input[position.position] === 13 && input[position.position + 1] === 10) {
-          if (name === null) {
+          if (name2 === null) {
             return "failure";
           }
-          return { name, filename, contentType, encoding };
+          return { name: name2, filename, contentType, encoding };
         }
         let headerName = collectASequenceOfBytes(
           (char) => char !== 10 && char !== 13 && char !== 58,
@@ -5387,13 +5387,13 @@ var require_formdata_parser = __commonJS({
         );
         switch (bufferToLowerCasedHeaderName(headerName)) {
           case "content-disposition": {
-            name = filename = null;
+            name2 = filename = null;
             if (!bufferStartsWith(input, formDataNameBuffer, position)) {
               return "failure";
             }
             position.position += 17;
-            name = parseMultipartFormDataName(input, position);
-            if (name === null) {
+            name2 = parseMultipartFormDataName(input, position);
+            if (name2 === null) {
               return "failure";
             }
             if (bufferStartsWith(input, filenameBuffer, position)) {
@@ -5450,7 +5450,7 @@ var require_formdata_parser = __commonJS({
     }
     function parseMultipartFormDataName(input, position) {
       assert(input[position.position - 1] === 34);
-      let name = collectASequenceOfBytes(
+      let name2 = collectASequenceOfBytes(
         (char) => char !== 10 && char !== 13 && char !== 34,
         input,
         position
@@ -5460,8 +5460,8 @@ var require_formdata_parser = __commonJS({
       } else {
         position.position++;
       }
-      name = new TextDecoder().decode(name).replace(/%0A/ig, "\n").replace(/%0D/ig, "\r").replace(/%22/g, '"');
-      return name;
+      name2 = new TextDecoder().decode(name2).replace(/%0A/ig, "\n").replace(/%0D/ig, "\r").replace(/%22/g, '"');
+      return name2;
     }
     function collectASequenceOfBytes(condition2, input, position) {
       let start2 = position.position;
@@ -5588,16 +5588,16 @@ Content-Disposition: form-data`;
         const rn = new Uint8Array([13, 10]);
         length = 0;
         let hasUnknownSizeValue = false;
-        for (const [name, value] of object) {
+        for (const [name2, value] of object) {
           if (typeof value === "string") {
-            const chunk2 = textEncoder.encode(prefix + `; name="${escape(normalizeLinefeeds(name))}"\r
+            const chunk2 = textEncoder.encode(prefix + `; name="${escape(normalizeLinefeeds(name2))}"\r
 \r
 ${normalizeLinefeeds(value)}\r
 `);
             blobParts.push(chunk2);
             length += chunk2.byteLength;
           } else {
-            const chunk2 = textEncoder.encode(`${prefix}; name="${escape(normalizeLinefeeds(name))}"` + (value.name ? `; filename="${escape(value.name)}"` : "") + `\r
+            const chunk2 = textEncoder.encode(`${prefix}; name="${escape(normalizeLinefeeds(name2))}"` + (value.name ? `; filename="${escape(value.name)}"` : "") + `\r
 Content-Type: ${value.type || "application/octet-stream"}\r
 \r
 `);
@@ -5741,8 +5741,8 @@ Content-Type: ${value.type || "application/octet-stream"}\r
                 case "application/x-www-form-urlencoded": {
                   const entries = new URLSearchParams(value.toString());
                   const fd = new FormData();
-                  for (const [name, value2] of entries) {
-                    fd.append(name, value2);
+                  for (const [name2, value2] of entries) {
+                    fd.append(name2, value2);
                   }
                   return fd;
                 }
@@ -6998,13 +6998,13 @@ var require_client_h2 = __commonJS({
     } = http2;
     function parseH2Headers(headers) {
       const result2 = [];
-      for (const [name, value] of Object.entries(headers)) {
+      for (const [name2, value] of Object.entries(headers)) {
         if (Array.isArray(value)) {
           for (const subvalue of value) {
-            result2.push(Buffer.from(name), Buffer.from(subvalue));
+            result2.push(Buffer.from(name2), Buffer.from(subvalue));
           }
         } else {
-          result2.push(Buffer.from(name), Buffer.from(value));
+          result2.push(Buffer.from(name2), Buffer.from(value));
         }
       }
       return result2;
@@ -7648,8 +7648,8 @@ var require_redirect_handler = __commonJS({
         return true;
       }
       if (unknownOrigin && (header2.length === 13 || header2.length === 6 || header2.length === 19)) {
-        const name = util.headerNameToString(header2);
-        return name === "authorization" || name === "cookie" || name === "proxy-authorization";
+        const name2 = util.headerNameToString(header2);
+        return name2 === "authorization" || name2 === "cookie" || name2 === "proxy-authorization";
       }
       return false;
     }
@@ -10902,13 +10902,13 @@ var require_mock_utils = __commonJS({
       for (let i = 0; i < keys.length; ++i) {
         const key = keys[i];
         const value = data[key];
-        const name = Buffer.from(`${key}`);
+        const name2 = Buffer.from(`${key}`);
         if (Array.isArray(value)) {
           for (let j = 0; j < value.length; ++j) {
-            result2.push(name, Buffer.from(`${value[j]}`));
+            result2.push(name2, Buffer.from(`${value[j]}`));
           }
         } else {
-          result2.push(name, Buffer.from(`${value}`));
+          result2.push(name2, Buffer.from(`${value}`));
         }
       }
       return result2;
@@ -12058,12 +12058,12 @@ var require_headers = __commonJS({
         });
       }
     }
-    function appendHeader(headers, name, value) {
+    function appendHeader(headers, name2, value) {
       value = headerValueNormalize(value);
-      if (!isValidHeaderName(name)) {
+      if (!isValidHeaderName(name2)) {
         throw webidl.errors.invalidArgument({
           prefix: "Headers.append",
-          value: name,
+          value: name2,
           type: "header name"
         });
       } else if (!isValidHeaderValue(value)) {
@@ -12076,7 +12076,7 @@ var require_headers = __commonJS({
       if (getHeadersGuard(headers) === "immutable") {
         throw new TypeError("immutable");
       }
-      return getHeadersList(headers).append(name, value, false);
+      return getHeadersList(headers).append(name2, value, false);
     }
     function compareHeaderName(a, b) {
       return a[0] < b[0] ? -1 : 1;
@@ -12099,8 +12099,8 @@ var require_headers = __commonJS({
        * @param {string} name
        * @param {boolean} isLowerCase
        */
-      contains(name, isLowerCase) {
-        return this[kHeadersMap].has(isLowerCase ? name : name.toLowerCase());
+      contains(name2, isLowerCase) {
+        return this[kHeadersMap].has(isLowerCase ? name2 : name2.toLowerCase());
       }
       clear() {
         this[kHeadersMap].clear();
@@ -12113,9 +12113,9 @@ var require_headers = __commonJS({
        * @param {string} value
        * @param {boolean} isLowerCase
        */
-      append(name, value, isLowerCase) {
+      append(name2, value, isLowerCase) {
         this[kHeadersSortedMap] = null;
-        const lowercaseName = isLowerCase ? name : name.toLowerCase();
+        const lowercaseName = isLowerCase ? name2 : name2.toLowerCase();
         const exists2 = this[kHeadersMap].get(lowercaseName);
         if (exists2) {
           const delimiter = lowercaseName === "cookie" ? "; " : ", ";
@@ -12124,7 +12124,7 @@ var require_headers = __commonJS({
             value: `${exists2.value}${delimiter}${value}`
           });
         } else {
-          this[kHeadersMap].set(lowercaseName, { name, value });
+          this[kHeadersMap].set(lowercaseName, { name: name2, value });
         }
         if (lowercaseName === "set-cookie") {
           (this.cookies ??= []).push(value);
@@ -12136,26 +12136,26 @@ var require_headers = __commonJS({
        * @param {string} value
        * @param {boolean} isLowerCase
        */
-      set(name, value, isLowerCase) {
+      set(name2, value, isLowerCase) {
         this[kHeadersSortedMap] = null;
-        const lowercaseName = isLowerCase ? name : name.toLowerCase();
+        const lowercaseName = isLowerCase ? name2 : name2.toLowerCase();
         if (lowercaseName === "set-cookie") {
           this.cookies = [value];
         }
-        this[kHeadersMap].set(lowercaseName, { name, value });
+        this[kHeadersMap].set(lowercaseName, { name: name2, value });
       }
       /**
        * @see https://fetch.spec.whatwg.org/#concept-header-list-delete
        * @param {string} name
        * @param {boolean} isLowerCase
        */
-      delete(name, isLowerCase) {
+      delete(name2, isLowerCase) {
         this[kHeadersSortedMap] = null;
-        if (!isLowerCase) name = name.toLowerCase();
-        if (name === "set-cookie") {
+        if (!isLowerCase) name2 = name2.toLowerCase();
+        if (name2 === "set-cookie") {
           this.cookies = null;
         }
-        this[kHeadersMap].delete(name);
+        this[kHeadersMap].delete(name2);
       }
       /**
        * @see https://fetch.spec.whatwg.org/#concept-header-list-get
@@ -12163,19 +12163,19 @@ var require_headers = __commonJS({
        * @param {boolean} isLowerCase
        * @returns {string | null}
        */
-      get(name, isLowerCase) {
-        return this[kHeadersMap].get(isLowerCase ? name : name.toLowerCase())?.value ?? null;
+      get(name2, isLowerCase) {
+        return this[kHeadersMap].get(isLowerCase ? name2 : name2.toLowerCase())?.value ?? null;
       }
       *[Symbol.iterator]() {
-        for (const { 0: name, 1: { value } } of this[kHeadersMap]) {
-          yield [name, value];
+        for (const { 0: name2, 1: { value } } of this[kHeadersMap]) {
+          yield [name2, value];
         }
       }
       get entries() {
         const headers = {};
         if (this[kHeadersMap].size !== 0) {
-          for (const { name, value } of this[kHeadersMap].values()) {
-            headers[name] = value;
+          for (const { name: name2, value } of this[kHeadersMap].values()) {
+            headers[name2] = value;
           }
         }
         return headers;
@@ -12186,13 +12186,13 @@ var require_headers = __commonJS({
       get entriesList() {
         const headers = [];
         if (this[kHeadersMap].size !== 0) {
-          for (const { 0: lowerName, 1: { name, value } } of this[kHeadersMap]) {
+          for (const { 0: lowerName, 1: { name: name2, value } } of this[kHeadersMap]) {
             if (lowerName === "set-cookie") {
               for (const cookie of this.cookies) {
-                headers.push([name, cookie]);
+                headers.push([name2, cookie]);
               }
             } else {
-              headers.push([name, value]);
+              headers.push([name2, value]);
             }
           }
         }
@@ -12238,8 +12238,8 @@ var require_headers = __commonJS({
           return array;
         } else {
           let i = 0;
-          for (const { 0: name, 1: { value } } of this[kHeadersMap]) {
-            array[i++] = [name, value];
+          for (const { 0: name2, 1: { value } } of this[kHeadersMap]) {
+            array[i++] = [name2, value];
             assert(value !== null);
           }
           return array.sort(compareHeaderName);
@@ -12262,77 +12262,77 @@ var require_headers = __commonJS({
         }
       }
       // https://fetch.spec.whatwg.org/#dom-headers-append
-      append(name, value) {
+      append(name2, value) {
         webidl.brandCheck(this, _Headers);
         webidl.argumentLengthCheck(arguments, 2, "Headers.append");
         const prefix = "Headers.append";
-        name = webidl.converters.ByteString(name, prefix, "name");
+        name2 = webidl.converters.ByteString(name2, prefix, "name");
         value = webidl.converters.ByteString(value, prefix, "value");
-        return appendHeader(this, name, value);
+        return appendHeader(this, name2, value);
       }
       // https://fetch.spec.whatwg.org/#dom-headers-delete
-      delete(name) {
+      delete(name2) {
         webidl.brandCheck(this, _Headers);
         webidl.argumentLengthCheck(arguments, 1, "Headers.delete");
         const prefix = "Headers.delete";
-        name = webidl.converters.ByteString(name, prefix, "name");
-        if (!isValidHeaderName(name)) {
+        name2 = webidl.converters.ByteString(name2, prefix, "name");
+        if (!isValidHeaderName(name2)) {
           throw webidl.errors.invalidArgument({
             prefix: "Headers.delete",
-            value: name,
+            value: name2,
             type: "header name"
           });
         }
         if (this.#guard === "immutable") {
           throw new TypeError("immutable");
         }
-        if (!this.#headersList.contains(name, false)) {
+        if (!this.#headersList.contains(name2, false)) {
           return;
         }
-        this.#headersList.delete(name, false);
+        this.#headersList.delete(name2, false);
       }
       // https://fetch.spec.whatwg.org/#dom-headers-get
-      get(name) {
+      get(name2) {
         webidl.brandCheck(this, _Headers);
         webidl.argumentLengthCheck(arguments, 1, "Headers.get");
         const prefix = "Headers.get";
-        name = webidl.converters.ByteString(name, prefix, "name");
-        if (!isValidHeaderName(name)) {
+        name2 = webidl.converters.ByteString(name2, prefix, "name");
+        if (!isValidHeaderName(name2)) {
           throw webidl.errors.invalidArgument({
             prefix,
-            value: name,
+            value: name2,
             type: "header name"
           });
         }
-        return this.#headersList.get(name, false);
+        return this.#headersList.get(name2, false);
       }
       // https://fetch.spec.whatwg.org/#dom-headers-has
-      has(name) {
+      has(name2) {
         webidl.brandCheck(this, _Headers);
         webidl.argumentLengthCheck(arguments, 1, "Headers.has");
         const prefix = "Headers.has";
-        name = webidl.converters.ByteString(name, prefix, "name");
-        if (!isValidHeaderName(name)) {
+        name2 = webidl.converters.ByteString(name2, prefix, "name");
+        if (!isValidHeaderName(name2)) {
           throw webidl.errors.invalidArgument({
             prefix,
-            value: name,
+            value: name2,
             type: "header name"
           });
         }
-        return this.#headersList.contains(name, false);
+        return this.#headersList.contains(name2, false);
       }
       // https://fetch.spec.whatwg.org/#dom-headers-set
-      set(name, value) {
+      set(name2, value) {
         webidl.brandCheck(this, _Headers);
         webidl.argumentLengthCheck(arguments, 2, "Headers.set");
         const prefix = "Headers.set";
-        name = webidl.converters.ByteString(name, prefix, "name");
+        name2 = webidl.converters.ByteString(name2, prefix, "name");
         value = webidl.converters.ByteString(value, prefix, "value");
         value = headerValueNormalize(value);
-        if (!isValidHeaderName(name)) {
+        if (!isValidHeaderName(name2)) {
           throw webidl.errors.invalidArgument({
             prefix,
-            value: name,
+            value: name2,
             type: "header name"
           });
         } else if (!isValidHeaderValue(value)) {
@@ -12345,7 +12345,7 @@ var require_headers = __commonJS({
         if (this.#guard === "immutable") {
           throw new TypeError("immutable");
         }
-        this.#headersList.set(name, value, false);
+        this.#headersList.set(name2, value, false);
       }
       // https://fetch.spec.whatwg.org/#dom-headers-getsetcookie
       getSetCookie() {
@@ -12368,13 +12368,13 @@ var require_headers = __commonJS({
           return this.#headersList[kHeadersSortedMap] = names;
         }
         for (let i = 0; i < names.length; ++i) {
-          const { 0: name, 1: value } = names[i];
-          if (name === "set-cookie") {
+          const { 0: name2, 1: value } = names[i];
+          if (name2 === "set-cookie") {
             for (let j = 0; j < cookies.length; ++j) {
-              headers.push([name, cookies[j]]);
+              headers.push([name2, cookies[j]]);
             }
           } else {
-            headers.push([name, value]);
+            headers.push([name2, value]);
           }
         }
         return this.#headersList[kHeadersSortedMap] = headers;
@@ -12794,23 +12794,23 @@ var require_response = __commonJS({
     webidl.converters.URLSearchParams = webidl.interfaceConverter(
       URLSearchParams
     );
-    webidl.converters.XMLHttpRequestBodyInit = function(V, prefix, name) {
+    webidl.converters.XMLHttpRequestBodyInit = function(V, prefix, name2) {
       if (typeof V === "string") {
-        return webidl.converters.USVString(V, prefix, name);
+        return webidl.converters.USVString(V, prefix, name2);
       }
       if (isBlobLike(V)) {
-        return webidl.converters.Blob(V, prefix, name, { strict: false });
+        return webidl.converters.Blob(V, prefix, name2, { strict: false });
       }
       if (ArrayBuffer.isView(V) || types.isArrayBuffer(V)) {
-        return webidl.converters.BufferSource(V, prefix, name);
+        return webidl.converters.BufferSource(V, prefix, name2);
       }
       if (util.isFormDataLike(V)) {
-        return webidl.converters.FormData(V, prefix, name, { strict: false });
+        return webidl.converters.FormData(V, prefix, name2, { strict: false });
       }
       if (V instanceof URLSearchParams) {
-        return webidl.converters.URLSearchParams(V, prefix, name);
+        return webidl.converters.URLSearchParams(V, prefix, name2);
       }
-      return webidl.converters.DOMString(V, prefix, name);
+      return webidl.converters.DOMString(V, prefix, name2);
     };
     webidl.converters.BodyInit = function(V, prefix, argument) {
       if (V instanceof ReadableStream) {
@@ -13181,8 +13181,8 @@ var require_request2 = __commonJS({
           const headers = init.headers !== void 0 ? init.headers : new HeadersList(headersList);
           headersList.clear();
           if (headers instanceof HeadersList) {
-            for (const { name, value } of headers.rawValues()) {
-              headersList.append(name, value, false);
+            for (const { name: name2, value } of headers.rawValues()) {
+              headersList.append(name2, value, false);
             }
             headersList.cookies = headers.cookies;
           } else {
@@ -16186,9 +16186,9 @@ var require_util6 = __commonJS({
       }
       return false;
     }
-    function validateCookieName(name) {
-      for (let i = 0; i < name.length; ++i) {
-        const code = name.charCodeAt(i);
+    function validateCookieName(name2) {
+      for (let i = 0; i < name2.length; ++i) {
+        const code = name2.charCodeAt(i);
         if (code < 33 || // exclude CTLs (0-31), SP and HT
         code > 126 || // exclude non-ascii and DEL
         code === 34 || // "
@@ -16395,7 +16395,7 @@ var require_parse = __commonJS({
       }
       let nameValuePair = "";
       let unparsedAttributes = "";
-      let name = "";
+      let name2 = "";
       let value = "";
       if (header2.includes(";")) {
         const position = { position: 0 };
@@ -16408,20 +16408,20 @@ var require_parse = __commonJS({
         value = nameValuePair;
       } else {
         const position = { position: 0 };
-        name = collectASequenceOfCodePointsFast(
+        name2 = collectASequenceOfCodePointsFast(
           "=",
           nameValuePair,
           position
         );
         value = nameValuePair.slice(position.position + 1);
       }
-      name = name.trim();
+      name2 = name2.trim();
       value = value.trim();
-      if (name.length + value.length > maxNameValuePairSize) {
+      if (name2.length + value.length > maxNameValuePairSize) {
         return null;
       }
       return {
-        name,
+        name: name2,
         value,
         ...parseUnparsedAttributes(unparsedAttributes)
       };
@@ -16534,19 +16534,19 @@ var require_cookies = __commonJS({
         return out;
       }
       for (const piece of cookie.split(";")) {
-        const [name, ...value] = piece.split("=");
-        out[name.trim()] = value.join("=");
+        const [name2, ...value] = piece.split("=");
+        out[name2.trim()] = value.join("=");
       }
       return out;
     }
-    function deleteCookie(headers, name, attributes) {
+    function deleteCookie(headers, name2, attributes) {
       webidl.brandCheck(headers, Headers2, { strict: false });
       const prefix = "deleteCookie";
       webidl.argumentLengthCheck(arguments, 2, prefix);
-      name = webidl.converters.DOMString(name, prefix, "name");
+      name2 = webidl.converters.DOMString(name2, prefix, "name");
       attributes = webidl.converters.DeleteCookieAttributes(attributes);
       setCookie(headers, {
-        name,
+        name: name2,
         value: "",
         expires: /* @__PURE__ */ new Date(0),
         ...attributes
@@ -17108,9 +17108,9 @@ var require_util7 = __commonJS({
       const extensionList = /* @__PURE__ */ new Map();
       while (position.position < extensions.length) {
         const pair = collectASequenceOfCodePointsFast(";", extensions, position);
-        const [name, value = ""] = pair.split("=");
+        const [name2, value = ""] = pair.split("=");
         extensionList.set(
-          removeHTTPWhitespace(name, true, false),
+          removeHTTPWhitespace(name2, true, false),
           removeHTTPWhitespace(value, false, true)
         );
         position.position++;
@@ -20129,7 +20129,7 @@ function ollamaSetting(key, text2) {
       );
     }
     return fail2(
-      `\`ollama\` does not accept \`${key}\`; it takes ${list(Object.keys(OLLAMA_SETTINGS).map((name) => `\`${name}\``))} (docs/settings/ollama.md).`
+      `\`ollama\` does not accept \`${key}\`; it takes ${list(Object.keys(OLLAMA_SETTINGS).map((name2) => `\`${name2}\``))} (docs/settings/ollama.md).`
     );
   }
   const { value } = setting2;
@@ -20179,12 +20179,12 @@ var vllm = {
 };
 var HUB_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?$/;
 function isHuggingFaceId(text2) {
-  const [namespace = "", name = "", ...rest] = text2.split("/");
-  return rest.length === 0 && [namespace, name].every((part) => HUB_NAME.test(part) && !/--|\.\./.test(part));
+  const [namespace = "", name2 = "", ...rest] = text2.split("/");
+  return rest.length === 0 && [namespace, name2].every((part) => HUB_NAME.test(part) && !/--|\.\./.test(part));
 }
 function servedModels(env) {
   return [env.OPENAI_SERVED_MODEL_NAME_OVERRIDE, env.MODEL_NAME].filter(
-    (name) => typeof name === "string" && name !== ""
+    (name2) => typeof name2 === "string" && name2 !== ""
   );
 }
 function vllmProblems(env, model) {
@@ -20192,7 +20192,7 @@ function vllmProblems(env, model) {
   const served = servedModels(env);
   if (!served.includes(model)) {
     problems.push(
-      `it serves ${served.length > 0 ? served.map((name) => `\`${name}\``).join(" or ") : "no model"}, not \`${model}\` (MODEL_NAME or OPENAI_SERVED_MODEL_NAME_OVERRIDE)`
+      `it serves ${served.length > 0 ? served.map((name2) => `\`${name2}\``).join(" or ") : "no model"}, not \`${model}\` (MODEL_NAME or OPENAI_SERVED_MODEL_NAME_OVERRIDE)`
     );
   }
   if (env.ENABLE_AUTO_TOOL_CHOICE?.toLowerCase() !== "true" || !env.TOOL_CALL_PARSER) {
@@ -20419,7 +20419,7 @@ function vllmSetting(key, text2) {
       );
     }
     return fail2(
-      `\`vllm\` does not accept \`${key}\`; it takes ${list2(Object.keys(VLLM_SETTINGS).map((name) => `\`${name}\``))} (docs/settings/vllm.md).`
+      `\`vllm\` does not accept \`${key}\`; it takes ${list2(Object.keys(VLLM_SETTINGS).map((name2) => `\`${name2}\``))} (docs/settings/vllm.md).`
     );
   }
   const { value } = setting2;
@@ -21111,7 +21111,7 @@ var Runpod = class {
       );
       for (const pod of response.pods ?? []) {
         const found = toPod(pod);
-        if (Object.entries(env).every(([name, value]) => found.env[name] === value)) {
+        if (Object.entries(env).every(([name2, value]) => found.env[name2] === value)) {
           pods.push(found);
         }
       }
@@ -21406,7 +21406,7 @@ var Salad = class {
     const { items } = await this.#request(this.#containers());
     const pods = await Promise.all((items ?? []).map((group2) => this.#toPod(group2)));
     return pods.filter(
-      (pod) => Object.entries(env).every(([name, value]) => pod.env[name] === value)
+      (pod) => Object.entries(env).every(([name2, value]) => pod.env[name2] === value)
     );
   }
   /** `DELETE .../containers/{name}`, which stops its instance too. */
@@ -21444,9 +21444,9 @@ var Salad = class {
       ...gpu ? { host: hostOf(gpu) } : {}
     };
   }
-  #containers(name) {
+  #containers(name2) {
     const base = `/organizations/${encodeURIComponent(this.#organization)}/projects/${encodeURIComponent(this.#project)}/containers`;
-    return name === void 0 ? base : `${base}/${encodeURIComponent(name)}`;
+    return name2 === void 0 ? base : `${base}/${encodeURIComponent(name2)}`;
   }
   async #request(path, method = "GET", body, absent = []) {
     const response = await this.#fetch(`${API2}${path}`, {
@@ -21468,7 +21468,7 @@ var Salad = class {
     return text2.trim() === "" ? void 0 : JSON.parse(text2);
   }
 };
-function containerGroupRequest(spec, gpu, name) {
+function containerGroupRequest(spec, gpu, name2) {
   const priority = spec.priority ?? "high";
   price(gpu, priority);
   if (spec.diskGb > MAX_DISK_GB) {
@@ -21477,7 +21477,7 @@ function containerGroupRequest(spec, gpu, name) {
     );
   }
   return {
-    name,
+    name: name2,
     display_name: displayName(spec.name),
     container: {
       image: spec.image,
@@ -21524,16 +21524,16 @@ function price(gpu, priority = "high") {
   }
   return listed / 3600;
 }
-function memoryGb(name) {
-  const memory = Number(/\((\d+(?:\.\d+)?)\s*GB\)/i.exec(name)?.[1]);
+function memoryGb(name2) {
+  const memory = Number(/\((\d+(?:\.\d+)?)\s*GB\)/i.exec(name2)?.[1]);
   return memory > 0 ? memory : void 0;
 }
 function within(value, min, max) {
   const floor = typeof min === "number" && min > 0 ? Math.max(value, min) : value;
   return typeof max === "number" && max > 0 ? Math.min(floor, max) : floor;
 }
-function displayName(name) {
-  const shown = name.replace(/[^ ,\-.0-9A-Za-z]/g, "-").slice(0, 63);
+function displayName(name2) {
+  const shown = name2.replace(/[^ ,\-.0-9A-Za-z]/g, "-").slice(0, 63);
   return shown.length >= 2 ? shown : "codeman";
 }
 function command(items) {
@@ -21554,14 +21554,14 @@ function command(items) {
 }
 function environment(env) {
   const kept = {};
-  for (const [name, value] of Object.entries(env)) {
+  for (const [name2, value] of Object.entries(env)) {
     if (value === "") continue;
     if (value.length > 1e3) {
       throw new Error(
-        `Salad takes environment values of 1,000 characters at most; ${name} has ${value.length}.`
+        `Salad takes environment values of 1,000 characters at most; ${name2} has ${value.length}.`
       );
     }
-    kept[name] = value;
+    kept[name2] = value;
   }
   return kept;
 }
@@ -21716,35 +21716,35 @@ var PROVIDERS = {
     secrets: []
   }
 };
-function isPodProvider(name) {
-  return isProviderName(name) && PROVIDERS[name].serves === "pod";
+function isPodProvider(name2) {
+  return isProviderName(name2) && PROVIDERS[name2].serves === "pod";
 }
-function isProviderName(name) {
-  return PROVIDER_NAMES.includes(name);
+function isProviderName(name2) {
+  return PROVIDER_NAMES.includes(name2);
 }
-function isProviderBlock(name) {
-  return PROVIDER_BLOCKS.includes(name);
+function isProviderBlock(name2) {
+  return PROVIDER_BLOCKS.includes(name2);
 }
 function accountOf(provider) {
   return isProviderName(provider) ? PROVIDERS[provider].account : provider;
 }
-function isHourlyAccount(name) {
-  return ACCOUNTS[name]?.hourly ?? false;
+function isHourlyAccount(name2) {
+  return ACCOUNTS[name2]?.hourly ?? false;
 }
-function settingValues(name) {
+function settingValues(name2) {
   const values = Object.values(PROVIDERS).flatMap(
-    (provider) => provider.settings[name]?.values ?? []
+    (provider) => provider.settings[name2]?.values ?? []
   );
   return values.length > 0 ? [...new Set(values)] : void 0;
 }
 function providerProblem(settings, serves = true) {
-  const name = settings.provider;
-  if (!isProviderName(name)) return `Unknown provider \`${name}\`.`;
-  const provider = PROVIDERS[name];
+  const name2 = settings.provider;
+  if (!isProviderName(name2)) return `Unknown provider \`${name2}\`.`;
+  const provider = PROVIDERS[name2];
   for (const setting2 of [...PROVIDER_SETTINGS, ...PROVIDER_BLOCKS]) {
     const accepted = isProviderBlock(setting2) ? provider.blocks?.[setting2] : provider.settings[setting2];
     if (settings[setting2] !== void 0 && !accepted) {
-      return `\`${name}\` does not accept \`${setting2}\`; ${acceptedText(name)}`;
+      return `\`${name2}\` does not accept \`${setting2}\`; ${acceptedText(name2)}`;
     }
   }
   for (const setting2 of PROVIDER_SETTINGS) {
@@ -21754,18 +21754,18 @@ function providerProblem(settings, serves = true) {
     const value = given === void 0 ? void 0 : String(given);
     if (value === void 0) {
       if (spec.required && serves) {
-        return `\`${name}\` needs \`${setting2}\`${spec.example ? `, such as \`${spec.example}\`` : ""}.`;
+        return `\`${name2}\` needs \`${setting2}\`${spec.example ? `, such as \`${spec.example}\`` : ""}.`;
       }
       continue;
     }
     if (spec.list && spec.values) {
       const parsed = listSetting(setting2, value, spec.values);
-      if (!parsed.ok) return `With \`${name}\`, ${parsed.error}`;
+      if (!parsed.ok) return `With \`${name2}\`, ${parsed.error}`;
       continue;
     }
     if (spec.values && !spec.values.includes(value)) {
       const offered = spec.values.map((v) => `\`${v}\``).join(", ");
-      return setting2 === "engine" ? `\`${name}\` does not offer the engine \`${value}\`; it offers ${offered}.` : `With \`${name}\`, \`${setting2}\` must be one of ${offered}, not \`${value}\`.`;
+      return setting2 === "engine" ? `\`${name2}\` does not offer the engine \`${value}\`; it offers ${offered}.` : `With \`${name2}\`, \`${setting2}\` must be one of ${offered}, not \`${value}\`.`;
     }
   }
   const engine = settings.engine ?? provider.settings.engine?.default;
@@ -21773,7 +21773,7 @@ function providerProblem(settings, serves = true) {
     const spec = provider.blocks?.[block2];
     if (!spec || settings[block2] === void 0) continue;
     if (engine !== spec.engine) {
-      return `With \`${name}\`, \`${block2}\` configures the engine \`${spec.engine}\`, not \`${engine}\`.`;
+      return `With \`${name2}\`, \`${block2}\` configures the engine \`${spec.engine}\`, not \`${engine}\`.`;
     }
     try {
       BLOCK_CHECKS[block2](settings[block2] ?? {});
@@ -21785,19 +21785,19 @@ function providerProblem(settings, serves = true) {
   if (provider.blocks?.vllm && engine === "vllm" && !settings.vllm?.["tool-call-parser"]) {
     return TOOL_CALL_PARSER_NEEDED;
   }
-  return modelProblem(name, settings.model, settings.engine);
+  return modelProblem(name2, settings.model, settings.engine);
 }
-function listSetting(name, text2, values) {
+function listSetting(name2, text2, values) {
   const items = text2.replace(/^\[(.*)\]$/, "$1").split(",").map((item) => item.trim());
   const offered = values.map((value) => `\`${value}\``).join(", ");
   if (items.some((item) => !values.includes(item))) {
     return {
       ok: false,
-      error: `\`${name}\` must list some of ${offered}, each once, such as \`[${values.join(", ")}]\`.`
+      error: `\`${name2}\` must list some of ${offered}, each once, such as \`[${values.join(", ")}]\`.`
     };
   }
   if (new Set(items).size !== items.length) {
-    return { ok: false, error: `\`${name}\` lists a value twice: list each of ${offered} once.` };
+    return { ok: false, error: `\`${name2}\` lists a value twice: list each of ${offered} once.` };
   }
   return { ok: true, value: items.join(",") };
 }
@@ -21814,8 +21814,8 @@ function withProviderDefaults(settings) {
   }
   return filled;
 }
-function acceptedText(name) {
-  const { settings, blocks = {} } = PROVIDERS[name];
+function acceptedText(name2) {
+  const { settings, blocks = {} } = PROVIDERS[name2];
   const accepted = [...Object.keys(settings), ...Object.keys(blocks)].map(
     (setting2) => `\`${setting2}\``
   );
@@ -21824,18 +21824,18 @@ function acceptedText(name) {
 function list3(items) {
   return items.length < 2 ? items[0] ?? "" : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
-function modelProblem(name, model, engine) {
-  const provider = PROVIDERS[name];
+function modelProblem(name2, model, engine) {
+  const provider = PROVIDERS[name2];
   if (provider.model === "openrouter") {
-    return isOpenRouterModel(model) ? void 0 : `With \`${name}\`, \`model\` must be an OpenRouter model ID, such as \`provider/model\`, not \`${model}\`.`;
+    return isOpenRouterModel(model) ? void 0 : `With \`${name2}\`, \`model\` must be an OpenRouter model ID, such as \`provider/model\`, not \`${model}\`.`;
   }
   const engineName = engine ?? provider.settings.engine?.default ?? "";
   const served = ENGINES[engineName];
-  if (!served) return `\`${name}\` has no engine \`${engineName}\`.`;
+  if (!served) return `\`${name2}\` has no engine \`${engineName}\`.`;
   if (provider.blocks?.vllm && engineName === "vllm") {
-    return isHuggingFaceId(model) ? void 0 : `With \`${name}\` and the engine \`vllm\`, \`model\` must be a Hugging Face model ID, \`namespace/name\`, such as \`${served.example}\`, not \`${model}\`.`;
+    return isHuggingFaceId(model) ? void 0 : `With \`${name2}\` and the engine \`vllm\`, \`model\` must be a Hugging Face model ID, \`namespace/name\`, such as \`${served.example}\`, not \`${model}\`.`;
   }
-  return served.isModel(model) ? void 0 : `With \`${name}\`, \`model\` must be a model name of the engine \`${engineName}\`, such as \`${served.example}\`, not \`${model}\`.`;
+  return served.isModel(model) ? void 0 : `With \`${name2}\`, \`model\` must be a model name of the engine \`${engineName}\`, such as \`${served.example}\`, not \`${model}\`.`;
 }
 var OPENROUTER_MODEL = /^~?[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:-]*$/i;
 function isOpenRouterModel(text2) {
@@ -21873,6 +21873,7 @@ function endpointId(text2) {
 // src/stages.ts
 var ROUTED_STAGES = ["web", "design", "code", "test", "review"];
 var STAGES = ["plan", "route", ...ROUTED_STAGES];
+var STAGE_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 var ROUTED_STAGE_STATE = {
   web: "researching",
   design: "designing",
@@ -21880,9 +21881,13 @@ var ROUTED_STAGE_STATE = {
   test: "testing",
   review: "reviewing"
 };
-function routedStageOfState(state) {
+function routedStageOfState(state, flow) {
   if (state === "in-progress") return "code";
-  return ROUTED_STAGES.find((stage) => ROUTED_STAGE_STATE[stage] === state);
+  const builtIn = ROUTED_STAGES.find((stage) => ROUTED_STAGE_STATE[stage] === state);
+  if (builtIn) return builtIn;
+  return Object.entries(flow?.stages ?? {}).find(
+    ([name2, stage]) => !isStage(name2) && stage.contract.label === `codeman:${state}`
+  )?.[0];
 }
 function isStage(value) {
   return typeof value === "string" && STAGES.includes(value);
@@ -21890,10 +21895,20 @@ function isStage(value) {
 function isRoutedStage(value) {
   return typeof value === "string" && ROUTED_STAGES.includes(value);
 }
-function stageState(stage) {
+function isWorkStage(stage) {
+  return stage !== "plan" && stage !== "route";
+}
+function stageState(stage, flow) {
   if (stage === "plan") return "planning";
   if (stage === "route") return "routing";
-  return ROUTED_STAGE_STATE[stage];
+  if (isRoutedStage(stage)) return ROUTED_STAGE_STATE[stage];
+  const label2 = flow?.stages?.[stage]?.contract.label ?? `codeman:${stage}`;
+  return label2.slice("codeman:".length);
+}
+function customStates(flow) {
+  return Object.entries(flow?.stages ?? {}).flatMap(
+    ([name2, stage]) => isStage(name2) ? [] : [stage.contract.label.slice("codeman:".length)]
+  );
 }
 
 // src/yaml.ts
@@ -22016,14 +22031,14 @@ var Reader = class {
   #alias(line, text2, anchor) {
     if (anchor) throw new YamlError(line, "an alias cannot have an anchor.");
     const match = ANCHOR.exec(text2);
-    const name = match?.[2];
-    if (!match || !name) throw new YamlError(line, "expected an alias name after `*`.");
+    const name2 = match?.[2];
+    if (!match || !name2) throw new YamlError(line, "expected an alias name after `*`.");
     const rest = text2.slice(match[0].length);
     if (rest !== "" && !rest.startsWith("#")) {
-      throw new YamlError(line, `expected only a comment after \`*${name}\`.`);
+      throw new YamlError(line, `expected only a comment after \`*${name2}\`.`);
     }
-    const node = this.#anchors.get(name);
-    if (!node) throw new YamlError(line, `\`*${name}\` names no anchor before it.`);
+    const node = this.#anchors.get(name2);
+    if (!node) throw new YamlError(line, `\`*${name2}\` names no anchor before it.`);
     return node;
   }
   /** The `- item` lines at `indent`. An item is a scalar, an alias, or a mapping on its line. */
@@ -22341,57 +22356,57 @@ var LANGUAGE_TAG = /^[a-z]{2,3}(-[a-z0-9]{2,8}){0,3}$/i;
 function isLanguageTag(text2) {
   return LANGUAGE_TAG.test(text2);
 }
-function settingKind(name) {
-  if (name === "model" || name === "language" || name === "gpu" || name === "endpoint") {
-    return name;
+function settingKind(name2) {
+  if (name2 === "model" || name2 === "language" || name2 === "gpu" || name2 === "endpoint") {
+    return name2;
   }
-  if (CHOICES[name]) return "choice";
-  if (name === "hosts") return "list";
-  return name === "task-budget" || name === "monthly-budget" || name === "organization-monthly-budget" ? "number" : "integer";
+  if (CHOICES[name2]) return "choice";
+  if (name2 === "hosts") return "list";
+  return name2 === "task-budget" || name2 === "monthly-budget" || name2 === "organization-monthly-budget" ? "number" : "integer";
 }
-function isSettingName(name) {
-  return NAMES.includes(name);
+function isSettingName(name2) {
+  return NAMES.includes(name2);
 }
-function parseSetting(name, text2) {
-  if (isBlockName(name)) return { ok: false, error: BLOCKS[name].error };
-  if (name === "model") {
+function parseSetting(name2, text2) {
+  if (isBlockName(name2)) return { ok: false, error: BLOCKS[name2].error };
+  if (name2 === "model") {
     return isModelName(text2) ? { ok: true, value: text2 } : {
       ok: false,
-      error: `\`${name}\` must be a model ID, such as \`provider/model\` on OpenRouter.`
+      error: `\`${name2}\` must be a model ID, such as \`provider/model\` on OpenRouter.`
     };
   }
-  const choices = CHOICES[name];
+  const choices = CHOICES[name2];
   if (choices) {
     return choices.includes(text2) ? { ok: true, value: text2 } : {
       ok: false,
-      error: `\`${name}\` must be one of ${choices.map((c) => `\`${c}\``).join(", ")}.`
+      error: `\`${name2}\` must be one of ${choices.map((c) => `\`${c}\``).join(", ")}.`
     };
   }
-  if (name === "gpu") {
-    return GPU_TYPE.test(text2) ? { ok: true, value: text2 } : { ok: false, error: `\`${name}\` must be a GPU type, such as \`NVIDIA RTX A6000\`.` };
+  if (name2 === "gpu") {
+    return GPU_TYPE.test(text2) ? { ok: true, value: text2 } : { ok: false, error: `\`${name2}\` must be a GPU type, such as \`NVIDIA RTX A6000\`.` };
   }
-  if (name === "endpoint") return endpointId(text2);
-  if (name === "hosts") return listSetting(name, text2, settingValues(name) ?? []);
-  if (name === "language") {
+  if (name2 === "endpoint") return endpointId(text2);
+  if (name2 === "hosts") return listSetting(name2, text2, settingValues(name2) ?? []);
+  if (name2 === "language") {
     return text2 === "auto" || isLanguageTag(text2) ? { ok: true, value: text2 } : {
       ok: false,
-      error: `\`${name}\` must be \`auto\` or a language tag, such as \`pt-BR\`.`
+      error: `\`${name2}\` must be \`auto\` or a language tag, such as \`pt-BR\`.`
     };
   }
   const value = Number(text2);
-  const integer = settingKind(name) === "integer";
-  const zero2 = ZERO_MEANS[name];
+  const integer = settingKind(name2) === "integer";
+  const zero2 = ZERO_MEANS[name2];
   if (zero2 && text2 !== "" && value === 0) return { ok: true, value };
   if (text2 === "" || !Number.isFinite(value) || value <= 0 || integer && !Number.isInteger(value)) {
     return {
       ok: false,
-      error: `\`${name}\` must be a positive ${integer ? "whole number" : "number"}.`
+      error: `\`${name2}\` must be a positive ${integer ? "whole number" : "number"}.`
     };
   }
-  const bounds = LIMIT_BOUNDS[name];
+  const bounds = LIMIT_BOUNDS[name2];
   if (bounds && (value < bounds.min || value > bounds.max)) {
     const off = zero2 ? `0, which ${zero2}, or ` : "";
-    return { ok: false, error: `\`${name}\` must be ${off}from ${bounds.min} to ${bounds.max}.` };
+    return { ok: false, error: `\`${name2}\` must be ${off}from ${bounds.min} to ${bounds.max}.` };
   }
   return { ok: true, value };
 }
@@ -22425,12 +22440,12 @@ var BLOCKS = {
     check: vllmSetting
   }
 };
-function isBlockName(name) {
-  return PROVIDER_BLOCKS.includes(name);
+function isBlockName(name2) {
+  return PROVIDER_BLOCKS.includes(name2);
 }
-function renamedSetting(name, value) {
-  const now = (text2) => `\`${name}\` is now ${text2}.`;
-  switch (name) {
+function renamedSetting(name2, value) {
+  const now = (text2) => `\`${name2}\` is now ${text2}.`;
+  switch (name2) {
     case "inference":
       if (value === "openrouter") return now("`provider`: write `provider: openrouter`");
       return now(
@@ -22458,8 +22473,8 @@ function renamedSetting(name, value) {
   }
 }
 var CONDITION_NAMES = ["stages", "tasks", "min-tasks", "max-tasks"];
-function isConditionName(name) {
-  return CONDITION_NAMES.includes(name);
+function isConditionName(name2) {
+  return CONDITION_NAMES.includes(name2);
 }
 var WARM_PODS = ["first", "in-order"];
 var PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -22493,9 +22508,9 @@ function warmPods(entry2) {
   const found = WARM_PODS.find((one) => one === text2);
   return found ? { ok: true, value: found } : { ok: false, line, error: "`warm-pods` must be `first` or `in-order`." };
 }
-function block(entry2, name) {
+function block(entry2, name2) {
   const { line, value } = entry2;
-  const { error: error3, check } = BLOCKS[name];
+  const { error: error3, check } = BLOCKS[name2];
   if (value.kind !== "map") return { ok: false, line, error: error3 };
   const settings = {};
   for (const { key, line: keyLine, value: keyValue } of value.entries) {
@@ -22503,7 +22518,7 @@ function block(entry2, name) {
       return {
         ok: false,
         line: keyLine,
-        error: `the value of \`${name}\`'s \`${key}\` is not a plain value.`
+        error: `the value of \`${name2}\`'s \`${key}\` is not a plain value.`
       };
     }
     const checked2 = check(key, keyValue.text);
@@ -22513,43 +22528,43 @@ function block(entry2, name) {
   return { ok: true, value: settings };
 }
 function setting(entry2, what) {
-  const { key: name, line, value } = entry2;
+  const { key: name2, line, value } = entry2;
   const text2 = value.kind === "scalar" ? value.text : void 0;
-  const renamed = renamedSetting(name, text2);
+  const renamed = renamedSetting(name2, text2);
   if (renamed) return { ok: false, line, error: renamed };
-  const misplaced = misplacedCondition(name, what, text2);
+  const misplaced = misplacedCondition(name2, what, text2);
   if (misplaced) return { ok: false, line, error: misplaced };
-  if (!isSettingName(name)) return { ok: false, line, error: `unknown setting \`${name}\`.` };
+  if (!isSettingName(name2)) return { ok: false, line, error: `unknown setting \`${name2}\`.` };
   const allowed = [...PROFILE_SETTINGS, ...PROFILE_RUNS];
-  if (what === "profile" && !allowed.includes(name)) {
+  if (what === "profile" && !allowed.includes(name2)) {
     return {
       ok: false,
       line,
-      error: `a profile cannot set \`${name}\`; it sets only ${allowed.map((n) => `\`${n}\``).join(", ")}.`
+      error: `a profile cannot set \`${name2}\`; it sets only ${allowed.map((n) => `\`${n}\``).join(", ")}.`
     };
   }
-  const items = value.kind === "list" && settingKind(name) === "list" ? value.items : void 0;
+  const items = value.kind === "list" && settingKind(name2) === "list" ? value.items : void 0;
   const listed = items?.flatMap((item) => item.kind === "scalar" ? [item.text] : []);
   if (items && listed?.length === items.length) {
-    const parsed2 = parseSetting(name, listed.join(","));
+    const parsed2 = parseSetting(name2, listed.join(","));
     return parsed2.ok ? parsed2 : { ok: false, line, error: parsed2.error };
   }
   if (value.kind !== "scalar") {
-    return { ok: false, line, error: `the value of \`${name}\` is not a plain value.` };
+    return { ok: false, line, error: `the value of \`${name2}\` is not a plain value.` };
   }
-  const parsed = parseSetting(name, value.text);
+  const parsed = parseSetting(name2, value.text);
   return parsed.ok ? parsed : { ok: false, line, error: parsed.error };
 }
-function misplacedCondition(name, what, value) {
+function misplacedCondition(name2, what, value) {
   const count3 = value !== void 0 && /^[1-9][0-9]*$/.test(value) ? value : "N";
-  if (name === "when") {
+  if (name2 === "when") {
     return what === "profile" ? "`when` is gone: write the profile's conditions (`stages`, `tasks`, `min-tasks`, `max-tasks`) directly in the profile, beside its `name`." : "`when` is gone, and conditions belong to profiles: write them in a profile, under `profiles`, beside its `name`. The top-level settings apply when no profile does.";
   }
-  if (name === "parallel-tasks") {
+  if (name2 === "parallel-tasks") {
     return what === "profile" ? `\`parallel-tasks\` is no longer a condition: write \`min-tasks: ${count3}\` for at least ${count3} tasks in the run, or \`tasks: ${count3}\` for exactly ${count3}.` : `\`parallel-tasks\` is no longer a setting: a run takes as many tasks as its profiles' \`tasks\`, \`min-tasks\` and \`max-tasks\` allow, and one at a time when none sets them. For up to ${count3} tasks at once, write \`max-tasks: ${count3}\` in a profile.`;
   }
-  if (what === "setting" && isConditionName(name)) {
-    return `\`${name}\` is a profile's condition: write it in a profile, under \`profiles\`. The top-level settings apply when no profile does.`;
+  if (what === "setting" && isConditionName(name2)) {
+    return `\`${name2}\` is a profile's condition: write it in a profile, under \`profiles\`. The top-level settings apply when no profile does.`;
   }
   return void 0;
 }
@@ -22622,17 +22637,17 @@ function profile(node) {
   }
   return { ok: true, value: result2 };
 }
-function condition(entry2, name) {
+function condition(entry2, name2) {
   const { line, value } = entry2;
-  if (name === "stages") {
+  if (name2 === "stages") {
     const names = value.kind === "list" ? value.items : [];
     const stages = names.flatMap((item) => item.kind === "scalar" ? [item.text] : []);
-    const valid = stages.length === names.length && stages.every(isStage);
+    const valid = stages.length === names.length && stages.every((stage) => STAGE_NAME.test(stage));
     if (names.length === 0 || !valid) {
       return {
         ok: false,
         line,
-        error: `\`stages\` must list some of the stages ${STAGES.map((stage) => `\`${stage}\``).join(", ")}, such as \`[plan, route]\`.`
+        error: `\`stages\` must list stages by name, Codeman's ${STAGES.map((stage) => `\`${stage}\``).join(", ")} or the pipeline's own, such as \`[plan, route]\`.`
       };
     }
     return { ok: true, value: stages };
@@ -22642,7 +22657,7 @@ function condition(entry2, name) {
     return {
       ok: false,
       line,
-      error: `\`${name}\` must be a whole number from 1 to ${MAX_TASKS}: the tasks of a batch, which run at once with the same settings.`
+      error: `\`${name2}\` must be a whole number from 1 to ${MAX_TASKS}: the tasks of a batch, which run at once with the same settings.`
     };
   }
   return { ok: true, value: count3 };
@@ -22669,8 +22684,8 @@ function resolveLayers(layers) {
   if (topError) return { ok: false, error: topError };
   const profiled = [];
   for (const profile2 of list4) {
-    const name = `Profile \`${profile2.name}\``;
-    const served = serving([{ name, source: name, settings: profile2.settings }], {
+    const name2 = `Profile \`${profile2.name}\``;
+    const served = serving([{ name: name2, source: name2, settings: profile2.settings }], {
       source: "the top level",
       settings: top
     });
@@ -22683,11 +22698,11 @@ function resolveLayers(layers) {
     if (settings.model === void 0) {
       return {
         ok: false,
-        error: `${name} has no \`model\`, and the top-level settings have none to inherit: set one in the profile.`
+        error: `${name2} has no \`model\`, and the top-level settings have none to inherit: set one in the profile.`
       };
     }
     const error3 = settingsProblem(settings);
-    if (error3) return { ok: false, error: `${name}: ${error3}` };
+    if (error3) return { ok: false, error: `${name2}: ${error3}` };
     profiled.push({ profile: profile2, settings });
   }
   const forTask = pick(own, PROFILE_SETTINGS);
@@ -22703,11 +22718,11 @@ function resolveLayers(layers) {
   const providers = [top, ...profiled.map(({ settings }) => settings)].map(
     (settings) => settings.provider ?? DEFAULTS.provider
   );
-  for (const name of PROVIDER_SETTINGS) {
-    if (forTask[name] !== void 0 && !providers.some((p) => PROVIDERS[p].settings[name])) {
+  for (const name2 of PROVIDER_SETTINGS) {
+    if (forTask[name2] !== void 0 && !providers.some((p) => PROVIDERS[p].settings[name2])) {
       return {
         ok: false,
-        error: `No provider of the settings accepts \`${name}\`: they name ${[...new Set(providers)].map((p) => `\`${p}\``).join(", ")}.`
+        error: `No provider of the settings accepts \`${name2}\`: they name ${[...new Set(providers)].map((p) => `\`${p}\``).join(", ")}.`
       };
     }
   }
@@ -22734,7 +22749,7 @@ function resolveRun(layers, run2, chosen) {
   const accepted = PROVIDERS[base.provider ?? DEFAULTS.provider].settings;
   const taskServing = Object.fromEntries(
     Object.entries(forTask).filter(
-      ([name]) => name === "model" ? base.provider === top.provider : name in accepted
+      ([name2]) => name2 === "model" ? base.provider === top.provider : name2 in accepted
     )
   );
   const settings = withProviderDefaults({ model: "", ...base, ...taskServing });
@@ -22772,7 +22787,7 @@ function mostTasks(layers, profile2) {
   const cap = tasksPerRun(layers);
   if (profile2 === void 0) return cap;
   const list4 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
-  const { tasks, "max-tasks": max } = list4.find(({ name }) => name === profile2)?.conditions ?? {};
+  const { tasks, "max-tasks": max } = list4.find(({ name: name2 }) => name2 === profile2)?.conditions ?? {};
   return tasks ?? max ?? cap;
 }
 function servedCounts(layers, stage) {
@@ -22819,21 +22834,21 @@ function batchKey(settings, profile2, parallel) {
   };
   return createHash2("sha256").update(JSON.stringify(serving2)).digest("hex").slice(0, 16);
 }
-function nonDefault(settings, name) {
-  const value = settings[name];
-  const spec = PROVIDERS[settings.provider]?.settings[name];
-  return value === void 0 || value === spec?.default ? {} : { [name]: value };
+function nonDefault(settings, name2) {
+  const value = settings[name2];
+  const spec = PROVIDERS[settings.provider]?.settings[name2];
+  return value === void 0 || value === spec?.default ? {} : { [name2]: value };
 }
 function serving(layers, base) {
   let result2 = pick(base.settings, PROFILE_SETTINGS);
   let from = base.source;
-  for (const { name, source, settings } of [...layers].reverse()) {
+  for (const { name: name2, source, settings } of [...layers].reverse()) {
     const { provider } = settings;
     if (provider !== void 0 && provider !== result2.provider) {
       if (result2.model !== void 0 && settings.model === void 0) {
         return {
           ok: false,
-          error: `${name} names \`${provider}\`, but inherits \`${result2.provider}\` from ${from}, so it must set its own \`model\`, one for \`${provider}\`.`
+          error: `${name2} names \`${provider}\`, but inherits \`${result2.provider}\` from ${from}, so it must set its own \`model\`, one for \`${provider}\`.`
         };
       }
       result2 = omit(result2, PROVIDER_KEYS);
@@ -22865,29 +22880,29 @@ function layerSource(index2) {
 function merge(layers, defaults2 = DEFAULTS) {
   const merged = { ...defaults2 };
   for (const layer of [...layers].reverse()) {
-    for (const [name, value] of Object.entries(layer)) {
-      if (value !== void 0) Object.assign(merged, { [name]: value });
+    for (const [name2, value] of Object.entries(layer)) {
+      if (value !== void 0) Object.assign(merged, { [name2]: value });
     }
   }
   return merged;
 }
 function pick(layer, names) {
   return Object.fromEntries(
-    Object.entries(layer).filter(([name, value]) => value !== void 0 && names.includes(name))
+    Object.entries(layer).filter(([name2, value]) => value !== void 0 && names.includes(name2))
   );
 }
 function omit(layer, names) {
-  return Object.fromEntries(Object.entries(layer).filter(([name]) => !names.includes(name)));
+  return Object.fromEntries(Object.entries(layer).filter(([name2]) => !names.includes(name2)));
 }
 function settingSources(layers) {
   const named2 = /* @__PURE__ */ new Set();
   const show = (value) => Array.isArray(value) ? `[${value.map((item) => typeof item === "string" ? item : item.name).join(", ")}]` : typeof value === "object" && value !== null ? `{${Object.entries(value).map(([key, text2]) => `${key}: ${text2}`).join(", ")}}` : String(value);
   return layers.flatMap((layer, index2) => {
     const values = Object.entries(layer).filter(
-      ([name, value]) => value !== void 0 && !named2.has(name)
+      ([name2, value]) => value !== void 0 && !named2.has(name2)
     );
     if (values.length === 0) return [];
-    for (const [name] of values) named2.add(name);
+    for (const [name2] of values) named2.add(name2);
     const source = LAYER_SOURCES[index2] ?? `layer ${index2 + 1}`;
     return [`Settings from ${source}: ${values.map(([n, v]) => `${n}=${show(v)}`).join(", ")}.`];
   });
@@ -22961,8 +22976,8 @@ function missingAttachmentsOf(manifest) {
   if (!Array.isArray(listed)) return [];
   return listed.filter((item) => {
     if (typeof item !== "object" || item === null) return false;
-    const { name, url, problem: problem2 } = item;
-    return typeof name === "string" && typeof url === "string" && typeof problem2 === "object" && problem2 !== null && PROBLEM_KINDS.includes(problem2.kind) && (problem2.kind !== "refused" || problem2.reference === void 0 || typeof problem2.reference === "string" && problem2.reference.startsWith("https://"));
+    const { name: name2, url, problem: problem2 } = item;
+    return typeof name2 === "string" && typeof url === "string" && typeof problem2 === "object" && problem2 !== null && PROBLEM_KINDS.includes(problem2.kind) && (problem2.kind !== "refused" || problem2.reference === void 0 || typeof problem2.reference === "string" && problem2.reference.startsWith("https://"));
   });
 }
 
@@ -23074,7 +23089,7 @@ function webFileProblem(path, text2, toolExists) {
   const fields = frontMatter(text2);
   if (!fields) return "it has no front matter of `key: value` lines";
   const allowed = tool ? TOOL_FIELDS : PAGE_FIELDS;
-  const unknown = [...fields.keys()].filter((name) => !allowed.has(name));
+  const unknown = [...fields.keys()].filter((name2) => !allowed.has(name2));
   if (unknown.length > 0) return `unknown front matter fields: ${unknown.join(", ")}`;
   const title = fields.get("title");
   if (!title) return "title is missing";
@@ -23249,7 +23264,7 @@ function unprotected(rules, workflows) {
   const ignored = ignoredPaths(rules, probes);
   return probes.filter((probe) => !ignored.has(probe));
 }
-function stagePolicy(task, stage, workflows) {
+function stagePolicy(task, stage, workflows, changes = { kind: "all" }) {
   return {
     ignore: task.ignore,
     workflows,
@@ -23257,15 +23272,29 @@ function stagePolicy(task, stage, workflows) {
     maxFileBytes: task.settings["max-file-bytes"],
     planPath: task.planPath,
     webDocs: stage === "web" ? "only" : "never",
-    setupAction: task.setupAction
+    setupAction: task.setupAction,
+    ...changes.kind === "only" ? { only: { stage, layers: changes.layers } } : {},
+    ...changes.kind === "none" ? { nothing: { stage } } : {}
   };
+}
+function outsideStage(policy, changes) {
+  const outside = /* @__PURE__ */ new Set();
+  if (!policy.only) return outside;
+  const paths = changes.map((change) => change.path).filter((path) => path !== policy.planPath && hardRule(path) === void 0);
+  for (const layer of policy.only.layers) {
+    const allowed = ignoredPaths(`${layer.join("\n")}
+`, paths);
+    for (const path of paths) if (!allowed.has(path)) outside.add(path);
+  }
+  return outside;
 }
 function checkChanges(manifest, policy) {
   if (!isManifest(manifest)) return { ok: false, error: "The agent's manifest is malformed." };
   const dropped = [];
   const candidates = [];
+  const outside = outsideStage(policy, manifest.changes);
   for (const change of manifest.changes) {
-    const reason = hardRule(change.path) ?? setupRule(change.path, policy.setupAction) ?? webRule(change.path, policy);
+    const reason = hardRule(change.path) ?? setupRule(change.path, policy.setupAction) ?? webRule(change.path, policy) ?? (policy.nothing ? { kind: "stage-changes-nothing", stage: policy.nothing.stage } : void 0) ?? (outside.has(change.path) && policy.only ? { kind: "stage-only", stage: policy.only.stage } : void 0);
     if (reason) dropped.push({ path: change.path, reason });
     else candidates.push(change);
   }
@@ -23293,10 +23322,10 @@ function checkChanges(manifest, policy) {
 }
 
 // src/steps/common.ts
-function positiveNumber(runtime2, name) {
-  const value = Number(runtime2.input(name, { required: true }));
+function positiveNumber(runtime2, name2) {
+  const value = Number(runtime2.input(name2, { required: true }));
   if (!Number.isFinite(value) || value <= 0)
-    throw new Error(`Input ${name} must be a positive number.`);
+    throw new Error(`Input ${name2} must be a positive number.`);
   return value;
 }
 function workdir(runtime2) {
@@ -23663,8 +23692,8 @@ async function runCost(router, hash, used, wait = sleep2) {
 }
 async function taskCosts(router, hash, repository, log) {
   try {
-    const { name } = await router.key(hash);
-    const prefix = name.slice(0, name.lastIndexOf("/") + 1);
+    const { name: name2 } = await router.key(hash);
+    const prefix = name2.slice(0, name2.lastIndexOf("/") + 1);
     if (!prefix.startsWith(keyPrefix(repository)) || prefix === keyPrefix(repository)) {
       throw new Error("the key's name is not a task key's.");
     }
@@ -24303,7 +24332,7 @@ function group(query, records, aliasRecords) {
     const names = new Set(members.flatMap((m) => [m.id, ...m.aliases ?? []]));
     names.delete(head.id);
     let severity = strongest(members.map(severityOf));
-    const outside = [...names].filter((name) => !members.some((m) => m.id === name));
+    const outside = [...names].filter((name2) => !members.some((m) => m.id === name2));
     if (severity.severity === "unknown" && outside.length > 0) {
       const fromAliases = strongest(
         outside.flatMap((alias) => {
@@ -24423,8 +24452,8 @@ function cvss3(vector) {
   const exploitability = 8.22 * av * ac * pr * ui;
   return roundUp(Math.min((changed ? 1.08 : 1) * (impact + exploitability), 10));
 }
-function pypiName(name) {
-  return name.toLowerCase().replace(/[-_.]+/g, "-");
+function pypiName(name2) {
+  return name2.toLowerCase().replace(/[-_.]+/g, "-");
 }
 function samePackage(affected, pkg) {
   if (affected.ecosystem !== pkg.ecosystem || typeof affected.name !== "string") return false;
@@ -24562,7 +24591,7 @@ async function resolvePod(engine, image, releases, now, log) {
     node: { url: node.url, sha256: node.sha256 },
     gateway: { url: gateway.url, sha256: gateway.sha256 }
   };
-  const found = (name) => check.artifacts.find((one) => one.name === name);
+  const found = (name2) => check.artifacts.find((one) => one.name === name2);
   return {
     artifacts: bootstrap,
     check,
@@ -24650,7 +24679,7 @@ function floorContext(modelContext) {
 function kvBytesPerToken(info2, kvCacheType) {
   const architecture = info2["general.architecture"];
   if (typeof architecture !== "string") return void 0;
-  const field = (name) => info2[`${architecture}.${name}`];
+  const field = (name2) => info2[`${architecture}.${name2}`];
   const number3 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
   const numbers = (value) => Array.isArray(value) && value.every((item) => typeof item === "number" && item >= 0) ? value : void 0;
   if (field("attention.sliding_window") !== void 0) return void 0;
@@ -25737,8 +25766,8 @@ var MANIFEST = "application/vnd.docker.distribution.manifest.v2+json";
 var MODEL_LAYER = "application/vnd.ollama.image.model";
 var PROJECTOR_LAYER = "application/vnd.ollama.image.projector";
 var HEADER_BYTES = 256 * 1024;
-function registryName(name) {
-  let rest = name;
+function registryName(name2) {
+  let rest = name2;
   let tag = "latest";
   if (rest.lastIndexOf(":") > rest.lastIndexOf("/")) {
     tag = rest.slice(rest.lastIndexOf(":") + 1);
@@ -25756,11 +25785,11 @@ var OllamaRegistry = class {
   constructor(fetchFn = fetch) {
     this.#fetch = fetchFn;
   }
-  async model(name) {
-    const parsed = registryName(name.toLowerCase());
-    if (!parsed) return { unknown: `\`${name}\` is not a model name Ollama's registry knows.` };
+  async model(name2) {
+    const parsed = registryName(name2.toLowerCase());
+    if (!parsed) return { unknown: `\`${name2}\` is not a model name Ollama's registry knows.` };
     if (parsed.host !== OLLAMA_REGISTRY) {
-      return { unknown: `\`${name}\` is on ${parsed.host}, not on Ollama's registry.` };
+      return { unknown: `\`${name2}\` is on ${parsed.host}, not on Ollama's registry.` };
     }
     const base = `https://${OLLAMA_REGISTRY}/v2/${encodeURIComponent(parsed.namespace)}/${encodeURIComponent(parsed.model)}`;
     try {
@@ -26015,8 +26044,8 @@ function formBatches(candidates, options) {
 
 // src/claims.ts
 function claimPath(repository, number3) {
-  const name = repository.toLowerCase();
-  return LAYOUT.claim(name.slice(0, name.indexOf("/")), `${name}#${number3}`);
+  const name2 = repository.toLowerCase();
+  return LAYOUT.claim(name2.slice(0, name2.indexOf("/")), `${name2}#${number3}`);
 }
 function claimFields(claim) {
   return {
@@ -26063,10 +26092,10 @@ function parseLeg(text2) {
   }
 }
 function claimsQuery(repository) {
-  const name = repository.toLowerCase();
+  const name2 = repository.toLowerCase();
   return {
-    path: LAYOUT.claims(name.slice(0, name.indexOf("/"))),
-    query: { where: [{ field: "repository", op: "==", value: name }] }
+    path: LAYOUT.claims(name2.slice(0, name2.indexOf("/"))),
+    query: { where: [{ field: "repository", op: "==", value: name2 }] }
   };
 }
 async function readClaims(reader, repository) {
@@ -26953,7 +26982,7 @@ function vllmValues(settings) {
   return Object.entries(settings.vllm ?? {}).map(([key, value]) => `${key}=${value}`);
 }
 function ollamaVariables(settings) {
-  return Object.entries(settings.ollama ?? {}).map(([name, value]) => `${name}=${value}`);
+  return Object.entries(settings.ollama ?? {}).map(([name2, value]) => `${name2}=${value}`);
 }
 function quotedVariables(settings) {
   return ollamaVariables(settings).map((variable) => `\`${variable}\``).join(", ");
@@ -27921,7 +27950,7 @@ var PodInference = class {
     if (!own || fit.source !== "search" || !fit.digest) return;
     const variables = Object.fromEntries(
       Object.entries(this.#settings.ollama ?? {}).filter(
-        ([name]) => name !== "OLLAMA_CONTEXT_LENGTH"
+        ([name2]) => name2 !== "OLLAMA_CONTEXT_LENGTH"
       )
     );
     const { image, gpuType } = this.#settings;
@@ -27972,7 +28001,7 @@ function quotedValues(settings) {
 function sameVariables(reported, requested) {
   if (typeof reported !== "object" || reported === null) return false;
   const names = Object.keys(requested);
-  return Object.keys(reported).length === names.length && names.every((name) => reported[name] === requested[name]);
+  return Object.keys(reported).length === names.length && names.every((name2) => reported[name2] === requested[name2]);
 }
 function sweepChange(pod, context3) {
   const { now, status: status2 } = context3;
@@ -28243,8 +28272,8 @@ function spansInOrder(value) {
   }
   return true;
 }
-function displayName2(name) {
-  return `${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+function displayName2(name2) {
+  return `${name2.charAt(0).toUpperCase()}${name2.slice(1)}`;
 }
 
 // src/inference/index.ts
@@ -28318,7 +28347,7 @@ function parseInferenceChoice(text2) {
   }
   const choice = JSON.parse(text2);
   const amount3 = (value) => typeof value === "number" && Number.isFinite(value);
-  const budgeted = isProviderName(choice.provider) && Array.isArray(choice.accounts) && choice.accounts.every((name) => typeof name === "string" && name !== "") && amount3(choice.recorded?.spent) && (choice.profile === void 0 || typeof choice.profile === "string") && (choice.pool === void 0 || validPool(choice.pool)) && (choice.concurrency === void 0 || validConcurrency(choice.concurrency));
+  const budgeted = isProviderName(choice.provider) && Array.isArray(choice.accounts) && choice.accounts.every((name2) => typeof name2 === "string" && name2 !== "") && amount3(choice.recorded?.spent) && (choice.profile === void 0 || typeof choice.profile === "string") && (choice.pool === void 0 || validPool(choice.pool)) && (choice.concurrency === void 0 || validConcurrency(choice.concurrency));
   if (!budgeted) throw new Error("The inference input is not a valid choice.");
   if (choice.provider === "openrouter") return choice;
   const valid = typeof choice.model === "string" && ENGINES[choice.engine] !== void 0 && Array.isArray(choice.pods) && (onPod(choice) ? typeof choice.gpu === "string" : typeof choice.endpoint === "string");
@@ -28429,14 +28458,14 @@ function openRouterProvider(runtime2, managementKey) {
   );
 }
 function providerAccounts(runtime2) {
-  const credential = (name) => {
-    const found = ACCOUNTS[name];
-    if (!found) throw new Error(`Unknown account "${name}".`);
+  const credential = (name2) => {
+    const found = ACCOUNTS[name2];
+    if (!found) throw new Error(`Unknown account "${name2}".`);
     return { ...found, key: runtime2.input(found.input) };
   };
   return {
-    missing: (name) => {
-      const { key, secret, variables = [] } = credential(name);
+    missing: (name2) => {
+      const { key, secret, variables = [] } = credential(name2);
       if (key === "") return secret;
       return variables.find(({ input }) => runtime2.input(input).trim() === "")?.variable;
     },
@@ -28444,9 +28473,9 @@ function providerAccounts(runtime2) {
       const { key } = credential("openrouter");
       return key === "" ? void 0 : openRouterProvider(runtime2, key).taskCosts(task);
     },
-    billedHours: async (name, start2, end) => {
-      const gpu = isHourlyAccount(name) ? gpuProvider(name, { key: credential(name).key }) : void 0;
-      if (!gpu?.billedHours) throw new Error(`${name} has no hourly billing.`);
+    billedHours: async (name2, start2, end) => {
+      const gpu = isHourlyAccount(name2) ? gpuProvider(name2, { key: credential(name2).key }) : void 0;
+      if (!gpu?.billedHours) throw new Error(`${name2} has no hourly billing.`);
       return gpu.billedHours(start2, end);
     }
   };
@@ -28753,14 +28782,14 @@ var Ledger = class {
    */
   close(run2, usage, agentJob2) {
     const figures = {};
-    for (const [name, value] of Object.entries({
+    for (const [name2, value] of Object.entries({
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
       requests: usage.requests,
       maxInputTokens: usage.maxInputTokens,
       tokensPerSecond: usage.tokensPerSecond
     })) {
-      if (value !== void 0) figures[name] = value;
+      if (value !== void 0) figures[name2] = value;
     }
     const podCost2 = usage.pod === void 0 ? void 0 : usage.podCosts?.[usage.pod];
     this.#update(run2, {
@@ -29250,7 +29279,7 @@ var GitHubAttachments = class {
     if (!ref?.asset) return failed("failed", "not a link to a release asset");
     const release2 = await this.#release(ref, signal);
     if (!release2.ok) return failed(release2.problem, release2.detail);
-    const asset = release2.assets.find(({ name }) => name === ref.asset);
+    const asset = release2.assets.find(({ name: name2 }) => name2 === ref.asset);
     if (!asset) {
       return failed("refused", `the release ${release2.tag} has no asset named ${ref.asset}`);
     }
@@ -29406,8 +29435,8 @@ function attachmentLink(url) {
     return { kind: "attachment", url, id: asset[1].toLowerCase() };
   }
   if (parsed.hostname.endsWith("user-images.githubusercontent.com")) {
-    const name = parsed.pathname.split("/").pop() ?? "";
-    return name ? { kind: "attachment", url, id: name, name: decoded(name) } : void 0;
+    const name2 = parsed.pathname.split("/").pop() ?? "";
+    return name2 ? { kind: "attachment", url, id: name2, name: decoded(name2) } : void 0;
   }
   return void 0;
 }
@@ -29718,33 +29747,33 @@ function getUserAgent() {
 }
 
 // node_modules/before-after-hook/lib/register.js
-function register(state, name, method, options) {
+function register(state, name2, method, options) {
   if (typeof method !== "function") {
     throw new Error("method for before hook must be a function");
   }
   if (!options) {
     options = {};
   }
-  if (Array.isArray(name)) {
-    return name.reverse().reduce((callback, name2) => {
-      return register.bind(null, state, name2, callback, options);
+  if (Array.isArray(name2)) {
+    return name2.reverse().reduce((callback, name3) => {
+      return register.bind(null, state, name3, callback, options);
     }, method)();
   }
   return Promise.resolve().then(() => {
-    if (!state.registry[name]) {
+    if (!state.registry[name2]) {
       return method(options);
     }
-    return state.registry[name].reduce((method2, registered2) => {
+    return state.registry[name2].reduce((method2, registered2) => {
       return registered2.hook.bind(null, method2, options);
     }, method)();
   });
 }
 
 // node_modules/before-after-hook/lib/add.js
-function addHook(state, kind, name, hook2) {
+function addHook(state, kind, name2, hook2) {
   const orig = hook2;
-  if (!state.registry[name]) {
-    state.registry[name] = [];
+  if (!state.registry[name2]) {
+    state.registry[name2] = [];
   }
   if (kind === "before") {
     hook2 = (method, options) => {
@@ -29769,38 +29798,38 @@ function addHook(state, kind, name, hook2) {
       });
     };
   }
-  state.registry[name].push({
+  state.registry[name2].push({
     hook: hook2,
     orig
   });
 }
 
 // node_modules/before-after-hook/lib/remove.js
-function removeHook(state, name, method) {
-  if (!state.registry[name]) {
+function removeHook(state, name2, method) {
+  if (!state.registry[name2]) {
     return;
   }
-  const index2 = state.registry[name].map((registered2) => {
+  const index2 = state.registry[name2].map((registered2) => {
     return registered2.orig;
   }).indexOf(method);
   if (index2 === -1) {
     return;
   }
-  state.registry[name].splice(index2, 1);
+  state.registry[name2].splice(index2, 1);
 }
 
 // node_modules/before-after-hook/index.js
 var bind = Function.bind;
 var bindable = bind.bind(bind);
-function bindApi(hook2, state, name) {
+function bindApi(hook2, state, name2) {
   const removeHookRef = bindable(removeHook, null).apply(
     null,
-    name ? [state, name] : [state]
+    name2 ? [state, name2] : [state]
   );
   hook2.api = { remove: removeHookRef };
   hook2.remove = removeHookRef;
   ["before", "error", "after", "wrap"].forEach((kind) => {
-    const args = name ? [state, kind, name] : [state, kind];
+    const args = name2 ? [state, kind, name2] : [state, kind];
     hook2[kind] = hook2.api[kind] = bindable(addHook, null).apply(null, args);
   });
 }
@@ -29901,11 +29930,11 @@ function addQueryParameters(url, parameters) {
   if (names.length === 0) {
     return url;
   }
-  return url + separator + names.map((name) => {
-    if (name === "q") {
+  return url + separator + names.map((name2) => {
+    if (name2 === "q") {
       return "q=" + parameters.q.split("+").map(encodeURIComponent).join("+");
     }
-    return `${name}=${encodeURIComponent(parameters[name])}`;
+    return `${name2}=${encodeURIComponent(parameters[name2])}`;
   }).join("&");
 }
 var urlVariableRegex = /\{[^{}}]+\}/g;
@@ -30721,8 +30750,8 @@ async function fetchWrapper(requestOptions) {
   const parseSuccessResponseBody = requestOptions.request?.parseSuccessResponseBody !== false;
   const body = isPlainObject2(requestOptions.body) || Array.isArray(requestOptions.body) ? JSONStringify(requestOptions.body) : requestOptions.body;
   const requestHeaders = Object.fromEntries(
-    Object.entries(requestOptions.headers).map(([name, value]) => [
-      name,
+    Object.entries(requestOptions.headers).map(([name2, value]) => [
+      name2,
       String(value)
     ])
   );
@@ -33566,17 +33595,17 @@ function decorate(octokit2, scope, methodName, defaults2, decorations) {
     }
     if (decorations.renamedParameters) {
       const options2 = requestWithDefaults.endpoint.merge(...args);
-      for (const [name, alias] of Object.entries(
+      for (const [name2, alias] of Object.entries(
         decorations.renamedParameters
       )) {
-        if (name in options2) {
+        if (name2 in options2) {
           octokit2.log.warn(
-            `"${name}" parameter is deprecated for "octokit.${scope}.${methodName}()". Use "${alias}" instead`
+            `"${name2}" parameter is deprecated for "octokit.${scope}.${methodName}()". Use "${alias}" instead`
           );
           if (!(alias in options2)) {
-            options2[alias] = options2[name];
+            options2[alias] = options2[name2];
           }
-          delete options2[name];
+          delete options2[name2];
         }
       }
       return requestWithDefaults(options2);
@@ -33773,8 +33802,16 @@ var STATES = [
 function stateLabel(state) {
   return `${OPT_IN_LABEL}:${state}`;
 }
-function stateOf(labels) {
-  const [first, ...rest] = STATES.filter((state) => labels.includes(stateLabel(state)));
+function isBuiltInState(state) {
+  return STATES.includes(state);
+}
+function isStageState(state) {
+  return state !== "new" && !isBuiltInState(state);
+}
+function stateOf(labels, custom = []) {
+  const [first, ...rest] = [...STATES, ...custom.filter((state) => !isBuiltInState(state))].filter(
+    (state) => labels.includes(stateLabel(state))
+  );
   if (first === void 0) return { ok: true, state: "new" };
   if (rest.length === 0) return { ok: true, state: first };
   return {
@@ -33836,7 +33873,7 @@ function toReviewComment(comment) {
   };
 }
 function labelNames(labels) {
-  return labels.map((label2) => typeof label2 === "string" ? label2 : label2.name ?? "").filter((name) => name !== "");
+  return labels.map((label2) => typeof label2 === "string" ? label2 : label2.name ?? "").filter((name2) => name2 !== "");
 }
 var MAINTAINER_PERMISSIONS = /* @__PURE__ */ new Set(["admin", "write"]);
 var GitHubPlatform = class {
@@ -33869,8 +33906,8 @@ var GitHubPlatform = class {
     const { data } = await this.#octokit.rest.issues.get({ ...this.#scope, issue_number: issue2 });
     return data.labels.map((label2) => typeof label2 === "string" ? label2 : label2.name ?? "");
   }
-  async setState(issue2, labels, state) {
-    for (const other of STATES) {
+  async setState(issue2, labels, state, custom = []) {
+    for (const other of /* @__PURE__ */ new Set([...STATES, ...custom])) {
       const label2 = stateLabel(other);
       if (other !== state && labels.includes(label2)) {
         try {
@@ -34034,9 +34071,9 @@ var GitHubPlatform = class {
       throw error3;
     }
   }
-  async readPublicFile(owner, name, ref, path) {
+  async readPublicFile(owner, name2, ref, path) {
     try {
-      const { data } = await this.#octokit.rest.repos.getContent({ owner, repo: name, path, ref });
+      const { data } = await this.#octokit.rest.repos.getContent({ owner, repo: name2, path, ref });
       if (Array.isArray(data) || data.type !== "file") return void 0;
       return Buffer.from(data.content, "base64").toString("utf8");
     } catch (error3) {
@@ -34145,7 +34182,7 @@ function status(error3) {
 }
 
 // src/steps/agent.ts
-import { existsSync as existsSync3, lstatSync as lstatSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync5, rmSync as rmSync5, writeFileSync as writeFileSync7 } from "node:fs";
+import { existsSync as existsSync3, lstatSync as lstatSync3, mkdirSync as mkdirSync6, readFileSync as readFileSync6, rmSync as rmSync5, writeFileSync as writeFileSync7 } from "node:fs";
 import { join as join8 } from "node:path";
 
 // src/attachments.ts
@@ -34156,16 +34193,16 @@ import { join as join5 } from "node:path";
 import { mkdirSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { dirname, resolve, sep as sep3 } from "node:path";
 import { crc32, gunzipSync, inflateRawSync } from "node:zlib";
-function archiveKind(name) {
-  const lower = name.toLowerCase();
+function archiveKind(name2) {
+  const lower = name2.toLowerCase();
   if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) return "tar.gz";
   if (lower.endsWith(".zip") && lower.length > 4) return "zip";
   if (lower.endsWith(".tar") && lower.length > 4) return "tar";
   if (lower.endsWith(".gz") && lower.length > 3) return "gz";
   return void 0;
 }
-function extractArchive(name, archive, target, budget) {
-  const kind = archiveKind(name);
+function extractArchive(name2, archive, target, budget) {
+  const kind = archiveKind(name2);
   if (!kind) return { ok: false, error: "not an archive Codeman extracts" };
   const skipped = [];
   let entries;
@@ -34183,7 +34220,7 @@ function extractArchive(name, archive, target, budget) {
       data = inflated;
     }
     if (kind === "gz") {
-      const inner = name.replace(/\.gz$/i, "").replace(/^.*[\\/]/, "") || "content";
+      const inner = name2.replace(/\.gz$/i, "").replace(/^.*[\\/]/, "") || "content";
       entries = [{ path: inner, type: "file", size: data.length, data: () => data }];
     } else {
       const read2 = readTar(data, skipped);
@@ -34295,20 +34332,20 @@ function readZip(archive, skipped) {
     const commentLength = archive.readUInt16LE(at + 32);
     const attributes = archive.readUInt32LE(at + 38);
     const local = archive.readUInt32LE(at + 42);
-    const name = archive.subarray(at + 46, at + 46 + nameLength).toString(flags & 2048 ? "utf8" : "latin1");
+    const name2 = archive.subarray(at + 46, at + 46 + nameLength).toString(flags & 2048 ? "utf8" : "latin1");
     at += 46 + nameLength + extraLength + commentLength;
     const mode = madeBy >> 8 === 3 ? attributes >>> 16 & 61440 : 0;
-    const directory = name.endsWith("/") || name.endsWith("\\") || mode === 16384;
-    if (mode === 40960) skipped.push({ path: name, reason: "link" });
+    const directory = name2.endsWith("/") || name2.endsWith("\\") || mode === 16384;
+    if (mode === 40960) skipped.push({ path: name2, reason: "link" });
     else if (mode !== 0 && mode !== 32768 && mode !== 16384) {
-      skipped.push({ path: name, reason: "special" });
-    } else if (!safeParts(name)) skipped.push({ path: name, reason: "unsafe-path" });
-    else if (directory) entries.push({ path: name, type: "dir", size: 0, data: () => void 0 });
-    else if (flags & 1) skipped.push({ path: name, reason: "encrypted" });
-    else if (method !== 0 && method !== 8) skipped.push({ path: name, reason: "unsupported" });
+      skipped.push({ path: name2, reason: "special" });
+    } else if (!safeParts(name2)) skipped.push({ path: name2, reason: "unsafe-path" });
+    else if (directory) entries.push({ path: name2, type: "dir", size: 0, data: () => void 0 });
+    else if (flags & 1) skipped.push({ path: name2, reason: "encrypted" });
+    else if (method !== 0 && method !== 8) skipped.push({ path: name2, reason: "unsupported" });
     else {
       entries.push({
-        path: name,
+        path: name2,
         type: "file",
         size: uncompressed,
         data: () => zipData(archive, local, method, compressed, uncompressed, crc)
@@ -34467,32 +34504,32 @@ function untrustedReason(path, fs3) {
   }
   return missing && `${missing.path} does not exist`;
 }
-function findProgram(name, fs3) {
-  if (name === "" || name.includes("/")) throw new Error(`Not a program name: ${name}`);
+function findProgram(name2, fs3) {
+  if (name2 === "" || name2.includes("/")) throw new Error(`Not a program name: ${name2}`);
   const reasons = [];
   for (const dir of TRUSTED_DIRS) {
-    const candidate = `${dir}/${name}`;
+    const candidate = `${dir}/${name2}`;
     if (!fs3.lstat(candidate)) continue;
     const reason = untrustedReason(candidate, fs3);
     if (reason === void 0) return candidate;
     reasons.push(reason);
   }
   throw new Error(
-    `Codeman runs ${name} only from ${TRUSTED_DIRS.join(", ")}, owned by root and writable by no other user. This runner has none${reasons.length > 0 ? `: ${reasons.join("; ")}` : ""}.`
+    `Codeman runs ${name2} only from ${TRUSTED_DIRS.join(", ")}, owned by root and writable by no other user. This runner has none${reasons.length > 0 ? `: ${reasons.join("; ")}` : ""}.`
   );
 }
 var programs = /* @__PURE__ */ new Map();
-function program(name) {
-  let path = programs.get(name);
+function program(name2) {
+  let path = programs.get(name2);
   if (path === void 0) {
-    path = findProgram(name, realFileStats);
-    programs.set(name, path);
+    path = findProgram(name2, realFileStats);
+    programs.set(name2, path);
   }
   return path;
 }
-function optionalProgram(name) {
+function optionalProgram(name2) {
   try {
-    return program(name);
+    return program(name2);
   } catch {
     return void 0;
   }
@@ -34523,36 +34560,36 @@ var REQUIRED_PROGRAMS = [
   "findmnt",
   "setpriv"
 ];
-function sudoArgs(name, args, user, resolve2 = program) {
-  return ["-n", ...user ? ["-u", user] : [], "--", resolve2(name), ...args];
+function sudoArgs(name2, args, user, resolve2 = program) {
+  return ["-n", ...user ? ["-u", user] : [], "--", resolve2(name2), ...args];
 }
-function runSudo(name, args, user, input) {
-  return spawnSync2(program("sudo"), sudoArgs(name, args, user), {
+function runSudo(name2, args, user, input) {
+  return spawnSync2(program("sudo"), sudoArgs(name2, args, user), {
     encoding: "utf8",
     input,
     maxBuffer: 64 * 1024 * 1024
   });
 }
-function checkedSudo(name, args, user, input) {
-  const result2 = runSudo(name, args, user, input);
+function checkedSudo(name2, args, user, input) {
+  const result2 = runSudo(name2, args, user, input);
   if (result2.status !== 0) {
-    throw new Error(`sudo ${name} failed: ${truncate((result2.stderr ?? "").trim(), 500)}`);
+    throw new Error(`sudo ${name2} failed: ${truncate((result2.stderr ?? "").trim(), 500)}`);
   }
   return result2.stdout;
 }
-function sudoCapture(name, args) {
-  const result2 = runSudo(name, args);
+function sudoCapture(name2, args) {
+  const result2 = runSudo(name2, args);
   return { status: result2.status, stdout: result2.stdout ?? "" };
 }
-function sudoAs(user, name, args, input) {
-  return checkedSudo(name, args, user, input);
+function sudoAs(user, name2, args, input) {
+  return checkedSudo(name2, args, user, input);
 }
-function sudo(name, args, input) {
-  return checkedSudo(name, args, void 0, input);
+function sudo(name2, args, input) {
+  return checkedSudo(name2, args, void 0, input);
 }
 var NOLOGIN = "/usr/sbin/nologin";
 function createAgentUser() {
-  for (const name of REQUIRED_PROGRAMS) program(name);
+  for (const name2 of REQUIRED_PROGRAMS) program(name2);
   if (spawnSync2(program("id"), ["-u", AGENT_USER]).status !== 0) {
     sudo("useradd", ["--create-home", "--shell", NOLOGIN, AGENT_USER]);
   }
@@ -34561,8 +34598,8 @@ function createAgentUser() {
   sudo("chmod", ["700", AGENT_HOME]);
   sudo("chmod", ["o-rwx", homedir()]);
 }
-function installForAgent(source, name) {
-  const target = `/opt/codeman/${name}`;
+function installForAgent(source, name2) {
+  const target = `/opt/codeman/${name2}`;
   sudo("install", ["-D", "-m", "0755", source, target]);
   return target;
 }
@@ -34587,9 +34624,9 @@ function signalAgentProcesses(signal) {
 function killAgentProcesses() {
   signalAgentProcesses("KILL");
 }
-function trySudo(name, args, user) {
-  if (optionalProgram(name) === void 0) return;
-  spawnSync2(program("sudo"), sudoArgs(name, args, user), { stdio: "ignore" });
+function trySudo(name2, args, user) {
+  if (optionalProgram(name2) === void 0) return;
+  spawnSync2(program("sudo"), sudoArgs(name2, args, user), { stdio: "ignore" });
 }
 function pause(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -34639,7 +34676,7 @@ function launcher(env) {
 for name in $(compgen -e); do
   case "$keep" in *" $name "*) ;; *) unset "$name" 2>/dev/null ;; esac
 done
-export ${Object.entries(env).map(([name, value]) => `${name}='${value}'`).join(" ")}
+export ${Object.entries(env).map(([name2, value]) => `${name2}='${value}'`).join(" ")}
 cd "$1" || exit 1; shift
 exec "$@"`;
 }
@@ -34756,8 +34793,8 @@ var RESULTS_DIR = ".codeman/results";
 var MAX_LOG_BYTES = 64 * 1024;
 var MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
 var MAX_EXTRACTED_BYTES = 200 * 1024 * 1024;
-function safeName(name) {
-  return name.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "_").slice(0, 100) || "_";
+function safeName(name2) {
+  return name2.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "_").slice(0, 100) || "_";
 }
 function logTail(log, max = MAX_LOG_BYTES) {
   const bytes = Buffer.from(log, "utf8");
@@ -34791,17 +34828,17 @@ async function downloadResults(ci, runs, dir) {
     }
     lines.push("");
     for (const artifact of await ci.runArtifacts(run2.id)) {
-      const name = safeName(artifact.name);
+      const name2 = safeName(artifact.name);
       if (artifact.expired) {
-        lines.push(`- Artifact "${name}": expired`);
+        lines.push(`- Artifact "${name2}": expired`);
       } else if (artifact.bytes > budget) {
-        lines.push(`- Artifact "${name}": skipped, over the ${MAX_ARTIFACT_BYTES} byte limit`);
+        lines.push(`- Artifact "${name2}": skipped, over the ${MAX_ARTIFACT_BYTES} byte limit`);
       } else {
         budget -= artifact.bytes;
-        const target = join4(runDir, "artifacts", name);
+        const target = join4(runDir, "artifacts", name2);
         const extracted = extract(await ci.downloadArtifact(artifact.id), target);
         lines.push(
-          `- Artifact "${name}": ${extracted ? `artifacts/${name}/` : "could not be extracted"}`
+          `- Artifact "${name2}": ${extracted ? `artifacts/${name2}/` : "could not be extracted"}`
         );
       }
     }
@@ -34923,14 +34960,14 @@ async function gatherAttachments(attachments, texts, dir, limits, signal) {
       entry2.problem = problem2 === "too-large" ? left < perFile ? { kind: "over-total", max: limits["max-attachment-total-bytes"] } : { kind: "too-large", max: perFile } : problemOf({ ...download, problem: problem2 }, signal);
       continue;
     }
-    const name = safeName(download.name ?? link.name ?? link.id);
-    const file = `${String(position).padStart(width, "0")}-${name}`;
+    const name2 = safeName(download.name ?? link.name ?? link.id);
+    const file = `${String(position).padStart(width, "0")}-${name2}`;
     writeFileSync4(join5(dir, file), download.data);
     left -= download.data.length;
     entry2.file = file;
     entry2.bytes = download.data.length;
-    if (archiveKind(name) && limits["max-extracted-bytes"] > 0) {
-      extract2(entry2, file, name, download.data, dir, extraction);
+    if (archiveKind(name2) && limits["max-extracted-bytes"] > 0) {
+      extract2(entry2, file, name2, download.data, dir, extraction);
     }
   }
   const entries = items.map((item) => item.entry);
@@ -34945,9 +34982,9 @@ function problemOf(failure, signal) {
     ...failure.problem === "refused" && failure.reference ? { reference: failure.reference } : {}
   };
 }
-function extract2(entry2, file, name, data, dir, budget) {
+function extract2(entry2, file, name2, data, dir, budget) {
   const directory = extractedDirectory(file);
-  const result2 = extractArchive(name, data, join5(dir, directory), budget);
+  const result2 = extractArchive(name2, data, join5(dir, directory), budget);
   if (!result2.ok) {
     entry2.problem = { kind: "not-extracted", reason: "invalid", detail: result2.error };
     return;
@@ -35135,11 +35172,11 @@ var AGENT_GIT_ENV = {
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null"
 };
-var execAsAgent = (name, args) => {
+var execAsAgent = (name2, args) => {
   const env = Object.entries(AGENT_GIT_ENV).map(([key, value]) => `${key}=${value}`);
   const result2 = spawnSync4(
     program("sudo"),
-    sudoArgs("env", ["-i", "--chdir=/", ...env, program(name), ...args], AGENT_USER),
+    sudoArgs("env", ["-i", "--chdir=/", ...env, program(name2), ...args], AGENT_USER),
     { encoding: "utf8", timeout: 6e4, maxBuffer: 64 * 1024 * 1024 }
   );
   return { status: result2.status, stdout: result2.stdout ?? "" };
@@ -35948,6 +35985,590 @@ function close(server) {
   });
 }
 
+// src/instructions.ts
+import { createHash as createHash6 } from "node:crypto";
+import { readFileSync as readFileSync4 } from "node:fs";
+var BUILT_IN_DIR = new URL("../stages/", import.meta.url);
+var REPOSITORY_STAGES_DIR = ".codeman/stages/";
+var WORK_STATUSES = [
+  "done",
+  "skipped",
+  "partial",
+  "blocked",
+  "decisions",
+  "awaiting-workflow"
+];
+var REQUIRED_STATUSES = ["done", "partial", "blocked"];
+var REVIEW_STATUSES = [
+  "done",
+  "changes",
+  "partial",
+  "blocked",
+  "decisions"
+];
+var DEFAULT_STATUSES = ["done", "skipped", "partial", "blocked"];
+var MAX_DESCRIPTION = 400;
+var MAX_OUTPUTS = 10;
+var MAX_STRING = 4e3;
+var MAX_ITEMS = 50;
+var MAX_OUTPUTS_TOTAL = 8e3;
+var OUTPUT_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+var RESERVED_OUTPUTS = /* @__PURE__ */ new Set(["report", "route"]);
+var LABEL = /^codeman:[a-z][a-z0-9-]{0,39}$/;
+var FRONT_KEYS = ["extends", "label", "routed", "description", "changes", "statuses", "outputs"];
+function blobSha(text2) {
+  const content = Buffer.from(text2, "utf8");
+  return createHash6("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+}
+function parseStageFile(text2, file, builtIn = false) {
+  const lines = text2.split(/\r?\n/);
+  if (lines[0]?.trim() !== "---") return { ok: true, value: { front: {}, body: text2.trim() } };
+  const end = lines.findIndex((line, index2) => index2 > 0 && line.trim() === "---");
+  if (end === -1) {
+    return { ok: false, errors: [`${file}, line 1: the front matter has no closing \`---\`.`] };
+  }
+  const parsed = parseYaml(lines.slice(1, end).join("\n"));
+  const at = (line) => `${file}, line ${line + 1}`;
+  if (!parsed.ok) return { ok: false, errors: [`${at(parsed.line)}: ${parsed.error}`] };
+  const errors = [];
+  const front = {};
+  for (const entry2 of parsed.value.entries) {
+    const where = at(entry2.line);
+    if (!FRONT_KEYS.includes(entry2.key)) {
+      errors.push(
+        `${where}: \`${entry2.key}\` is not a field of a stage: ${FRONT_KEYS.join(", ")}.`
+      );
+      continue;
+    }
+    const text3 = entry2.value.kind === "scalar" ? entry2.value.text.trim() : void 0;
+    switch (entry2.key) {
+      case "extends": {
+        const match = /^codeman\/([a-z][a-z0-9-]*)$/.exec(text3 ?? "");
+        if (!match?.[1]) {
+          errors.push(`${where}: \`extends\` names a built-in stage, as \`codeman/code\`.`);
+        } else front.extends = { name: match[1], line: entry2.line + 1 };
+        break;
+      }
+      case "label":
+        if (!text3 || !LABEL.test(text3)) {
+          errors.push(
+            `${where}: \`label\` is \`codeman:\` and a lowercase name, such as \`codeman:previewing\`.`
+          );
+        } else if (isBuiltInState(text3.slice("codeman:".length)) && !builtIn) {
+          errors.push(`${where}: \`${text3}\` is one of Codeman's own state labels.`);
+        } else front.label = { value: text3, line: entry2.line + 1 };
+        break;
+      case "routed":
+        if (text3 !== "true" && text3 !== "false") {
+          errors.push(`${where}: \`routed\` is \`true\` or \`false\`.`);
+        } else front.routed = { value: text3 === "true", line: entry2.line + 1 };
+        break;
+      case "description":
+        if (!text3 || text3.includes("\n") || text3.length > MAX_DESCRIPTION) {
+          errors.push(
+            `${where}: \`description\` is one line of up to ${MAX_DESCRIPTION} characters.`
+          );
+        } else front.description = text3;
+        break;
+      case "changes": {
+        const scope = changeScope(entry2.value, builtIn);
+        if (typeof scope === "string") errors.push(`${where}: ${scope}`);
+        else front.changes = { value: scope, line: entry2.line + 1 };
+        break;
+      }
+      case "statuses": {
+        const list4 = scalarList(entry2.value);
+        const known = builtIn ? [...WORK_STATUSES, "changes"] : WORK_STATUSES;
+        const wrong = list4?.filter((status2) => !known.includes(status2));
+        if (!list4 || list4.length === 0 || wrong && wrong.length > 0) {
+          errors.push(
+            `${where}: \`statuses\` lists some of ${WORK_STATUSES.map((status2) => `\`${status2}\``).join(", ")}${wrong?.length ? `, not ${wrong.map((status2) => `\`${status2}\``).join(", ")}` : ""}.`
+          );
+        } else
+          front.statuses = { value: [...new Set(list4)], line: entry2.line + 1 };
+        break;
+      }
+      case "outputs": {
+        const outputs = outputSpecs(entry2, at);
+        if (!outputs.ok) errors.push(...outputs.errors);
+        else front.outputs = { value: outputs.value, line: entry2.line + 1 };
+        break;
+      }
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: {
+      front,
+      body: lines.slice(end + 1).join("\n").trim()
+    }
+  };
+}
+function changeScope(node, builtIn) {
+  if (node.kind === "scalar") {
+    const text2 = node.text.trim();
+    if (text2 === "all") return { kind: "all" };
+    if (text2 === "none") return { kind: "none" };
+    if (text2 === "plan" && builtIn) return { kind: "plan" };
+  }
+  const patterns = node.kind === "scalar" ? void 0 : scalarList(node);
+  if (!patterns || patterns.length === 0) {
+    return "`changes` is `all`, `none`, or a list of paths in `.gitignore` syntax, such as `- docs/preview/**`.";
+  }
+  const bad = patterns.find((pattern) => !validPattern(pattern));
+  if (bad !== void 0) return `\`${bad}\` is not a path pattern of one line.`;
+  return { kind: "only", layers: [patterns] };
+}
+function validPattern(pattern) {
+  return pattern.trim() !== "" && !/[\r\n\0]/.test(pattern) && !pattern.trim().startsWith("#");
+}
+function scalarList(node) {
+  if (node.kind !== "list") return void 0;
+  const items = node.items.map((item) => item.kind === "scalar" ? item.text.trim() : void 0);
+  return items.every((item) => item !== void 0 && item !== "") ? items : void 0;
+}
+function outputSpecs(entry2, at) {
+  if (entry2.value.kind !== "map" || entry2.value.entries.length === 0) {
+    return {
+      ok: false,
+      errors: [`${at(entry2.line)}: \`outputs\` maps each output's name to its \`type\`.`]
+    };
+  }
+  const errors = [];
+  const specs = {};
+  if (entry2.value.entries.length > MAX_OUTPUTS) {
+    errors.push(`${at(entry2.line)}: a stage declares at most ${MAX_OUTPUTS} outputs.`);
+  }
+  let total = 0;
+  for (const output of entry2.value.entries) {
+    const where = at(output.line);
+    const name2 = output.key;
+    if (!OUTPUT_NAME.test(name2) || RESERVED_OUTPUTS.has(name2)) {
+      errors.push(
+        `${where}: \`${name2}\` is not an output's name: lowercase letters, digits and \`_\`, and neither \`report\` nor \`route\`, which Codeman records.`
+      );
+      continue;
+    }
+    const spec = outputSpec(output.value);
+    if (typeof spec === "string") {
+      errors.push(`${where}: output \`${name2}\`: ${spec}`);
+      continue;
+    }
+    specs[name2] = spec;
+    total += "max" in spec ? spec.max * ("maxItems" in spec ? spec.maxItems : 1) : 0;
+  }
+  if (total > MAX_OUTPUTS_TOTAL) {
+    errors.push(
+      `${at(entry2.line)}: the outputs' texts hold up to ${total} characters together; the record keeps at most ${MAX_OUTPUTS_TOTAL}.`
+    );
+  }
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, value: specs };
+}
+function outputSpec(node) {
+  if (node.kind !== "map") return "give its `type`, and its limits, each on its own line.";
+  const fields = new Map(node.entries.map((one) => [one.key, one.value]));
+  const known = ["type", "max", "max-items", "items", "values", "required", "description"];
+  const unknown = node.entries.find((one) => !known.includes(one.key));
+  if (unknown) return `\`${unknown.key}\` is not a field of an output: ${known.join(", ")}.`;
+  const text2 = (key) => {
+    const value = fields.get(key);
+    return value?.kind === "scalar" ? value.text.trim() : void 0;
+  };
+  const required = text2("required");
+  if (required !== void 0 && required !== "true" && required !== "false") {
+    return "`required` is `true` or `false`.";
+  }
+  const description = text2("description");
+  if (fields.has("description") && (!description || description.length > MAX_DESCRIPTION)) {
+    return `\`description\` is one line of up to ${MAX_DESCRIPTION} characters.`;
+  }
+  const common = { required: required === "true", ...description ? { description } : {} };
+  const count3 = (key, max) => {
+    const value = text2(key);
+    const number3 = value !== void 0 && /^[1-9][0-9]*$/.test(value) ? Number(value) : Number.NaN;
+    return number3 >= 1 && number3 <= max ? number3 : `\`${key}\` is a whole number from 1 to ${max}.`;
+  };
+  const values = () => {
+    const list4 = fields.get("values");
+    const items = list4 ? scalarList(list4) : void 0;
+    if (!items || items.length === 0 || items.length > 20 || items.some((item) => item.length > 100)) {
+      return "`values` lists 1 to 20 values, each of up to 100 characters.";
+    }
+    return [...new Set(items)];
+  };
+  const extra = (allowed) => {
+    const field = node.entries.find(
+      (one) => !["type", "required", "description", ...allowed].includes(one.key)
+    );
+    return field ? `\`${field.key}\` does not apply to its type.` : void 0;
+  };
+  switch (text2("type")) {
+    case "string": {
+      const max = count3("max", MAX_STRING);
+      return extra(["max"]) ?? (typeof max === "string" ? max : { type: "string", max, ...common });
+    }
+    case "boolean":
+      return extra([]) ?? { type: "boolean", ...common };
+    case "number":
+      return extra([]) ?? { type: "number", ...common };
+    case "enum": {
+      const list4 = values();
+      return extra(["values"]) ?? (typeof list4 === "string" ? list4 : { type: "enum", values: list4, ...common });
+    }
+    case "list": {
+      const maxItems = count3("max-items", MAX_ITEMS);
+      if (typeof maxItems === "string") return maxItems;
+      const items = text2("items");
+      if (items === "string") {
+        const max = count3("max", MAX_STRING);
+        return extra(["items", "max", "max-items"]) ?? (typeof max === "string" ? max : { type: "list", items, max, maxItems, ...common });
+      }
+      if (items === "enum") {
+        const list4 = values();
+        return extra(["items", "values", "max-items"]) ?? (typeof list4 === "string" ? list4 : { type: "list", items, values: list4, maxItems, ...common });
+      }
+      return "a list's `items` are `string` or `enum`.";
+    }
+    default:
+      return "`type` is `string`, `boolean`, `number`, `enum` or `list`.";
+  }
+}
+function builtInPath(name2) {
+  return `stages/${name2}.md`;
+}
+var builtIns = /* @__PURE__ */ new Map();
+function builtInStage(name2) {
+  const known = builtIns.get(name2);
+  if (known) return known;
+  const path = builtInPath(name2);
+  const text2 = readFileSync4(new URL(`${name2}.md`, BUILT_IN_DIR), "utf8");
+  const file = parseStageFile(text2, path, true);
+  if (!file.ok) throw new Error(file.errors.join("\n"));
+  const { front, body } = file.value;
+  const kind = name2 === "plan" || name2 === "route" ? name2 : "work";
+  const contract = {
+    kind,
+    label: front.label?.value ?? "",
+    routed: front.routed?.value ?? false,
+    ...front.description ? { description: front.description } : {},
+    changes: front.changes?.value ?? { kind: "all" },
+    statuses: front.statuses?.value ?? [],
+    outputs: front.outputs?.value ?? {}
+  };
+  const wiring = wiringProblem(name2, contract);
+  if (wiring || body === "") throw new Error(`${path}: ${wiring ?? "it has no instructions."}`);
+  const stage = { contract, body, source: { kind: "built-in", path, sha: blobSha(text2) } };
+  builtIns.set(name2, stage);
+  return stage;
+}
+function wiringProblem(name2, contract) {
+  if (contract.label !== `codeman:${stageState(name2)}`) return "its label is not its state's.";
+  if (name2 === "plan" && contract.changes.kind !== "plan") return "the plan changes only the plan.";
+  if ((name2 === "route" || name2 === "review") && contract.changes.kind !== "none") {
+    return "its changes are discarded: `changes: none`.";
+  }
+  if (contract.routed !== (name2 !== "plan" && name2 !== "route")) return "`routed` is wrong.";
+  if (contract.routed && !contract.description) return "a routed stage needs a description.";
+  if (contract.kind !== "work")
+    return contract.statuses.length > 0 ? "it has no statuses." : void 0;
+  const required = name2 === "review" ? REVIEW_STATUSES : REQUIRED_STATUSES;
+  if (required.some((status2) => !contract.statuses.includes(status2))) {
+    return `its statuses must include ${required.join(", ")}.`;
+  }
+  if (name2 !== "review" && contract.statuses.includes("changes"))
+    return "only review asks for changes.";
+  return void 0;
+}
+function instructionsOf(flow, stage) {
+  const found = flow?.stages?.[stage];
+  if (found) return found;
+  if (isStage(stage)) return builtInStage(stage);
+  throw new Error(`The pipeline has no instructions for the ${stage} stage.`);
+}
+function builtInStages() {
+  return {
+    plan: builtInStage("plan"),
+    route: builtInStage("route"),
+    web: builtInStage("web"),
+    design: builtInStage("design"),
+    code: builtInStage("code"),
+    test: builtInStage("test"),
+    review: builtInStage("review")
+  };
+}
+function stageFromFile(name2, read2, nodeChanges) {
+  const file = parseStageFile(read2.text, read2.path);
+  if (!file.ok) return file;
+  const { front, body } = file.value;
+  const at = (line) => `${read2.path}, line ${line ?? 1}`;
+  const errors = [];
+  const sha = blobSha(read2.text);
+  let contract;
+  let text2 = body;
+  let extended;
+  if (isStage(name2)) {
+    const base = builtInStage(name2);
+    if (front.extends) {
+      if (front.extends.name !== name2) {
+        errors.push(
+          `${at(front.extends.line)}: \`extends: codeman/${front.extends.name}\` in the file of the ${name2} stage; a file extends only the built-in of its own stage, \`codeman/${name2}\`.`
+        );
+      }
+      text2 = `${base.body}
+
+${body}`.trim();
+      extended = { path: base.source.path, sha: base.source.sha };
+    }
+    contract = { ...base.contract, outputs: { ...base.contract.outputs } };
+    if (front.label && front.label.value !== base.contract.label) {
+      errors.push(
+        `${at(front.label.line)}: the ${name2} stage's label is \`${base.contract.label}\`, which Codeman's states rely on.`
+      );
+    }
+    if (front.routed && front.routed.value !== base.contract.routed) {
+      errors.push(
+        `${at(front.routed.line)}: whether the ${name2} stage is routed is Codeman's, not the file's.`
+      );
+    }
+    if (front.description) contract.description = front.description;
+    if (front.changes) {
+      if (base.contract.changes.kind === "plan" || base.contract.changes.kind === "none") {
+        errors.push(
+          `${at(front.changes.line)}: the ${name2} stage's changes are Codeman's: ${base.contract.changes.kind === "plan" ? "the plan only" : "they are discarded"}.`
+        );
+      } else {
+        contract.changes = narrow(contract.changes, front.changes.value);
+        contract.narrowed = true;
+      }
+    }
+    if (front.statuses) {
+      if (base.contract.kind !== "work") {
+        errors.push(`${at(front.statuses.line)}: the ${name2} stage reports no status.`);
+      } else {
+        const wider = front.statuses.value.filter(
+          (status2) => !base.contract.statuses.includes(status2)
+        );
+        const required = name2 === "review" ? REVIEW_STATUSES : REQUIRED_STATUSES;
+        const missing = required.filter((status2) => !front.statuses?.value.includes(status2));
+        if (wider.length > 0) {
+          errors.push(
+            `${at(front.statuses.line)}: the ${name2} stage may report only ${base.contract.statuses.join(", ")}; a file narrows them, and \`${wider.join("`, `")}\` is not among them.`
+          );
+        } else if (missing.length > 0) {
+          errors.push(
+            `${at(front.statuses.line)}: the ${name2} stage always reports ${required.join(", ")}; \`${missing.join("`, `")}\` is missing.`
+          );
+        } else
+          contract.statuses = base.contract.statuses.filter(
+            (status2) => front.statuses?.value.includes(status2)
+          );
+      }
+    }
+    if (front.outputs) {
+      if (base.contract.kind !== "work") {
+        errors.push(
+          `${at(front.outputs.line)}: the ${name2} stage's output is Codeman's; it declares no outputs.`
+        );
+      } else contract.outputs = { ...contract.outputs, ...front.outputs.value };
+    }
+  } else {
+    if (front.extends) {
+      errors.push(
+        `${at(front.extends.line)}: \`${name2}\` is no built-in stage, so it extends none: a file extends only the built-in of its own stage.`
+      );
+    }
+    const routed = front.routed?.value ?? false;
+    if (routed && !front.description) {
+      errors.push(
+        `${at(front.routed?.line)}: a routed stage needs a \`description\`, the line the routing agent reads.`
+      );
+    }
+    const statuses = front.statuses?.value ?? [...DEFAULT_STATUSES];
+    const missing = REQUIRED_STATUSES.filter((status2) => !statuses.includes(status2));
+    if (missing.length > 0) {
+      errors.push(
+        `${at(front.statuses?.line)}: a stage always reports ${REQUIRED_STATUSES.join(", ")}; \`${missing.join("`, `")}\` is missing.`
+      );
+    }
+    contract = {
+      kind: "work",
+      label: front.label?.value ?? `codeman:${name2}`,
+      routed,
+      ...front.description ? { description: front.description } : {},
+      changes: front.changes?.value ?? { kind: "all" },
+      statuses: WORK_STATUSES.filter((status2) => statuses.includes(status2)),
+      outputs: front.outputs?.value ?? {}
+    };
+    if (!LABEL.test(contract.label)) {
+      errors.push(
+        `${at(1)}: the stage's name gives no valid label; set \`label: codeman:<name>\`.`
+      );
+    }
+  }
+  if (text2 === "") {
+    errors.push(`${at(1)}: it has no instructions: write the stage's work below the front matter.`);
+  }
+  if (nodeChanges) {
+    if (contract.changes.kind === "plan" || contract.changes.kind === "none" || name2 === "review") {
+      errors.push(
+        `${nodeChanges.at}: the ${name2} stage's changes are ${contract.changes.kind === "plan" ? "the plan only" : "discarded"}; a node's \`changes\` cannot narrow them.`
+      );
+    } else {
+      contract.changes = narrow(contract.changes, nodeChanges.value);
+      contract.narrowed = true;
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: {
+      contract,
+      body: text2,
+      source: { kind: read2.kind, path: read2.path, sha, ...extended ? { extends: extended } : {} }
+    }
+  };
+}
+function narrowedBuiltIn(name2, nodeChanges) {
+  const base = builtInStage(name2);
+  const kind = base.contract.changes.kind;
+  if (kind === "plan" || kind === "none") {
+    return {
+      ok: false,
+      errors: [
+        `${nodeChanges.at}: the ${name2} stage's changes are ${kind === "plan" ? "the plan only" : "discarded"}; a node's \`changes\` cannot narrow them.`
+      ]
+    };
+  }
+  return {
+    ok: true,
+    value: {
+      ...base,
+      contract: {
+        ...base.contract,
+        changes: narrow(base.contract.changes, nodeChanges.value),
+        narrowed: true
+      }
+    }
+  };
+}
+function narrow(scope, by) {
+  if (scope.kind === "none" || by.kind === "none") return { kind: "none" };
+  if (scope.kind === "plan" || by.kind === "plan") return { kind: "plan" };
+  if (scope.kind === "all") return by;
+  if (by.kind === "all") return scope;
+  return { kind: "only", layers: [...scope.layers, ...by.layers] };
+}
+function nodeChangeScope(text2) {
+  const patterns = text2.split(/\s+/).filter((word) => word !== "");
+  if (patterns.length === 0) return void 0;
+  if (patterns.length === 1 && patterns[0] === "none") return { kind: "none" };
+  if (patterns.length === 1 && patterns[0] === "all") return { kind: "all" };
+  return { kind: "only", layers: [patterns] };
+}
+function fillPlaceholders(body, values) {
+  return body.replace(/\{\{([a-z][a-z-]*)\}\}/g, (whole, name2) => values[name2] ?? whole);
+}
+function sourceText(source) {
+  const short = (sha) => sha.slice(0, 7);
+  const file = `\`${source.path}\` (blob ${short(source.sha)})`;
+  const base = source.extends ? `, extending Codeman's \`${source.extends.path}\` (blob ${short(source.extends.sha)})` : "";
+  switch (source.kind) {
+    case "built-in":
+      return `Codeman's built-in ${file}`;
+    case "repository":
+      return `the repository's ${file}${base}`;
+    case "explicit":
+      return `the node's \`instructions\`, ${file}${base}`;
+  }
+}
+function commits(contract) {
+  return contract.changes.kind !== "none";
+}
+var FULL_SHA2 = /^[0-9a-f]{40}$/;
+var REMOTE = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/([^@\s]+)@([^@\s]+)$/;
+function repositoryPath2(path) {
+  const segments2 = path.split("/");
+  return /^[A-Za-z0-9._/-]+\.md$/.test(path) && !segments2.some((part) => ["", ".", "..", ".git"].includes(part));
+}
+async function resolveStages(nodes, readers) {
+  const errors = [];
+  const warnings = [];
+  const stages = {};
+  for (const node of nodes) {
+    let changes;
+    if (node.changes) {
+      const scope = nodeChangeScope(node.changes.value);
+      const bad = scope?.kind === "only" ? scope.layers.flat().find((one) => !validPattern(one)) : void 0;
+      if (!scope || bad !== void 0) {
+        errors.push(
+          `${node.changes.at}: the ${node.stage} node's \`changes\` is \`none\`, or paths in \`.gitignore\` syntax separated by spaces or lines.`
+        );
+        continue;
+      }
+      changes = { value: scope, at: node.changes.at };
+    }
+    let read2;
+    if (node.instructions) {
+      const named2 = node.instructions.value.trim();
+      const remote = REMOTE.exec(named2);
+      if (remote) {
+        const [, owner = "", repo = "", path = "", ref = ""] = remote;
+        if (!path.endsWith(".md")) {
+          errors.push(
+            `${node.instructions.at}: the ${node.stage} node's \`instructions\` name a Markdown file, not \`${path}\`.`
+          );
+          continue;
+        }
+        if (!FULL_SHA2.test(ref)) {
+          warnings.push(
+            `${node.instructions.at}: the ${node.stage} node's instructions ${owner}/${repo}/${path} are pinned to \`${ref}\`, not to a full commit SHA: whoever can push to it can change what your agent is told.`
+          );
+        }
+        const text2 = await readers.public(owner, repo, ref, path);
+        if (text2 === void 0) {
+          errors.push(
+            `${node.instructions.at}: the ${node.stage} node's instructions ${named2} cannot be read: its repository must be public, and have the file at that ref.`
+          );
+          continue;
+        }
+        read2 = { text: text2, path: named2, kind: "explicit" };
+      } else if (repositoryPath2(named2)) {
+        const text2 = await readers.repository(named2);
+        if (text2 === void 0) {
+          errors.push(
+            `${node.instructions.at}: the ${node.stage} node's instructions \`${named2}\` are not on the default branch.`
+          );
+          continue;
+        }
+        read2 = { text: text2, path: named2, kind: "explicit" };
+      } else {
+        errors.push(
+          `${node.instructions.at}: the ${node.stage} node's \`instructions\` are a Markdown file of the repository, such as \`.codeman/stages/strict-code.md\`, or \`<owner>/<repository>/<path>@<commit>\`.`
+        );
+        continue;
+      }
+    } else {
+      const path = `${REPOSITORY_STAGES_DIR}${node.stage}.md`;
+      const text2 = await readers.repository(path);
+      if (text2 !== void 0) read2 = { text: text2, path, kind: "repository" };
+    }
+    let resolved;
+    if (read2) resolved = stageFromFile(node.stage, read2, changes);
+    else if (isStage(node.stage)) {
+      resolved = changes ? narrowedBuiltIn(node.stage, changes) : { ok: true, value: builtInStage(node.stage) };
+    } else {
+      errors.push(
+        `${node.at}: the ${node.stage} stage has no instructions: add \`${REPOSITORY_STAGES_DIR}${node.stage}.md\` to the default branch, or name a file in the node's \`instructions\`.`
+      );
+      continue;
+    }
+    if (!resolved.ok) errors.push(...resolved.errors);
+    else stages[node.stage] = resolved.value;
+  }
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, value: stages, warnings };
+}
+
 // src/output.ts
 var MARGIN = 2;
 var DECISIONS_TOTAL = 25e3;
@@ -35986,24 +36607,17 @@ function parsePlanOutput(text2, limits, firstId = 1) {
 }
 function outputProblems(text2, stage, limits, workflows, firstDecision = 1) {
   if (text2 === void 0) return ["output.json is missing."];
-  const parsed = stage === void 0 ? parsePlanOutput(text2, limits, firstDecision) : stage === "route" ? parseRouteOutput(text2, limits) : parseStageOutput(text2, stage, limits, workflows);
+  const parsed = stage === void 0 ? parsePlanOutput(text2, limits, firstDecision) : stage.contract.kind === "route" ? parseRouteOutput(text2, limits, stage.choices) : parseStageOutput(text2, stage.name, stage.contract, limits, workflows);
   if (!parsed.ok) return [parsed.error];
   return parsed.value.cuts.map(cutText);
 }
-var STAGE_STATUSES = {
-  web: ["done", "skipped", "partial", "blocked"],
-  design: ["done", "skipped", "partial", "blocked", "decisions"],
-  code: ["done", "skipped", "partial", "blocked", "awaiting-workflow"],
-  test: ["done", "skipped", "partial", "blocked", "awaiting-workflow"],
-  review: ["done", "changes", "partial", "blocked", "decisions"]
-};
 var NEEDS_REASON = /* @__PURE__ */ new Set([
   "skipped",
   "blocked",
   "awaiting-workflow",
   "changes"
 ]);
-function parseStageOutput(text2, stage, limits, workflows) {
+function parseStageOutput(text2, stage, contract, limits, workflows) {
   let data;
   try {
     data = JSON.parse(text2);
@@ -36011,7 +36625,7 @@ function parseStageOutput(text2, stage, limits, workflows) {
     return { ok: false, error: "output.json is not valid JSON." };
   }
   if (!isObject(data)) return { ok: false, error: "output.json must be an object." };
-  const allowed = STAGE_STATUSES[stage];
+  const allowed = contract.statuses;
   if (typeof data.status !== "string" || !allowed.includes(data.status)) {
     return {
       ok: false,
@@ -36022,7 +36636,9 @@ function parseStageOutput(text2, stage, limits, workflows) {
   const cuts = [];
   const summary2 = string(data.summary, "summary", limits.summary, cuts);
   if (!summary2.ok) return summary2;
-  const output = { status: status2, summary: summary2.value, cuts };
+  const outputs = parseDeclared(data.outputs, contract.outputs, cuts);
+  if (!outputs.ok) return outputs;
+  const output = { status: status2, summary: summary2.value, outputs: outputs.value, cuts };
   if (data.commitMessage !== void 0) {
     const message = string(data.commitMessage, "commitMessage", COMMIT_MESSAGE, cuts);
     if (!message.ok) return message;
@@ -36052,6 +36668,79 @@ function parseStageOutput(text2, stage, limits, workflows) {
   }
   return { ok: true, value: output };
 }
+function parseDeclared(value, specs, cuts) {
+  const names = Object.keys(specs);
+  if (value === void 0) {
+    const required = names.filter((name2) => specs[name2]?.required);
+    return required.length > 0 ? { ok: false, error: `outputs must hold ${required.join(", ")}.` } : { ok: true, value: {} };
+  }
+  if (!isObject(value)) return { ok: false, error: "outputs must be an object." };
+  const unknown = Object.keys(value).filter((name2) => !names.includes(name2));
+  if (unknown.length > 0) {
+    return {
+      ok: false,
+      error: `outputs has ${unknown.join(", ")}, which this stage does not declare${names.length > 0 ? `; it declares ${names.join(", ")}` : ""}.`
+    };
+  }
+  const outputs = {};
+  for (const [name2, spec] of Object.entries(specs)) {
+    const field = `outputs.${name2}`;
+    const item = value[name2];
+    if (item === void 0 || item === null) {
+      if (spec.required) return { ok: false, error: `${field} is required.` };
+      continue;
+    }
+    switch (spec.type) {
+      case "string": {
+        const text2 = string(item, field, spec.max, cuts);
+        if (!text2.ok) return text2;
+        outputs[name2] = text2.value;
+        break;
+      }
+      case "boolean":
+        if (typeof item !== "boolean")
+          return { ok: false, error: `${field} must be true or false.` };
+        outputs[name2] = item;
+        break;
+      case "number":
+        if (typeof item !== "number" || !Number.isFinite(item)) {
+          return { ok: false, error: `${field} must be a number.` };
+        }
+        outputs[name2] = item;
+        break;
+      case "enum":
+        if (typeof item !== "string" || !spec.values.includes(item)) {
+          return { ok: false, error: `${field} must be one of ${spec.values.join(", ")}.` };
+        }
+        outputs[name2] = item;
+        break;
+      case "list": {
+        if (!Array.isArray(item) || item.length > spec.maxItems) {
+          return { ok: false, error: `${field} must be a list of at most ${spec.maxItems}.` };
+        }
+        const items = [];
+        for (const [index2, entry2] of item.entries()) {
+          if (spec.items === "enum") {
+            if (typeof entry2 !== "string" || !spec.values.includes(entry2)) {
+              return {
+                ok: false,
+                error: `${field}[${index2}] must be one of ${spec.values.join(", ")}.`
+              };
+            }
+            items.push(entry2);
+          } else {
+            const text2 = string(entry2, `${field}[${index2}]`, spec.max, cuts);
+            if (!text2.ok) return text2;
+            items.push(text2.value);
+          }
+        }
+        outputs[name2] = items;
+        break;
+      }
+    }
+  }
+  return { ok: true, value: outputs };
+}
 function parseRouteOutput(text2, limits, choices = ROUTED_STAGES) {
   let data;
   try {
@@ -36064,11 +36753,11 @@ function parseRouteOutput(text2, limits, choices = ROUTED_STAGES) {
   const summary2 = string(data.summary, "summary", limits.summary, cuts);
   if (!summary2.ok) return summary2;
   const seen = /* @__PURE__ */ new Set();
-  const steps = (value, name, field) => {
-    if (!Array.isArray(value)) return { ok: false, error: `${name} must be a list.` };
+  const steps = (value, name2, field) => {
+    if (!Array.isArray(value)) return { ok: false, error: `${name2} must be a list.` };
     const list4 = [];
     for (const [index2, item] of value.entries()) {
-      const where = `${name}[${index2}]`;
+      const where = `${name2}[${index2}]`;
       if (!isObject(item) || !choices.includes(item.stage)) {
         return { ok: false, error: `${where}.stage must be one of ${choices.join(", ")}.` };
       }
@@ -36164,680 +36853,25 @@ function parseDecision(item, index2, id, limits, cuts) {
     }
   };
 }
-function string(value, name, limit, cuts) {
+function string(value, name2, limit, cuts) {
   if (typeof value !== "string" || value.trim() === "") {
-    return { ok: false, error: `${name} must be a non-empty string.` };
+    return { ok: false, error: `${name2} must be a non-empty string.` };
   }
   const text2 = value.trim();
   const max = limit * MARGIN;
   if (text2.length <= max) return { ok: true, value: text2 };
-  cuts.push({ field: name, length: text2.length, limit });
+  cuts.push({ field: name2, length: text2.length, limit });
   return { ok: true, value: truncate(text2, max) };
 }
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// src/prompt.ts
-import { randomBytes as randomBytes5 } from "node:crypto";
-
-// src/i18n/en.ts
-var OUTCOMES = {
-  done: "done",
-  skipped: "skipped",
-  partial: "unfinished",
-  blocked: "blocked",
-  "awaiting-workflow": "waiting for workflows",
-  decisions: "decisions needed",
-  changes: "changes requested",
-  "out-of-time": "out of time",
-  "out-of-budget": "out of budget",
-  failed: "failed"
-};
-var STAGES2 = {
-  plan: "plan",
-  route: "routing",
-  web: "web",
-  design: "design",
-  code: "code",
-  test: "test",
-  review: "review"
-};
-var number = (digits) => new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-var en = {
-  locale: "en-US",
-  money: (amount3) => `US$ ${number(2).format(amount3)}`,
-  tokens: (count3) => new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(count3),
-  cost: (amount3) => `US$ ${number(3).format(amount3)}`,
-  rate: (perSecond) => number(1).format(perSecond),
-  dateTime: (iso) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`,
-  of: (part, whole) => `${part} of ${whole}`,
-  stage: (stage) => STAGES2[stage],
-  runTitle: ({ action, stage, revised, outcome }) => {
-    const ended3 = outcome ? OUTCOMES[outcome] : "";
-    switch (action) {
-      case "plan":
-        return outcome === "done" ? revised ? "Plan: revised" : "Plan: written" : `Plan: ${ended3}`;
-      case "route":
-        return outcome === "done" ? "Next stages chosen" : `Routing: ${ended3}`;
-      case "implement":
-        return `${capitalize(STAGES2[stage ?? "code"])} stage${ended3 ? `: ${ended3}` : ""}`;
-      case "record":
-        return "Answers recorded";
-      case "accept":
-        return outcome === "failed" ? "Workflows not accepted" : "Workflows accepted";
-    }
-  },
-  heading: (state) => ({
-    new: "Waiting to start",
-    planning: "Writing the plan",
-    "awaiting-decision": "Waiting for your decisions",
-    ready: "Ready to implement",
-    routing: "Choosing the next stages",
-    researching: "Recording third-party documentation",
-    designing: "Designing",
-    coding: "Writing the code",
-    testing: "Testing",
-    reviewing: "Reviewing",
-    "in-progress": "Implementing",
-    "awaiting-workflow": "Waiting for a workflow",
-    blocked: "Blocked",
-    done: "Done"
-  })[state],
-  plan: "Plan",
-  pullRequest: "Pull request",
-  decisions: "Decisions",
-  recommended: "recommended",
-  chosenBy: (by) => `chosen by ${by}`,
-  answeredBy: (by, text2) => `Answered by ${by}: ${text2}`,
-  howToAnswer: "Answer with `/codeman decide 1 a` (several at once: `/codeman decide 1 a 2 b`), or accept every recommendation with `/codeman approve`. To answer in your own words, use `/codeman answer 1 <text>`; to have the plan revised, use `/codeman replan <what to change>`. Only people with write access to the repository can answer.",
-  decisionsLink: (pending) => pending === 0 ? "all answered" : `${pending} waiting for an answer`,
-  noDecisions: "The plan has no decisions now.",
-  decisionsOmitted: (count3) => `${count3} decision(s) are not shown here, to fit GitHub's size limit for comments. The plan has them all.`,
-  panelCut: "Part of this panel is not shown, to fit GitHub's size limit for comments. The last run comment has the details.",
-  workflowsToReview: "Workflows to review",
-  workflowsHelp: "The agent wrote these workflows. They are staged under `.codeman/workflows/` on the task branch and do not run. A workflow runs with the repository's secrets, so read them in the pull request or on the branch first. To move them into `.github/workflows/`, comment `/codeman accept-workflows`.",
-  oldDocs: "Third-party documentation to refresh",
-  oldDocsHelp: (days) => `These pages in \`docs/web/\` were fetched more than ${days} days ago, or have no valid \`updated_at\`. Codeman does not refresh them on its own. To refresh some, ask for it in a task, such as with \`/codeman fix Refresh docs/web/<third-party>/\`: the routing agent sends it to the web stage.`,
-  daysOld: (days) => `${days} days`,
-  noDate: "no valid `updated_at`",
-  morePages: (count3) => `And ${count3} more.`,
-  spending: "Spending",
-  spent: ({ run: run2, task, budget }) => `Spent: ${run2 ? `${run2} this run, ` : ""}${task} of ${budget} for the task`,
-  refusedHeading: "Not a task",
-  refused: "Codeman works only on issues opened by someone with write access to the repository. The agent reads the issue's title and body as its task, and whoever opened the issue can edit them at any time. To go on, a maintainer opens a new issue with this content, in their own words, and labels it `codeman`. Then remove the `codeman` label from this one.",
-  panelFooter: (model, runUrl, reportUrl2) => `<sub>${model ? `Model: \`${model}\` (change it with \`/codeman set model <id>\`) \xB7 ` : ""}[Last run](${runUrl})${reportUrl2 ? ` \xB7 [Last report](${reportUrl2})` : ""}</sub>`,
-  nextStepLabel: "Next step",
-  nextStep: (state) => ({
-    new: "Codeman tries again in a later run.",
-    planning: "the plan.",
-    "awaiting-decision": "your decisions, in the task's decisions comment.",
-    ready: "the routing agent, which chooses the stages that run next.",
-    routing: "the routing agent, which chooses the stages that run next.",
-    researching: "the web stage.",
-    designing: "the design stage.",
-    coding: "the code stage.",
-    testing: "the test stage.",
-    reviewing: "the review stage.",
-    "in-progress": "the implementation.",
-    "awaiting-workflow": "the workflows: accept them, or wait for their runs.",
-    blocked: "a maintainer: see above how to go on.",
-    done: "your review of the pull request."
-  })[state],
-  report: "Report",
-  problems: "Problems",
-  costHeading: "Cost",
-  runFooter: (model, spent, runUrl) => `<sub>${[model ? `Model: \`${model}\`` : "", spent ?? "", `[Run](${runUrl})`].filter(Boolean).join(" \xB7 ")}</sub>`,
-  tableHeader: [
-    "Run",
-    "Stage",
-    "Model",
-    "Provider",
-    "Time",
-    "Input tokens",
-    "Output tokens",
-    "Context",
-    "Tok/s",
-    "Cost",
-    "Key limit",
-    "Task budget",
-    "Month (estimated)"
-  ],
-  provider: (provider) => ({
-    openrouter: "OpenRouter",
-    "runpod-pod": "Runpod (pod)",
-    "runpod-serverless": "Runpod (Serverless)",
-    "salad-pod": "Salad (pod)"
-  })[provider],
-  spendNote: (provider) => ({
-    openrouter: "**OpenRouter**: a run's cost is what its key used, exact, and the task's later runs refresh it, whatever their provider.",
-    "runpod-pod": "**Runpod (pod)**: a run's cost is its pod's time at the pod's price; the task also counts its pod's time between runs, refreshed later from Runpod's billing.",
-    "runpod-serverless": "**Runpod (Serverless)**: a run's cost is an estimate of the time Runpod bills its workers, which counts in the month as soon as the run ends; time a worker served several runs at once, of any of the organization's repositories, is split among them, and later runs refresh it.",
-    "salad-pod": "**Salad (pod)**: a run's cost is an estimate: its pod's time at Salad's listed price for its GPU and priority, from when Salad began billing the pod or the run joined it, else from the pod's creation, the free download of its image then included; the task also counts its pod's time between runs. Salad has no billing API, so nothing refreshes it."
-  })[provider],
-  monthNote: "**Month**: what the repository's runs count this month in Codeman's ledger before the run, an estimate: each run's cost as above, and the whole limit of each run still open. The organization's monthly budget, when it has one, counts every repository's runs and Runpod's billing by the hour; Salad's runs count their estimates, since Salad has no billing to read.",
-  earlierRuns: (runs) => `Earlier runs (${runs})`,
-  totalRow: (runs) => `Total (${runs} ${runs === 1 ? "run" : "runs"})`,
-  runsWithoutRow: "Runs without a row",
-  fullPlan: "Full plan",
-  changes: "Changes",
-  squashMessage: "Suggested squash commit message",
-  pullRequestFooter: (spent, runUrl) => `<sub>Opened by Codeman${spent ? ` \xB7 Spent: ${spent}` : ""} \xB7 [Last run](${runUrl})</sub>`,
-  draftSummary: "Codeman is still working on this pull request: test and review come next. It becomes ready for review when they pass.",
-  readySummary: (code, test) => `Code: ${code ?? "(no report)"}
-
-Tests: ${test ?? "(no report)"}`,
-  reviewHeading: "Codeman review",
-  reviewChanges: "Changes asked of the code stage",
-  run: "Run",
-  startPlan: (revising) => revising ? "Codeman is revising the plan, as requested." : "Codeman is reading the issue and writing a plan.",
-  startStage: (stage) => ({
-    web: "Codeman is recording the third-party documentation the task relies on.",
-    design: "Codeman is designing: flows and screens, if the task needs them.",
-    code: "Codeman is writing the code.",
-    test: "Codeman is testing the work.",
-    review: "Codeman is reviewing the work."
-  })[stage],
-  startRoute: "Codeman's routing agent is choosing the stages that run next.",
-  startWithWorkflowResults: "Codeman is going on with the results of the workflows it asked for.",
-  startWithChanges: "Codeman is working on the requested changes.",
-  startContinue: "Codeman is continuing the work, as requested.",
-  continueHint: "Comment `/codeman continue <guidance>` to try again.",
-  stageBlockedHint: "Comment `/codeman continue <guidance>` to try again, or `/codeman replan <what to change>` to revise the plan, for example to widen its scope.",
-  replanHint: "Comment `/codeman replan <what to change>` to try again.",
-  removeLabelHint: "Remove the `codeman:blocked` label to try again.",
-  waitingForTasks: (tasks, profile2, ready, repositories, others = 0) => `Waiting for ${tasks} tasks ready for profile \`${profile2}\`; ${ready} ${ready === 1 ? "is" : "are"}, in ${repositories} ${repositories === 1 ? "repository" : "repositories"}.${othersCannot(others)} Codeman checks again at every run.`,
-  waitingForInstances: (profile2, instances, others = 0) => `Waiting for ${profile2 === void 0 ? "the top-level settings" : `profile \`${profile2}\``}: ${instances === 1 ? "its one instance is" : `its ${instances} instances are`} busy, as many as its \`concurrency\` allows.${othersCannot(others)} Codeman checks again at every run.`,
-  waitingForRoom: (profile2, until, others = 0) => `Waiting for ${profile2 === void 0 ? "the top-level settings" : `profile \`${profile2}\``}: its provider had no room for a pod, so Codeman tries it again from ${en.dateTime(until)}.${othersCannot(others)} Codeman checks again at every run.`,
-  olderRecord: "This task's record is from an older version of Codeman, which this one does not read. Comment `/codeman replan` to plan it again, or remove its state label to start over.",
-  pipelineInvalid: (errors) => `Codeman cannot run this repository's pipeline, \`codeman-task.yml\`. Fix it on the default branch, and the next run goes on:
-
-${errors.map((error3) => `- ${error3.replace(/\s+/g, " ")}`).join("\n")}`,
-  noSettingsForStage: (stage) => `No settings apply to the ${STAGES2[stage]} stage: no profile serves it with any number of tasks, and the top-level settings have no \`model\`. Add the stage to a profile, or a top-level \`model\`, in \`.codeman/settings.yml\` or the organization's settings.`,
-  noKey: "Codeman could not give this run access to its model (an OpenRouter key, or a GPU). See the run log.",
-  missingCredentials: "Codeman could not give this run access to its model: the workflow does not pass the secret of a provider the run needs, its own or one whose billing counts in the organization's month.",
-  taskBudgetSpent: (spent, budget, minimum) => `The task has spent ${spent} of its ${budget} budget, and a run needs at least ${minimum}. A maintainer can raise it with \`/codeman set task-budget <usd>\`, then comment \`/codeman continue\`.`,
-  monthlyBudgetReached: (used, budget, limit) => `The monthly budget is reached: ${used} used of ${budget}, and this run may use up to ${limit}.`,
-  organizationBudgetReached: (used, budget, limit) => `The organization's monthly budget is reached: ${used} used of ${budget}, and this run may use up to ${limit}.`,
-  concurrencyReached: (profile2, instances) => `${profile2 === void 0 ? "The top-level settings already run" : `Profile \`${profile2}\` already runs`} ${instances === 1 ? "its one instance" : `${instances} instances`}, as many as its \`concurrency\` allows.`,
-  profileUnavailable: (profile2, minutes) => `${profile2 === void 0 ? "The top-level settings' provider has" : `The provider of profile \`${profile2}\` has`} no room for a pod now, so Codeman sets it aside for ${minutes} minutes: the next settings that can serve the task do, or it waits.`,
-  tryLater: (reason) => `${reason} Codeman will try again in a later run.`,
-  planUnfinished: "The agent did not finish the plan. See the run log.",
-  noResult: "The agent produced no result. See the run log.",
-  couldNotUse: "Codeman could not use the agent's result.",
-  ignoredChange: (path) => `Ignored a change to ${path}.`,
-  cutText: (field, length, max) => `${field} had ${length} characters, too many; Codeman cut it to ${max}.`,
-  droppedChange: (path, reason) => {
-    const why = {
-      "invalid-path": "not a valid path in the repository",
-      "codeman-settings": "Codeman's own settings",
-      "setup-action": "the repository's setup action, which only a maintainer changes",
-      protected: "protected by .codemanignore",
-      "not-a-file": "not a regular file",
-      "too-large": `larger than ${reason.kind === "too-large" ? reason.max : 0} bytes`,
-      "workflow-deletion": "deleting a workflow is left to a maintainer",
-      "web-stage-only": "the web stage changes only docs/web/",
-      "web-docs": "only the web stage changes docs/web/",
-      "invalid-web-page": reason.kind === "invalid-web-page" ? reason.problem : ""
-    }[reason.kind];
-    return `Dropped the change to ${path}: ${why}.`;
-  },
-  missingAttachment: (name, url, problem2) => {
-    const bytes = (max) => `${number(0).format(max)} bytes`;
-    const detail = (text2) => text2 ? ` (${text2})` : "";
-    const why = (() => {
-      switch (problem2.kind) {
-        case "too-many":
-          return `was not downloaded: a run downloads at most ${problem2.max} attachments (\`max-attachments\`)`;
-        case "too-large":
-          return `was not downloaded: it is larger than ${bytes(problem2.max)} (\`max-attachment-bytes\`)`;
-        case "over-total":
-          return `was not downloaded: the run's attachments together would be larger than ${bytes(problem2.max)} (\`max-attachment-total-bytes\`)`;
-        case "refused":
-          return `was not downloaded: the platform refused it${detail(problem2.detail)}`;
-        case "failed":
-          return `could not be downloaded${detail(problem2.detail)}`;
-        case "timed-out":
-          return "was not downloaded: the time for attachments ran out";
-        case "not-extracted":
-          return problem2.reason === "invalid" ? `was downloaded, but not extracted: ${problem2.detail ?? "it is not a valid archive"}` : `was downloaded, but not extracted: its content would be over \`${problem2.reason === "too-large" ? "max-extracted-bytes" : "max-extracted-files"}\``;
-        case "partly-extracted":
-          return `was extracted, but ${problem2.skipped} of its entries were skipped: links, special files or unsafe paths`;
-      }
-    })();
-    return `The attachment ${name} (${url}) ${why}.`;
-  },
-  refusedAttachments: (reference, docs) => `The platform does not let workflows download the files attached to a private repository's issues and comments, whatever their token (see ${reference}). To give the agent such a file, upload it to a published release of the repository, and link the asset, or the release, in the issue: ${docs}`,
-  outOfTime: "The agent ran out of time. Its work so far is committed.",
-  outOfTimeWrappedUp: "The agent ran out of time. A wrap-up left its work consistent, and it is committed.",
-  outOfBudget: "The run's budget ran out. Its work so far is committed.",
-  outOfBudgetWrappedUp: "The run's budget ran low. A wrap-up left its work consistent, and it is committed.",
-  partial: "Work so far is committed to the task branch.",
-  reviewPartial: "Review did not finish. What it checked is below, and the next review run starts from it.",
-  maxRuns: (stage, runs, max) => `The ${STAGES2[stage]} stage has run ${runs} times in a row without finishing (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more runs.`,
-  stageNeedsMaintainer: (stage) => `The ${STAGES2[stage]} stage needs a maintainer.`,
-  agentReports: (reason) => `The agent reports: ${reason}`,
-  missingWorkflows: (paths) => `The agent waits for workflows that are not on the branch: ${paths}.`,
-  branchMoved: "The task branch moved during the run. Codeman kept the new commits and committed none of this run's changes; the stage's next run starts from the new commits.",
-  branchMovedReason: (reason) => reason.kind === "conflict" ? `The new commits change paths this run changed too: ${reason.paths.join(", ")}.` : reason.kind === "moved-again" ? "The task branch moved again while Codeman committed this run's changes on the new commits." : "Codeman could not compare the new commits with this run's changes: the branch was rewritten, or they change too many files.",
-  awaitingWorkflows: (stage, paths, reason) => `The ${STAGES2[stage]} stage needs ${paths} to run: ${reason} Codeman goes on when their runs on the task branch finish. \`/codeman continue <guidance>\` goes on without them.`,
-  deferredWorkflows: (stage, paths, reason, next) => `The ${STAGES2[stage]} stage needs ${paths} to run: ${reason} The workflows are staged and wait for a maintainer, so the task goes on ${next ? `to the ${STAGES2[next]} stage meanwhile, up to the end of its route` : "to the end of its route meanwhile"}. Once they are accepted and their runs finish, the ${STAGES2[stage]} stage goes on with their results.`,
-  acceptAfterReview: (paths) => `Review passed. The task waits for the staged workflows to be accepted: ${paths}. Read them, with review's report on the pull request, and comment \`/codeman accept-workflows\`. The pull request stays a draft until then, since merged now they would never run.`,
-  stageDecisions: (stage, count3) => `The ${STAGES2[stage]} stage needs ${count3} decision(s) from the maintainers.`,
-  reviewRounds: (rounds, max) => `Review asked for changes ${rounds} times in a row (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more rounds.`,
-  skipped: (reason) => `Skipped: ${reason}`,
-  routeChosen: (stages) => `The routing agent chose these stages, in order: ${stages}.`,
-  routeLabel: "Route",
-  leftOutLabel: "Left out",
-  routeFallback: (stages) => `Codeman could not use the routing agent's result, so the stages run in their fixed order: ${stages}.`,
-  workDone: "The work is done and reviewed. Review the pull request. To ask for changes, submit a review that requests them, or comment `/codeman fix <what to change>` on the pull request.",
-  accepted: (by, paths) => `${by} accepted ${paths}, now in \`.github/workflows/\` on the task branch.`,
-  acceptWaits: "Codeman goes on when their runs finish.",
-  acceptResumes: (stage) => `The ${STAGES2[stage]} stage goes on.`,
-  nothingStaged: "There are no staged workflows to accept.",
-  stagedChanged: "The staged workflows changed after they were accepted.",
-  stagedChangedDetail: (paths) => `Changed since Codeman listed them: ${paths}. Read them again, then comment \`/codeman accept-workflows\` again.`,
-  stagedUnrecorded: "Codeman has no record of the staged workflows it listed, as this task's record is from an older version, so it cannot tell whether they changed. It lists them now: read them again, then comment `/codeman accept-workflows` again.",
-  allAnswered: "All decisions are answered. Codeman implements the plan in its next run.",
-  stillPending: (count3) => `${count3} decision(s) still need an answer.`,
-  commandProblem: (problem2) => {
-    switch (problem2.kind) {
-      case "takes-no-arguments":
-        return `\`${problem2.command}\` takes no arguments.`;
-      case "unknown-command":
-        return "Unknown command. Use `decide`, `approve`, `answer`, `replan`, `fix`, `continue`, `accept-workflows`, `set` or `model`.";
-      case "not-in-description":
-        return "Only `set` and `model` work in the issue's description. Write other commands in a comment.";
-      case "answer-needs-number":
-        return "`answer` needs a decision number, such as `answer 2 <text>`.";
-      case "answer-needs-text":
-        return "`answer` needs text after the decision number.";
-      case "decide-needs-answers":
-        return "`decide` needs answers such as `1 a` or `1=a`.";
-      case "not-an-answer":
-        return `\`${problem2.arg}\` is not an answer such as \`1 a\` or \`1=a\`.`;
-      case "set-which":
-        return `\`set\` changes one of ${problem2.names.map((name) => `\`${name}\``).join(", ")} for this task.`;
-      case "set-one-value":
-        return `\`set ${problem2.name}\` needs one value.`;
-      case "set-in-files":
-        return `\`${problem2.name}\` is set only in the settings files, \`.codeman/settings.yml\` or the organization's CODEMAN_SETTINGS, not by a task: it decides whose machines get the repository's code.`;
-      case "renamed-setting":
-        return `\`${problem2.name}\` is now \`${problem2.now}\`: write \`set ${problem2.now}\`.`;
-      case "invalid-setting":
-        return {
-          model: `\`${problem2.name}\` must be a model ID, such as \`provider/model\` on OpenRouter or \`qwen3-coder:30b\` on Ollama.`,
-          language: `\`${problem2.name}\` must be \`auto\` or a language tag, such as \`pt-BR\`.`,
-          number: `\`${problem2.name}\` must be a positive number.`,
-          integer: `\`${problem2.name}\` must be a positive whole number.`,
-          choice: `\`${problem2.name}\` must be one of ${(problem2.values ?? []).map((value) => `\`${value}\``).join(", ")}.`,
-          gpu: `\`${problem2.name}\` must be a GPU type, such as \`NVIDIA RTX A6000\`.`,
-          endpoint: `\`${problem2.name}\` must be an endpoint's ID, letters and digits, or its URL on \`https://api.runpod.ai\`.`,
-          list: `\`${problem2.name}\` must list some of ${(problem2.values ?? []).map((value) => `\`${value}\``).join(", ")}, each once.`
-        }[problem2.type];
-      case "settings-rejected":
-        return `The task's settings were not applied: ${problem2.error}`;
-      case "text-too-long":
-        return `The text must have at most ${problem2.max} characters.`;
-      case "no-decision":
-        return `Decision ${problem2.id} does not exist.`;
-      case "no-option":
-        return `Decision ${problem2.id} has no option \`${problem2.option}\`.`;
-      case "awaits-decisions":
-        return `\`${problem2.command}\` counts only once every decision is answered, so it was not applied. Comment it again then.`;
-    }
-  }
-};
-function capitalize(text2) {
-  return text2.charAt(0).toUpperCase() + text2.slice(1);
-}
-function othersCannot(others) {
-  if (others <= 0) return "";
-  return others === 1 ? " The other settings that could serve it cannot now either." : ` The ${others} other settings that could serve it cannot now either.`;
-}
-
-// src/i18n/pt-BR.ts
-var STAGES3 = {
-  plan: "plano",
-  route: "roteamento",
-  web: "pesquisa",
-  design: "design",
-  code: "c\xF3digo",
-  test: "testes",
-  review: "revis\xE3o"
-};
-var OUTCOMES2 = {
-  done: "conclu\xEDda",
-  skipped: "pulada",
-  partial: "inacabada",
-  blocked: "bloqueada",
-  "awaiting-workflow": "aguardando workflows",
-  decisions: "precisa de decis\xF5es",
-  changes: "mudan\xE7as pedidas",
-  "out-of-time": "sem tempo",
-  "out-of-budget": "sem or\xE7amento",
-  failed: "falhou"
-};
-var OF_STAGE = (stage) => `etapa de ${STAGES3[stage]}`;
-var number2 = (digits) => new Intl.NumberFormat("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits });
-var ptBR = {
-  locale: "pt-BR",
-  money: (amount3) => `US$ ${number2(2).format(amount3)}`,
-  tokens: (count3) => new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 }).format(count3),
-  cost: (amount3) => `US$ ${number2(3).format(amount3)}`,
-  rate: (perSecond) => number2(1).format(perSecond),
-  dateTime: (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)} ${iso.slice(11, 16)} UTC`,
-  of: (part, whole) => `${part} de ${whole}`,
-  stage: (stage) => STAGES3[stage],
-  runTitle: ({ action, stage, revised, outcome }) => {
-    const ended3 = outcome ? OUTCOMES2[outcome] : "";
-    switch (action) {
-      case "plan":
-        return outcome === "done" ? revised ? "Plano: revisado" : "Plano: escrito" : `Plano: ${outcome === "failed" ? "falhou" : ended3}`;
-      case "route":
-        return outcome === "done" ? "Pr\xF3ximas etapas escolhidas" : `Roteamento: ${outcome === "failed" ? "falhou" : ended3}`;
-      case "implement":
-        return `${capitalize2(OF_STAGE(stage ?? "code"))}${ended3 ? `: ${ended3}` : ""}`;
-      case "record":
-        return "Respostas registradas";
-      case "accept":
-        return outcome === "failed" ? "Workflows n\xE3o aceitos" : "Workflows aceitos";
-    }
-  },
-  heading: (state) => ({
-    new: "Aguardando o in\xEDcio",
-    planning: "Escrevendo o plano",
-    "awaiting-decision": "Aguardando as suas decis\xF5es",
-    ready: "Pronto para implementar",
-    routing: "Escolhendo as pr\xF3ximas etapas",
-    researching: "Registrando documenta\xE7\xE3o de terceiros",
-    designing: "Desenhando",
-    coding: "Escrevendo o c\xF3digo",
-    testing: "Testando",
-    reviewing: "Revisando",
-    "in-progress": "Implementando",
-    "awaiting-workflow": "Aguardando um workflow",
-    blocked: "Bloqueado",
-    done: "Conclu\xEDdo"
-  })[state],
-  plan: "Plano",
-  pullRequest: "Pull request",
-  decisions: "Decis\xF5es",
-  recommended: "recomendada",
-  chosenBy: (by) => `escolhida por ${by}`,
-  answeredBy: (by, text2) => `Respondida por ${by}: ${text2}`,
-  howToAnswer: "Responda com `/codeman decide 1 a` (v\xE1rias de uma vez: `/codeman decide 1 a 2 b`) ou aceite todas as recomenda\xE7\xF5es com `/codeman approve`. Para responder com as suas palavras, use `/codeman answer 1 <texto>`; para revisar o plano, use `/codeman replan <o que mudar>`. S\xF3 quem tem acesso de escrita ao reposit\xF3rio pode responder.",
-  decisionsLink: (pending) => pending === 0 ? "todas respondidas" : `${pending} aguardando resposta`,
-  noDecisions: "O plano n\xE3o tem decis\xF5es agora.",
-  decisionsOmitted: (count3) => `${count3} decis\xE3o(\xF5es) n\xE3o aparecem aqui, para caber no limite de tamanho de coment\xE1rios do GitHub. O plano tem todas.`,
-  panelCut: "Parte deste painel n\xE3o aparece, para caber no limite de tamanho de coment\xE1rios do GitHub. O coment\xE1rio da \xFAltima rodada tem os detalhes.",
-  workflowsToReview: "Workflows para revisar",
-  workflowsHelp: "O agente escreveu estes workflows. Eles est\xE3o guardados em `.codeman/workflows/` na branch da tarefa e n\xE3o rodam. Um workflow roda com os segredos do reposit\xF3rio, ent\xE3o leia-os antes no pull request ou na branch. Para mov\xEA-los para `.github/workflows/`, comente `/codeman accept-workflows`.",
-  oldDocs: "Documenta\xE7\xE3o de terceiros para atualizar",
-  oldDocsHelp: (days) => `Estas p\xE1ginas em \`docs/web/\` foram buscadas h\xE1 mais de ${days} dias, ou n\xE3o t\xEAm um \`updated_at\` v\xE1lido. O Codeman n\xE3o as atualiza sozinho. Para atualizar algumas, pe\xE7a numa tarefa, por exemplo com \`/codeman fix Atualize docs/web/<terceiro>/\`: o agente de roteamento a envia para a etapa de pesquisa.`,
-  daysOld: (days) => `${days} dias`,
-  noDate: "sem `updated_at` v\xE1lido",
-  morePages: (count3) => `E mais ${count3}.`,
-  spending: "Gastos",
-  spent: ({ run: run2, task, budget }) => `Gasto: ${run2 ? `${run2} nesta rodada, ` : ""}${task} de ${budget} da tarefa`,
-  refusedHeading: "N\xE3o \xE9 uma tarefa",
-  refused: "O Codeman trabalha somente em issues abertas por quem tem acesso de escrita ao reposit\xF3rio. O agente l\xEA o t\xEDtulo e o corpo da issue como a sua tarefa, e quem abriu a issue pode edit\xE1-los a qualquer momento. Para seguir, um mantenedor abre uma nova issue com este conte\xFAdo, com as suas pr\xF3prias palavras, e aplica a label `codeman`. Depois, remova a label `codeman` desta.",
-  panelFooter: (model, runUrl, reportUrl2) => `<sub>${model ? `Modelo: \`${model}\` (troque com \`/codeman set model <id>\`) \xB7 ` : ""}[\xDAltima rodada](${runUrl})${reportUrl2 ? ` \xB7 [\xDAltimo relat\xF3rio](${reportUrl2})` : ""}</sub>`,
-  nextStepLabel: "Pr\xF3ximo passo",
-  nextStep: (state) => ({
-    new: "o Codeman tenta de novo numa pr\xF3xima rodada.",
-    planning: "o plano.",
-    "awaiting-decision": "as suas decis\xF5es, no coment\xE1rio de decis\xF5es da tarefa.",
-    ready: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
-    routing: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
-    researching: "etapa de pesquisa.",
-    designing: "etapa de design.",
-    coding: "etapa de c\xF3digo.",
-    testing: "etapa de testes.",
-    reviewing: "etapa de revis\xE3o.",
-    "in-progress": "a implementa\xE7\xE3o.",
-    "awaiting-workflow": "os workflows: aceite-os ou aguarde as execu\xE7\xF5es.",
-    blocked: "um mantenedor: veja acima como continuar.",
-    done: "a sua revis\xE3o do pull request."
-  })[state],
-  report: "Relat\xF3rio",
-  problems: "Problemas",
-  costHeading: "Custo",
-  runFooter: (model, spent, runUrl) => `<sub>${[model ? `Modelo: \`${model}\`` : "", spent ?? "", `[Rodada](${runUrl})`].filter(Boolean).join(" \xB7 ")}</sub>`,
-  tableHeader: [
-    "Rodada",
-    "Etapa",
-    "Modelo",
-    "Provedor",
-    "Tempo",
-    "Tokens de entrada",
-    "Tokens de sa\xEDda",
-    "Contexto",
-    "Tok/s",
-    "Custo",
-    "Limite da chave",
-    "Or\xE7amento da tarefa",
-    "M\xEAs (estimado)"
-  ],
-  provider: (provider) => ({
-    openrouter: "OpenRouter",
-    "runpod-pod": "Runpod (pod)",
-    "runpod-serverless": "Runpod (Serverless)",
-    "salad-pod": "Salad (pod)"
-  })[provider],
-  spendNote: (provider) => ({
-    openrouter: "**OpenRouter**: o custo de uma rodada \xE9 o que a sua chave usou, exato, e as rodadas seguintes da tarefa o atualizam, qualquer que seja o seu provedor.",
-    "runpod-pod": "**Runpod (pod)**: o custo de uma rodada \xE9 o tempo do seu pod ao pre\xE7o dele; a tarefa conta tamb\xE9m o tempo do pod entre rodadas, atualizado depois pela cobran\xE7a da Runpod.",
-    "runpod-serverless": "**Runpod (Serverless)**: o custo de uma rodada \xE9 uma estimativa do tempo que a Runpod cobra pelos seus workers, que conta no m\xEAs assim que a rodada termina; o tempo em que um worker atendeu v\xE1rias rodadas ao mesmo tempo, de qualquer reposit\xF3rio da organiza\xE7\xE3o, \xE9 dividido entre elas, e as rodadas seguintes o atualizam.",
-    "salad-pod": "**Salad (pod)**: o custo de uma rodada \xE9 uma estimativa: o tempo do seu pod ao pre\xE7o que a Salad lista para a sua GPU e prioridade, desde que a Salad come\xE7ou a cobrar o pod ou que a rodada entrou nele, sen\xE3o desde a cria\xE7\xE3o do pod, inclu\xEDdo ent\xE3o o download gratuito da sua imagem; a tarefa conta tamb\xE9m o tempo do pod entre rodadas. A Salad n\xE3o tem API de cobran\xE7a, ent\xE3o nada o atualiza."
-  })[provider],
-  monthNote: "**M\xEAs**: o que as rodadas do reposit\xF3rio contam neste m\xEAs no registro do Codeman antes da rodada, uma estimativa: o custo de cada rodada como acima, e o limite inteiro de cada rodada ainda aberta. O or\xE7amento mensal da organiza\xE7\xE3o, quando ela tem um, conta as rodadas de todos os reposit\xF3rios e a cobran\xE7a da Runpod por hora; as rodadas da Salad contam as suas estimativas, j\xE1 que a Salad n\xE3o tem cobran\xE7a a ler.",
-  earlierRuns: (runs) => `Rodadas anteriores (${runs})`,
-  totalRow: (runs) => `Total (${runs} ${runs === 1 ? "rodada" : "rodadas"})`,
-  runsWithoutRow: "Rodadas sem linha",
-  fullPlan: "Plano completo",
-  changes: "Mudan\xE7as",
-  squashMessage: "Mensagem sugerida para o squash commit",
-  pullRequestFooter: (spent, runUrl) => `<sub>Aberto pelo Codeman${spent ? ` \xB7 Gasto: ${spent}` : ""} \xB7 [\xDAltima rodada](${runUrl})</sub>`,
-  draftSummary: "O Codeman ainda est\xE1 trabalhando neste pull request: os testes e a revis\xE3o v\xEAm a seguir. Ele fica pronto para revis\xE3o quando os dois passarem.",
-  readySummary: (code, test) => `C\xF3digo: ${code ?? "(sem relat\xF3rio)"}
-
-Testes: ${test ?? "(sem relat\xF3rio)"}`,
-  reviewHeading: "Revis\xE3o do Codeman",
-  reviewChanges: "Mudan\xE7as pedidas \xE0 etapa de c\xF3digo",
-  run: "Rodada",
-  startPlan: (revising) => revising ? "O Codeman est\xE1 revisando o plano, como pedido." : "O Codeman est\xE1 lendo a issue e escrevendo um plano.",
-  startStage: (stage) => ({
-    web: "O Codeman est\xE1 registrando a documenta\xE7\xE3o de terceiros de que a tarefa depende.",
-    design: "O Codeman est\xE1 desenhando: fluxos e telas, se a tarefa precisar.",
-    code: "O Codeman est\xE1 escrevendo o c\xF3digo.",
-    test: "O Codeman est\xE1 testando o trabalho.",
-    review: "O Codeman est\xE1 revisando o trabalho."
-  })[stage],
-  startRoute: "O agente de roteamento do Codeman est\xE1 escolhendo as etapas que rodam em seguida.",
-  startWithWorkflowResults: "O Codeman est\xE1 continuando com os resultados dos workflows que pediu.",
-  startWithChanges: "O Codeman est\xE1 trabalhando nas mudan\xE7as pedidas.",
-  startContinue: "O Codeman est\xE1 continuando o trabalho, como pedido.",
-  continueHint: "Comente `/codeman continue <orienta\xE7\xE3o>` para tentar de novo.",
-  stageBlockedHint: "Comente `/codeman continue <orienta\xE7\xE3o>` para tentar de novo, ou `/codeman replan <o que mudar>` para revisar o plano, por exemplo para ampliar o escopo.",
-  replanHint: "Comente `/codeman replan <o que mudar>` para tentar de novo.",
-  removeLabelHint: "Remova a label `codeman:blocked` para tentar de novo.",
-  waitingForTasks: (tasks, profile2, ready, repositories, others = 0) => `Aguardando ${tasks} tarefas prontas para o perfil \`${profile2}\`; ${ready} ${ready === 1 ? "est\xE1" : "est\xE3o"}, em ${repositories} ${repositories === 1 ? "reposit\xF3rio" : "reposit\xF3rios"}.${othersCannot2(others)} O Codeman verifica de novo a cada rodada.`,
-  waitingForInstances: (profile2, instances, others = 0) => `Aguardando ${profile2 === void 0 ? "as configura\xE7\xF5es de n\xEDvel superior" : `o perfil \`${profile2}\``}: ${instances === 1 ? "sua inst\xE2ncia est\xE1 ocupada" : `suas ${instances} inst\xE2ncias est\xE3o ocupadas`}, o m\xE1ximo que o \`concurrency\` permite.${othersCannot2(others)} O Codeman verifica de novo a cada rodada.`,
-  waitingForRoom: (profile2, until, others = 0) => `Aguardando ${profile2 === void 0 ? "as configura\xE7\xF5es de n\xEDvel superior" : `o perfil \`${profile2}\``}: seu provedor n\xE3o tinha espa\xE7o para um pod, ent\xE3o o Codeman tenta de novo a partir de ${ptBR.dateTime(until)}.${othersCannot2(others)} O Codeman verifica de novo a cada rodada.`,
-  olderRecord: "O registro desta tarefa \xE9 de uma vers\xE3o anterior do Codeman, que esta n\xE3o l\xEA. Comente `/codeman replan` para planej\xE1-la de novo, ou remova o r\xF3tulo de estado para recome\xE7ar.",
-  pipelineInvalid: (errors) => `O Codeman n\xE3o consegue executar o pipeline deste reposit\xF3rio, \`codeman-task.yml\`. Corrija-o no branch padr\xE3o, e a pr\xF3xima execu\xE7\xE3o continua:
-
-${errors.map((error3) => `- ${error3.replace(/\s+/g, " ")}`).join("\n")}`,
-  noSettingsForStage: (stage) => `Nenhuma configura\xE7\xE3o se aplica \xE0 ${OF_STAGE(stage)}: nenhum perfil a atende com qualquer n\xFAmero de tarefas, e as configura\xE7\xF5es de n\xEDvel superior n\xE3o t\xEAm \`model\`. Inclua a etapa num perfil, ou um \`model\` no n\xEDvel superior, em \`.codeman/settings.yml\` ou nas configura\xE7\xF5es da organiza\xE7\xE3o.`,
-  noKey: "O Codeman n\xE3o conseguiu dar a esta rodada acesso ao modelo (uma chave do OpenRouter, ou uma GPU). Veja o log da rodada.",
-  missingCredentials: "O Codeman n\xE3o conseguiu dar a esta rodada acesso ao modelo: o workflow n\xE3o passa o segredo de um provedor de que a rodada precisa, o dela ou um cuja cobran\xE7a conta no m\xEAs da organiza\xE7\xE3o.",
-  taskBudgetSpent: (spent, budget, minimum) => `A tarefa gastou ${spent} do or\xE7amento de ${budget}, e uma rodada precisa de pelo menos ${minimum}. Um mantenedor pode aument\xE1-lo com \`/codeman set task-budget <usd>\` e depois comentar \`/codeman continue\`.`,
-  monthlyBudgetReached: (used, budget, limit) => `O or\xE7amento mensal foi atingido: ${used} usados de ${budget}, e esta rodada pode usar at\xE9 ${limit}.`,
-  organizationBudgetReached: (used, budget, limit) => `O or\xE7amento mensal da organiza\xE7\xE3o foi atingido: ${used} usados de ${budget}, e esta rodada pode usar at\xE9 ${limit}.`,
-  concurrencyReached: (profile2, instances) => `${profile2 === void 0 ? "As configura\xE7\xF5es de n\xEDvel superior j\xE1 rodam" : `O perfil \`${profile2}\` j\xE1 roda`} ${instances === 1 ? "sua \xFAnica inst\xE2ncia" : `${instances} inst\xE2ncias`}, o m\xE1ximo que o \`concurrency\` permite.`,
-  profileUnavailable: (profile2, minutes) => `${profile2 === void 0 ? "O provedor das configura\xE7\xF5es de n\xEDvel superior n\xE3o tem" : `O provedor do perfil \`${profile2}\` n\xE3o tem`} espa\xE7o para um pod agora, ent\xE3o o Codeman o deixa de lado por ${minutes} minutos: as pr\xF3ximas configura\xE7\xF5es que puderem atendem a tarefa, ou ela aguarda.`,
-  tryLater: (reason) => `${reason} O Codeman tenta de novo numa pr\xF3xima rodada.`,
-  planUnfinished: "O agente n\xE3o terminou o plano. Veja o log da rodada.",
-  noResult: "O agente n\xE3o produziu resultado. Veja o log da rodada.",
-  couldNotUse: "O Codeman n\xE3o conseguiu usar o resultado do agente.",
-  ignoredChange: (path) => `Mudan\xE7a em ${path} ignorada.`,
-  cutText: (field, length, max) => `${field} tinha ${length} caracteres, al\xE9m do limite; o Codeman o cortou para ${max}.`,
-  droppedChange: (path, reason) => {
-    const why = {
-      "invalid-path": "n\xE3o \xE9 um caminho v\xE1lido no reposit\xF3rio",
-      "codeman-settings": "s\xE3o as configura\xE7\xF5es do pr\xF3prio Codeman",
-      "setup-action": "\xE9 a a\xE7\xE3o de prepara\xE7\xE3o do reposit\xF3rio, que s\xF3 um mantenedor muda",
-      protected: "protegido pelo .codemanignore",
-      "not-a-file": "n\xE3o \xE9 um arquivo comum",
-      "too-large": `maior que ${reason.kind === "too-large" ? number2(0).format(reason.max) : 0} bytes`,
-      "workflow-deletion": "apagar um workflow fica a cargo de um mantenedor",
-      "web-stage-only": "a etapa de pesquisa s\xF3 muda docs/web/",
-      "web-docs": "s\xF3 a etapa de pesquisa muda docs/web/",
-      "invalid-web-page": reason.kind === "invalid-web-page" ? reason.problem : ""
-    }[reason.kind];
-    return `Mudan\xE7a em ${path} descartada: ${why}.`;
-  },
-  missingAttachment: (name, url, problem2) => {
-    const bytes = (max) => `${number2(0).format(max)} bytes`;
-    const detail = (text2) => text2 ? ` (${text2})` : "";
-    const why = (() => {
-      switch (problem2.kind) {
-        case "too-many":
-          return `n\xE3o foi baixado: uma rodada baixa no m\xE1ximo ${problem2.max} anexos (\`max-attachments\`)`;
-        case "too-large":
-          return `n\xE3o foi baixado: \xE9 maior que ${bytes(problem2.max)} (\`max-attachment-bytes\`)`;
-        case "over-total":
-          return `n\xE3o foi baixado: os anexos da rodada juntos passariam de ${bytes(problem2.max)} (\`max-attachment-total-bytes\`)`;
-        case "refused":
-          return `n\xE3o foi baixado: a plataforma recusou o download${detail(problem2.detail)}`;
-        case "failed":
-          return `n\xE3o p\xF4de ser baixado${detail(problem2.detail)}`;
-        case "timed-out":
-          return "n\xE3o foi baixado: o tempo para os anexos acabou";
-        case "not-extracted":
-          return problem2.reason === "invalid" ? `foi baixado, mas n\xE3o extra\xEDdo: ${problem2.detail ?? "n\xE3o \xE9 um arquivo compactado v\xE1lido"}` : `foi baixado, mas n\xE3o extra\xEDdo: o conte\xFAdo passaria de \`${problem2.reason === "too-large" ? "max-extracted-bytes" : "max-extracted-files"}\``;
-        case "partly-extracted":
-          return `foi extra\xEDdo, mas ${problem2.skipped} das suas entradas foram ignoradas: links, arquivos especiais ou caminhos inseguros`;
-      }
-    })();
-    return `O anexo ${name} (${url}) ${why}.`;
-  },
-  refusedAttachments: (reference, docs) => `A plataforma n\xE3o deixa workflows baixarem os arquivos anexados a issues e coment\xE1rios de um reposit\xF3rio privado, seja qual for o token (veja ${reference}). Para dar um desses arquivos ao agente, envie-o para um release publicado do reposit\xF3rio e coloque na issue o link do asset, ou do release: ${docs}`,
-  outOfTime: "O tempo do agente acabou. O trabalho feito at\xE9 aqui foi commitado.",
-  outOfTimeWrappedUp: "O tempo do agente acabou. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
-  outOfBudget: "O or\xE7amento da rodada acabou. O trabalho feito at\xE9 aqui foi commitado.",
-  outOfBudgetWrappedUp: "O or\xE7amento da rodada estava no fim. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
-  partial: "O trabalho feito at\xE9 aqui foi commitado na branch da tarefa.",
-  reviewPartial: "A revis\xE3o n\xE3o terminou. O que ela verificou est\xE1 abaixo, e a pr\xF3xima rodada de revis\xE3o parte da\xED.",
-  maxRuns: (stage, runs, max) => `A ${OF_STAGE(stage)} rodou ${runs} vezes seguidas sem terminar (\`max-runs\` \xE9 ${max}). Comente \`/codeman continue <orienta\xE7\xE3o>\` para permitir mais ${max} rodadas.`,
-  stageNeedsMaintainer: (stage) => `A ${OF_STAGE(stage)} precisa de um mantenedor.`,
-  agentReports: (reason) => `O agente relata: ${reason}`,
-  missingWorkflows: (paths) => `O agente aguarda workflows que n\xE3o est\xE3o na branch: ${paths}.`,
-  branchMoved: "A branch da tarefa mudou durante a rodada. O Codeman manteve os novos commits e n\xE3o commitou nenhuma mudan\xE7a desta rodada; a pr\xF3xima rodada da etapa parte dos novos commits.",
-  branchMovedReason: (reason) => reason.kind === "conflict" ? `Os novos commits mudam caminhos que esta rodada tamb\xE9m mudou: ${reason.paths.join(", ")}.` : reason.kind === "moved-again" ? "A branch da tarefa mudou de novo enquanto o Codeman commitava as mudan\xE7as desta rodada sobre os novos commits." : "O Codeman n\xE3o conseguiu comparar os novos commits com as mudan\xE7as desta rodada: a branch foi reescrita, ou eles mudam arquivos demais.",
-  awaitingWorkflows: (stage, paths, reason) => `A ${OF_STAGE(stage)} precisa que ${paths} rode: ${reason} O Codeman continua quando essas execu\xE7\xF5es terminarem na branch da tarefa. \`/codeman continue <orienta\xE7\xE3o>\` continua sem elas.`,
-  deferredWorkflows: (stage, paths, reason, next) => `A ${OF_STAGE(stage)} precisa que ${paths} rode: ${reason} Os workflows est\xE3o guardados e aguardam um mantenedor, ent\xE3o a tarefa segue ${next ? `para a ${OF_STAGE(next)} enquanto isso, at\xE9 o fim da sua rota` : "at\xE9 o fim da sua rota enquanto isso"}. Quando forem aceitos e as execu\xE7\xF5es terminarem, a ${OF_STAGE(stage)} continua com os resultados.`,
-  acceptAfterReview: (paths) => `A revis\xE3o passou. A tarefa aguarda que os workflows guardados sejam aceitos: ${paths}. Leia-os, junto com o relat\xF3rio da revis\xE3o no pull request, e comente \`/codeman accept-workflows\`. O pull request continua em rascunho at\xE9 l\xE1, porque, mergeados agora, eles nunca rodariam.`,
-  stageDecisions: (stage, count3) => `A ${OF_STAGE(stage)} precisa de ${count3} decis\xE3o(\xF5es) dos mantenedores.`,
-  reviewRounds: (rounds, max) => `A revis\xE3o pediu mudan\xE7as ${rounds} vezes seguidas (\`max-runs\` \xE9 ${max}). Comente \`/codeman continue <orienta\xE7\xE3o>\` para permitir mais ${max} rodadas.`,
-  skipped: (reason) => `Pulada: ${reason}`,
-  routeChosen: (stages) => `O agente de roteamento escolheu estas etapas, nesta ordem: ${stages}.`,
-  routeLabel: "Rota",
-  leftOutLabel: "Deixadas de fora",
-  routeFallback: (stages) => `O Codeman n\xE3o conseguiu usar o resultado do agente de roteamento, ent\xE3o as etapas rodam na ordem fixa: ${stages}.`,
-  workDone: "O trabalho est\xE1 feito e revisado. Revise o pull request. Para pedir mudan\xE7as, envie uma revis\xE3o pedindo-as ou comente `/codeman fix <o que mudar>` no pull request.",
-  accepted: (by, paths) => `${by} aceitou ${paths}, agora em \`.github/workflows/\` na branch da tarefa.`,
-  acceptWaits: "O Codeman continua quando essas execu\xE7\xF5es terminarem.",
-  acceptResumes: (stage) => `A ${OF_STAGE(stage)} continua.`,
-  nothingStaged: "N\xE3o h\xE1 workflows guardados para aceitar.",
-  stagedChanged: "Os workflows guardados mudaram depois de terem sido aceitos.",
-  stagedChangedDetail: (paths) => `Mudaram desde que o Codeman os listou: ${paths}. Leia-os de novo e comente \`/codeman accept-workflows\` outra vez.`,
-  stagedUnrecorded: "O Codeman n\xE3o tem registro dos workflows guardados que listou, pois o registro desta tarefa \xE9 de uma vers\xE3o anterior, ent\xE3o n\xE3o sabe se mudaram. Ele os lista agora: leia-os de novo e comente `/codeman accept-workflows` outra vez.",
-  allAnswered: "Todas as decis\xF5es foram respondidas. O Codeman implementa o plano na pr\xF3xima rodada.",
-  stillPending: (count3) => `${count3} decis\xE3o(\xF5es) ainda precisam de resposta.`,
-  commandProblem: (problem2) => {
-    switch (problem2.kind) {
-      case "takes-no-arguments":
-        return `\`${problem2.command}\` n\xE3o recebe argumentos.`;
-      case "unknown-command":
-        return "Comando desconhecido. Use `decide`, `approve`, `answer`, `replan`, `fix`, `continue`, `accept-workflows`, `set` ou `model`.";
-      case "not-in-description":
-        return "Na descri\xE7\xE3o da issue, s\xF3 `set` e `model` funcionam. Escreva os outros comandos em um coment\xE1rio.";
-      case "answer-needs-number":
-        return "`answer` precisa do n\xFAmero de uma decis\xE3o, como em `answer 2 <texto>`.";
-      case "answer-needs-text":
-        return "`answer` precisa de um texto depois do n\xFAmero da decis\xE3o.";
-      case "decide-needs-answers":
-        return "`decide` precisa de respostas como `1 a` ou `1=a`.";
-      case "not-an-answer":
-        return `\`${problem2.arg}\` n\xE3o \xE9 uma resposta como \`1 a\` ou \`1=a\`.`;
-      case "set-which":
-        return `\`set\` muda, nesta tarefa, uma destas configura\xE7\xF5es: ${problem2.names.map((name) => `\`${name}\``).join(", ")}.`;
-      case "set-one-value":
-        return `\`set ${problem2.name}\` precisa de um valor.`;
-      case "set-in-files":
-        return `\`${problem2.name}\` s\xF3 \xE9 definida nos arquivos de configura\xE7\xE3o, \`.codeman/settings.yml\` ou a CODEMAN_SETTINGS da organiza\xE7\xE3o, e n\xE3o por uma tarefa: ela decide em que m\xE1quinas o c\xF3digo do reposit\xF3rio roda.`;
-      case "renamed-setting":
-        return `\`${problem2.name}\` agora se chama \`${problem2.now}\`: escreva \`set ${problem2.now}\`.`;
-      case "invalid-setting":
-        return {
-          model: `\`${problem2.name}\` precisa ser o ID de um modelo, como \`provedor/modelo\` no OpenRouter ou \`qwen3-coder:30b\` no Ollama.`,
-          language: `\`${problem2.name}\` precisa ser \`auto\` ou a tag de um idioma, como \`pt-BR\`.`,
-          number: `\`${problem2.name}\` precisa ser um n\xFAmero positivo.`,
-          integer: `\`${problem2.name}\` precisa ser um n\xFAmero inteiro positivo.`,
-          choice: `\`${problem2.name}\` precisa ser um destes valores: ${(problem2.values ?? []).map((value) => `\`${value}\``).join(", ")}.`,
-          gpu: `\`${problem2.name}\` precisa ser um tipo de GPU, como \`NVIDIA RTX A6000\`.`,
-          endpoint: `\`${problem2.name}\` precisa ser o ID de um endpoint, com letras e d\xEDgitos, ou a URL dele em \`https://api.runpod.ai\`.`,
-          list: `\`${problem2.name}\` precisa listar alguns de ${(problem2.values ?? []).map((value) => `\`${value}\``).join(", ")}, cada um uma vez.`
-        }[problem2.type];
-      case "settings-rejected":
-        return `As configura\xE7\xF5es da tarefa n\xE3o foram aplicadas: ${problem2.error}`;
-      case "text-too-long":
-        return `O texto pode ter no m\xE1ximo ${problem2.max} caracteres.`;
-      case "no-decision":
-        return `A decis\xE3o ${problem2.id} n\xE3o existe.`;
-      case "no-option":
-        return `A decis\xE3o ${problem2.id} n\xE3o tem a op\xE7\xE3o \`${problem2.option}\`.`;
-      case "awaits-decisions":
-        return `\`${problem2.command}\` s\xF3 vale depois que todas as decis\xF5es tiverem resposta, por isso n\xE3o foi aplicado. Comente-o de novo nessa hora.`;
-    }
-  }
-};
-function capitalize2(text2) {
-  return text2.charAt(0).toUpperCase() + text2.slice(1);
-}
-function othersCannot2(others) {
-  if (others <= 0) return "";
-  return others === 1 ? " A outra configura\xE7\xE3o que poderia atend\xEA-la tamb\xE9m n\xE3o pode agora." : ` As outras ${others} configura\xE7\xF5es que poderiam atend\xEA-la tamb\xE9m n\xE3o podem agora.`;
-}
-
-// src/i18n/index.ts
-var CATALOGS = {
-  en,
-  pt: ptBR,
-  "pt-br": ptBR
-};
-function messages(tag) {
-  const lower = (tag ?? "en").toLowerCase();
-  return CATALOGS[lower] ?? CATALOGS[lower.split("-")[0] ?? ""] ?? en;
-}
-function taskLanguage(setting2, recorded) {
-  return setting2 !== "auto" ? setting2 : recorded ?? "en";
-}
-function languageName(tag) {
-  try {
-    return new Intl.DisplayNames(["en"], { type: "language" }).of(tag) ?? tag;
-  } catch {
-    return tag;
-  }
-}
-
 // src/pipeline.ts
 var TRIGGERS = ["new", "replan", "decisions", "fix", "changes"];
 var CODEMAN_WORKFLOWS = "codenergy-dev/codeman/.github/workflows/";
 var NODE_WORKFLOWS = { "stage.yml": "stage", "team.yml": "team", "check.yml": "check" };
-var FULL_SHA2 = /^[0-9a-f]{40}$/;
+var FULL_SHA3 = /^[0-9a-f]{40}$/;
 var WORKFLOW_FILE = /^[A-Za-z0-9._-]+\.ya?ml$/;
 function pipelineCall(text2, file, workflowsDir) {
   const parsed = parseYaml(text2);
@@ -36873,18 +36907,18 @@ function pipelineCall(text2, file, workflowsDir) {
   const remote = new RegExp(
     `^([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/${escapeRegExp(workflowsDir)}([^/@]+)@([^\\s@]+)$`
   ).exec(call.uses);
-  const [, owner, repo, name, ref] = remote ?? [];
-  if (!owner || !repo || !name || !ref || !WORKFLOW_FILE.test(name)) {
+  const [, owner, repo, name2, ref] = remote ?? [];
+  if (!owner || !repo || !name2 || !ref || !WORKFLOW_FILE.test(name2)) {
     return fail(
       `${file}, line ${line}: job \`${call.job.key}\` calls \`${call.uses}\`, which is neither \`./${workflowsDir}<file>\` nor \`<owner>/<repository>/${workflowsDir}<file>@<commit>\`.`
     );
   }
-  const warnings = FULL_SHA2.test(ref) ? [] : [
-    `${file}, line ${line}: the pipeline ${owner}/${repo}/${workflowsDir}${name} is pinned to \`${ref}\`, not to a full commit SHA: whoever can push to it can change what runs with your secrets.`
+  const warnings = FULL_SHA3.test(ref) ? [] : [
+    `${file}, line ${line}: the pipeline ${owner}/${repo}/${workflowsDir}${name2} is pinned to \`${ref}\`, not to a full commit SHA: whoever can push to it can change what runs with your secrets.`
   ];
   return {
     ok: true,
-    value: { kind: "remote", owner, repo, path: `${workflowsDir}${name}`, ref, line },
+    value: { kind: "remote", owner, repo, path: `${workflowsDir}${name2}`, ref, line },
     warnings
   };
 }
@@ -36901,16 +36935,16 @@ function readPipeline(text2, file, commit) {
   for (const job of jobs.entries) {
     const value = entry(mapOf(job.value), "needs");
     const named2 = value === void 0 ? [] : value.kind === "scalar" ? [value.text] : value.kind === "list" ? value.items.map((item) => item.kind === "scalar" ? item.text : "") : [""];
-    for (const name of named2) {
-      if (!ids.has(name)) {
+    for (const name2 of named2) {
+      if (!ids.has(name2)) {
         errors.push(
-          `${at(value?.line ?? job.line)}: \`${job.key}\` needs \`${name}\`, which is no job of the pipeline.`
+          `${at(value?.line ?? job.line)}: \`${job.key}\` needs \`${name2}\`, which is no job of the pipeline.`
         );
       }
     }
     needs.set(
       job.key,
-      named2.filter((name) => ids.has(name))
+      named2.filter((name2) => ids.has(name2))
     );
   }
   const order = topological(jobs.entries, needs);
@@ -36926,21 +36960,21 @@ function readPipeline(text2, file, commit) {
     const uses = scalarOf(usesNode);
     if (uses === void 0 || !uses.toLowerCase().startsWith(CODEMAN_WORKFLOWS)) continue;
     const line = usesNode?.line ?? job.line;
-    const [name = "", ref, ...rest] = uses.slice(CODEMAN_WORKFLOWS.length).split("@");
-    const kind = NODE_WORKFLOWS[name];
+    const [name2 = "", ref, ...rest] = uses.slice(CODEMAN_WORKFLOWS.length).split("@");
+    const kind = NODE_WORKFLOWS[name2];
     if (!kind) {
       errors.push(
-        `${at(line)}: \`${job.key}\` calls Codeman's \`${name}\`, which is no node: a node calls stage.yml.`
+        `${at(line)}: \`${job.key}\` calls Codeman's \`${name2}\`, which is no node: a node calls stage.yml.`
       );
       continue;
     }
     if (kind !== "stage") {
       errors.push(
-        `${at(line)}: \`${job.key}\` calls Codeman's \`${name}\`, whose ${kind} nodes are not available yet: use stage.yml nodes.`
+        `${at(line)}: \`${job.key}\` calls Codeman's \`${name2}\`, whose ${kind} nodes are not available yet: use stage.yml nodes.`
       );
       continue;
     }
-    if (ref === void 0 || rest.length > 0 || !FULL_SHA2.test(ref)) {
+    if (ref === void 0 || rest.length > 0 || !FULL_SHA3.test(ref)) {
       errors.push(
         `${at(line)}: \`${job.key}\` calls Codeman at \`${ref ?? "no ref"}\`: pin a full commit SHA of codenergy-dev/codeman's main.`
       );
@@ -36954,9 +36988,9 @@ function readPipeline(text2, file, commit) {
       errors.push(`${at(job.line)}: \`${job.key}\` has no \`with.stage\`.`);
       continue;
     }
-    if (!isStage(stage)) {
+    if (!STAGE_NAME.test(stage)) {
       errors.push(
-        `${at(stageNode?.line ?? job.line)}: \`${job.key}\` names the stage \`${stage}\`, which is not one of Codeman's: ${STAGES.join(", ")}.`
+        `${at(stageNode?.line ?? job.line)}: \`${job.key}\` names the stage \`${stage}\`: a stage's name is lowercase letters, digits and hyphens, such as one of Codeman's, ${STAGES.join(", ")}, or one of the repository's own.`
       );
       continue;
     }
@@ -36981,7 +37015,19 @@ function readPipeline(text2, file, commit) {
         triggers.push(word);
       }
     }
-    nodes.push({ id: job.key, line: job.line, stage, entry: triggers });
+    const input = (key) => {
+      const node = entry(options, key);
+      const value = scalarOf(node);
+      return value === void 0 || value.trim() === "" ? void 0 : { value, line: node?.line ?? job.line };
+    };
+    nodes.push({
+      id: job.key,
+      line: job.line,
+      stage,
+      entry: triggers,
+      instructions: input("instructions"),
+      changes: input("changes")
+    });
   }
   const refs = [...pins.keys()];
   if (refs.length > 1) {
@@ -37066,18 +37112,18 @@ function readPipeline(text2, file, commit) {
     }
   }
   if (review) {
+    const later = sorted.filter((node) => descendants(review.id).has(node.id));
     for (const node of sorted) {
-      if (node === review || node === plan) continue;
+      if (node === review || node === plan || later.includes(node)) continue;
       if (!descendants(node.id).has(review.id)) {
         errors.push(
           `${at(node.line)}: \`${node.id}\` does not come before \`${review.id}\`: review comes after every stage but the plan, to have the last word.`
         );
       }
     }
-    const later = sorted.filter((node) => descendants(review.id).has(node.id));
-    for (const node of later) {
+    for (const node of later.filter((one) => isStage(one.stage))) {
       errors.push(
-        `${at(node.line)}: \`${node.id}\` comes after \`${review.id}\`: nothing of Codeman's comes after review, which has the last word.`
+        `${at(node.line)}: \`${node.id}\` comes after \`${review.id}\`: none of Codeman's stages comes after review, which has the last word.`
       );
     }
   }
@@ -37098,10 +37144,44 @@ function readPipeline(text2, file, commit) {
     value: {
       order: sorted.map((node) => node.stage),
       entries,
-      after
+      after,
+      nodes: sorted.map((node) => ({
+        stage: node.stage,
+        at: at(node.line),
+        ...node.instructions ? { instructions: { value: node.instructions.value, at: at(node.instructions.line) } } : {},
+        ...node.changes ? { changes: { value: node.changes.value, at: at(node.changes.line) } } : {}
+      }))
     },
     warnings: []
   };
+}
+function checkStages(graph, nodes, stages) {
+  const errors = [];
+  const at = (stage) => nodes.find((node) => node.stage === stage)?.at ?? stage;
+  const labels = /* @__PURE__ */ new Map();
+  for (const stage of graph.order) {
+    const contract = stages[stage]?.contract;
+    if (!contract) continue;
+    const twin = labels.get(contract.label);
+    if (twin) {
+      errors.push(
+        `${at(stage)}: the ${stage} and ${twin} stages both have the label \`${contract.label}\`; give each stage its own.`
+      );
+    }
+    labels.set(contract.label, stage);
+    const afterReview2 = (graph.after.review ?? []).includes(stage);
+    if (afterReview2 && contract.routed) {
+      errors.push(
+        `${at(stage)}: the ${stage} stage is routed, but comes after review: the route ends with review, so a routed node comes before it.`
+      );
+    }
+    if (afterReview2 && contract.statuses.includes("awaiting-workflow")) {
+      errors.push(
+        `${at(stage)}: the ${stage} stage may report \`awaiting-workflow\`, but comes after review, which would have to see the workflows first: leave it out of its \`statuses\`.`
+      );
+    }
+  }
+  return errors;
 }
 function leg(flow, from) {
   return [from, ...flow.after[from] ?? []];
@@ -37112,7 +37192,10 @@ function legOf(flow, trigger) {
 var DEFAULT_FLOW = {
   order: [...STAGES],
   entries: { new: "plan", replan: "plan", decisions: "route", fix: "route", changes: "route" },
-  after: Object.fromEntries(STAGES.map((stage, index2) => [stage, STAGES.slice(index2 + 1)]))
+  after: Object.fromEntries(STAGES.map((stage, index2) => [stage, STAGES.slice(index2 + 1)])),
+  get stages() {
+    return builtInStages();
+  }
 };
 function byStage(nodes, stage) {
   return nodes.find((node) => node.stage === stage);
@@ -37144,8 +37227,683 @@ function escapeRegExp(text2) {
 function fail(error3) {
   return { ok: false, errors: [error3] };
 }
-function routeChoices(leg2) {
-  return leg2.slice(1).filter(isRoutedStage);
+function isRouted(flow, stage) {
+  return flow.stages?.[stage]?.contract.routed ?? false;
+}
+function routeChoices(flow, leg2) {
+  return leg2.slice(1).filter((stage) => isRouted(flow, stage));
+}
+
+// src/prompt.ts
+import { randomBytes as randomBytes5 } from "node:crypto";
+
+// src/i18n/en.ts
+var OUTCOMES = {
+  done: "done",
+  skipped: "skipped",
+  partial: "unfinished",
+  blocked: "blocked",
+  "awaiting-workflow": "waiting for workflows",
+  decisions: "decisions needed",
+  changes: "changes requested",
+  "out-of-time": "out of time",
+  "out-of-budget": "out of budget",
+  failed: "failed"
+};
+var BUILT_IN = {
+  plan: "plan",
+  route: "routing",
+  web: "web",
+  design: "design",
+  code: "code",
+  test: "test",
+  review: "review"
+};
+var name = (stage) => BUILT_IN[stage] ?? stage;
+var number = (digits) => new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+var en = {
+  locale: "en-US",
+  money: (amount3) => `US$ ${number(2).format(amount3)}`,
+  tokens: (count3) => new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(count3),
+  cost: (amount3) => `US$ ${number(3).format(amount3)}`,
+  rate: (perSecond) => number(1).format(perSecond),
+  dateTime: (iso) => `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`,
+  of: (part, whole) => `${part} of ${whole}`,
+  stage: (stage) => name(stage),
+  runTitle: ({ action, stage, revised, outcome }) => {
+    const ended3 = outcome ? OUTCOMES[outcome] : "";
+    switch (action) {
+      case "plan":
+        return outcome === "done" ? revised ? "Plan: revised" : "Plan: written" : `Plan: ${ended3}`;
+      case "route":
+        return outcome === "done" ? "Next stages chosen" : `Routing: ${ended3}`;
+      case "implement":
+        return `${capitalize(name(stage ?? "code"))} stage${ended3 ? `: ${ended3}` : ""}`;
+      case "record":
+        return "Answers recorded";
+      case "accept":
+        return outcome === "failed" ? "Workflows not accepted" : "Workflows accepted";
+    }
+  },
+  heading: (state) => ({
+    new: "Waiting to start",
+    planning: "Writing the plan",
+    "awaiting-decision": "Waiting for your decisions",
+    ready: "Ready to implement",
+    routing: "Choosing the next stages",
+    researching: "Recording third-party documentation",
+    designing: "Designing",
+    coding: "Writing the code",
+    testing: "Testing",
+    reviewing: "Reviewing",
+    "in-progress": "Implementing",
+    "awaiting-workflow": "Waiting for a workflow",
+    blocked: "Blocked",
+    done: "Done"
+  })[state] ?? `Working: ${state}`,
+  plan: "Plan",
+  pullRequest: "Pull request",
+  decisions: "Decisions",
+  recommended: "recommended",
+  chosenBy: (by) => `chosen by ${by}`,
+  answeredBy: (by, text2) => `Answered by ${by}: ${text2}`,
+  howToAnswer: "Answer with `/codeman decide 1 a` (several at once: `/codeman decide 1 a 2 b`), or accept every recommendation with `/codeman approve`. To answer in your own words, use `/codeman answer 1 <text>`; to have the plan revised, use `/codeman replan <what to change>`. Only people with write access to the repository can answer.",
+  decisionsLink: (pending) => pending === 0 ? "all answered" : `${pending} waiting for an answer`,
+  noDecisions: "The plan has no decisions now.",
+  decisionsOmitted: (count3) => `${count3} decision(s) are not shown here, to fit GitHub's size limit for comments. The plan has them all.`,
+  panelCut: "Part of this panel is not shown, to fit GitHub's size limit for comments. The last run comment has the details.",
+  workflowsToReview: "Workflows to review",
+  workflowsHelp: "The agent wrote these workflows. They are staged under `.codeman/workflows/` on the task branch and do not run. A workflow runs with the repository's secrets, so read them in the pull request or on the branch first. To move them into `.github/workflows/`, comment `/codeman accept-workflows`.",
+  oldDocs: "Third-party documentation to refresh",
+  oldDocsHelp: (days) => `These pages in \`docs/web/\` were fetched more than ${days} days ago, or have no valid \`updated_at\`. Codeman does not refresh them on its own. To refresh some, ask for it in a task, such as with \`/codeman fix Refresh docs/web/<third-party>/\`: the routing agent sends it to the web stage.`,
+  daysOld: (days) => `${days} days`,
+  noDate: "no valid `updated_at`",
+  morePages: (count3) => `And ${count3} more.`,
+  spending: "Spending",
+  spent: ({ run: run2, task, budget }) => `Spent: ${run2 ? `${run2} this run, ` : ""}${task} of ${budget} for the task`,
+  refusedHeading: "Not a task",
+  refused: "Codeman works only on issues opened by someone with write access to the repository. The agent reads the issue's title and body as its task, and whoever opened the issue can edit them at any time. To go on, a maintainer opens a new issue with this content, in their own words, and labels it `codeman`. Then remove the `codeman` label from this one.",
+  panelFooter: (model, runUrl, reportUrl2) => `<sub>${model ? `Model: \`${model}\` (change it with \`/codeman set model <id>\`) \xB7 ` : ""}[Last run](${runUrl})${reportUrl2 ? ` \xB7 [Last report](${reportUrl2})` : ""}</sub>`,
+  nextStepLabel: "Next step",
+  nextStep: (state) => ({
+    new: "Codeman tries again in a later run.",
+    planning: "the plan.",
+    "awaiting-decision": "your decisions, in the task's decisions comment.",
+    ready: "the routing agent, which chooses the stages that run next.",
+    routing: "the routing agent, which chooses the stages that run next.",
+    researching: "the web stage.",
+    designing: "the design stage.",
+    coding: "the code stage.",
+    testing: "the test stage.",
+    reviewing: "the review stage.",
+    "in-progress": "the implementation.",
+    "awaiting-workflow": "the workflows: accept them, or wait for their runs.",
+    blocked: "a maintainer: see above how to go on.",
+    done: "your review of the pull request."
+  })[state] ?? `the stage labeled \`codeman:${state}\`.`,
+  report: "Report",
+  problems: "Problems",
+  costHeading: "Cost",
+  runFooter: (model, spent, runUrl) => `<sub>${[model ? `Model: \`${model}\`` : "", spent ?? "", `[Run](${runUrl})`].filter(Boolean).join(" \xB7 ")}</sub>`,
+  tableHeader: [
+    "Run",
+    "Stage",
+    "Model",
+    "Provider",
+    "Time",
+    "Input tokens",
+    "Output tokens",
+    "Context",
+    "Tok/s",
+    "Cost",
+    "Key limit",
+    "Task budget",
+    "Month (estimated)"
+  ],
+  provider: (provider) => ({
+    openrouter: "OpenRouter",
+    "runpod-pod": "Runpod (pod)",
+    "runpod-serverless": "Runpod (Serverless)",
+    "salad-pod": "Salad (pod)"
+  })[provider],
+  spendNote: (provider) => ({
+    openrouter: "**OpenRouter**: a run's cost is what its key used, exact, and the task's later runs refresh it, whatever their provider.",
+    "runpod-pod": "**Runpod (pod)**: a run's cost is its pod's time at the pod's price; the task also counts its pod's time between runs, refreshed later from Runpod's billing.",
+    "runpod-serverless": "**Runpod (Serverless)**: a run's cost is an estimate of the time Runpod bills its workers, which counts in the month as soon as the run ends; time a worker served several runs at once, of any of the organization's repositories, is split among them, and later runs refresh it.",
+    "salad-pod": "**Salad (pod)**: a run's cost is an estimate: its pod's time at Salad's listed price for its GPU and priority, from when Salad began billing the pod or the run joined it, else from the pod's creation, the free download of its image then included; the task also counts its pod's time between runs. Salad has no billing API, so nothing refreshes it."
+  })[provider],
+  monthNote: "**Month**: what the repository's runs count this month in Codeman's ledger before the run, an estimate: each run's cost as above, and the whole limit of each run still open. The organization's monthly budget, when it has one, counts every repository's runs and Runpod's billing by the hour; Salad's runs count their estimates, since Salad has no billing to read.",
+  earlierRuns: (runs) => `Earlier runs (${runs})`,
+  totalRow: (runs) => `Total (${runs} ${runs === 1 ? "run" : "runs"})`,
+  runsWithoutRow: "Runs without a row",
+  fullPlan: "Full plan",
+  changes: "Changes",
+  squashMessage: "Suggested squash commit message",
+  pullRequestFooter: (spent, runUrl) => `<sub>Opened by Codeman${spent ? ` \xB7 Spent: ${spent}` : ""} \xB7 [Last run](${runUrl})</sub>`,
+  draftSummary: "Codeman is still working on this pull request: test and review come next. It becomes ready for review when they pass.",
+  readySummary: (code, test) => `Code: ${code ?? "(no report)"}
+
+Tests: ${test ?? "(no report)"}`,
+  reviewHeading: "Codeman review",
+  reviewChanges: "Changes asked of the code stage",
+  run: "Run",
+  startPlan: (revising) => revising ? "Codeman is revising the plan, as requested." : "Codeman is reading the issue and writing a plan.",
+  startStage: (stage) => ({
+    web: "Codeman is recording the third-party documentation the task relies on.",
+    design: "Codeman is designing: flows and screens, if the task needs them.",
+    code: "Codeman is writing the code.",
+    test: "Codeman is testing the work.",
+    review: "Codeman is reviewing the work."
+  })[stage] ?? `Codeman is working on the ${stage} stage.`,
+  instructionsFrom: (kind, file, base) => {
+    const extending = base ? `, extending Codeman's ${base}` : "";
+    if (kind === "built-in") return `Instructions: Codeman's built-in ${file}.`;
+    if (kind === "repository") return `Instructions: the repository's ${file}${extending}.`;
+    return `Instructions: the node's \`instructions\`, ${file}${extending}.`;
+  },
+  startRoute: "Codeman's routing agent is choosing the stages that run next.",
+  startWithWorkflowResults: "Codeman is going on with the results of the workflows it asked for.",
+  startWithChanges: "Codeman is working on the requested changes.",
+  startContinue: "Codeman is continuing the work, as requested.",
+  continueHint: "Comment `/codeman continue <guidance>` to try again.",
+  stageBlockedHint: "Comment `/codeman continue <guidance>` to try again, or `/codeman replan <what to change>` to revise the plan, for example to widen its scope.",
+  replanHint: "Comment `/codeman replan <what to change>` to try again.",
+  removeLabelHint: "Remove the `codeman:blocked` label to try again.",
+  waitingForTasks: (tasks, profile2, ready, repositories, others = 0) => `Waiting for ${tasks} tasks ready for profile \`${profile2}\`; ${ready} ${ready === 1 ? "is" : "are"}, in ${repositories} ${repositories === 1 ? "repository" : "repositories"}.${othersCannot(others)} Codeman checks again at every run.`,
+  waitingForInstances: (profile2, instances, others = 0) => `Waiting for ${profile2 === void 0 ? "the top-level settings" : `profile \`${profile2}\``}: ${instances === 1 ? "its one instance is" : `its ${instances} instances are`} busy, as many as its \`concurrency\` allows.${othersCannot(others)} Codeman checks again at every run.`,
+  waitingForRoom: (profile2, until, others = 0) => `Waiting for ${profile2 === void 0 ? "the top-level settings" : `profile \`${profile2}\``}: its provider had no room for a pod, so Codeman tries it again from ${en.dateTime(until)}.${othersCannot(others)} Codeman checks again at every run.`,
+  olderRecord: "This task's record is from an older version of Codeman, which this one does not read. Comment `/codeman replan` to plan it again, or remove its state label to start over.",
+  pipelineInvalid: (errors) => `Codeman cannot run this repository's pipeline, \`codeman-task.yml\`. Fix it on the default branch, and the next run goes on:
+
+${errors.map((error3) => `- ${error3.replace(/\s+/g, " ")}`).join("\n")}`,
+  noSettingsForStage: (stage) => `No settings apply to the ${name(stage)} stage: no profile serves it with any number of tasks, and the top-level settings have no \`model\`. Add the stage to a profile, or a top-level \`model\`, in \`.codeman/settings.yml\` or the organization's settings.`,
+  noKey: "Codeman could not give this run access to its model (an OpenRouter key, or a GPU). See the run log.",
+  missingCredentials: "Codeman could not give this run access to its model: the workflow does not pass the secret of a provider the run needs, its own or one whose billing counts in the organization's month.",
+  taskBudgetSpent: (spent, budget, minimum) => `The task has spent ${spent} of its ${budget} budget, and a run needs at least ${minimum}. A maintainer can raise it with \`/codeman set task-budget <usd>\`, then comment \`/codeman continue\`.`,
+  monthlyBudgetReached: (used, budget, limit) => `The monthly budget is reached: ${used} used of ${budget}, and this run may use up to ${limit}.`,
+  organizationBudgetReached: (used, budget, limit) => `The organization's monthly budget is reached: ${used} used of ${budget}, and this run may use up to ${limit}.`,
+  concurrencyReached: (profile2, instances) => `${profile2 === void 0 ? "The top-level settings already run" : `Profile \`${profile2}\` already runs`} ${instances === 1 ? "its one instance" : `${instances} instances`}, as many as its \`concurrency\` allows.`,
+  profileUnavailable: (profile2, minutes) => `${profile2 === void 0 ? "The top-level settings' provider has" : `The provider of profile \`${profile2}\` has`} no room for a pod now, so Codeman sets it aside for ${minutes} minutes: the next settings that can serve the task do, or it waits.`,
+  tryLater: (reason) => `${reason} Codeman will try again in a later run.`,
+  planUnfinished: "The agent did not finish the plan. See the run log.",
+  noResult: "The agent produced no result. See the run log.",
+  couldNotUse: "Codeman could not use the agent's result.",
+  ignoredChange: (path) => `Ignored a change to ${path}.`,
+  cutText: (field, length, max) => `${field} had ${length} characters, too many; Codeman cut it to ${max}.`,
+  droppedChange: (path, reason) => {
+    const why = {
+      "invalid-path": "not a valid path in the repository",
+      "codeman-settings": "Codeman's own settings",
+      "setup-action": "the repository's setup action, which only a maintainer changes",
+      protected: "protected by .codemanignore",
+      "not-a-file": "not a regular file",
+      "too-large": `larger than ${reason.kind === "too-large" ? reason.max : 0} bytes`,
+      "workflow-deletion": "deleting a workflow is left to a maintainer",
+      "web-stage-only": "the web stage changes only docs/web/",
+      "web-docs": "only the web stage changes docs/web/",
+      "stage-only": `the ${"stage" in reason ? name(reason.stage) : ""} stage's instructions do not allow it`,
+      "stage-changes-nothing": `the ${"stage" in reason ? name(reason.stage) : ""} stage's changes are discarded`,
+      "invalid-web-page": reason.kind === "invalid-web-page" ? reason.problem : ""
+    }[reason.kind];
+    return `Dropped the change to ${path}: ${why}.`;
+  },
+  missingAttachment: (name2, url, problem2) => {
+    const bytes = (max) => `${number(0).format(max)} bytes`;
+    const detail = (text2) => text2 ? ` (${text2})` : "";
+    const why = (() => {
+      switch (problem2.kind) {
+        case "too-many":
+          return `was not downloaded: a run downloads at most ${problem2.max} attachments (\`max-attachments\`)`;
+        case "too-large":
+          return `was not downloaded: it is larger than ${bytes(problem2.max)} (\`max-attachment-bytes\`)`;
+        case "over-total":
+          return `was not downloaded: the run's attachments together would be larger than ${bytes(problem2.max)} (\`max-attachment-total-bytes\`)`;
+        case "refused":
+          return `was not downloaded: the platform refused it${detail(problem2.detail)}`;
+        case "failed":
+          return `could not be downloaded${detail(problem2.detail)}`;
+        case "timed-out":
+          return "was not downloaded: the time for attachments ran out";
+        case "not-extracted":
+          return problem2.reason === "invalid" ? `was downloaded, but not extracted: ${problem2.detail ?? "it is not a valid archive"}` : `was downloaded, but not extracted: its content would be over \`${problem2.reason === "too-large" ? "max-extracted-bytes" : "max-extracted-files"}\``;
+        case "partly-extracted":
+          return `was extracted, but ${problem2.skipped} of its entries were skipped: links, special files or unsafe paths`;
+      }
+    })();
+    return `The attachment ${name2} (${url}) ${why}.`;
+  },
+  refusedAttachments: (reference, docs) => `The platform does not let workflows download the files attached to a private repository's issues and comments, whatever their token (see ${reference}). To give the agent such a file, upload it to a published release of the repository, and link the asset, or the release, in the issue: ${docs}`,
+  outOfTime: "The agent ran out of time. Its work so far is committed.",
+  outOfTimeWrappedUp: "The agent ran out of time. A wrap-up left its work consistent, and it is committed.",
+  outOfBudget: "The run's budget ran out. Its work so far is committed.",
+  outOfBudgetWrappedUp: "The run's budget ran low. A wrap-up left its work consistent, and it is committed.",
+  partial: "Work so far is committed to the task branch.",
+  reviewPartial: "Review did not finish. What it checked is below, and the next review run starts from it.",
+  maxRuns: (stage, runs, max) => `The ${name(stage)} stage has run ${runs} times in a row without finishing (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more runs.`,
+  stageNeedsMaintainer: (stage) => `The ${name(stage)} stage needs a maintainer.`,
+  agentReports: (reason) => `The agent reports: ${reason}`,
+  missingWorkflows: (paths) => `The agent waits for workflows that are not on the branch: ${paths}.`,
+  branchMoved: "The task branch moved during the run. Codeman kept the new commits and committed none of this run's changes; the stage's next run starts from the new commits.",
+  branchMovedReason: (reason) => reason.kind === "conflict" ? `The new commits change paths this run changed too: ${reason.paths.join(", ")}.` : reason.kind === "moved-again" ? "The task branch moved again while Codeman committed this run's changes on the new commits." : "Codeman could not compare the new commits with this run's changes: the branch was rewritten, or they change too many files.",
+  awaitingWorkflows: (stage, paths, reason) => `The ${name(stage)} stage needs ${paths} to run: ${reason} Codeman goes on when their runs on the task branch finish. \`/codeman continue <guidance>\` goes on without them.`,
+  deferredWorkflows: (stage, paths, reason, next) => `The ${name(stage)} stage needs ${paths} to run: ${reason} The workflows are staged and wait for a maintainer, so the task goes on ${next ? `to the ${name(next)} stage meanwhile, up to the end of its route` : "to the end of its route meanwhile"}. Once they are accepted and their runs finish, the ${name(stage)} stage goes on with their results.`,
+  acceptAfterReview: (paths) => `Review passed. The task waits for the staged workflows to be accepted: ${paths}. Read them, with review's report on the pull request, and comment \`/codeman accept-workflows\`. The pull request stays a draft until then, since merged now they would never run.`,
+  stageDecisions: (stage, count3) => `The ${name(stage)} stage needs ${count3} decision(s) from the maintainers.`,
+  reviewRounds: (rounds, max) => `Review asked for changes ${rounds} times in a row (\`max-runs\` is ${max}). Comment \`/codeman continue <guidance>\` to allow ${max} more rounds.`,
+  skipped: (reason) => `Skipped: ${reason}`,
+  routeChosen: (stages) => `The routing agent chose these stages, in order: ${stages}.`,
+  routeLabel: "Route",
+  leftOutLabel: "Left out",
+  routeFallback: (stages) => `Codeman could not use the routing agent's result, so the stages run in their fixed order: ${stages}.`,
+  workDone: "The work is done and reviewed. Review the pull request. To ask for changes, submit a review that requests them, or comment `/codeman fix <what to change>` on the pull request.",
+  accepted: (by, paths) => `${by} accepted ${paths}, now in \`.github/workflows/\` on the task branch.`,
+  acceptWaits: "Codeman goes on when their runs finish.",
+  acceptResumes: (stage) => `The ${name(stage)} stage goes on.`,
+  nothingStaged: "There are no staged workflows to accept.",
+  stagedChanged: "The staged workflows changed after they were accepted.",
+  stagedChangedDetail: (paths) => `Changed since Codeman listed them: ${paths}. Read them again, then comment \`/codeman accept-workflows\` again.`,
+  stagedUnrecorded: "Codeman has no record of the staged workflows it listed, as this task's record is from an older version, so it cannot tell whether they changed. It lists them now: read them again, then comment `/codeman accept-workflows` again.",
+  allAnswered: "All decisions are answered. Codeman implements the plan in its next run.",
+  stillPending: (count3) => `${count3} decision(s) still need an answer.`,
+  commandProblem: (problem2) => {
+    switch (problem2.kind) {
+      case "takes-no-arguments":
+        return `\`${problem2.command}\` takes no arguments.`;
+      case "unknown-command":
+        return "Unknown command. Use `decide`, `approve`, `answer`, `replan`, `fix`, `continue`, `accept-workflows`, `set` or `model`.";
+      case "not-in-description":
+        return "Only `set` and `model` work in the issue's description. Write other commands in a comment.";
+      case "answer-needs-number":
+        return "`answer` needs a decision number, such as `answer 2 <text>`.";
+      case "answer-needs-text":
+        return "`answer` needs text after the decision number.";
+      case "decide-needs-answers":
+        return "`decide` needs answers such as `1 a` or `1=a`.";
+      case "not-an-answer":
+        return `\`${problem2.arg}\` is not an answer such as \`1 a\` or \`1=a\`.`;
+      case "set-which":
+        return `\`set\` changes one of ${problem2.names.map((name2) => `\`${name2}\``).join(", ")} for this task.`;
+      case "set-one-value":
+        return `\`set ${problem2.name}\` needs one value.`;
+      case "set-in-files":
+        return `\`${problem2.name}\` is set only in the settings files, \`.codeman/settings.yml\` or the organization's CODEMAN_SETTINGS, not by a task: it decides whose machines get the repository's code.`;
+      case "renamed-setting":
+        return `\`${problem2.name}\` is now \`${problem2.now}\`: write \`set ${problem2.now}\`.`;
+      case "invalid-setting":
+        return {
+          model: `\`${problem2.name}\` must be a model ID, such as \`provider/model\` on OpenRouter or \`qwen3-coder:30b\` on Ollama.`,
+          language: `\`${problem2.name}\` must be \`auto\` or a language tag, such as \`pt-BR\`.`,
+          number: `\`${problem2.name}\` must be a positive number.`,
+          integer: `\`${problem2.name}\` must be a positive whole number.`,
+          choice: `\`${problem2.name}\` must be one of ${(problem2.values ?? []).map((value) => `\`${value}\``).join(", ")}.`,
+          gpu: `\`${problem2.name}\` must be a GPU type, such as \`NVIDIA RTX A6000\`.`,
+          endpoint: `\`${problem2.name}\` must be an endpoint's ID, letters and digits, or its URL on \`https://api.runpod.ai\`.`,
+          list: `\`${problem2.name}\` must list some of ${(problem2.values ?? []).map((value) => `\`${value}\``).join(", ")}, each once.`
+        }[problem2.type];
+      case "settings-rejected":
+        return `The task's settings were not applied: ${problem2.error}`;
+      case "text-too-long":
+        return `The text must have at most ${problem2.max} characters.`;
+      case "no-decision":
+        return `Decision ${problem2.id} does not exist.`;
+      case "no-option":
+        return `Decision ${problem2.id} has no option \`${problem2.option}\`.`;
+      case "awaits-decisions":
+        return `\`${problem2.command}\` counts only once every decision is answered, so it was not applied. Comment it again then.`;
+    }
+  }
+};
+function capitalize(text2) {
+  return text2.charAt(0).toUpperCase() + text2.slice(1);
+}
+function othersCannot(others) {
+  if (others <= 0) return "";
+  return others === 1 ? " The other settings that could serve it cannot now either." : ` The ${others} other settings that could serve it cannot now either.`;
+}
+
+// src/i18n/pt-BR.ts
+var STAGES2 = {
+  plan: "plano",
+  route: "roteamento",
+  web: "pesquisa",
+  design: "design",
+  code: "c\xF3digo",
+  test: "testes",
+  review: "revis\xE3o"
+};
+var OUTCOMES2 = {
+  done: "conclu\xEDda",
+  skipped: "pulada",
+  partial: "inacabada",
+  blocked: "bloqueada",
+  "awaiting-workflow": "aguardando workflows",
+  decisions: "precisa de decis\xF5es",
+  changes: "mudan\xE7as pedidas",
+  "out-of-time": "sem tempo",
+  "out-of-budget": "sem or\xE7amento",
+  failed: "falhou"
+};
+var OF_STAGE = (stage) => STAGES2[stage] ? `etapa de ${STAGES2[stage]}` : `etapa ${stage}`;
+var number2 = (digits) => new Intl.NumberFormat("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+var ptBR = {
+  locale: "pt-BR",
+  money: (amount3) => `US$ ${number2(2).format(amount3)}`,
+  tokens: (count3) => new Intl.NumberFormat("pt-BR", { notation: "compact", maximumFractionDigits: 1 }).format(count3),
+  cost: (amount3) => `US$ ${number2(3).format(amount3)}`,
+  rate: (perSecond) => number2(1).format(perSecond),
+  dateTime: (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)} ${iso.slice(11, 16)} UTC`,
+  of: (part, whole) => `${part} de ${whole}`,
+  stage: (stage) => STAGES2[stage] ?? stage,
+  runTitle: ({ action, stage, revised, outcome }) => {
+    const ended3 = outcome ? OUTCOMES2[outcome] : "";
+    switch (action) {
+      case "plan":
+        return outcome === "done" ? revised ? "Plano: revisado" : "Plano: escrito" : `Plano: ${outcome === "failed" ? "falhou" : ended3}`;
+      case "route":
+        return outcome === "done" ? "Pr\xF3ximas etapas escolhidas" : `Roteamento: ${outcome === "failed" ? "falhou" : ended3}`;
+      case "implement":
+        return `${capitalize2(OF_STAGE(stage ?? "code"))}${ended3 ? `: ${ended3}` : ""}`;
+      case "record":
+        return "Respostas registradas";
+      case "accept":
+        return outcome === "failed" ? "Workflows n\xE3o aceitos" : "Workflows aceitos";
+    }
+  },
+  heading: (state) => ({
+    new: "Aguardando o in\xEDcio",
+    planning: "Escrevendo o plano",
+    "awaiting-decision": "Aguardando as suas decis\xF5es",
+    ready: "Pronto para implementar",
+    routing: "Escolhendo as pr\xF3ximas etapas",
+    researching: "Registrando documenta\xE7\xE3o de terceiros",
+    designing: "Desenhando",
+    coding: "Escrevendo o c\xF3digo",
+    testing: "Testando",
+    reviewing: "Revisando",
+    "in-progress": "Implementando",
+    "awaiting-workflow": "Aguardando um workflow",
+    blocked: "Bloqueado",
+    done: "Conclu\xEDdo"
+  })[state] ?? `Trabalhando: ${state}`,
+  plan: "Plano",
+  pullRequest: "Pull request",
+  decisions: "Decis\xF5es",
+  recommended: "recomendada",
+  chosenBy: (by) => `escolhida por ${by}`,
+  answeredBy: (by, text2) => `Respondida por ${by}: ${text2}`,
+  howToAnswer: "Responda com `/codeman decide 1 a` (v\xE1rias de uma vez: `/codeman decide 1 a 2 b`) ou aceite todas as recomenda\xE7\xF5es com `/codeman approve`. Para responder com as suas palavras, use `/codeman answer 1 <texto>`; para revisar o plano, use `/codeman replan <o que mudar>`. S\xF3 quem tem acesso de escrita ao reposit\xF3rio pode responder.",
+  decisionsLink: (pending) => pending === 0 ? "todas respondidas" : `${pending} aguardando resposta`,
+  noDecisions: "O plano n\xE3o tem decis\xF5es agora.",
+  decisionsOmitted: (count3) => `${count3} decis\xE3o(\xF5es) n\xE3o aparecem aqui, para caber no limite de tamanho de coment\xE1rios do GitHub. O plano tem todas.`,
+  panelCut: "Parte deste painel n\xE3o aparece, para caber no limite de tamanho de coment\xE1rios do GitHub. O coment\xE1rio da \xFAltima rodada tem os detalhes.",
+  workflowsToReview: "Workflows para revisar",
+  workflowsHelp: "O agente escreveu estes workflows. Eles est\xE3o guardados em `.codeman/workflows/` na branch da tarefa e n\xE3o rodam. Um workflow roda com os segredos do reposit\xF3rio, ent\xE3o leia-os antes no pull request ou na branch. Para mov\xEA-los para `.github/workflows/`, comente `/codeman accept-workflows`.",
+  oldDocs: "Documenta\xE7\xE3o de terceiros para atualizar",
+  oldDocsHelp: (days) => `Estas p\xE1ginas em \`docs/web/\` foram buscadas h\xE1 mais de ${days} dias, ou n\xE3o t\xEAm um \`updated_at\` v\xE1lido. O Codeman n\xE3o as atualiza sozinho. Para atualizar algumas, pe\xE7a numa tarefa, por exemplo com \`/codeman fix Atualize docs/web/<terceiro>/\`: o agente de roteamento a envia para a etapa de pesquisa.`,
+  daysOld: (days) => `${days} dias`,
+  noDate: "sem `updated_at` v\xE1lido",
+  morePages: (count3) => `E mais ${count3}.`,
+  spending: "Gastos",
+  spent: ({ run: run2, task, budget }) => `Gasto: ${run2 ? `${run2} nesta rodada, ` : ""}${task} de ${budget} da tarefa`,
+  refusedHeading: "N\xE3o \xE9 uma tarefa",
+  refused: "O Codeman trabalha somente em issues abertas por quem tem acesso de escrita ao reposit\xF3rio. O agente l\xEA o t\xEDtulo e o corpo da issue como a sua tarefa, e quem abriu a issue pode edit\xE1-los a qualquer momento. Para seguir, um mantenedor abre uma nova issue com este conte\xFAdo, com as suas pr\xF3prias palavras, e aplica a label `codeman`. Depois, remova a label `codeman` desta.",
+  panelFooter: (model, runUrl, reportUrl2) => `<sub>${model ? `Modelo: \`${model}\` (troque com \`/codeman set model <id>\`) \xB7 ` : ""}[\xDAltima rodada](${runUrl})${reportUrl2 ? ` \xB7 [\xDAltimo relat\xF3rio](${reportUrl2})` : ""}</sub>`,
+  nextStepLabel: "Pr\xF3ximo passo",
+  nextStep: (state) => ({
+    new: "o Codeman tenta de novo numa pr\xF3xima rodada.",
+    planning: "o plano.",
+    "awaiting-decision": "as suas decis\xF5es, no coment\xE1rio de decis\xF5es da tarefa.",
+    ready: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
+    routing: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
+    researching: "etapa de pesquisa.",
+    designing: "etapa de design.",
+    coding: "etapa de c\xF3digo.",
+    testing: "etapa de testes.",
+    reviewing: "etapa de revis\xE3o.",
+    "in-progress": "a implementa\xE7\xE3o.",
+    "awaiting-workflow": "os workflows: aceite-os ou aguarde as execu\xE7\xF5es.",
+    blocked: "um mantenedor: veja acima como continuar.",
+    done: "a sua revis\xE3o do pull request."
+  })[state] ?? `a etapa com o r\xF3tulo \`codeman:${state}\`.`,
+  report: "Relat\xF3rio",
+  problems: "Problemas",
+  costHeading: "Custo",
+  runFooter: (model, spent, runUrl) => `<sub>${[model ? `Modelo: \`${model}\`` : "", spent ?? "", `[Rodada](${runUrl})`].filter(Boolean).join(" \xB7 ")}</sub>`,
+  tableHeader: [
+    "Rodada",
+    "Etapa",
+    "Modelo",
+    "Provedor",
+    "Tempo",
+    "Tokens de entrada",
+    "Tokens de sa\xEDda",
+    "Contexto",
+    "Tok/s",
+    "Custo",
+    "Limite da chave",
+    "Or\xE7amento da tarefa",
+    "M\xEAs (estimado)"
+  ],
+  provider: (provider) => ({
+    openrouter: "OpenRouter",
+    "runpod-pod": "Runpod (pod)",
+    "runpod-serverless": "Runpod (Serverless)",
+    "salad-pod": "Salad (pod)"
+  })[provider],
+  spendNote: (provider) => ({
+    openrouter: "**OpenRouter**: o custo de uma rodada \xE9 o que a sua chave usou, exato, e as rodadas seguintes da tarefa o atualizam, qualquer que seja o seu provedor.",
+    "runpod-pod": "**Runpod (pod)**: o custo de uma rodada \xE9 o tempo do seu pod ao pre\xE7o dele; a tarefa conta tamb\xE9m o tempo do pod entre rodadas, atualizado depois pela cobran\xE7a da Runpod.",
+    "runpod-serverless": "**Runpod (Serverless)**: o custo de uma rodada \xE9 uma estimativa do tempo que a Runpod cobra pelos seus workers, que conta no m\xEAs assim que a rodada termina; o tempo em que um worker atendeu v\xE1rias rodadas ao mesmo tempo, de qualquer reposit\xF3rio da organiza\xE7\xE3o, \xE9 dividido entre elas, e as rodadas seguintes o atualizam.",
+    "salad-pod": "**Salad (pod)**: o custo de uma rodada \xE9 uma estimativa: o tempo do seu pod ao pre\xE7o que a Salad lista para a sua GPU e prioridade, desde que a Salad come\xE7ou a cobrar o pod ou que a rodada entrou nele, sen\xE3o desde a cria\xE7\xE3o do pod, inclu\xEDdo ent\xE3o o download gratuito da sua imagem; a tarefa conta tamb\xE9m o tempo do pod entre rodadas. A Salad n\xE3o tem API de cobran\xE7a, ent\xE3o nada o atualiza."
+  })[provider],
+  monthNote: "**M\xEAs**: o que as rodadas do reposit\xF3rio contam neste m\xEAs no registro do Codeman antes da rodada, uma estimativa: o custo de cada rodada como acima, e o limite inteiro de cada rodada ainda aberta. O or\xE7amento mensal da organiza\xE7\xE3o, quando ela tem um, conta as rodadas de todos os reposit\xF3rios e a cobran\xE7a da Runpod por hora; as rodadas da Salad contam as suas estimativas, j\xE1 que a Salad n\xE3o tem cobran\xE7a a ler.",
+  earlierRuns: (runs) => `Rodadas anteriores (${runs})`,
+  totalRow: (runs) => `Total (${runs} ${runs === 1 ? "rodada" : "rodadas"})`,
+  runsWithoutRow: "Rodadas sem linha",
+  fullPlan: "Plano completo",
+  changes: "Mudan\xE7as",
+  squashMessage: "Mensagem sugerida para o squash commit",
+  pullRequestFooter: (spent, runUrl) => `<sub>Aberto pelo Codeman${spent ? ` \xB7 Gasto: ${spent}` : ""} \xB7 [\xDAltima rodada](${runUrl})</sub>`,
+  draftSummary: "O Codeman ainda est\xE1 trabalhando neste pull request: os testes e a revis\xE3o v\xEAm a seguir. Ele fica pronto para revis\xE3o quando os dois passarem.",
+  readySummary: (code, test) => `C\xF3digo: ${code ?? "(sem relat\xF3rio)"}
+
+Testes: ${test ?? "(sem relat\xF3rio)"}`,
+  reviewHeading: "Revis\xE3o do Codeman",
+  reviewChanges: "Mudan\xE7as pedidas \xE0 etapa de c\xF3digo",
+  run: "Rodada",
+  startPlan: (revising) => revising ? "O Codeman est\xE1 revisando o plano, como pedido." : "O Codeman est\xE1 lendo a issue e escrevendo um plano.",
+  startStage: (stage) => ({
+    web: "O Codeman est\xE1 registrando a documenta\xE7\xE3o de terceiros de que a tarefa depende.",
+    design: "O Codeman est\xE1 desenhando: fluxos e telas, se a tarefa precisar.",
+    code: "O Codeman est\xE1 escrevendo o c\xF3digo.",
+    test: "O Codeman est\xE1 testando o trabalho.",
+    review: "O Codeman est\xE1 revisando o trabalho."
+  })[stage] ?? `O Codeman est\xE1 trabalhando na etapa ${stage}.`,
+  instructionsFrom: (kind, file, base) => {
+    const extending = base ? `, que estende ${base} do Codeman` : "";
+    if (kind === "built-in") return `Instru\xE7\xF5es: ${file}, do pr\xF3prio Codeman.`;
+    if (kind === "repository") return `Instru\xE7\xF5es: ${file}, do reposit\xF3rio${extending}.`;
+    return `Instru\xE7\xF5es: ${file}, das \`instructions\` do n\xF3${extending}.`;
+  },
+  startRoute: "O agente de roteamento do Codeman est\xE1 escolhendo as etapas que rodam em seguida.",
+  startWithWorkflowResults: "O Codeman est\xE1 continuando com os resultados dos workflows que pediu.",
+  startWithChanges: "O Codeman est\xE1 trabalhando nas mudan\xE7as pedidas.",
+  startContinue: "O Codeman est\xE1 continuando o trabalho, como pedido.",
+  continueHint: "Comente `/codeman continue <orienta\xE7\xE3o>` para tentar de novo.",
+  stageBlockedHint: "Comente `/codeman continue <orienta\xE7\xE3o>` para tentar de novo, ou `/codeman replan <o que mudar>` para revisar o plano, por exemplo para ampliar o escopo.",
+  replanHint: "Comente `/codeman replan <o que mudar>` para tentar de novo.",
+  removeLabelHint: "Remova a label `codeman:blocked` para tentar de novo.",
+  waitingForTasks: (tasks, profile2, ready, repositories, others = 0) => `Aguardando ${tasks} tarefas prontas para o perfil \`${profile2}\`; ${ready} ${ready === 1 ? "est\xE1" : "est\xE3o"}, em ${repositories} ${repositories === 1 ? "reposit\xF3rio" : "reposit\xF3rios"}.${othersCannot2(others)} O Codeman verifica de novo a cada rodada.`,
+  waitingForInstances: (profile2, instances, others = 0) => `Aguardando ${profile2 === void 0 ? "as configura\xE7\xF5es de n\xEDvel superior" : `o perfil \`${profile2}\``}: ${instances === 1 ? "sua inst\xE2ncia est\xE1 ocupada" : `suas ${instances} inst\xE2ncias est\xE3o ocupadas`}, o m\xE1ximo que o \`concurrency\` permite.${othersCannot2(others)} O Codeman verifica de novo a cada rodada.`,
+  waitingForRoom: (profile2, until, others = 0) => `Aguardando ${profile2 === void 0 ? "as configura\xE7\xF5es de n\xEDvel superior" : `o perfil \`${profile2}\``}: seu provedor n\xE3o tinha espa\xE7o para um pod, ent\xE3o o Codeman tenta de novo a partir de ${ptBR.dateTime(until)}.${othersCannot2(others)} O Codeman verifica de novo a cada rodada.`,
+  olderRecord: "O registro desta tarefa \xE9 de uma vers\xE3o anterior do Codeman, que esta n\xE3o l\xEA. Comente `/codeman replan` para planej\xE1-la de novo, ou remova o r\xF3tulo de estado para recome\xE7ar.",
+  pipelineInvalid: (errors) => `O Codeman n\xE3o consegue executar o pipeline deste reposit\xF3rio, \`codeman-task.yml\`. Corrija-o no branch padr\xE3o, e a pr\xF3xima execu\xE7\xE3o continua:
+
+${errors.map((error3) => `- ${error3.replace(/\s+/g, " ")}`).join("\n")}`,
+  noSettingsForStage: (stage) => `Nenhuma configura\xE7\xE3o se aplica \xE0 ${OF_STAGE(stage)}: nenhum perfil a atende com qualquer n\xFAmero de tarefas, e as configura\xE7\xF5es de n\xEDvel superior n\xE3o t\xEAm \`model\`. Inclua a etapa num perfil, ou um \`model\` no n\xEDvel superior, em \`.codeman/settings.yml\` ou nas configura\xE7\xF5es da organiza\xE7\xE3o.`,
+  noKey: "O Codeman n\xE3o conseguiu dar a esta rodada acesso ao modelo (uma chave do OpenRouter, ou uma GPU). Veja o log da rodada.",
+  missingCredentials: "O Codeman n\xE3o conseguiu dar a esta rodada acesso ao modelo: o workflow n\xE3o passa o segredo de um provedor de que a rodada precisa, o dela ou um cuja cobran\xE7a conta no m\xEAs da organiza\xE7\xE3o.",
+  taskBudgetSpent: (spent, budget, minimum) => `A tarefa gastou ${spent} do or\xE7amento de ${budget}, e uma rodada precisa de pelo menos ${minimum}. Um mantenedor pode aument\xE1-lo com \`/codeman set task-budget <usd>\` e depois comentar \`/codeman continue\`.`,
+  monthlyBudgetReached: (used, budget, limit) => `O or\xE7amento mensal foi atingido: ${used} usados de ${budget}, e esta rodada pode usar at\xE9 ${limit}.`,
+  organizationBudgetReached: (used, budget, limit) => `O or\xE7amento mensal da organiza\xE7\xE3o foi atingido: ${used} usados de ${budget}, e esta rodada pode usar at\xE9 ${limit}.`,
+  concurrencyReached: (profile2, instances) => `${profile2 === void 0 ? "As configura\xE7\xF5es de n\xEDvel superior j\xE1 rodam" : `O perfil \`${profile2}\` j\xE1 roda`} ${instances === 1 ? "sua \xFAnica inst\xE2ncia" : `${instances} inst\xE2ncias`}, o m\xE1ximo que o \`concurrency\` permite.`,
+  profileUnavailable: (profile2, minutes) => `${profile2 === void 0 ? "O provedor das configura\xE7\xF5es de n\xEDvel superior n\xE3o tem" : `O provedor do perfil \`${profile2}\` n\xE3o tem`} espa\xE7o para um pod agora, ent\xE3o o Codeman o deixa de lado por ${minutes} minutos: as pr\xF3ximas configura\xE7\xF5es que puderem atendem a tarefa, ou ela aguarda.`,
+  tryLater: (reason) => `${reason} O Codeman tenta de novo numa pr\xF3xima rodada.`,
+  planUnfinished: "O agente n\xE3o terminou o plano. Veja o log da rodada.",
+  noResult: "O agente n\xE3o produziu resultado. Veja o log da rodada.",
+  couldNotUse: "O Codeman n\xE3o conseguiu usar o resultado do agente.",
+  ignoredChange: (path) => `Mudan\xE7a em ${path} ignorada.`,
+  cutText: (field, length, max) => `${field} tinha ${length} caracteres, al\xE9m do limite; o Codeman o cortou para ${max}.`,
+  droppedChange: (path, reason) => {
+    const why = {
+      "invalid-path": "n\xE3o \xE9 um caminho v\xE1lido no reposit\xF3rio",
+      "codeman-settings": "s\xE3o as configura\xE7\xF5es do pr\xF3prio Codeman",
+      "setup-action": "\xE9 a a\xE7\xE3o de prepara\xE7\xE3o do reposit\xF3rio, que s\xF3 um mantenedor muda",
+      protected: "protegido pelo .codemanignore",
+      "not-a-file": "n\xE3o \xE9 um arquivo comum",
+      "too-large": `maior que ${reason.kind === "too-large" ? number2(0).format(reason.max) : 0} bytes`,
+      "workflow-deletion": "apagar um workflow fica a cargo de um mantenedor",
+      "web-stage-only": "a etapa de pesquisa s\xF3 muda docs/web/",
+      "web-docs": "s\xF3 a etapa de pesquisa muda docs/web/",
+      "stage-only": `as instru\xE7\xF5es da ${"stage" in reason ? OF_STAGE(reason.stage) : "etapa"} n\xE3o o permitem`,
+      "stage-changes-nothing": `as mudan\xE7as da ${"stage" in reason ? OF_STAGE(reason.stage) : "etapa"} s\xE3o descartadas`,
+      "invalid-web-page": reason.kind === "invalid-web-page" ? reason.problem : ""
+    }[reason.kind];
+    return `Mudan\xE7a em ${path} descartada: ${why}.`;
+  },
+  missingAttachment: (name2, url, problem2) => {
+    const bytes = (max) => `${number2(0).format(max)} bytes`;
+    const detail = (text2) => text2 ? ` (${text2})` : "";
+    const why = (() => {
+      switch (problem2.kind) {
+        case "too-many":
+          return `n\xE3o foi baixado: uma rodada baixa no m\xE1ximo ${problem2.max} anexos (\`max-attachments\`)`;
+        case "too-large":
+          return `n\xE3o foi baixado: \xE9 maior que ${bytes(problem2.max)} (\`max-attachment-bytes\`)`;
+        case "over-total":
+          return `n\xE3o foi baixado: os anexos da rodada juntos passariam de ${bytes(problem2.max)} (\`max-attachment-total-bytes\`)`;
+        case "refused":
+          return `n\xE3o foi baixado: a plataforma recusou o download${detail(problem2.detail)}`;
+        case "failed":
+          return `n\xE3o p\xF4de ser baixado${detail(problem2.detail)}`;
+        case "timed-out":
+          return "n\xE3o foi baixado: o tempo para os anexos acabou";
+        case "not-extracted":
+          return problem2.reason === "invalid" ? `foi baixado, mas n\xE3o extra\xEDdo: ${problem2.detail ?? "n\xE3o \xE9 um arquivo compactado v\xE1lido"}` : `foi baixado, mas n\xE3o extra\xEDdo: o conte\xFAdo passaria de \`${problem2.reason === "too-large" ? "max-extracted-bytes" : "max-extracted-files"}\``;
+        case "partly-extracted":
+          return `foi extra\xEDdo, mas ${problem2.skipped} das suas entradas foram ignoradas: links, arquivos especiais ou caminhos inseguros`;
+      }
+    })();
+    return `O anexo ${name2} (${url}) ${why}.`;
+  },
+  refusedAttachments: (reference, docs) => `A plataforma n\xE3o deixa workflows baixarem os arquivos anexados a issues e coment\xE1rios de um reposit\xF3rio privado, seja qual for o token (veja ${reference}). Para dar um desses arquivos ao agente, envie-o para um release publicado do reposit\xF3rio e coloque na issue o link do asset, ou do release: ${docs}`,
+  outOfTime: "O tempo do agente acabou. O trabalho feito at\xE9 aqui foi commitado.",
+  outOfTimeWrappedUp: "O tempo do agente acabou. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
+  outOfBudget: "O or\xE7amento da rodada acabou. O trabalho feito at\xE9 aqui foi commitado.",
+  outOfBudgetWrappedUp: "O or\xE7amento da rodada estava no fim. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
+  partial: "O trabalho feito at\xE9 aqui foi commitado na branch da tarefa.",
+  reviewPartial: "A revis\xE3o n\xE3o terminou. O que ela verificou est\xE1 abaixo, e a pr\xF3xima rodada de revis\xE3o parte da\xED.",
+  maxRuns: (stage, runs, max) => `A ${OF_STAGE(stage)} rodou ${runs} vezes seguidas sem terminar (\`max-runs\` \xE9 ${max}). Comente \`/codeman continue <orienta\xE7\xE3o>\` para permitir mais ${max} rodadas.`,
+  stageNeedsMaintainer: (stage) => `A ${OF_STAGE(stage)} precisa de um mantenedor.`,
+  agentReports: (reason) => `O agente relata: ${reason}`,
+  missingWorkflows: (paths) => `O agente aguarda workflows que n\xE3o est\xE3o na branch: ${paths}.`,
+  branchMoved: "A branch da tarefa mudou durante a rodada. O Codeman manteve os novos commits e n\xE3o commitou nenhuma mudan\xE7a desta rodada; a pr\xF3xima rodada da etapa parte dos novos commits.",
+  branchMovedReason: (reason) => reason.kind === "conflict" ? `Os novos commits mudam caminhos que esta rodada tamb\xE9m mudou: ${reason.paths.join(", ")}.` : reason.kind === "moved-again" ? "A branch da tarefa mudou de novo enquanto o Codeman commitava as mudan\xE7as desta rodada sobre os novos commits." : "O Codeman n\xE3o conseguiu comparar os novos commits com as mudan\xE7as desta rodada: a branch foi reescrita, ou eles mudam arquivos demais.",
+  awaitingWorkflows: (stage, paths, reason) => `A ${OF_STAGE(stage)} precisa que ${paths} rode: ${reason} O Codeman continua quando essas execu\xE7\xF5es terminarem na branch da tarefa. \`/codeman continue <orienta\xE7\xE3o>\` continua sem elas.`,
+  deferredWorkflows: (stage, paths, reason, next) => `A ${OF_STAGE(stage)} precisa que ${paths} rode: ${reason} Os workflows est\xE3o guardados e aguardam um mantenedor, ent\xE3o a tarefa segue ${next ? `para a ${OF_STAGE(next)} enquanto isso, at\xE9 o fim da sua rota` : "at\xE9 o fim da sua rota enquanto isso"}. Quando forem aceitos e as execu\xE7\xF5es terminarem, a ${OF_STAGE(stage)} continua com os resultados.`,
+  acceptAfterReview: (paths) => `A revis\xE3o passou. A tarefa aguarda que os workflows guardados sejam aceitos: ${paths}. Leia-os, junto com o relat\xF3rio da revis\xE3o no pull request, e comente \`/codeman accept-workflows\`. O pull request continua em rascunho at\xE9 l\xE1, porque, mergeados agora, eles nunca rodariam.`,
+  stageDecisions: (stage, count3) => `A ${OF_STAGE(stage)} precisa de ${count3} decis\xE3o(\xF5es) dos mantenedores.`,
+  reviewRounds: (rounds, max) => `A revis\xE3o pediu mudan\xE7as ${rounds} vezes seguidas (\`max-runs\` \xE9 ${max}). Comente \`/codeman continue <orienta\xE7\xE3o>\` para permitir mais ${max} rodadas.`,
+  skipped: (reason) => `Pulada: ${reason}`,
+  routeChosen: (stages) => `O agente de roteamento escolheu estas etapas, nesta ordem: ${stages}.`,
+  routeLabel: "Rota",
+  leftOutLabel: "Deixadas de fora",
+  routeFallback: (stages) => `O Codeman n\xE3o conseguiu usar o resultado do agente de roteamento, ent\xE3o as etapas rodam na ordem fixa: ${stages}.`,
+  workDone: "O trabalho est\xE1 feito e revisado. Revise o pull request. Para pedir mudan\xE7as, envie uma revis\xE3o pedindo-as ou comente `/codeman fix <o que mudar>` no pull request.",
+  accepted: (by, paths) => `${by} aceitou ${paths}, agora em \`.github/workflows/\` na branch da tarefa.`,
+  acceptWaits: "O Codeman continua quando essas execu\xE7\xF5es terminarem.",
+  acceptResumes: (stage) => `A ${OF_STAGE(stage)} continua.`,
+  nothingStaged: "N\xE3o h\xE1 workflows guardados para aceitar.",
+  stagedChanged: "Os workflows guardados mudaram depois de terem sido aceitos.",
+  stagedChangedDetail: (paths) => `Mudaram desde que o Codeman os listou: ${paths}. Leia-os de novo e comente \`/codeman accept-workflows\` outra vez.`,
+  stagedUnrecorded: "O Codeman n\xE3o tem registro dos workflows guardados que listou, pois o registro desta tarefa \xE9 de uma vers\xE3o anterior, ent\xE3o n\xE3o sabe se mudaram. Ele os lista agora: leia-os de novo e comente `/codeman accept-workflows` outra vez.",
+  allAnswered: "Todas as decis\xF5es foram respondidas. O Codeman implementa o plano na pr\xF3xima rodada.",
+  stillPending: (count3) => `${count3} decis\xE3o(\xF5es) ainda precisam de resposta.`,
+  commandProblem: (problem2) => {
+    switch (problem2.kind) {
+      case "takes-no-arguments":
+        return `\`${problem2.command}\` n\xE3o recebe argumentos.`;
+      case "unknown-command":
+        return "Comando desconhecido. Use `decide`, `approve`, `answer`, `replan`, `fix`, `continue`, `accept-workflows`, `set` ou `model`.";
+      case "not-in-description":
+        return "Na descri\xE7\xE3o da issue, s\xF3 `set` e `model` funcionam. Escreva os outros comandos em um coment\xE1rio.";
+      case "answer-needs-number":
+        return "`answer` precisa do n\xFAmero de uma decis\xE3o, como em `answer 2 <texto>`.";
+      case "answer-needs-text":
+        return "`answer` precisa de um texto depois do n\xFAmero da decis\xE3o.";
+      case "decide-needs-answers":
+        return "`decide` precisa de respostas como `1 a` ou `1=a`.";
+      case "not-an-answer":
+        return `\`${problem2.arg}\` n\xE3o \xE9 uma resposta como \`1 a\` ou \`1=a\`.`;
+      case "set-which":
+        return `\`set\` muda, nesta tarefa, uma destas configura\xE7\xF5es: ${problem2.names.map((name2) => `\`${name2}\``).join(", ")}.`;
+      case "set-one-value":
+        return `\`set ${problem2.name}\` precisa de um valor.`;
+      case "set-in-files":
+        return `\`${problem2.name}\` s\xF3 \xE9 definida nos arquivos de configura\xE7\xE3o, \`.codeman/settings.yml\` ou a CODEMAN_SETTINGS da organiza\xE7\xE3o, e n\xE3o por uma tarefa: ela decide em que m\xE1quinas o c\xF3digo do reposit\xF3rio roda.`;
+      case "renamed-setting":
+        return `\`${problem2.name}\` agora se chama \`${problem2.now}\`: escreva \`set ${problem2.now}\`.`;
+      case "invalid-setting":
+        return {
+          model: `\`${problem2.name}\` precisa ser o ID de um modelo, como \`provedor/modelo\` no OpenRouter ou \`qwen3-coder:30b\` no Ollama.`,
+          language: `\`${problem2.name}\` precisa ser \`auto\` ou a tag de um idioma, como \`pt-BR\`.`,
+          number: `\`${problem2.name}\` precisa ser um n\xFAmero positivo.`,
+          integer: `\`${problem2.name}\` precisa ser um n\xFAmero inteiro positivo.`,
+          choice: `\`${problem2.name}\` precisa ser um destes valores: ${(problem2.values ?? []).map((value) => `\`${value}\``).join(", ")}.`,
+          gpu: `\`${problem2.name}\` precisa ser um tipo de GPU, como \`NVIDIA RTX A6000\`.`,
+          endpoint: `\`${problem2.name}\` precisa ser o ID de um endpoint, com letras e d\xEDgitos, ou a URL dele em \`https://api.runpod.ai\`.`,
+          list: `\`${problem2.name}\` precisa listar alguns de ${(problem2.values ?? []).map((value) => `\`${value}\``).join(", ")}, cada um uma vez.`
+        }[problem2.type];
+      case "settings-rejected":
+        return `As configura\xE7\xF5es da tarefa n\xE3o foram aplicadas: ${problem2.error}`;
+      case "text-too-long":
+        return `O texto pode ter no m\xE1ximo ${problem2.max} caracteres.`;
+      case "no-decision":
+        return `A decis\xE3o ${problem2.id} n\xE3o existe.`;
+      case "no-option":
+        return `A decis\xE3o ${problem2.id} n\xE3o tem a op\xE7\xE3o \`${problem2.option}\`.`;
+      case "awaits-decisions":
+        return `\`${problem2.command}\` s\xF3 vale depois que todas as decis\xF5es tiverem resposta, por isso n\xE3o foi aplicado. Comente-o de novo nessa hora.`;
+    }
+  }
+};
+function capitalize2(text2) {
+  return text2.charAt(0).toUpperCase() + text2.slice(1);
+}
+function othersCannot2(others) {
+  if (others <= 0) return "";
+  return others === 1 ? " A outra configura\xE7\xE3o que poderia atend\xEA-la tamb\xE9m n\xE3o pode agora." : ` As outras ${others} configura\xE7\xF5es que poderiam atend\xEA-la tamb\xE9m n\xE3o podem agora.`;
+}
+
+// src/i18n/index.ts
+var CATALOGS = {
+  en,
+  pt: ptBR,
+  "pt-br": ptBR
+};
+function messages(tag) {
+  const lower = (tag ?? "en").toLowerCase();
+  return CATALOGS[lower] ?? CATALOGS[lower.split("-")[0] ?? ""] ?? en;
+}
+function taskLanguage(setting2, recorded) {
+  return setting2 !== "auto" ? setting2 : recorded ?? "en";
+}
+function languageName(tag) {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language" }).of(tag) ?? tag;
+  } catch {
+    return tag;
+  }
 }
 
 // src/record.ts
@@ -37336,6 +38094,10 @@ function dropReasonText(reason) {
       return "deleting a workflow is left to a maintainer";
     case "web-stage-only":
       return "the web stage changes only `docs/web/` and the plan";
+    case "stage-only":
+      return `the ${reason.stage} stage changes only the paths its instructions allow, and the plan`;
+    case "stage-changes-nothing":
+      return `the ${reason.stage} stage's changes are discarded`;
     case "web-docs":
       return "only the web stage changes `docs/web/`";
     case "invalid-web-page":
@@ -37378,11 +38140,19 @@ For each one: if the work belongs to the task, move the work to a path Codeman c
 var WRAP_UP_OPENING = "Codeman stopped the work on this task to wrap it up.";
 function wrapUpPrompt(task, wrapUp) {
   const stage = task.stage ?? "code";
+  const contract = instructionsOf(task.flow, stage).contract;
   const { resumed, minutes, wrapUpMinutes } = wrapUp;
   const spent = `${Math.round((wrapUp.spent ?? 1) * 100)}%`;
   const why = wrapUp.reason === "time" ? resumed ? `You ran out of time: Codeman stopped you after ${minutes} minutes, wherever you were.` : `The agent that worked on this task ran out of time: Codeman stopped it after ${minutes} minutes, wherever it was.` : resumed ? `This run spent ${spent} of its budget: Codeman stopped you wherever you were, and keeps the rest for this wrap-up.` : `The agent that worked on this task spent ${spent} of the run's budget: Codeman stopped it wherever it was, and keeps the rest for this wrap-up.`;
   const left = wrapUp.reason === "time" ? `${wrapUpMinutes} minutes` : `${wrapUpMinutes} minutes, and what is left of the budget,`;
   const read2 = resumed ? `Do not carry on the task. The rules of ${TASK_FILE} still hold.` : `Do not carry on the task. ${TASK_FILE} describes it: read it for the stage, the plan at \`${task.planPath}\`, and the rules, which still hold.`;
+  if (!commits(contract) && stage !== "review") {
+    return `${WRAP_UP_OPENING} ${why} You have ${left} to report what this run did so far: the ${stage} stage commits nothing, so only your output is kept.
+
+Stop, and start no new work. ${read2} Then write \`${OUTPUT_FILE}\` in the shape ${TASK_FILE} gives: \`partial\`, with what you did and what is left in \`summary\`: the next run of the stage gets it as notes.
+
+Report \`blocked\` instead only when the task needs the maintainers.`;
+  }
   if (stage === "review") {
     return `${WRAP_UP_OPENING} ${why} You have ${left} to report what your review found so far: review commits nothing, so only your output is kept.
 
@@ -37413,7 +38183,7 @@ function noticePrompt(task, notice) {
   const percent2 = `${Math.round(notice.used * 100)}%`;
   const deadline = utcText(notice.deadline);
   const what = notice.reason === "time" ? `About ${percent2} of your time is used: it ends at ${deadline} (\`date -u\` gives the time now).` : `About ${percent2} of this run's budget is spent.`;
-  const save = task.action === "plan" ? `Now write the plan and \`${OUTPUT_FILE}\` as they are now, in the shape ${TASK_FILE} gives.` : task.action === "route" ? `Now write \`${OUTPUT_FILE}\` with the route as it is now, in the shape ${TASK_FILE} gives.` : task.stage === "review" ? `Now write \`${OUTPUT_FILE}\` with what you checked and found so far: status \`changes\` if you found something the code stage must fix, else \`partial\`, with what is left to check.` : `Finish the step you are on, update the plan's progress notes, and write \`${OUTPUT_FILE}\` with \`status\` \`partial\`, a summary of what is done and what is left, and a commit message.`;
+  const save = task.action === "plan" ? `Now write the plan and \`${OUTPUT_FILE}\` as they are now, in the shape ${TASK_FILE} gives.` : task.action === "route" ? `Now write \`${OUTPUT_FILE}\` with the route as it is now, in the shape ${TASK_FILE} gives.` : task.stage === "review" ? `Now write \`${OUTPUT_FILE}\` with what you checked and found so far: status \`changes\` if you found something the code stage must fix, else \`partial\`, with what is left to check.` : !commits(instructionsOf(task.flow, task.stage ?? "code").contract) ? `Now write \`${OUTPUT_FILE}\` with what you did so far: status \`partial\`, with what is left to do.` : `Finish the step you are on, update the plan's progress notes, and write \`${OUTPUT_FILE}\` with \`status\` \`partial\`, a summary of what is done and what is left, and a commit message.`;
   const stop = notice.wrapUpAt === void 0 ? `At ${deadline}, Codeman stops you.` : `At ${Math.round(notice.wrapUpAt * 100)}% of the budget, or at ${deadline}, Codeman stops you and asks you to wrap up.`;
   return `${NOTICE_OPENING} ${what} Your last request or tool call may have been cut off: check its result, and run it again if you need it.
 
@@ -37455,12 +38225,13 @@ function untrustedRule(conventions) {
 }
 function planLanguage(task) {
   const fixed = task.settings.language !== "auto";
-  const name = fixed ? languageName(task.settings.language) : "";
-  return fixed ? `Write \`summary\` and the decisions in \`${OUTPUT_FILE}\` in ${name}: Codeman shows them to the maintainers. Set \`language\` to \`${task.settings.language}\`.` : `Codeman talks to the maintainers in the language of the conversation: the issue's title and body and the maintainer comments. Set \`language\` to its BCP 47 tag, such as \`pt-BR\` or \`en\`, and write \`summary\` and the decisions in \`${OUTPUT_FILE}\` in it. The plan file follows the rules for documentation instead.`;
+  const name2 = fixed ? languageName(task.settings.language) : "";
+  return fixed ? `Write \`summary\` and the decisions in \`${OUTPUT_FILE}\` in ${name2}: Codeman shows them to the maintainers. Set \`language\` to \`${task.settings.language}\`.` : `Codeman talks to the maintainers in the language of the conversation: the issue's title and body and the maintainer comments. Set \`language\` to its BCP 47 tag, such as \`pt-BR\` or \`en\`, and write \`summary\` and the decisions in \`${OUTPUT_FILE}\` in it. The plan file follows the rules for documentation instead.`;
 }
 var TARGETS = `These sizes are targets, not hard limits: do not count characters, and do not rewrite \`${OUTPUT_FILE}\` only to shorten a text. If one is far too long, Codeman asks you to shorten it.`;
-function limitsText(limits, stage) {
+function limitsText(limits, stage, decisions = true) {
   const texts = stage === void 0 ? `\`summary\` up to ${limits.summary}` : `\`summary\` and \`reason\` up to ${limits.summary} each, \`commitMessage\` up to ${COMMIT_MESSAGE}`;
+  if (!decisions) return `Aim for these sizes, in characters: ${texts}. ${TARGETS}`;
   return `Aim for these sizes, in characters: ${texts}; each decision's \`title\` up to ${limits.title} and \`question\` up to ${limits.question}; each option's \`label\` up to ${limits.label}, and all decisions together up to ${DECISIONS_TOTAL}. ${TARGETS} Limits: at most ${limits.decisions} decisions, with 2 to ${limits.options} options each. Keep each label to a short phrase: the context and each option's trade-offs belong in the question.`;
 }
 function outputLanguage(task) {
@@ -37478,9 +38249,15 @@ function clockRule(clock) {
 }
 function planPrompt(task, conventions, clock) {
   const limits = outputLimits(task.settings);
+  const instructions = instructionsOf(task.flow, "plan");
   const first = nextDecisionId(task.record);
   const quote = quoter();
   const previous = task.record ? `A previous plan exists at \`${task.planPath}\`. Update it instead of starting over: apply the revision requests and settled decisions below, if any, and remove its \`## Answers\` section. Keep its \`## Progress\` section: the work earlier runs left stays on the branch, so mark that those notes predate this revision (for example under a \`### Before this revision\` subheading); the stages then follow the revised steps.` : `Create the plan at \`${task.planPath}\`.`;
+  const body = fillPlaceholders(
+    instructions.body,
+    placeholders(task, conventions, { "plan-start": previous })
+  );
+  const step = nextStep(body);
   const settled = task.settled.flatMap((decision) => {
     if (!decision.answer) return [];
     const option = decision.options.find((candidate) => candidate.key === decision.answer?.option);
@@ -37515,11 +38292,8 @@ ${SCRATCH_RULE}${clockRule(clock)}
 
 ## Steps
 
-1. Read the issue and the maintainer comments below.
-2. Explore the repository to understand the code, documentation and conventions the issue touches.
-3. ${previous} Unless the repository's rules define another format, use YAML front matter with \`status: pending\` and the sections Goal, Context, Decisions, Steps (each verifiable, with a done criterion) and Out of scope.
-4. List as decisions only the questions a human must answer before work starts: where the issue is ambiguous, where options have real trade-offs, or where the choice is hard to undo. Give each decision 2 to ${limits.options} options and a recommendation. Do not invent decisions: if the issue is clear, list none.
-5. Write \`${OUTPUT_FILE}\` with the decisions from the plan, in this exact shape:
+${body}
+${step}. Write \`${OUTPUT_FILE}\` with the decisions from the plan, in this exact shape:
 
 \`\`\`json
 {
@@ -37543,7 +38317,7 @@ ${SCRATCH_RULE}${clockRule(clock)}
    Number decisions from ${first} and give options the keys a, b, c and so on, in order. Use an empty list when there are no decisions.
 
    ${limitsText(limits)}
-6. ${planLanguage(task)}
+${step + 1}. ${planLanguage(task)}
 
 ${issueSection(task, quote)}
 ${revision}`;
@@ -37556,13 +38330,6 @@ function notesSection(task, quote) {
 ${quote(`${notes2.stage.toUpperCase()} NOTES`, notes2.text)}
 ` : "";
 }
-var STAGE_ROLES = {
-  web: "the documentation of the third-party services, APIs and tools the task relies on, recorded in `docs/web/` from their sources, when pages are missing or a maintainer asked to refresh them.",
-  design: "flowcharts in Mermaid and screen drafts in plain HTML, with their images, when the task has a flow or a screen worth drawing. It may ask the maintainers to choose between designs.",
-  code: "the implementation, with unit tests for the code it writes and the documentation it changes.",
-  test: "integration and end-to-end tests where they apply, more unit tests where coverage is thin, and every check the repository has.",
-  review: "an independent, critical review against the plan and the decisions, with a merge of the default branch to find conflicts early. It changes nothing; it can send the work back, ask the maintainers, or pass it."
-};
 var TRIGGERS2 = {
   decisions: "The plan is written and its decisions are answered (or it had none). Choose the stages that carry it out.",
   fix: "Maintainers asked for changes with `/codeman fix`, or in a review that requests changes; they are under Requests. Choose the stages that carry them out.",
@@ -37573,10 +38340,18 @@ function routePrompt(task, conventions, clock) {
   const limits = outputLimits(task.settings);
   const quote = quoter();
   const trigger = task.route?.trigger ?? "decisions";
-  const choices = routeChoices(task.leg);
+  const choices = routeChoices(task.flow, task.leg);
   const requests2 = requestsSection(task, quote, "route review alone and say so in its brief");
   const handoff = notesSection(task, quote);
   const tag = taskLanguage(task.settings.language, task.record?.language);
+  const body = fillPlaceholders(
+    instructionsOf(task.flow, "route").body,
+    placeholders(task, conventions, {
+      "and-requests": requests2 ? ", the requests" : "",
+      "and-earlier-runs": task.history?.length ? ", and the reports under Earlier runs" : ""
+    })
+  );
+  const step = nextStep(body);
   return `# Codeman task: choose the next stages of issue #${task.number}
 
 You are Codeman's routing agent. Codeman works on a task in stages, each run by a different agent, one run at a time: planning wrote the approved plan, and you, the routing stage, choose which of the routed stages below carry it out next, in which order, and what each one must focus on. Review always runs last: it has the last word on whether the task is done. You do not do any other stage's work, and you change nothing: every file change you make is discarded.
@@ -37592,7 +38367,7 @@ ${SCRATCH_RULE}${clockRule(clock)}
 
 ## The routed stages
 
-${choices.map((stage) => `- **${stage}**: ${STAGE_ROLES[stage]}`).join("\n")}
+${choices.map((stage) => `- **${stage}**: ${instructionsOf(task.flow, stage).contract.description ?? ""}`).join("\n")}
 
 ## Why you run
 
@@ -37600,11 +38375,8 @@ ${TRIGGERS2[trigger]}
 
 ## Steps
 
-1. Read the plan, the issue, the maintainer comments${requests2 ? ", the requests" : ""} and the notes below, if any, and what earlier runs did: the plan's progress notes, \`git log\` and \`git diff origin/${task.defaultBranch}...HEAD\`${task.history?.length ? ", and the reports under Earlier runs" : ""}.
-2. Decide, for each routed stage before review, whether it should run now. Each task has its own needs: none of them is required. Leave a stage out when it would have nothing to do, or nothing worth its cost, and say why. Stages that run keep the order above, and review always ends the route.
-3. For each stage that runs, write a brief for its agent: what to focus on, and what earlier work it builds on. It does not repeat the plan.
-4. If no stage before review should run (the request is already done, it contradicts the plan, or it needs a decision the plan does not cover), the route is review alone. Say why in its brief, and what the maintainers could do, such as \`/codeman replan <what to change>\` or a \`/codeman fix\` with more detail: review decides.
-5. Write \`${OUTPUT_FILE}\` in this exact shape:
+${body}
+${step}. Write \`${OUTPUT_FILE}\` in this exact shape:
 
 \`\`\`json
 {
@@ -37623,63 +38395,47 @@ ${TRIGGERS2[trigger]}
    Every routed stage appears once, in \`route\` or in \`skipped\`, and \`route\` ends with \`review\`.
 
    Aim for these sizes, in characters: \`summary\`, each \`brief\` and each \`reason\` up to ${limits.summary} each. ${TARGETS}
-6. Write \`summary\`, the briefs and the reasons in ${languageName(tag)} (\`${tag}\`): Codeman shows them to the maintainers.
+${step + 1}. Write \`summary\`, the briefs and the reasons in ${languageName(tag)} (\`${tag}\`): Codeman shows them to the maintainers.
 
 ${issueSection(task, quote)}
 ${historySection(task, quote)}${handoff}${requests2}`;
 }
-var STAGE_WORK = {
-  web: () => `Your stage is **web**: record in \`docs/web/\` the documentation of the third-party services, APIs and tools the task relies on, following the rules for third-party documentation you received. You change nothing else, except the plan's progress notes: every other change is discarded.
-
-1. Find the third parties the plan relies on. Read the tools in \`docs/web/tools/\` and the pages already in \`docs/web/\`. If every page the task needs is there, and no maintainer asked for a refresh (under Requests, or in the brief), report \`skipped\` and say why.
-2. If \`docs/web/tools/\` has no generic tool, start from Codeman's: copy \`${WEB_TOOL_PATH}\` to \`docs/web/tools/fetch-markdown.md\` and set its dates to now. Write a tool for a third party only when its site needs instructions the generic one lacks: where its Markdown is, and its license.
-3. Add the missing pages, one per file, each with the front matter the rules describe. Save each source with a command, such as \`curl\`; never retype a page. Copy a page in full only when its license allows it; otherwise, and for pages without a Markdown source, write in your own words only what the task relies on.
-4. Refresh a page only when a maintainer asked for it: fetch it again, set \`updated_at\` to now, and keep \`created_at\`.
-5. Pages are checked before they are committed: the path, the file name (the slug of the title), the fields, the dates, and a \`tool\` that exists. A page that fails is dropped.
-6. In \`summary\`, list the pages you added and refreshed, and for each whether it is a full copy or in your own words.`,
-  design: () => `Your stage is **design**. You do not write the implementation.
-
-1. Decide whether the task needs design work: a flow worth a diagram (a process, a state machine, a user journey), or a screen to sketch. If it needs none, report \`skipped\` and say why.
-2. Flowcharts: Mermaid, in \`docs/flows/<name>.md\`, each with a short explanation and a \`\`\`mermaid block.
-3. Screens: plain HTML drafts, with inline CSS and no build step, in \`docs/design/<name>.html\`. Then an image of each, in \`docs/screenshots/<name>.png\`, rendered with the runner's headless Chrome:
-   \`google-chrome --headless=new --no-sandbox --hide-scrollbars --window-size=1280,800 --screenshot=docs/screenshots/<name>.png "file://$PWD/docs/design/<name>.html"\`
-4. Link them from the plan, next to the steps they describe.
-5. If a design choice needs the maintainers (for example, between two layouts), report \`decisions\` with them, and show each option in the drafts.`,
-  code: () => `Your stage is **code**: implement the plan, following the design in \`docs/flows/\`, \`docs/design/\` and \`docs/screenshots/\` if there is one.
-
-1. Decide whether the task needs code. If an earlier stage already delivered everything (a task that only changes documentation, for example), report \`skipped\` and say why.
-2. Implement the next steps of the plan, with unit tests for the code you write. Integration and end-to-end tests belong to the test stage.
-3. Update \`docs/\` (or wherever the repository keeps its documentation) when behavior changes.
-4. Run the repository's existing tests, linters and build, as its documentation and CI define them, and fix what fails.
-5. \`commitMessage\` describes this run's changes; when done, it describes the whole task, as the suggested squash commit message.`,
-  test: (task) => `Your stage is **test**. The code stage has written the implementation and its unit tests.
-
-1. Read what the task changed: \`git diff origin/${task.defaultBranch}...HEAD\`. Decide whether tests are missing: integration or end-to-end tests where the change crosses components or reaches users, and unit tests where coverage of the change is thin. If none are missing, report \`skipped\` and say why.
-2. Write the missing tests, following the repository's conventions and tools. Do not add a new test framework unless the plan says so.
-3. Run every check the repository has. Fix failing tests. If a test fails because the code is wrong, fix the code only when the fix is small and clear, and say so in the summary; otherwise report \`blocked\`.
-4. Some changes can only be tested outside the task branch: a deploy, a release, production data or services. Test what you can, report \`done\`, and end your summary with a "Manual tests" section: the steps a maintainer follows to test the rest, after the merge if need be. That alone is no reason to report \`blocked\`.`,
-  review: (task, conventions) => `Your stage is **review**: judge the work critically, as an independent reviewer. You change nothing: every file change you make is discarded.
-
-1. Read the plan, its answered decisions, the routing agent's brief and what the task changed: \`git diff origin/${task.defaultBranch}...HEAD\`. You have the last word on whether the task is done, even when no other stage ran.
-2. Check that the change does what the plan and the decisions say, and nothing else; that it is correct, secure and tested; and that the documentation matches it.
-3. Merge the default branch into your copy to find conflicts and integration problems early: \`git -c user.name=codeman -c user.email=codeman@invalid merge --no-commit --no-ff origin/${task.defaultBranch}\`. Run the checks on the result. For each conflict, propose a resolution. This is not an approval to merge; a human decides that.
-4. Write the review report as \`summary\`, in Markdown: what you checked, what you found, and the proposed fixes.
-5. ${conventions.workflows.reviewCheck}
-6. Report \`done\` if the work is ready for a human review, \`changes\` if the work needs more (list it in \`reason\`; the routing agent chooses the stages that do it), \`decisions\` if the maintainers must choose something, or \`blocked\`.
-7. If the task branch changes nothing but the plan, there is nothing to merge: when the task needs no change (it is already done, for example), report \`blocked\`, and say in \`reason\` why, so a maintainer closes the issue; when it does need changes, report \`changes\`.`
+function placeholders(task, conventions, extra = {}) {
+  return {
+    "plan-path": task.planPath,
+    branch: task.branch,
+    "default-branch": task.defaultBranch,
+    "output-file": OUTPUT_FILE,
+    "web-tool": WEB_TOOL_PATH,
+    "review-check": conventions.workflows.reviewCheck,
+    "max-options": String(outputLimits(task.settings).options),
+    ...extra
+  };
+}
+function nextStep(body) {
+  const numbers = [...body.matchAll(/^(\d+)\. /gm)].map((match) => Number(match[1]));
+  return (numbers.at(-1) ?? 0) + 1;
+}
+var STATUS_MEANINGS = {
+  done: "`done`: the stage's work is finished.",
+  skipped: "`skipped`: the stage had nothing to do.",
+  blocked: "`blocked`: you cannot go on without a maintainer.",
+  "awaiting-workflow": "`awaiting-workflow`: you need the results of the workflows in `workflows`.",
+  decisions: "`decisions`: the maintainers must answer `decisions` first.",
+  changes: "`changes`: the code stage must fix what `reason` lists."
 };
-function outputShape(stage, limits, workflows) {
-  const statuses = STAGE_STATUSES[stage].map((status2) => `\`${status2}\``).join(", ");
-  return `Write \`${OUTPUT_FILE}\` in this shape, with only the fields that apply:
-
-\`\`\`json
-{
-  "status": "done",
-  "summary": "What this stage did, for the pull request's reviewers, or why it had nothing to do.",
-  "commitMessage": "Imperative subject of up to 72 characters\\n\\nBody that explains why.",
-  "reason": "Why it was skipped; what a maintainer must do (blocked); what the workflows must produce (awaiting-workflow); or what to change (changes).",
-  "workflows": ["${workflows.dir}example.yml"],
-  "decisions": [
+function outputShape(stage, contract, limits, workflows) {
+  const allowed = contract.statuses;
+  const statuses = allowed.map((status2) => `\`${status2}\``).join(", ");
+  const outputs = Object.entries(contract.outputs);
+  const fields = [
+    '  "status": "done"',
+    `  "summary": "What this stage did, for the pull request's reviewers, or why it had nothing to do."`,
+    '  "commitMessage": "Imperative subject of up to 72 characters\\n\\nBody that explains why."',
+    `  "reason": "Why it was skipped; what a maintainer must do (blocked); what the workflows must produce (awaiting-workflow); or what to change (changes)."`,
+    ...allowed.includes("awaiting-workflow") ? [`  "workflows": ["${workflows.dir}example.yml"]`] : [],
+    ...allowed.includes("decisions") ? [
+      `  "decisions": [
     {
       "id": 1,
       "title": "Short name",
@@ -37690,18 +38446,75 @@ function outputShape(stage, limits, workflows) {
       ],
       "recommendation": "a"
     }
-  ]
+  ]`
+    ] : [],
+    ...outputs.length > 0 ? [
+      `  "outputs": {
+${outputs.map(([name2, spec]) => `    "${name2}": ${exampleOf(spec)}`).join(",\n")}
+  }`
+    ] : []
+  ];
+  const partial = stage === "review" ? "`partial`: your review was cut short, as when Codeman stops you to wrap up, and found nothing to change so far: `summary` says what you checked and what is left to check, for the next review run." : commits(contract) ? "`partial`: work remains for another run of this stage." : "`partial`: your run was cut short: `summary` says what you did and what is left, for the next run of this stage.";
+  const meanings = allowed.map(
+    (status2) => status2 === "partial" ? partial : STATUS_MEANINGS[status2]
+  );
+  return `Write \`${OUTPUT_FILE}\` in this shape, with only the fields that apply:
+
+\`\`\`json
+{
+${fields.join(",\n")}
 }
 \`\`\`
 
-\`status\` is one of ${statuses}. \`done\`: the stage's work is finished. \`skipped\`: the stage had nothing to do. ${stage === "review" ? "`partial`: your review was cut short, as when Codeman stops you to wrap up, and found nothing to change so far: `summary` says what you checked and what is left to check, for the next review run." : "`partial`: work remains for another run of this stage."} \`blocked\`: you cannot go on without a maintainer. \`awaiting-workflow\`: you need the results of the workflows in \`workflows\`. \`decisions\`: the maintainers must answer \`decisions\` first. \`changes\`: the code stage must fix what \`reason\` lists. Include \`commitMessage\` whenever you changed files.
+\`status\` is one of ${statuses}. ${meanings.join(" ")} Include \`commitMessage\` whenever you changed files.${outputs.length > 0 ? `
 
-${limitsText(limits, stage)}`;
+${outputsText(outputs)}` : ""}
+
+${limitsText(limits, stage, allowed.includes("decisions"))}`;
+}
+function exampleOf(spec) {
+  switch (spec.type) {
+    case "string":
+      return JSON.stringify(`Text of up to ${spec.max} characters.`);
+    case "boolean":
+      return "true";
+    case "number":
+      return "1";
+    case "enum":
+      return JSON.stringify(spec.values[0] ?? "");
+    case "list":
+      return spec.items === "enum" ? JSON.stringify([spec.values[0] ?? ""]) : JSON.stringify([`Text of up to ${spec.max} characters.`]);
+  }
+}
+function outputsText(outputs) {
+  const lines = outputs.map(([name2, spec]) => {
+    const type = spec.type === "string" ? `a text of up to ${spec.max} characters` : spec.type === "enum" ? `one of ${spec.values.map((value) => `\`${value}\``).join(", ")}` : spec.type === "list" ? spec.items === "enum" ? `a list of up to ${spec.maxItems} of ${spec.values.map((value) => `\`${value}\``).join(", ")}` : `a list of up to ${spec.maxItems} texts of up to ${spec.max} characters each` : `a ${spec.type}`;
+    return `- \`${name2}\`: ${type}${spec.required ? ", required" : ""}.${spec.description ? ` ${spec.description}` : ""}`;
+  });
+  return `\`outputs\` holds this stage's own results, which the pipeline reads. Give each required one, and the others when they apply:
+
+${lines.join("\n")}`;
 }
 var PROGRESS_RULE = "Keep the plan current as you work: mark the steps you finish, and keep a `## Progress` section at its end (or the progress section it already has) with what you tried, what failed, what worked and what is left. Update it after each step that matters, not only at the end: if the run is cut short, it is committed with your work, and the next run starts from it. Progress notes do not change the plan's scope or decisions, which stay as approved.\n\nWork in small, finished steps: finish and verify each one, with its tests where it has any, before you start the next, and update the progress notes after each. If the work does not fit in this run, report `partial` with what is left rather than attempt everything at once: a run cut short then still leaves finished work.";
 var REVIEW_STEPS_RULE = `Review in small steps: check one part of the change at a time, and add what you checked and found to \`${OUTPUT_FILE}\` as you go.`;
+var OUTPUT_STEPS_RULE = `Work in small steps, and add what you did and found to \`${OUTPUT_FILE}\` as you go: it is all this stage leaves.`;
+function changesRule(stage, contract) {
+  if (isStage(stage) && !contract.narrowed) return "";
+  const { changes } = contract;
+  if (changes.kind === "none") {
+    return "\n- You change nothing: every file change you make is discarded.";
+  }
+  if (changes.kind !== "only") return "";
+  const lists = changes.layers.map((patterns) => patterns.map((one) => `\`${one}\``).join(", "));
+  const allowed = lists.length === 1 ? lists[0] : `each of these lists: ${lists.map((list4) => `(${list4})`).join(" and ")}`;
+  return `
+- Change only the paths that match ${allowed} (\`.gitignore\` syntax), besides the plan's progress notes: every other change is discarded.`;
+}
 function stagePrompt(task, minutes, conventions, deadline) {
   const stage = task.stage ?? "code";
+  const instructions = instructionsOf(task.flow, stage);
+  const { contract } = instructions;
+  const commitsWork = commits(contract);
   const quote = quoter();
   const rules = task.ignore ?? defaultIgnore(conventions.workflows);
   const probe = `${conventions.workflows.dir}example.yml`;
@@ -37721,9 +38534,18 @@ ${quote("BRIEF", brief)}
 
 Maintainer ${task.record.accepted.by} read and accepted the workflows the agent wrote. They are now in \`${conventions.workflows.dir}\` on the task branch: ${task.record.accepted.workflows.map((path) => `\`${path.replace(/[\s`]+/g, " ")}\``).join(", ")}.
 ` : "";
+  const routed = task.flow.order.filter((one) => isRouted(task.flow, one));
+  const among = routed.length > 1 ? `${routed.slice(0, -1).join(", ")} and ${routed.at(-1)}` : routed.join("");
+  const body = fillPlaceholders(
+    instructions.body,
+    placeholders(task, conventions, {
+      "and-requests": requests2 ? ", the requests" : "",
+      "and-earlier-runs": task.history?.length ? ", and the reports under Earlier runs" : ""
+    })
+  );
   return `# Codeman task: ${stage} stage of issue #${task.number}
 
-You are Codeman, an agent that works on the repository in the current directory one stage at a time: planning, routing, then the stages the route chose among web, design, code, test and review, which carry out the approved plan. Each stage is a different agent. The plan at \`${task.planPath}\` is approved: its decisions are answered in its \`## Answers\` section. The current directory is the task branch \`${task.branch}\`, which may already hold work from earlier stages and runs. The default branch is \`${task.defaultBranch}\`, available as \`origin/${task.defaultBranch}\`.
+You are Codeman, an agent that works on the repository in the current directory one stage at a time: planning, routing, then the stages the route chose among ${among}, which carry out the approved plan. Each stage is a different agent. The plan at \`${task.planPath}\` is approved: its decisions are answered in its \`## Answers\` section. The current directory is the task branch \`${task.branch}\`, which may already hold work from earlier stages and runs. The default branch is \`${task.defaultBranch}\`, available as \`origin/${task.defaultBranch}\`.
 
 ## Rules
 
@@ -37732,11 +38554,11 @@ ${RULES_RULE}
 ${untrustedRule(conventions)}
 - Leave your changes in the working tree. Do not commit, push, or change git's configuration. Codeman commits what you leave.
 - Keep scratch work out of the working tree: clones of other repositories, copies of this one, test output, probe scripts and backups go in a temporary directory, such as one \`mktemp -d\` creates under \`/tmp\`. Leave in the working tree only what belongs in the commit. ${OUTSIDE_TREE}.
-- Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), ${task.setupAction ? `under the repository's setup action \`${task.setupAction}/\`, ` : ""}symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.
+- Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), ${task.setupAction ? `under the repository's setup action \`${task.setupAction}/\`, ` : ""}symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.${changesRule(stage, contract)}
 - Never write secrets or environment variable values into any file.
 ${conventions.workflows.agentRules(task.branch, staged)}
-- You have about ${minutes} minutes${untilText(deadline)}. Well before that, ${stage === "review" ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict: review commits nothing, so only your output is kept` : `leave the work in a consistent state, update the plan's progress notes and write \`${OUTPUT_FILE}\`. Unfinished work is committed and the next run of this stage continues it`}.
-- ${stage === "review" ? `Write \`${OUTPUT_FILE}\` early, with \`status\` \`partial\` and what you checked so far, or \`changes\` with what you found` : `Write \`${OUTPUT_FILE}\` early, with \`status\` \`partial\``}, and keep it current as you go: if the run is cut short, Codeman reads its last version.
+- You have about ${minutes} minutes${untilText(deadline)}. Well before that, ${stage === "review" ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict: review commits nothing, so only your output is kept` : !commitsWork ? `write \`${OUTPUT_FILE}\` with what you did and found: the ${stage} stage commits nothing, so only your output is kept` : `leave the work in a consistent state, update the plan's progress notes and write \`${OUTPUT_FILE}\`. Unfinished work is committed and the next run of this stage continues it`}.
+- ${stage === "review" ? `Write \`${OUTPUT_FILE}\` early, with \`status\` \`partial\` and what you checked so far, or \`changes\` with what you found` : !commitsWork ? `Write \`${OUTPUT_FILE}\` early, with \`status\` \`partial\` and what you did so far` : `Write \`${OUTPUT_FILE}\` early, with \`status\` \`partial\``}, and keep it current as you go: if the run is cut short, Codeman reads its last version.
 - ${NOTICE_RULE} When either runs out, Codeman stops you and asks you to wrap up.
 
 Protected paths (\`.gitignore\` syntax):
@@ -37749,13 +38571,13 @@ ${rules.trim()}
 
 Read the plan, then the issue, the maintainer comments${requests2 ? ", the requests" : ""}, the notes from the previous stage and the routing agent's brief below, if any. Check what earlier runs did: the plan's progress notes, \`git log\`${task.history?.length ? " and the reports under Earlier runs" : ""}.${requests2 ? " Address every request and review comment under Requests first: they refine the approved plan." : ""}
 
-${STAGE_WORK[stage](task, conventions)}
+${body}
 
-${stage === "review" ? REVIEW_STEPS_RULE : PROGRESS_RULE}
+${stage === "review" ? REVIEW_STEPS_RULE : commitsWork ? PROGRESS_RULE : OUTPUT_STEPS_RULE}
 
 ${outputLanguage(task)}
 
-${outputShape(stage, outputLimits(task.settings), conventions.workflows)}
+${outputShape(stage, contract, outputLimits(task.settings), conventions.workflows)}
 
 ${issueSection(task, quote)}
 ${historySection(task, quote)}${handoff}${briefSection}${accepted}${requests2}${workflowResultsSection(task)}`;
@@ -37810,7 +38632,7 @@ ${[...requests2, ...reviews].join("\n\n")}
 }
 
 // src/rules.ts
-import { readFileSync as readFileSync4 } from "node:fs";
+import { readFileSync as readFileSync5 } from "node:fs";
 var RULES_FILE = new URL("../AGENTS.md", import.meta.url);
 var UNDER_CODEMAN = `## Working under Codeman
 
@@ -37862,7 +38684,7 @@ function agentRules(rules, repositoryRules2) {
 `, omitted: omitted.map((block2) => block2.heading) };
 }
 function readRules() {
-  return readFileSync4(RULES_FILE, "utf8");
+  return readFileSync5(RULES_FILE, "utf8");
 }
 
 // src/steps/supervise.ts
@@ -38030,7 +38852,7 @@ async function agentJob(services, reached) {
   const prompt = told.action === "implement" ? stagePrompt(told, minutes, conventions, clock.deadline) : told.action === "route" ? routePrompt(told, conventions, clock) : planPrompt(told, conventions, clock);
   writeAsAgent(`${worktree}/${TASK_FILE}`, prompt);
   if (task.action === "implement" && task.stage === "web") {
-    writeAsAgent(`${worktree}/${WEB_TOOL_PATH}`, readFileSync5(GENERIC_TOOL, "utf8"));
+    writeAsAgent(`${worktree}/${WEB_TOOL_PATH}`, readFileSync6(GENERIC_TOOL, "utf8"));
   }
   const rules = agentRules(readRules(), repositoryRules(workspace));
   if (rules.omitted.length > 0) {
@@ -38080,7 +38902,12 @@ async function agentJob(services, reached) {
       wrapUpMinutes,
       stopped: access2.stopped,
       fixPrompt: () => {
-        const stage = task.action === "implement" ? task.stage ?? "code" : task.action === "route" ? "route" : void 0;
+        const name2 = task.action === "implement" ? task.stage ?? "code" : task.action === "route" ? "route" : void 0;
+        const stage = name2 ? {
+          name: name2,
+          contract: instructionsOf(task.flow, name2).contract,
+          choices: routeChoices(task.flow, task.leg)
+        } : void 0;
         const problems = outputProblems(
           readAgentOutput(runtime2, `${worktree}/${OUTPUT_FILE}`),
           stage,
@@ -38166,7 +38993,7 @@ async function agentJob(services, reached) {
   } else if (run2.exitCode !== 0) runtime2.fail(`The agent exited with code ${run2.exitCode}.`);
 }
 function checksChanges(task) {
-  return task.action === "implement" && task.stage !== "review";
+  return task.action === "implement" && task.stage !== "review" && commits(instructionsOf(task.flow, task.stage ?? "code").contract);
 }
 function prepareBaseline(runtime2, gitDir) {
   try {
@@ -38195,9 +39022,15 @@ function liveDroppedChanges(runtime2, task, conventions, worktree, excluded) {
   }
 }
 function droppedChanges(task, conventions, changes) {
+  const stage = task.stage ?? "code";
   const checked2 = checkChanges(
     { version: 1, harness: "", exitCode: 0, timedOut: false, changes },
-    stagePolicy(task, task.stage ?? "code", conventions.workflows)
+    stagePolicy(
+      task,
+      stage,
+      conventions.workflows,
+      instructionsOf(task.flow, stage).contract.changes
+    )
   );
   return checked2.ok ? { dropped: checked2.value.dropped } : { dropped: [], error: checked2.error };
 }
@@ -38214,10 +39047,10 @@ async function downloadAttachments(services, task) {
     );
     if (entries.length === 0) runtime2.info("No attachments to download.");
     for (const entry2 of entries) {
-      const name = oneLine(entry2.file ?? entry2.url);
-      if (entry2.problem) runtime2.warning(`Attachment ${name}: ${describeProblem2(entry2.problem)}.`);
-      else if (entry2.empty) runtime2.info(`Release ${name}: no assets.`);
-      else runtime2.info(`Attachment ${name}: ${entry2.bytes} bytes.`);
+      const name2 = oneLine(entry2.file ?? entry2.url);
+      if (entry2.problem) runtime2.warning(`Attachment ${name2}: ${describeProblem2(entry2.problem)}.`);
+      else if (entry2.empty) runtime2.info(`Release ${name2}: no assets.`);
+      else runtime2.info(`Attachment ${name2}: ${entry2.bytes} bytes.`);
     }
     const reference = refusedReference(entries.flatMap(({ problem: problem2 }) => problem2 ?? []));
     if (reference) {
@@ -38262,21 +39095,21 @@ function stopReason(signal) {
 function readAgentOutput(runtime2, source) {
   const copy = join8(workdir(runtime2), "output-check.json");
   try {
-    return copyLiveAgentFile(source, copy, MAX_OUTPUT_BYTES) ? readFileSync5(copy, "utf8") : void 0;
+    return copyLiveAgentFile(source, copy, MAX_OUTPUT_BYTES) ? readFileSync6(copy, "utf8") : void 0;
   } finally {
     rmSync5(copy, { force: true });
   }
 }
 function repositoryRules(workspace) {
-  for (const name of ["AGENTS.md", "CLAUDE.md"]) {
-    const file = join8(workspace, name);
-    if (existsSync3(file) && lstatSync3(file).isFile()) return readFileSync5(file, "utf8");
+  for (const name2 of ["AGENTS.md", "CLAUDE.md"]) {
+    const file = join8(workspace, name2);
+    if (existsSync3(file) && lstatSync3(file).isFile()) return readFileSync6(file, "utf8");
   }
   return void 0;
 }
 
 // src/steps/apply.ts
-import { existsSync as existsSync4, lstatSync as lstatSync4, readFileSync as readFileSync6 } from "node:fs";
+import { existsSync as existsSync4, lstatSync as lstatSync4, readFileSync as readFileSync7 } from "node:fs";
 import { join as join9 } from "node:path";
 
 // src/inference/spend.ts
@@ -38459,7 +39292,7 @@ function rowProvider(row) {
 }
 function spendNotes(t, spending) {
   const used = new Set((spending?.rows ?? []).map(rowProvider));
-  const notes2 = PROVIDER_NAMES.filter((name) => used.has(name)).map((name) => t.spendNote(name));
+  const notes2 = PROVIDER_NAMES.filter((name2) => used.has(name2)).map((name2) => t.spendNote(name2));
   return notes2.length > 0 ? [...notes2, t.monthNote] : [];
 }
 function duration(ms) {
@@ -38482,6 +39315,7 @@ function renderStatus(view) {
   const limit = view.conventions.commentLimit;
   const head = [encodeStatus(record), `### Codeman: ${t.heading(view.state)}`, ""];
   if (view.message) head.push(view.message, "");
+  if (view.instructions) head.push(instructionsLine(t, md, view.instructions), "");
   if (record && view.planUrl) head.push(`${t.plan}: [${record.planPath}](${view.planUrl})`, "");
   if (view.pullRequest) {
     head.push(`${t.pullRequest}: [${view.pullRequest.reference}](${view.pullRequest.url})`, "");
@@ -38595,6 +39429,7 @@ function renderRun(view) {
   const lines = [RUN_MARKER, `### Codeman \xB7 ${view.title}`, ""];
   if (view.message) lines.push(view.message, "");
   const md = view.conventions.markdown;
+  if (view.instructions) lines.push(instructionsLine(t, md, view.instructions), "");
   if (view.report) lines.push(`#### ${t.report}`, "", safeMarkdown(view.report, md), "");
   if (view.errors && view.errors.length > 0) {
     lines.push(`#### ${t.problems}`, "");
@@ -38625,6 +39460,14 @@ function oldDocsSection(t, md, record, now) {
 }
 function notes(t, spending) {
   return spendNotes(t, spending).flatMap((note) => [note, ""]);
+}
+function instructionsLine(t, md, source) {
+  const file = (path, sha) => `${inlineText(path, md)} (${sha.slice(0, 7)})`;
+  return t.instructionsFrom(
+    source.kind,
+    file(source.path, source.sha),
+    source.extends ? file(source.extends.path, source.extends.sha) : void 0
+  );
 }
 function spentText(t, cost) {
   return t.spent({
@@ -38669,8 +39512,8 @@ function descriptionCommands(body) {
   const commands = lines.flatMap(({ raw, command: command2 }) => {
     if (!command2) return [];
     const line = raw.trim();
-    const [, name = "", ...args] = line.split(/\s+/);
-    switch (name.toLowerCase()) {
+    const [, name2 = "", ...args] = line.split(/\s+/);
+    switch (name2.toLowerCase()) {
       case "model":
         return [parseSet(["model", ...args], invalidLine(line))];
       case "set":
@@ -38696,9 +39539,9 @@ function invalidLine(line) {
   return (problem2) => ({ kind: "invalid", text: line, problem: problem2 });
 }
 function parseLine(line) {
-  const [, name, ...args] = line.split(/\s+/);
+  const [, name2, ...args] = line.split(/\s+/);
   const invalid = invalidLine(line);
-  switch (name?.toLowerCase()) {
+  switch (name2?.toLowerCase()) {
     case "approve":
       return args.length === 0 ? { kind: "approve" } : invalid({ kind: "takes-no-arguments", command: "approve" });
     case "decide":
@@ -38715,7 +39558,7 @@ function parseLine(line) {
     case "continue":
       return {
         line,
-        kind: name.toLowerCase(),
+        kind: name2.toLowerCase(),
         lines: [OPEN_TEXT.exec(line)?.[1] ?? ""]
       };
     case "model":
@@ -38745,25 +39588,25 @@ function parseDecide(args, invalid) {
   return { kind: "decide", answers };
 }
 function parseSet(args, invalid) {
-  const [name = "", ...values] = args;
-  const renamed = RENAMED_TASK_SETTINGS[name];
-  if (renamed) return invalid({ kind: "renamed-setting", name, now: renamed });
-  if (isSettingName(name) && FILE_SETTINGS.has(name)) {
-    return invalid({ kind: "set-in-files", name });
+  const [name2 = "", ...values] = args;
+  const renamed = RENAMED_TASK_SETTINGS[name2];
+  if (renamed) return invalid({ kind: "renamed-setting", name: name2, now: renamed });
+  if (isSettingName(name2) && FILE_SETTINGS.has(name2)) {
+    return invalid({ kind: "set-in-files", name: name2 });
   }
-  if (!isSettingName(name) || !TASK_SETTINGS.has(name)) {
+  if (!isSettingName(name2) || !TASK_SETTINGS.has(name2)) {
     return invalid({ kind: "set-which", names: [...TASK_SETTINGS] });
   }
-  const value = name === "gpu" && values.length > 0 ? values.join(" ") : values[0];
-  if (value === void 0 || name !== "gpu" && values.length > 1) {
-    return invalid({ kind: "set-one-value", name });
+  const value = name2 === "gpu" && values.length > 0 ? values.join(" ") : values[0];
+  if (value === void 0 || name2 !== "gpu" && values.length > 1) {
+    return invalid({ kind: "set-one-value", name: name2 });
   }
-  const parsed = parseSetting(name, value);
-  return parsed.ok ? { kind: "set", name, value: parsed.value } : invalid({
+  const parsed = parseSetting(name2, value);
+  return parsed.ok ? { kind: "set", name: name2, value: parsed.value } : invalid({
     kind: "invalid-setting",
-    name,
-    type: settingKind(name),
-    ...CHOICES[name] ? { values: CHOICES[name] } : {}
+    name: name2,
+    type: settingKind(name2),
+    ...CHOICES[name2] ? { values: CHOICES[name2] } : {}
   });
 }
 function finishText(open3) {
@@ -38908,7 +39751,7 @@ function chooseTask(candidates) {
   );
   if (plan) return { number: plan.number, action: "plan" };
   const implement = sorted.find(
-    (task) => task.pending === "resume" && task.planned || (routedStageOfState(task.state) !== void 0 || task.state === "routing") && !task.pending || task.state === "awaiting-workflow" && task.workflowsDone && !task.pending
+    (task) => task.pending === "resume" && task.planned || (routedStageOfState(task.state) !== void 0 || task.state === "routing" || isStageState(task.state)) && !task.pending || task.state === "awaiting-workflow" && task.workflowsDone && !task.pending
   ) ?? sorted.find((task) => task.state === "ready" && !task.pending);
   if (implement) return { number: implement.number, action: "implement" };
   return void 0;
@@ -38970,8 +39813,8 @@ async function apply(services) {
   runtime2.output("chain", String(chain));
 }
 function jobResults(runtime2) {
-  const amount3 = (name) => {
-    const value = Number.parseFloat(runtime2.input(name));
+  const amount3 = (name2) => {
+    const value = Number.parseFloat(runtime2.input(name2));
     return Number.isFinite(value) ? value : void 0;
   };
   return {
@@ -38996,7 +39839,7 @@ function jobResults(runtime2) {
   };
 }
 function goesOn(state) {
-  return state === "ready" || state === "routing" || routedStageOfState(state) !== void 0;
+  return state === "ready" || state === "routing" || routedStageOfState(state) !== void 0 || isStageState(state);
 }
 function chains(action, keyJob, keyStatus) {
   return action === "record" || action === "accept" || // A run refused at its profile's cap starts the next, whose `select` makes it wait in view
@@ -39065,12 +39908,12 @@ async function applyPlan(task, io) {
   if (!checked2.ok) return blocked(io, task, checked2.error);
   const planFile = join9(dir, "tree", task.planPath);
   if (!lstatSync4(planFile).isFile()) return blocked(io, task, `${task.planPath} is not a file.`);
-  const plan = decodeText(readFileSync6(planFile));
+  const plan = decodeText(readFileSync7(planFile));
   if (plan === void 0) return blocked(io, task, `${task.planPath} is not UTF-8 text.`);
   const outputFile = join9(dir, "output.json");
   if (!existsSync4(outputFile)) return blocked(io, task, "The agent did not write output.json.");
   const output = parsePlanOutput(
-    readFileSync6(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
+    readFileSync7(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
     outputLimits(task.settings),
     nextDecisionId(task.record)
   );
@@ -39112,6 +39955,9 @@ async function applyPlan(task, io) {
 async function applyStage(task, io) {
   if (!task.record) return blocked(io, task, "The task has no record of its plan.");
   const stage = task.stage ?? "code";
+  const { contract } = instructionsOf(task.flow, stage);
+  const commitsWork = commits(contract);
+  const flow = task.flow;
   const t = say(task);
   const dir = io.resultDir;
   const manifest = readJson(join9(dir, "manifest.json"));
@@ -39121,7 +39967,7 @@ async function applyStage(task, io) {
       message: `${t.noResult} ${retryHint(t, task)}`
     });
   }
-  const checked2 = stage === "review" ? { ok: true, value: { accepted: [], staged: [], dropped: [] } } : checkChanges(manifest, stagePolicy(task, stage, io.conventions.workflows));
+  const checked2 = !commitsWork ? { ok: true, value: { accepted: [], staged: [], dropped: [] } } : checkChanges(manifest, stagePolicy(task, stage, io.conventions.workflows, contract.changes));
   if (!checked2.ok) return blocked(io, task, checked2.error);
   if (stage === "web") {
     checked2.value = await checkWebFiles(io.repo, task.baseSha, join9(dir, "tree"), checked2.value);
@@ -39129,8 +39975,9 @@ async function applyStage(task, io) {
   const warnings = checked2.value.dropped.map(({ path, reason: reason2 }) => t.droppedChange(path, reason2));
   const outputFile = join9(dir, "output.json");
   const output = existsSync4(outputFile) ? parseStageOutput(
-    readFileSync6(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
+    readFileSync7(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
     stage,
+    contract,
     outputLimits(task.settings),
     io.conventions.workflows
   ) : { ok: false, error: "The agent did not write output.json." };
@@ -39139,7 +39986,7 @@ async function applyStage(task, io) {
   const runs = (task.resume ? 0 : counted2.nodes?.[stage]?.runs ?? 0) + 1;
   const maxRuns = task.settings["max-runs"];
   const reached = (count3) => count3 >= maxRuns;
-  const record = withNode(
+  let record = withNode(
     {
       ...counted2,
       next: hereOf(task, stage),
@@ -39153,7 +40000,7 @@ async function applyStage(task, io) {
     status: status3,
     ...report !== void 0 ? { outputs: { ...base.nodes?.[stage]?.outputs, report } } : {}
   });
-  const unfinished = (outcome, message, report, updated = record) => finish(io, task, reached(runs) ? "blocked" : stageState(stage), {
+  const unfinished = (outcome, message, report, updated = record) => finish(io, task, reached(runs) ? "blocked" : stageState(stage, flow), {
     outcome,
     record: ran(updated, outcome),
     message: reached(runs) ? `${message} ${t.maxRuns(stage, runs, maxRuns)}` : message,
@@ -39186,7 +40033,7 @@ async function applyStage(task, io) {
       baseSha: head,
       createBranch: !task.branchExists,
       changes,
-      message: (output.ok ? output.value.commitMessage : void 0) ?? `${STAGE_NAMES[stage]} for #${task.number}`,
+      message: (output.ok ? output.value.commitMessage : void 0) ?? `${STAGE_NAMES[stage] ?? capitalized2(stage)} for #${task.number}`,
       paths
     });
     if (!committed.ok) return moved(committed.reason);
@@ -39202,15 +40049,21 @@ async function applyStage(task, io) {
   }
   warnings.push(...cutTexts(t, output.value.cuts));
   const { status: status2, summary: summary2, reason } = output.value;
-  if (manifest.wrappedUp && status2 !== "blocked" && stage !== "review") {
+  record = withDeclared(record, stage, output.value.outputs);
+  if (manifest.wrappedUp && status2 !== "blocked" && commitsWork) {
     if (manifest.timedOut) return unfinished("out-of-time", t.outOfTimeWrappedUp, summary2);
     if (manifest.budget) return unfinished("out-of-budget", t.outOfBudgetWrappedUp, summary2);
   }
   switch (status2) {
     case "partial":
-      if (stage === "review") {
+      if (!commitsWork) {
         const notes2 = ran({ ...record, last: stage }, "partial", truncate(summary2, 4e3));
-        return unfinished("partial", t.reviewPartial, summary2, notes2);
+        return unfinished(
+          "partial",
+          stage === "review" ? t.reviewPartial : t.partial,
+          summary2,
+          notes2
+        );
       }
       if (manifest.budget) return unfinished("out-of-budget", t.outOfBudget, summary2);
       return unfinished("partial", t.partial, summary2);
@@ -39243,9 +40096,9 @@ async function applyStage(task, io) {
           ran(record, "blocked")
         );
       }
-      const deferring = isRoutedStage(stage) ? defer(record, stage, workflows, staged) : void 0;
+      const deferring = isWorkStage(stage) ? defer(record, stage, workflows, staged) : void 0;
       if (deferring) {
-        const next = (record.next ?? []).slice(1).find(isRoutedStage);
+        const next = (record.next ?? []).slice(1).find(isWorkStage);
         return handOver(
           "awaiting-workflow",
           summary2,
@@ -39306,7 +40159,7 @@ ${summary2}`, 4e3);
         });
       }
       const next = legOf(task.flow, "changes");
-      return finish(io, task, stageState(next[0] ?? "route"), {
+      return finish(io, task, stageState(next[0] ?? "route", flow), {
         outcome: "changes",
         record: ran({ ...record, next, trigger: "changes", last: stage }, "changes", notes2),
         report: summary2,
@@ -39317,13 +40170,16 @@ ${summary2}`, 4e3);
   if (stage !== "review") {
     return status2 === "skipped" ? handOver("skipped", reason ?? "", record, void 0, t.skipped(reason ?? "")) : handOver("done", summary2, record);
   }
-  return reviewPassed(
-    ran(withNode(record, stage, { runs: 0 }), "done", truncate(summary2, 2e3)),
-    summary2
-  );
+  const reviewed = ran(withNode(record, stage, { runs: 0 }), "done", truncate(summary2, 2e3));
+  if ((reviewed.next ?? []).length > 1) {
+    await postReview(io, t, task, reviewed, summary2, void 0);
+    return handOver("done", summary2, reviewed);
+  }
+  return reviewPassed(reviewed, summary2);
   async function handOver(outcome, report, base, message, notes2 = report) {
     const rest = (base.next ?? []).slice(1);
-    const next = rest.length > 0 ? rest : ["review"];
+    const pastReview = stage === "review" || (flow.after.review ?? []).includes(stage);
+    const next = rest.length > 0 ? rest : pastReview ? [] : ["review"];
     const text2 = truncate(notes2, 2e3);
     const updated = withNode(
       {
@@ -39338,7 +40194,8 @@ ${summary2}`, 4e3);
     if (stage === "code") {
       updated.pullRequest = await openPullRequest(io, task, updated, "draft");
     }
-    return finish(io, task, stageState(next[0] ?? "review"), {
+    if (next.length === 0) return reviewPassed(updated, report, false);
+    return finish(io, task, stageState(next[0] ?? "review", flow), {
       outcome,
       record: updated,
       message,
@@ -39346,7 +40203,7 @@ ${summary2}`, 4e3);
       errors: warnings
     });
   }
-  async function reviewPassed(record2, report) {
+  async function reviewPassed(record2, report, post2 = true) {
     if (task.ignore === null && await io.repo.readFile(task.branch, IGNORE_FILE) === void 0) {
       const committed = await commitOnBranch(io, {
         branch: task.branch,
@@ -39376,7 +40233,7 @@ The paths Codeman's agent may not change. Review them before merging.`,
       next.state === "done" ? "ready" : "draft"
     );
     const done = { ...next.record, pullRequest };
-    await postReview(io, t, { ...task, record: done }, done, report, void 0);
+    if (post2) await postReview(io, t, { ...task, record: done }, done, report, void 0);
     await finish(io, task, next.state, {
       outcome: "done",
       pullRequestWritten: true,
@@ -39433,10 +40290,10 @@ async function applyRoute(task, io) {
     },
     upTo: task.processed
   } : void 0;
-  const choices = routeChoices(task.leg);
+  const choices = routeChoices(task.flow, task.leg);
   const start2 = (route, view) => {
     const chosen = new Set(route.stages.map((step) => step.stage));
-    const after = task.leg.slice(1).filter((stage) => !isRoutedStage(stage) || chosen.has(stage));
+    const after = task.leg.slice(1).filter((stage) => !isRouted(task.flow, stage) || chosen.has(stage));
     const next = after.length > 0 ? after : ["review"];
     const record = withNode(
       {
@@ -39447,7 +40304,7 @@ async function applyRoute(task, io) {
       "route",
       { status: view.outcome === "done" ? "done" : "failed", runs: 0, outputs: { route } }
     );
-    return finish(io, task, stageState(next[0] ?? "review"), { ...view, record });
+    return finish(io, task, stageState(next[0] ?? "review", task.flow), { ...view, record });
   };
   const fallback = (error3) => {
     const from = choices.indexOf(task.route?.fallback ?? "design");
@@ -39467,7 +40324,7 @@ async function applyRoute(task, io) {
     return fallback("The routing agent did not finish, or wrote no output.json.");
   }
   const output = parseRouteOutput(
-    readFileSync6(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
+    readFileSync7(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
     outputLimits(task.settings),
     choices
   );
@@ -39501,6 +40358,20 @@ function routeReport(t, output) {
     }
   }
   return lines.join("\n");
+}
+function capitalized2(name2) {
+  return name2.charAt(0).toUpperCase() + name2.slice(1);
+}
+function withDeclared(record, stage, declared) {
+  const previous = record.nodes?.[stage]?.outputs;
+  if (Object.keys(declared).length === 0 && !previous) return record;
+  return withNode(record, stage, {
+    outputs: {
+      ...previous?.report !== void 0 ? { report: previous.report } : {},
+      ...previous?.route !== void 0 ? { route: previous.route } : {},
+      ...declared
+    }
+  });
 }
 var STAGE_NAMES = {
   web: "Third-party docs",
@@ -39665,9 +40536,9 @@ function afterAccept(t, state, record, by, workflows, flow) {
     return { state, record: accepted, message: t.acceptWaits };
   }
   const stopped2 = record.next?.[0];
-  if (state === "blocked" && stopped2 && isRoutedStage(stopped2)) {
+  if (state === "blocked" && stopped2 && isWorkStage(stopped2)) {
     return {
-      state: stageState(stopped2),
+      state: stageState(stopped2, flow),
       record: withNode(accepted, stopped2, { runs: 0 }),
       message: t.acceptResumes(stopped2)
     };
@@ -39677,7 +40548,7 @@ function afterAccept(t, state, record, by, workflows, flow) {
 async function checkWebFiles(repo, ref, tree, checked2) {
   const text2 = (path) => {
     const file = join9(tree, path);
-    return lstatSync4(file).isFile() ? readFileSync6(file, "utf8") : "";
+    return lstatSync4(file).isFile() ? readFileSync7(file, "utf8") : "";
   };
   const written = checked2.accepted.filter(
     (change) => change.status !== "deleted" && isWebPath(change.path)
@@ -39737,7 +40608,7 @@ function readChanges(tree, accepted, settings) {
     }
     return {
       path: change.path,
-      content: readFileSync6(file),
+      content: readFileSync7(file),
       mode: change.mode === "100755" ? "100755" : "100644"
     };
   });
@@ -39858,7 +40729,12 @@ async function finish(io, task, state, view) {
     task: cost.task ?? record?.spent,
     budget: task.settings["task-budget"]
   };
-  await io.repo.setState(task.number, await io.repo.currentLabels(task.number), state);
+  await io.repo.setState(
+    task.number,
+    await io.repo.currentLabels(task.number),
+    state,
+    customStates(task.flow)
+  );
   const quiet = view.retry && (task.action === "plan" || task.action === "route" || task.action === "implement");
   if (!quiet) {
     const id = await io.repo.comment(
@@ -39876,6 +40752,7 @@ async function finish(io, task, state, view) {
         model: task.model,
         runUrl: task.runUrl,
         message: view.message,
+        instructions: node ? task.flow.stages?.[node]?.source : void 0,
         report: view.report,
         errors,
         cost: spent,
@@ -39908,6 +40785,8 @@ async function finish(io, task, state, view) {
         url: io.repo.changeRequestUrl(record.pullRequest)
       } : void 0,
       message: view.message,
+      // The instructions of the node the task goes on at, when it goes on.
+      instructions: goesOn(state) ? task.flow.stages?.[record?.next?.[0] ?? ""]?.source : void 0,
       staged,
       cost: spent,
       reportUrl: reportUrl(record, (id) => io.repo.commentUrl(task.url, id)),
@@ -39970,7 +40849,7 @@ function spentLine(t, task, spent) {
 }
 function readJson(file) {
   try {
-    return JSON.parse(readFileSync6(file, "utf8"));
+    return JSON.parse(readFileSync7(file, "utf8"));
   } catch {
     return void 0;
   }
@@ -39981,7 +40860,7 @@ function attachmentWarnings(io, t) {
   const missing = missingAttachmentsOf(manifest);
   const reference = refusedReference(missing.map(({ problem: problem2 }) => problem2));
   return [
-    ...missing.map(({ name, url, problem: problem2 }) => t.missingAttachment(name, url, problem2)),
+    ...missing.map(({ name: name2, url, problem: problem2 }) => t.missingAttachment(name2, url, problem2)),
     ...reference ? [t.refusedAttachments(reference, RELEASES_DOCS_URL)] : []
   ];
 }
@@ -40017,20 +40896,20 @@ async function open(services, ledger, run2) {
   const needed = /* @__PURE__ */ new Set([accountOf(choice.provider)]);
   if (organizationBudget !== void 0) {
     const used = (await ledger.monthRuns(runtime2)).map((other) => other.account);
-    for (const name of [...choice.accounts, ...used]) if (isHourlyAccount(name)) needed.add(name);
+    for (const name2 of [...choice.accounts, ...used]) if (isHourlyAccount(name2)) needed.add(name2);
   }
-  const missing = [...needed].flatMap((name) => accounts.missing(name) ?? []);
+  const missing = [...needed].flatMap((name2) => accounts.missing(name2) ?? []);
   if (missing.length > 0) {
-    const secrets = missing.map((name) => `\`${name}\``).join(", ");
+    const secrets = missing.map((name2) => `\`${name2}\``).join(", ");
     const reason = `The run needs secrets the workflow does not pass: ${secrets}. Its provider's account opens the run, and with \`organization-monthly-budget\`, each GPU account's billing counts in the organization's month. Add them to the repository's or the organization's secrets.`;
     runtime2.error(reason);
     return refuse("missing-credentials", reason);
   }
   const billed = /* @__PURE__ */ new Map();
   if (organizationBudget !== void 0) {
-    for (const name of needed) {
-      if (isHourlyAccount(name))
-        billed.set(name, await accounts.billedHours(name, monthStart(now), now));
+    for (const name2 of needed) {
+      if (isHourlyAccount(name2))
+        billed.set(name2, await accounts.billedHours(name2, monthStart(now), now));
     }
   }
   const runs = await ledger.taskRuns(run2, runtime2);
@@ -40324,11 +41203,11 @@ function jailProblems(probe) {
   }
   const problems = [];
   const missing = [];
-  for (const name of REQUIRED_PROGRAMS) {
+  for (const name2 of REQUIRED_PROGRAMS) {
     try {
-      probe.program(name);
+      probe.program(name2);
     } catch {
-      missing.push(name);
+      missing.push(name2);
     }
   }
   if (missing.length > 0) {
@@ -40338,7 +41217,7 @@ function jailProblems(probe) {
   }
   if (missing.includes("sudo")) return problems;
   const sudo2 = probe.program("sudo");
-  const asRoot = (name, args) => probe.run([sudo2, "-n", "--", probe.program(name), ...args]);
+  const asRoot = (name2, args) => probe.run([sudo2, "-n", "--", probe.program(name2), ...args]);
   const why = (result2) => {
     const text2 = result2.stderr.trim().split("\n")[0] ?? "";
     return text2 ? ` (${text2.slice(0, 200)})` : "";
@@ -40531,6 +41410,18 @@ async function selectTasks(services, written) {
   await warnUnprotected(runtime2, conventions.workflows, ignore);
   const pipeline = await readTaskPipeline(repo, conventions, defaultBranch, services.commit);
   for (const warning2 of pipeline.ok ? pipeline.warnings : []) runtime2.warning(warning2);
+  const custom = pipeline.ok ? customStates(pipeline.value) : [];
+  if (pipeline.ok) {
+    for (const [stage, instructions] of Object.entries(pipeline.value.stages)) {
+      runtime2.info(`The ${stage} stage's instructions: ${sourceText(instructions.source)}.`);
+    }
+    for (const warning2 of profileStageWarnings(
+      [inputs, fileSettings.value, shared.value],
+      pipeline.value
+    )) {
+      runtime2.warning(warning2);
+    }
+  }
   const tasks = (await repo.listOptedIn()).map(toTask).filter((task) => task.kind === "issue");
   runtime2.info(`Found ${tasks.length} open issue(s) labeled "codeman".`);
   const permissions = /* @__PURE__ */ new Map();
@@ -40585,7 +41476,7 @@ async function selectTasks(services, written) {
     const body = renderStatus({
       t,
       conventions,
-      state: fromStateOf(task.labels),
+      state: fromStateOf(task.labels, custom),
       record: void 0,
       model: "",
       runUrl: runtime2.run.url,
@@ -40604,7 +41495,7 @@ async function selectTasks(services, written) {
       await refuse(task);
       continue;
     }
-    const result2 = stateOf(task.labels);
+    const result2 = stateOf(task.labels, custom);
     if (!result2.ok) {
       runtime2.warning(`${line}: ${result2.error}`);
       continue;
@@ -40671,7 +41562,7 @@ async function selectTasks(services, written) {
     const body = renderStatus({
       t,
       conventions,
-      state: fromStateOf(task.labels),
+      state: fromStateOf(task.labels, custom),
       record,
       model: "",
       runUrl: runtime2.run.url,
@@ -40714,7 +41605,7 @@ async function selectTasks(services, written) {
     ) : void 0;
     const node = resume?.node;
     const action = node === "plan" ? "plan" : node === "route" ? "route" : node ? "implement" : choice.action;
-    const stage = node && isRoutedStage(node) ? node : void 0;
+    const stage = node && isWorkStage(node) ? node : void 0;
     const route = node === "route" ? resume?.route : void 0;
     const description = descriptionCommands(task.body);
     const settled = resolveOwn(taskSettings(maintainerComments, description.commands));
@@ -40880,7 +41771,7 @@ async function selectTasks(services, written) {
     ].flatMap(
       (command2) => command2.kind === "invalid" ? [{ text: command2.text, problem: command2.problem }] : []
     );
-    const fromState = stateOf(task.labels);
+    const fromState = stateOf(task.labels, custom);
     if (!fromState.ok) throw new Error(fromState.error);
     const slug = slugify(task.title);
     const branch = record?.branch ?? `codeman/${task.number}-${slug}`;
@@ -40946,8 +41837,9 @@ async function selectTasks(services, written) {
     const start2 = async () => {
       if (needsAgent) {
         const t = messages(taskLanguage(settings.language, record?.language));
-        const state = stageState(work.agentStage ?? "plan");
-        await repo.setState(task.number, task.labels, state);
+        const node = work.agentStage ?? "plan";
+        const state = stageState(node, flow);
+        await repo.setState(task.number, task.labels, state, custom);
         context3.statusCommentId = await repo.upsertComment(
           task.number,
           context3.statusCommentId,
@@ -40959,6 +41851,7 @@ async function selectTasks(services, written) {
             model,
             runUrl: context3.runUrl,
             message: startMessage(t, context3),
+            instructions: flow.stages[node]?.source,
             cost: { task: record?.spent, budget: settings["task-budget"] },
             reportUrl: reportUrl(record, (id) => repo.commentUrl(task.url, id)),
             decisionsUrl: decisionsUrl(record, (id) => repo.commentUrl(task.url, id))
@@ -41021,7 +41914,7 @@ async function selectTasks(services, written) {
     runtime2.warning(
       `#${task.number} ${oneLine(task.title)}: no settings apply to the ${stage} stage at any count; blocked.`
     );
-    await repo.setState(task.number, task.labels, "blocked");
+    await repo.setState(task.number, task.labels, "blocked", custom);
     await repo.upsertComment(
       task.number,
       talk.status?.id ?? null,
@@ -41052,7 +41945,7 @@ async function selectTasks(services, written) {
     await repo.upsertComment(
       task.number,
       talk.status?.id ?? null,
-      panel(work, fromStateOf(task.labels), message, served.resolved.settings.model)
+      panel(work, fromStateOf(task.labels, custom), message, served.resolved.settings.model)
     );
   };
   const picked = [];
@@ -41112,8 +42005,8 @@ async function selectTasks(services, written) {
   const [first] = outputs;
   const [firstPicked] = picked;
   if (first && firstPicked) {
-    for (const [name, value] of Object.entries(first)) {
-      runtime2.output(name, typeof value === "string" ? value : JSON.stringify(value));
+    for (const [name2, value] of Object.entries(first)) {
+      runtime2.output(name2, typeof value === "string" ? value : JSON.stringify(value));
     }
     runtime2.output("model", firstPicked.model);
     writeFileSync8(taskFile(runtime2), JSON.stringify(firstPicked.context, null, 2));
@@ -41195,9 +42088,9 @@ function resumePoint(flow, action, labels, record, requests2) {
     const trigger2 = record ? "replan" : "new";
     return { node: flow.entries[trigger2], leg: [flow.entries[trigger2]], trigger: trigger2 };
   }
-  const state = fromStateOf(labels);
+  const state = fromStateOf(labels, customStates(flow));
   const next = (record?.next ?? []).filter((stage) => flow.order.includes(stage));
-  const stopped2 = routedStageOfState(state);
+  const stopped2 = routedStageOfState(state, flow);
   let trigger;
   let leg2;
   if (requests2.some((request2) => request2.kind === "fix")) trigger = "fix";
@@ -41239,7 +42132,7 @@ function afterSettle(flow, action, labels, record, comments) {
     };
   }
   const stopped2 = record.next?.[0];
-  if (action === "accept" && fromStateOf(labels) === "blocked" && stopped2 && flow.order.includes(stopped2)) {
+  if (action === "accept" && fromStateOf(labels, customStates(flow)) === "blocked" && stopped2 && flow.order.includes(stopped2)) {
     const leg2 = record.next?.filter((stage) => flow.order.includes(stage)) ?? [];
     return {
       node: stopped2,
@@ -41252,9 +42145,24 @@ function afterSettle(flow, action, labels, record, comments) {
 function flowFrom(flow, from) {
   return [from, ...flow.after[from] ?? []];
 }
-function fromStateOf(labels) {
-  const result2 = stateOf(labels);
+function fromStateOf(labels, custom) {
+  const result2 = stateOf(labels, custom);
   return result2.ok ? result2.state : "new";
+}
+function profileStageWarnings(layers, flow) {
+  const warnings = [];
+  for (const layer of layers) {
+    for (const profile2 of layer.profiles ?? []) {
+      for (const stage of profile2.conditions.stages ?? []) {
+        if (!flow.order.includes(stage)) {
+          warnings.push(
+            `Profile \`${profile2.name}\` names the stage \`${stage}\`, which is no node of the pipeline: it serves nothing here.`
+          );
+        }
+      }
+    }
+  }
+  return [...new Set(warnings)];
 }
 function startMessage(t, task) {
   if (task.action === "route") return t.startRoute;
@@ -41276,27 +42184,40 @@ async function readTaskPipeline(repo, conventions, defaultBranch, commit) {
   const call = pipelineCall(text2, file, conventions.workflows.dir);
   if (!call.ok) return call;
   const where = call.value;
-  const name = where.kind === "local" ? where.path : `${where.owner}/${where.repo}/${where.path}@${where.ref}`;
+  const name2 = where.kind === "local" ? where.path : `${where.owner}/${where.repo}/${where.path}@${where.ref}`;
   const source = where.kind === "local" ? await repo.readFile(defaultBranch, where.path) : await repo.readPublicFile(where.owner, where.repo, where.ref, where.path);
   if (source === void 0) {
     return {
       ok: false,
       errors: [
-        `${file}, line ${where.line}: the pipeline ${name} cannot be read${where.kind === "remote" ? ": its repository must be public, and have the file at that ref" : ` on ${defaultBranch}`}.`
+        `${file}, line ${where.line}: the pipeline ${name2} cannot be read${where.kind === "remote" ? ": its repository must be public, and have the file at that ref" : ` on ${defaultBranch}`}.`
       ]
     };
   }
-  const read2 = readPipeline(source, name, commit);
-  return read2.ok ? { ...read2, warnings: [...call.warnings, ...read2.warnings] } : read2;
+  const read2 = readPipeline(source, name2, commit);
+  if (!read2.ok) return read2;
+  const { nodes, ...graph } = read2.value;
+  const stages = await resolveStages(nodes, {
+    repository: (path) => repo.readFile(defaultBranch, path),
+    public: (owner, name3, ref, path) => repo.readPublicFile(owner, name3, ref, path)
+  });
+  if (!stages.ok) return stages;
+  const errors = checkStages(graph, nodes, stages.value);
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: { ...graph, stages: stages.value },
+    warnings: [...call.warnings, ...read2.warnings, ...stages.warnings]
+  };
 }
 function inputSettings(runtime2) {
   const settings = {};
-  for (const name of INPUT_SETTINGS) {
-    const text2 = runtime2.input(name);
+  for (const name2 of INPUT_SETTINGS) {
+    const text2 = runtime2.input(name2);
     if (text2 === "") continue;
-    const parsed = parseSetting(name, text2);
+    const parsed = parseSetting(name2, text2);
     if (!parsed.ok) throw new Error(`Input ${parsed.error}`);
-    Object.assign(settings, { [name]: parsed.value });
+    Object.assign(settings, { [name2]: parsed.value });
   }
   return settings;
 }
@@ -41363,8 +42284,7 @@ async function start(services) {
   const { runtime: runtime2 } = services;
   const number3 = positiveNumber(runtime2, "task");
   const stage = runtime2.input("stage", { required: true });
-  if (!isStage(stage))
-    throw new Error(`Input stage must be one of Codeman's stages, not ${stage}.`);
+  if (!STAGE_NAME.test(stage)) throw new Error(`Input stage must be a stage's name, not ${stage}.`);
   const entry2 = parseEntry(runtime2.input("task-entry"));
   const base = readTask(runtime2);
   const store = services.store();
@@ -41430,9 +42350,11 @@ async function start(services) {
   } else {
     runtime2.info(`${line} works in this run, as select admitted it.`);
   }
+  const instructions = context3.flow.stages?.[stage]?.source;
+  if (instructions) runtime2.info(`${line}'s instructions: ${sourceText(instructions)}.`);
   mkdirSync8(dirname3(taskFile(runtime2, number3)), { recursive: true });
   writeFileSync9(taskFile(runtime2, number3), JSON.stringify(context3, null, 2));
-  for (const name of RUN_FIELDS) runtime2.output(name, fields[name] ?? "");
+  for (const name2 of RUN_FIELDS) runtime2.output(name2, fields[name2] ?? "");
 }
 var RUN_FIELDS = [
   "base-sha",
@@ -41447,7 +42369,7 @@ function parseEntry(text2) {
   if (text2 === "") return {};
   const value = JSON.parse(text2);
   return Object.fromEntries(
-    RUN_FIELDS.flatMap((name) => typeof value[name] === "string" ? [[name, value[name]]] : [])
+    RUN_FIELDS.flatMap((name2) => typeof value[name2] === "string" ? [[name2, value[name2]]] : [])
   );
 }
 function runFields(context3, run2, started) {
@@ -41541,7 +42463,8 @@ async function nodeContext(services, base, stage, started) {
   const record = status2?.record;
   if (!record) throw new Error(`#${base.number} has no record to go on with.`);
   const labels = await repo.currentLabels(base.number);
-  const state = stateOf(labels);
+  const custom = customStates(base.flow);
+  const state = stateOf(labels, custom);
   const resume = resumePoint(base.flow, "implement", labels, record, []);
   const leg2 = resume?.node === stage ? resume.leg : leg(base.flow, stage);
   const head = await repo.branchSha(record.branch);
@@ -41560,19 +42483,19 @@ async function nodeContext(services, base, stage, started) {
     settings = resolved.value.settings;
     profile2 = resolved.value.profile;
   }
-  if (!state.ok || state.state !== stageState(stage)) {
-    await repo.setState(base.number, labels, stageState(stage));
+  if (!state.ok || state.state !== stageState(stage, base.flow)) {
+    await repo.setState(base.number, labels, stageState(stage, base.flow), custom);
   }
   return {
     ...base,
     action: stage === "plan" ? "plan" : stage === "route" ? "route" : "implement",
-    stage: isRoutedStage(stage) ? stage : void 0,
+    stage: isWorkStage(stage) ? stage : void 0,
     leg: leg2,
     trigger: resume?.node === stage ? resume.trigger : void 0,
     route: stage === "route" ? resume?.route ?? { trigger: "decisions", fallback: "design" } : void 0,
     record,
     // Where it was before this node: a node refused its key goes back there (`apply`).
-    fromState: state.ok ? state.state : stageState(stage),
+    fromState: state.ok ? state.state : stageState(stage, base.flow),
     branch: record.branch,
     planPath: record.planPath,
     branchExists: head !== void 0,
@@ -41695,9 +42618,9 @@ var Firestore = class _Firestore {
     }
   }
   async #get(path, transaction) {
-    const name = this.#name(path, "document");
+    const name2 = this.#name(path, "document");
     const results = await this.#call("batchGet", {
-      documents: [name],
+      documents: [name2],
       ...transaction ? { transaction } : {}
     });
     const found = results.find((result2) => result2.found)?.found;
@@ -41727,13 +42650,13 @@ var Firestore = class _Firestore {
     return results.flatMap((result2) => result2.document ? [this.#document(result2.document)] : []);
   }
   #write(write) {
-    const name = this.#name(write.path, "document");
+    const name2 = this.#name(write.path, "document");
     const precondition = write.op === "create" ? { exists: false } : write.if && ("version" in write.if ? { updateTime: write.if.version } : write.if);
     const current = precondition ? { currentDocument: precondition } : {};
-    if (write.op === "delete") return { delete: name, ...current };
+    if (write.op === "delete") return { delete: name2, ...current };
     checkFields(write.fields, write.path);
     return {
-      update: { name, fields: encodeFields(write.fields) },
+      update: { name: name2, fields: encodeFields(write.fields) },
       // Without a mask, the document is replaced whole.
       ...write.op === "set" && write.merge ? { updateMask: { fieldPaths: Object.keys(write.fields).map(fieldPath) } } : {},
       ...current
@@ -41805,7 +42728,7 @@ function fieldFilter(filter) {
   };
 }
 function encodeFields(fields) {
-  return Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, encode(value)]));
+  return Object.fromEntries(Object.entries(fields).map(([name2, value]) => [name2, encode(value)]));
 }
 function encode(value) {
   if (value === null) return { nullValue: null };
@@ -41819,7 +42742,7 @@ function encode(value) {
   return { mapValue: { fields: encodeFields(value) } };
 }
 function decodeFields(fields) {
-  return Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, decode(value)]));
+  return Object.fromEntries(Object.entries(fields).map(([name2, value]) => [name2, decode(value)]));
 }
 function decode(value) {
   if ("booleanValue" in value) return value.booleanValue === true;
@@ -42001,10 +42924,10 @@ function gitHubServices(runtime2) {
 async function run(services, commit = actionCommit()) {
   const problem2 = templateVersionProblem(services.runtime.input("template-version"), commit);
   if (problem2) throw new Error(problem2);
-  const name = services.runtime.input("step", { required: true });
-  const step = STEPS[name];
+  const name2 = services.runtime.input("step", { required: true });
+  const step = STEPS[name2];
   if (!step)
-    throw new Error(`Unknown step "${name}". Use one of: ${Object.keys(STEPS).join(", ")}.`);
+    throw new Error(`Unknown step "${name2}". Use one of: ${Object.keys(STEPS).join(", ")}.`);
   await step(services);
 }
 
@@ -42039,8 +42962,8 @@ function issueCommand(command2, properties, message) {
   const cmd = new Command(command2, properties, message);
   process.stdout.write(cmd.toString() + os.EOL);
 }
-function issue(name, message = "") {
-  issueCommand(name, {}, message);
+function issue(name2, message = "") {
+  issueCommand(name2, {}, message);
 }
 var CMD_STRING = "::";
 var Command = class {
@@ -43296,23 +44219,23 @@ var ExitCode;
 function setSecret(secret) {
   issueCommand("add-mask", {}, secret);
 }
-function getInput(name, options) {
-  const val = process.env[`INPUT_${name.replace(/ /g, "_").toUpperCase()}`] || "";
+function getInput(name2, options) {
+  const val = process.env[`INPUT_${name2.replace(/ /g, "_").toUpperCase()}`] || "";
   if (options && options.required && !val) {
-    throw new Error(`Input required and not supplied: ${name}`);
+    throw new Error(`Input required and not supplied: ${name2}`);
   }
   if (options && options.trimWhitespace === false) {
     return val;
   }
   return val.trim();
 }
-function setOutput(name, value) {
+function setOutput(name2, value) {
   const filePath = process.env["GITHUB_OUTPUT"] || "";
   if (filePath) {
-    return issueFileCommand("OUTPUT", prepareKeyValueMessage(name, value));
+    return issueFileCommand("OUTPUT", prepareKeyValueMessage(name2, value));
   }
   process.stdout.write(os4.EOL);
-  issueCommand("set-output", { name }, toCommandValue(value));
+  issueCommand("set-output", { name: name2 }, toCommandValue(value));
 }
 function setFailed(message) {
   process.exitCode = ExitCode.Failure;
@@ -43330,8 +44253,8 @@ function warning(message, properties = {}) {
 function info(message) {
   process.stdout.write(message + os4.EOL);
 }
-function startGroup(name) {
-  issue("group", name);
+function startGroup(name2) {
+  issue("group", name2);
 }
 function endGroup() {
   issue("endgroup");
@@ -43344,11 +44267,11 @@ function getIDToken(aud) {
 
 // src/runtime/github-actions.ts
 var GitHubActionsRuntime = class {
-  input(name, options) {
-    return getInput(name, options);
+  input(name2, options) {
+    return getInput(name2, options);
   }
-  output(name, value) {
-    setOutput(name, value);
+  output(name2, value) {
+    setOutput(name2, value);
   }
   info(message) {
     info(message);
@@ -43359,8 +44282,8 @@ var GitHubActionsRuntime = class {
   error(message) {
     error2(message);
   }
-  startGroup(name) {
-    startGroup(name);
+  startGroup(name2) {
+    startGroup(name2);
   }
   endGroup() {
     endGroup();
@@ -43396,11 +44319,11 @@ var GitHubActionsRuntime = class {
     const server = process.env.GITHUB_SERVER_URL ?? "https://github.com";
     const id = String(Number.parseInt(process.env.GITHUB_RUN_ID ?? "", 10));
     const attempt = Number.parseInt(process.env.GITHUB_RUN_ATTEMPT ?? "", 10);
-    const { owner, name } = this.repository;
+    const { owner, name: name2 } = this.repository;
     return {
       id,
       attempt: attempt > 0 ? attempt : 1,
-      url: `${server}/${owner}/${name}/actions/runs/${id}`
+      url: `${server}/${owner}/${name2}/actions/runs/${id}`
     };
   }
   runIdOf(url) {
@@ -43408,11 +44331,11 @@ var GitHubActionsRuntime = class {
   }
   /** As `@actions/github`'s context reads it. */
   get repository() {
-    const [owner = "", name = ""] = (process.env.GITHUB_REPOSITORY ?? "").split("/");
-    if (!owner || !name) {
+    const [owner = "", name2 = ""] = (process.env.GITHUB_REPOSITORY ?? "").split("/");
+    if (!owner || !name2) {
       throw new Error("GITHUB_REPOSITORY must name the repository, as in owner/repo.");
     }
-    return { owner, name };
+    return { owner, name: name2 };
   }
 };
 

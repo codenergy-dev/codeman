@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Change } from "./collect.ts";
+import type { ChangeScope } from "./instructions.ts";
 import type { Parsed } from "./output.ts";
 import type { WorkflowConventions } from "./platform/conventions.ts";
 import { isManifest } from "./validate.ts";
@@ -72,6 +73,10 @@ export type DropReason =
   | { kind: "web-stage-only" }
   /** Only the web stage changes `docs/web/`. */
   | { kind: "web-docs" }
+  /** The stage's instructions, or its node, allow only some paths. */
+  | { kind: "stage-only"; stage: string }
+  /** The stage's changes are discarded, as its instructions say. */
+  | { kind: "stage-changes-nothing"; stage: string }
   /** A page or tool in `docs/web/` whose front matter or name is invalid. */
   | { kind: "invalid-web-page"; problem: string };
 
@@ -199,6 +204,13 @@ export interface Policy {
   webDocs?: "only" | "never" | undefined;
   /** The repository's setup action, whose folder no change reaches, whatever the rules say. */
   setupAction?: string | undefined;
+  /**
+   * What the stage's contract lets it change, besides the plan: every layer's `.gitignore`
+   * patterns must match a path (docs/runs/changes.md). Undefined allows what the rules allow.
+   */
+  only?: { stage: string; layers: string[][] } | undefined;
+  /** The stage's changes are all discarded, as its contract says. */
+  nothing?: { stage: string } | undefined;
 }
 
 /** apply's rules for the changes of a routed stage's run. */
@@ -211,6 +223,7 @@ export function stagePolicy(
   },
   stage: string,
   workflows: WorkflowConventions,
+  changes: ChangeScope = { kind: "all" },
 ): Policy {
   return {
     ignore: task.ignore,
@@ -220,7 +233,26 @@ export function stagePolicy(
     planPath: task.planPath,
     webDocs: stage === "web" ? "only" : "never",
     setupAction: task.setupAction,
+    ...(changes.kind === "only" ? { only: { stage, layers: changes.layers } } : {}),
+    ...(changes.kind === "none" ? { nothing: { stage } } : {}),
   };
+}
+
+/**
+ * The changed paths the stage's contract does not allow: those some layer of its patterns does
+ * not match. The plan is always allowed, for its progress notes.
+ */
+function outsideStage(policy: Policy, changes: readonly Change[]): Set<string> {
+  const outside = new Set<string>();
+  if (!policy.only) return outside;
+  const paths = changes
+    .map((change) => change.path)
+    .filter((path) => path !== policy.planPath && hardRule(path) === undefined);
+  for (const layer of policy.only.layers) {
+    const allowed = ignoredPaths(`${layer.join("\n")}\n`, paths);
+    for (const path of paths) if (!allowed.has(path)) outside.add(path);
+  }
+  return outside;
 }
 
 export interface CheckedChanges {
@@ -242,11 +274,18 @@ export function checkChanges(manifest: unknown, policy: Policy): Parsed<CheckedC
   if (!isManifest(manifest)) return { ok: false, error: "The agent's manifest is malformed." };
   const dropped: CheckedChanges["dropped"] = [];
   const candidates: Change[] = [];
+  const outside = outsideStage(policy, manifest.changes);
   for (const change of manifest.changes) {
     const reason =
       hardRule(change.path) ??
       setupRule(change.path, policy.setupAction) ??
-      webRule(change.path, policy);
+      webRule(change.path, policy) ??
+      (policy.nothing
+        ? { kind: "stage-changes-nothing" as const, stage: policy.nothing.stage }
+        : undefined) ??
+      (outside.has(change.path) && policy.only
+        ? { kind: "stage-only" as const, stage: policy.only.stage }
+        : undefined);
     if (reason) dropped.push({ path: change.path, reason });
     else candidates.push(change);
   }

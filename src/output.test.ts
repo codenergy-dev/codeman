@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { builtInStage } from "./instructions.ts";
 import {
   outputLimits,
   outputProblems,
@@ -14,7 +15,12 @@ import type { RoutedStage } from "./stages.ts";
 const limits = outputLimits(DEFAULTS);
 const parsePlanOutput = (text: string) => parsePlan(text, limits);
 const parseStageOutput = (text: string, stage: RoutedStage) =>
-  parseStage(text, stage, limits, GITHUB.workflows);
+  parseStage(text, stage, builtInStage(stage).contract, limits, GITHUB.workflows);
+/** A stage as the fix pass names it: its name and its contract. */
+const named = (name: "code" | "review" | "route") => ({
+  name,
+  contract: builtInStage(name).contract,
+});
 
 const decision = (id: number) => ({
   id,
@@ -271,7 +277,7 @@ test("lists what the agent must fix, with the targets it was told", () => {
   assert.deepEqual(outputProblems(undefined, undefined, limits, GITHUB.workflows), [
     "output.json is missing.",
   ]);
-  assert.deepEqual(outputProblems("{", "code", limits, GITHUB.workflows), [
+  assert.deepEqual(outputProblems("{", named("code"), limits, GITHUB.workflows), [
     "output.json is not valid JSON.",
   ]);
   assert.deepEqual(
@@ -296,7 +302,7 @@ test("lists what the agent must fix, with the targets it was told", () => {
   assert.deepEqual(
     outputProblems(
       JSON.stringify({ status: "done", summary: "s" }),
-      "review",
+      named("review"),
       limits,
       GITHUB.workflows,
     ),
@@ -391,7 +397,7 @@ test("a route rejects one without review, out of order, listed twice, missing or
     assert.ok(!parsed.ok);
     assert.match(parsed.error, error);
   }
-  assert.deepEqual(outputProblems("{}", "route", limits, GITHUB.workflows), [
+  assert.deepEqual(outputProblems("{}", named("route"), limits, GITHUB.workflows), [
     "summary must be a non-empty string.",
   ]);
 });

@@ -61,11 +61,14 @@ stateDiagram-v2
 | `codeman:coding` | The code stage is working. |
 | `codeman:testing` | The test stage is working. |
 | `codeman:reviewing` | The review stage is working. |
+| `codeman:<name>` | A [stage of the repository's own](stage-instructions.md#new-stages) is working: `codeman:<stage>` by default, or the `label` of its instructions. |
 | `codeman:awaiting-workflow` | Waiting for workflows the agent asked for; see [on-demand workflows](../runs/changes.md#on-demand-workflows). |
 | `codeman:blocked` | Needs human attention. The status comment says how to go on, and the last run comment says why; see [below](#blocked-and-how-to-go-on). |
 | `codeman:done` | Reviewed; the pull request is ready for a human review. |
 
-- `select` sets the label of the [stage](../glossary.md#stage) a run starts, at the task's [resume point](pipeline.md#the-resume-point): `codeman:planning`, `codeman:routing` or a routed stage's.
+- `select` sets the label of the [stage](../glossary.md#stage) a run starts, at the task's [resume point](pipeline.md#the-resume-point): `codeman:planning`, `codeman:routing`, a routed stage's, or a stage of the repository's own.
+- Codeman's labels are created on GitHub the first time a task gets them, a custom stage's too.
+- Codeman knows a custom stage's label from the pipeline. A task left with the label of a stage the pipeline no longer has reads as `new`: relabel it by hand.
 - `apply` sets the label the run ends in.
 - When no settings serve the task's next stage, `select` sets `codeman:blocked` before any run, and the status comment says why.
 

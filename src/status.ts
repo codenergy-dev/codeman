@@ -1,4 +1,5 @@
 import type { Messages } from "./i18n/index.ts";
+import type { InstructionsSource } from "./instructions.ts";
 import type { Conventions, MarkdownDialect } from "./platform/conventions.ts";
 import { type Decision, encodeStatus, pendingDecisions, type TaskRecord } from "./record.ts";
 import { type Spending, type SpendRow, spendNotes, spendTable } from "./spend.ts";
@@ -20,6 +21,8 @@ export interface StatusView {
   pullRequest?: { reference: string; url: string } | undefined;
   /** A note from Codeman itself (trusted text). */
   message?: string | undefined;
+  /** Where the instructions of the stage at work came from. */
+  instructions?: InstructionsSource | undefined;
   /** Workflows the agent wrote that wait for `/codeman accept-workflows`. Untrusted names. */
   staged?: readonly string[] | undefined;
   /** What the task spent, in USD, when known. */
@@ -53,6 +56,7 @@ export function renderStatus(view: StatusView): string {
   const limit = view.conventions.commentLimit;
   const head = [encodeStatus(record), `### Codeman: ${t.heading(view.state)}`, ""];
   if (view.message) head.push(view.message, "");
+  if (view.instructions) head.push(instructionsLine(t, md, view.instructions), "");
   if (record && view.planUrl) head.push(`${t.plan}: [${record.planPath}](${view.planUrl})`, "");
   if (view.pullRequest) {
     head.push(`${t.pullRequest}: [${view.pullRequest.reference}](${view.pullRequest.url})`, "");
@@ -225,6 +229,8 @@ export interface RunView {
   runUrl: string;
   /** A note from Codeman itself (trusted text). */
   message?: string | undefined;
+  /** Where the instructions of the run's stage came from. */
+  instructions?: InstructionsSource | undefined;
   /** The agent's summary. Rendered as untrusted text. */
   report?: string | undefined;
   /** Problems with commands or the agent's output. Rendered as untrusted text. */
@@ -240,6 +246,7 @@ export function renderRun(view: RunView): string {
   const lines = [RUN_MARKER, `### Codeman · ${view.title}`, ""];
   if (view.message) lines.push(view.message, "");
   const md = view.conventions.markdown;
+  if (view.instructions) lines.push(instructionsLine(t, md, view.instructions), "");
   if (view.report) lines.push(`#### ${t.report}`, "", safeMarkdown(view.report, md), "");
   if (view.errors && view.errors.length > 0) {
     lines.push(`#### ${t.problems}`, "");
@@ -285,6 +292,19 @@ function oldDocsSection(
 /** The notes under a spend table, each a paragraph. */
 function notes(t: Messages, spending: Spending | undefined): string[] {
   return spendNotes(t, spending).flatMap((note) => [note, ""]);
+}
+
+/**
+ * Where a stage's instructions came from, with each file's path and blob SHA. A repository's
+ * paths are its maintainers' text: kept inert.
+ */
+function instructionsLine(t: Messages, md: MarkdownDialect, source: InstructionsSource): string {
+  const file = (path: string, sha: string) => `${inlineText(path, md)} (${sha.slice(0, 7)})`;
+  return t.instructionsFrom(
+    source.kind,
+    file(source.path, source.sha),
+    source.extends ? file(source.extends.path, source.extends.sha) : undefined,
+  );
 }
 
 function spentText(t: Messages, cost: Cost): string {

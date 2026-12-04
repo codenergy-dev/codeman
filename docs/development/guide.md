@@ -149,6 +149,7 @@ The gateway has its own entry point, [`src/gateway/main.ts`](../../src/gateway/m
 | Tasks and their state labels | `src/tasks.ts`, `src/state.ts` | [Task lifecycle](../tasks/lifecycle.md) |
 | Commands | `src/commands.ts`, `src/problems.ts` | [Commands](../tasks/commands.md) |
 | Stages | `src/stages.ts` | [Stages](../tasks/stages.md) |
+| Stage instructions: front matter, contracts, resolution | `src/instructions.ts` | [Stage instructions](../tasks/stage-instructions.md) |
 | The status comment and the [task record](../glossary.md#task-record) | `src/status.ts`, `src/record.ts` | [Comments](../tasks/comments.md) |
 | Messages in the task's language | `src/i18n/` (`en`, `pt-BR`) | [Conversation language](../tasks/comments.md#conversation-language) |
 | The sandbox and collecting the agent's changes | `src/sandbox.ts`, `src/collect.ts` | [Agent sandbox](../runs/agent.md#agent-sandbox) |
@@ -168,6 +169,7 @@ The gateway has its own entry point, [`src/gateway/main.ts`](../../src/gateway/m
 | --- | --- |
 | `action.yml` | The action's metadata. It runs `dist/index.js` on Node 24 |
 | `dist/` | The bundled action and gateway |
+| `stages/` | The built-in stages' instructions, which `dist/` reads beside it at runtime, from Codeman's checkout ([stage instructions](../tasks/stage-instructions.md)). The e2e runtime copies them into its checkout too |
 | `templates/` | The files that target repositories copy; see [template version](#template-version) |
 | `.github/workflows/select.yml`, `.github/workflows/stage.yml` | Codeman's reusable workflows, which the templates call, pinned to a commit: every job that runs Codeman ([runs and jobs](../runs/runs-and-jobs.md)) |
 | `firebase/firestore.rules` | The backend's security rules, which deny every client. [Installation](../installation/setup.md#4-set-up-the-backend) publishes them |

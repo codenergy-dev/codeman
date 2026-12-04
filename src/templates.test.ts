@@ -144,7 +144,7 @@ test("the run calls the pipeline per task with select's task as JSON, whose node
   assert.equal(pipeline.match(/^ {4}permissions: \*permissions$/gm)?.length, NODES.length - 1);
   assert.deepEqual(
     [...entries(task, ["on", "workflow_call", "inputs"]).keys()],
-    ["task", "stage", "entry", "setup", "runner"],
+    ["task", "stage", "entry", "setup", "runner", "instructions", "changes"],
   );
   // Each node's outputs: its status or idle, and its result, recorded when it did not work.
   assert.deepEqual(

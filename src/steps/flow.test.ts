@@ -7,7 +7,7 @@ import { gzipSync } from "node:zlib";
 import { claimsOf, endClaim } from "../claims.ts";
 import type { Change, Manifest } from "../collect.ts";
 import { GITHUB } from "../platform/github/conventions.ts";
-import { stagePrompt } from "../prompt.ts";
+import { routePrompt, stagePrompt } from "../prompt.ts";
 import { decodeStatus, encodeStatus, handoffOf, isStatusComment, routeOf } from "../record.ts";
 import { parseSettings, servedCounts } from "../settings.ts";
 import { ROUTED_STAGES, type RoutedStage } from "../stages.ts";
@@ -2885,4 +2885,223 @@ test("answers that leave no decision pending go on to the route in the same run"
   });
   await apply(fakeServices(platform, refused, undefined, undefined, undefined, leg.store));
   assert.deepEqual(stateLabels(platform, issue), ["codeman:ready"]);
+});
+
+/** A node of the repository's own stage, after `needs`, as the default pipeline writes nodes. */
+function customNode(stage: string, needs: string, more = ""): string {
+  return [
+    `  ${stage}:`,
+    `    needs: ${needs}`,
+    "    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<sha>",
+    "    permissions: *permissions",
+    "    with:",
+    `      task: \${{ inputs.task }}`,
+    `      stage: ${stage}${more}`,
+    "    secrets: *codeman",
+    "",
+  ].join("\n");
+}
+
+/** The default pipeline with `node` added at its end, pinned as the others are. */
+function withNode(node: string, change: (text: string) => string = (text) => text) {
+  return pipelineWith((text) => {
+    const sha = /stage\.yml@([0-9a-f]+)/.exec(text)?.[1] ?? "";
+    return `${change(text).trimEnd()}\n\n${node.replace("<sha>", sha)}`;
+  });
+}
+
+const PREVIEW_STAGE = `---
+changes:
+  - docs/preview/**
+outputs:
+  summary:
+    type: string
+    max: 200
+    required: true
+    description: One line on what the preview shows.
+---
+Render a preview of the documentation into \`docs/preview/\`, from \`{{default-branch}}\`.
+`;
+
+test("a stage of the repository's own after review: its own label, changes and declared output", async () => {
+  const platform = new FakePlatform({
+    ...withNode(customNode("preview", "review")),
+    ".codeman/stages/preview.md": PREVIEW_STAGE,
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  let runtime = await selectStep(platform);
+  assert.match(
+    runtime.logged("info").join("\n"),
+    /The preview stage's instructions: the repository's `\.codeman\/stages\/preview\.md` \(blob [0-9a-f]{7}\)\./,
+  );
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+
+  // Review passes: its report goes on the pull request, which stays a draft for preview.
+  runtime = await selectStep(platform);
+  assert.deepEqual(readTask(runtime).leg, ["review", "preview"]);
+  agentResult({}, { status: "done", summary: "Looks right." });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:preview"]);
+  assert.equal(platform.changeRequests.get(1001)?.draft, true);
+  assert.equal(platform.changeRequestComments.get(1001)?.length, 1, "review's report");
+
+  // Preview works from its own instructions, in the frame Codeman adds.
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "preview"]);
+  const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
+  assert.match(prompt, /# Codeman task: preview stage of issue #1/);
+  assert.match(
+    prompt,
+    /Render a preview of the documentation into `docs\/preview\/`, from `main`\./,
+  );
+  assert.match(prompt, /Change only the paths that match `docs\/preview\/\*\*`/);
+  assert.match(prompt, /"outputs": \{\n {4}"summary": "Text of up to 200 characters\."/);
+  assert.match(prompt, /- `summary`: a text of up to 200 characters, required\. One line on what/);
+  assert.match(prompt, /`status` is one of `done`, `skipped`, `partial`, `blocked`\./);
+  assert.match(
+    platform.botComments(issue).find(isStatusComment) ?? "",
+    /Instructions: the repository's/,
+  );
+
+  // A missing declared output is refused; then its changes outside docs/preview/ are dropped.
+  agentResult(
+    { "docs/preview/index.html": "<p>ok</p>\n" },
+    { status: "done", summary: "Rendered." },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
+  assert.match(platform.botComments(issue).at(-1) ?? "", /outputs must hold summary/);
+  platform.say(issue, "alice", "/codeman continue");
+  runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.stage, "preview");
+  agentResult(
+    { "docs/preview/index.html": "<p>ok</p>\n", "src/limit.ts": "export const limit = 1;\n" },
+    {
+      status: "done",
+      summary: "Rendered the preview.",
+      commitMessage: "Render the preview",
+      outputs: { summary: "Two pages." },
+    },
+  );
+  const applied = await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+  assert.equal(platform.file(branch, "docs/preview/index.html"), "<p>ok</p>\n");
+  assert.equal(platform.file(branch, "src/limit.ts"), "export const limit = 10;\n");
+  assert.equal(platform.changeRequests.get(1001)?.draft, false, "ready once preview ends");
+  assert.equal(platform.changeRequestComments.get(1001)?.length, 1, "review's report, once");
+  const run = platform.botComments(issue).at(-1) ?? "";
+  assert.match(run, /### Codeman · Preview stage: done/);
+  assert.match(
+    run,
+    /Dropped the change to src\/limit\.ts: the preview stage's instructions do not allow it\./,
+  );
+  assert.match(
+    run,
+    /Instructions: the repository's `?\.codeman\/stages\/preview\.md`? \([0-9a-f]{7}\)\./,
+  );
+  assert.deepEqual(JSON.parse(applied.outputs.result ?? "{}"), {
+    report: "Rendered the preview.",
+    summary: "Two pages.",
+  });
+  assert.equal(record(platform, issue)?.nodes?.preview?.outputs?.summary, "Two pages.");
+});
+
+test("a routed stage of the repository's own is one the route chooses among", async () => {
+  const audit =
+    "---\nrouted: true\ndescription: a security audit of the change.\nchanges: none\n---\nAudit the change.\n";
+  const platform = new FakePlatform({
+    ...withNode(customNode("audit", "test"), (text) =>
+      text.replace("    needs: test\n", "    needs: audit\n"),
+    ),
+    ".codeman/stages/audit.md": audit,
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue } = await plannedTask(platform);
+  let runtime = await selectStep(platform);
+  const task = readTask(runtime);
+  assert.deepEqual(task.leg, ["route", "web", "design", "code", "test", "audit", "review"]);
+  assert.match(routePrompt(task, GITHUB), /- \*\*audit\*\*: a security audit of the change\./);
+  agentResult(
+    {},
+    {
+      summary: "Audit, then review.",
+      route: [
+        { stage: "audit", brief: "Look at the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "code", "test"].map((stage) => ({ stage, reason: "Done." })),
+    },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:audit"]);
+  assert.deepEqual(record(platform, issue)?.next, ["audit", "review"]);
+
+  // A stage that changes nothing keeps its partial summary as its next run's notes.
+  runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.stage, "audit");
+  const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
+  assert.match(prompt, /You change nothing: every file change you make is discarded\./);
+  assert.match(prompt, /<<<BRIEF [0-9a-f]{12}\nLook at the limiter\./);
+  agentResult({ "src/x.ts": "x\n" }, { status: "partial", summary: "Checked the input." });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:audit"]);
+  assert.equal(platform.file(record(platform, issue)?.branch ?? "", "src/x.ts"), undefined);
+  assert.equal(handoffOf(record(platform, issue))?.text, "Checked the input.");
+  agentResult({}, { status: "done", summary: "No finding." });
+  await selectStep(platform);
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+});
+
+test("a repository extends a built-in, narrows it with a node's changes, and an invalid file is refused", async () => {
+  const code = "---\nextends: codeman/code\n---\nAlso run `make lint`.\n";
+  const narrowed = (text: string) =>
+    text.replace("      stage: code\n", "      stage: code\n      changes: src/**\n");
+  const platform = new FakePlatform({
+    ...pipelineWith(narrowed),
+    ".codeman/stages/code.md": code,
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  const runtime = await selectStep(platform);
+  const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
+  assert.match(
+    prompt,
+    /Your stage is \*\*code\*\*: implement the plan[\s\S]*\n\nAlso run `make lint`\./,
+  );
+  assert.match(prompt, /Change only the paths that match `src\/\*\*`/);
+  assert.match(
+    runtime.logged("info").join("\n"),
+    /The code stage's instructions: the repository's `\.codeman\/stages\/code\.md` \(blob [0-9a-f]{7}\), extending Codeman's `stages\/code\.md` \(blob [0-9a-f]{7}\)\./,
+  );
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n", "README.md": "# Limiter\n" },
+    { status: "done", summary: "Added it.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  assert.match(
+    platform.botComments(issue).at(-1) ?? "",
+    /Dropped the change to README\.md: the code stage's instructions do not allow it\./,
+  );
+
+  // A front matter Codeman cannot read stops select, naming the file and the line.
+  await push(platform, platform.defaultBranchName, {
+    ".codeman/stages/code.md": "---\nlabel: codeman:building\n---\nx\n",
+  });
+  const refused = new FakeRuntime({ inputs: { workdir } });
+  await assert.rejects(
+    select(fakeServices(platform, refused)),
+    /cannot run this repository's pipeline/,
+  );
+  assert.match(
+    refused.logged("error").join("\n"),
+    /\.codeman\/stages\/code\.md, line 2: the code stage's label is `codeman:coding`/,
+  );
 });

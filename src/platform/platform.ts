@@ -27,8 +27,16 @@ export interface Platform {
   listOptedIn(): Promise<Issue[]>;
   /** The issue's labels as they are now. */
   currentLabels(issue: number): Promise<string[]>;
-  /** Leaves exactly one state label on the issue (none for `new`), given its current labels. */
-  setState(issue: number, labels: readonly string[], state: State | "new"): Promise<void>;
+  /**
+   * Leaves exactly one state label on the issue (none for `new`), given its current labels:
+   * Codeman's, or the label of a stage of the pipeline's own, whose states are `custom`.
+   */
+  setState(
+    issue: number,
+    labels: readonly string[],
+    state: State | "new",
+    custom?: readonly string[],
+  ): Promise<void>;
 
   // Conversation. Comment IDs grow with time within an issue or change request.
 

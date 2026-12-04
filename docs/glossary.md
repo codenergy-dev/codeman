@@ -96,6 +96,10 @@ Always qualified: an [attribute condition](#attribute-condition), on the backend
 
 The tokens one request can hold. A pod serves the largest context that fits its GPU, at least 64000 tokens or the model's own when smaller, and the agent is told it. See [Ollama's memory](settings/ollama.md#memory).
 
+### Contract
+
+The front matter of a stage's [instructions](#stage-instructions): its label, whether it is routed, the paths it may change, the statuses it may report and its declared outputs. A file of a built-in stage may only narrow the built-in's. See [the contract](tasks/stage-instructions.md#the-contract).
+
 ### Contract tests
 
 The tests that every [store](#store) must pass ([`src/store/contract.ts`](../src/store/contract.ts)): the store in memory always, and Firestore's emulator when it runs. See [Firestore's emulator](development/guide.md#firestores-emulator).
@@ -103,6 +107,12 @@ The tests that every [store](#store) must pass ([`src/store/contract.ts`](../src
 ### Count
 
 The size of a batch, from 1 to 10, which a profile's `tasks`, `min-tasks` and `max-tasks` conditions test. The counts also decide how many tasks a workflow run takes. See [profiles](settings/profiles.md#conditions).
+
+## D
+
+### Declared output
+
+A typed value a stage's [contract](#contract) declares, which its agent writes in `output.json`'s `outputs`, and which its node records and gives in its `result`. See [declared outputs](tasks/stage-instructions.md#declared-outputs).
 
 ## E
 
@@ -345,7 +355,7 @@ One `changes` from review, which counts as one of review's [runs in a row](#runs
 
 ### Routed stage
 
-A stage that the routing stage may choose: web, design, code, test, or review, which always runs last. See [routing](tasks/stages.md#routing).
+A stage that the routing stage may choose: web, design, code, test, review, which always runs last, or a stage of the repository's own whose [contract](#contract) says `routed: true`. See [routing](tasks/stages.md#routing).
 
 ### Run
 
@@ -407,7 +417,11 @@ The hash of what serves a task at a [count](#count): the profile, provider, mode
 
 ### Stage
 
-One of the seven steps of a task that an agent runs: `plan`, `route`, `web`, `design`, `code`, `test` and `review`. Each is one [node](#node) of the pipeline. Every agent run is a stage; recording answers and accepting workflows are not. See [stages](tasks/stages.md).
+A step of a task that an agent runs: one of Codeman's seven, `plan`, `route`, `web`, `design`, `code`, `test` and `review`, or one of the repository's own, named in its pipeline. Each is one [node](#node) of the pipeline, and has [instructions](#stage-instructions). Every agent run is a stage; recording answers and accepting workflows are not. See [stages](tasks/stages.md).
+
+### Stage instructions
+
+A stage's Markdown file: its body tells the agent the stage's work, and its front matter is its [contract](#contract). Codeman's built-ins are in `stages/`; a repository overrides, extends or adds stages in `.codeman/stages/`, or with a node's `instructions`. See [stage instructions](tasks/stage-instructions.md).
 
 ### Staged workflow
 

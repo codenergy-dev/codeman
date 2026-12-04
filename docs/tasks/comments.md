@@ -9,6 +9,7 @@ Codeman talks to maintainers through comments on each [task](../glossary.md#task
 Codeman keeps one [status comment](../glossary.md#status-comment) per task up to date, as the task's panel. It shows:
 
 - where the task is now, and what comes next;
+- where the instructions of the stage at work, or due next, came from: Codeman's built-in, the repository's file, or a node's `instructions`, with the file's path and blob SHA ([stage instructions](stage-instructions.md#where-they-came-from));
 - links to the plan and the pull request, and to the decisions;
 - the workflows to review;
 - the task's spend and the model;
@@ -34,10 +35,11 @@ Once a task has decisions, a decisions comment shows them, with the recommendati
 Each run that moves the task also posts a new comment on the issue, so the issue keeps the task's history in order. A run comment holds:
 
 1. a title that says what the run worked on (a [stage](stages.md), recorded answers or accepted workflows) and how it ended, such as "Design stage: skipped";
-2. the agent's report;
-3. the problems;
-4. what comes next: the next stage, the maintainers' decisions, accepting workflows, a maintainer, or reviewing the pull request;
-5. what the run spent.
+2. where the run's stage's instructions came from, with the file's path and blob SHA;
+3. the agent's report;
+4. the problems;
+5. what comes next: the next stage, the maintainers' decisions, accepting workflows, a maintainer, or reviewing the pull request;
+6. what the run spent.
 
 A run of planning, routing or a routed stage that only waits to try again later updates the panel only. It waits because the monthly budget, or the organization's, is reached.
 

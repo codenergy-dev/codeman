@@ -29,7 +29,9 @@ import { type AgentAccess, agentAccess } from "../inference/access.ts";
 import { ENGINES } from "../inference/engines.ts";
 import { inferenceChoice } from "../inference/index.ts";
 import { usageReport } from "../inference/selfhosted.ts";
+import { commits, instructionsOf } from "../instructions.ts";
 import { outputLimits, outputProblems } from "../output.ts";
+import { routeChoices } from "../pipeline.ts";
 import type { Conventions } from "../platform/conventions.ts";
 import { checkChanges, stagePolicy } from "../policy.ts";
 import {
@@ -209,12 +211,19 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
       wrapUpMinutes,
       stopped: access.stopped,
       fixPrompt: () => {
-        const stage =
+        const name =
           task.action === "implement"
             ? (task.stage ?? "code")
             : task.action === "route"
               ? "route"
               : undefined;
+        const stage = name
+          ? {
+              name,
+              contract: instructionsOf(task.flow, name).contract,
+              choices: routeChoices(task.flow, task.leg),
+            }
+          : undefined;
         const problems = outputProblems(
           readAgentOutput(runtime, `${worktree}/${OUTPUT_FILE}`),
           stage,
@@ -316,8 +325,14 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
  * Whether the fix pass checks the agent's changes: only for the routed stages that commit them.
  * Review's changes are all discarded, and planning and routing are told so.
  */
-export function checksChanges(task: Pick<TaskContext, "action" | "stage">): boolean {
-  return task.action === "implement" && task.stage !== "review";
+export function checksChanges(
+  task: Pick<TaskContext, "action" | "stage"> & { flow?: TaskContext["flow"] | undefined },
+): boolean {
+  return (
+    task.action === "implement" &&
+    task.stage !== "review" &&
+    commits(instructionsOf(task.flow, task.stage ?? "code").contract)
+  );
 }
 
 /**
@@ -367,13 +382,21 @@ function liveDroppedChanges(
  * none. `apply` decides again from what is collected after the seal: this only informs the agent.
  */
 export function droppedChanges(
-  task: Pick<TaskContext, "stage" | "ignore" | "planPath" | "settings">,
+  task: Pick<TaskContext, "stage" | "ignore" | "planPath" | "settings"> & {
+    flow?: TaskContext["flow"] | undefined;
+  },
   conventions: Conventions,
   changes: Change[],
 ): DroppedChanges {
+  const stage = task.stage ?? "code";
   const checked = checkChanges(
     { version: 1, harness: "", exitCode: 0, timedOut: false, changes },
-    stagePolicy(task, task.stage ?? "code", conventions.workflows),
+    stagePolicy(
+      task,
+      stage,
+      conventions.workflows,
+      instructionsOf(task.flow, stage).contract.changes,
+    ),
   );
   return checked.ok ? { dropped: checked.value.dropped } : { dropped: [], error: checked.error };
 }
