@@ -130,6 +130,22 @@ export interface Platform {
     message: string;
     mergeParent?: string | undefined;
   }): Promise<string>;
+  /**
+   * Commits a history at once (docs/tasks/teams.md): each commit's parents are `baseSha` or
+   * earlier commits of the list, by index, and its changes apply to its first parent's tree. The
+   * branch moves once, to the last commit; it fails, changing nothing, if the branch moved since
+   * `baseSha`. Returns the new commits, in order.
+   */
+  commitHistory(options: {
+    branch: string;
+    baseSha: string;
+    createBranch: boolean;
+    commits: readonly {
+      parents: readonly (string | number)[];
+      changes: readonly FileChange[];
+      message: string;
+    }[];
+  }): Promise<string[]>;
 
   // Links and references, as the platform renders them.
 

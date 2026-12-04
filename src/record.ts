@@ -72,6 +72,12 @@ export interface NodeRecord {
    * maintainer's request starts every node's count over.
    */
   runs?: number | undefined;
+  /**
+   * A team's node: each member's status in the team's current round (docs/tasks/teams.md), or
+   * `waiting` for a member that found no seat or key. A member `done` or `skipped` does not work
+   * again until the round ends.
+   */
+  members?: Record<Stage, NodeStatus | "waiting"> | undefined;
 }
 
 export interface Decision {
@@ -205,6 +211,8 @@ export function restarted(
       {
         ...node,
         runs: 0,
+        // A team's round ends: each member works again (docs/tasks/teams.md).
+        ...(node.members ? { members: undefined } : {}),
         ...(options.route && stage === "route"
           ? { outputs: { ...node.outputs, route: undefined } }
           : {}),

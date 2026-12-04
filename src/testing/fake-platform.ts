@@ -410,6 +410,49 @@ export class FakePlatform implements Platform {
     return sha;
   }
 
+  async commitHistory(options: {
+    branch: string;
+    baseSha: string;
+    createBranch: boolean;
+    commits: readonly {
+      parents: readonly (string | number)[];
+      changes: readonly FileChange[];
+      message: string;
+    }[];
+  }): Promise<string[]> {
+    const head = this.branches.get(options.branch);
+    if (options.createBranch ? head !== undefined : head !== options.baseSha) {
+      throw new Error(`${options.branch} moved since ${options.baseSha}.`);
+    }
+    const created: string[] = [];
+    for (const one of options.commits) {
+      const parents = one.parents.map((parent) =>
+        typeof parent === "number" ? created[parent] : parent,
+      );
+      const [first, second] = parents;
+      const base = first ? this.commits.get(first) : undefined;
+      if (!first || !base) throw new Error(`No commit ${first}.`);
+      if (parents.length > 2) throw new Error("The fake platform keeps two parents at most.");
+      if (second !== undefined && !this.commits.has(second)) {
+        throw new Error(`No commit ${second}.`);
+      }
+      const files = new Map(base.files);
+      for (const change of one.changes) {
+        if (change.content === null) files.delete(change.path);
+        else {
+          files.set(change.path, {
+            sha: change.sha ?? this.#blob(change.content),
+            mode: change.mode ?? "100644",
+          });
+        }
+      }
+      created.push(this.#store(first, one.message, files, {}, second));
+    }
+    const last = created.at(-1);
+    if (last) this.branches.set(options.branch, last);
+    return created;
+  }
+
   // Links and references.
 
   fileUrl(branch: string, path: string): string {

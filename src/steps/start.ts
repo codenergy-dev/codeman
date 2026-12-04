@@ -120,7 +120,7 @@ export async function start(services: Services): Promise<void> {
 }
 
 /** The task's fields that a node's jobs read from its `start`, as `select` outputs them. */
-const RUN_FIELDS = [
+export const RUN_FIELDS = [
   "base-sha",
   "task-budget",
   "monthly-budget",
@@ -130,9 +130,9 @@ const RUN_FIELDS = [
   "ledger-run",
 ] as const;
 
-type Entry = Partial<Record<(typeof RUN_FIELDS)[number], string>>;
+export type Entry = Partial<Record<(typeof RUN_FIELDS)[number], string>>;
 
-function parseEntry(text: string): Entry {
+export function parseEntry(text: string): Entry {
   if (text === "") return {};
   const value = JSON.parse(text) as Record<string, unknown>;
   return Object.fromEntries(
@@ -141,7 +141,7 @@ function parseEntry(text: string): Entry {
 }
 
 /** The run's fields of a node admitted here, as `select`'s `taskOutputs` gives them. */
-function runFields(context: TaskContext, run: string, started: Started | undefined): Entry {
+export function runFields(context: TaskContext, run: string, started: Started | undefined): Entry {
   const admission = context.admission;
   const layers = admission ? [admission.own, ...admission.inherited] : [];
   const resolved = admission
@@ -201,7 +201,7 @@ async function admit(
  * run): says why, puts the task back on the pool's board when a pod could serve it, so batches
  * may take it, and ends the claim. The next run, which `start`'s job starts, resumes it here.
  */
-async function stopLeg(
+export async function stopLeg(
   services: Services,
   base: TaskContext,
   number: number,
@@ -255,7 +255,7 @@ async function stopLeg(
  * from the record; its settings for the seat it was admitted to. The requests and reviews are
  * those `select` read: the run's.
  */
-async function nodeContext(
+export async function nodeContext(
   services: Services,
   base: TaskContext,
   stage: Stage,
@@ -344,7 +344,7 @@ function legAt(
  * the leg ends here: the claim ends, and the next run starts only when another run wanted the
  * task. The record is not changed: the next node's `apply` moves it on.
  */
-async function skip(
+export async function skip(
   services: Services,
   base: TaskContext,
   number: number,

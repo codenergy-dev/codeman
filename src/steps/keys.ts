@@ -410,7 +410,7 @@ export async function release(services: Services): Promise<void> {
 }
 
 /** Releases the kept pod; true when it handed the pod over to the pool's ready tasks. */
-async function releaseKeptPod(services: Services): Promise<boolean> {
+export async function releaseKeptPod(services: Services): Promise<boolean> {
   const { runtime } = services;
   const choice = parseInferenceChoice(runtime.input("inference"));
   if (!onPod(choice)) {

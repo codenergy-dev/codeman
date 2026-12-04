@@ -490,6 +490,80 @@ export class GitHubPlatform implements Platform {
     return commit.data.sha;
   }
 
+  /** As `commit`, one commit after another, then one `updateRef` without `force`. */
+  async commitHistory(options: {
+    branch: string;
+    baseSha: string;
+    createBranch: boolean;
+    commits: readonly {
+      parents: readonly (string | number)[];
+      changes: readonly FileChange[];
+      message: string;
+    }[];
+  }): Promise<string[]> {
+    const git = this.#octokit.rest.git;
+    const trees = new Map<string, string>();
+    const treeOf = async (sha: string): Promise<string> => {
+      const known = trees.get(sha);
+      if (known) return known;
+      const commit = await git.getCommit({ ...this.#scope, commit_sha: sha });
+      trees.set(sha, commit.data.tree.sha);
+      return commit.data.tree.sha;
+    };
+    const created: string[] = [];
+    for (const one of options.commits) {
+      const parents = one.parents.map((parent) => {
+        const sha = typeof parent === "number" ? created[parent] : parent;
+        if (!sha) throw new Error(`A commit's parent ${parent} comes after it.`);
+        return sha;
+      });
+      const [first] = parents;
+      if (!first) throw new Error("A commit has no parent.");
+      const tree = await Promise.all(
+        one.changes.map(async (change) => {
+          const mode = change.mode ?? "100644";
+          if (change.sha)
+            return { path: change.path, mode, type: "blob" as const, sha: change.sha };
+          if (change.content === null) {
+            return { path: change.path, mode, type: "blob" as const, sha: null };
+          }
+          const blob = await git.createBlob({
+            ...this.#scope,
+            content: change.content.toString("base64"),
+            encoding: "base64",
+          });
+          return { path: change.path, mode, type: "blob" as const, sha: blob.data.sha };
+        }),
+      );
+      const base = await treeOf(first);
+      const newTree =
+        tree.length > 0
+          ? (await git.createTree({ ...this.#scope, base_tree: base, tree })).data.sha
+          : base;
+      const commit = await git.createCommit({
+        ...this.#scope,
+        message: one.message,
+        tree: newTree,
+        parents,
+      });
+      trees.set(commit.data.sha, newTree);
+      created.push(commit.data.sha);
+    }
+    const head = created.at(-1);
+    if (!head) return created;
+    if (options.createBranch) {
+      await git.createRef({ ...this.#scope, ref: `refs/heads/${options.branch}`, sha: head });
+    } else {
+      await git.updateRef({
+        ...this.#scope,
+        ref: `heads/${options.branch}`,
+        sha: head,
+        force: false,
+      });
+    }
+    return created;
+  }
+
   fileUrl(branch: string, path: string): string {
     return `${this.#web}/blob/${branch}/${path}`;
   }
