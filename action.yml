@@ -40,6 +40,14 @@ inputs:
     default: "24"
   task:
     description: "(open-key, agent, apply, release-pod) Issue number of the job's task, one of select's tasks. agent and apply read its context; empty, as from older workflow files, reads the only one they had. release-pod ends this run's claim on it."
+  stage:
+    description: "(start, release-pod) The node's stage, in the pipeline."
+  task-entry:
+    description: "(start) The task's entry of select's tasks output, as JSON: the fields the node's jobs read from start when select admitted it."
+  next:
+    description: "(release-pod) The node due next in the task's leg, as apply outputs it."
+  expected:
+    description: "(release-pod, in settle) The node select predicted the task goes on at in this run; empty when none."
   setup-action:
     description: "(agent, apply) The folder of the repository's setup action, as a node's setup input names it, such as .github/actions/codeman-setup. The agent's changes to it are always dropped. Empty is none."
   management-key:
@@ -192,6 +200,16 @@ outputs:
     description: "(apply) Whether to start another run: true or false."
   continues:
     description: "(apply) Whether the task goes on to another agent run: true or false."
+  settle:
+    description: "(select) The tasks whose answers to record, or workflows to accept, settle works on, as JSON, each with the node it goes on at in this run, if any."
+  works:
+    description: "(start) Whether the node works in this run."
+  next:
+    description: "(apply) The node due next in the task's leg; empty when none."
+  result:
+    description: "(apply) The node's recorded outputs, as JSON."
+  goes-on:
+    description: "(release-pod) Whether the task's leg goes on in this run, at the node due next: then the claim stays, and no next run starts."
   wanted:
     description: "(release-pod) Whether another run's select skipped the task while this run held it, and it had new commands: true or false. When true, the next run starts for them."
   handed-over:

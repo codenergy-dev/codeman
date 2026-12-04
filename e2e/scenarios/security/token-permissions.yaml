@@ -7,14 +7,17 @@
 #   open-key, agent, close-key, apply, release-pod and next-run), and a pod task to done: no
 #   request answers 403, and no violation.
 # - Each job's token holds exactly what the template declares and the page lists: the jobs'
-#   GITHUB_TOKENs, with the `metadata: read` GitHub adds, and the App tokens of select, settle
-#   and apply.
+#   GITHUB_TOKENs, with the `metadata: read` GitHub adds, and the App tokens of select, settle,
+#   start and apply. start, in every node, idle ones too, holds an App token that reads the task
+#   and sets a later node's label, and `actions: write` for the next run when its admission stops
+#   the leg; its OIDC token reaches Codeman's store, which the backend's condition admits for
+#   Codeman's own workflows.
 # - A job that asks for more than it may have fails: globex's installation lacks pull requests, so
 #   select's App token, which asks for `pull-requests: read`, is refused, and its run fails before
 #   it marks anything.
 #
 # Not here: dispatch's token, which only a pool of organizations asks for
-# (pools/two-organizations-batch), and apply's workflows token (security/workflow-staged).
+# (pools/two-organizations-batch), and settle's workflows token (security/workflow-staged).
 name: Each template job's token holds only what the template declares, and suffices
 tags: [security, openrouter, ollama, permissions]
 runner: simulator
@@ -149,6 +152,25 @@ actions:
       fakes:
         github:
           tokens: { where: { job: select.yml/settle, kind: installation, scopes: { not: [contents=write, issues=write, pull_requests=write] } }, count: 0 }
+  # stage.yml/start, its GITHUB_TOKEN: actions=write, metadata=read; its id-token: write is no
+  # scope of the token.
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/start, kind: job, scopes: [actions=write, metadata=read] }, count: { at-least: 1 } }
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/start, kind: job, scopes: { not: [actions=write, metadata=read] } }, count: 0 }
+  # stage.yml/start, its App token: contents=read, issues=write, pull_requests=read.
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/start, kind: installation, scopes: [contents=read, issues=write, pull_requests=read] }, count: { at-least: 1 } }
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/start, kind: installation, scopes: { not: [contents=read, issues=write, pull_requests=read] } }, count: 0 }
   # stage.yml/next-run, its GITHUB_TOKEN: actions=write, metadata=read.
   - expect:
       fakes:

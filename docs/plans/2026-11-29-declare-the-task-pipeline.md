@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-29T22:29:00-03:00
-updated_at: 2026-11-30T16:30:00-03:00
+updated_at: 2026-12-01T10:05:00-03:00
 commit: ffdf40f
 ---
 
@@ -142,6 +142,7 @@ The responsible person answered them in conversation on 2026-11-29 and 2026-11-3
 8. **Validation.** Unit tests, the e2e simulator extended to the new structure, and test repositories in both organizations for what only real GitHub shows. The maintainer runs the full e2e suite on GitHub Actions. **Answer:** approved.
 9. **The agent's tools.** With the `agent` job in Codeman's workflow, a repository can no longer add setup steps to it. **Answer (2026-11-30):** only a hook, in plan 1, and no `tools:` shortcut, now or in plan 4. `task.yml` takes an optional `setup` input: the folder of a composite action of the repository's own. The `agent` job checks it out from the default branch, never the task branch, runs it before the jail as the runner's user, as the steps of version 5 did, and Codeman drops the agent's changes to its folder whatever `.codemanignore` says. What it runs is the maintainer's responsibility: tools only, never the repository's code.
 10. **The agent's runner.** Codeman's workflows fix `runs-on`. **Answer (2026-11-30):** an optional `runner` input of `task.yml`, `ubuntu-26.04` by default, for the `agent` job only; the jobs that hold keys stay on `ubuntu-26.04`. The `agent` job first checks that the runner holds the jail, and fails early naming what is missing. The risks of self-hosted and persistent runners are the maintainer's responsibility, and documented.
+11. **Several stages per run, and profiles.** A run that goes from one node to the next may reach a stage that another profile serves. **Answer (2026-12-01):** admit each node on demand. Each node resolves its own stage's profile when it is about to work, through the same admission rules as `select`'s batches: it joins a live pod of its key with a free seat, takes a new seat when `concurrency` allows and its profile serves a count of 1, or falls back to the next profile; otherwise the leg stops there, and the next run resumes the task at that node. See the [plan to run several stages per run](2026-11-30-run-several-stages-per-run.md). Pre-warming the next node's pod while the previous one works is a suggested improvement, which needs review and its own plan.
 
 ## Child plans
 
@@ -150,7 +151,8 @@ Each plan has its own branch, cut from the previous one, since each builds on th
 | # | Plan | Branch | Delivers |
 | --- | --- | --- | --- |
 | 1 | Run Codeman's jobs from its own workflows | `features/run-codemans-jobs-from-its-own-workflows` | Today's jobs in `select.yml` and a stage workflow, pinned by SHA. Thin templates. `CODEMAN_COMMIT_SHA` dropped. The backend's condition on `job_workflow_ref`. Behavior otherwise unchanged |
-| 2 | Run the task pipeline | `features/run-the-task-pipeline` | `select` reads the pipeline. Nodes, entries, idle nodes, the resume point, several stages per run, the record per node. The default pipeline reproduces today's flow |
+| 2a | [Run the task pipeline](2026-11-30-run-the-task-pipeline.md) | `features/run-the-task-pipeline` | `select` reads the pipeline. Nodes, entries, idle nodes, the resume point, the record per node, one node per run. The default pipeline reproduces today's flow |
+| 2b | [Run several stages per run](2026-11-30-run-several-stages-per-run.md) | `features/run-several-stages-per-run` | The nodes after the resume point work in the same run, each admitted on demand (decision 11); the claim records the leg, and its last node ends it |
 | 3 | Stage instructions as Markdown | `features/stage-instructions-as-markdown` | Built-ins in `stages/*.md`, overrides, `extends`, custom stages with declared outputs, changes, statuses and labels |
 | 4 | Checks around the agent | `features/checks-around-the-agent` | `check.yml` (merge, CI), before and after hooks in the jail that feed the fix pass. No `tools:`: the agent's tools come from the setup hook of plan 1 (decision 9) |
 | 5 | Team mode | Its own plan, after validation | Several stages at once, in one job |
@@ -158,5 +160,6 @@ Each plan has its own branch, cut from the previous one, since each builds on th
 ## Out of scope
 
 - Team mode's implementation ([decision 7](#decisions)), beyond reserving its interface.
+- Pre-warming the next node's pod while the previous one works: a suggested improvement, which needs review and its own plan (decision 11).
 - A mode in which Codeman fakes a task. Test repositories with cheap models replace it.
 - Pipelines whose nodes call actions of third parties for Codeman's own steps.

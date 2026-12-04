@@ -8,6 +8,7 @@ import type {
   ReviewComment,
   ReviewVerdict,
 } from "./platform/types.ts";
+import type { Pool } from "./pool.ts";
 import type { CommandError } from "./problems.ts";
 import {
   type CommandSource,
@@ -17,7 +18,7 @@ import {
   olderRecord,
   type TaskRecord,
 } from "./record.ts";
-import type { PartialSettings, Settings } from "./settings.ts";
+import type { PartialSettings, Settings, SettingsLayer, WarmPods } from "./settings.ts";
 import { type RoutedStage, routedStageOfState, type Stage } from "./stages.ts";
 import type { State } from "./state.ts";
 import { isRunComment, runCommentText } from "./status.ts";
@@ -386,6 +387,13 @@ export interface TaskContext {
   leg: Stage[];
   /** The trigger that started this leg in this run, if one did. */
   trigger?: Trigger | undefined;
+  /**
+   * What a later node of the run admits itself with, as `select` read it: the task's own settings,
+   * the layers under them, the pool and its `warm-pods`.
+   */
+  admission?:
+    | { own: PartialSettings; inherited: SettingsLayer[]; pool: Pool; warmPods: WarmPods }
+    | undefined;
   /**
    * For `route`: what made the router run, and the first stage of the fixed order that runs
    * when its result cannot be used.

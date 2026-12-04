@@ -25,6 +25,7 @@ import { apply } from "./apply.ts";
 import { readTask } from "./common.ts";
 import { release } from "./keys.ts";
 import { select, skippedLines } from "./select.ts";
+import { start } from "./start.ts";
 
 /**
  * Runs `select` and `apply` against a fake platform, with the agent's result written by the
@@ -1778,7 +1779,11 @@ test("claims: a command for a claimed task waits for its run, whose jobs start t
   assert.equal(released.outputs.wanted, "true", "its next-run starts the run that records it");
   const next = new FakeRuntime({ inputs: { workdir }, runId: "12" });
   await select(fakeServices(platform, next, undefined, undefined, undefined, store));
-  assert.deepEqual(pickedTasks(next), [["1", "record", ""]]);
+  // The answer leaves no decision pending: after `settle`, the task goes on at its route node.
+  assert.deepEqual(pickedTasks(next), [
+    ["1", "record", ""],
+    ["1", "route", ""],
+  ]);
 });
 
 test("parallel tasks: a task's next-run starts another run only when the task moved", async () => {
@@ -1819,6 +1824,8 @@ test("parallel tasks: a task's next-run starts another run only when the task mo
     tasks.map((task) => [task.number, task.action, task["needs-agent"]]),
     [
       ["1", "record", "false"],
+      // Its route node, which its start admits after settle.
+      ["1", "route", "false"],
       ["2", "plan", "true"],
     ],
   );
@@ -2425,6 +2432,8 @@ test("profiles pick the tasks: runs without an agent need no model, and go first
   const selected = await selectStep(platform);
   assert.deepEqual(pickedTasks(selected), [
     ["1", "record", ""],
+    // After `settle`, its route node's start admits it, with a profile of its own.
+    ["1", "route", ""],
     ["2", "route", "mig"],
     ["3", "route", "mig"],
     ["4", "route", "mig"],
@@ -2600,4 +2609,280 @@ test("a record from before the pipeline waits for a replan, which starts a new o
   assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["plan", "plan"]);
   assert.deepEqual(readTask(runtime).replan, ["Start over."]);
   assert.equal(readTask(runtime).record, null);
+});
+
+/** A run of several nodes: select, then each node's start, its agent's result, apply and release. */
+class Leg {
+  readonly store = new MemoryStore();
+  readonly runId: string;
+  readonly platform: FakePlatform;
+  entry = "";
+
+  constructor(platform: FakePlatform, runId: string) {
+    this.platform = platform;
+    this.runId = runId;
+  }
+
+  async select(): Promise<FakeRuntime> {
+    const runtime = new FakeRuntime({ inputs: { workdir }, runId: this.runId });
+    await select(fakeServices(this.platform, runtime, undefined, undefined, undefined, this.store));
+    this.entry = JSON.stringify(JSON.parse(runtime.outputs.tasks ?? "[]")[0] ?? {});
+    return runtime;
+  }
+
+  async start(stage: string): Promise<FakeRuntime> {
+    const runtime = new FakeRuntime({
+      inputs: { workdir, task: "1", stage, "task-entry": this.entry },
+      runId: this.runId,
+    });
+    await start(fakeServices(this.platform, runtime, undefined, undefined, undefined, this.store));
+    return runtime;
+  }
+
+  /** A node that works: its agent's result, then apply and release-pod; release's outputs. */
+  async work(stage: string, files: Record<string, string | null>, output: unknown) {
+    const started = await this.start(stage);
+    assert.equal(started.outputs.works, "true", `${stage} works`);
+    agentResult(files, output);
+    // The node's own context, which its start wrote.
+    const applied = new FakeRuntime({
+      inputs: {
+        workdir,
+        task: "1",
+        "key-job-result": "success",
+        "key-status": "opened",
+        "agent-job-result": "success",
+        "run-cost": "0.0100",
+      },
+      runId: this.runId,
+    });
+    await apply(fakeServices(this.platform, applied, undefined, undefined, undefined, this.store));
+    const released = new FakeRuntime({
+      inputs: {
+        task: "1",
+        stage,
+        next: applied.outputs.next ?? "",
+        continues: applied.outputs.continues ?? "",
+      },
+      runId: this.runId,
+    });
+    await release(
+      fakeServices(this.platform, released, undefined, undefined, undefined, this.store),
+    );
+    return { started, applied, released };
+  }
+
+  async idle(stage: string): Promise<void> {
+    assert.equal((await this.start(stage)).outputs.works, "false", `${stage} is idle`);
+  }
+}
+
+test("several stages per run: route, code and review go one after another in one run", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue, branch } = await plannedTask(platform);
+  const leg = new Leg(platform, "30");
+  await leg.select();
+  await leg.idle("plan");
+
+  const route = await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  assert.equal(route.released.outputs["goes-on"], "true", "the leg goes on at code");
+  assert.equal(route.released.outputs.wanted, "false");
+  await leg.idle("web");
+  await leg.idle("design");
+
+  // Code is admitted on demand, and reads the task as the route left it.
+  const code = await leg.work(
+    "code",
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  assert.match(
+    code.started.logged("info").join("\n"),
+    /#1's code node is admitted, with model a\/b\./,
+  );
+  assert.equal(code.started.outputs["ledger-run"], "30-1-code-1");
+  assert.ok(code.started.outputs["base-sha"]);
+  assert.equal(readTask(new FakeRuntime({ inputs: { workdir, task: "1" } })).stage, "code");
+  assert.equal(code.released.outputs["goes-on"], "true");
+  await leg.idle("test");
+
+  // Review has the last word: the task is done, and its release ends the claim.
+  const review = await leg.work("review", {}, { status: "done", summary: "Looks right." });
+  assert.equal(review.released.outputs["goes-on"], "false");
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+  assert.equal(platform.file(branch, "src/limit.ts"), "export const limit = 10;\n");
+  assert.deepEqual(await claimsOf(leg.store, "o/r", new Date()), []);
+  // Each node's agent run is its own run in the ledger.
+  const runs = await leg.store.query("organizations/o/runs");
+  assert.deepEqual(runs.map((run) => run.fields.stage).sort(), ["code", "review", "route"]);
+});
+
+test("a leg stops before a node whose profile has no free seat, and the next run resumes there", async () => {
+  const settings = [
+    "profiles:",
+    "  - name: coder",
+    "    stages: [code]",
+    "    max-tasks: 1",
+    "    model: c/d",
+    "    concurrency: 1",
+    "  - name: others",
+    "    stages: [plan, route, web, design, test, review]",
+    "    model: a/b",
+  ].join("\n");
+  const platform = new FakePlatform({ ".codeman/settings.yml": `${settings}\n` });
+  await plannedTask(platform);
+  const leg = new Leg(platform, "40");
+  await leg.select();
+  // Another task holds coder's one instance: an open run of its key in the ledger.
+  const layer = parseSettings(settings);
+  assert.ok(layer.ok);
+  const served = servedCounts([layer.value], "code");
+  assert.ok(served.ok);
+  const key = served.value.find((count) => count.profile === "coder")?.key ?? "";
+  const later = new Date(Date.now() + 3_600_000);
+  await leg.store.write([
+    {
+      op: "set",
+      path: "organizations/o/runs/39-1-9",
+      fields: {
+        repository: "o/r",
+        task: 9,
+        workflowRun: "39",
+        attempt: 1,
+        month: new Date().toISOString().slice(0, 7),
+        status: "open",
+        pickedAt: new Date(),
+        reservedAt: new Date(),
+        expiresAt: later,
+        limit: 1,
+        stage: "code",
+        model: "c/d",
+        provider: "openrouter",
+        profile: "coder",
+        key,
+      },
+    },
+  ]);
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  await leg.idle("web");
+  await leg.idle("design");
+  // Code's admission finds coder busy, and nothing else serves code: the leg stops.
+  const code = await leg.start("code");
+  assert.equal(code.outputs.works, "false");
+  assert.equal(code.outputs.chain, "true", "its start starts the next run");
+  const lines = code.logged("info").join("\n");
+  assert.match(
+    lines,
+    /#1's code node skipped profile `coder` at 1 task\(s\): its 1 instance\(s\) are busy \(`concurrency`\)\./,
+  );
+  assert.match(
+    lines,
+    /#1's leg stops before its code node, which no seat admits now; the next run resumes it there\./,
+  );
+  assert.deepEqual(await claimsOf(leg.store, "o/r", new Date()), []);
+  await leg.idle("test");
+  await leg.idle("review");
+  // The next run resumes the task at code, and makes it wait in view while coder is busy.
+  const next = new FakeRuntime({ inputs: { workdir }, runId: "41" });
+  await select(fakeServices(platform, next, undefined, undefined, undefined, leg.store));
+  assert.equal(next.outputs.action, "none");
+  assert.ok(
+    next
+      .logged("info")
+      .some((line) => /waits for a seat; the 1 instance\(s\) of profile `coder`/.test(line)),
+  );
+});
+
+test("answers that leave no decision pending go on to the route in the same run", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  platform.maintainers.add("alice");
+  const issue = platform.openIssue("alice", "Add a limiter", "Limit requests.");
+  const { planPath } = readTask(await selectStep(platform));
+  agentResult(
+    { [planPath]: "# Plan\n" },
+    {
+      summary: "Adds a limiter.",
+      decisions: [
+        {
+          id: 1,
+          title: "Storage",
+          question: "Where do counters live?",
+          options: [
+            { key: "a", label: "Memory" },
+            { key: "b", label: "Redis" },
+          ],
+          recommendation: "a",
+        },
+      ],
+    },
+  );
+  await applyStep(platform);
+  platform.say(issue, "alice", "/codeman decide 1 b");
+
+  const leg = new Leg(platform, "50");
+  const selected = await leg.select();
+  const [settle] = JSON.parse(selected.outputs.settle ?? "[]") as Record<string, string>[];
+  assert.deepEqual([settle?.action, settle?.node], ["record", "route"]);
+  // settle: apply records the answer, and release-pod keeps the claim for the route.
+  const recorded = new FakeRuntime({
+    inputs: { workdir, task: "1", "key-job-result": "skipped", "agent-job-result": "skipped" },
+    runId: "50",
+  });
+  await apply(fakeServices(platform, recorded, undefined, undefined, undefined, leg.store));
+  const released = new FakeRuntime({
+    inputs: {
+      task: "1",
+      continues: recorded.outputs.continues ?? "",
+      expected: settle?.node ?? "",
+    },
+    runId: "50",
+  });
+  await release(fakeServices(platform, released, undefined, undefined, undefined, leg.store));
+  assert.equal(released.outputs["goes-on"], "true");
+  // The route node is admitted, reads the record settle wrote, and sets its label.
+  const route = await leg.start("route");
+  assert.equal(route.outputs.works, "true");
+  const context = readTask(new FakeRuntime({ inputs: { workdir, task: "1" } }));
+  assert.equal(context.action, "route");
+  assert.deepEqual(context.route, { trigger: "decisions", fallback: "design" });
+  assert.equal(context.record?.decisions[0]?.answer?.option, "b");
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
+  // The state it came from is settle's: a key the month refuses sends it back there, to wait.
+  assert.equal(context.fromState, "ready");
+  const refused = new FakeRuntime({
+    inputs: {
+      workdir,
+      task: "1",
+      "key-job-result": "success",
+      "key-status": "over-budget",
+      "agent-job-result": "skipped",
+    },
+    runId: "50",
+  });
+  await apply(fakeServices(platform, refused, undefined, undefined, undefined, leg.store));
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:ready"]);
 });

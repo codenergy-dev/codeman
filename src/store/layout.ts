@@ -82,8 +82,14 @@ export const LAYOUT = {
  * re-run of failed jobs keeps the attempt that picked the task, and so the run's documents; a
  * re-run of the whole workflow picks again, as a new run.
  */
-export function ledgerRunId(workflowRun: string, attempt: number, task: number): string {
-  return `${workflowRun}-${attempt}-${task}`;
+export function ledgerRunId(
+  workflowRun: string,
+  attempt: number,
+  task: number,
+  node?: string,
+): string {
+  // A later node of a run's leg gets its own run, named by its stage; the task stays last.
+  return node ? `${workflowRun}-${attempt}-${node}-${task}` : `${workflowRun}-${attempt}-${task}`;
 }
 
 /** The month a run counts in, for the budgets' queries: its UTC month, such as `2026-10`. */
@@ -92,7 +98,8 @@ export function ledgerMonth(date: Date): string {
 }
 
 export function isLedgerRunId(text: string): boolean {
-  return /^\d+-\d+-\d+$/.test(text);
+  // A later node of a run's leg names its stage before the task.
+  return /^\d+-\d+-(?:[a-z]+-)?\d+$/.test(text);
 }
 
 /** The repository as the ledger names it in its documents' fields: `owner/name`, lowercase. */

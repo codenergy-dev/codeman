@@ -29,6 +29,8 @@ test("runs belong to the lowercase organization, by workflow run, attempt and ta
   );
   assert.equal(repositoryName({ owner: "Codenergy", name: "Codeman.JS" }), "codenergy/codeman.js");
   assert.ok(isLedgerRunId("300-2-7"));
+  assert.ok(isLedgerRunId("300-2-code-7"), "a later node of the run's leg");
+  assert.equal(ledgerRunId("300", 2, 7, "code"), "300-2-code-7");
   assert.ok(!isLedgerRunId("300-2"));
   assert.ok(!isLedgerRunId("300-2-7/x"));
 });

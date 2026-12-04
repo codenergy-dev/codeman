@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Claim, claimFields, claimPath, claimsOf, endClaim, parseClaim } from "./claims.ts";
+import {
+  type Claim,
+  claimFields,
+  claimPath,
+  claimsOf,
+  decideNode,
+  endClaim,
+  finishNode,
+  parseClaim,
+} from "./claims.ts";
 import { MemoryStore } from "./store/memory.ts";
 
 const T0 = new Date("2026-11-27T12:00:00Z");
@@ -70,4 +79,55 @@ test("a run ends its own claim, never another run's, and says whether a select w
 
   const none = await endClaim(store, { repository: "acme/app", number: 9, workflowRun: "300" });
   assert.equal(none.status, "none");
+});
+
+test("a run's leg: the node due next works, the others are idle, and the last one ends it", async () => {
+  const store = new MemoryStore();
+  const now = new Date("2026-12-01T12:00:00Z");
+  const task = { repository: "o/r", number: 1, workflowRun: "20" };
+  await store.write([
+    {
+      op: "set",
+      path: claimPath("o/r", 1),
+      fields: claimFields({
+        ...task,
+        attempt: 1,
+        claimedAt: now,
+        expiresAt: new Date(now.getTime() + 3_600_000),
+        wanted: false,
+        leg: { first: "route", next: "route", settle: false, nodes: {} },
+      }),
+    },
+  ]);
+  const until = new Date(now.getTime() + 8 * 3_600_000);
+  // The plan node, before the leg, is idle; the route, due, works with no admission of its own.
+  assert.deepEqual((await decideNode(store, { ...task, stage: "plan", until })).works, false);
+  const route = await decideNode(store, { ...task, stage: "route", until });
+  assert.ok(route.works && route.first);
+  assert.equal(route.works && route.claim.expiresAt.getTime() < until.getTime(), true);
+  // A sibling that is not due decides idle; a second start of the same node does nothing.
+  assert.equal((await decideNode(store, { ...task, stage: "web", until })).works, false);
+  const again = await decideNode(store, { ...task, stage: "route", until });
+  assert.ok(!again.works && again.why === "decided");
+  // The route finished: code is due, and goes on; the web node decided already, so a back-edge
+  // to it would end the leg.
+  assert.deepEqual((await finishNode(store, { ...task, stage: "route" }, "code")).goesOn, true);
+  // Code is admitted, or not: without a seat, it is not marked, and the leg is the caller's to end.
+  const refused = await decideNode(store, { ...task, stage: "code", until }, async () => false);
+  assert.ok(!refused.works);
+  const code = await decideNode(store, { ...task, stage: "code", until }, async () => true);
+  assert.ok(code.works && !code.first);
+  const [claim] = await claimsOf(store, "o/r", now);
+  assert.equal(claim?.expiresAt.getTime(), until.getTime(), "the claim lasts for the node");
+  assert.deepEqual(claim?.leg?.nodes, {
+    plan: "idle",
+    route: "finished",
+    web: "idle",
+    code: "working",
+  });
+  assert.equal((await finishNode(store, { ...task, stage: "code" }, "web")).goesOn, false);
+  assert.equal((await finishNode(store, { ...task, stage: "code" }, undefined)).goesOn, false);
+  // Another run's claim is left alone.
+  const other = await decideNode(store, { ...task, workflowRun: "21", stage: "review", until });
+  assert.ok(!other.works && other.why === "other-run");
 });

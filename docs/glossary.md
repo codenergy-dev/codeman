@@ -20,6 +20,10 @@ What `select` makes a workflow run do for a task: `plan`, `route`, `implement` (
 
 The token that manages a pod's gateway, on `/usage` and the `/admin/` routes: an HMAC of the [GPU account's](#gpu-account) key and the pod's nonce. Only the [key jobs](#key-jobs) can derive it; the pod keeps only its hash. See [the admin token](inference/self-hosted.md#the-admin-token).
 
+### Admission
+
+What serves a node's agent run: the first node of a [leg](#leg) is admitted by `select` with its [batches](#batch); a later node, by its own `start`, with the same rules, alone. A node no seat admits stops the leg. See [admission](tasks/pipeline.md#admission).
+
 ### Agent run
 
 One stage of one task: one agent, run by the harness in the task's `agent` job, with its own task key or run token. See [stages](tasks/stages.md).
@@ -78,7 +82,7 @@ The name the platform interface gives a pull request, so that other platforms ca
 
 ### Claim
 
-A task that a [workflow run](#workflow-run) works on, from its `select` to its `release-pod` job, in Codeman's store: no other run's `select` picks it meanwhile. It expires after the task's agent job's timeout plus an hour. See [claims](runs/runs-and-jobs.md#claims).
+A task that a [workflow run](#workflow-run) works on, from its `select` to the end of its [leg](#leg), in Codeman's store: no other run's `select` picks it meanwhile. It records the node due next and what each node of the run decided. It expires after the task's agent job's timeout plus an hour, which each node that works pushes on. See [claims](runs/runs-and-jobs.md#claims).
 
 ### Codeman's commit
 
@@ -178,7 +182,7 @@ The kinds of host a pod may run on, by preference, with the `hosts` setting: `se
 
 ### Idle node
 
-A [node](#node) that does not work in a run: it runs only its `start` job, gives `idle` as its status and its recorded result. See [idle nodes](tasks/pipeline.md#idle-nodes).
+A [node](#node) that does not work in a run: it runs only its `start` job, gives `idle` as its status and its recorded result. See [several stages per run](tasks/pipeline.md#several-stages-per-run).
 
 ### Inference provider
 
@@ -226,7 +230,7 @@ The ledger's document of one agent run, with its status, limit and cost. Its ID 
 
 ### Leg
 
-The nodes a trigger starts: its [entry](#entry) node, then the nodes after it in the pipeline, less the routed nodes the route did not choose. See [entries](tasks/pipeline.md#entries).
+The nodes a trigger starts: its [entry](#entry) node, then the nodes after it in the pipeline, less the routed nodes the route did not choose. A run goes through it, one node after another, until a node stops the flow. See [entries](tasks/pipeline.md#entries).
 
 ## M
 

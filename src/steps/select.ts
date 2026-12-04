@@ -1,14 +1,14 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { TEMPLATE_VERSION } from "../action.ts";
-import { type FormedBatch, keySeats, type Skipped, type Waiting } from "../batches.ts";
+import { readSeats } from "../admission.ts";
+import type { FormedBatch, Skipped, Waiting } from "../batches.ts";
 import { type Dispatch, exchange, handshake, type OwnTask, type Started } from "../board.ts";
 import { reservationMs } from "../budget.ts";
 import { endClaim } from "../claims.ts";
 import { descriptionCommands } from "../commands.ts";
 import { type Messages, messages, taskLanguage } from "../i18n/index.ts";
 import { inferenceChoice } from "../inference/index.ts";
-import { PodRegistry } from "../inference/registry.ts";
 import {
   type Flow,
   legOf,
@@ -399,6 +399,18 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     const newRequests = choice.action === "implement" ? resumeRequests(sources) : [];
     // The node the task resumes at, in the pipeline: a trigger's entry, or where it stopped.
     const resume = resumePoint(flow, choice.action, task.labels, record, newRequests);
+    // Recording answers and accepting workflows are no nodes: the task goes on in the same run at
+    // the node their outcome resumes it at, when `settle` gets the outcome predicted here.
+    const then =
+      record && !resume
+        ? afterSettle(
+            flow,
+            choice.action,
+            task.labels,
+            record,
+            commandsAfter(maintainerComments, record.processedCommentId),
+          )
+        : undefined;
     const node = resume?.node;
     const action: Action =
       node === "plan" ? "plan" : node === "route" ? "route" : node ? "implement" : choice.action;
@@ -428,8 +440,9 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       action,
       stage,
       agentStage,
-      leg: resume?.leg ?? [],
-      trigger: resume?.trigger,
+      leg: resume?.leg ?? then?.leg ?? [],
+      trigger: resume?.trigger ?? then?.trigger,
+      goesOn: then,
       description,
       own: settled.own,
       rejected: settled.rejected,
@@ -482,19 +495,14 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
   // The free seats of each key: what its `concurrency` allows, less its busy instances (decision
   // 5 of the plan for limiting concurrent instances of a profile). Pods are the pool's; runs on
   // other providers, the organization's.
-  const pods = await new PodRegistry(store, pool.id).instances();
-  const open = await ledger.openRuns(
-    own.flatMap((task) => task.offers.filter((offer) => !offer.pod).map((offer) => offer.key)),
-    runtime,
-  );
-  // A key whose provider had no room lately takes only its live pods' seats (decision 4 of the plan
-  // for falling back to the next profile). With `warm-pods: first`, the default, a later profile's
-  // live pod with a free seat comes before a new pod of an earlier one (decision 2 of the plan for
-  // keeping pods only for runs that will use them).
+  // The same reads as a later node's admission (`admission.ts`).
   const warmPods = shared.value["warm-pods"] ?? "first";
-  const { seats, unavailable, warm } = keySeats(pods, now, {
-    open,
-    warmFirst: warmPods === "first",
+  const { pods, seats, unavailable, warm } = await readSeats(store, ledger, {
+    pool,
+    offers: own.flatMap((task) => task.offers),
+    warmPods,
+    now,
+    log: runtime,
   });
   /**
    * Until when the run claims a task: the agent job's timeout and an hour, as the run's reservation
@@ -524,6 +532,16 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     others: withoutAgent.map((work) => work.task.number),
     wanted: candidates.flatMap((candidate) => (candidate.pending ? [candidate.number] : [])),
     claimUntil,
+    leg: (number) => {
+      const work = ready.find((one) => one.task.number === number);
+      if (work?.agentStage) {
+        return { first: work.agentStage, next: work.agentStage, settle: false, nodes: {} };
+      }
+      // After `settle`, the node is admitted on demand: none is the first.
+      return work?.goesOn
+        ? { first: "", next: work.goesOn.node, settle: true, nodes: {} }
+        : undefined;
+    },
     seats,
     unavailable,
     ...(warm ? { warm } : {}),
@@ -668,6 +686,9 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       settled,
       statusCommentId: talk.status?.id ?? null,
       runUrl: runtime.run.url,
+      // What a later node of the run admits itself with (decision 1 of the plan to run several
+      // stages per run).
+      admission: { own, inherited, pool, warmPods },
     };
 
     const needsAgent = action === "plan" || action === "route" || action === "implement";
@@ -705,6 +726,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     return {
       number: task.number,
       action,
+      goesOn: work.goesOn,
       needsAgent,
       stage: work.agentStage ?? "",
       baseSha,
@@ -855,10 +877,32 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
   const outputs = picked.map((one) => taskOutputs(one, runOf(one), pool, warmPods, commit));
   // The pipeline runs each task a node works on, a leg of the run's matrix each; select.yml's
   // settle job records answers and accepts workflows, which are not nodes.
-  runtime.output("tasks", JSON.stringify(outputs.filter((_, index) => picked[index]?.needsAgent)));
+  const settling = (one: Picked | undefined) =>
+    one?.action === "record" || one?.action === "accept";
+  runtime.output(
+    "tasks",
+    JSON.stringify(
+      outputs.flatMap((entry, index) => {
+        const one = picked[index];
+        if (one?.needsAgent) return [entry];
+        // A task `settle` works on first goes on in the pipeline at the node its outcome resumes
+        // it at, which its `start` admits, as a later node of a leg.
+        return one?.goesOn
+          ? [{ ...entry, action: actionOf(one.goesOn.node), node: one.goesOn.node }]
+          : [];
+      }),
+    ),
+  );
   runtime.output(
     "settle",
-    JSON.stringify(outputs.filter((_, index) => !picked[index]?.needsAgent)),
+    JSON.stringify(
+      outputs.flatMap((entry, index) => {
+        const one = picked[index];
+        if (!settling(one)) return [];
+        // The node it goes on at, when `settle`'s outcome lets it: `settle` then keeps its claim.
+        return [one?.goesOn ? { ...entry, node: one.goesOn.node } : entry];
+      }),
+    ),
   );
   // The first task's, as one output each, and its context as `task.json`, for workflow files
   // from before parallel tasks.
@@ -909,6 +953,8 @@ interface Work {
   agentStage: Stage | undefined;
   /** Its node and the nodes after it in its leg. */
   leg: Stage[];
+  /** For answers to record or workflows to accept: where the task goes on after `settle`. */
+  goesOn: ResumePoint | undefined;
   /** The trigger that starts its leg in this run, if one does. */
   trigger: Trigger | undefined;
   description: ReturnType<typeof descriptionCommands>;
@@ -942,6 +988,8 @@ function handled(work: Work): Handled {
 interface Picked {
   number: number;
   action: TaskContext["action"];
+  /** For `record` and `accept`: the node the task goes on at after `settle`, if any. */
+  goesOn: ResumePoint | undefined;
   needsAgent: boolean;
   /** Its stage: `plan`, `route` or a routed stage; empty without an agent. */
   stage: string;
@@ -1086,6 +1134,53 @@ export function resumePoint(
         }
       : {}),
   };
+}
+
+/** The action of a run of a node. */
+function actionOf(node: Stage): Action {
+  return node === "plan" ? "plan" : node === "route" ? "route" : "implement";
+}
+
+/**
+ * Where a task goes on after `settle`, as `apply` will leave it (docs/tasks/pipeline.md):
+ * - recorded answers that leave no decision pending start the `decisions` leg;
+ * - workflows accepted for a task blocked at a node resume it there.
+ * Undefined when the task waits: for more answers, or for the accepted workflows' runs.
+ */
+export function afterSettle(
+  flow: Flow,
+  action: Action,
+  labels: readonly string[],
+  record: TaskRecord,
+  comments: readonly CommandSource[],
+): ResumePoint | undefined {
+  if (action === "record") {
+    if (pendingDecisions(applyCommands(record, comments).record).length > 0) return undefined;
+    const leg = legOf(flow, "decisions");
+    const [node] = leg;
+    if (!node) return undefined;
+    return {
+      node,
+      leg,
+      trigger: "decisions",
+      ...(node === "route" ? { route: { trigger: "decisions", fallback: "design" } } : {}),
+    };
+  }
+  const stopped = record.next?.[0];
+  if (
+    action === "accept" &&
+    fromStateOf(labels) === "blocked" &&
+    stopped &&
+    flow.order.includes(stopped)
+  ) {
+    const leg = record.next?.filter((stage) => flow.order.includes(stage)) ?? [];
+    return {
+      node: stopped,
+      leg,
+      ...(stopped === "route" ? { route: { trigger: "continue", fallback: "design" } } : {}),
+    };
+  }
+  return undefined;
 }
 
 /** The leg from a node of the pipeline. */

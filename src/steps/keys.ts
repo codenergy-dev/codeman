@@ -11,7 +11,7 @@ import {
   taskTotal,
   usd,
 } from "../budget.ts";
-import { endClaim } from "../claims.ts";
+import { endClaim, finishNode } from "../claims.ts";
 import { encrypt } from "../crypto.ts";
 import {
   choicePool,
@@ -345,6 +345,38 @@ async function openRouterCosts(
 export async function release(services: Services): Promise<void> {
   const { runtime } = services;
   const task = positiveNumber(runtime, "task");
+  // A node's leg goes on in this run when the task goes on and the node due next has not decided
+  // yet (decision 4 of the plan to run several stages per run): the claim stays, and the pod stays
+  // kept for it; the last node of the leg ends them.
+  const stage = runtime.input("stage");
+  const next = runtime.input("next");
+  if (stage !== "" && runtime.input("continues") === "true") {
+    const repository = repositoryName(runtime.repository);
+    const finished = await finishNode(
+      services.store(),
+      { repository, number: task, workflowRun: runtime.run.id, stage },
+      next || undefined,
+    );
+    if (finished.goesOn) {
+      runtime.info(`#${task}'s leg goes on in this run, at its ${next} node; the claim stays.`);
+      runtime.output("goes-on", "true");
+      runtime.output("handed-over", "false");
+      runtime.output("wanted", "false");
+      return;
+    }
+  }
+  // After `settle`, the task goes on at the node `select` predicted when its outcome lets it: the
+  // claim's leg already names that node.
+  if (runtime.input("expected") !== "" && runtime.input("continues") === "true") {
+    runtime.info(
+      `#${task} goes on in this run, at its ${runtime.input("expected")} node; the claim stays.`,
+    );
+    runtime.output("goes-on", "true");
+    runtime.output("handed-over", "false");
+    runtime.output("wanted", "false");
+    return;
+  }
+  runtime.output("goes-on", "false");
   let failure: unknown;
   let handedOver = false;
   try {

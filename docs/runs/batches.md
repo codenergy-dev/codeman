@@ -100,6 +100,23 @@ sequenceDiagram
   Note over DB: after 30 minutes, tasks still reserved return to the board
 ```
 
+### A later node of a run
+
+A task's run goes through several nodes of its pipeline ([several stages per run](../tasks/pipeline.md#several-stages-per-run)). `select` admits the first node with its batches; a node due later is admitted by its own `start`, alone, with the same rules and the same reads of seats ([`src/admission.ts`](../../src/admission.ts)):
+
+- an offer of a count of 1 takes a free seat of its key: a live pod's, or one its `concurrency` allows;
+- an offer of a larger count takes only a free seat of a live pod of its key: a task arriving mid-run never forms a batch alone;
+- the offers are tried in the profiles' order, and `warm-pods: first` holds as for a batch.
+
+Its log names each profile it passed over and why, as `select`'s lines do:
+
+```text
+#12's code node skipped profile `coder` at 1 task(s): its 1 instance(s) are busy (`concurrency`).
+#12's leg stops before its code node, which no seat admits now; the next run resumes it there.
+```
+
+When no offer has a seat, the task goes back on the board, with the pod offers of that stage, and the next run's `select` forms its batch, or makes it wait in view.
+
 ## Reservations
 
 - A reservation belongs to the repository, not to the dispatched run: whichever `select` of that repository comes first honors it.

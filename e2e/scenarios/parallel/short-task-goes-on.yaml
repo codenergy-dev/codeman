@@ -2,9 +2,9 @@
 # does (docs/runs/runs-and-jobs.md, "The next run"; the plan to start a task's next run when it
 # finishes). One run takes two tasks, as `pair`'s count allows: i1's plan is short and has no
 # decisions, i2's takes minutes. i1's release-pod ends its claim and its next-run starts a run at
-# once, which routes i1 while i2 still plans; that run's select leaves i2 to the run that claims
-# it. i1 goes on to done, one run per stage, and i2 waits for its decision: the scripted model
-# has one round per stage, so a task picked twice would fail the scenario.
+# once, which takes i1 through route, code and review while i2 still plans; that run's select
+# leaves i2 to the run that claims it. i1 is done, and i2 waits for its decision: the scripted
+# model has one round per stage, so a task picked twice would fail the scenario.
 name: A short task's next run starts while a longer task of the same run still works, and no task is picked twice
 tags: [parallel, openrouter, claims]
 runner: simulator
@@ -64,9 +64,10 @@ actions:
   - parallel:
       # The last labeled issue's run takes both; then, once it ended, the chain of what is left.
       - - run: { event: issues.labeled, max-runs: 10 }
-      # i1's next run routes it, and that run closes, while i2's first run is still open. `run`
-      # starts its chain only once all its runs ended, so this list starts i1's next run as GitHub
-      # does, once i1's next-run dispatched it; `run`'s chain then goes on from the dispatches after.
+      # i1's next run takes it to done, and that run closes, while i2's first run is still open.
+      # `run` starts its chain only once all its runs ended, so this list starts i1's next run as
+      # GitHub does, once i1's next-run dispatched it; `run`'s chain then goes on from the
+      # dispatches after.
       - - wait:
             timeout: 5m
             until: { fakes: { github: { dispatches: { count: { at-least: 1 } } } } }
@@ -74,7 +75,7 @@ actions:
             max-runs: 2
             until:
               issue: i1
-              labels: [codeman:coding]
+              labels: [codeman:done]
               comments: [{ kind: run, contains: Next stages chosen }]
         - expect:
             issue: i2
@@ -82,7 +83,8 @@ actions:
             store:
               - { collection: organizations/acme/runs, where: { repository: acme/app, task: 2, stage: plan, status: open }, count: 1 }
               - { collection: organizations/acme/runs, where: { repository: acme/app, task: 1, stage: route, status: closed }, count: 1 }
-              # Each task's run holds its claim; i1's routing run's ended with it.
+              - { collection: organizations/acme/runs, where: { repository: acme/app, task: 1, stage: review, status: closed }, count: 1 }
+              # Each task's run holds its claim; i1's ended with its leg, at review.
               - { collection: organizations/acme/claims, where: { repository: acme/app, number: 2 }, count: 1 }
   - expect: { issue: i1, labels: [codeman:done], commits: { files: [src/health.ts] } }
   - expect: { issue: i2, labels: [codeman:awaiting-decision], comments: [{ kind: decisions, contains: Where does the version come from? }] }

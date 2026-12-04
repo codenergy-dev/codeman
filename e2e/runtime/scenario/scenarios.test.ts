@@ -34,3 +34,15 @@ test("profiles/expired-seats-left-out seeds a pod of warm's batch key, as select
   assert.ok(seed?.kind === "seed");
   assert.equal((seed.data as { key?: unknown }).key, warm);
 });
+
+test("pipeline/leg-stops-at-busy-profile seeds an open run of coder's batch key, as select computes it", () => {
+  const scenario = loadScenario(join(SCENARIOS_ROOT, "pipeline/leg-stops-at-busy-profile.yaml"));
+  const layer = parseSettings(scenario.world.organizations[0]?.settings ?? "", SHARED_SETTINGS);
+  assert.ok(layer.ok);
+  const counts = servedCounts([{}, {}, {}, layer.value], "code");
+  assert.ok(counts.ok);
+  const coder = counts.value.find((count) => count.profile === "coder")?.key;
+  const seed = scenario.actions.find((action) => action.kind === "seed");
+  assert.ok(seed?.kind === "seed");
+  assert.equal((seed.data as { key?: unknown }).key, coder);
+});

@@ -172,10 +172,29 @@ test("the run calls the pipeline per task with select's task as JSON, whose node
   const runtime = new FakeRuntime({ inputs: { workdir } });
   await selectStep(fakeServices(platform, runtime));
   const [first] = JSON.parse(runtime.outputs.tasks ?? "") as Record<string, string>[];
+  // The run's fields, which a node's start passes on when select admitted it, or computes.
+  const run = [
+    "base-sha",
+    "task-budget",
+    "monthly-budget",
+    "organization-monthly-budget",
+    "inference",
+    "agent-job-minutes",
+    "ledger-run",
+  ];
   assert.deepEqual(
     Object.keys(first ?? {}).sort(),
-    [...taskFields(task), "title", "action", "stage", "needs-agent"].sort(),
+    [...taskFields(task), ...run, "title", "action", "stage", "needs-agent", "node"].sort(),
   );
+  // stage.yml's jobs read them from start's outputs, never from the task.
+  for (const name of run) {
+    assert.ok(!taskFields(task).includes(name), name);
+    assert.equal(
+      entries(task, ["jobs", "start", "outputs"]).get(name),
+      `\${{ steps.codeman.outputs.${name} }}`,
+      name,
+    );
+  }
   assert.equal(first?.node, "plan");
   assert.equal(first?.number, "1");
   assert.equal(first?.title, "Add a cache");
@@ -215,11 +234,11 @@ test("select calls Codeman's select.yml with the App's key only, whose outputs g
 test("the agent job's timeout comes from the settings, and open-key reserves past it", () => {
   assert.equal(
     entries(task, ["jobs", "agent"]).get("timeout-minutes"),
-    `\${{ fromJSON(fromJSON(inputs.task).agent-job-minutes) }}`,
+    `\${{ fromJSON(needs.start.outputs.agent-job-minutes) }}`,
   );
   assert.equal(
     stepInput(task, "open-key", "agent-job-minutes"),
-    `\${{ fromJSON(inputs.task).agent-job-minutes }}`,
+    `\${{ needs.start.outputs.agent-job-minutes }}`,
   );
   // The agent's time is a setting the agent step reads from the task, not an input.
   assert.equal(stepInput(task, "agent", "agent-minutes"), undefined);
@@ -237,7 +256,8 @@ test("each job keeps the secrets it had before parallel tasks, and the agent job
   }
 
   const expected: Record<string, string[]> = {
-    start: [],
+    // Its App token reads the task, and sets a later node's state label.
+    start: ["CODEMAN_GITHUB_APP_PRIVATE_KEY"],
     "open-key": [
       "CODEMAN_KEY_ENCRYPTION_SECRET",
       "CODEMAN_OPENROUTER_MANAGEMENT_KEY",
@@ -333,13 +353,14 @@ test("only the jobs that use Codeman's store get an OIDC token and the backend's
   const using: [string, string][] = [
     [select, "select"],
     [select, "settle"],
+    [task, "start"],
     [task, "open-key"],
     [task, "close-key"],
     [task, "release-pod"],
   ];
   for (const [text, job] of using) {
-    // settle also starts the next run.
-    const extra = job === "settle" ? [["actions", "write"] as const] : [];
+    // settle and start also start the next run.
+    const extra = job === "settle" || job === "start" ? [["actions", "write"] as const] : [];
     assert.deepEqual(
       entries(text, ["jobs", job, "permissions"]),
       new Map([...oidc, ...extra]),
@@ -350,7 +371,7 @@ test("only the jobs that use Codeman's store get an OIDC token and the backend's
       assert.ok(lines.includes(`          ${name}: ${value}`), `${job} passes ${name}`);
     }
   }
-  for (const job of ["start", "agent", "apply"]) {
+  for (const job of ["agent", "apply"]) {
     assert.ok(!block(task, ["jobs", job]).join("\n").includes("id-token"), job);
     assert.deepEqual(settingsOf(task, job), new Map(), job);
   }
@@ -362,7 +383,7 @@ test("only the jobs that use Codeman's store get an OIDC token and the backend's
   for (const job of ["open-key", "close-key", "release-pod"]) {
     assert.ok(
       block(task, ["jobs", job]).includes(
-        `          ledger-run: \${{ fromJSON(inputs.task).ledger-run }}`,
+        `          ledger-run: \${{ needs.start.outputs.ledger-run }}`,
       ),
     );
   }
@@ -421,7 +442,7 @@ test("each task's jobs read its own context and result, end its claim, and start
   assert.equal(next.get("needs"), "[apply, release-pod]");
   assert.equal(
     next.get("if"),
-    "always() && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true' || needs.release-pod.outputs.handed-over == 'true')",
+    "always() && needs.release-pod.outputs.goes-on != 'true' && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true' || needs.release-pod.outputs.handed-over == 'true')",
   );
   assert.deepEqual(
     entries(task, ["jobs", "next-run", "permissions"]),
@@ -579,6 +600,7 @@ const CHECKOUT = [
 const CODEMAN_JOBS: [string, string, string][] = [
   ["select.yml", "select", select],
   ["select.yml", "settle", select],
+  ["stage.yml", "start", task],
   ["stage.yml", "open-key", task],
   ["stage.yml", "agent", task],
   ["stage.yml", "close-key", task],
@@ -625,7 +647,7 @@ test("each job runs Codeman from a checkout of its own workflow's commit, checke
 test("no other job runs Codeman, and the templates pin Codeman's workflows by one placeholder", () => {
   for (const [text, jobs] of [
     [select, ["forward-review", "dispatch"]],
-    [task, ["start", "next-run"]],
+    [task, ["next-run"]],
   ] as const) {
     for (const job of jobs)
       assert.ok(!block(text, ["jobs", job]).join("\n").includes("codeman/action"), job);
@@ -696,7 +718,7 @@ test("checking Codeman out changes no job's permissions", () => {
     [select, "select", '[["id-token","write"]]'],
     [select, "settle", '[["id-token","write"],["actions","write"]]'],
     [select, "dispatch", "{}"],
-    [task, "start", "{}"],
+    [task, "start", '[["id-token","write"],["actions","write"]]'],
     [task, "open-key", '[["id-token","write"]]'],
     [
       task,
@@ -741,13 +763,33 @@ test("the agent job checks its runner, then runs the repository's setup action f
   assert.match(readFileSync("action.yml", "utf8"), /^ {2}setup-action:$/m);
 });
 
-test("each node's start job decides whether it works, with no token, and the others need it", () => {
-  const start = block(task, ["jobs", "start"]).join("\n");
-  assert.equal(entries(task, ["jobs", "start"]).get("permissions"), "{}");
-  assert.ok(!/secrets\.|actions\/checkout|codeman\/action/.test(start));
-  assert.match(start, /NODE: \$\{\{ fromJSON\(inputs\.task\)\.node \}\}/);
-  assert.match(start, /STAGE: \$\{\{ inputs\.stage \}\}/);
-  assert.ok(!/run: [^\n]*\$\{\{/.test(start), "values reach the shell through the environment");
+test("each node's start job decides whether it works, and the others need it", () => {
+  const steps = stepsOf(task, "start").map((step) => step.join("\n"));
+  const index = (text: string) => steps.findIndex((step) => step.includes(text));
+  // It downloads select's context, runs Codeman's start, uploads the node's own context, and
+  // starts the next run when its admission stopped the leg.
+  const run = index("step: start");
+  const upload = index("name: codeman-node-");
+  const next = index("gh workflow run codeman.yml");
+  assert.ok(index("name: codeman-task") < run && run < upload && upload < next);
+  assert.match(steps[run] ?? "", /stage: \$\{\{ inputs\.stage \}\}/);
+  assert.match(steps[run] ?? "", /task-entry: \$\{\{ inputs\.task \}\}/);
+  assert.match(steps[upload] ?? "", /if: steps\.codeman\.outputs\.works == 'true'/);
+  assert.match(steps[next] ?? "", /if: steps\.codeman\.outputs\.chain == 'true'/);
+  assert.ok(!/run: [^\n]*\$\{\{/.test(steps[next] ?? ""));
+  // Its App token reads the task and sets a label; it writes nothing else on GitHub.
+  const token = steps[index("id: app-token")] ?? "";
+  assert.deepEqual(
+    [...token.matchAll(/permission-([a-z-]+): (\w+)/g)].map((match) => `${match[1]}=${match[2]}`),
+    ["contents=read", "issues=write", "pull-requests=read"],
+  );
+  // The agent and apply read the node's own context; the result is the node's.
+  for (const job of ["agent", "apply"]) {
+    assert.match(
+      block(task, ["jobs", job]).join("\n"),
+      /name: codeman-node-\$\{\{ fromJSON\(inputs\.task\)\.number \}\}-\$\{\{ inputs\.stage \}\}/,
+    );
+  }
   assert.equal(entries(task, ["jobs", "open-key"]).get("needs"), "start");
   assert.equal(
     entries(task, ["jobs", "open-key"]).get("if"),
@@ -791,7 +833,7 @@ test("select.yml settles answers and accepts before the pipeline, then ends the 
   assert.match(steps[release] ?? "", /if: always\(\)/);
   assert.match(
     steps[next] ?? "",
-    /if: always\(\) && \(steps\.codeman\.outputs\.chain == 'true' \|\| steps\.release\.outputs\.wanted == 'true'\)/,
+    /if: always\(\) && steps\.release\.outputs\.goes-on != 'true' && \(steps\.codeman\.outputs\.chain == 'true' \|\| steps\.release\.outputs\.wanted == 'true'\)/,
   );
   assert.ok(!/run: [^\n]*\$\{\{/.test(steps[next] ?? ""));
 });

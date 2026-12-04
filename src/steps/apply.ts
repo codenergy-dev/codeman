@@ -1266,6 +1266,8 @@ async function finish(
   },
 ): Promise<void> {
   io.runtime.output("continues", String(goesOn(state)));
+  // The node due next in the task's leg, which `release-pod` lets work in this run.
+  io.runtime.output("next", (view.record ?? task.record)?.next?.[0] ?? "");
   // The node's outputs, for the pipeline's jobs after it: its status, or `waiting` for a run that
   // tries again later, and what it recorded.
   const node = nodeOf(task);
@@ -1423,7 +1425,10 @@ function runCosts(
 ): { run?: number | undefined; task?: number | undefined } {
   const { taskSpent: before, runCost, taskCosts: costs, taskTotal } = io.jobs;
   const id = io.runtime.runIdOf(task.runUrl);
-  const run = (id === undefined ? undefined : costs?.[id]) ?? runCost;
+  // The ledger sums a workflow run's agent runs: after an earlier node of the same run, this
+  // node's own cost is close-key's.
+  const shared = task.record?.spending?.rows.some((row) => row.runUrl === task.runUrl);
+  const run = (id === undefined || shared ? undefined : costs?.[id]) ?? runCost;
   if (taskTotal !== undefined) return { run, task: taskTotal };
   if (before === undefined) return { run, task: task.record?.spent };
   return { run, task: before + (run ?? 0) };

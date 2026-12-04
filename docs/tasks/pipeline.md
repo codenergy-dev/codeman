@@ -51,7 +51,7 @@ A job of the repository's own reads them as `${{ needs.code.outputs.status }}`. 
 
 `stage.yml` holds the jobs of one stage: `start`, then `open-key`, `agent`, `close-key`, `apply`, `release-pod` and `next-run` ([jobs](../runs/runs-and-jobs.md#jobs)).
 
-- `start` decides whether the node works in this run, and every other job needs it. It holds no secret and no token.
+- `start` decides whether the node works in this run, and admits a later node of the run; every other job needs it. It holds an OIDC token for Codeman's store, an App token that reads the task and sets the node's label, and `actions: write` to start the next run when its admission stops the leg. It runs no LLM and none of the repository's code.
 - `start` always runs, even for an idle node. A node whose jobs are all skipped may show as skipped, and skip the nodes after it; that is not verified on GitHub, so Codeman does not rely on it.
 
 ## Entries
@@ -76,25 +76,51 @@ For each task it picks, `select` sets the node the task resumes at:
 2. Otherwise the task resumes where its [record](../glossary.md#task-record) says it stopped: a node that ended `partial`, `blocked`, out of time or budget, or awaiting workflows, or the next node of its leg.
 3. A task with nothing next, as when it is done, or was blocked before any leg, resumes at the `decisions` entry on `/codeman continue`.
 
-Recording answers and accepting workflows are not nodes: they run in `select.yml`'s `settle` job, and the task resumes in the next run ([runs and jobs](../runs/runs-and-jobs.md#jobs)).
+Recording answers and accepting workflows are not nodes: they run in `select.yml`'s `settle` job ([runs and jobs](../runs/runs-and-jobs.md#jobs)), and the task goes on at its resume point in the same run when their outcome allows it.
 
-### Idle nodes
+<a id="idle-nodes"></a>
 
-In this version, one node works per run: the resume point. Every other node is idle.
+### Several stages per run
 
-- An idle node runs its `start` job only, which passes green.
-- Its `status` is `idle`, and its `result` is the one its record holds.
-- The node that worked ends the task's [claim](../runs/runs-and-jobs.md#claims), and starts the next run when the task moved. That run resumes the task at its next node.
+A run goes through the task's leg from the resume point, one node after another, until a node stops the flow. Each node's `start` decides, in a transaction on the task's [claim](../runs/runs-and-jobs.md#claims):
 
-### How a leg goes on
+1. The node due next works. `select` admitted the first node of the leg with its batches; a later node is [admitted](#admission) by its own `start`, when it is due.
+2. Every other node is idle: one before the resume point, a routed node the route did not choose, one after a node that stopped the flow, and a node of a parallel branch that is not due when GitHub starts it. Nodes of a run work one at a time, so two agents never commit to the task branch at once.
+3. When a node finishes and the task goes on to the node due next, its `release-pod` keeps the claim, and the pod it kept; that node works next, in the same run.
+4. Otherwise the leg ends: the node's `release-pod` ends the claim, releases a kept pod, and starts the next run when the task moved. The leg ends after a gate, `blocked`, `partial`, review's `changes` or done, and when the node due next already decided idle in this run, such as a back-edge to a node before it.
 
-| A node ends with | The task resumes at |
+```mermaid
+sequenceDiagram
+  participant S as select
+  participant R as route
+  participant C as code
+  participant V as review
+  S->>R: claims the task, admits route: due next
+  R->>R: works, chooses code and review
+  R->>C: release-pod: code is due, the claim stays
+  C->>C: start admits it, then it works
+  C->>V: release-pod: review is due
+  V->>V: start admits it, then it works, and passes
+  V->>V: release-pod ends the claim, starts the next run
+```
+
+- An idle node runs its `start` job only, which passes green. Its `status` is `idle`, and its `result` is the one its record holds.
+- Recording answers and accepting workflows run in `select.yml`'s `settle` job. When its outcome lets the task go on, as `select` predicted (every decision answered, or workflows accepted for a task blocked at a node), the task goes on at that node in the same run: the node's `start` admits it. Otherwise `settle` ends the claim and starts the next run.
+- Each node that starts working pushes the claim's expiry to its own start, plus the longest agent job and an hour.
+
+### Admission
+
+A later node is admitted on demand, by its `start`, with the rules `select` forms [batches](../runs/batches.md) by: the offers of its stage in the profiles' order, fallback, `warm-pods`, free seats from live pods, the pods `concurrency` still allows and open runs, and providers set aside.
+
+| The node's stage is served by | It is admitted when |
 | --- | --- |
-| `done` or `skipped` | The next node of its leg. The route keeps only the [routed](../glossary.md#routed-stage) nodes it chose. |
-| `partial`, out of time or budget, `blocked`, `awaiting-workflow` | The same node. |
-| `decisions` | The `decisions` entry, once they are answered. The plan always ends here, with decisions or none. |
-| `changes`, from review | The `changes` entry: a back-edge, taken in the next run. |
-| `done`, from review | Nothing: the task is done. |
+| A profile, or the top level, at a count of 1 | Its key has a free seat: a live pod's, or one its `concurrency` allows |
+| A profile at larger counts only, such as `min-tasks: 2` | A live pod of its key has a free seat: a task arriving mid-run joins one, and never forms a batch alone |
+
+- When the first offer has no seat, the next one is tried, as `select` falls back. With `warm-pods: first`, an offer that needs a new pod gives way to a later profile's live pod.
+- `open-key` then uses that seat, as it uses `select`'s batch.
+- When no offer has a seat, the leg stops before the node. Its `start` logs why, as `select`'s lines for a profile it skipped do; puts the task back on the pool's [board](../runs/batches.md#the-board) when a pod could serve it; ends the claim; and starts the next run, whose `select` resumes the task at that node, or makes it wait in view.
+- Pre-warming the next node's pod while the previous one works is not done: it is a suggested improvement.
 
 ## What Codeman enforces, and what it teaches
 

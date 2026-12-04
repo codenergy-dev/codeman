@@ -6,7 +6,14 @@ import {
   type Waiting,
 } from "./batches.ts";
 import { MAX_RESERVATION_MS } from "./budget.ts";
-import { type Claim, claimFields, claimPath, claimsOf, readClaims } from "./claims.ts";
+import {
+  type Claim,
+  type ClaimLeg,
+  claimFields,
+  claimPath,
+  claimsOf,
+  readClaims,
+} from "./claims.ts";
 import { agreement, type Declaration, type Pool } from "./pool.ts";
 import { MAX_TASKS } from "./settings.ts";
 import { LAYOUT } from "./store/layout.ts";
@@ -178,6 +185,8 @@ export function exchange(
     wanted?: readonly number[];
     /** Until when the run claims a task it starts; `MAX_RESERVATION_MS` from now by default. */
     claimUntil?: (number: number, started?: Started) => Date;
+    /** The leg through its pipeline that the run starts a task on, kept in its claim. */
+    leg?: (number: number) => ClaimLeg | undefined;
     /** The free seats of an offer's key, before any batch forms; unlimited without it. */
     seats?: (offer: Offer) => number;
     /** Until when an offer's provider has no room for a new pod. */
@@ -388,6 +397,7 @@ export function exchange(
             claimedAt: now,
             expiresAt: claimUntil(number, started),
             wanted: false,
+            leg: input.leg?.(number),
           }),
         });
       };

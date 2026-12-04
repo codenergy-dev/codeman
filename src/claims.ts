@@ -19,6 +19,25 @@ export interface Claim {
   expiresAt: Date;
   /** Another run's `select` skipped the task while it had new commands. */
   wanted: boolean;
+  /**
+   * The run's leg through the task's pipeline (docs/tasks/pipeline.md): the node due next, which
+   * `select` admitted when it is `first`; and what each node of the run decided. Absent for a
+   * task that only `settle` works on.
+   */
+  leg?: ClaimLeg | undefined;
+}
+
+/** What a node of the run decided: it works, it is idle, or it worked and finished. */
+export type NodeState = "working" | "idle" | "finished";
+
+export interface ClaimLeg {
+  /** The node due next; undefined once none is. */
+  next?: string | undefined;
+  /** The node `select` admitted, which needs no admission of its own. */
+  first: string;
+  /** `settle` works on the task first: the first node rebuilds its context after it. */
+  settle: boolean;
+  nodes: Record<string, NodeState>;
 }
 
 /** A task's claim: its organization's, named by its repository and number. */
@@ -36,12 +55,14 @@ export function claimFields(claim: Claim): Fields {
     claimedAt: claim.claimedAt,
     expiresAt: claim.expiresAt,
     wanted: claim.wanted,
+    // Text, as the board's offers: what the leg holds may grow.
+    ...(claim.leg ? { leg: JSON.stringify(claim.leg) } : {}),
   };
 }
 
 /** A claim as its document holds it; undefined when it is not one. */
 export function parseClaim(document: StoredDocument): Claim | undefined {
-  const { repository, number, workflowRun, attempt, claimedAt, expiresAt, wanted } =
+  const { repository, number, workflowRun, attempt, claimedAt, expiresAt, wanted, leg } =
     document.fields;
   if (typeof repository !== "string" || typeof number !== "number") return undefined;
   if (typeof workflowRun !== "string" || !(expiresAt instanceof Date)) return undefined;
@@ -53,7 +74,25 @@ export function parseClaim(document: StoredDocument): Claim | undefined {
     claimedAt: claimedAt instanceof Date ? claimedAt : expiresAt,
     expiresAt,
     wanted: wanted === true,
+    ...(typeof leg === "string" ? { leg: parseLeg(leg) } : {}),
   };
+}
+
+function parseLeg(text: string): ClaimLeg | undefined {
+  try {
+    const value = JSON.parse(text) as Partial<ClaimLeg>;
+    if (typeof value.first !== "string" || typeof value.nodes !== "object" || !value.nodes) {
+      return undefined;
+    }
+    return {
+      first: value.first,
+      settle: value.settle === true,
+      nodes: value.nodes,
+      ...(typeof value.next === "string" ? { next: value.next } : {}),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -110,5 +149,87 @@ export function endClaim(
     if (claim.workflowRun !== task.workflowRun) return { status: "other", claim };
     tx.write({ op: "delete", path, if: { version: document.version } });
     return { status: "ended", claim };
+  });
+}
+
+/** What a node's `start` found in the claim. */
+export type NodeDecision =
+  | { works: true; first: boolean; settle: boolean; claim: Claim }
+  | { works: false; why: "no-claim" | "other-run" | "not-due" | "decided"; claim?: Claim };
+
+/**
+ * A node's decision, in a transaction on the claim (decision 2 of the plan to run several stages
+ * per run): it works when the claim is `workflowRun`'s and the node is the one due next, which it
+ * has not decided yet; then it is marked working, and the claim lasts at least until `until`.
+ * Otherwise it is marked idle, when the claim is the run's. `admit` runs before the write, for a
+ * node other than the first: when it returns false, the node is idle and the claim is the caller's
+ * to end.
+ */
+export function decideNode(
+  store: Store,
+  task: { repository: string; number: number; workflowRun: string; stage: string; until: Date },
+  admit?: (claim: Claim) => Promise<boolean>,
+): Promise<NodeDecision> {
+  const path = claimPath(task.repository, task.number);
+  return store.transaction(async (tx) => {
+    const document = await tx.get(path);
+    const claim = document && parseClaim(document);
+    if (!document || !claim) return { works: false, why: "no-claim" };
+    if (claim.workflowRun !== task.workflowRun || !claim.leg) {
+      return { works: false, why: "other-run", claim };
+    }
+    const leg = claim.leg;
+    const mark = (state: NodeState, more: Partial<Claim> = {}) =>
+      tx.write({
+        op: "set",
+        path,
+        fields: claimFields({
+          ...claim,
+          ...more,
+          leg: { ...leg, nodes: { ...leg.nodes, [task.stage]: state } },
+        }),
+        if: { version: document.version },
+      });
+    if (leg.nodes[task.stage]) return { works: false, why: "decided", claim };
+    if (leg.next !== task.stage) {
+      mark("idle");
+      return { works: false, why: "not-due", claim };
+    }
+    const first = leg.first === task.stage;
+    if (!first && admit && !(await admit(claim))) return { works: false, why: "not-due", claim };
+    mark("working", { expiresAt: task.until > claim.expiresAt ? task.until : claim.expiresAt });
+    return { works: true, first, settle: leg.settle, claim };
+  });
+}
+
+/**
+ * A working node finished, in a transaction on the claim: it is marked finished, and the leg goes
+ * on when the task goes on and `next`, the node due now, has not decided yet in this run; then
+ * `next` is due, and the claim stays. Otherwise the claim is the caller's to end.
+ */
+export function finishNode(
+  store: Store,
+  task: { repository: string; number: number; workflowRun: string; stage: string },
+  next: string | undefined,
+): Promise<{ goesOn: boolean; claim?: Claim }> {
+  const path = claimPath(task.repository, task.number);
+  return store.transaction(async (tx) => {
+    const document = await tx.get(path);
+    const claim = document && parseClaim(document);
+    if (!document || !claim || claim.workflowRun !== task.workflowRun || !claim.leg) {
+      return { goesOn: false, ...(claim ? { claim } : {}) };
+    }
+    const nodes = { ...claim.leg.nodes, [task.stage]: "finished" as const };
+    const goesOn = next !== undefined && next !== task.stage && nodes[next] === undefined;
+    tx.write({
+      op: "set",
+      path,
+      fields: claimFields({
+        ...claim,
+        leg: { ...claim.leg, nodes, settle: false, ...(goesOn ? { next } : { next: undefined }) },
+      }),
+      if: { version: document.version },
+    });
+    return { goesOn, claim };
   });
 }

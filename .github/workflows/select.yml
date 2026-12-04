@@ -189,9 +189,10 @@ jobs:
           retention-days: 1
 
   # Records the maintainers' answers, or accepts the workflows they read, for each task select
-  # picked for it: they run no agent, so they are not nodes of the pipeline. Then ends the task's
-  # claim, and starts the next run, which resumes the task in its pipeline. No LLM, no checkout
-  # of the repository.
+  # picked for it: they run no agent, so they are not nodes of the pipeline. When the outcome is
+  # the one select predicted, the task goes on in this run's pipeline, at the node it resumes at;
+  # otherwise this job ends its claim and starts the next run. No LLM, no checkout of the
+  # repository.
   settle:
     name: "Settle #${{ matrix.task.number }} ${{ matrix.task.title }}"
     needs: select
@@ -275,13 +276,15 @@ jobs:
           template-version: ${{ inputs.template-version }}
           task: ${{ matrix.task.number }}
           continues: ${{ steps.codeman.outputs.continues }}
+          # The node select predicted the task goes on at, in the pipeline of this run.
+          expected: ${{ matrix.task.node }}
           inference: ${{ matrix.task.inference }}
           firebase-project: ${{ vars.CODEMAN_FIREBASE_PROJECT }}
           workload-identity-provider: ${{ vars.CODEMAN_WORKLOAD_IDENTITY_PROVIDER }}
           service-account: ${{ vars.CODEMAN_SERVICE_ACCOUNT }}
       # The next run resumes the task in its pipeline. No secrets.
       - name: Start the next run
-        if: always() && (steps.codeman.outputs.chain == 'true' || steps.release.outputs.wanted == 'true')
+        if: always() && steps.release.outputs.goes-on != 'true' && (steps.codeman.outputs.chain == 'true' || steps.release.outputs.wanted == 'true')
         run: |
           gh workflow run codeman.yml --repo "$REPOSITORY" --ref "$REF" \
             -f model="$MODEL" -f task-budget="$TASK_BUDGET" \
