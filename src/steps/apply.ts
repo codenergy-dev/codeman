@@ -870,9 +870,7 @@ async function applyRoute(task: TaskContext, io: Io): Promise<void> {
   const start = (route: Route, view: Parameters<typeof finish>[3]): Promise<void> => {
     // The nodes of the leg the route chose, and those it does not choose among.
     const chosen = new Set<Stage>(route.stages.map((step) => step.stage));
-    const after = task.leg
-      .slice(1)
-      .filter((node) => nodeChosen(task.flow, node, chosen));
+    const after = task.leg.slice(1).filter((node) => nodeChosen(task.flow, node, chosen));
     const next: Stage[] = after.length > 0 ? after : ["review"];
     const record: TaskRecord = withNode(
       {

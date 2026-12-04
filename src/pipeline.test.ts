@@ -550,7 +550,7 @@ function teamPipeline(withLines: string[], extraNodes = ""): string {
     "    needs: route",
     `    uses: codenergy-dev/codeman/.github/workflows/team.yml@${SHA}`,
     "    with:",
-    "      task: ${{ inputs.task }}",
+    `      task: \${{ inputs.task }}`,
     ...withLines.map((line) => `      ${line}`),
     "  review:",
     "    needs: team",
@@ -581,7 +581,7 @@ test("reads a team node: a node of its own name, whose members the route chooses
 
 test("reads a dynamic team, whose members are the routed stages without a node", () => {
   const read = readPipeline(
-    teamPipeline(["team: build", "stages: ${{ needs.route.outputs.stages }}"]),
+    teamPipeline(["team: build", `stages: \${{ needs.route.outputs.stages }}`]),
     FILE,
     SHA,
   );
@@ -590,7 +590,7 @@ test("reads a dynamic team, whose members are the routed stages without a node",
     build: { dynamic: true, members: ["web", "design", "code", "test"] },
   });
   // Without a route before it, a dynamic team has no choice to take.
-  const without = teamPipeline(["team: build", "stages: ${{ needs.route.outputs.stages }}"])
+  const without = teamPipeline(["team: build", `stages: \${{ needs.route.outputs.stages }}`])
     .replace("entry: decisions fix changes", "entry: decisions")
     .replace("      stage: route\n", "      stage: prep\n");
   assert.match(errors(without).join("\n"), /no route node comes before it/);
