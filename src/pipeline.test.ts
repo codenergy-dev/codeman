@@ -579,6 +579,20 @@ test("reads a team node: a node of its own name, whose members the route chooses
   assert.deepEqual(checkStages(read.value, read.value.nodes, DEFAULT_FLOW.stages), []);
 });
 
+test("the template's team node, uncommented in place of design and code, reads", () => {
+  const blocks = TEMPLATE.split("\n\n").filter((block) => !/\n {2}(design|code):\n/.test(block));
+  const text = blocks
+    .join("\n\n")
+    .replace(/\n {2}# build:[\s\S]*?\n {2}# {3}secrets: \*codeman\n/, (block) =>
+      block.replace(/\n {2}# (build:| {2})/g, "\n  $1"),
+    )
+    .replace("  test:\n    needs: code\n", "  test:\n    needs: build\n");
+  const read = readPipeline(text, FILE, SHA);
+  assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  assert.deepEqual(read.ok && read.value.order, ["plan", "route", "web", "build", "test", "review"]);
+  assert.deepEqual(read.ok && read.value.teams, { build: { members: ["design", "code"] } });
+});
+
 test("reads a dynamic team, whose members are the routed stages without a node", () => {
   const read = readPipeline(
     teamPipeline(["team: build", `stages: \${{ needs.route.outputs.stages }}`]),

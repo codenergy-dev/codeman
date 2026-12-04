@@ -163,6 +163,22 @@ jobs:
       stage: test
     secrets: *codeman
 
+  # A team: several stages at once, each by its own agent in its own jail, with a merge agent
+  # that integrates their commits as they land, and a chat through which they coordinate. To run
+  # design and code side by side, remove their two nodes above, uncomment this one, and make test
+  # need it. Each agent takes a seat of its profile: give the profiles a concurrency of at least
+  # the team's agents, members plus the merge agent. `stages: ${{ needs.route.outputs.stages }}`
+  # runs the routed stages the route chose instead. See docs/tasks/teams.md.
+  # build:
+  #   needs: web
+  #   uses: codenergy-dev/codeman/.github/workflows/team.yml@<codeman-commit-sha>
+  #   permissions: *permissions
+  #   with:
+  #     task: ${{ inputs.task }}
+  #     team: build
+  #     stages: design code
+  #   secrets: *codeman
+
   # Reviews the work against the plan, and has the last word: it passes the task, asks the
   # maintainers, or sends it back to the node whose entry lists `changes`.
   review:

@@ -40,10 +40,11 @@ function teamPipeline(stages = "code test"): Record<string, string> {
   const text = files[path] ?? "";
   const uses = /uses: (codenergy-dev\/codeman\/\.github\/workflows\/)stage\.yml@(\w+)/.exec(text);
   const members = stages.split(" ");
-  // Jobs are separated by blank lines: the members' own nodes go.
+  // Jobs are separated by blank lines: the members' own nodes go, and the template's commented team.
   const blocks = text
     .split("\n\n")
-    .filter((block) => !members.some((stage) => new RegExp(`(^|\n) {2}${stage}:\n`).test(block)));
+    .filter((block) => !members.some((stage) => new RegExp(`(^|\n) {2}${stage}:\n`).test(block)))
+    .filter((block) => !/\n {2}# build:\n/.test(block));
   const review = blocks.findIndex((block) => /(^|\n) {2}review:\n/.test(block));
   const before = /(?:^|\n) {2}([a-z-]+):\n(?![\s\S]*\n {2}[a-z-]+:\n)/.exec(
     blocks[review - 1] ?? "",
