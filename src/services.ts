@@ -42,4 +42,14 @@ export interface Services {
    * pods and endpoints its runs use (the organization alone when undefined).
    */
   ledger(job: string, pool?: Pool): Ledger;
+  /**
+   * The same services for another runtime, as a team's steps give each agent its own
+   * (`OverlayRuntime`), sharing the store. Without it, only the runtime changes.
+   */
+  withRuntime?(runtime: Runtime): Services;
+}
+
+/** `services` for `runtime`, as `withRuntime` gives them. */
+export function servicesFor(services: Services, runtime: Runtime): Services {
+  return services.withRuntime ? services.withRuntime(runtime) : { ...services, runtime };
 }

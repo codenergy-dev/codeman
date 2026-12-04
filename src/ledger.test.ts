@@ -745,3 +745,20 @@ test("on OpenRouter and Serverless, a key's open runs in the organization stop a
   const later = ledger(store, "open-key", { at: "2026-10-07T15:00:00Z" });
   assert.deepEqual(await later.ledger.openRuns(["k1"], later.runtime), new Map([["k1", 0]]));
 });
+
+test("a team's agents share what remains of the task's budget, each reserving its part", async () => {
+  const store = new MemoryStore();
+  const pick = ledger(store, "start");
+  for (const id of ["300-1-team-7", "300-1-code-7", "300-1-test-7"]) pick.ledger.pick(id, picked);
+  await pick.ledger.flush(pick.runtime);
+  const budgets = { task: 7, taskBudget: 3, monthlyBudget: 20, recorded: 0, billed: new Map() };
+  const limits: (number | undefined)[] = [];
+  for (const [at, id] of ["300-1-team-7", "300-1-code-7", "300-1-test-7"].entries()) {
+    const open = ledger(store, "open-key");
+    const reserved = await open.ledger.reserve(id, { ...budgets, share: 3 - at }, 3_600_000);
+    limits.push(reserved.limit);
+    if (reserved.limit !== undefined) open.ledger.open(id, reserved.limit, undefined);
+    await open.ledger.flush(open.runtime);
+  }
+  assert.deepEqual(limits, [1, 1, 1]);
+});

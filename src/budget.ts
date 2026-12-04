@@ -14,6 +14,17 @@ export function runLimit(taskBudget: number, spent: number): number | undefined 
   return remaining >= MIN_RUN_BUDGET ? remaining : undefined;
 }
 
+/**
+ * A team agent's part of a run's limit (docs/tasks/teams.md): the limit divided by `share`, the
+ * team's agents whose keys are still to open, this one included, in whole cents rounded down;
+ * undefined when that is below MIN_RUN_BUDGET. The agents before it reserved theirs already.
+ */
+export function shareLimit(limit: number | undefined, share = 1): number | undefined {
+  if (limit === undefined || share <= 1) return limit;
+  const part = Math.floor((limit / share) * 100 + 1e-9) / 100;
+  return part >= MIN_RUN_BUDGET ? part : undefined;
+}
+
 export function usd(amount: number): string {
   return `US$ ${amount.toFixed(2)}`;
 }

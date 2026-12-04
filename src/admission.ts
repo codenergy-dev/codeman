@@ -153,3 +153,36 @@ export function nodeSkipLines(task: string, stage: string, skipped: readonly Nod
       `${task}'s ${stage} node skipped ${named(skip.profile)} at ${skip.tasks} task(s): ${why(skip)}.`,
   );
 }
+
+/**
+ * Admits a team's agents, one after another, each alone with its own stage's offers
+ * (docs/tasks/teams.md): an agent takes a seat as `admitNode` gives it, and the agents after it
+ * see one seat fewer of its key, on its live pods and in its `concurrency`. An agent without a
+ * seat does not stop the others.
+ */
+export function admitMembers(
+  number: number,
+  agents: readonly { stage: string; offers: readonly Offer[] }[],
+  seats: Seats,
+): { stage: string; admission: NodeAdmission }[] {
+  const taken = new Map<string, number>();
+  const used = (key: string) => taken.get(key) ?? 0;
+  const left: Seats = {
+    get pods() {
+      return new Map(
+        [...seats.pods].map(([key, pods]) => [
+          key,
+          { ...pods, free: Math.max(0, pods.free - used(key)) },
+        ]),
+      );
+    },
+    seats: (offer) => seats.seats(offer) - used(offer.key),
+    unavailable: (offer) => seats.unavailable(offer),
+    ...(seats.warm ? { warm: (offer: Offer) => (seats.warm?.(offer) ?? 0) - used(offer.key) } : {}),
+  };
+  return agents.map(({ stage, offers }) => {
+    const admission = admitNode(number, offers, left);
+    if (admission.admitted) taken.set(admission.started.key, used(admission.started.key) + 1);
+    return { stage, admission };
+  });
+}

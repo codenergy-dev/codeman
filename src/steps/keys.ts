@@ -145,6 +145,8 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
       recorded: choice.recorded.spent,
       billed,
       concurrency: runsCap,
+      // A team's agent: its part of what remains (docs/tasks/teams.md).
+      share: Number(runtime.input("budget-share")) || undefined,
     },
     lastsMs,
   );

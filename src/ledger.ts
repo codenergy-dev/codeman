@@ -10,6 +10,7 @@ import {
   reserving,
   runAmount,
   runLimit,
+  shareLimit,
   spentBy,
   usd,
 } from "./budget.ts";
@@ -87,6 +88,11 @@ export interface Budgets {
    * of the plan for limiting concurrent instances of a profile). Undefined: no cap.
    */
   concurrency?: { key: string; runs: number } | undefined;
+  /**
+   * A team's agent: how many of the team's agents, this one included, still open their keys,
+   * which share what remains of the task's budget (`shareLimit`). Undefined: 1.
+   */
+  share?: number | undefined;
 }
 
 /** What `reserve` found, and whether it reserved the run's limit or why not. */
@@ -333,7 +339,7 @@ export class Ledger {
         const open = ours.filter((other) => reserving(other, now));
         const reservation: Reservation = {
           outcome: "reserved",
-          limit: runLimit(budgets.taskBudget, spent),
+          limit: shareLimit(runLimit(budgets.taskBudget, spent), budgets.share),
           task: spent,
           month: spentBy(ours) + before,
           reserved: { amount: spentBy(open), runs: open.length },

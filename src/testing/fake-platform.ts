@@ -630,5 +630,7 @@ export function fakeServices(
     // No waits between attempts: a store that fails, fails at once.
     ledger: (job, pool) =>
       new Ledger(store, { runtime, job, pool }, { wait: async () => undefined }),
+    withRuntime: (other) =>
+      fakeServices(platform, other, ci, inference, accounts, store, attachments),
   };
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { admitNode, nodeSkipLines, type Seats } from "./admission.ts";
+import { admitMembers, admitNode, nodeSkipLines, type Seats } from "./admission.ts";
 import { keySeats, type Offer } from "./batches.ts";
 
 const NOW = new Date("2026-12-01T12:00:00Z");
@@ -92,4 +92,47 @@ test("warm-pods: a later profile's live pod comes before a new pod; a set-aside 
   );
   assert.ok(!aside.admitted);
   assert.deepEqual(aside.skipped, [{ tasks: 1, profile: "first", reason: "unavailable", until }]);
+});
+
+test("a team's agents are admitted one after another, each taking a seat the next cannot", () => {
+  // Two instances of the cheap profile: the merge agent and the first member take them; the
+  // second member falls back to the dear one, and the third finds no seat.
+  const cheap = one("cheap", 0, { concurrency: { instances: 2, tasks: 1 } });
+  const dear = one("dear", 1);
+  const admitted = admitMembers(
+    1,
+    [
+      { stage: "merge", offers: [cheap, dear] },
+      { stage: "code", offers: [cheap, dear] },
+      { stage: "test", offers: [cheap, dear] },
+      { stage: "web", offers: [cheap, dear] },
+    ],
+    seats(),
+  );
+  assert.deepEqual(
+    admitted.map(({ stage, admission }) => [
+      stage,
+      admission.admitted ? admission.started.profile : undefined,
+    ]),
+    [
+      ["merge", "cheap"],
+      ["code", "cheap"],
+      ["test", "dear"],
+      ["web", undefined],
+    ],
+  );
+  // On a live pod's free seats alone, for an offer of a larger count.
+  const pod = one("gpu", 0, { tasks: 2, pod: true, key: "gpu-2" });
+  const onPods = admitMembers(
+    1,
+    [
+      { stage: "merge", offers: [pod] },
+      { stage: "code", offers: [pod] },
+    ],
+    seats({ "gpu-2": { pods: 1, free: 1 } }),
+  );
+  assert.deepEqual(
+    onPods.map(({ admission }) => admission.admitted),
+    [true, false],
+  );
 });

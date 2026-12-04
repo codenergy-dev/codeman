@@ -38,16 +38,18 @@ const STEPS: Record<string, (services: Services) => Promise<void>> = {
  * Codeman on GitHub: the App's tokens for the platform, the job's token for CI results, the
  * inference provider with the key jobs' credentials, and the store with the job's OIDC token.
  */
-export function gitHubServices(runtime: Runtime): Services {
+export function gitHubServices(runtime: Runtime, shared?: { store: () => Store }): Services {
   const client = (input: string) => octokit(runtime.input(input, { required: true }));
   // One provider per job, which opens or closes its run.
   let provider: InferenceProvider | undefined;
   // One store per job, so its token serves every request.
   let store: Store | undefined;
-  const theStore = () => {
-    store ??= backendStore(runtime, E2E?.fetch);
-    return store;
-  };
+  const theStore =
+    shared?.store ??
+    (() => {
+      store ??= backendStore(runtime, E2E?.fetch);
+      return store;
+    });
   const inference = () => {
     provider ??= inferenceProvider(runtime, theStore);
     return provider;
@@ -72,6 +74,7 @@ export function gitHubServices(runtime: Runtime): Services {
     accounts: () => providerAccounts(runtime),
     store: theStore,
     ledger: (job, pool) => new Ledger(theStore(), { runtime, job, pool }),
+    withRuntime: (other) => gitHubServices(other, { store: theStore }),
   };
 }
 
