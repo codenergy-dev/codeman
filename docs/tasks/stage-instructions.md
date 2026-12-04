@@ -6,7 +6,7 @@ Each [stage](stages.md) has instructions: a Markdown file whose body tells its a
 
 | File | Holds | Read from |
 | --- | --- | --- |
-| [`stages/<name>.md`](../../stages/code.md) | Codeman's built-in stages: `plan`, `route`, `web`, `design`, `code`, `test` and `review`; and [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts), which no default pipeline places | Codeman's checkout, at the commit the pipeline pins |
+| [`stages/<name>.md`](../../stages/code.md) | Codeman's built-in stages: `plan`, `route`, `web`, `design`, `code`, `test` and `review`; [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts), which no default pipeline places; and [`merge`](teams.md#the-merge-agent), which teams run | Codeman's checkout, at the commit the pipeline pins |
 | `.codeman/stages/<name>.md` | The repository's stage of that name: a built-in overridden or extended, or a new stage | The repository's default branch |
 | A node's `instructions:` | Another file for that node | The default branch, or a public repository at a commit |
 

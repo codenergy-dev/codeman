@@ -60,6 +60,15 @@ Before the session ends, the agent learns which of its changes these rules would
 - When the task blocks, the run's changes are not kept. `/codeman continue <guidance>` runs the stage again from the new commits.
 - The same holds for the `.codemanignore` that review proposes.
 
+### A team's commits
+
+A [team](../tasks/teams.md) lands several commits, merges included, which `apply` replays one by one ([what lands on the task branch](../tasks/teams.md#what-lands-on-the-task-branch)):
+
+- Each member's commit goes through its own stage's policy, as a single run's changes do.
+- A merge's resolution goes through the merge stage's policy, and may not change a path a member's policy dropped, nor a workflow: either blocks the task.
+- A member's fix pass checks its output only: it is not told which of its changes the policy would drop.
+- The branch-moved rules above hold for the paths of every replayed commit together.
+
 ### Protected paths
 
 `.codemanignore` at the repository's root lists the paths the agent may not change, in `.gitignore` syntax.

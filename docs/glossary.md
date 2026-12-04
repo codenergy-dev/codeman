@@ -88,6 +88,10 @@ A task that a [workflow run](#workflow-run) works on, from its `select` to the e
 
 A [node](#node) that calls Codeman's `check.yml`: a `merge`, `ci` or `run` check without an LLM, whose outputs feed the `when` of the nodes after it. It is no stage: legs pass through it. See [checks and hooks](tasks/checks-and-hooks.md#check-nodes).
 
+### Chat
+
+A [team's](#team) MCP server of Codeman's, outside every jail, through which its agents post and read messages. It relays them as untrusted text. See [the chat](tasks/teams.md#the-chat).
+
 ### Codeman's commit
 
 The commit of Codeman that every job checks out and runs: a full SHA on Codeman's `main`, which the repository's workflow files pin in each `uses:` of Codeman's workflows. It is what a "version of Codeman" means. See [Codeman's commit](runs/runs-and-jobs.md#codemans-commit).
@@ -202,6 +206,10 @@ A command of the repository that a stage node runs around its agent, in the agen
 
 A [node](#node) that does not work in a run: it runs only its `start` job, gives `idle` as its status and its recorded result. See [several stages per run](tasks/pipeline.md#several-stages-per-run).
 
+### Integration branch
+
+The branch, in a repository of Codeman's on the runner, into which Codeman merges a [team's](#team) members' commits as they land. Each jail reads it, read-only; `apply` replays its commits on the task branch. See [how a team runs](tasks/teams.md#how-a-team-runs).
+
 ### Inference provider
 
 Where an agent run's model is served, chosen with `provider`: `openrouter`, `runpod-pod`, `runpod-serverless` or `salad-pod`. It is not the Workload Identity provider. See [providers](settings/providers.md).
@@ -256,6 +264,14 @@ The nodes a trigger starts: its [entry](#entry) node, then the nodes after it in
 
 A user with admin or write permission on the repository; GitHub reports maintain as write. Only maintainers' issues are tasks, and only their comments count. See [commands](tasks/commands.md).
 
+### Member
+
+One of a [team's](#team) stages, run by its own agent, in its own jail, at the same time as the team's other members. See [teams](tasks/teams.md).
+
+### Merge agent
+
+The agent of a [team](#team) that resolves the conflicts between its members' commits, and guides them through the [chat](#chat). Its stage is the built-in `merge`. See [the merge agent](tasks/teams.md#the-merge-agent).
+
 ### Management key
 
 `CODEMAN_OPENROUTER_MANAGEMENT_KEY`: the OpenRouter key that creates, lists and changes the account's other keys. Only `open-key` and `close-key` hold it, to create and end [task keys](#task-key). See [secrets](security/secrets.md#openrouter-management-key).
@@ -277,7 +293,7 @@ See [the three budgets](budget/budget.md#the-three-budgets).
 
 ### Node
 
-A job of the [pipeline](#pipeline) that calls Codeman's `stage.yml`: one [stage](#stage), named by it. It gives a `status` and a `result`. See [nodes](tasks/pipeline.md#nodes).
+A job of the [pipeline](#pipeline) that calls Codeman's `stage.yml`: one [stage](#stage), named by it. It gives a `status` and a `result`. A [check node](#check-node) calls `check.yml`, and a [team](#team) `team.yml`. See [nodes](tasks/pipeline.md#nodes).
 
 ## O
 
@@ -464,6 +480,10 @@ The task's state beyond its labels, such as its branch, decisions, answers and s
 ### Task's commands
 
 The `/codeman set` commands of a [task](#task), in its issue's description and comments: the sixth [layer](#layer). They set only `model`, `task-budget`, `max-runs`, `language` and `gpu`, and the last one for a setting wins. See [layers](settings/reference.md#layers).
+
+### Team
+
+A [node](#node) that calls Codeman's `team.yml`: several stages at once, its [members](#member), each by its own agent, with a [merge agent](#merge-agent) and a [chat](#chat). It is named by its `team` input. See [teams](tasks/teams.md).
 
 ### Template version
 

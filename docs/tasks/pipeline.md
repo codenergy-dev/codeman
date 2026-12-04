@@ -49,6 +49,7 @@ The node takes the six secrets by name, which a call to another organization's w
 | --- | --- |
 | `status` | How the node ended in this run: `done`, `skipped`, `partial`, `out-of-time`, `out-of-budget`, `blocked`, `decisions`, `changes`, `awaiting-workflow`, `failed`, or `waiting` when a budget or a busy profile made it try later. `idle` when it did not work. |
 | `result` | The node's outputs, as JSON: its `report`, the route's choice for the route, and the stage's [declared outputs](stage-instructions.md#declared-outputs). A node that did not work in this run gives the value its task record holds, which `select` passes in the task's `results`. |
+| `stages` | The route node's choice, its stages separated by spaces, for a [dynamic team](teams.md#dynamic-teams); empty for other nodes, and when the node did not work in this run. |
 
 A job of the repository's own reads them as `${{ needs.code.outputs.status }}`, and a node's `when` as well. A called workflow's outputs may read its `inputs`, which is how an idle node gives its recorded result ([contexts](../web/github/contexts-reference.md)).
 
@@ -58,6 +59,10 @@ A job of the repository's own reads them as `${{ needs.code.outputs.status }}`, 
 
 - `start` decides whether the node works in this run, and admits a later node of the run; every other job needs it. It holds an OIDC token for Codeman's store, an App token that reads the task and sets the node's label, and `actions: write` to start the next run when its admission stops the leg. It runs no LLM and none of the repository's code.
 - `start` always runs, even for an idle node. A node whose jobs are all skipped may show as skipped, and skip the nodes after it; that is not verified on GitHub, so Codeman does not rely on it.
+
+### Team nodes
+
+A job that calls Codeman's `team.yml` is a team node: several stages at once, each by its own agent, with a merge agent that integrates their commits and a chat between them. It is one node, named by its `team` input, and admits each of its agents separately. See [teams](teams.md).
 
 ### Check nodes
 
@@ -140,8 +145,8 @@ A later node is admitted on demand, by its `start`, with the rules `select` form
 | --- | --- |
 | `codeman.yml` has no job that calls a pipeline, or more than one, or calls it otherwise than `./.github/workflows/<file>` or `<owner>/<repository>/.github/workflows/<file>@<ref>` | It must know the graph it runs |
 | A job's `needs` names no job of the pipeline, or the `needs` make a cycle | GitHub would refuse it too |
-| A node calls `team.yml` | Reserved: not available yet |
-| A node calls another of Codeman's workflows than `stage.yml` or `check.yml` | It is no node |
+| A node calls another of Codeman's workflows than `stage.yml`, `check.yml` or `team.yml` | It is no node |
+| A [team](teams.md#members) lists members it cannot run | Its agents must commit work that one node can apply |
 | A check node's `check` is not `merge`, `ci` or `run`; a `run` check has no `run`, or another check has one; a check lists an `entry`; its `timeout-minutes` or `wait-minutes` is not a whole number up to 60 | Its jobs need them ([check nodes](checks-and-hooks.md#check-nodes)) |
 | A node that lists an `entry` has a `when` | A skip would lose the trigger that starts the leg |
 | A node whose stage commits nothing has `after` hooks | Their fix pass could change nothing |
@@ -158,7 +163,7 @@ A later node is admitted on demand, by its `start`, with the rules `select` form
 | A node comes after no entry node | It would never work |
 
 > [!NOTE]
-> GitHub checks the called workflows when a run starts: a node that calls a file Codeman's commit does not have, such as `team.yml` today, or that grants a node's jobs less than they ask for, such as `id-token: write`, fails the whole run at its start, before `select` ([reusing workflow configurations](../web/github/reusing-workflow-configurations.md#access-and-permissions-for-nested-workflows)). The Actions tab shows the error, and no panel does. `select`'s checks cover what GitHub accepts.
+> GitHub checks the called workflows when a run starts: a node that calls a file Codeman's commit does not have, such as `team.yml` at a commit before teams, or that grants a node's jobs less than they ask for, such as `id-token: write`, fails the whole run at its start, before `select` ([reusing workflow configurations](../web/github/reusing-workflow-configurations.md#access-and-permissions-for-nested-workflows)). The Actions tab shows the error, and no panel does. `select`'s checks cover what GitHub accepts.
 
 Codeman teaches the rest, and the maintainer answers for it:
 

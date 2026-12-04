@@ -199,6 +199,19 @@ A [check node](../tasks/checks-and-hooks.md#check-nodes) calls `check.yml`, whos
 | `run-check` | A `run` check works, and the task branch exists | Checks out the branch's head, checks the runner, and runs the command in the agent's jail. |
 | `stop` | A `ci` check waits | Ends the claim; starts the next run only when another run wanted the task. |
 
+A [team node](../tasks/teams.md) calls `team.yml`, whose jobs are a stage node's, each for every agent of the team:
+
+| Job | Does, besides what a stage node's job does |
+| --- | --- |
+| `start` | Admits the merge agent, then each member the round still needs, each with its own seat and ledger run. Stops the leg when the merge agent or every member has no seat. Gives the agents, as JSON, in `agents`. |
+| `open-key` | Opens each admitted agent's key in order, the merge agent first, each with its share of what remains of the task's budget. Gives every key, encrypted, in `keys`. |
+| `agent` | Runs every agent at once, each as its own user in its own jail and working copy, with the team's chat, and merges each member's commit into the integration branch. Uploads the integration branch's commits and each agent's output. |
+| `close-key` | Ends each agent's access, and records each one's spend. Gives the sum and, in `closed`, each one's. |
+| `apply` | Replays the integration branch's commits on the task branch, merges included, and records each member's status ([what lands on the task branch](../tasks/teams.md#what-lands-on-the-task-branch)). |
+| `release` | Releases each agent's kept pod, then ends the claim as `release-pod` does. |
+
+Its jobs ask for the permissions and secrets of a stage node's, and its artifacts are named after the team: `codeman-node-<number>-<team>` and `codeman-result-<number>-<team>`.
+
 `select`'s actions are `plan`, `route`, `implement` (with its routed stage), `record` and `accept`, or `none` when nothing can move. The first three are the stage of the task's resume point.
 
 - Only `agent` runs an LLM. The jobs that write to GitHub never run one, and they treat everything the agent produced as untrusted.
