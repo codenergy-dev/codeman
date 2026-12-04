@@ -23,7 +23,7 @@ import {
   parseStageOutput,
   type RouteOutput,
 } from "../output.ts";
-import { type Flow, isRouted, leg, legOf, routeChoices } from "../pipeline.ts";
+import { type Flow, leg, legOf, nodeChosen, routeChoices } from "../pipeline.ts";
 import type { Conventions } from "../platform/conventions.ts";
 import type { Platform } from "../platform/platform.ts";
 import type { FileChange, TreeFile } from "../platform/types.ts";
@@ -872,7 +872,7 @@ async function applyRoute(task: TaskContext, io: Io): Promise<void> {
     const chosen = new Set<Stage>(route.stages.map((step) => step.stage));
     const after = task.leg
       .slice(1)
-      .filter((stage) => !isRouted(task.flow, stage) || chosen.has(stage));
+      .filter((node) => nodeChosen(task.flow, node, chosen));
     const next: Stage[] = after.length > 0 ? after : ["review"];
     const record: TaskRecord = withNode(
       {

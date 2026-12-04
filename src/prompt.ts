@@ -17,7 +17,7 @@ import {
   outputLimits,
   type StageStatus,
 } from "./output.ts";
-import { isRouted, routeChoices } from "./pipeline.ts";
+import { isRouted, nodeStages, routeChoices } from "./pipeline.ts";
 import type { Conventions } from "./platform/conventions.ts";
 import { type DropReason, defaultIgnore, ignoredPaths } from "./policy.ts";
 import { handoffOf, nextDecisionId, routeOf } from "./record.ts";
@@ -730,7 +730,9 @@ export function stagePrompt(
   const accepted = task.record?.accepted
     ? `\n## Accepted workflows\n\nMaintainer ${task.record.accepted.by} read and accepted the workflows the agent wrote. They are now in \`${conventions.workflows.dir}\` on the task branch: ${task.record.accepted.workflows.map((path) => `\`${path.replace(/[\s`]+/g, " ")}\``).join(", ")}.\n`
     : "";
-  const routed = task.flow.order.filter((one) => isRouted(task.flow, one));
+  const routed = task.flow.order
+    .flatMap((one) => nodeStages(task.flow, one))
+    .filter((one) => isRouted(task.flow, one));
   const among =
     routed.length > 1 ? `${routed.slice(0, -1).join(", ")} and ${routed.at(-1)}` : routed.join("");
   const body = fillPlaceholders(
