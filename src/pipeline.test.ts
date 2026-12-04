@@ -589,7 +589,14 @@ test("the template's team node, uncommented in place of design and code, reads",
     .replace("  test:\n    needs: code\n", "  test:\n    needs: build\n");
   const read = readPipeline(text, FILE, SHA);
   assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
-  assert.deepEqual(read.ok && read.value.order, ["plan", "route", "web", "build", "test", "review"]);
+  assert.deepEqual(read.ok && read.value.order, [
+    "plan",
+    "route",
+    "web",
+    "build",
+    "test",
+    "review",
+  ]);
   assert.deepEqual(read.ok && read.value.teams, { build: { members: ["design", "code"] } });
 });
 
@@ -620,6 +627,11 @@ test("refuses team nodes without what they need", () => {
     /is a team, which takes no `after`/,
   );
   assert.match(refused(["team: code", "stages: design"]), /which is a stage of Codeman's/);
+  // The merge agent's stage runs in teams only.
+  assert.match(
+    errors(TEMPLATE.replace("      stage: test\n", "      stage: merge\n")).join("\n"),
+    /names the merge stage, which is a team's merge agent/,
+  );
   assert.match(refused(["team: build", "stages: code code"]), /lists `code` twice/);
   assert.match(refused(["team: build", "stages: Code"]), /lists `Code` in its `stages`/);
   assert.match(

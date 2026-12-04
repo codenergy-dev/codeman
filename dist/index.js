@@ -37463,6 +37463,12 @@ function readPipeline(text2, file, commit) {
       );
       continue;
     }
+    if (!team && stage === MERGE_AGENT_STAGE) {
+      errors.push(
+        `${at(stageNode?.line ?? job.line)}: \`${job.key}\` names the ${stage} stage, which is a team's merge agent: only a team node runs it (docs/tasks/teams.md).`
+      );
+      continue;
+    }
     const twin = nodes.find((node) => node.stage === stage);
     if (twin) {
       errors.push(
