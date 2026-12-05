@@ -45,9 +45,6 @@ export interface CheckNode {
   at: string;
 }
 
-/** The most members a team node runs at once, besides its merge agent. */
-export const MAX_TEAM_MEMBERS = 4;
-
 /**
  * A team node (docs/tasks/teams.md): its members, the stages its agents work on at once, with a
  * merge agent. A dynamic team's `stages` is an expression, such as the route's choice: its
@@ -664,9 +661,6 @@ function readTeam(
   const twice = members.find((stage, index) => members.indexOf(stage) !== index);
   if (twice !== undefined) {
     return `${at(stagesNode?.line ?? line)}: \`${id}\` lists \`${twice}\` twice in its \`stages\`.`;
-  }
-  if (members.length > MAX_TEAM_MEMBERS) {
-    return `${at(stagesNode?.line ?? line)}: \`${id}\` lists ${members.length} stages: a team runs at most ${MAX_TEAM_MEMBERS} members at once, besides its merge agent.`;
   }
   const own = members.find(
     (stage) =>

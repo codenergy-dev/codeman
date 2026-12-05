@@ -634,10 +634,14 @@ test("refuses team nodes without what they need", () => {
   );
   assert.match(refused(["team: build", "stages: code code"]), /lists `code` twice/);
   assert.match(refused(["team: build", "stages: Code"]), /lists `Code` in its `stages`/);
-  assert.match(
-    refused(["team: build", "stages: web design code test lint"]),
-    /a team runs at most 4 members at once/,
+  // As many members as the pipeline lists (decision 34).
+  const many = readPipeline(
+    teamPipeline(["team: build", "stages: web design code test lint docs"]),
+    FILE,
+    SHA,
   );
+  assert.ok(many.ok, many.ok ? "" : many.errors.join("\n"));
+  assert.deepEqual(many.ok && many.value.teams?.build?.members.length, 6);
   assert.match(refused(["team: build", "stages: code review"]), /lists `review`, which cannot be/);
   assert.match(refused(["team: build", "stages: code merge"]), /lists `merge`, which cannot be/);
   assert.match(
