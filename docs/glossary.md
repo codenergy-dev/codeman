@@ -216,7 +216,7 @@ Where an agent run's model is served, chosen with `provider`: `openrouter`, `run
 
 ### Instance
 
-What serves one batch of a profile: a pod on `runpod-pod` or `salad-pod`, or as many open runs as the profile's most tasks on OpenRouter and Serverless. `concurrency` caps how many run at once. See [concurrency](settings/profiles.md#concurrency).
+What serves one batch of a profile: a pod on `runpod-pod` or `salad-pod`, or as many tasks with an open run as the profile's most tasks on OpenRouter and Serverless. `concurrency` caps how many run at once. See [concurrency](settings/profiles.md#concurrency).
 
 ## K
 
@@ -413,7 +413,7 @@ How the agent job isolates the agent: it runs as the `codeman-agent` user, witho
 
 ### Seat
 
-A task's position on a pod, given when the task first joins it and kept for the pod's life. The gateway names the task's runs by it. See [shared pods](inference/pods.md#shared-pods).
+A task's position on a pod, given when the task first joins it and kept for the pod's life. The gateway names the task's runs by it. A [team's](#team) agents share their task's seat, each with its own run. See [shared pods](inference/pods.md#shared-pods).
 
 ### Secure Cloud
 

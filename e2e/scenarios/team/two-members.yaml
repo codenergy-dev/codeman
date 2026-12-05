@@ -3,14 +3,15 @@
 # commits each member's work as it ends and merges it into the integration branch; the merge
 # agent waits, reading the integration branch through its read-only mount, until both are in.
 # apply replays the history on the task branch, the merge commit included, and the task goes on
-# to review. Each agent takes a seat, so the profile serves three at once.
+# to review. `concurrency` counts instances, never agents: the task's three runs take one place
+# of the top level's one.
 name: A team of two members works at once, and its history lands on the task branch
 tags: [pipeline, team, openrouter]
 runner: simulator
 timeout: 25m
 world:
   organizations:
-    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2, concurrency: 3 } }
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2, concurrency: 1 } }
   repositories:
     - { name: acme/app, fixture: node-small, maintainers: [alice] }
 agent:

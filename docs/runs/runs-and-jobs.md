@@ -203,8 +203,8 @@ A [team node](../tasks/teams.md) calls `team.yml`, whose jobs are a stage node's
 
 | Job | Does, besides what a stage node's job does |
 | --- | --- |
-| `start` | Admits the merge agent, then each member the round still needs, each with its own seat and ledger run. Stops the leg when the merge agent or every member has no seat. Gives the agents, as JSON, in `agents`. |
-| `open-key` | Opens each admitted agent's key in order, the merge agent first, each with its share of what remains of the task's budget. Gives every key, encrypted, in `keys`. |
+| `start` | Admits the merge agent, then each member the round still needs, each with its own ledger run; the agents on one profile share the task's seat. Stops the leg when the merge agent or every member has no seat. Gives the agents, as JSON, in `agents`. |
+| `open-key` | Opens each admitted agent's key in order, the merge agent first, each with its share of what remains of the task's budget. On a pod, the agents join the task's seat, each with its own run on the gateway. Gives every key, encrypted, in `keys`. |
 | `agent` | Runs every agent at once, each as its own user in its own jail and working copy, with the team's chat, and merges each member's commit into the integration branch. Uploads the integration branch's commits and each agent's output. |
 | `close-key` | Ends each agent's access, and records each one's spend. Gives the sum and, in `closed`, each one's. |
 | `apply` | Replays the integration branch's commits on the task branch, merges included, and records each member's status ([what lands on the task branch](../tasks/teams.md#what-lands-on-the-task-branch)). |

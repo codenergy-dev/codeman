@@ -166,9 +166,9 @@ jobs:
   # A team: several stages at once, each by its own agent in its own jail, with a merge agent
   # that integrates their commits as they land, and a chat through which they coordinate. To run
   # design and code side by side, remove their two nodes above, uncomment this one, and make test
-  # need it. Each agent takes a seat of its profile: give the profiles a concurrency of at least
-  # the team's agents, members plus the merge agent. `stages: ${{ needs.route.outputs.stages }}`
-  # runs the routed stages the route chose instead. See docs/tasks/teams.md.
+  # need it. The task holds one seat of a profile however many of its agents it serves: on a pod,
+  # they share it, so size its parallel requests for them. To run the routed stages the route
+  # chose instead, pass `stages: ${{ needs.route.outputs.stages }}`. See docs/tasks/teams.md.
   # build:
   #   needs: web
   #   uses: codenergy-dev/codeman/.github/workflows/team.yml@<codeman-commit-sha>

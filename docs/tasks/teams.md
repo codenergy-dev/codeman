@@ -41,7 +41,8 @@ Its outputs are a stage node's, `status` and `result`. `result` holds `{ report,
 
 | Rule | Why |
 | --- | --- |
-| It lists no stage, or more than four | A team runs at most four members, besides its merge agent |
+| It lists no stage | A team runs at least one member, besides its merge agent |
+| It lists a stage twice | Each member is one agent |
 | A member is `plan`, `route`, `review`, `resolve-conflicts` or `merge`, or a stage that commits nothing | Members work on the plan and commit their work, before review |
 | A member has a node of its own, or is in another team | A stage is one node, or one team's member |
 | Its name is one of Codeman's stages, or another node's | A node's name is its own |
@@ -68,8 +69,8 @@ flowchart LR
 ```
 
 1. **Which members work.** The members the route chose, when the leg was routed; else every member. A member that ended `done` or `skipped` in the team's current round does not work again until the round ends. The round ends when the team hands the task over, or when a maintainer's request starts every node over.
-2. **Admission.** `start` admits the merge agent, then each member, each on its own, with its stage's profile ([admission](#seats-keys-and-time)).
-3. **Working.** Each agent runs as its own user, `codeman-member-1` to `codeman-member-4` and `codeman-merge`, in its own working copy and [jail](../runs/agent.md#the-jail). A member can read the integration branch, read-only, at `/run/codeman-team/jail/integration`, and nothing of the other members.
+2. **Admission.** `start` admits the merge agent, then each member, each with its stage's profile ([seats, keys and time](#seats-keys-and-time)).
+3. **Working.** Each agent runs as its own user, `codeman-member-1` to `codeman-member-N` and `codeman-merge`, in its own working copy and [jail](../runs/agent.md#the-jail). A member can read the integration branch, read-only, at `/run/codeman-team/jail/integration`, and nothing of the other members.
 4. **Integrating.** When a member's session ends, Codeman commits its changes as one commit, with its output's `commitMessage`, and merges it into the integration branch with `git merge`. A fast-forward or git's own merge commit keeps the member's commit intact.
 5. **Conflicts.** Codeman leaves the integration branch mid-merge and tells the merge agent through the chat. The merge agent writes each conflicted path, resolved, in its own working copy, and calls `team_resolve`. Codeman checks that no conflict marker is left, and commits the merge with both parents and the merge agent's message. One conflict at a time; later members wait in line.
 6. **The end.** Once every member has ended and no conflict is pending, Codeman tells the merge agent, which writes its output. A conflict still pending at the deadline is dropped: that member's work is redone in a later run.
@@ -99,10 +100,37 @@ The chat is a local MCP server of Codeman's, outside every jail. Each agent's Op
 
 ### Seats, keys and time
 
-- **Seats.** Each agent takes a seat of its stage's profile, as a node's agent does ([admission](pipeline.md#admission)). Give the profiles a `concurrency` of at least the team's agents, the members plus the merge agent; with the default of 1, only the merge agent gets a seat, and the leg stops.
-- **Members without a seat** wait for a later run, and the others work. Without a seat or a key for the merge agent, the team does not start: its leg stops, as a node's does.
-- **Keys.** Each agent gets its own key and budget reservation. They open in order, the merge agent first, each with a limit of what remains of the task's budget divided by the agents still to open ([budget](../budget/budget.md)).
+A team runs as many members as its `stages` list. The runner's CPU and memory, which their harnesses share, and the profiles that serve them are yours to size.
+
+`concurrency` counts instances, never agents: it brakes how fast a profile uses tokens and GPU time ([concurrency](../settings/profiles.md#concurrency)).
+
+- **On a pod**, a task holds one seat, however many of its agents the pod serves. The agents whose stages resolve to the same profile join the same pod: the first takes a seat, a new pod within `concurrency` if needed, and the others join it. A pod where the task already holds a seat, such as one it kept, is joined without another.
+- **On OpenRouter and Serverless**, `concurrency` counts the tasks with an open run of the profile, so a team counts once, however many agents it runs.
+- **Members on different profiles** take a seat of each profile, and each profile counts the task once.
+- **A member without a seat** waits for a later run, and the others work. Without a seat or a key for the merge agent, the team does not start: its leg stops, as a node's does.
+- **Keys.** Each agent gets its own key, or its own run on the pod's gateway, and its own budget reservation. They open in order, the merge agent first, each with a limit of what remains of the task's budget divided by the agents still to open ([budget](../budget/budget.md)). On a pod, each agent's run counts in the pod's split as a task's run does ([spend](../budget/spend.md#self-hosted-runs)).
 - **Time.** `agent-minutes` is one deadline for every agent, counted from the first agent's start. Each member gets its notice, wrap-up and fix pass as a single agent does ([the agent](../runs/agent.md)).
+
+#### Calibrating a pod for a team
+
+A team's agents send their requests to one pod at once. The pod's [parallel requests](../settings/pod-engines.md#parallel-requests) still come from the tasks its profile serves, and each request keeps the whole context: Codeman divides neither among the agents. Requests beyond the parallel ones wait in the engine's queue.
+
+To serve the agents side by side, trade context for parallel requests in the profile's engine block. A GPU's K/V cache holds about the parallel requests times the context, beside the model ([Ollama's memory](../settings/ollama.md#memory), [vLLM's](../settings/vllm.md#memory)):
+
+```yaml
+profiles:
+  - name: team-gpu
+    stages: [merge, design, code]
+    provider: runpod-pod
+    gpu: NVIDIA RTX A6000
+    model: qwen3-coder:30b
+    concurrency: 1           # one pod for the task's three agents
+    ollama:
+      num-parallel: 3        # the merge agent and two members, side by side
+      context-length: 65536  # a third of the context one request alone could have
+```
+
+With vLLM, set `max-num-seqs` and `max-model-len` the same way. Fewer parallel requests keep a larger context, and the agents then take turns at the engine.
 
 ## What lands on the task branch
 

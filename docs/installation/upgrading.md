@@ -697,13 +697,14 @@ A pipeline can now run several stages at once, each by its own agent, with a mer
 | `team.yml` | Refused as not available yet | [Team nodes](../tasks/teams.md#declaring-a-team): `team`, `stages` |
 | Stages | Eight | Also [`merge`](../tasks/teams.md#the-merge-agent), the merge agent's, which only teams run |
 | A stage node's outputs | `status`, `result` | Also `stages`: the route's choice, for a [dynamic team](../tasks/teams.md#dynamic-teams) |
+| `concurrency` off pods | Counts the open runs of a profile | Counts the tasks with an open run: the same outside teams, where a task has one run open at a time |
 | The task record | — | A team node's `members`, each member's status; the record stays version 3 |
 
 #### What to do
 
 1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
 2. **To use a team**, uncomment the template's `build` node, remove the nodes of its members, and make the next node need it ([declaring a team](../tasks/teams.md#declaring-a-team)).
-3. **Give the profiles seats** for every agent of the team: a `concurrency` of at least the members plus the merge agent, for the profiles that serve them. With the default of 1, the merge agent alone is admitted, and the leg stops before the team ([seats, keys and time](../tasks/teams.md#seats-keys-and-time)).
+3. **Size the pods**, if a team's profile runs on one: its agents share one pod, and requests beyond its parallel requests wait. Raise `num-parallel` or `max-num-seqs` against `context-length` or `max-model-len` as the team page shows ([calibrating a pod for a team](../tasks/teams.md#calibrating-a-pod-for-a-team)). `concurrency` needs no change: it counts instances, and a team counts once.
 4. **Rename a stage of your own called `merge`**, if you have one: its node's `stage` and its file, `.codeman/stages/merge.md`, which would otherwise become the merge agent's instructions.
 5. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and the team's `Start` logs which agents it admitted.
 

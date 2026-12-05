@@ -117,7 +117,7 @@ Its log names each profile it passed over and why, as `select`'s lines do:
 
 When no offer has a seat, the task goes back on the board, with the pod offers of that stage, and the next run's `select` forms its batch, or makes it wait in view.
 
-A [team](../tasks/teams.md#seats-keys-and-time) admits each of its agents this way, one after another: the merge agent first, then each member, each with the seats the earlier ones took. A member without a seat waits for a later run while the others work; without a seat for the merge agent, the leg stops before the team.
+A [team](../tasks/teams.md#seats-keys-and-time) admits each of its agents this way, one after another, the merge agent first. A task holds one seat of a profile however many of its agents the profile serves: the first agent on a profile takes the seat, and the others join it, as they join a pod where the task already holds one. A member without a seat waits for a later run while the others work; without a seat for the merge agent, the leg stops before the team.
 
 ## Reservations
 
