@@ -19,11 +19,19 @@ import type { Store } from "./store/store.ts";
 /** The seats of each offer's key, as `select` and a node's `start` read them, at `now`. */
 export interface Seats {
   /** The live pods of each key, from the pool's pod registry. */
-  pods: ReadonlyMap<string, KeyPods & { warmPods?: string[] | undefined }>;
+  pods: ReadonlyMap<
+    string,
+    KeyPods & { warmPods?: string[] | undefined; held?: boolean | undefined }
+  >;
   seats: (offer: Offer) => number;
   unavailable: (offer: Offer) => Date | undefined;
   /** With `warm-pods: first`: the free seats of a key's live pods alone. */
   warm?: (offer: Offer) => number;
+  /**
+   * Whether the task read for holds a seat on a serving pod of the offer's key, which it joins
+   * without another; read only for a team (decision 37 of the team mode plan).
+   */
+  held?: (offer: Offer) => boolean;
 }
 
 /**
@@ -33,9 +41,17 @@ export interface Seats {
 export async function readSeats(
   store: Store,
   ledger: Ledger,
-  input: { pool: Pool; offers: readonly Offer[]; warmPods: WarmPods; now: Date; log: Log },
+  input: {
+    pool: Pool;
+    offers: readonly Offer[];
+    warmPods: WarmPods;
+    now: Date;
+    log: Log;
+    /** A team's task, as the pod registry names its holder: also reads the pods it holds. */
+    holder?: string | undefined;
+  },
 ): Promise<Seats> {
-  const pods = await new PodRegistry(store, input.pool.id).instances();
+  const pods = await new PodRegistry(store, input.pool.id).instances(input.holder);
   const open = await ledger.openRuns(
     input.offers.filter((offer) => !offer.pod).map((offer) => offer.key),
     input.log,
@@ -44,7 +60,9 @@ export async function readSeats(
   // plan for falling back to the next profile). With `warm-pods: first`, the default, a later
   // profile's live pod with a free seat comes before a new pod of an earlier one (decision 2 of
   // the plan for keeping pods only for runs that will use them).
-  return { pods, ...keySeats(pods, input.now, { open, warmFirst: input.warmPods === "first" }) };
+  const seats = keySeats(pods, input.now, { open, warmFirst: input.warmPods === "first" });
+  if (input.holder === undefined) return { pods, ...seats };
+  return { pods, ...seats, held: (offer) => offer.pod && pods.get(offer.key)?.held === true };
 }
 
 /** Why an offer could not take a task that arrives alone, mid-run. */
@@ -156,33 +174,42 @@ export function nodeSkipLines(task: string, stage: string, skipped: readonly Nod
 
 /**
  * Admits a team's agents, one after another, each alone with its own stage's offers
- * (docs/tasks/teams.md): an agent takes a seat as `admitNode` gives it, and the agents after it
- * see one seat fewer of its key, on its live pods and in its `concurrency`. An agent without a
- * seat does not stop the others.
+ * (docs/tasks/teams.md). `concurrency` counts instances, never agents (decisions 35 and 37 of the
+ * team mode plan): the first agent on a key takes a seat as `admitNode` gives it, and the agents
+ * after it on the same key join that place, as do agents whose key's serving pod already seats
+ * the task (`held`): on a pod, the task holds one seat however many of its agents it serves; off
+ * pods, it counts once among the key's open tasks. An agent without a seat does not stop the
+ * others.
  */
 export function admitMembers(
   number: number,
   agents: readonly { stage: string; offers: readonly Offer[] }[],
   seats: Seats,
 ): { stage: string; admission: NodeAdmission }[] {
-  const taken = new Map<string, number>();
-  const used = (key: string) => taken.get(key) ?? 0;
+  const joined = new Set<string>();
+  const holds = (offer: Offer) => joined.has(offer.key) || (seats.held?.(offer) ?? false);
   const left: Seats = {
     get pods() {
       return new Map(
         [...seats.pods].map(([key, pods]) => [
           key,
-          { ...pods, free: Math.max(0, pods.free - used(key)) },
+          joined.has(key) || pods.held ? { ...pods, free: Math.max(1, pods.free) } : pods,
         ]),
       );
     },
-    seats: (offer) => seats.seats(offer) - used(offer.key),
-    unavailable: (offer) => seats.unavailable(offer),
-    ...(seats.warm ? { warm: (offer: Offer) => (seats.warm?.(offer) ?? 0) - used(offer.key) } : {}),
+    seats: (offer) => (holds(offer) ? Number.POSITIVE_INFINITY : seats.seats(offer)),
+    unavailable: (offer) => (holds(offer) ? undefined : seats.unavailable(offer)),
+    ...(seats.warm
+      ? {
+          warm: (offer: Offer) =>
+            holds(offer) && offer.pod ? Number.POSITIVE_INFINITY : (seats.warm?.(offer) ?? 0),
+        }
+      : {}),
   };
   return agents.map(({ stage, offers }) => {
-    const admission = admitNode(number, offers, left);
-    if (admission.admitted) taken.set(admission.started.key, used(admission.started.key) + 1);
+    const pods = left.pods;
+    const admission = admitNode(number, offers, { ...left, pods });
+    if (admission.admitted) joined.add(admission.started.key);
     return { stage, admission };
   });
 }

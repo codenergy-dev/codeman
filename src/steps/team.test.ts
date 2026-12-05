@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { claimsOf } from "../claims.ts";
 import type { Change, Manifest } from "../collect.ts";
+import type { InferenceChoice } from "../inference/index.ts";
 import type { IntegrationCommit } from "../integration.ts";
 import { readPipeline } from "../pipeline.ts";
 import { decodeStatus, type TaskRecord } from "../record.ts";
@@ -31,7 +32,8 @@ const workdir = mkdtempSync(join(tmpdir(), "codeman-team-"));
 after(() => rmSync(workdir, { recursive: true, force: true }));
 const secret = "s".repeat(32);
 /** Each agent of a team takes a seat: three instances for the merge agent and two members. */
-const TEAM_SETTINGS = "model: a/b\nconcurrency: 3\n";
+/** On OpenRouter, one instance: the team counts as one task (decision 35 of the plan). */
+const TEAM_SETTINGS = "model: a/b\nconcurrency: 1\n";
 
 /** The default pipeline, with a team of `stages` in place of their nodes, before review. */
 function teamPipeline(stages = "code test"): Record<string, string> {
@@ -386,6 +388,11 @@ test("a team of two members: each commit integrated, the history replayed, one r
   );
   assert.equal(team.opened?.outputs.status, "opened");
   assert.equal(run.inference.opened.length, 3);
+  // Each run names its agent, and `concurrency: 1` admits the three: they are one task.
+  assert.deepEqual(
+    run.inference.opened.map((one) => one.agent),
+    ["merge", "code", "test"],
+  );
   const limits = Object.values(
     JSON.parse(team.opened?.outputs.keys ?? "{}") as Record<string, Record<string, string>>,
   ).map((key) => key["key-limit"]);
@@ -547,6 +554,113 @@ test("a member without a seat waits for a later run while the other works", asyn
   );
   assert.equal(resumed.applied?.outputs.status, "done");
   assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+});
+
+test("three members and the merge agent, on one pod profile of capacity 1 and `concurrency: 1`, share one pod", async () => {
+  const settings = [
+    "profiles:",
+    "  - name: gpu",
+    "    stages: [plan, route, web, design, code, test, review, merge]",
+    "    provider: runpod-pod",
+    '    gpu: "GPU A"',
+    "    model: qwen3-coder:30b",
+    "    max-tasks: 1",
+    "    concurrency: 1",
+  ].join("\n");
+  const platform = new FakePlatform({
+    ".codeman/settings.yml": `${settings}\n`,
+    ...teamPipeline("design code test"),
+  });
+  const { run } = await atTheTeam(platform, "56", undefined, ["design", "code", "test"], ["web"]);
+  const team = await run.team((base) =>
+    teamResult(
+      base,
+      {
+        merge: { output: { status: "done", summary: "Integrated." } },
+        design: { output: { status: "done", summary: "Drew it.", commitMessage: "Draw it" } },
+        code: { output: { status: "done", summary: "Built it.", commitMessage: "Build it" } },
+        test: { output: { status: "done", summary: "Tested it.", commitMessage: "Test it" } },
+      },
+      [],
+    ),
+  );
+  // The merge agent takes the one pod `concurrency` allows; the members join it, without seats.
+  const agents = JSON.parse(team.started.outputs.agents ?? "[]") as {
+    stage: string;
+    inference: string;
+  }[];
+  assert.deepEqual(
+    agents.map((agent) => [agent.stage, (JSON.parse(agent.inference) as InferenceChoice).profile]),
+    [
+      ["merge", "gpu"],
+      ["design", "gpu"],
+      ["code", "gpu"],
+      ["test", "gpu"],
+    ],
+  );
+  assert.equal(
+    new Set(
+      agents.map((agent) => (JSON.parse(agent.inference) as InferenceChoice).concurrency?.key),
+    ).size,
+    1,
+    "one key, so one pod",
+  );
+  assert.doesNotMatch(team.started.logged("info").join("\n"), /waits for a later run/);
+  assert.deepEqual(
+    run.inference.opened.map((one) => one.agent),
+    ["merge", "design", "code", "test"],
+  );
+});
+
+test("members on two profiles: each profile counts the task once", async () => {
+  const settings = [
+    "profiles:",
+    "  - name: tester",
+    "    stages: [test]",
+    "    model: c/d",
+    "    concurrency: 1",
+    "  - name: others",
+    "    stages: [plan, route, web, design, code, review, merge]",
+    "    model: a/b",
+    "    concurrency: 1",
+  ].join("\n");
+  const platform = new FakePlatform({
+    ".codeman/settings.yml": `${settings}\n`,
+    ...teamPipeline("design code test"),
+  });
+  const { run } = await atTheTeam(platform, "57", undefined, ["design", "code", "test"], ["web"]);
+  const team = await run.team((base) =>
+    teamResult(
+      base,
+      {
+        merge: { output: { status: "done", summary: "Integrated." } },
+        design: { output: { status: "done", summary: "Drew it.", commitMessage: "Draw it" } },
+        code: { output: { status: "done", summary: "Built it.", commitMessage: "Build it" } },
+        test: { output: { status: "done", summary: "Tested it.", commitMessage: "Test it" } },
+      },
+      [],
+    ),
+  );
+  const agents = JSON.parse(team.started.outputs.agents ?? "[]") as {
+    stage: string;
+    inference: string;
+  }[];
+  assert.deepEqual(
+    agents.map((agent) => [agent.stage, (JSON.parse(agent.inference) as InferenceChoice).profile]),
+    [
+      ["merge", "others"],
+      ["design", "others"],
+      ["code", "others"],
+      ["test", "tester"],
+    ],
+  );
+  // Each profile's one instance holds the task once: every key opened.
+  assert.equal(team.opened?.outputs.status, "opened");
+  const keys = JSON.parse(team.opened?.outputs.keys ?? "{}") as Record<string, { status: string }>;
+  assert.deepEqual(
+    Object.values(keys).map((key) => key.status),
+    ["opened", "opened", "opened", "opened"],
+  );
 });
 
 test("a member asking for decisions waits for the answers while the other's work is kept", async () => {

@@ -24987,6 +24987,7 @@ var ROUTES = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/com
 var RUN_ROUTE = "/run";
 var TASK = /^\d{1,12}$/;
 var GROUP = /^[\w.-]{1,100}$/;
+var AGENT = /^[a-z][a-z0-9-]{0,63}$/;
 var MAX_BODY_BYTES = 32 * 1024 * 1024;
 var KEEP_ALIVE_MS = 2e4;
 function sha256(text2) {
@@ -25046,13 +25047,16 @@ var Gateway = class {
   }
   /**
    * Starts a run. A run of a task replaces that task's earlier one; a run that names no task
-   * replaces every run, as when the gateway served one at a time.
+   * replaces every run, as when the gateway served one at a time. A team's agents, which name
+   * themselves, run at once: each replaces only its own agent's earlier run, and its task's runs
+   * that name no agent.
    */
   startRun(settings) {
     const now = this.#now();
     const task = settings.task ?? "";
+    const replaces = (run3) => task === "" || run3.task === task && (settings.agent === void 0 || run3.agent === void 0 || run3.agent === settings.agent);
     for (const run3 of this.#runs) {
-      if (!run3.closed && (task === "" || run3.task === task)) {
+      if (!run3.closed && replaces(run3)) {
         this.#end(run3, now);
         run3.closed = true;
       }
@@ -25521,13 +25525,20 @@ function parseJson(text2) {
 }
 function runSettings(body) {
   if (typeof body !== "object" || body === null) return void 0;
-  const { tokenSha256, limit, start: start2, pricePerSecond, idleSeconds, task, group: group2 } = body;
+  const { tokenSha256, limit, start: start2, pricePerSecond, idleSeconds, task, group: group2, agent: agent2 } = body;
   const positive3 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/.test(tokenSha256)) return void 0;
   if (!positive3(limit) || !positive3(start2) || !positive3(pricePerSecond)) return void 0;
   if (task !== void 0 && (typeof task !== "string" || !TASK.test(task))) return void 0;
   if (group2 !== void 0 && (typeof group2 !== "string" || !GROUP.test(group2))) return void 0;
-  const named2 = { ...task ? { task } : {}, ...group2 ? { group: group2 } : {} };
+  if (agent2 !== void 0 && (typeof agent2 !== "string" || !AGENT.test(agent2) || !task)) {
+    return void 0;
+  }
+  const named2 = {
+    ...task ? { task } : {},
+    ...group2 ? { group: group2 } : {},
+    ...agent2 ? { agent: agent2 } : {}
+  };
   if (idleSeconds === void 0) {
     return { tokenSha256, limit, start: start2, meter: { kind: "time", pricePerSecond }, ...named2 };
   }
@@ -26624,7 +26635,7 @@ var PodRegistry = class {
     this.#pool = pool2;
     this.#now = now;
   }
-  claim(description, holder, run3, leaseMs, instances) {
+  claim(description, holder, run3, leaseMs, instances, agent2) {
     return this.#store.transaction(
       async (tx) => {
         const now = this.#now();
@@ -26644,7 +26655,8 @@ var PodRegistry = class {
           holder,
           run: run3,
           kind: "run",
-          until: new Date(now.getTime() + leaseMs)
+          until: new Date(now.getTime() + leaseMs),
+          ...agent2 === void 0 ? {} : { agent: agent2 }
         };
         for (const stale of pods) {
           if (stale.status !== "creating" || (stale.creatingUntil ?? now) > now) continue;
@@ -26665,7 +26677,9 @@ var PodRegistry = class {
         if (serving2) {
           const seats = serving2.seats.includes(holder) ? serving2.seats : [...serving2.seats, holder];
           const leases = [
-            ...serving2.leases.filter((one) => one.holder !== holder && one.holder !== POOL_HOLDER),
+            ...serving2.leases.filter(
+              (one) => one.holder !== POOL_HOLDER && (one.holder !== holder || sibling(one, run3, agent2))
+            ),
             lease
           ];
           tx.write({
@@ -26761,12 +26775,21 @@ var PodRegistry = class {
     let handedOver = false;
     const { pod, change } = await this.change(nonce, (current, now) => {
       handedOver = false;
-      const mine = current.leases.find((one) => one.holder === holder);
+      const mine = current.leases.find((one) => one.holder === holder && one.agent === options.agent) ?? current.leases.find((one) => one.holder === holder);
       let leases = current.leases;
-      if (!options.onlyKeep || mine?.kind === "keep") {
-        leases = leases.filter((one) => one.holder !== holder);
+      if (options.onlyKeep) {
+        leases = leases.filter((one) => one.holder !== holder || one.kind !== "keep");
+      } else {
+        const others = leases.filter(
+          (one) => one.holder === holder && one.kind === "run" && options.agent !== void 0 && one.agent !== void 0 && one.agent !== options.agent
+        );
+        leases = [...leases.filter((one) => one.holder !== holder), ...others];
         if (options.keepUntil) {
           leases.push({ holder, run: mine?.run ?? "", kind: "keep", until: options.keepUntil });
+        } else if (options.agent !== void 0) {
+          leases.push(
+            ...current.leases.filter((one) => one.holder === holder && one.kind === "keep")
+          );
         }
       }
       if (current.status !== "creating" && heldBy(leases, now).length === 0) {
@@ -26819,9 +26842,10 @@ var PodRegistry = class {
    * the keys whose provider had no room lately (decision 4 of the plan for falling back to the
    * next profile). A pod whose leases all expired counts for nothing: the next `open-key`'s
    * sweep ends it (decision 4 of the plan for keeping pods only for runs that will use them). A
-   * read, not a claim: `open-key` checks again.
+   * read, not a claim: `open-key` checks again. With `holder`, also the keys of the pods where
+   * that task holds a seat (`held`).
    */
-  async instances() {
+  async instances(holder) {
     const now = this.#now();
     const counted2 = /* @__PURE__ */ new Map();
     const batches = /* @__PURE__ */ new Map();
@@ -26839,11 +26863,13 @@ var PodRegistry = class {
       const free = pod.status === "abandoned" ? 0 : seatsLeft(pod, pod.batch ? await batchOf(pod.batch) : void 0, now);
       const before = counted2.get(pod.key) ?? { pods: 0, free: 0 };
       const warmPods2 = [...before.warmPods ?? [], ...free > 0 && pod.pod ? [pod.pod] : []];
+      const held = holder !== void 0 && pod.status === "serving" && pod.seats.includes(holder);
       counted2.set(pod.key, {
         ...before,
         pods: before.pods + 1,
         free: before.free + free,
-        ...warmPods2.length > 0 ? { warmPods: warmPods2 } : {}
+        ...warmPods2.length > 0 ? { warmPods: warmPods2 } : {},
+        ...before.held || held ? { held: true } : {}
       });
     }
     const since = new Date(now.getTime() - UNAVAILABLE_MINUTES * 6e4);
@@ -26918,7 +26944,16 @@ function ended2(now, reason) {
   return { status: "ended", live: false, endedAt: now, reason, creatingUntil: null };
 }
 function leaseFields(lease) {
-  return { holder: lease.holder, run: lease.run, kind: lease.kind, until: lease.until };
+  return {
+    holder: lease.holder,
+    run: lease.run,
+    kind: lease.kind,
+    until: lease.until,
+    ...lease.agent === void 0 ? {} : { agent: lease.agent }
+  };
+}
+function sibling(lease, run3, agent2) {
+  return agent2 !== void 0 && lease.kind === "run" && lease.run === run3 && lease.agent !== void 0 && lease.agent !== agent2;
 }
 function byAge(a, b) {
   const time = (pod) => pod.createdAt?.getTime() ?? Number.POSITIVE_INFINITY;
@@ -26935,8 +26970,15 @@ function registered(document) {
     const holder = text2(lease?.holder);
     const until = date(lease?.until);
     if (!holder || !until) return [];
+    const agent2 = text2(lease?.agent);
     return [
-      { holder, run: text2(lease?.run) ?? "", kind: lease?.kind === "keep" ? "keep" : "run", until }
+      {
+        holder,
+        run: text2(lease?.run) ?? "",
+        kind: lease?.kind === "keep" ? "keep" : "run",
+        until,
+        ...agent2 === void 0 ? {} : { agent: agent2 }
+      }
     ];
   });
   const price2 = fields.pricePerSecond;
@@ -27185,7 +27227,7 @@ var PodInference = class {
         { ...this.#settings, bootstrap: resolution.artifacts },
         holder
       );
-      await this.#sweep(holder, settings, log);
+      await this.#sweep(holder, settings, log, run3.agent !== void 0);
       handle = await this.#claim(run3, holder, settings, token, resolution, log);
     } catch (error4) {
       if (error4 instanceof ConcurrencyReached) throw error4;
@@ -27341,7 +27383,8 @@ var PodInference = class {
     try {
       left = await this.#registry.leave(handle.nonce, handle.holder, {
         keepUntil: keep ? new Date(this.#now().getTime() + KEPT_IDLE_MINUTES * 6e4) : void 0,
-        abandon: unreachable
+        abandon: unreachable,
+        agent: handle.agent
       });
     } catch (error4) {
       log.warning(
@@ -27386,7 +27429,7 @@ var PodInference = class {
    * is always held. A pod without Codeman's environment, of another pool and organization, or of
    * another account is never touched (decision 15 of the plan for GPU batches across repositories).
    */
-  async #sweep(holder, settings, log) {
+  async #sweep(holder, settings, log, team = false) {
     const owner = this.#options.repository.owner;
     const pool2 = this.#pool.id;
     const all = await this.#host.list({});
@@ -27403,6 +27446,7 @@ var PodInference = class {
         now,
         holder,
         settings,
+        team,
         status: pod2.pod ? statuses.get(pod2.pod) : void 0
       });
       const changed = decide(record, this.#now()) ? await this.#registry.change(record.nonce, decide) : { pod: record, change: void 0 };
@@ -27495,7 +27539,8 @@ var PodInference = class {
         holder,
         run3.runId,
         run3.reservationMs,
-        concurrency?.pods
+        concurrency?.pods,
+        run3.agent
       );
       if (claim.kind === "full") {
         throw new ConcurrencyReached(
@@ -27522,7 +27567,10 @@ var PodInference = class {
         log.warning(
           `Could not join pod ${claim.pod.pod}: ${error4 instanceof Error ? error4.message : error4}`
         );
-        const left = await this.#registry.leave(claim.pod.nonce, holder, { abandon: true });
+        const left = await this.#registry.leave(claim.pod.nonce, holder, {
+          abandon: true,
+          agent: run3.agent
+        });
         if (left.ended && claim.pod.pod) {
           this.#events.push(
             await terminatePod(this.#host, claim.pod.pod, claim.pod, {
@@ -27697,6 +27745,7 @@ var PodInference = class {
       limit: run3.limit,
       reuse: this.#settings.reuse,
       holder,
+      ...run3.agent === void 0 ? {} : { agent: run3.agent },
       ...shared ? { shared: { task: String(seat), tokenSha256: sha256(token) } } : {}
     };
     await this.#admin(handle, "POST", "/admin/run", {
@@ -27704,7 +27753,8 @@ var PodInference = class {
       limit: run3.limit,
       start: Math.max(handle.start, handle.billedFrom ?? 0),
       pricePerSecond: handle.pricePerSecond,
-      ...handle.shared ? { task: handle.shared.task } : {}
+      ...handle.shared ? { task: handle.shared.task } : {},
+      ...handle.shared && handle.agent ? { agent: handle.agent } : {}
     });
     const how = own ? `Pod ${podId} serves ${model} after ${((this.#now().getTime() - handle.start) / 6e4).toFixed(1)} minutes` : !shared ? `Reusing pod ${podId}, kept from the task's last run` : startedBefore ? `Sharing pod ${podId}, already serving ${model}` : `Sharing pod ${podId}, from its start`;
     const among = shared ? ", with the organization's tasks on the same settings" : "";
@@ -28062,7 +28112,7 @@ function sweepChange(pod, context3) {
   }
   if (status2 === "missing" || status2 === "terminated") return { end: "it no longer exists" };
   if (status2 === "stopped" || status2 === "failed") return { end: `it ${status2}` };
-  const leases = pod.settings === context3.settings ? pod.leases : pod.leases.filter((one) => one.holder !== context3.holder || one.kind !== "keep");
+  const leases = pod.settings === context3.settings || context3.team ? pod.leases : pod.leases.filter((one) => one.holder !== context3.holder || one.kind !== "keep");
   const dropped = leases.length < pod.leases.length;
   if (heldBy(leases, now).length === 0) {
     return {
@@ -28661,8 +28711,10 @@ var Ledger = class {
     ]);
   }
   /**
-   * How many runs of each batch key hold a reservation now, in the organization: those a
-   * `concurrency` caps on OpenRouter and Serverless.
+   * How many tasks of each batch key hold a reservation now, in the organization: those a
+   * `concurrency` caps on OpenRouter and Serverless. A task counts once, however many of its runs
+   * are open, as a team's agents are (decision 35 of the team mode plan); outside teams, a task
+   * has one run open at a time, so this counts its runs.
    */
   async openRuns(keys, log) {
     const { owner } = this.#source.runtime.repository;
@@ -28671,7 +28723,7 @@ var Ledger = class {
       for (const key of new Set(keys)) {
         const now = this.#now();
         const runs = ledgerRuns(await openQuery(this.#store, owner, key));
-        counts.set(key, runs.filter((run3) => reserving(run3, now)).length);
+        counts.set(key, openTasks(runs.filter((run3) => reserving(run3, now))).size);
       }
     });
     return counts;
@@ -28780,10 +28832,12 @@ var Ledger = class {
           return { ...reservation, outcome: "over-organization-budget" };
         }
         if (budgets.concurrency) {
-          const concurrent = keyRuns.filter(
-            (other) => other.id !== run3 && reserving(other, now)
-          ).length;
-          if (concurrent >= budgets.concurrency.runs) {
+          const tasks = openTasks(
+            keyRuns.filter((other) => other.id !== run3 && reserving(other, now))
+          );
+          const concurrent = tasks.size;
+          const holds2 = tasks.has(taskName(repository, budgets.task));
+          if (!holds2 && concurrent >= budgets.concurrency.runs) {
             return { ...reservation, concurrent, outcome: "concurrency-reached" };
           }
           reservation.concurrent = concurrent;
@@ -29123,6 +29177,12 @@ function taskQuery(store, owner, repository, task) {
       { field: "task", op: "==", value: task }
     ]
   });
+}
+function taskName(repository, task) {
+  return `${repository}#${task}`;
+}
+function openTasks(runs) {
+  return new Set(runs.map((one) => taskName(one.repository, one.task)));
 }
 function openQuery(store, owner, key) {
   return store.query(LAYOUT.runs(owner), {
@@ -37321,7 +37381,6 @@ var TRIGGERS = ["new", "replan", "decisions", "fix", "changes"];
 var CODEMAN_WORKFLOWS = "codenergy-dev/codeman/.github/workflows/";
 var NODE_WORKFLOWS = { "stage.yml": "stage", "team.yml": "team", "check.yml": "check" };
 var CHECKS = ["merge", "ci", "run"];
-var MAX_TEAM_MEMBERS = 4;
 var FULL_SHA3 = /^[0-9a-f]{40}$/;
 var WORKFLOW_FILE = /^[A-Za-z0-9._-]+\.ya?ml$/;
 function pipelineCall(text2, file, workflowsDir) {
@@ -37798,9 +37857,6 @@ function readTeam(id, options, line, at) {
   const twice = members.find((stage, index2) => members.indexOf(stage) !== index2);
   if (twice !== void 0) {
     return `${at(stagesNode?.line ?? line)}: \`${id}\` lists \`${twice}\` twice in its \`stages\`.`;
-  }
-  if (members.length > MAX_TEAM_MEMBERS) {
-    return `${at(stagesNode?.line ?? line)}: \`${id}\` lists ${members.length} stages: a team runs at most ${MAX_TEAM_MEMBERS} members at once, besides its merge agent.`;
   }
   const own = members.find(
     (stage) => ["plan", "route", "review", MERGE_AGENT_STAGE].includes(stage) || isPackagedStage(stage)
@@ -41029,12 +41085,14 @@ import { dirname as dirname5, join as join11 } from "node:path";
 
 // src/admission.ts
 async function readSeats(store, ledger, input) {
-  const pods = await new PodRegistry(store, input.pool.id).instances();
+  const pods = await new PodRegistry(store, input.pool.id).instances(input.holder);
   const open3 = await ledger.openRuns(
     input.offers.filter((offer) => !offer.pod).map((offer) => offer.key),
     input.log
   );
-  return { pods, ...keySeats(pods, input.now, { open: open3, warmFirst: input.warmPods === "first" }) };
+  const seats = keySeats(pods, input.now, { open: open3, warmFirst: input.warmPods === "first" });
+  if (input.holder === void 0) return { pods, ...seats };
+  return { pods, ...seats, held: (offer) => offer.pod && pods.get(offer.key)?.held === true };
 }
 function admitNode(number3, offers, seats) {
   const live = (offer) => offer.pod ? seats.pods.get(offer.key)?.free ?? 0 : 0;
@@ -41099,24 +41157,27 @@ function nodeSkipLines(task, stage, skipped) {
   );
 }
 function admitMembers(number3, agents, seats) {
-  const taken = /* @__PURE__ */ new Map();
-  const used = (key) => taken.get(key) ?? 0;
+  const joined = /* @__PURE__ */ new Set();
+  const holds2 = (offer) => joined.has(offer.key) || (seats.held?.(offer) ?? false);
   const left = {
     get pods() {
       return new Map(
         [...seats.pods].map(([key, pods]) => [
           key,
-          { ...pods, free: Math.max(0, pods.free - used(key)) }
+          joined.has(key) || pods.held ? { ...pods, free: Math.max(1, pods.free) } : pods
         ])
       );
     },
-    seats: (offer) => seats.seats(offer) - used(offer.key),
-    unavailable: (offer) => seats.unavailable(offer),
-    ...seats.warm ? { warm: (offer) => (seats.warm?.(offer) ?? 0) - used(offer.key) } : {}
+    seats: (offer) => holds2(offer) ? Number.POSITIVE_INFINITY : seats.seats(offer),
+    unavailable: (offer) => holds2(offer) ? void 0 : seats.unavailable(offer),
+    ...seats.warm ? {
+      warm: (offer) => holds2(offer) && offer.pod ? Number.POSITIVE_INFINITY : seats.warm?.(offer) ?? 0
+    } : {}
   };
   return agents.map(({ stage, offers }) => {
-    const admission = admitNode(number3, offers, left);
-    if (admission.admitted) taken.set(admission.started.key, used(admission.started.key) + 1);
+    const pods = left.pods;
+    const admission = admitNode(number3, offers, { ...left, pods });
+    if (admission.admitted) joined.add(admission.started.key);
     return { stage, admission };
   });
 }
@@ -41312,7 +41373,14 @@ async function open(services, ledger, run3) {
   let opened;
   try {
     opened = await inference().open(
-      { task, runId: runtime2.run.id, limit, reservationMs: lastsMs },
+      {
+        task,
+        runId: runtime2.run.id,
+        limit,
+        reservationMs: lastsMs,
+        // A team's agent, which runs at once with its task's others (docs/tasks/teams.md).
+        ...runtime2.input("team-agent") ? { agent: runtime2.input("team-agent") } : {}
+      },
       runtime2
     );
   } catch (error4) {
@@ -42945,7 +43013,9 @@ async function admitTeam(services, base, number3, roles, now) {
     offers: agents.flatMap((agent2) => agent2.offers),
     warmPods: admission.warmPods,
     now,
-    log: services.runtime
+    log: services.runtime,
+    // The pods where the task holds a seat, which its agents join without another.
+    holder: leaseHolder(services.runtime.repository, String(number3))
   });
   const admitted = admitMembers(number3, agents, seats);
   return admitted.map((one, index2) => ({ ...one, offers: agents[index2]?.offers ?? [] }));
@@ -42972,7 +43042,7 @@ async function teamOpenKey(services) {
   for (const [index2, agent2] of agents.entries()) {
     const overlay = new OverlayRuntime(
       runtime2,
-      { ...agent2, "budget-share": String(agents.length - index2) },
+      { ...agent2, "budget-share": String(agents.length - index2), "team-agent": agent2.stage },
       agent2.stage
     );
     try {

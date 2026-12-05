@@ -94,45 +94,71 @@ test("warm-pods: a later profile's live pod comes before a new pod; a set-aside 
   assert.deepEqual(aside.skipped, [{ tasks: 1, profile: "first", reason: "unavailable", until }]);
 });
 
-test("a team's agents are admitted one after another, each taking a seat the next cannot", () => {
-  // Two instances of the cheap profile: the merge agent and the first member take them; the
-  // second member falls back to the dear one, and the third finds no seat.
-  const cheap = one("cheap", 0, { concurrency: { instances: 2, tasks: 1 } });
-  const dear = one("dear", 1);
-  const admitted = admitMembers(
-    1,
-    [
-      { stage: "merge", offers: [cheap, dear] },
-      { stage: "code", offers: [cheap, dear] },
-      { stage: "test", offers: [cheap, dear] },
-      { stage: "web", offers: [cheap, dear] },
-    ],
-    seats(),
-  );
-  assert.deepEqual(
+test("a team's agents take one seat per key: the first takes it, the others join it", () => {
+  const roles = (offers: Offer[], stages = ["merge", "code", "test"]) =>
+    stages.map((stage) => ({ stage, offers }));
+  const profiles = (admitted: ReturnType<typeof admitMembers>) =>
     admitted.map(({ stage, admission }) => [
       stage,
       admission.admitted ? admission.started.profile : undefined,
-    ]),
-    [
-      ["merge", "cheap"],
-      ["code", "cheap"],
-      ["test", "dear"],
-      ["web", undefined],
-    ],
-  );
-  // On a live pod's free seats alone, for an offer of a larger count.
-  const pod = one("gpu", 0, { tasks: 2, pod: true, key: "gpu-2" });
-  const onPods = admitMembers(
+    ]);
+  // Three agents on one pod profile of capacity 1, with `concurrency: 1`: one new pod, joined by
+  // all three, since the task holds one seat however many of its agents it serves.
+  const gpu = one("gpu", 0, { pod: true, key: "gpu-1" });
+  const onePod = admitMembers(1, roles([gpu]), seats());
+  assert.deepEqual(profiles(onePod), [
+    ["merge", "gpu"],
+    ["code", "gpu"],
+    ["test", "gpu"],
+  ]);
+  // On OpenRouter with `concurrency: 1`: the task counts once among the key's open tasks.
+  const openRouter = admitMembers(1, roles([one("cheap", 0)]), seats());
+  assert.ok(openRouter.every(({ admission }) => admission.admitted));
+  // Another task holds the only place: none of the team's agents is admitted.
+  const busy = admitMembers(1, roles([one("cheap", 0)]), seats({}, { "cheap-1": 1 }));
+  assert.ok(busy.every(({ admission }) => !admission.admitted));
+
+  // Members on two profiles: each profile counts the task once. The merge agent and code take
+  // `cheap`'s one place; test's own profile, `dear`, takes its own.
+  const cheap = one("cheap", 0);
+  const dear = one("dear", 0);
+  const two = admitMembers(
     1,
     [
-      { stage: "merge", offers: [pod] },
-      { stage: "code", offers: [pod] },
+      { stage: "merge", offers: [cheap] },
+      { stage: "code", offers: [cheap] },
+      { stage: "test", offers: [dear] },
     ],
-    seats({ "gpu-2": { pods: 1, free: 1 } }),
+    seats({}, { "dear-1": 1 }),
   );
-  assert.deepEqual(
-    onPods.map(({ admission }) => admission.admitted),
-    [true, false],
+  // `dear` is busy with another task: test waits for a later run, and the others work.
+  assert.deepEqual(profiles(two), [
+    ["merge", "cheap"],
+    ["code", "cheap"],
+    ["test", undefined],
+  ]);
+
+  // A pod that already seats the task, as one it kept, is joined without a seat, even full.
+  const held: Seats = {
+    ...seats({ "gpu-1": { pods: 1, free: 0 } }),
+    held: (offer) => offer.key === "gpu-1",
+  };
+  assert.ok(admitMembers(1, roles([gpu]), held).every(({ admission }) => admission.admitted));
+  assert.ok(
+    admitMembers(1, roles([gpu]), seats({ "gpu-1": { pods: 1, free: 0 } })).every(
+      ({ admission }) => !admission.admitted,
+    ),
   );
+
+  // An offer of a larger count takes a live pod's free seat, and the other agents join it.
+  const pod = one("gpu", 0, { tasks: 2, pod: true, key: "gpu-2" });
+  const onPods = admitMembers(1, roles([pod]), seats({ "gpu-2": { pods: 1, free: 1 } }));
+  assert.ok(onPods.every(({ admission }) => admission.admitted));
+});
+
+test("outside teams, a node's seats are as before: each open run of a key counts", () => {
+  // `readSeats` gives no `held` without a team's holder, and a node takes a seat as it did.
+  const cheap = one("cheap", 0, { concurrency: { instances: 2, tasks: 1 } });
+  assert.ok(admitNode(1, [cheap], seats({}, { "cheap-1": 1 })).admitted);
+  assert.ok(!admitNode(1, [cheap], seats({}, { "cheap-1": 2 })).admitted);
 });

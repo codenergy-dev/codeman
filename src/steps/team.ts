@@ -4,6 +4,7 @@ import { admitMembers, type NodeAdmission, nodeSkipLines, readSeats } from "../a
 import type { Offer } from "../batches.ts";
 import { reservationMs } from "../budget.ts";
 import { decideNode } from "../claims.ts";
+import { leaseHolder } from "../inference/selfhosted.ts";
 import { isRouted, teamOf, whenHolds } from "../pipeline.ts";
 import { routeOf, type TaskRecord } from "../record.ts";
 import { OverlayRuntime } from "../runtime/overlay.ts";
@@ -286,6 +287,8 @@ async function admitTeam(
     warmPods: admission.warmPods,
     now,
     log: services.runtime,
+    // The pods where the task holds a seat, which its agents join without another.
+    holder: leaseHolder(services.runtime.repository, String(number)),
   });
   const admitted = admitMembers(number, agents, seats);
   return admitted.map((one, index) => ({ ...one, offers: agents[index]?.offers ?? [] }));
@@ -328,7 +331,7 @@ export async function teamOpenKey(services: Services): Promise<void> {
   for (const [index, agent] of agents.entries()) {
     const overlay = new OverlayRuntime(
       runtime,
-      { ...agent, "budget-share": String(agents.length - index) },
+      { ...agent, "budget-share": String(agents.length - index), "team-agent": agent.stage },
       agent.stage,
     );
     try {

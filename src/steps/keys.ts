@@ -206,7 +206,14 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
   let opened: OpenedRun;
   try {
     opened = await inference().open(
-      { task, runId: runtime.run.id, limit, reservationMs: lastsMs },
+      {
+        task,
+        runId: runtime.run.id,
+        limit,
+        reservationMs: lastsMs,
+        // A team's agent, which runs at once with its task's others (docs/tasks/teams.md).
+        ...(runtime.input("team-agent") ? { agent: runtime.input("team-agent") } : {}),
+      },
       runtime,
     );
   } catch (error) {

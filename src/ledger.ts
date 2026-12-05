@@ -226,8 +226,10 @@ export class Ledger {
   }
 
   /**
-   * How many runs of each batch key hold a reservation now, in the organization: those a
-   * `concurrency` caps on OpenRouter and Serverless.
+   * How many tasks of each batch key hold a reservation now, in the organization: those a
+   * `concurrency` caps on OpenRouter and Serverless. A task counts once, however many of its runs
+   * are open, as a team's agents are (decision 35 of the team mode plan); outside teams, a task
+   * has one run open at a time, so this counts its runs.
    */
   async openRuns(keys: readonly string[], log: Log): Promise<Map<string, number>> {
     const { owner } = this.#source.runtime.repository;
@@ -236,7 +238,7 @@ export class Ledger {
       for (const key of new Set(keys)) {
         const now = this.#now();
         const runs = ledgerRuns(await openQuery(this.#store, owner, key));
-        counts.set(key, runs.filter((run) => reserving(run, now)).length);
+        counts.set(key, openTasks(runs.filter((run) => reserving(run, now))).size);
       }
     });
     return counts;
@@ -364,10 +366,14 @@ export class Ledger {
           return { ...reservation, outcome: "over-organization-budget" };
         }
         if (budgets.concurrency) {
-          const concurrent = keyRuns.filter(
-            (other) => other.id !== run && reserving(other, now),
-          ).length;
-          if (concurrent >= budgets.concurrency.runs) {
+          // Tasks, not runs: a task with another run of the key open, as a team's earlier agent,
+          // holds its place already (decision 35 of the team mode plan).
+          const tasks = openTasks(
+            keyRuns.filter((other) => other.id !== run && reserving(other, now)),
+          );
+          const concurrent = tasks.size;
+          const holds = tasks.has(taskName(repository, budgets.task));
+          if (!holds && concurrent >= budgets.concurrency.runs) {
             return { ...reservation, concurrent, outcome: "concurrency-reached" };
           }
           reservation.concurrent = concurrent;
@@ -753,6 +759,16 @@ function taskQuery(
 }
 
 /** The organization's open runs of a batch key, expired ones included. */
+/** A run's task, as the open runs of a key count it: its repository and issue. */
+function taskName(repository: string, task: number): string {
+  return `${repository}#${task}`;
+}
+
+/** The distinct tasks of `runs`. */
+function openTasks(runs: readonly LedgerRun[]): Set<string> {
+  return new Set(runs.map((one) => taskName(one.repository, one.task)));
+}
+
 function openQuery(store: StoreReader, owner: string, key: string): Promise<StoredDocument[]> {
   return store.query(LAYOUT.runs(owner), {
     where: [

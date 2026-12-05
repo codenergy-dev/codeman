@@ -887,6 +887,57 @@ test("at its concurrency, a full pod's key creates no other pod, and the run is 
   assert.equal(second.handle.podId, "pod2");
 });
 
+test("a team's agents share their task's seat on a pod of capacity 1, each with its own run", async () => {
+  const { gpu, gateways, registry, make, release } = setup({ real: true, image: SHARED_IMAGE });
+  const capped: Partial<PodSettings> = {
+    parallel: 1,
+    ollama: { OLLAMA_NUM_PARALLEL: "1" },
+    concurrency: { key: "0123456789abcdef", pods: 1 },
+  };
+  const open = async (task: string, agent?: string) => {
+    const provider = make(capped);
+    const opened = await provider.open(
+      { task, runId: "300", limit: 0.3, reservationMs: 2 * 3_600_000, agent },
+      new FakeRuntime(),
+    );
+    return { provider, opened, handle: JSON.parse(opened.handle) as PodHandle };
+  };
+  const agents = [await open("7", "build"), await open("7", "code"), await open("7", "test")];
+  assert.equal(gpu.created.length, 1, "one pod, within `concurrency: 1`");
+  assert.deepEqual(
+    agents.map(({ handle }) => [handle.podId, handle.shared?.task, handle.agent]),
+    [
+      ["pod1", "1", "build"],
+      ["pod1", "1", "code"],
+      ["pod1", "1", "test"],
+    ],
+  );
+  assert.equal(new Set(agents.map(({ opened }) => opened.credential)).size, 3);
+  // The gateway serves the three runs at once: none replaced another.
+  const gateway = gateways.gateway("pod1");
+  for (const { handle } of agents) {
+    assert.ok(gateway?.usage(handle.shared?.tokenSha256), handle.agent);
+  }
+  assert.equal(gateway?.runs.length, 3);
+  // Another task finds the pod full, and no other pod may be created.
+  await assert.rejects(open("8"), ConcurrencyReached);
+
+  // Each agent's close ends its own run; the pod stays while the others run, then for the task.
+  const [build, code, test] = agents;
+  await build?.provider.close(build.opened.handle, new FakeRuntime());
+  assert.equal(gateway?.runs.length, 2);
+  assert.deepEqual(gpu.terminated, []);
+  await code?.provider.close(code.opened.handle, new FakeRuntime());
+  await test?.provider.close(test.opened.handle, new FakeRuntime());
+  const [pod] = await registry.live();
+  assert.deepEqual(
+    pod?.leases.map((lease) => [lease.holder, lease.kind]),
+    [["o/r#7", "keep"]],
+  );
+  await release(build?.opened.handle ?? "");
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+});
+
 test("tasks of two repositories with the same issue number share a pod, each with its own seat and share", async () => {
   const { gpu, gateways, open, advance } = setup({ real: true, image: SHARED_IMAGE });
   const a = await open("7", "300");
