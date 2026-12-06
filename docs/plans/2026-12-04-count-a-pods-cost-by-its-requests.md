@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-12-04T23:50:00-03:00
-updated_at: 2026-12-05T23:00:00-03:00
+updated_at: 2026-12-06T16:52:00-03:00
 commit: f164906
 ---
 
@@ -89,6 +89,7 @@ Not asked; sensible defaults, recorded for the review.
 ### Progress
 
 - 2026-12-05: steps 1 to 8 done. `npm test`, lint and typecheck pass; `dist/` is rebuilt. Locally, `team/two-members` (231 s) and `happy-path/openrouter-to-done` (231 s) passed. Only step 9 remains: the full e2e suite on GitHub Actions, whose pod scenarios (`ollama` and `vllm` profiles) are the first to run the queue and the split on a pod that serves a model.
+- 2026-12-06: step 9 done: the whole e2e suite passed on GitHub Actions, its pod scenarios included.
 
 ## Out of scope
 
