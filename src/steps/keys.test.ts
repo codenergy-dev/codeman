@@ -878,3 +878,34 @@ test("release-pod hands the pod it would end over to a ready task of its key, an
     [["pool", "keep"]],
   );
 });
+
+test("a pod run's close gives its processing, idle and start costs and its requests' times", async () => {
+  const store = new MemoryStore();
+  await seedRuns(store, { "300-1-7": { status: "open", limit: 1.9, reservedAt: new Date() } });
+  const inference = new FakeInference({
+    usage: {
+      cost: 0.36,
+      pod: "pod1",
+      podTime: {
+        processing: 0.2,
+        idle: 0.1000004,
+        start: 0.06,
+        processingMs: 1_000_000.4,
+        waitingMs: 65_000,
+      },
+    },
+  });
+  const runtime = await close(store, {
+    inference,
+    inputs: { handle: "h", "ledger-run": "300-1-7" },
+  });
+  assert.equal(
+    runtime.outputs["pod-time"],
+    '{"processing":0.2,"idle":0.1,"start":0.06,"processingMs":1000000,"waitingMs":65000}',
+  );
+  assert.match(
+    runtime.logged("info").join("\n"),
+    /US\$ 0\.2000 on its requests' processing.*processed for 1000 s and waited 65 s/,
+  );
+  assert.equal((await run(store, "300-1-7"))?.processingCost, 0.2);
+});

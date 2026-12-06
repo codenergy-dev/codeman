@@ -512,6 +512,11 @@ test("a shared run's limit counts from when Salad began billing its pod, and clo
   const kept = await same.run.provider.close(same.run.opened.handle, new FakeRuntime());
   near(kept.cost, 0.12);
   assert.deepEqual(kept.podCosts, { pod1: 0.12 });
+  // Its parts, as the gateway measured them, add up to its cost: no request, so start and idle.
+  const parts = (time: typeof kept.podTime) =>
+    (time?.processing ?? Number.NaN) + (time?.idle ?? 0) + (time?.start ?? 0);
+  near(parts(kept.podTime), 0.12);
+  assert.equal(kept.podTime?.processing, 0);
 
   // Salad placed the pod on another node: the 4 minutes count again, as from its creation.
   const moved = await opened(1);
@@ -521,6 +526,9 @@ test("a shared run's limit counts from when Salad began billing its pod, and clo
   const recounted = await moved.run.provider.close(moved.run.opened.handle, runtime);
   near(recounted.cost, 0.168);
   assert.deepEqual(recounted.podCosts, { pod1: 0.168 });
+  // The 4 minutes counted again are the pod's start.
+  near(parts(recounted.podTime), 0.168);
+  assert.ok((recounted.podTime?.start ?? 0) >= 0.048 - 1e-9);
   assert.match(runtime.logged("info").join("\n"), /no longer tells when it began billing pod pod1/);
 
   // Never past the run's limit, which the gateway stopped it at.
@@ -529,6 +537,7 @@ test("a shared run's limit counts from when Salad began billing its pod, and clo
   capped.gpu.runningSince.set("pod1", new Date("2026-10-03T12:09:00Z"));
   const limited = await capped.run.provider.close(capped.run.opened.handle, new FakeRuntime());
   near(limited.cost, 0.15);
+  near(parts(limited.podTime), 0.15);
   assert.deepEqual(limited.podCosts, { pod1: 0.15 });
 });
 

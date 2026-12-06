@@ -293,7 +293,10 @@ test("each inference of the table gets a note under it, and older rows a dash an
   assert.ok(!body.includes("**Runpod (pod)**"), "a run comment has its own row's note");
   const portuguese = renderRun({ ...run, t: ptBR, spend: pod });
   assert.match(portuguese, /\| Mês \(estimado\) \|/);
-  assert.match(portuguese, /\*\*Runpod \(pod\)\*\*: o custo de uma rodada é o tempo do seu pod/);
+  assert.match(
+    portuguese,
+    /\*\*Runpod \(pod\)\*\*: o custo de uma rodada é a sua parte do tempo do seu pod/,
+  );
 });
 
 test("lists staged workflows with how to accept them", () => {

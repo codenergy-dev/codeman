@@ -13,6 +13,7 @@ import {
 } from "../budget.ts";
 import { endClaim, finishNode } from "../claims.ts";
 import { encrypt } from "../crypto.ts";
+import type { PodTime } from "../gateway/usage.ts";
 import {
   choicePool,
   gpuAccount,
@@ -287,6 +288,13 @@ export async function closeKey(services: Services): Promise<void> {
       `Requests: ${usage.requests}; largest prompt: ${usage.maxInputTokens ?? "unknown"} tokens; mean throughput: ${usage.tokensPerSecond?.toFixed(1) ?? "unknown"} tokens per second.`,
     );
   }
+  if (usage.podTime) {
+    const time = usage.podTime;
+    runtime.output("pod-time", formatPodTime(time));
+    runtime.info(
+      `On its pod, this run spent US$ ${time.processing.toFixed(4)} on its requests' processing, US$ ${time.idle.toFixed(4)} on its task's part of the idle time and US$ ${time.start.toFixed(4)} on the pod's start. Its requests were processed for ${seconds(time.processingMs)} and waited ${seconds(time.waitingMs)} in the gateway's queue.`,
+    );
+  }
   if (usage.pod) runtime.output("pod", usage.pod);
   if (usage.podShared) runtime.output("pod-shared", "true");
   if (usage.keptPod) runtime.output("kept-pod", usage.keptPod);
@@ -308,6 +316,21 @@ export async function closeKey(services: Services): Promise<void> {
   runtime.output("task-total", total.toFixed(4));
   runtime.output("task-costs", JSON.stringify(costsByWorkflowRun(runs)));
   runtime.info(`The task has spent ${usd(total)} in all.`);
+}
+
+/** `close-key`'s `pod-time` output: a pod run's parts in USD and its requests' times in ms. */
+export function formatPodTime(time: PodTime): string {
+  return JSON.stringify({
+    processing: Number(time.processing.toFixed(6)),
+    idle: Number(time.idle.toFixed(6)),
+    start: Number(time.start.toFixed(6)),
+    processingMs: Math.round(time.processingMs),
+    waitingMs: Math.round(time.waitingMs),
+  });
+}
+
+function seconds(ms: number): string {
+  return `${Math.round(ms / 1000)} s`;
 }
 
 /**

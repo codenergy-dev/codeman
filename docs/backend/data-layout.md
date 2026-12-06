@@ -67,7 +67,7 @@ releaseChecks/{key}                          release checks that passed
 | Opened | `openedAt` |
 | Refused | `status: refused`, `refusedAt`, `refusal` (the `open-key` status), `reason` |
 | Failed | `status: failed`, `failedAt`, `reason`, and a `cost` of 0 |
-| Closed, by `close-key` | `status: closed`, `closedAt`, `cost`, and when known `inputTokens`, `outputTokens`, `requests`, `maxInputTokens`, `tokensPerSecond`, `pod` and `podCost`, `endpoint` (Serverless) |
+| Closed, by `close-key` | `status: closed`, `closedAt`, `cost`, and when known `inputTokens`, `outputTokens`, `requests`, `maxInputTokens`, `tokensPerSecond`, `pod` and `podCost`, `endpoint` (Serverless); for a pod run whose gateway reported them, `processingCost`, `idleCost` and `startCost`, which add up to `cost` ([where a pod's time went](../budget/spend.md#where-a-pods-time-went)). Runs closed before them have none |
 | Reopened | `spentBefore`, when `open-key` ran again after the run closed |
 | Refreshed | A new `cost` or `podCost`; `status: expired` |
 

@@ -37,11 +37,25 @@ Each task starts its own run on the pod, with its own token and limit.
 
 ### Splitting
 
-Each second of the pod is split evenly among the runs on it ([decision 3 of the parallel tasks plan](../plans/2026-10-06-parallel-tasks-and-inference-profiles.md)). A second with no run, [kept time](../glossary.md#kept-time), goes to the tasks that keep the pod then.
+The gateway splits each second of the pod by what used it ([plan to count a pod's cost by its requests](../plans/2026-12-04-count-a-pods-cost-by-its-requests.md)). Each second is of one kind, at the pod's price:
 
-For example, tasks A and B run on a pod together for 10 minutes: each run counts 5 minutes of the pod's price. Then A's run closes and A keeps the pod for 2 minutes while B's run goes on: B counts those 2 minutes whole. Then B closes too, and both keep the pod for 1 minute with no run: each counts 30 seconds.
+| The second | Goes to | Figure |
+| --- | --- | --- |
+| Requests are processed | Evenly among those requests; each one's part to its run | [Inference time](../glossary.md#inference-time) |
+| Runs are open, and no request is processed | Evenly among the tasks with a run open; each task's part evenly among its open runs | [Idle time](../glossary.md#idle-time) |
+| No run is open yet, and runs wait for the pod's start | Evenly among the runs that wait | [Start time](../glossary.md#start-time) |
+| No run is open or waits | Evenly among the tasks that keep the pod | [Kept time](../glossary.md#kept-time) |
+| Nobody uses or keeps the pod | No task | [Untracked time](../glossary.md#untracked-time) |
 
-The gateway measures both runs' shares and the kept time, since it sees every run. `release-pod` releases the task on the gateway before it ends the task's keep lease.
+- **A request is processed** from when the gateway forwards it to the engine to its end. Its time in [the gateway's queue](self-hosted.md#the-queue) before that, its [waiting time](../glossary.md#waiting-time), costs nothing.
+- **A request counts while its run is open.** One that still streams after its run ended or stopped costs nothing more.
+- **A team's agents** each have a run: each pays its own requests, and they share their task's part of an idle second.
+- **The parts add up.** Each second some run or keeper covers is split whole, so the runs' and keepers' parts add up to the pod's price over that time.
+- **The start** is the time from the pod's creation, or from when Salad began billing it, to its first run's start on the gateway: the model's download and load. A run that joins the pod while another is open pays nothing for the seconds before its own start.
+
+For example, a pod starts in 4 minutes for task A's run and task B's, which waited for it: each counts 2 minutes of start. Then for 10 minutes A's requests are processed for 3 minutes, B's for 2, both at once for 1, and none for 4. A counts 3 + 0.5 minutes of inference and 2 of idle time; B 2 + 0.5 of inference and 2 of idle. Then A's run closes and A keeps the pod for 2 minutes while B's run goes on: B counts those 2 minutes, as inference or idle. Then B closes too, and both keep the pod for 1 minute with no run: each counts 30 seconds of kept time.
+
+The gateway measures the runs' parts and the kept time, since it sees every request. `release-pod` releases the task on the gateway before it ends the task's keep lease.
 
 ### Keeping
 
@@ -277,7 +291,7 @@ In the pod, the gateway starts the engine with the pod's settings, finds the lar
 
 | The gateway | The run's cost |
 | --- | --- |
-| Answered | Its share of the pod since the run started, at the pod's billed rate. Alone on the pod, its share is the pod's whole time |
+| Answered | Its part of the pod since the run started, at the pod's billed rate: its inference, idle and start time ([splitting](#splitting)), which `close-key` logs and records. Alone on the pod, it is the pod's whole time |
 | Never answered, or did not know the run, as after a restart, which `close-key` warns of | The pod's time since the run started, capped at its limit, which its share never passes. `close-key` warns that the cost is an estimate ([choice 4 of the plan for keeping a spent pod for its close](../plans/2026-10-15-keep-a-spent-pod-for-its-close.md)) |
 
 What the task counts for the pod, beyond its runs, is in [spend](../budget/spend.md#self-hosted-runs).

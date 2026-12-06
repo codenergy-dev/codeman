@@ -6,7 +6,10 @@ import {
   busySpans,
   EventReader,
   meterCost,
-  podShares,
+  type PodRun,
+  partsCost,
+  podSplit,
+  requestTimes,
   summarize,
   type WorkerSample,
   type Workers,
@@ -149,39 +152,276 @@ test("splits a worker's billed time among the runs that used it at once, each at
   );
 });
 
-test("splits a pod's seconds among its runs, and seconds without one among its keepers", () => {
-  const price = 1;
-  const shares = podShares(
+/** A run on a pod at a price of 1 per second, open on the gateway from its start unless told. */
+function podRun(
+  id: number,
+  task: string,
+  start: number,
+  end: number | undefined,
+  requests: [number, number?][] = [],
+  opened = start,
+): PodRun {
+  return {
+    id,
+    task,
+    start,
+    opened,
+    end,
+    pricePerSecond: 1,
+    requests: requests.map(([from, to]) => ({ from, to })),
+  };
+}
+
+/** Rounds every part, so float sums compare. */
+function rounded(split: ReturnType<typeof podSplit>) {
+  const round = (value: number) => Math.round(value * 1e9) / 1e9;
+  return {
+    runs: Object.fromEntries(
+      [...split.runs].map(([id, parts]) => [
+        id,
+        { processing: round(parts.processing), idle: round(parts.idle), start: round(parts.start) },
+      ]),
+    ),
+    kept: Object.fromEntries([...split.kept].map(([task, cost]) => [task, round(cost)])),
+  };
+}
+
+/** Asserts that two splits' parts are equal, to within float error. */
+function assertSplit(actual: unknown, expected: unknown): void {
+  const round = (value: unknown): unknown =>
+    typeof value === "number"
+      ? Math.round(value * 1e6) / 1e6
+      : typeof value === "object" && value !== null
+        ? Object.fromEntries(Object.entries(value).map(([key, inner]) => [key, round(inner)]))
+        : value;
+  assert.deepEqual(round(actual), round(expected));
+}
+
+/** What every run and keeper owes together. */
+function total(split: ReturnType<typeof podSplit>): number {
+  let sum = 0;
+  for (const parts of split.runs.values()) sum += partsCost(parts);
+  for (const cost of split.kept.values()) sum += cost;
+  return Math.round(sum * 1e9) / 1e9;
+}
+
+test("a run alone pays its requests' processing and the idle seconds between them", () => {
+  // Open from 0 to 60 s; requests from 10 to 20 s and from 30 to 45 s.
+  const split = podSplit(
     [
-      { id: 1, start: 0, end: 40_000, pricePerSecond: price },
-      { id: 2, start: 20_000, end: 60_000, pricePerSecond: price },
+      podRun(1, "7", 0, 60_000, [
+        [10_000, 20_000],
+        [30_000, 45_000],
+      ]),
+    ],
+    [],
+    100_000,
+    1,
+  );
+  assertSplit(rounded(split).runs, { 1: { processing: 25, idle: 35, start: 0 } });
+  assert.equal(total(split), 60);
+});
+
+test("a second processed in parallel splits evenly among its requests, each to its run", () => {
+  // Two tasks' runs, open from 0 to 40 s. Run 1's request from 0 to 20 s; run 2's two requests
+  // from 10 to 30 s each, as a team's agent may send.
+  const split = podSplit(
+    [
+      podRun(1, "7", 0, 40_000, [[0, 20_000]]),
+      podRun(2, "8", 0, 40_000, [
+        [10_000, 30_000],
+        [10_000, 30_000],
+      ]),
+    ],
+    [],
+    40_000,
+    1,
+  );
+  // 0-10 s: run 1 alone. 10-20 s: three requests, one of run 1's. 20-30 s: run 2's two.
+  // 30-40 s: idle, split between the two tasks.
+  assertSplit(rounded(split).runs, {
+    1: { processing: 10 + 10 / 3, idle: 5, start: 0 },
+    2: { processing: 20 / 3 + 10, idle: 5, start: 0 },
+  });
+  assert.equal(total(split), 40);
+});
+
+test("a request pays from its forward: its wait in the queue costs its run nothing", () => {
+  // Run 2's request reached the gateway at 0 s but waited for run 1's to end, at 10 s.
+  const split = podSplit(
+    [podRun(1, "7", 0, 20_000, [[0, 10_000]]), podRun(2, "8", 0, 20_000, [[10_000, 20_000]])],
+    [],
+    20_000,
+    1,
+  );
+  assertSplit(rounded(split).runs, {
+    1: { processing: 10, idle: 0, start: 0 },
+    2: { processing: 10, idle: 0, start: 0 },
+  });
+  // Waiting is reported, not charged.
+  assert.deepEqual(
+    requestTimes([{ start: 0, forwarded: 10_000, end: 20_000 }, { start: 25_000 }], 30_000),
+    { processingMs: 10_000, waitingMs: 15_000 },
+  );
+  // A request cancelled while waiting was never processed; one forwarded at once never waited.
+  assert.deepEqual(
+    requestTimes(
+      [
+        { start: 0, end: 4_000 },
+        { start: 5_000, forwarded: 5_000 },
+      ],
+      8_000,
+    ),
+    { processingMs: 3_000, waitingMs: 4_000 },
+  );
+});
+
+test("an idle second splits among the tasks with a run open, then among each task's runs", () => {
+  // Task 7 runs a team of three agents, task 8 one agent; nothing is processed.
+  const split = podSplit(
+    [
+      podRun(1, "7", 0, 30_000),
+      podRun(2, "7", 0, 30_000),
+      podRun(3, "7", 0, 30_000),
+      podRun(4, "8", 0, 30_000),
+    ],
+    [],
+    30_000,
+    1,
+  );
+  // Each task pays half, 15; task 7's three agents 5 each.
+  assertSplit(rounded(split).runs, {
+    1: { processing: 0, idle: 5, start: 0 },
+    2: { processing: 0, idle: 5, start: 0 },
+    3: { processing: 0, idle: 5, start: 0 },
+    4: { processing: 0, idle: 15, start: 0 },
+  });
+  assert.equal(total(split), 30);
+});
+
+test("a team's agents on one pod pay their own requests, and their task's idle time", () => {
+  // Task 7's merge agent and two members, alone on the pod for 60 s.
+  const split = podSplit(
+    [
+      podRun(1, "7", 0, 60_000, [[0, 10_000]]),
+      podRun(2, "7", 0, 60_000, [[10_000, 40_000]]),
+      podRun(3, "7", 0, 60_000, [[20_000, 40_000]]),
+    ],
+    [],
+    60_000,
+    1,
+  );
+  // 0-10 s: the merge agent's request. 10-20 s: member 2's. 20-40 s: both members'. 40-60 s
+  // idle, among the task's three runs.
+  assertSplit(rounded(split).runs, {
+    1: { processing: 10, idle: 20 / 3, start: 0 },
+    2: { processing: 20, idle: 20 / 3, start: 0 },
+    3: { processing: 10, idle: 20 / 3, start: 0 },
+  });
+  assert.equal(total(split), 60);
+});
+
+test("the pod's start goes to the runs that waited for it, as its own figure", () => {
+  // The pod was created at 0. Runs 1 and 2 waited for it, and started on the gateway at 100 and
+  // 102 s; run 3 joined later, already serving, at 150 s.
+  const split = podSplit(
+    [
+      podRun(1, "7", 0, 200_000, [], 100_000),
+      podRun(2, "8", 0, 200_000, [], 102_000),
+      podRun(3, "9", 150_000, 200_000),
+    ],
+    [],
+    200_000,
+    1,
+  );
+  // 0-100 s: start, between runs 1 and 2. 100-102 s: run 1 open alone, idle. 102-150 s: idle
+  // between two tasks; 150-200 s among three.
+  assertSplit(rounded(split).runs, {
+    1: { processing: 0, idle: 2 + 24 + 50 / 3, start: 50 },
+    2: { processing: 0, idle: 24 + 50 / 3, start: 50 },
+    3: { processing: 0, idle: 50 / 3, start: 0 },
+  });
+  assert.equal(total(split), 200);
+});
+
+test("kept time goes to the keepers, and a request after its run's end costs nothing more", () => {
+  const split = podSplit(
+    [
+      // Its request goes on after its end at 40 s: only the 10 s before count.
+      podRun(1, "7", 0, 40_000, [[30_000, 50_000]]),
+      podRun(2, "8", 20_000, 60_000),
       // Still on the pod: counts until now.
-      { id: 3, start: 100_000, pricePerSecond: price },
+      podRun(3, "9", 100_000, undefined, [[110_000]]),
     ],
     [
       { task: "7", from: 40_000, to: 100_000 },
       { task: "8", from: 60_000 },
     ],
     120_000,
-    price,
+    1,
   );
-  // Run 1: 20 seconds alone, 20 shared. Run 2: 20 shared, 20 alone. Run 3: 20 alone.
-  assert.deepEqual(
-    [...shares.runs],
-    [
-      [1, 30],
-      [2, 30],
-      [3, 20],
-    ],
-  );
-  // From 60 to 100 seconds no run uses the pod: tasks 7 and 8 keep it.
-  assert.deepEqual(
-    [...shares.kept],
-    [
-      ["7", 20],
-      ["8", 20],
-    ],
-  );
+  // 0-20 s: run 1 idle alone. 20-30 s: idle, runs 1 and 2. 30-40 s: run 1's request. 40-60 s:
+  // run 2 idle alone. 60-100 s: kept by tasks 7 and 8. 100-110 s: run 3 idle; 110-120 s, its
+  // request, still going.
+  assertSplit(rounded(split), {
+    runs: {
+      1: { processing: 10, idle: 25, start: 0 },
+      2: { processing: 0, idle: 25, start: 0 },
+      3: { processing: 10, idle: 10, start: 0 },
+    },
+    kept: { 7: 20, 8: 20 },
+  });
+  assert.equal(total(split), 120);
+});
+
+test("the parts of every second add up to the pod's price over the time it was used or kept", () => {
+  // A seeded mix of tasks, runs, starts, requests and keeps, at a price of 0.0004 per second.
+  let seed = 7;
+  const random = () => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return seed / 2_147_483_648;
+  };
+  /** Whole seconds, in milliseconds, below `ms`. */
+  const seconds = (ms: number) => Math.floor((random() * ms) / 1_000) * 1_000;
+  const price = 0.0004;
+  const runs: PodRun[] = [];
+  for (let id = 1; id <= 12; id++) {
+    const start = seconds(500_000);
+    const opened = id <= 3 ? 50_000 + id * 1_000 : start;
+    const end = random() < 0.8 ? Math.max(start, opened) + seconds(300_000) : undefined;
+    const requests = Array.from({ length: Math.floor(random() * 8) }, () => {
+      const from = start + seconds(300_000);
+      return { from, to: random() < 0.9 ? from + seconds(40_000) : undefined };
+    });
+    runs.push({
+      id,
+      task: String(1 + Math.floor(random() * 4)),
+      start: id <= 3 ? 0 : start,
+      opened,
+      end,
+      pricePerSecond: price,
+      requests,
+    });
+  }
+  const kept = [
+    { task: "1", from: 200_000, to: 900_000 },
+    { task: "3", from: 600_000 },
+  ];
+  const now = 1_000_000;
+  const split = podSplit(runs, kept, now, price);
+  // The seconds some run's time, from its cost's start to its end, or a keep covers.
+  const covered = new Set<number>();
+  for (const run of runs) {
+    for (let t = run.start; t < Math.min(run.end ?? now, now); t += 1_000) covered.add(t);
+  }
+  for (const keep of kept) {
+    for (let t = keep.from; t < Math.min(keep.to ?? now, now); t += 1_000) covered.add(t);
+  }
+  assert.ok(covered.size > 0);
+  let sum = 0;
+  for (const parts of split.runs.values()) sum += partsCost(parts);
+  for (const cost of split.kept.values()) sum += cost;
+  assert.ok(Math.abs(sum - covered.size * price) < 1e-9, `${sum} != ${covered.size * price}`);
 });
 
 test("a pod costs its time; a worker its busy time", () => {

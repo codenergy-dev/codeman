@@ -273,6 +273,8 @@ class Run {
         "key-limit": opened.outputs["key-limit"] ?? "",
         "run-cost": closed.outputs["run-cost"] ?? "",
         "task-total": closed.outputs["task-total"] ?? "",
+        "pod-time": closed.outputs["pod-time"] ?? "",
+        closed: closed.outputs.closed ?? "{}",
       },
       runId: this.runId,
     });
@@ -334,6 +336,11 @@ async function atTheTeam(
 test("a team of two members: each commit integrated, the history replayed, one run comment", async () => {
   const platform = new FakePlatform({ ".codeman/settings.yml": TEAM_SETTINGS, ...teamPipeline() });
   const { issue, run } = await atTheTeam(platform, "50");
+  // Each agent's run on a pod, as its gateway reports it.
+  run.inference.usage = {
+    cost: 0.1,
+    podTime: { processing: 0.05, idle: 0.03, start: 0.02, processingMs: 100_000, waitingMs: 7_000 },
+  };
   const team = await run.team((base) =>
     teamResult(
       base,
@@ -424,6 +431,16 @@ test("a team of two members: each commit integrated, the history replayed, one r
   assert.match(comment, /The code member: done[\s\S]*Added the limiter\./);
   assert.match(comment, /The test member: done[\s\S]*Tested it\./);
   assert.match(comment, /The merge agent: done[\s\S]*Integrated both members\./);
+  // Each agent's pod time in its section, and the team's summed under its row.
+  assert.match(
+    comment,
+    /The code member: done\n\nAdded the limiter\.\n\nPod time: US\$ 0\.050 processing its requests, for 1 min 40 s; US\$ 0\.030 idle; US\$ 0\.020 start\. Its requests waited 7 s in the gateway's queue\./,
+  );
+  assert.equal(
+    team.closed?.outputs["pod-time"],
+    '{"processing":0.15,"idle":0.09,"start":0.06,"processingMs":300000,"waitingMs":21000}',
+  );
+  assert.match(comment, /\*\*Pod time\*\*: of this run, US\$ 0\.150 went to processing requests/);
   const result = JSON.parse(team.applied?.outputs.result ?? "{}") as Record<string, unknown>;
   assert.deepEqual(Object.keys(result.members as object), ["code", "test"]);
   assert.equal(team.released?.outputs["goes-on"], "true", "review works next in this run");

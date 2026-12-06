@@ -50,7 +50,7 @@ A run's limit is what remained of the task's budget when it opened. Its provider
 
 - `budget-reserve` is a percentage of the run's limit, 10 by default, from 1 to 50, or 0 to turn the reserve off ([agent time](../settings/reference.md#agent-time)).
 - The reserve is no extra money: it is part of the run's limit, and the provider's limit stays the run's hard limit.
-- On a pod, a run's spend includes the pod's start ([spend](spend.md#self-hosted-runs)), so a run that starts late may begin with its notice, or with its wrap-up.
+- On a pod, a run's spend is its inference, idle and start time together ([splitting](../inference/pods.md#splitting)). It includes the pod's start, so a run that starts late may begin with its notice, or with its wrap-up. Its requests' time in the gateway's queue costs nothing.
 - A task whose run wrapped up has little budget left: its next run is usually refused with `task-budget-spent`, and a maintainer [raises the budget](#outcomes-of-open-key) to go on.
 
 ## Secrets

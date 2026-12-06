@@ -112,7 +112,7 @@ The errors that Ollama's block shares, such as an unknown key, are in [errors co
 
 ## Parallel requests
 
-Without `max-num-seqs`, a pod's vLLM serves as many requests at once as the most tasks its profile serves in a run. The rule, the same as Ollama's `num-parallel`, is in [pod engines](pod-engines.md#parallel-requests). An explicit `max-num-seqs` wins. vLLM batches the requests whatever the model's family, and more requests wait in vLLM's queue, without error.
+Without `max-num-seqs`, a pod's vLLM serves as many requests at once as the most tasks its profile serves in a run. The rule, the same as Ollama's `num-parallel`, is in [pod engines](pod-engines.md#parallel-requests). An explicit `max-num-seqs` wins. vLLM batches the requests whatever the model's family, and more requests wait in the gateway's queue, without error ([the queue](../inference/self-hosted.md#the-queue)).
 
 ## Memory
 

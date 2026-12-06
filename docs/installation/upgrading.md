@@ -107,6 +107,7 @@ flowchart TD
 | 2026-12-01 | [Stage instructions as Markdown](#stage-instructions-as-markdown) | `94669e3` and after | Every installation; repositories with `.codeman/stages/` | Pin the new commit in both files | No: template version 7 stays |
 | 2026-12-02 | [Checks and hooks](#checks-and-hooks) | `eb60a5c` and after | Every installation | Pin the new commit in both files; add two permissions to `codeman.yml` before a `ci` check | No: template version 7 stays |
 | 2026-12-04 | [Team mode](#team-mode) | `963f66b` and after | Every installation; pipelines with a stage of their own called `merge` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
+| 2026-12-05 | [A pod's cost by its requests](#a-pods-cost-by-its-requests) | `fe146ac` and after | Pod profiles; a pool together | Pin the new commit in both files | No: template version 7 stays; tasks may pay less or more of a shared pod |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -1000,6 +1001,36 @@ Check three things:
 
 A run on a pod logs `The release policy passes ollama 0.40.10 and node 24.22.1.` in `open-key`, and `[bootstrap] Starting the gateway.` in the pod's log.
 
+### A pod's cost by its requests
+
+- **Since:** 2026-12-05, from `fe146ac` ([plan to count a pod's cost by its requests](../plans/2026-12-04-count-a-pods-cost-by-its-requests.md)).
+- **Who is affected:** pod profiles, above all pods that several tasks or a team's agents share.
+- **Breaking:** no. The templates stay version 7; no setting, secret or variable changes.
+
+A pod's gateway now splits each second by what used it: its requests' processing, its idle time among the tasks that hold it, and the pod's start ([splitting](../inference/pods.md#splitting)). It also holds requests beyond the engine's parallel requests in its own queue, which costs nothing ([the queue](../inference/self-hosted.md#the-queue)).
+
+| | Before | Now |
+| --- | --- | --- |
+| A shared pod's second | Evenly among the runs on it | To the requests processed in it; when none, evenly among the tasks with a run open, then among each task's runs; before the first run, among the runs that waited for the pod |
+| A team's agents on a pod | Each counted as a run, so a team paid a larger part | Each pays its requests; the team pays one task's part of the idle time |
+| Requests beyond the parallel requests | Waited in the engine's queue, and counted | Wait in the gateway's queue, and cost nothing |
+| A closed pod run in the ledger | `cost` | Also `processingCost`, `idleCost` and `startCost`, which add up to it |
+| The spend table and the run comment | — | A note with the inference, idle and start costs and the requests' processing and waiting times; a team's run comment, each agent's |
+| `close-key`'s outputs | — | `pod-time`, which Codeman's workflows pass to `apply` |
+
+A pod runs the gateway of the commit that created it, and pods with different gateways never share ([pods](../inference/pods.md#claiming)). So the pods that run when you pin the new commit keep the old split until they end, and the new commit creates its own.
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both, between runs. In a pool, pin it in every member together, so its tasks keep sharing pods.
+2. **Read the new note** under a task's spend table after its next pod runs: much idle time means agents that run tools while the GPU waits; much waiting time, too few parallel requests for the agents that share the pod ([where a pod's time went](../budget/spend.md#where-a-pods-time-went)).
+
+To roll back, between runs, pin the older commit again. The ledger's new fields stay, and older versions ignore them.
+
+#### How to verify
+
+After a pod run, its `close-key` log has a line "On its pod, this run spent …", and its run comment a note **Pod time**.
+
 ## Older versions
 
 What Codeman does with what older versions left: tasks, pod images and records. None asks for anything, except where a row says so.
@@ -1063,7 +1094,7 @@ Nothing. To get shared pods, Ollama settings and the fit, run a version at or af
 
 ### Older ledger records
 
-- **Since:** 2026-10-06 to 2026-10-08.
+- **Since:** 2026-10-06 to 2026-10-08, and 2026-12-05.
 - **Who is affected:** tasks and [ledger runs](../glossary.md#ledger-run) recorded before those commits.
 - **Breaking:** no.
 
@@ -1073,6 +1104,7 @@ Nothing. To get shared pods, Ollama settings and the fit, run a version at or af
 | Providers, in the ledger | `27f0ece` (2026-10-08) | Runs picked before providers have the account, `openrouter` or `runpod`, and a `mode`: `openrouter`, `pod` or `serverless`, in place of `provider` ([data layout](../backend/data-layout.md#ledger-runs)) |
 | Providers, in the spend table | `27f0ece` (2026-10-08) | Rows recorded before providers keep the name they had ([spend](../budget/spend.md)) |
 | The spend table kept the provider | `4cdc3cf` (2026-10-06) | Rows recorded before the record kept it show "—" |
+| A pod's cost by its requests | `fe146ac` (2026-12-05) | Pod runs closed before have no `processingCost`, `idleCost` or `startCost`, and their spend rows no pod time: they count their `cost` as before, and the note leaves them out ([spend](../budget/spend.md#where-a-pods-time-went)) |
 
 The organization's older `pods`, `contexts` and `endpoints` are in [GPU batches across repositories](#gpu-batches-across-repositories).
 

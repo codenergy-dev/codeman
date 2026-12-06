@@ -795,3 +795,52 @@ test("a team's agents share what remains of the task's budget, each reserving it
   }
   assert.deepEqual(limits, [1, 1, 1]);
 });
+
+test("a pod run keeps its processing, idle and start costs; runs closed before have none", async () => {
+  const store = new MemoryStore();
+  const pick = ledger(store, "select");
+  pick.ledger.pick("300-1-7", picked);
+  await pick.ledger.flush(pick.runtime);
+  const close = ledger(store, "close-key", { at: "2026-10-07T12:31:00Z" });
+  close.ledger.close(
+    "300-1-7",
+    {
+      cost: 0.36,
+      pod: "pod1",
+      podTime: { processing: 0.2, idle: 0.1, start: 0.06, processingMs: 1_000_000, waitingMs: 5 },
+    },
+    "success",
+  );
+  await close.ledger.flush(close.runtime);
+  const fields = (await documents(store))["organizations/codenergy/runs/300-1-7"];
+  assert.equal(fields?.processingCost, 0.2);
+  assert.equal(fields?.idleCost, 0.1);
+  assert.equal(fields?.startCost, 0.06);
+  assert.equal(fields?.processingMs, undefined, "times stay in the spend table");
+
+  const document = (id: string, extra: Fields) => ({
+    path: `organizations/o/runs/${id}`,
+    version: "1",
+    fields: {
+      repository: "o/r",
+      task: 7,
+      provider: "runpod-pod",
+      status: "closed",
+      pickedAt: new Date("2026-10-07T12:00:00Z"),
+      cost: 0.36,
+      ...extra,
+    },
+  });
+  const [older, newer] = ledgerRuns([
+    document("100-1-7", {}),
+    document("101-1-7", { processingCost: 0.2, idleCost: 0.1, startCost: 0.06 }),
+  ]);
+  assert.deepEqual(
+    [older?.processingCost, older?.idleCost, older?.startCost, older?.cost],
+    [undefined, undefined, undefined, 0.36],
+  );
+  assert.deepEqual(
+    [newer?.processingCost, newer?.idleCost, newer?.startCost, newer?.cost],
+    [0.2, 0.1, 0.06, 0.36],
+  );
+});

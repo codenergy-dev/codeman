@@ -206,6 +206,10 @@ A command of the repository that a stage node runs around its agent, in the agen
 
 A [node](#node) that does not work in a run: it runs only its `start` job, gives `idle` as its status and its recorded result. See [several stages per run](tasks/pipeline.md#several-stages-per-run).
 
+### Idle time
+
+A second of a [pod](#pod) when runs are open on it and it processes no request, as while the agents run tools. It goes evenly to the tasks with a run open, and each task's part evenly to its open runs. See [splitting](inference/pods.md#splitting).
+
 ### Integration branch
 
 The branch, in a repository of Codeman's on the runner, into which Codeman merges a [team's](#team) members' commits as they land. Each jail reads it, read-only; `apply` replays its commits on the task branch. See [how a team runs](tasks/teams.md#how-a-team-runs).
@@ -213,6 +217,10 @@ The branch, in a repository of Codeman's on the runner, into which Codeman merge
 ### Inference provider
 
 Where an agent run's model is served, chosen with `provider`: `openrouter`, `runpod-pod`, `runpod-serverless` or `salad-pod`. It is not the Workload Identity provider. See [providers](settings/providers.md).
+
+### Inference time
+
+A second of a [pod](#pod) when it processes requests, from each one's forward to the engine to its end. It goes evenly to those requests, each one's part to its run. See [splitting](inference/pods.md#splitting).
 
 ### Instance
 
@@ -222,7 +230,7 @@ What serves one batch of a profile: a pod on `runpod-pod` or `salad-pod`, or as 
 
 ### Kept time
 
-A second of a shared pod with no run on it, which goes to the tasks that keep the pod then. See [shared pods](inference/pods.md#shared-pods).
+A second of a shared pod with no run open or waiting for its start, which goes to the tasks that keep the pod then. See [shared pods](inference/pods.md#shared-pods).
 
 ### Key encryption secret
 
@@ -451,6 +459,10 @@ A stage's Markdown file: its body tells the agent the stage's work, and its fron
 
 A workflow file that the agent wrote under `.github/workflows/`, which `apply` commits under `.codeman/workflows/` instead. It reaches `.github/workflows/` only when a maintainer accepts it with `/codeman accept-workflows`. See [on-demand workflows](runs/changes.md#on-demand-workflows).
 
+### Start time
+
+The seconds from a [pod's](#pod) creation, or from when Salad began billing it, to its first run's start on the [gateway](#gateway): the model's download and load. They go evenly to the runs that waited for the pod. See [splitting](inference/pods.md#splitting).
+
 ### Status comment
 
 The comment that Codeman keeps up to date on a task's issue, also called its panel: where the task is, what comes next, and what it spent. It holds the task record. See [comments](tasks/comments.md#status-and-run-comments).
@@ -506,6 +518,10 @@ The part of a pod's life, at its price, that no ledger run counts, such as the t
 Always qualified: [Codeman's commit](#codemans-commit), the [template version](#template-version), or a [pinned pod image](#pinned-pod-image).
 
 ## W
+
+### Waiting time
+
+How long a request waits in a pod's [gateway](#gateway) for one of the engine's [parallel requests](#parallel-requests) to free up. It costs nothing, and the run comment reports it. See [the queue](inference/self-hosted.md#the-queue).
 
 ### When
 

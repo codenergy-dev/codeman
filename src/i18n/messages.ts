@@ -1,4 +1,5 @@
 import type { AttachmentProblem } from "../attachments.ts";
+import type { PodTime } from "../gateway/usage.ts";
 import type { ProviderName } from "../inference/providers.ts";
 import type { DropReason } from "../policy.ts";
 import type { CommandProblem } from "../problems.ts";
@@ -135,6 +136,15 @@ export interface Messages {
   provider(provider: ProviderName): string;
   /** A note under the table: how a run's cost is measured on `provider`. */
   spendNote(provider: ProviderName): string;
+  /**
+   * A note under the table: what the pod runs' time went to, summed over the task's runs or for
+   * the one run of a run comment; `duration` formats milliseconds.
+   */
+  podTimeNote(scope: "task" | "run", time: PodTime, duration: (ms: number) => string): string;
+  /**
+   * A line of a team agent's section: its pod run's figures, as `podTimeNote` gives a run's.
+   */
+  teamPodTime(time: PodTime, duration: (ms: number) => string): string;
   /** The note under the table after those: how Codeman's ledger counts the month. */
   monthNote: string;
   earlierRuns(runs: number): string;

@@ -77,6 +77,13 @@ export interface LedgerRun {
   pod?: string | undefined;
   /** What the task's pod cost as `close-key` last read it: billed, or estimated when higher. */
   podCost?: number | undefined;
+  /**
+   * A closed pod run's processing, idle and start costs, which add up to its cost, as its gateway
+   * measured them; none for older runs, other providers, and when the gateway did not answer.
+   */
+  processingCost?: number | undefined;
+  idleCost?: number | undefined;
+  startCost?: number | undefined;
   /** When the run started to cost: its reservation, or for older runs, its opening or pick. */
   start: Date;
   /** When its reservation expires; a run that never closed counts its limit from then on. */

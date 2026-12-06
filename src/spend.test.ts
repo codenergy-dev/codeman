@@ -7,6 +7,7 @@ import {
   addRow,
   duration,
   parseCosts,
+  parsePodTime,
   refreshCosts,
   type SpendRow,
   spendNotes,
@@ -129,7 +130,7 @@ test("a Salad row is marked an estimate that nothing refreshes, and the month sa
   const [note, month] = spendNotes(en, { rows: [salad] });
   assert.match(
     note ?? "",
-    /^\*\*Salad \(pod\)\*\*: a run's cost is an estimate: its pod's time at/,
+    /^\*\*Salad \(pod\)\*\*: a run's cost is an estimate: its part of its pod's time, as on Runpod, at/,
   );
   assert.match(note ?? "", /Salad has no billing API, so nothing refreshes it\.$/);
   assert.match(month ?? "", /Salad's runs count their estimates, since Salad has no billing/);
@@ -254,4 +255,46 @@ test("reads close-key's costs by run, and nothing from a missing or malformed ou
   assert.equal(parseCosts('{"100":"0.05"}'), undefined);
   assert.equal(parseCosts('{"100":-1}'), undefined);
   assert.equal(parseCosts('{"run":0.05}'), undefined);
+});
+
+test("a note gives what the task's pod runs spent on processing, idle time and the start", () => {
+  const pod = (run: number, processing: number): SpendRow => ({
+    ...row(0.1, run),
+    provider: "runpod-pod",
+    podTime: { processing, idle: 0.02, start: 0.01, processingMs: 60_000, waitingMs: 5_000 },
+  });
+  // Rows from before the split, and a malformed one, add nothing.
+  const older = { ...row(0.1, 9), provider: "runpod-pod" as const };
+  const broken = { ...row(0.1, 8), provider: "runpod-pod" as const, podTime: { processing: "x" } };
+  let spending = addRow(undefined, pod(1, 0.04), 2);
+  spending = addRow(spending, older, 2);
+  spending = addRow(spending, broken as unknown as SpendRow, 2);
+  spending = addRow(spending, pod(2, 0.06), 2);
+  // The first row folded: its figures stay in the task's.
+  assert.equal(spending.rows.length, 2);
+  const notes = spendNotes(en, spending);
+  assert.equal(notes.length, 3);
+  assert.equal(
+    notes[1],
+    "**Pod time**: of the task's pod runs, US$ 0.100 went to processing requests, US$ 0.040 to idle time, when the pod had runs open and processed no request, split among the tasks that held it, and US$ 0.020 to the pod's start. Their requests were processed for 2 min, and waited 10 s in the gateway's queue, which costs nothing.",
+  );
+  const one = spendNotes(en, { rows: [pod(3, 0.06)] }, "run");
+  assert.match(one[1] ?? "", /^\*\*Pod time\*\*: of this run, US\$ 0\.060 went to processing/);
+  assert.match(one[1] ?? "", /Its requests were processed for 1 min, and waited 5 s/);
+  const [, nota] = spendNotes(ptBR, { rows: [pod(3, 0.06)] }, "run");
+  assert.match(
+    nota ?? "",
+    /^\*\*Tempo de pod\*\*: US\$ 0,060 desta rodada foram para o processamento/,
+  );
+  // No pod run with figures: no such note.
+  assert.equal(spendNotes(en, { rows: [older] }).length, 2);
+});
+
+test("close-key's pod-time output reads back only when whole and valid", () => {
+  const time = { processing: 0.1, idle: 0, start: 0.02, processingMs: 1000, waitingMs: 0 };
+  assert.deepEqual(parsePodTime(JSON.stringify(time)), time);
+  assert.equal(parsePodTime(""), undefined);
+  assert.equal(parsePodTime("{"), undefined);
+  assert.equal(parsePodTime(JSON.stringify({ ...time, idle: -1 })), undefined);
+  assert.equal(parsePodTime(JSON.stringify({ processing: 0.1 })), undefined);
 });

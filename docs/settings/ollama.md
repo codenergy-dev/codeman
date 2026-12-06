@@ -57,7 +57,7 @@ Ollama ignores a variable it does not know. So Codeman checks each key and value
 
 ## Parallel requests
 
-Without `num-parallel`, a pod's Ollama serves as many requests at once as the most tasks its profile serves in a run. The rule, with an example, is in [pod engines](pod-engines.md#parallel-requests). An explicit `num-parallel` wins, and more requests wait in Ollama's queue (`max-queue`), without error.
+Without `num-parallel`, a pod's Ollama serves as many requests at once as the most tasks its profile serves in a run. The rule, with an example, is in [pod engines](pod-engines.md#parallel-requests). An explicit `num-parallel` wins, and more requests wait in the gateway's queue, without error ([the queue](../inference/self-hosted.md#the-queue)), so Ollama's own (`max-queue`) stays empty.
 
 ### Families served one request at a time
 
