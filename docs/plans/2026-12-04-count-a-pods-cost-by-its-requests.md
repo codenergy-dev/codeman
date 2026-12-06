@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-04T23:50:00-03:00
-updated_at: 2026-12-05T22:40:00-03:00
+updated_at: 2026-12-06T01:10:00-03:00
 commit: f164906
 ---
 
@@ -85,6 +85,10 @@ Not asked; sensible defaults, recorded for the review.
 7. **Docs.** Pods (splitting, closing a run), self-hosted (the gateway, the queue, the budget cut-off), spend, budget, pod engines and teams (requests wait in the gateway's queue), the data layout, the glossary (inference time, idle time, start time, waiting time), and an upgrade entry. Done when they match the code.
 8. **Checks.** `npm test`, lint, typecheck, `dist/` rebuilt; e2e scenarios without a Docker profile that touch `apply` and a team, run locally. Done when they pass.
 9. **Complete** once the e2e suite passed on GitHub Actions.
+
+### Progress
+
+- 2026-12-05: steps 1 to 8 done. `npm test`, lint and typecheck pass; `dist/` is rebuilt. Locally, `team/two-members` (231 s) and `happy-path/openrouter-to-done` (231 s) passed. Only step 9 remains: the full e2e suite on GitHub Actions, whose pod scenarios (`ollama` and `vllm` profiles) are the first to run the queue and the split on a pod that serves a model.
 
 ## Out of scope
 
