@@ -17,9 +17,13 @@ import {
   type KeptSpan,
   type Meter,
   meterCost,
-  type PodRunSpan,
-  podShares,
+  type PodRun,
+  type PodSplit,
+  type PodTime,
+  partsCost,
+  podSplit,
   type RequestRecord,
+  requestTimes,
   summarize,
   type WorkerSample,
 } from "./usage.ts";
@@ -27,6 +31,8 @@ import type { VllmFitReport } from "./vllm.ts";
 
 /** The OpenAI-compatible routes the agent may call; nothing else reaches the engine. */
 const ROUTES = new Set(["POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models"]);
+/** The routes whose requests the engine processes, which wait in the gateway's queue. */
+const COMPLETIONS = new Set(["POST /v1/chat/completions", "POST /v1/completions"]);
 /**
  * The route where a run's token reads its run's spend and limit (`RunSpend`), which the agent job
  * watches. Gateways from before it answer 404.
@@ -173,6 +179,8 @@ class RunStopped extends Error {
 interface Run extends RunSettings {
   id: number;
   task: string;
+  /** When it started on the gateway; from `start` until then, it waited for the pod. */
+  opened: number;
   active: boolean;
   /** When it ended or was stopped. */
   end?: number | undefined;
@@ -212,6 +220,12 @@ export interface RunSpend {
 /** What `endRun` reports: the run's usage, and its task's part of the pod when it named one. */
 export type EndedRun = GatewayUsage & { share?: PodShare | undefined };
 
+/** A request waiting in the gateway's queue for a place at the engine. */
+interface Waiter {
+  /** Gives it its place: it is forwarded now. */
+  grant: () => void;
+}
+
 /** The admin API's version, in `/admin/status`: 2 serves several runs at once; 1 lacks it. */
 export const GATEWAY_VERSION = 2;
 
@@ -230,6 +244,11 @@ export class Gateway {
   /** When each task kept the pod between its runs. */
   readonly #kept: KeptSpan[] = [];
   #nextId = 1;
+  /** The requests forwarded to the engine and not ended yet, which hold a place each. */
+  #atEngine = 0;
+  /** The requests waiting for a place, first come, first served. */
+  readonly #queue: Waiter[] = [];
+  #parallel: number | undefined;
   /** The group of runs that share the pod, as the last run that named one gave it. */
   group: string | undefined;
   /** The last time a request arrived or a run started or ended. */
@@ -252,6 +271,70 @@ export class Gateway {
     this.#options = options;
     this.#now = options.now ?? Date.now;
     this.lastActivity = this.#now();
+  }
+
+  /**
+   * The requests the engine processes at once, its parallel requests as the fit served them
+   * (the plan to count a pod's cost by its requests, decision 1): completions beyond them wait in
+   * the gateway's queue, so that a request's processing starts when the gateway forwards it.
+   * Undefined forwards every request at once, as the agent job's gateway for Serverless does.
+   */
+  get parallel(): number | undefined {
+    return this.#parallel;
+  }
+
+  set parallel(value: number | undefined) {
+    this.#parallel = value === undefined ? undefined : Math.max(1, Math.floor(value));
+    this.#drain();
+  }
+
+  /** How many completions wait in the queue now. */
+  get queued(): number {
+    return this.#queue.length;
+  }
+
+  /**
+   * Takes a place at the engine for a completion, at once when one is free and nothing waits,
+   * else once the requests before it took theirs and one ended. Rejects with the signal's reason
+   * when it is aborted first, as when its agent stops waiting or its run stops: it then leaves the
+   * queue, and takes no place.
+   */
+  #take(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    if (this.#queue.length === 0 && this.#free()) {
+      this.#atEngine++;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const waiter: Waiter = {
+        grant: () => {
+          signal.removeEventListener("abort", leave);
+          this.#atEngine++;
+          resolve();
+        },
+      };
+      const leave = () => {
+        const index = this.#queue.indexOf(waiter);
+        if (index >= 0) this.#queue.splice(index, 1);
+        reject(signal.reason);
+      };
+      signal.addEventListener("abort", leave, { once: true });
+      this.#queue.push(waiter);
+    });
+  }
+
+  /** Frees a place at the engine, and gives it to the first request waiting. */
+  #leave(): void {
+    this.#atEngine--;
+    this.#drain();
+  }
+
+  #free(): boolean {
+    return this.#parallel === undefined || this.#atEngine < this.#parallel;
+  }
+
+  #drain(): void {
+    while (this.#queue.length > 0 && this.#free()) (this.#queue.shift() as Waiter).grant();
   }
 
   /**
@@ -278,6 +361,7 @@ export class Gateway {
       ...settings,
       id: this.#nextId++,
       task,
+      opened: now,
       active: true,
       records: [],
       samples: [],
@@ -358,15 +442,19 @@ export class Gateway {
     for (const span of this.#kept) if (span.task === task && span.to === undefined) span.to = now;
   }
 
-  /** What a run, by its token's hash, or the last one, used so far. */
+  /**
+   * What a run, by its token's hash, or the last one, used so far. On a pod, also its processing,
+   * idle and start costs, which add up to its cost, and its requests' processing and waiting times.
+   */
   usage(tokenSha256?: string): GatewayUsage | undefined {
     const run = this.#find(tokenSha256);
     if (!run) return undefined;
     const now = run.end ?? this.#now();
-    return {
-      ...summarize(run.records, run.meter, run.start, now, run.samples),
-      cost: this.#cost(run),
-    };
+    const usage = summarize(run.records, run.meter, run.start, now, run.samples);
+    if (run.meter.kind !== "time") return { ...usage, cost: this.#cost(run) };
+    const parts = this.#split(this.#now()).runs.get(run.id) ?? { processing: 0, idle: 0, start: 0 };
+    const podTime: PodTime = { ...parts, ...requestTimes(run.records, now) };
+    return { ...usage, cost: partsCost(parts), podTime };
   }
 
   #find(tokenSha256: string | undefined): Run | undefined {
@@ -424,35 +512,43 @@ export class Gateway {
     }
   }
 
-  /** What a run cost so far: its share of the pod's time, or its workers' busy time. */
+  /**
+   * What a run cost so far: on a pod, its processing, idle and start together; on Serverless,
+   * its workers' busy time.
+   */
   #cost(run: Run): number {
     const now = this.#now();
     if (run.meter.kind === "busy") {
       return meterCost(run.meter, run.start, run.records, run.end ?? now, run.samples);
     }
-    return this.#shares(now).runs.get(run.id) ?? 0;
+    return partsCost(this.#split(now).runs.get(run.id));
   }
 
-  /** The pod's split among its runs and the tasks that keep it. */
-  #shares(now: number): ReturnType<typeof podShares> {
-    const spans: PodRunSpan[] = [];
+  /** The pod's split among its runs, by their requests, and the tasks that keep it. */
+  #split(now: number): PodSplit {
+    const runs: PodRun[] = [];
     for (const run of this.#runs) {
       if (run.meter.kind !== "time") continue;
-      spans.push({
+      runs.push({
         id: run.id,
+        task: run.task,
         start: run.start,
+        opened: run.opened,
         end: run.end,
         pricePerSecond: run.meter.pricePerSecond,
+        requests: run.records.flatMap((record) =>
+          record.forwarded === undefined ? [] : [{ from: record.forwarded, to: record.end }],
+        ),
       });
     }
-    return podShares(spans, this.#kept, now, spans.at(-1)?.pricePerSecond ?? 0);
+    return podSplit(runs, this.#kept, now, runs.at(-1)?.pricePerSecond ?? 0);
   }
 
   #share(task: string, now: number): PodShare {
-    const shares = this.#shares(now);
-    let taskCost = shares.kept.get(task) ?? 0;
+    const split = this.#split(now);
+    let taskCost = split.kept.get(task) ?? 0;
     for (const run of this.#runs) {
-      if (run.task === task) taskCost += shares.runs.get(run.id) ?? 0;
+      if (run.task === task) taskCost += partsCost(split.runs.get(run.id));
     }
     const tasks = (runs: readonly Run[]) => [
       ...new Set(runs.map((run) => run.task).filter((one) => one !== "")),
@@ -491,6 +587,8 @@ export class Gateway {
       failure: this.failure,
       serving: this.serving,
       deadline: this.deadline,
+      // Optional too: the queue's width and its length now.
+      ...(this.#parallel === undefined ? {} : { parallel: this.#parallel, queued: this.queued }),
       lastActivity: this.lastActivity,
       group: this.group,
       tasks: [...new Set(this.#runs.map((run) => run.task).filter((task) => task !== ""))],
@@ -610,6 +708,8 @@ export class Gateway {
     }
     const record: RequestRecord = { start: this.#now(), streamed: stream };
     run.records.push(record);
+    const queued = COMPLETIONS.has(`${request.method} ${path}`);
+    let placed = false;
     const abort = new AbortController();
     run.open.add(abort);
     response.on("close", () => {
@@ -635,8 +735,23 @@ export class Gateway {
       : undefined;
 
     try {
-      const send = this.#options.send ?? this.#http;
-      const upstream = await send({
+      // A completion waits for a place at the engine; a streamed one is kept alive meanwhile.
+      if (queued) {
+        await this.#take(abort.signal);
+        placed = true;
+        // Its key job ended the run, or a later run replaced it, while the request waited.
+        if (!run.active) {
+          record.end = this.#now();
+          const stop = run.stopped;
+          const body = stop ? error(stop.message, stop.code) : error("Invalid token.");
+          if (!response.headersSent) send(response, stop ? stop.status : 401, body);
+          else response.end(`data: ${JSON.stringify(body)}\n\n`);
+          return;
+        }
+      }
+      record.forwarded = this.#now();
+      const reach = this.#options.send ?? this.#http;
+      const upstream = await reach({
         method: request.method ?? "GET",
         path,
         body,
@@ -697,6 +812,7 @@ export class Gateway {
       if (!response.headersSent) send(response, stop ? stop.status : 502, body);
       else response.end(`data: ${JSON.stringify(body)}\n\n`);
     } finally {
+      if (placed) this.#leave();
       run.open.delete(abort);
       clearInterval(keepAlive);
       this.lastActivity = run.lastActivity = this.#now();
