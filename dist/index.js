@@ -24872,32 +24872,119 @@ function meterCost(meter, start2, records, now, samples = []) {
   const ms = meter.kind === "time" ? Math.max(0, now - start2) : busyMs(records, meter.idleMs, now, samples);
   return ms / 1e3 * meter.pricePerSecond;
 }
-function podShares(runs, kept, now, pricePerSecond) {
-  const until = (end) => Math.min(end ?? now, now);
-  const points = /* @__PURE__ */ new Set();
-  for (const run3 of runs) points.add(Math.min(run3.start, now)).add(until(run3.end));
-  for (const span of kept) points.add(Math.min(span.from, now)).add(until(span.to));
-  const times = [...points].sort((a, b) => a - b);
-  const shares = { runs: /* @__PURE__ */ new Map(), kept: /* @__PURE__ */ new Map() };
-  for (let i = 1; i < times.length; i++) {
-    const from = times[i - 1];
-    const to = times[i];
-    const seconds = (to - from) / 1e3;
-    const on = runs.filter((run3) => run3.start <= from && until(run3.end) >= to);
-    for (const run3 of on) {
-      const share = seconds * run3.pricePerSecond / on.length;
-      shares.runs.set(run3.id, (shares.runs.get(run3.id) ?? 0) + share);
-    }
-    if (on.length > 0) continue;
-    const keepers = new Set(
-      kept.filter((span) => span.from <= from && until(span.to) >= to).map((span) => span.task)
+function partsCost(parts) {
+  return parts ? parts.processing + parts.idle + parts.start : 0;
+}
+function podSplit(runs, kept, now, pricePerSecond) {
+  const changes = [];
+  const span = (from, to, enter, leave) => {
+    const end = Math.min(to ?? now, now);
+    if (end <= from) return;
+    changes.push({ at: from, apply: enter }, { at: end, apply: leave });
+  };
+  const waiting = /* @__PURE__ */ new Set();
+  const open3 = /* @__PURE__ */ new Set();
+  const openByTask = /* @__PURE__ */ new Map();
+  const processing = /* @__PURE__ */ new Map();
+  let inProcess = 0;
+  const keepers = /* @__PURE__ */ new Map();
+  const count3 = (map, key, delta) => {
+    const value = (map.get(key) ?? 0) + delta;
+    if (value > 0) map.set(key, value);
+    else map.delete(key);
+  };
+  for (const run3 of runs) {
+    const opened = Math.max(run3.opened, run3.start);
+    const end = run3.end === void 0 ? void 0 : Math.max(run3.end, opened);
+    span(
+      run3.start,
+      opened,
+      () => waiting.add(run3),
+      () => waiting.delete(run3)
     );
-    for (const task of keepers) {
-      const share = seconds * pricePerSecond / keepers.size;
-      shares.kept.set(task, (shares.kept.get(task) ?? 0) + share);
+    span(
+      opened,
+      end,
+      () => {
+        open3.add(run3);
+        count3(openByTask, run3.task, 1);
+      },
+      () => {
+        open3.delete(run3);
+        count3(openByTask, run3.task, -1);
+      }
+    );
+    const until = Math.min(end ?? now, now);
+    for (const request2 of run3.requests) {
+      span(
+        Math.max(request2.from, opened),
+        Math.min(request2.to ?? until, until),
+        () => {
+          count3(processing, run3, 1);
+          inProcess++;
+        },
+        () => {
+          count3(processing, run3, -1);
+          inProcess--;
+        }
+      );
     }
   }
-  return shares;
+  for (const keep of kept) {
+    span(
+      keep.from,
+      keep.to,
+      () => count3(keepers, keep.task, 1),
+      () => count3(keepers, keep.task, -1)
+    );
+  }
+  changes.sort((a, b) => a.at - b.at);
+  const split = { runs: /* @__PURE__ */ new Map(), kept: /* @__PURE__ */ new Map() };
+  for (const run3 of runs) split.runs.set(run3.id, { processing: 0, idle: 0, start: 0 });
+  const add2 = (run3, kind, amount3) => {
+    const parts = split.runs.get(run3.id);
+    parts[kind] += amount3;
+  };
+  for (let i = 0; i < changes.length; ) {
+    const at = changes[i].at;
+    while (i < changes.length && changes[i].at === at) {
+      changes[i].apply();
+      i++;
+    }
+    const next = changes[i]?.at;
+    if (next === void 0) break;
+    const seconds2 = (next - at) / 1e3;
+    if (inProcess > 0) {
+      for (const [run3, requests2] of processing) {
+        add2(run3, "processing", seconds2 * run3.pricePerSecond * requests2 / inProcess);
+      }
+    } else if (open3.size > 0) {
+      for (const run3 of open3) {
+        const runsOfTask = openByTask.get(run3.task) ?? 1;
+        add2(run3, "idle", seconds2 * run3.pricePerSecond / (openByTask.size * runsOfTask));
+      }
+    } else if (waiting.size > 0) {
+      for (const run3 of waiting) add2(run3, "start", seconds2 * run3.pricePerSecond / waiting.size);
+    } else {
+      for (const task of keepers.keys()) {
+        split.kept.set(
+          task,
+          (split.kept.get(task) ?? 0) + seconds2 * pricePerSecond / keepers.size
+        );
+      }
+    }
+  }
+  return split;
+}
+function requestTimes(records, now) {
+  let processingMs = 0;
+  let waitingMs = 0;
+  for (const record of records) {
+    const end = Math.min(record.end ?? now, now);
+    if (record.forwarded !== void 0) processingMs += Math.max(0, end - record.forwarded);
+    waitingMs += Math.max(0, Math.min(record.forwarded ?? end, end) - record.start);
+  }
+  return { processingMs, waitingMs };
 }
 function busyShares(runs) {
   const changes = [];
@@ -24913,9 +25000,9 @@ function busyShares(runs) {
   let last = 0;
   for (const change of changes) {
     if (on.size > 0 && change.at > last) {
-      const seconds = (change.at - last) / 1e3;
+      const seconds2 = (change.at - last) / 1e3;
       for (const run3 of on.keys()) {
-        shares.set(run3.id, (shares.get(run3.id) ?? 0) + seconds * run3.pricePerSecond / on.size);
+        shares.set(run3.id, (shares.get(run3.id) ?? 0) + seconds2 * run3.pricePerSecond / on.size);
       }
     }
     last = change.at;
@@ -24984,6 +25071,7 @@ var EventReader = class {
 
 // src/gateway/gateway.ts
 var ROUTES = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models"]);
+var COMPLETIONS = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/completions"]);
 var RUN_ROUTE = "/run";
 var TASK = /^\d{1,12}$/;
 var GROUP = /^[\w.-]{1,100}$/;
@@ -25023,6 +25111,11 @@ var Gateway = class {
   /** When each task kept the pod between its runs. */
   #kept = [];
   #nextId = 1;
+  /** The requests forwarded to the engine and not ended yet, which hold a place each. */
+  #atEngine = 0;
+  /** The requests waiting for a place, first come, first served. */
+  #queue = [];
+  #parallel;
   /** The group of runs that share the pod, as the last run that named one gave it. */
   group;
   /** The last time a request arrived or a run started or ended. */
@@ -25046,6 +25139,63 @@ var Gateway = class {
     this.lastActivity = this.#now();
   }
   /**
+   * The requests the engine processes at once, its parallel requests as the fit served them
+   * (the plan to count a pod's cost by its requests, decision 1): completions beyond them wait in
+   * the gateway's queue, so that a request's processing starts when the gateway forwards it.
+   * Undefined forwards every request at once, as the agent job's gateway for Serverless does.
+   */
+  get parallel() {
+    return this.#parallel;
+  }
+  set parallel(value) {
+    this.#parallel = value === void 0 ? void 0 : Math.max(1, Math.floor(value));
+    this.#drain();
+  }
+  /** How many completions wait in the queue now. */
+  get queued() {
+    return this.#queue.length;
+  }
+  /**
+   * Takes a place at the engine for a completion, at once when one is free and nothing waits,
+   * else once the requests before it took theirs and one ended. Rejects with the signal's reason
+   * when it is aborted first, as when its agent stops waiting or its run stops: it then leaves the
+   * queue, and takes no place.
+   */
+  #take(signal) {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    if (this.#queue.length === 0 && this.#free()) {
+      this.#atEngine++;
+      return Promise.resolve();
+    }
+    return new Promise((resolve2, reject) => {
+      const waiter = {
+        grant: () => {
+          signal.removeEventListener("abort", leave);
+          this.#atEngine++;
+          resolve2();
+        }
+      };
+      const leave = () => {
+        const index2 = this.#queue.indexOf(waiter);
+        if (index2 >= 0) this.#queue.splice(index2, 1);
+        reject(signal.reason);
+      };
+      signal.addEventListener("abort", leave, { once: true });
+      this.#queue.push(waiter);
+    });
+  }
+  /** Frees a place at the engine, and gives it to the first request waiting. */
+  #leave() {
+    this.#atEngine--;
+    this.#drain();
+  }
+  #free() {
+    return this.#parallel === void 0 || this.#atEngine < this.#parallel;
+  }
+  #drain() {
+    while (this.#queue.length > 0 && this.#free()) this.#queue.shift().grant();
+  }
+  /**
    * Starts a run. A run of a task replaces that task's earlier one; a run that names no task
    * replaces every run, as when the gateway served one at a time. A team's agents, which name
    * themselves, run at once: each replaces only its own agent's earlier run, and its task's runs
@@ -25066,6 +25216,7 @@ var Gateway = class {
       ...settings,
       id: this.#nextId++,
       task,
+      opened: now,
       active: true,
       records: [],
       samples: [],
@@ -25139,15 +25290,19 @@ var Gateway = class {
     const now = this.#now();
     for (const span of this.#kept) if (span.task === task && span.to === void 0) span.to = now;
   }
-  /** What a run, by its token's hash, or the last one, used so far. */
+  /**
+   * What a run, by its token's hash, or the last one, used so far. On a pod, also its processing,
+   * idle and start costs, which add up to its cost, and its requests' processing and waiting times.
+   */
   usage(tokenSha256) {
     const run3 = this.#find(tokenSha256);
     if (!run3) return void 0;
     const now = run3.end ?? this.#now();
-    return {
-      ...summarize(run3.records, run3.meter, run3.start, now, run3.samples),
-      cost: this.#cost(run3)
-    };
+    const usage = summarize(run3.records, run3.meter, run3.start, now, run3.samples);
+    if (run3.meter.kind !== "time") return { ...usage, cost: this.#cost(run3) };
+    const parts = this.#split(this.#now()).runs.get(run3.id) ?? { processing: 0, idle: 0, start: 0 };
+    const podTime = { ...parts, ...requestTimes(run3.records, now) };
+    return { ...usage, cost: partsCost(parts), podTime };
   }
   #find(tokenSha256) {
     if (tokenSha256 === void 0) return this.#runs.at(-1);
@@ -25195,33 +25350,41 @@ var Gateway = class {
       }
     }
   }
-  /** What a run cost so far: its share of the pod's time, or its workers' busy time. */
+  /**
+   * What a run cost so far: on a pod, its processing, idle and start together; on Serverless,
+   * its workers' busy time.
+   */
   #cost(run3) {
     const now = this.#now();
     if (run3.meter.kind === "busy") {
       return meterCost(run3.meter, run3.start, run3.records, run3.end ?? now, run3.samples);
     }
-    return this.#shares(now).runs.get(run3.id) ?? 0;
+    return partsCost(this.#split(now).runs.get(run3.id));
   }
-  /** The pod's split among its runs and the tasks that keep it. */
-  #shares(now) {
-    const spans = [];
+  /** The pod's split among its runs, by their requests, and the tasks that keep it. */
+  #split(now) {
+    const runs = [];
     for (const run3 of this.#runs) {
       if (run3.meter.kind !== "time") continue;
-      spans.push({
+      runs.push({
         id: run3.id,
+        task: run3.task,
         start: run3.start,
+        opened: run3.opened,
         end: run3.end,
-        pricePerSecond: run3.meter.pricePerSecond
+        pricePerSecond: run3.meter.pricePerSecond,
+        requests: run3.records.flatMap(
+          (record) => record.forwarded === void 0 ? [] : [{ from: record.forwarded, to: record.end }]
+        )
       });
     }
-    return podShares(spans, this.#kept, now, spans.at(-1)?.pricePerSecond ?? 0);
+    return podSplit(runs, this.#kept, now, runs.at(-1)?.pricePerSecond ?? 0);
   }
   #share(task, now) {
-    const shares = this.#shares(now);
-    let taskCost = shares.kept.get(task) ?? 0;
+    const split = this.#split(now);
+    let taskCost = split.kept.get(task) ?? 0;
     for (const run3 of this.#runs) {
-      if (run3.task === task) taskCost += shares.runs.get(run3.id) ?? 0;
+      if (run3.task === task) taskCost += partsCost(split.runs.get(run3.id));
     }
     const tasks = (runs) => [
       ...new Set(runs.map((run3) => run3.task).filter((one) => one !== ""))
@@ -25255,6 +25418,8 @@ var Gateway = class {
       failure: this.failure,
       serving: this.serving,
       deadline: this.deadline,
+      // Optional too: the queue's width and its length now.
+      ...this.#parallel === void 0 ? {} : { parallel: this.#parallel, queued: this.queued },
       lastActivity: this.lastActivity,
       group: this.group,
       tasks: [...new Set(this.#runs.map((run3) => run3.task).filter((task) => task !== ""))],
@@ -25361,6 +25526,8 @@ var Gateway = class {
     }
     const record = { start: this.#now(), streamed: stream };
     run3.records.push(record);
+    const queued = COMPLETIONS.has(`${request2.method} ${path}`);
+    let placed = false;
     const abort = new AbortController();
     run3.open.add(abort);
     response.on("close", () => {
@@ -25381,8 +25548,23 @@ var Gateway = class {
       Math.max(1, Math.floor((this.#options.keepAliveMs ?? KEEP_ALIVE_MS) / 2))
     ) : void 0;
     try {
-      const send2 = this.#options.send ?? this.#http;
-      const upstream = await send2({
+      if (queued) {
+        await this.#take(abort.signal);
+        placed = true;
+        if (!run3.active) {
+          record.end = this.#now();
+          const stop = run3.stopped;
+          const body2 = stop ? error(stop.message, stop.code) : error("Invalid token.");
+          if (!response.headersSent) send(response, stop ? stop.status : 401, body2);
+          else response.end(`data: ${JSON.stringify(body2)}
+
+`);
+          return;
+        }
+      }
+      record.forwarded = this.#now();
+      const reach = this.#options.send ?? this.#http;
+      const upstream = await reach({
         method: request2.method ?? "GET",
         path,
         body,
@@ -25445,6 +25627,7 @@ var Gateway = class {
 
 `);
     } finally {
+      if (placed) this.#leave();
       run3.open.delete(abort);
       clearInterval(keepAlive);
       this.lastActivity = run3.lastActivity = this.#now();
@@ -27320,8 +27503,10 @@ var PodInference = class {
       const cost = ended3 === void 0 ? void 0 : Math.max(ended3.cost, Math.min(ended3.cost + credit, handle.limit ?? Infinity));
       const added = ended3 && cost !== void 0 ? cost - ended3.cost : 0;
       if (share) podCosts2[handle.podId] = Number((share.taskCost + added).toFixed(6));
+      const podTime = ended3?.podTime ? { ...ended3.podTime, start: ended3.podTime.start + added } : void 0;
       return {
         ...usage,
+        ...podTime ? { podTime } : {},
         cost: cost ?? estimatedShare(handle, now, log, billedStart),
         podCosts: podCosts2,
         podShared: true,
@@ -28897,6 +29082,11 @@ var Ledger = class {
     })) {
       if (value !== void 0) figures[name2] = value;
     }
+    if (usage.podTime) {
+      figures.processingCost = usage.podTime.processing;
+      figures.idleCost = usage.podTime.idle;
+      figures.startCost = usage.podTime.start;
+    }
     const podCost2 = usage.pod === void 0 ? void 0 : usage.podCosts?.[usage.pod];
     this.#update(run3, {
       status: "closed",
@@ -29226,6 +29416,10 @@ function ledgerRuns(documents) {
         carried: amount3(fields.carried),
         pod: text2(fields.pod),
         podCost: amount3(fields.podCost),
+        // Runs closed before the split by requests have none.
+        processingCost: amount3(fields.processingCost),
+        idleCost: amount3(fields.idleCost),
+        startCost: amount3(fields.startCost),
         start: start2,
         // Runs opened before reservations expire as theirs would.
         expiresAt: date(fields.expiresAt) ?? new Date(start2.getTime() + EARLY_RESERVATION_MS),
@@ -38060,7 +38254,7 @@ var en = {
   report: "Report",
   problems: "Problems",
   hooksHeading: "Repository commands",
-  hookResult: (phase, outcome, exitCode, seconds) => `${phase === "before" ? "Before" : "After"} the agent, ${outcome === "passed" ? "passed" : outcome === "timed-out" ? "reached its time limit" : `failed with exit code ${exitCode ?? "none"}`} in ${seconds} s`,
+  hookResult: (phase, outcome, exitCode, seconds2) => `${phase === "before" ? "Before" : "After"} the agent, ${outcome === "passed" ? "passed" : outcome === "timed-out" ? "reached its time limit" : `failed with exit code ${exitCode ?? "none"}`} in ${seconds2} s`,
   costHeading: "Cost",
   runFooter: (model, spent, runUrl) => `<sub>${[model ? `Model: \`${model}\`` : "", spent ?? "", `[Run](${runUrl})`].filter(Boolean).join(" \xB7 ")}</sub>`,
   tableHeader: [
@@ -38086,11 +38280,20 @@ var en = {
   })[provider],
   spendNote: (provider) => ({
     openrouter: "**OpenRouter**: a run's cost is what its key used, exact, and the task's later runs refresh it, whatever their provider.",
-    "runpod-pod": "**Runpod (pod)**: a run's cost is its pod's time at the pod's price; the task also counts its pod's time between runs, refreshed later from Runpod's billing.",
+    "runpod-pod": "**Runpod (pod)**: a run's cost is its part of its pod's time at the pod's price: its requests' processing, its task's part of the time the pod processed nothing, and the pod's start it waited for; the task also counts its pod's time between runs, refreshed later from Runpod's billing.",
     "runpod-serverless": "**Runpod (Serverless)**: a run's cost is an estimate of the time Runpod bills its workers, which counts in the month as soon as the run ends; time a worker served several runs at once, of any of the organization's repositories, is split among them, and later runs refresh it.",
-    "salad-pod": "**Salad (pod)**: a run's cost is an estimate: its pod's time at Salad's listed price for its GPU and priority, from when Salad began billing the pod or the run joined it, else from the pod's creation, the free download of its image then included; the task also counts its pod's time between runs. Salad has no billing API, so nothing refreshes it."
+    "salad-pod": "**Salad (pod)**: a run's cost is an estimate: its part of its pod's time, as on Runpod, at Salad's listed price for its GPU and priority, from when Salad began billing the pod or the run joined it, else from the pod's creation, the free download of its image then included; the task also counts its pod's time between runs. Salad has no billing API, so nothing refreshes it."
   })[provider],
   monthNote: "**Month**: what the repository's runs count this month in Codeman's ledger before the run, an estimate: each run's cost as above, and the whole limit of each run still open. The organization's monthly budget, when it has one, counts every repository's runs and Runpod's billing by the hour; Salad's runs count their estimates, since Salad has no billing to read.",
+  podTimeNote: (scope, time, duration2) => {
+    const usd2 = (amount3) => `US$ ${number(3).format(amount3)}`;
+    const [whose, its] = scope === "task" ? ["the task's pod runs", "Their"] : ["this run", "Its"];
+    return `**Pod time**: of ${whose}, ${usd2(time.processing)} went to processing requests, ${usd2(time.idle)} to idle time, when the pod had runs open and processed no request, split among the tasks that held it, and ${usd2(time.start)} to the pod's start. ${its} requests were processed for ${duration2(time.processingMs)}, and waited ${duration2(time.waitingMs)} in the gateway's queue, which costs nothing.`;
+  },
+  teamPodTime: (time, duration2) => {
+    const usd2 = (amount3) => `US$ ${number(3).format(amount3)}`;
+    return `Pod time: ${usd2(time.processing)} processing its requests, for ${duration2(time.processingMs)}; ${usd2(time.idle)} idle; ${usd2(time.start)} start. Its requests waited ${duration2(time.waitingMs)} in the gateway's queue.`;
+  },
   earlierRuns: (runs) => `Earlier runs (${runs})`,
   totalRow: (runs) => `Total (${runs} ${runs === 1 ? "run" : "runs"})`,
   runsWithoutRow: "Runs without a row",
@@ -38393,7 +38596,7 @@ var ptBR = {
   report: "Relat\xF3rio",
   problems: "Problemas",
   hooksHeading: "Comandos do reposit\xF3rio",
-  hookResult: (phase, outcome, exitCode, seconds) => `${phase === "before" ? "Antes" : "Depois"} do agente, ${outcome === "passed" ? "passou" : outcome === "timed-out" ? "atingiu o limite de tempo" : `falhou com c\xF3digo de sa\xEDda ${exitCode ?? "nenhum"}`} em ${seconds} s`,
+  hookResult: (phase, outcome, exitCode, seconds2) => `${phase === "before" ? "Antes" : "Depois"} do agente, ${outcome === "passed" ? "passou" : outcome === "timed-out" ? "atingiu o limite de tempo" : `falhou com c\xF3digo de sa\xEDda ${exitCode ?? "nenhum"}`} em ${seconds2} s`,
   costHeading: "Custo",
   runFooter: (model, spent, runUrl) => `<sub>${[model ? `Modelo: \`${model}\`` : "", spent ?? "", `[Rodada](${runUrl})`].filter(Boolean).join(" \xB7 ")}</sub>`,
   tableHeader: [
@@ -38419,11 +38622,20 @@ var ptBR = {
   })[provider],
   spendNote: (provider) => ({
     openrouter: "**OpenRouter**: o custo de uma rodada \xE9 o que a sua chave usou, exato, e as rodadas seguintes da tarefa o atualizam, qualquer que seja o seu provedor.",
-    "runpod-pod": "**Runpod (pod)**: o custo de uma rodada \xE9 o tempo do seu pod ao pre\xE7o dele; a tarefa conta tamb\xE9m o tempo do pod entre rodadas, atualizado depois pela cobran\xE7a da Runpod.",
+    "runpod-pod": "**Runpod (pod)**: o custo de uma rodada \xE9 a sua parte do tempo do seu pod, ao pre\xE7o dele: o processamento das suas requisi\xE7\xF5es, a parte da sua tarefa do tempo em que o pod n\xE3o processou nada, e a partida do pod que ela esperou; a tarefa conta tamb\xE9m o tempo do pod entre rodadas, atualizado depois pela cobran\xE7a da Runpod.",
     "runpod-serverless": "**Runpod (Serverless)**: o custo de uma rodada \xE9 uma estimativa do tempo que a Runpod cobra pelos seus workers, que conta no m\xEAs assim que a rodada termina; o tempo em que um worker atendeu v\xE1rias rodadas ao mesmo tempo, de qualquer reposit\xF3rio da organiza\xE7\xE3o, \xE9 dividido entre elas, e as rodadas seguintes o atualizam.",
-    "salad-pod": "**Salad (pod)**: o custo de uma rodada \xE9 uma estimativa: o tempo do seu pod ao pre\xE7o que a Salad lista para a sua GPU e prioridade, desde que a Salad come\xE7ou a cobrar o pod ou que a rodada entrou nele, sen\xE3o desde a cria\xE7\xE3o do pod, inclu\xEDdo ent\xE3o o download gratuito da sua imagem; a tarefa conta tamb\xE9m o tempo do pod entre rodadas. A Salad n\xE3o tem API de cobran\xE7a, ent\xE3o nada o atualiza."
+    "salad-pod": "**Salad (pod)**: o custo de uma rodada \xE9 uma estimativa: a sua parte do tempo do seu pod, como na Runpod, ao pre\xE7o que a Salad lista para a sua GPU e prioridade, desde que a Salad come\xE7ou a cobrar o pod ou que a rodada entrou nele, sen\xE3o desde a cria\xE7\xE3o do pod, inclu\xEDdo ent\xE3o o download gratuito da sua imagem; a tarefa conta tamb\xE9m o tempo do pod entre rodadas. A Salad n\xE3o tem API de cobran\xE7a, ent\xE3o nada o atualiza."
   })[provider],
   monthNote: "**M\xEAs**: o que as rodadas do reposit\xF3rio contam neste m\xEAs no registro do Codeman antes da rodada, uma estimativa: o custo de cada rodada como acima, e o limite inteiro de cada rodada ainda aberta. O or\xE7amento mensal da organiza\xE7\xE3o, quando ela tem um, conta as rodadas de todos os reposit\xF3rios e a cobran\xE7a da Runpod por hora; as rodadas da Salad contam as suas estimativas, j\xE1 que a Salad n\xE3o tem cobran\xE7a a ler.",
+  podTimeNote: (scope, time, duration2) => {
+    const usd2 = (amount3) => `US$ ${number2(3).format(amount3)}`;
+    const whose = scope === "task" ? "das rodadas da tarefa em pods" : "desta rodada";
+    return `**Tempo de pod**: ${usd2(time.processing)} ${whose} foram para o processamento de requisi\xE7\xF5es, ${usd2(time.idle)} para o tempo ocioso, em que o pod tinha rodadas abertas e n\xE3o processava nenhuma requisi\xE7\xE3o, dividido entre as tarefas que o ocupavam, e ${usd2(time.start)} para a partida do pod. As suas requisi\xE7\xF5es foram processadas por ${duration2(time.processingMs)} e esperaram ${duration2(time.waitingMs)} na fila do gateway, o que n\xE3o custa nada.`;
+  },
+  teamPodTime: (time, duration2) => {
+    const usd2 = (amount3) => `US$ ${number2(3).format(amount3)}`;
+    return `Tempo de pod: ${usd2(time.processing)} no processamento das suas requisi\xE7\xF5es, por ${duration2(time.processingMs)}; ${usd2(time.idle)} ocioso; ${usd2(time.start)} de partida. As suas requisi\xE7\xF5es esperaram ${duration2(time.waitingMs)} na fila do gateway.`;
+  },
   earlierRuns: (runs) => `Rodadas anteriores (${runs})`,
   totalRow: (runs) => `Total (${runs} ${runs === 1 ? "rodada" : "rodadas"})`,
   runsWithoutRow: "Rodadas sem linha",
@@ -40478,7 +40690,10 @@ function spendTotals(spending) {
 }
 function add(totals, row) {
   const weighed = row.tokensPerSecond !== void 0 && (row.requests ?? 0) > 0;
+  const time = validPodTime(row.podTime);
   return {
+    podRuns: totals.podRuns + (time ? 1 : 0),
+    podTime: time ? addPodTime(totals.podTime, time) : totals.podTime,
     runs: totals.runs + 1,
     cost: totals.cost + (row.cost ?? 0),
     durationMs: totals.durationMs + (row.durationMs ?? 0),
@@ -40498,8 +40713,38 @@ function complete(totals) {
     outputTokens: totals?.outputTokens ?? 0,
     maxInputTokens: totals?.maxInputTokens ?? 0,
     throughputSum: totals?.throughputSum ?? 0,
-    throughputRequests: totals?.throughputRequests ?? 0
+    throughputRequests: totals?.throughputRequests ?? 0,
+    podRuns: totals?.podRuns ?? 0,
+    podTime: validPodTime(totals?.podTime) ?? NO_POD_TIME
   };
+}
+var NO_POD_TIME = { processing: 0, idle: 0, start: 0, processingMs: 0, waitingMs: 0 };
+var POD_TIME_KEYS = ["processing", "idle", "start", "processingMs", "waitingMs"];
+function addPodTime(a, b) {
+  return {
+    processing: a.processing + b.processing,
+    idle: a.idle + b.idle,
+    start: a.start + b.start,
+    processingMs: a.processingMs + b.processingMs,
+    waitingMs: a.waitingMs + b.waitingMs
+  };
+}
+function validPodTime(value) {
+  if (typeof value !== "object" || value === null) return void 0;
+  const fields = value;
+  const valid = POD_TIME_KEYS.every((key) => {
+    const field = fields[key];
+    return typeof field === "number" && Number.isFinite(field) && field >= 0;
+  });
+  return valid ? Object.fromEntries(POD_TIME_KEYS.map((key) => [key, fields[key]])) : void 0;
+}
+function parsePodTime(text2) {
+  if (text2 === "") return void 0;
+  try {
+    return validPodTime(JSON.parse(text2));
+  } catch {
+    return void 0;
+  }
 }
 function spendTable(t, spending, total, options = {}) {
   const rows = spending?.rows ?? [];
@@ -40561,19 +40806,21 @@ function rowProvider(row) {
   };
   return row.inference ? older[row.inference] : void 0;
 }
-function spendNotes(t, spending) {
+function spendNotes(t, spending, scope = "task") {
   const used = new Set((spending?.rows ?? []).map(rowProvider));
   const notes2 = PROVIDER_NAMES.filter((name2) => used.has(name2)).map((name2) => t.spendNote(name2));
+  const totals = spendTotals(spending);
+  if (totals.podRuns > 0) notes2.push(t.podTimeNote(scope, totals.podTime, duration));
   return notes2.length > 0 ? [...notes2, t.monthNote] : [];
 }
 function duration(ms) {
-  const seconds = Math.max(0, Math.round(ms / 1e3));
-  if (seconds < 60) return `${seconds} s`;
-  if (seconds < 3600) {
-    const rest2 = seconds % 60;
-    return `${Math.floor(seconds / 60)} min${rest2 ? ` ${rest2} s` : ""}`;
+  const seconds2 = Math.max(0, Math.round(ms / 1e3));
+  if (seconds2 < 60) return `${seconds2} s`;
+  if (seconds2 < 3600) {
+    const rest2 = seconds2 % 60;
+    return `${Math.floor(seconds2 / 60)} min${rest2 ? ` ${rest2} s` : ""}`;
   }
-  const minutes = Math.round(seconds / 60);
+  const minutes = Math.round(seconds2 / 60);
   const rest = minutes % 60;
   return `${Math.floor(minutes / 60)} h${rest ? ` ${rest} min` : ""}`;
 }
@@ -40711,7 +40958,13 @@ function renderRun(view) {
   lines.push(`**${t.nextStepLabel}:** ${t.nextStep(view.state)}`, "");
   if (view.spend) {
     const spending = { rows: [view.spend] };
-    lines.push(`#### ${t.costHeading}`, "", ...spendTable(t, spending), "", ...notes(t, spending));
+    lines.push(
+      `#### ${t.costHeading}`,
+      "",
+      ...spendTable(t, spending),
+      "",
+      ...notes(t, spending, "run")
+    );
   }
   const spent = view.cost?.task === void 0 ? void 0 : spentText(t, view.spend ? { ...view.cost, run: void 0 } : view.cost);
   lines.push(t.runFooter(modelName(view.model), spent, view.runUrl));
@@ -40730,8 +40983,8 @@ function oldDocsSection(t, md, record, now) {
   if (sorted.length > MAX_OLD_PAGES) lines.push("", t.morePages(sorted.length - MAX_OLD_PAGES));
   return [...lines, ""];
 }
-function notes(t, spending) {
-  return spendNotes(t, spending).flatMap((note) => [note, ""]);
+function notes(t, spending, scope = "task") {
+  return spendNotes(t, spending, scope).flatMap((note) => [note, ""]);
 }
 function hooksSection(t, md, hooks) {
   const lines = [`#### ${t.hooksHeading}`, ""];
@@ -41441,6 +41694,13 @@ async function closeKey(services) {
       `Requests: ${usage.requests}; largest prompt: ${usage.maxInputTokens ?? "unknown"} tokens; mean throughput: ${usage.tokensPerSecond?.toFixed(1) ?? "unknown"} tokens per second.`
     );
   }
+  if (usage.podTime) {
+    const time = usage.podTime;
+    runtime2.output("pod-time", formatPodTime(time));
+    runtime2.info(
+      `On its pod, this run spent US$ ${time.processing.toFixed(4)} on its requests' processing, US$ ${time.idle.toFixed(4)} on its task's part of the idle time and US$ ${time.start.toFixed(4)} on the pod's start. Its requests were processed for ${seconds(time.processingMs)} and waited ${seconds(time.waitingMs)} in the gateway's queue.`
+    );
+  }
   if (usage.pod) runtime2.output("pod", usage.pod);
   if (usage.podShared) runtime2.output("pod-shared", "true");
   if (usage.keptPod) runtime2.output("kept-pod", usage.keptPod);
@@ -41456,6 +41716,18 @@ async function closeKey(services) {
   runtime2.output("task-total", total.toFixed(4));
   runtime2.output("task-costs", JSON.stringify(costsByWorkflowRun(runs)));
   runtime2.info(`The task has spent ${usd(total)} in all.`);
+}
+function formatPodTime(time) {
+  return JSON.stringify({
+    processing: Number(time.processing.toFixed(6)),
+    idle: Number(time.idle.toFixed(6)),
+    start: Number(time.start.toFixed(6)),
+    processingMs: Math.round(time.processingMs),
+    waitingMs: Math.round(time.waitingMs)
+  });
+}
+function seconds(ms) {
+  return `${Math.round(ms / 1e3)} s`;
 }
 async function openRouterCosts(services, runs) {
   const { runtime: runtime2 } = services;
@@ -43115,6 +43387,8 @@ async function teamCloseKey(services) {
   sum("input-tokens");
   sum("output-tokens");
   sum("requests");
+  const times = all.flatMap((one) => parsePodTime(one["pod-time"] ?? "") ?? []);
+  if (times.length > 0) runtime2.output("pod-time", formatPodTime(times.reduce(addPodTime)));
   const most = all.flatMap(
     (one) => one["max-input-tokens"] ? [Number(one["max-input-tokens"])] : []
   );
@@ -43412,7 +43686,7 @@ var Chat = class {
         return ok(rendered(this.#unread(agent2)));
       case "wait": {
         const asked = typeof input.seconds === "number" ? input.seconds : 60;
-        const seconds = Math.min(MAX_WAIT_SECONDS, Math.max(1, Math.floor(asked)));
+        const seconds2 = Math.min(MAX_WAIT_SECONDS, Math.max(1, Math.floor(asked)));
         if (this.#pending(agent2).length === 0 && !this.#closed) {
           await new Promise((resolve2) => {
             const done = () => {
@@ -43420,7 +43694,7 @@ var Chat = class {
               this.#waiters.delete(done);
               resolve2();
             };
-            const timer = setTimeout(done, seconds * 1e3);
+            const timer = setTimeout(done, seconds2 * 1e3);
             this.#waiters.add(done);
           });
         }
@@ -43950,7 +44224,8 @@ function jobResults(runtime2) {
     tokensPerSecond: amount3("tokens-per-second"),
     taskCosts: parseCosts(runtime2.input("task-costs")),
     pod: /^[\w-]{1,64}$/.test(runtime2.input("pod")) ? runtime2.input("pod") : void 0,
-    podShared: runtime2.input("pod-shared") === "true"
+    podShared: runtime2.input("pod-shared") === "true",
+    podTime: parsePodTime(runtime2.input("pod-time"))
   };
 }
 function goesOn(state) {
@@ -45014,7 +45289,8 @@ function spendRow(io, task, cost) {
     outputTokens: io.jobs.outputTokens,
     requests: io.jobs.requests,
     maxInputTokens: io.jobs.maxInputTokens,
-    tokensPerSecond: io.jobs.tokensPerSecond
+    tokensPerSecond: io.jobs.tokensPerSecond,
+    ...io.jobs.podTime ? { podTime: io.jobs.podTime } : {}
   };
 }
 function agentDuration(dir) {
@@ -45207,7 +45483,10 @@ async function applyTeam(task, plan, io) {
   const teamStatus = statuses.some(
     (status2) => status2 === "blocked" || status2 === "failed"
   ) ? "blocked" : added.length > 0 ? "decisions" : members.every((one) => one.status === "done" || one.status === "skipped") && Object.values(round2).every((status2) => status2 === "done" || status2 === "skipped") ? "done" : "partial";
-  const sections = outcomes.map((one) => teamSection2(t, one));
+  const closed = parseKeys(io.runtime.input("closed"));
+  const sections = outcomes.map(
+    (one) => teamSection2(t, one, parsePodTime(closed[one.stage]?.["pod-time"] ?? ""))
+  );
   const report = sections.join("\n\n");
   const teamOutputs = {
     report: truncate(
@@ -45290,12 +45569,15 @@ async function applyTeam(task, plan, io) {
     errors
   });
 }
-function teamSection2(t, one) {
+function teamSection2(t, one, podTime) {
   const heading = one.role === "merge" ? t.teamMergeAgent : t.teamMember(one.stage);
   const text2 = [one.summary, one.why].filter((part) => !!part).join("\n\n");
+  const time = podTime ? `
+
+${t.teamPodTime(podTime, duration)}` : "";
   return `#### ${heading}: ${one.status}
 
-${text2 === "" ? t.teamNoReport : truncate(text2, 4e3)}`;
+${text2 === "" ? t.teamNoReport : truncate(text2, 4e3)}${time}`;
 }
 function parseKeys(text2) {
   if (text2 === "") return {};
