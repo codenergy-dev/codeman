@@ -1,7 +1,7 @@
 ---
 status: pending
 created_at: 2026-12-04T23:50:00-03:00
-updated_at: 2026-12-04T23:50:00-03:00
+updated_at: 2026-12-05T22:28:00-03:00
 commit: f164906
 ---
 
@@ -25,39 +25,39 @@ A pod's time is charged by what each agent's requests used, and the time the GPU
 
 ## Decisions
 
-These need an answer before work starts. Each has a recommendation.
+Answered on 2026-12-05: the maintainer approved each recommendation.
 
 1. **How the start of processing is measured.**
    - (a) The gateway keeps its own queue, at the engine's parallel requests (`num-parallel` or `max-num-seqs`, or 1 for the Ollama families served one request at a time). A request is processed from when the gateway forwards it to its end. The engine's queue then stays empty.
    - (b) From when the request reaches the gateway to its end. Simpler, but a request that waits pays its wait.
    - (c) From the engine's metrics. vLLM's are aggregates, not per request; Ollama has none.
 
-   **Recommendation: (a).** It measures what the maintainer asked, and the same queue also shows how long requests wait, which is worth reporting.
+   **Answer: (a).** It measures what the maintainer asked, and the same queue also shows how long requests wait, which is worth reporting.
 2. **How a second of processing is split among the requests processed in it.**
    - (a) Evenly.
    - (b) By tokens, as a long prompt uses the GPU more than a short one.
 
-   **Recommendation: (a)**, as the pod's seconds and the Serverless worker's are split today. Tokens can weigh it later if the figures show a need.
+   **Answer: (a)**, as the pod's seconds and the Serverless worker's are split today. Tokens can weigh it later if the figures show a need.
 3. **How an idle second is split.** A second when the pod has runs open and processes no request:
    - (a) evenly among the tasks with a run open on the pod, then the task's part evenly among its open runs, so each run's limit still bounds what it pays;
    - (b) evenly among the open runs.
 
-   **Recommendation: (a)**, as the maintainer said: the tasks that hold the GPU share its idle time, however many agents each runs.
+   **Answer: (a)**, as the maintainer said: the tasks that hold the GPU share its idle time, however many agents each runs.
 4. **The pod's start.** The time from a pod's creation to its first run's start, when the model loads, is charged today to the runs that waited for it.
    - (a) Keep charging it to them, as its own figure: start.
    - (b) Count it as idle.
 
-   **Recommendation: (a).** A start depends on the image, the model and the provider, not on the pipeline: kept apart, it is easier to act on.
+   **Answer: (a).** A start depends on the image, the model and the provider, not on the pipeline: kept apart, it is easier to act on.
 5. **Where the figures are shown.**
    - (a) The ledger keeps each pod run's processing, idle and start costs, besides its total. The spend table shows them in its notes, by task. The run comment gives each agent's processing and its requests' waiting time.
    - (b) Only the totals, as today.
 
-   **Recommendation: (a).** The new ledger fields are optional, so older runs still read. This changes a storage schema, which AGENTS.md asks the maintainer to approve.
+   **Answer: (a).** The new ledger fields are optional, so older runs still read. This changes a storage schema, which AGENTS.md asks the maintainer to approve.
 6. **Serverless.** Its worker is billed while busy and for an idle timeout after each request, and the gateway already splits it.
    - (a) Out of scope, unchanged.
    - (b) Report its idle timeout as idle, in the same terms.
 
-   **Recommendation: (a)**, to keep this plan to pods.
+   **Answer: (a)**, to keep this plan to pods.
 
 ## Steps
 
