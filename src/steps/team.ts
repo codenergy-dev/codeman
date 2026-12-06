@@ -10,11 +10,12 @@ import { routeOf, type TaskRecord } from "../record.ts";
 import { OverlayRuntime } from "../runtime/overlay.ts";
 import { type Services, servicesFor } from "../services.ts";
 import { MAX_JOB_MINUTES, resolveRun, type Settings, servedCounts } from "../settings.ts";
+import { addPodTime, parsePodTime } from "../spend.ts";
 import { MERGE_AGENT_STAGE, STAGE_NAME, type Stage } from "../stages.ts";
 import { ledgerRunId, repositoryName } from "../store/layout.ts";
 import { findStatus, type TaskContext } from "../tasks.ts";
 import { positiveNumber, readTask, taskFile } from "./common.ts";
-import { closeKey, openKey, release, releaseKeptPod } from "./keys.ts";
+import { closeKey, formatPodTime, openKey, release, releaseKeptPod } from "./keys.ts";
 import { type Entry, nodeContext, RUN_FIELDS, runFields, skip, stopLeg } from "./start.ts";
 
 /**
@@ -417,6 +418,9 @@ export async function teamCloseKey(services: Services): Promise<void> {
   sum("input-tokens");
   sum("output-tokens");
   sum("requests");
+  // A pod's figures, summed over the agents whose gateway reported them.
+  const times = all.flatMap((one) => parsePodTime(one["pod-time"] ?? "") ?? []);
+  if (times.length > 0) runtime.output("pod-time", formatPodTime(times.reduce(addPodTime)));
   const most = all.flatMap((one) =>
     one["max-input-tokens"] ? [Number(one["max-input-tokens"])] : [],
   );

@@ -377,6 +377,7 @@ jobs:
       task-total: ${{ steps.codeman.outputs.task-total }}
       pod: ${{ steps.codeman.outputs.pod }}
       pod-shared: ${{ steps.codeman.outputs.pod-shared }}
+      pod-time: ${{ steps.codeman.outputs.pod-time }}
     steps:
       # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
       # main, since GitHub also serves its forks' commits under its name, and the one select ran.
@@ -519,6 +520,8 @@ jobs:
           task-costs: ${{ needs.close-key.outputs.task-costs }}
           pod: ${{ needs.close-key.outputs.pod }}
           pod-shared: ${{ needs.close-key.outputs.pod-shared }}
+          pod-time: ${{ needs.close-key.outputs.pod-time }}
+          closed: ${{ needs.close-key.outputs.closed }}
 
   # Ends the team node, whatever happened: each agent's kept pod when the task does not go on,
   # then the node's finish and the claim's end, as a stage node's release-pod.

@@ -1,3 +1,4 @@
+import type { PodTime } from "./gateway/usage.ts";
 import type { Messages } from "./i18n/index.ts";
 import { PROVIDER_NAMES, type ProviderName } from "./inference/providers.ts";
 import type { Stage } from "./stages.ts";
@@ -34,6 +35,11 @@ export interface SpendRow {
   maxInputTokens?: number | undefined;
   /** Mean completion tokens per second over the run's requests. */
   tokensPerSecond?: number | undefined;
+  /**
+   * A pod run's processing, idle and start costs, and its requests' processing and waiting times,
+   * as `close-key` read them from the gateway; none for other providers and older rows.
+   */
+  podTime?: PodTime | undefined;
 }
 
 /** Sums over several runs. */
@@ -49,6 +55,9 @@ export interface SpendTotals {
   throughputSum: number;
   /** Requests of the runs counted in `throughputSum`. */
   throughputRequests: number;
+  /** The pod runs with a `podTime`, and their figures summed. */
+  podRuns: number;
+  podTime: PodTime;
 }
 
 /** The mean tokens per second over every measured request; undefined when none was. */
@@ -129,7 +138,10 @@ export function spendTotals(spending: Spending | undefined): SpendTotals {
 
 function add(totals: SpendTotals, row: SpendRow): SpendTotals {
   const weighed = row.tokensPerSecond !== undefined && (row.requests ?? 0) > 0;
+  const time = validPodTime(row.podTime);
   return {
+    podRuns: totals.podRuns + (time ? 1 : 0),
+    podTime: time ? addPodTime(totals.podTime, time) : totals.podTime,
     runs: totals.runs + 1,
     cost: totals.cost + (row.cost ?? 0),
     durationMs: totals.durationMs + (row.durationMs ?? 0),
@@ -153,7 +165,49 @@ function complete(totals: Partial<SpendTotals> | undefined): SpendTotals {
     maxInputTokens: totals?.maxInputTokens ?? 0,
     throughputSum: totals?.throughputSum ?? 0,
     throughputRequests: totals?.throughputRequests ?? 0,
+    podRuns: totals?.podRuns ?? 0,
+    podTime: validPodTime(totals?.podTime) ?? NO_POD_TIME,
   };
+}
+
+const NO_POD_TIME: PodTime = { processing: 0, idle: 0, start: 0, processingMs: 0, waitingMs: 0 };
+const POD_TIME_KEYS = ["processing", "idle", "start", "processingMs", "waitingMs"] as const;
+
+/** Two pod runs' figures summed, as a team's agents' or a task's runs'. */
+export function addPodTime(a: PodTime, b: PodTime): PodTime {
+  return {
+    processing: a.processing + b.processing,
+    idle: a.idle + b.idle,
+    start: a.start + b.start,
+    processingMs: a.processingMs + b.processingMs,
+    waitingMs: a.waitingMs + b.waitingMs,
+  };
+}
+
+/** A pod run's figures when every one is a finite number, at least 0; else undefined. */
+function validPodTime(value: unknown): PodTime | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const fields = value as Record<string, unknown>;
+  const valid = POD_TIME_KEYS.every((key) => {
+    const field = fields[key];
+    return typeof field === "number" && Number.isFinite(field) && field >= 0;
+  });
+  return valid
+    ? (Object.fromEntries(POD_TIME_KEYS.map((key) => [key, fields[key]])) as unknown as PodTime)
+    : undefined;
+}
+
+/**
+ * `close-key`'s `pod-time` output, a JSON object of a pod run's figures (`PodTime`). Undefined
+ * when missing, as for other providers and older gateways, or malformed.
+ */
+export function parsePodTime(text: string): PodTime | undefined {
+  if (text === "") return undefined;
+  try {
+    return validPodTime(JSON.parse(text));
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -240,12 +294,19 @@ export function rowProvider(row: SpendRow): ProviderName | undefined {
 
 /**
  * How the cost is measured for each inference the table's rows used, since some figures are
- * estimates, then how the month is. Folded rows and rows recorded before the inference was kept
- * add no note.
+ * estimates; what the pod runs' time went to, the folded rows' included, for the task or the one
+ * run (`scope`); then how the month is. Folded rows and rows recorded before the inference was
+ * kept add no provider's note.
  */
-export function spendNotes(t: Messages, spending: Spending | undefined): string[] {
+export function spendNotes(
+  t: Messages,
+  spending: Spending | undefined,
+  scope: "task" | "run" = "task",
+): string[] {
   const used = new Set((spending?.rows ?? []).map(rowProvider));
   const notes = PROVIDER_NAMES.filter((name) => used.has(name)).map((name) => t.spendNote(name));
+  const totals = spendTotals(spending);
+  if (totals.podRuns > 0) notes.push(t.podTimeNote(scope, totals.podTime, duration));
   return notes.length > 0 ? [...notes, t.monthNote] : [];
 }
 

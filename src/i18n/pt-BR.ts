@@ -180,14 +180,23 @@ export const ptBR: Messages = {
       openrouter:
         "**OpenRouter**: o custo de uma rodada é o que a sua chave usou, exato, e as rodadas seguintes da tarefa o atualizam, qualquer que seja o seu provedor.",
       "runpod-pod":
-        "**Runpod (pod)**: o custo de uma rodada é o tempo do seu pod ao preço dele; a tarefa conta também o tempo do pod entre rodadas, atualizado depois pela cobrança da Runpod.",
+        "**Runpod (pod)**: o custo de uma rodada é a sua parte do tempo do seu pod, ao preço dele: o processamento das suas requisições, a parte da sua tarefa do tempo em que o pod não processou nada, e a partida do pod que ela esperou; a tarefa conta também o tempo do pod entre rodadas, atualizado depois pela cobrança da Runpod.",
       "runpod-serverless":
         "**Runpod (Serverless)**: o custo de uma rodada é uma estimativa do tempo que a Runpod cobra pelos seus workers, que conta no mês assim que a rodada termina; o tempo em que um worker atendeu várias rodadas ao mesmo tempo, de qualquer repositório da organização, é dividido entre elas, e as rodadas seguintes o atualizam.",
       "salad-pod":
-        "**Salad (pod)**: o custo de uma rodada é uma estimativa: o tempo do seu pod ao preço que a Salad lista para a sua GPU e prioridade, desde que a Salad começou a cobrar o pod ou que a rodada entrou nele, senão desde a criação do pod, incluído então o download gratuito da sua imagem; a tarefa conta também o tempo do pod entre rodadas. A Salad não tem API de cobrança, então nada o atualiza.",
+        "**Salad (pod)**: o custo de uma rodada é uma estimativa: a sua parte do tempo do seu pod, como na Runpod, ao preço que a Salad lista para a sua GPU e prioridade, desde que a Salad começou a cobrar o pod ou que a rodada entrou nele, senão desde a criação do pod, incluído então o download gratuito da sua imagem; a tarefa conta também o tempo do pod entre rodadas. A Salad não tem API de cobrança, então nada o atualiza.",
     })[provider],
   monthNote:
     "**Mês**: o que as rodadas do repositório contam neste mês no registro do Codeman antes da rodada, uma estimativa: o custo de cada rodada como acima, e o limite inteiro de cada rodada ainda aberta. O orçamento mensal da organização, quando ela tem um, conta as rodadas de todos os repositórios e a cobrança da Runpod por hora; as rodadas da Salad contam as suas estimativas, já que a Salad não tem cobrança a ler.",
+  podTimeNote: (scope, time, duration) => {
+    const usd = (amount: number) => `US$ ${number(3).format(amount)}`;
+    const whose = scope === "task" ? "das rodadas da tarefa em pods" : "desta rodada";
+    return `**Tempo de pod**: ${usd(time.processing)} ${whose} foram para o processamento de requisições, ${usd(time.idle)} para o tempo ocioso, em que o pod tinha rodadas abertas e não processava nenhuma requisição, dividido entre as tarefas que o ocupavam, e ${usd(time.start)} para a partida do pod. As suas requisições foram processadas por ${duration(time.processingMs)} e esperaram ${duration(time.waitingMs)} na fila do gateway, o que não custa nada.`;
+  },
+  teamPodTime: (time, duration) => {
+    const usd = (amount: number) => `US$ ${number(3).format(amount)}`;
+    return `Tempo de pod: ${usd(time.processing)} no processamento das suas requisições, por ${duration(time.processingMs)}; ${usd(time.idle)} ocioso; ${usd(time.start)} de partida. As suas requisições esperaram ${duration(time.waitingMs)} na fila do gateway.`;
+  },
   earlierRuns: (runs) => `Rodadas anteriores (${runs})`,
   totalRow: (runs) => `Total (${runs} ${runs === 1 ? "rodada" : "rodadas"})`,
   runsWithoutRow: "Rodadas sem linha",

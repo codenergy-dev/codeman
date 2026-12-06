@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { RELEASES_DOCS_URL, refusedReference } from "../attachments.ts";
 import { MIN_RUN_BUDGET, runLimit } from "../budget.ts";
 import type { Change, Manifest } from "../collect.ts";
+import type { PodTime } from "../gateway/usage.ts";
 import { type HookResult, hookResultsOf } from "../hooks.ts";
 import {
   type BranchMoved,
@@ -56,7 +57,14 @@ import {
 import { type ReplayCommit, replayHistory } from "../replay.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import type { Services } from "../services.ts";
-import { addRow, parseCosts, refreshCosts, type SpendRow } from "../spend.ts";
+import {
+  addRow,
+  duration,
+  parseCosts,
+  parsePodTime,
+  refreshCosts,
+  type SpendRow,
+} from "../spend.ts";
 import {
   customStates,
   isWorkStage,
@@ -157,6 +165,8 @@ export interface JobResults {
   pod?: string | undefined;
   /** The pod served several tasks: its billing is not this task's alone. */
   podShared?: boolean | undefined;
+  /** A pod run's processing, idle and start costs, and its requests' times. */
+  podTime?: PodTime | undefined;
 }
 
 export function jobResults(runtime: Runtime): JobResults {
@@ -183,6 +193,7 @@ export function jobResults(runtime: Runtime): JobResults {
     taskCosts: parseCosts(runtime.input("task-costs")),
     pod: /^[\w-]{1,64}$/.test(runtime.input("pod")) ? runtime.input("pod") : undefined,
     podShared: runtime.input("pod-shared") === "true",
+    podTime: parsePodTime(runtime.input("pod-time")),
   };
 }
 
@@ -1616,6 +1627,7 @@ function spendRow(io: Io, task: TaskContext, cost: number | undefined): SpendRow
     requests: io.jobs.requests,
     maxInputTokens: io.jobs.maxInputTokens,
     tokensPerSecond: io.jobs.tokensPerSecond,
+    ...(io.jobs.podTime ? { podTime: io.jobs.podTime } : {}),
   };
 }
 
@@ -1866,7 +1878,11 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
           Object.values(round).every((status) => status === "done" || status === "skipped")
         ? "done"
         : "partial";
-  const sections = outcomes.map((one) => teamSection(t, one));
+  // Each agent's pod time, from its close (team-close-key's `closed`).
+  const closed = parseKeys(io.runtime.input("closed"));
+  const sections = outcomes.map((one) =>
+    teamSection(t, one, parsePodTime(closed[one.stage]?.["pod-time"] ?? "")),
+  );
   const report = sections.join("\n\n");
   const teamOutputs = {
     report: truncate(
@@ -1954,10 +1970,11 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
 }
 
 /** A section of the team's run comment: one member's, or the merge agent's. */
-function teamSection(t: Messages, one: TeamOutcome): string {
+function teamSection(t: Messages, one: TeamOutcome, podTime?: PodTime): string {
   const heading = one.role === "merge" ? t.teamMergeAgent : t.teamMember(one.stage);
   const text = [one.summary, one.why].filter((part): part is string => !!part).join("\n\n");
-  return `#### ${heading}: ${one.status}\n\n${text === "" ? t.teamNoReport : truncate(text, 4000)}`;
+  const time = podTime ? `\n\n${t.teamPodTime(podTime, duration)}` : "";
+  return `#### ${heading}: ${one.status}\n\n${text === "" ? t.teamNoReport : truncate(text, 4000)}${time}`;
 }
 
 /** Each agent's key outputs, by stage, from `team-open-key`. */

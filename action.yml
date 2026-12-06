@@ -150,6 +150,8 @@ inputs:
     description: "(apply) pod output of the close-key job."
   pod-shared:
     description: "(apply) pod-shared output of the close-key job."
+  pod-time:
+    description: "(apply) pod-time output of the close-key job."
   kept-pod:
     description: "(release-pod) kept-pod output of the close-key job: the pod to release, when the task does not go on. Empty releases no pod."
   continues:
@@ -163,7 +165,7 @@ inputs:
   keys:
     description: "(team-agent, team-close-key, team-apply, team-release) Each team agent's key, as team-open-key's keys output gives them."
   closed:
-    description: "(team-release) Each team agent's close, as team-close-key's closed output gives them."
+    description: "(team-apply, team-release) Each team agent's close, as team-close-key's closed output gives them."
   workdir:
     description: "Directory for Codeman's files. Defaults to RUNNER_TEMP/codeman."
 outputs:
@@ -229,6 +231,8 @@ outputs:
     description: "(close-key) The pod that served the run, for the runpod-pod provider."
   pod-shared:
     description: "(close-key) true when the run's pod serves several tasks: the ledger counts the task's share of it, as the pod's gateway measured it, not the pod's billing."
+  pod-time:
+    description: "(close-key, team-close-key) A pod run's processing, idle and start costs in USD and its requests' processing and waiting times in milliseconds, as JSON, when its gateway reported them; a team's summed."
   kept-pod:
     description: "(close-key) The pod the task keeps for the next run on its settings; release-pod ends the task's keep lease if the task does not go on, and terminates the pod when no other task uses or keeps it."
   gateway-usage:

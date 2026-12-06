@@ -261,7 +261,13 @@ export function renderRun(view: RunView): string {
   lines.push(`**${t.nextStepLabel}:** ${t.nextStep(view.state)}`, "");
   if (view.spend) {
     const spending = { rows: [view.spend] };
-    lines.push(`#### ${t.costHeading}`, "", ...spendTable(t, spending), "", ...notes(t, spending));
+    lines.push(
+      `#### ${t.costHeading}`,
+      "",
+      ...spendTable(t, spending),
+      "",
+      ...notes(t, spending, "run"),
+    );
   }
   const spent =
     view.cost?.task === undefined
@@ -294,9 +300,13 @@ function oldDocsSection(
   return [...lines, ""];
 }
 
-/** The notes under a spend table, each a paragraph. */
-function notes(t: Messages, spending: Spending | undefined): string[] {
-  return spendNotes(t, spending).flatMap((note) => [note, ""]);
+/** The notes under a spend table, each a paragraph: of the task's runs, or of one run. */
+function notes(
+  t: Messages,
+  spending: Spending | undefined,
+  scope: "task" | "run" = "task",
+): string[] {
+  return spendNotes(t, spending, scope).flatMap((note) => [note, ""]);
 }
 
 /**

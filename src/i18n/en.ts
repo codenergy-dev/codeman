@@ -174,14 +174,23 @@ export const en: Messages = {
       openrouter:
         "**OpenRouter**: a run's cost is what its key used, exact, and the task's later runs refresh it, whatever their provider.",
       "runpod-pod":
-        "**Runpod (pod)**: a run's cost is its pod's time at the pod's price; the task also counts its pod's time between runs, refreshed later from Runpod's billing.",
+        "**Runpod (pod)**: a run's cost is its part of its pod's time at the pod's price: its requests' processing, its task's part of the time the pod processed nothing, and the pod's start it waited for; the task also counts its pod's time between runs, refreshed later from Runpod's billing.",
       "runpod-serverless":
         "**Runpod (Serverless)**: a run's cost is an estimate of the time Runpod bills its workers, which counts in the month as soon as the run ends; time a worker served several runs at once, of any of the organization's repositories, is split among them, and later runs refresh it.",
       "salad-pod":
-        "**Salad (pod)**: a run's cost is an estimate: its pod's time at Salad's listed price for its GPU and priority, from when Salad began billing the pod or the run joined it, else from the pod's creation, the free download of its image then included; the task also counts its pod's time between runs. Salad has no billing API, so nothing refreshes it.",
+        "**Salad (pod)**: a run's cost is an estimate: its part of its pod's time, as on Runpod, at Salad's listed price for its GPU and priority, from when Salad began billing the pod or the run joined it, else from the pod's creation, the free download of its image then included; the task also counts its pod's time between runs. Salad has no billing API, so nothing refreshes it.",
     })[provider],
   monthNote:
     "**Month**: what the repository's runs count this month in Codeman's ledger before the run, an estimate: each run's cost as above, and the whole limit of each run still open. The organization's monthly budget, when it has one, counts every repository's runs and Runpod's billing by the hour; Salad's runs count their estimates, since Salad has no billing to read.",
+  podTimeNote: (scope, time, duration) => {
+    const usd = (amount: number) => `US$ ${number(3).format(amount)}`;
+    const [whose, its] = scope === "task" ? ["the task's pod runs", "Their"] : ["this run", "Its"];
+    return `**Pod time**: of ${whose}, ${usd(time.processing)} went to processing requests, ${usd(time.idle)} to idle time, when the pod had runs open and processed no request, split among the tasks that held it, and ${usd(time.start)} to the pod's start. ${its} requests were processed for ${duration(time.processingMs)}, and waited ${duration(time.waitingMs)} in the gateway's queue, which costs nothing.`;
+  },
+  teamPodTime: (time, duration) => {
+    const usd = (amount: number) => `US$ ${number(3).format(amount)}`;
+    return `Pod time: ${usd(time.processing)} processing its requests, for ${duration(time.processingMs)}; ${usd(time.idle)} idle; ${usd(time.start)} start. Its requests waited ${duration(time.waitingMs)} in the gateway's queue.`;
+  },
   earlierRuns: (runs) => `Earlier runs (${runs})`,
   totalRow: (runs) => `Total (${runs} ${runs === 1 ? "run" : "runs"})`,
   runsWithoutRow: "Runs without a row",
