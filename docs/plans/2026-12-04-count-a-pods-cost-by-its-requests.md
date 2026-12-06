@@ -1,7 +1,7 @@
 ---
-status: pending
+status: in progress
 created_at: 2026-12-04T23:50:00-03:00
-updated_at: 2026-12-05T22:28:00-03:00
+updated_at: 2026-12-05T22:40:00-03:00
 commit: f164906
 ---
 
@@ -59,17 +59,32 @@ Answered on 2026-12-05: the maintainer approved each recommendation.
 
    **Answer: (a)**, to keep this plan to pods.
 
+## Choices made while implementing
+
+Not asked; sensible defaults, recorded for the review.
+
+1. **The queue's width** is what the gateway's [fit](../glossary.md#fit) reports as served: `OLLAMA_NUM_PARALLEL` from the pod's settings, the derived one included, 1 when unset or for a family Ollama serves one request at a time; vLLM's `max-num-seqs`. A gateway with no fit, as the agent job's for Serverless, forwards every request at once, as before.
+2. **One queue per pod**, first come, first served, across runs and tasks. No task is favoured: the requests of a team's agents and of other tasks wait in the order they arrived.
+3. **Only completions wait.** `POST /v1/chat/completions` and `POST /v1/completions` take a place in the queue; `GET /v1/models` is forwarded at once, and its milliseconds count as processing like any request's.
+4. **Processing within the run's time.** A request counts from its forward to its end, and only while its run is open on the gateway: a request that still streams after its run ended or stopped costs nothing more, since the run's figures were read at its end.
+5. **Start.** A second when no run is open on the gateway, and runs whose cost started earlier wait for their own start on it, is start time, split evenly among them: in practice, from the pod's creation to its first run's start. A run that opens seconds after another, while the other is open, pays nothing for those seconds. The minutes that `close-key` adds back on Salad, when Salad no longer tells when it began billing the pod, are start time too.
+6. **Each run at its own price**, as today: a run's part of a second is at its `pricePerSecond`, which every run on a pod shares.
+7. **What is reported.** The gateway reports, for each run on a pod, its processing, idle and start costs in USD, which add up to its cost, and its requests' processing and waiting times in milliseconds, each a sum over its requests. The ledger keeps the three costs (decision 5). The spend row keeps the costs and both times, so the run comment can show them. `close-key` gives them in one output, `pod-time`, a JSON object, which `apply` reads; a team's `apply` reads each agent's from `team-close-key`'s `closed`.
+8. **vLLM's own waits.** vLLM may still hold a request it was given when its K/V cache is full ([preemption](../web/vllm/optimization-and-tuning.md)); the gateway cannot see it, and counts that wait as processing. The docs say so.
+9. **Older gateways** (Codeman's images from before the bootstrap, which serve one run) report none of the figures: the run's cost is as before, and the spend table and the run comment show no split for it.
+10. **e2e.** The figures could be checked only in a scenario whose pod serves a model, which needs the `ollama` or `vllm` Docker profile. Without one, no pod serves, so the e2e fakes and scenarios are not extended; the unit tests cover the split, and the existing `ledger.split-pod` check still holds, since the parts add up to the same total.
+
 ## Steps
 
-To be detailed once the decisions are answered. Expected outline:
-
-1. The gateway's queue at the engine's parallel requests, with the processing and waiting times of each request.
-2. The new split: processing among requests, idle among tasks then runs, start and kept time as today. The parts of every second still add up to the pod's price.
-3. Limits: each run's limit bounds its processing, idle and start together, as the gateway enforces it now.
-4. `close-key`, the ledger's new fields, the spend table and the run comment.
-5. Tests: the split's arithmetic, with parallel, queued and idle seconds, and the sum of the parts equal to the pod's time; a team of agents on one pod; a pod shared by two tasks.
-6. Docs: pods, spend, budget, the glossary, and an upgrade entry.
-7. Complete once the e2e suite passed on GitHub Actions.
+1. **Plan.** This file, detailed, `in progress`. Done when committed.
+2. **The split** (`src/gateway/usage.ts`). A pure function, `podSplit`, replaces `podShares`: from the runs (task, cost start, start on the gateway, end, price), their requests' processing spans, the kept spans and `now`, it gives each run's processing, idle and start costs and each keeping task's kept cost, in one sweep over the times where something changes. Done when unit tests cover parallel, queued and idle seconds, a start, kept time, a team's agents on one pod, a pod shared by two tasks, and the sum of the parts equal to the pod's price over the time it was used or kept.
+3. **The queue** (`src/gateway/gateway.ts`, `src/gateway/main.ts`). The gateway holds completions beyond its parallel requests, records when it forwards each (`forwarded`), frees the place when the response ends, and drops a request cancelled or stopped while waiting from the queue. `main.ts` sets the width from the fit. Done when unit tests cover the order, the limit, a request cancelled while waiting, a run stopped while its request waits, and a streamed request kept alive while it waits.
+4. **Costs and limits** (`src/gateway/gateway.ts`). A run's cost is its processing, idle and start together; the budget cut-off, `GET /run`, the deadline and `/admin/end` read it. `/admin/end` also reports the run's figures (`podTime`). Done when unit tests show a run stopped with 402 once its processing, idle and start reach its limit, and the figures `/admin/end` reports.
+5. **`close-key` and the ledger** (`src/inference/selfhosted.ts`, `src/steps/keys.ts`, `src/ledger.ts`, `src/budget.ts`). `RunUsage` gains `podTime`; the Salad credit counts as start; `close-key` logs the figures and outputs `pod-time`; the ledger writes `processingCost`, `idleCost` and `startCost` on a closed pod run, and reads them back as optional. Done when unit tests cover a shared pod's close, the credit, and older ledger runs without the fields.
+6. **The spend table and the run comment** (`src/spend.ts`, `src/status.ts`, `src/steps/apply.ts`, `src/steps/team.ts`, `src/i18n/`, `action.yml`, `.github/workflows/stage.yml` and `team.yml`). The spend row keeps the figures; a note under the table gives the task's processing, idle and start costs and its requests' processing and waiting times; the run comment's note gives the run's; a team's run comment gives each agent's in its section, and `team-close-key` sums them for the team's row. Done when unit tests cover the notes, the folded rows, rows without the figures, and a team's sections.
+7. **Docs.** Pods (splitting, closing a run), self-hosted (the gateway, the queue, the budget cut-off), spend, budget, pod engines and teams (requests wait in the gateway's queue), the data layout, the glossary (inference time, idle time, start time, waiting time), and an upgrade entry. Done when they match the code.
+8. **Checks.** `npm test`, lint, typecheck, `dist/` rebuilt; e2e scenarios without a Docker profile that touch `apply` and a team, run locally. Done when they pass.
+9. **Complete** once the e2e suite passed on GitHub Actions.
 
 ## Out of scope
 
