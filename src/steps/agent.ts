@@ -581,7 +581,7 @@ export function wrapUpMinutesOf(task: Pick<TaskContext, "action" | "stage" | "se
  * The agent's access to its model, for the task's inference. A Serverless endpoint's key is an
  * input of this step only: the gateway that holds it runs here, outside the sandbox.
  */
-async function modelAccess(
+export async function modelAccess(
   runtime: Services["runtime"],
   task: ReturnType<typeof readTask>,
   credential: string,
@@ -602,7 +602,7 @@ async function modelAccess(
   });
 }
 
-function stopReason(signal: AbortSignal): string {
+export function stopReason(signal: AbortSignal): string {
   const reason: unknown = signal.reason;
   return reason instanceof Error ? reason.message : String(reason);
 }
@@ -647,7 +647,7 @@ function readAgentOutput(runtime: Services["runtime"], source: string): string |
 }
 
 /** The repository's own instructions, as the harness finds them: `AGENTS.md`, else `CLAUDE.md`. */
-function repositoryRules(workspace: string): string | undefined {
+export function repositoryRules(workspace: string): string | undefined {
   for (const name of ["AGENTS.md", "CLAUDE.md"]) {
     const file = join(workspace, name);
     if (existsSync(file) && lstatSync(file).isFile()) return readFileSync(file, "utf8");

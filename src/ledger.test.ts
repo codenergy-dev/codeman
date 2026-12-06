@@ -745,3 +745,53 @@ test("on OpenRouter and Serverless, a key's open runs in the organization stop a
   const later = ledger(store, "open-key", { at: "2026-10-07T15:00:00Z" });
   assert.deepEqual(await later.ledger.openRuns(["k1"], later.runtime), new Map([["k1", 0]]));
 });
+
+test("a key's open runs count each task once: a team's agents take one place of its cap", async () => {
+  const store = new MemoryStore();
+  const pick = ledger(store, "select");
+  const openRouter: PickedRun = { ...picked, provider: "openrouter", model: "a/b", key: "k1" };
+  for (const run of ["300-1-build-7", "300-1-code-7", "300-1-test-7", "300-1-8"]) {
+    pick.ledger.pick(run, openRouter);
+  }
+  await pick.ledger.flush(pick.runtime);
+  const open = ledger(store, "open-key", { at: "2026-10-07T12:01:00Z" });
+  const reserve = (run: string, task: number, share?: number) =>
+    open.ledger.reserve(
+      run,
+      {
+        task,
+        taskBudget: 1,
+        monthlyBudget: 20,
+        recorded: 0,
+        billed: new Map(),
+        concurrency: { key: "k1", runs: 1 },
+        share,
+      },
+      2 * 3_600_000,
+    );
+  // The team's merge agent takes the key's one place; its members join it, as the same task.
+  assert.equal((await reserve("300-1-build-7", 7, 3)).outcome, "reserved");
+  const member = await reserve("300-1-code-7", 7, 2);
+  assert.deepEqual([member.outcome, member.concurrent], ["reserved", 1]);
+  assert.equal((await reserve("300-1-test-7", 7, 1)).outcome, "reserved");
+  assert.deepEqual(await open.ledger.openRuns(["k1"], open.runtime), new Map([["k1", 1]]));
+  // Another task finds the place taken.
+  assert.equal((await reserve("300-1-8", 8)).outcome, "concurrency-reached");
+});
+
+test("a team's agents share what remains of the task's budget, each reserving its part", async () => {
+  const store = new MemoryStore();
+  const pick = ledger(store, "start");
+  for (const id of ["300-1-team-7", "300-1-code-7", "300-1-test-7"]) pick.ledger.pick(id, picked);
+  await pick.ledger.flush(pick.runtime);
+  const budgets = { task: 7, taskBudget: 3, monthlyBudget: 20, recorded: 0, billed: new Map() };
+  const limits: (number | undefined)[] = [];
+  for (const [at, id] of ["300-1-team-7", "300-1-code-7", "300-1-test-7"].entries()) {
+    const open = ledger(store, "open-key");
+    const reserved = await open.ledger.reserve(id, { ...budgets, share: 3 - at }, 3_600_000);
+    limits.push(reserved.limit);
+    if (reserved.limit !== undefined) open.ledger.open(id, reserved.limit, undefined);
+    await open.ledger.flush(open.runtime);
+  }
+  assert.deepEqual(limits, [1, 1, 1]);
+});

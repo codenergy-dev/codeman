@@ -91,6 +91,7 @@ flowchart TD
 - Otherwise it refuses the run and reserves nothing.
 - Tasks and repositories that open at once each see the others' reservations, or run their transaction again once those are written. So together they never pass a budget.
 - `close-key` replaces the limit with the run's cost.
+- A [team's](../tasks/teams.md#seats-keys-and-time) agents each open a run of their own, in order, the merge agent first. Each one's limit is what remains of the task's budget divided by the agents still to open, so the last ones are not left without, and together they never pass it.
 
 The tasks of one workflow run, as many as its [profiles' counts](../settings/profiles.md#how-many-tasks-a-run-takes) picked, open at once in no set order. So do those of a [batch](../glossary.md#batch), in each repository's run. One refused for the month goes back, and the others keep the profile they were picked with, so a pod may serve fewer tasks than its batch.
 

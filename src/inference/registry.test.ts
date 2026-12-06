@@ -403,3 +403,62 @@ test("a release that leaves the pod to other tasks takes no pool keep lease", as
   });
   assert.deepEqual([last.ended, last.handedOver], [true, false]);
 });
+
+test("a team's agents share their task's one seat, each with its own run lease", async () => {
+  const { registry } = setup();
+  const capped = { ...description, capacity: 1, key: "k1" };
+  const first = await registry.claim(capped, "o/r#7", "300", LEASE, 1, "build");
+  assert.equal(first.kind, "create");
+  if (first.kind !== "create") return;
+  await registry.register(first.pod.nonce, {
+    pod: "pod1",
+    createdAt: new Date("2026-10-07T12:00:00Z"),
+    pricePerSecond: 0.0002,
+  });
+  // The members join the full pod, under the task's seat, without replacing each other's lease.
+  for (const agent of ["code", "test"]) {
+    const joined = await registry.claim(capped, "o/r#7", "300", LEASE, 1, agent);
+    assert.deepEqual([joined.kind, joined.kind === "join" ? joined.seat : 0], ["join", 1]);
+  }
+  const pod = await registry.pod(first.pod.nonce);
+  assert.deepEqual(
+    pod?.leases.map((lease) => lease.agent),
+    ["build", "code", "test"],
+  );
+  assert.deepEqual(pod?.seats, ["o/r#7"]);
+  assert.deepEqual(
+    await registry.instances("o/r#7"),
+    new Map([["k1", { pods: 1, free: 0, held: true }]]),
+  );
+  assert.deepEqual(await registry.instances(), new Map([["k1", { pods: 1, free: 0 }]]));
+  // Another task finds it full.
+  assert.equal((await registry.claim(capped, "o/r#8", "300", LEASE, 1)).kind, "full");
+
+  // Each agent leaves its own lease; the pod ends with the last, unless the task keeps it.
+  const keepUntil = new Date("2026-10-07T12:15:00Z");
+  assert.equal((await registry.leave(first.pod.nonce, "o/r#7", { agent: "build" })).ended, false);
+  const kept = await registry.leave(first.pod.nonce, "o/r#7", { agent: "code", keepUntil });
+  assert.equal(kept.ended, false);
+  const last = await registry.leave(first.pod.nonce, "o/r#7", { agent: "test" });
+  assert.equal(last.ended, false, "the task keeps it");
+  assert.deepEqual(
+    last.pod?.leases.map((lease) => lease.kind),
+    ["keep"],
+  );
+  assert.equal((await registry.leave(first.pod.nonce, "o/r#7", { onlyKeep: true })).ended, true);
+
+  // A later workflow run's agent replaces the leases its task left in an earlier one.
+  const { registry: later } = setup();
+  const one = await later.claim(description, "o/r#7", "300", LEASE, undefined, "code");
+  if (one.kind !== "create") return assert.fail(one.kind);
+  await later.register(one.pod.nonce, {
+    pod: "pod1",
+    createdAt: new Date("2026-10-07T12:00:00Z"),
+    pricePerSecond: 0.0002,
+  });
+  await later.claim(description, "o/r#7", "301", LEASE, undefined, "test");
+  assert.deepEqual(
+    (await later.pod(one.pod.nonce))?.leases.map((lease) => [lease.run, lease.agent]),
+    [["301", "test"]],
+  );
+});

@@ -49,6 +49,7 @@ flowchart LR
 - **`apply`** treats the agent's result as untrusted, and filters it through the [change policy](../runs/changes.md#change-policy).
 - **Commits to [task branches](../glossary.md#task-branch)** run the repository's other workflows, with the secrets they reference ([risk 1](risks.md#1-code-the-agent-wrote-runs-with-the-repositorys-secrets)).
 - **The [backend](../glossary.md#backend)** admits only the jobs of Codeman's own workflows, in a run of `codeman.yml` on the default branch, of the repositories its [attribute condition](../glossary.md#attribute-condition) admits ([backend admission](forks.md#what-a-fork-cannot-reach)). The agent job never gets an OIDC token.
+- **A [team's](../tasks/teams.md) agents** each run as their own user, in their own sandbox, with their own key. None can read another member's working copy; each reads the integration branch through a read-only mount. Codeman merges and commits outside every sandbox, with git's trusted configuration only. The chat relays text between them, outside every sandbox, through a Unix socket per agent; it gives no agent a way to act on another's files.
 - **A Serverless run's gateway** runs in Codeman's step, outside the sandbox, and listens only on the runner's loopback. It holds the Serverless key; the agent sends it only the run token.
 
 ## Who can read Codeman's secrets

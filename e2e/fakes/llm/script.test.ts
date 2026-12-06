@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { fixPrompt, TASK_FILE } from "../../../src/prompt.ts";
 import { HttpError } from "../http.ts";
 import { identify } from "./identify.ts";
+import { toolCall } from "./model.ts";
 import { MARKER, marker, scriptOf } from "./script.ts";
 import { readResult, Session, taskFile, tools, WORKDIR } from "./session.ts";
 
@@ -50,6 +51,34 @@ test("a script's steps become turns, with delay and usage on the turn after them
   assert.equal(round.final, "Finished.");
   assert.deepEqual(round.usage, { prompt: 10, completion: 2 });
   assert.deepEqual(round.fix?.[0]?.action, { kind: "raw", text: "not json" });
+});
+
+test("an mcp step calls an MCP server's tool, by the name OpenCode offers it under", () => {
+  const script = scriptOf({
+    i1: {
+      merge: [
+        {
+          steps: [
+            { mcp: { tool: "team_post", input: { text: "Hello." } } },
+            { mcp: { tool: "team_status" } },
+          ],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(
+    script.i1?.merge?.[0]?.steps.map((turn) => turn.action),
+    [
+      { kind: "mcp", tool: "team_post", input: { text: "Hello." } },
+      { kind: "mcp", tool: "team_status", input: {} },
+    ],
+  );
+  assert.deepEqual(toolCall({ kind: "mcp", tool: "team_status", input: {} }, WORKDIR), [
+    "team_status",
+    {},
+  ]);
+  rejects({ i1: { merge: [{ steps: [{ mcp: { tool: "a b" } }] }] } }, /mcp\.tool/);
+  rejects({ i1: { merge: [{ steps: [{ mcp: { tool: "x", input: [] } }] }] } }, /mcp\.input/);
 });
 
 test("an invalid script names the field at fault", () => {

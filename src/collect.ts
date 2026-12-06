@@ -4,7 +4,15 @@ import { join } from "node:path";
 import type { MissingAttachment } from "./attachments.ts";
 import type { HookResult } from "./hooks.ts";
 import type { MergeRecord } from "./merge.ts";
-import { AGENT_USER, program, sudo, sudoArgs, sudoCapture } from "./sandbox.ts";
+import {
+  AGENT_USER,
+  type AgentUser,
+  DEFAULT_AGENT,
+  program,
+  sudo,
+  sudoArgs,
+  sudoCapture,
+} from "./sandbox.ts";
 
 export interface Change {
   path: string;
@@ -176,6 +184,7 @@ export function writeBaseline(
   gitDir: string,
   target: string = BASELINE_DIR,
   run: RunProgram = sudo,
+  group: string = AGENT_USER,
 ): void {
   run("rm", ["-rf", "--", target]);
   run("mkdir", ["-p", "--", `${target}/objects`, `${target}/refs`, `${target}/info`]);
@@ -185,7 +194,7 @@ export function writeBaseline(
   }
   run("tee", [`${target}/HEAD`], "ref: refs/heads/codeman-baseline\n");
   // The agent's group may read it; other users of a self-hosted runner may not.
-  run("chown", ["-R", `root:${AGENT_USER}`, "--", target]);
+  run("chown", ["-R", `root:${group}`, "--", target]);
   run("chmod", ["-R", "u=rwX,g=rX,o=", "--", target]);
 }
 
@@ -212,15 +221,19 @@ export type AgentExec = (
 ) => { status: number | null; stdout: string };
 
 /** Runs a trusted program as the agent, outside the jail, in AGENT_GIT_ENV alone, for a minute at most. */
-const execAsAgent: AgentExec = (name, args) => {
-  const env = Object.entries(AGENT_GIT_ENV).map(([key, value]) => `${key}=${value}`);
-  const result = spawnSync(
-    program("sudo"),
-    sudoArgs("env", ["-i", "--chdir=/", ...env, program(name), ...args], AGENT_USER),
-    { encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024 },
-  );
-  return { status: result.status, stdout: result.stdout ?? "" };
-};
+export function execAs(user: AgentUser): AgentExec {
+  return (name, args) => {
+    const env = Object.entries(AGENT_GIT_ENV).map(([key, value]) => `${key}=${value}`);
+    const result = spawnSync(
+      program("sudo"),
+      sudoArgs("env", ["-i", "--chdir=/", ...env, program(name), ...args], user.name),
+      { encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024 },
+    );
+    return { status: result.status, stdout: result.stdout ?? "" };
+  };
+}
+
+const execAsAgent: AgentExec = execAs(DEFAULT_AGENT);
 
 /**
  * Lists what the agent changed while its sandbox is live, before the fix pass, so the agent can
@@ -405,10 +418,15 @@ export function liveReadCommand(source: string, maxBytes: number): string[] {
 }
 
 /** Copies a file out of the live sandbox, read as the agent; see `LIVE_READ_SCRIPT`. */
-export function copyLiveAgentFile(source: string, target: string, maxBytes: number): boolean {
+export function copyLiveAgentFile(
+  source: string,
+  target: string,
+  maxBytes: number,
+  user: AgentUser = DEFAULT_AGENT,
+): boolean {
   const result = spawnSync(
     program("sudo"),
-    ["-n", "-u", AGENT_USER, "--", ...liveReadCommand(source, maxBytes)],
+    ["-n", "-u", user.name, "--", ...liveReadCommand(source, maxBytes)],
     { timeout: 30_000, maxBuffer: maxBytes + 1024 },
   );
   if (result.status !== 0 || !result.stdout || result.stdout.length > maxBytes) return false;

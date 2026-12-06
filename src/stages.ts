@@ -21,11 +21,14 @@ export type BuiltInStage = (typeof STAGES)[number];
  * Codeman reads their instructions from `stages/<name>.md` when the repository has none of its own.
  * They are custom stages otherwise: their labels are their own, and they are not routed.
  */
-export const PACKAGED_STAGES = ["resolve-conflicts"] as const;
+export const PACKAGED_STAGES = ["resolve-conflicts", "merge"] as const;
 export type PackagedStage = (typeof PACKAGED_STAGES)[number];
 
 /** The stage whose agent resolves the default branch's merge into the task branch. */
 export const MERGE_STAGE: PackagedStage = "resolve-conflicts";
+
+/** The stage of a team's merge agent, which integrates its members' commits (docs/tasks/teams.md). */
+export const MERGE_AGENT_STAGE: PackagedStage = "merge";
 
 /** Whether a name is one of the stages Codeman publishes besides the default pipeline's. */
 export function isPackagedStage(value: unknown): value is PackagedStage {
@@ -50,6 +53,8 @@ export const ROUTED_STAGE_STATE: Readonly<Record<RoutedStage, State>> = {
 /** What a stage's state label is, for the stages of a pipeline: its contract's label. */
 export interface StageLabels {
   stages?: Readonly<Record<Stage, { contract: { label: string } }>> | undefined;
+  /** The pipeline's teams, whose labels are `codeman:<name>` (docs/tasks/teams.md). */
+  teams?: Readonly<Record<string, unknown>> | undefined;
 }
 
 /**
@@ -60,6 +65,7 @@ export function routedStageOfState(state: State | "new", flow?: StageLabels): St
   if (state === "in-progress") return "code";
   const builtIn = ROUTED_STAGES.find((stage) => ROUTED_STAGE_STATE[stage] === state);
   if (builtIn) return builtIn;
+  if (flow?.teams && Object.hasOwn(flow.teams, state)) return state;
   return Object.entries(flow?.stages ?? {}).find(
     ([name, stage]) => !isStage(name) && stage.contract.label === `codeman:${state}`,
   )?.[0];
@@ -90,7 +96,10 @@ export function stageState(stage: Stage, flow?: StageLabels): State {
 
 /** The states of a pipeline's own stages, from their labels: what `stateOf` reads besides its own. */
 export function customStates(flow: StageLabels | undefined): string[] {
-  return Object.entries(flow?.stages ?? {}).flatMap(([name, stage]) =>
-    isStage(name) ? [] : [stage.contract.label.slice("codeman:".length)],
-  );
+  return [
+    ...Object.entries(flow?.stages ?? {}).flatMap(([name, stage]) =>
+      isStage(name) ? [] : [stage.contract.label.slice("codeman:".length)],
+    ),
+    ...Object.keys(flow?.teams ?? {}),
+  ];
 }

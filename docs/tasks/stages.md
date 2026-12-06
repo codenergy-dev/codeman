@@ -60,6 +60,8 @@ flowchart TD
 
 `resolve-conflicts` merges the default branch into the task branch and resolves the conflicts, and Codeman commits a real merge. It is in no default pipeline: a pipeline places it, usually after a merge check, with a `when` ([checks and hooks](checks-and-hooks.md#resolve-conflicts)). Its label is `codeman:resolve-conflicts`, and it is not routed.
 
+`merge` is a [team's](teams.md) merge agent: it resolves the conflicts between the members' commits, and guides them through the team's chat. Only teams run it, never a node of its own ([the merge agent](teams.md#the-merge-agent)).
+
 ### What is not a stage
 
 Recording the maintainers' answers and accepting workflows run no agent. So they are not stages, and no profile applies to them.

@@ -18,10 +18,14 @@ import { collectChanges, copyLiveAgentFile, copySealedAgentFile } from "./collec
 import {
   AGENT_HOME,
   AGENT_USER,
+  type AgentUser,
+  agentEnv,
+  agentUser,
   copyToAgent,
   createAgentUser,
   type FileStats,
   findProgram,
+  type JailMounts,
   jailArgs,
   jailScript,
   killAgentProcesses,
@@ -204,7 +208,11 @@ test("the jail names its programs by their trusted paths, and shares the network
 });
 
 /** Runs the jail's setup with stubs for its programs, which log their arguments. */
-function runJailScript(mounts: string[], failing = "") {
+function runJailScript(
+  mounts: string[],
+  failing = "",
+  team?: { user: AgentUser; mounts: JailMounts },
+) {
   const dir = mkdtempSync(join(tmpdir(), "codeman-jail-"));
   const log = join(dir, "log");
   const stub = (name: string, body = "") =>
@@ -216,7 +224,15 @@ function runJailScript(mounts: string[], failing = "") {
   stub("setpriv");
   const result = spawnSync(
     "/bin/bash",
-    ["-c", jailScript((name) => join(dir, name)), "codeman-jail", "LAUNCHER", "KEY", "/w", "/h"],
+    [
+      "-c",
+      jailScript((name) => join(dir, name), team?.user, team?.mounts),
+      "codeman-jail",
+      "LAUNCHER",
+      "KEY",
+      "/w",
+      "/h",
+    ],
     { encoding: "utf8" },
   );
   const lines = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
@@ -254,6 +270,45 @@ test("the jail makes every mount read-only but the agent's home, then drops to t
     jailScript((name) => `/t/${name}`),
     /\bexec\b/,
     "root's shell stays PID 1, to reap orphans",
+  );
+});
+
+test("a team agent's jail binds its socket and the integration read-only, and hides the rest", () => {
+  const user = agentUser("codeman-member-1");
+  const { status, lines, bash } = runJailScript(["/", "/tmp"], "", {
+    user,
+    mounts: {
+      binds: [
+        { source: "/run/codeman-team/sockets/1.sock", target: "/run/codeman-team/jail/chat.sock" },
+        {
+          source: "/var/lib/codeman-team/integration",
+          target: "/run/codeman-team/jail/integration",
+        },
+      ],
+      hide: ["/run/codeman-team/sockets"],
+    },
+  });
+  assert.equal(status, 0);
+  const at = lines.indexOf("mount -n --bind /home/codeman-member-1 /home/codeman-member-1");
+  assert.deepEqual(lines.slice(at - 5, at), [
+    "mount -n --bind /run/codeman-team/sockets/1.sock /run/codeman-team/jail/chat.sock",
+    "mount -n -o remount,bind,ro,nosuid,nodev /run/codeman-team/jail/chat.sock",
+    "mount -n --bind /var/lib/codeman-team/integration /run/codeman-team/jail/integration",
+    "mount -n -o remount,bind,ro,nosuid,nodev /run/codeman-team/jail/integration",
+    "mount -n -t tmpfs -o mode=755,nosuid,nodev,noexec,size=64k tmpfs /run/codeman-team/sockets",
+  ]);
+  assert.equal(
+    lines.at(-1),
+    `setpriv --reuid=codeman-member-1 --regid=codeman-member-1 --init-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- ${bash} -c LAUNCHER codeman-member-1 KEY /w /h`,
+  );
+  assert.throws(() => agentUser("root"), /Not an agent's user/);
+  assert.throws(
+    () => jailScript(undefined, user, { binds: [{ source: "/a'b", target: "/c" }], hide: [] }),
+    /Not a path the jail mounts/,
+  );
+  assert.equal(
+    agentEnv("/usr/bin", user, { GIT_CONFIG_COUNT: "1" }).HOME,
+    "/home/codeman-member-1",
   );
 });
 

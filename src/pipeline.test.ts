@@ -10,6 +10,7 @@ import {
   isRouted,
   leg,
   legOf,
+  nodeChosen,
   pipelineCall,
   readPipeline,
   routeChoices,
@@ -128,7 +129,7 @@ test("refuses what Codeman's machinery cannot run, naming the line", () => {
         `team.yml@${SHA}$1`,
       ),
     ).join("\n"),
-    /`code` calls Codeman's `team.yml`, whose team nodes are not available yet/,
+    /`code` is a team: name it with `with.team`, and its members with `with.stages`\./,
   );
   assert.match(
     errors(
@@ -529,4 +530,175 @@ test("reads `when` as GitHub casts an expression's value to a string", () => {
     assert.equal(whenHolds(value), false, value);
   for (const value of ["true", "1", "yes", "conflicts"])
     assert.equal(whenHolds(value), true, value);
+});
+
+/** A pipeline with a team node, `team`, between the route and review, with `with` as its inputs. */
+function teamPipeline(withLines: string[], extraNodes = ""): string {
+  return `on:\n  workflow_call:\njobs:\n${[
+    "  plan:",
+    `    uses: codenergy-dev/codeman/.github/workflows/stage.yml@${SHA}`,
+    "    with:",
+    "      stage: plan",
+    "      entry: new replan",
+    "  route:",
+    "    needs: plan",
+    `    uses: codenergy-dev/codeman/.github/workflows/stage.yml@${SHA}`,
+    "    with:",
+    "      stage: route",
+    "      entry: decisions fix changes",
+    "  team:",
+    "    needs: route",
+    `    uses: codenergy-dev/codeman/.github/workflows/team.yml@${SHA}`,
+    "    with:",
+    `      task: \${{ inputs.task }}`,
+    ...withLines.map((line) => `      ${line}`),
+    "  review:",
+    "    needs: team",
+    `    uses: codenergy-dev/codeman/.github/workflows/stage.yml@${SHA}`,
+    "    with:",
+    "      stage: review",
+  ].join("\n")}\n${extraNodes}`;
+}
+
+test("reads a team node: a node of its own name, whose members the route chooses among", async () => {
+  const read = readPipeline(teamPipeline(["team: build", "stages: design code"]), FILE, SHA);
+  assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  if (!read.ok) return;
+  assert.deepEqual(read.value.order, ["plan", "route", "build", "review"]);
+  assert.deepEqual(read.value.teams, { build: { members: ["design", "code"] } });
+  // The members' and the merge agent's instructions are resolved as stage nodes' are.
+  assert.deepEqual(
+    read.value.nodes.map((node) => node.stage),
+    ["plan", "route", "review", "design", "code", "merge"],
+  );
+  const flow = { ...read.value, stages: DEFAULT_FLOW.stages };
+  assert.deepEqual(routeChoices(flow, ["route", "build", "review"]), ["design", "code", "review"]);
+  assert.ok(isRouted(flow, "build"));
+  assert.ok(nodeChosen(flow, "build", new Set(["code"])));
+  assert.ok(!nodeChosen(flow, "build", new Set(["web", "review"])));
+  assert.deepEqual(checkStages(read.value, read.value.nodes, DEFAULT_FLOW.stages), []);
+});
+
+test("the template's team node, uncommented in place of design and code, reads", () => {
+  const blocks = TEMPLATE.split("\n\n").filter((block) => !/\n {2}(design|code):\n/.test(block));
+  const text = blocks
+    .join("\n\n")
+    .replace(/\n {2}# build:[\s\S]*?\n {2}# {3}secrets: \*codeman\n/, (block) =>
+      block.replace(/\n {2}# (build:| {2})/g, "\n  $1"),
+    )
+    .replace("  test:\n    needs: code\n", "  test:\n    needs: build\n");
+  const read = readPipeline(text, FILE, SHA);
+  assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  assert.deepEqual(read.ok && read.value.order, [
+    "plan",
+    "route",
+    "web",
+    "build",
+    "test",
+    "review",
+  ]);
+  assert.deepEqual(read.ok && read.value.teams, { build: { members: ["design", "code"] } });
+});
+
+test("reads a dynamic team, whose members are the routed stages without a node", () => {
+  const read = readPipeline(
+    teamPipeline(["team: build", `stages: \${{ needs.route.outputs.stages }}`]),
+    FILE,
+    SHA,
+  );
+  assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  assert.deepEqual(read.ok && read.value.teams, {
+    build: { dynamic: true, members: ["web", "design", "code", "test"] },
+  });
+  // Without a route before it, a dynamic team has no choice to take.
+  const without = teamPipeline(["team: build", `stages: \${{ needs.route.outputs.stages }}`])
+    .replace("entry: decisions fix changes", "entry: decisions")
+    .replace("      stage: route\n", "      stage: prep\n");
+  assert.match(errors(without).join("\n"), /no route node comes before it/);
+});
+
+test("refuses team nodes without what they need", () => {
+  const refused = (lines: string[], extra = "") => errors(teamPipeline(lines, extra)).join("\n");
+  assert.match(refused(["stages: design code"]), /has no `with.team`, the team's name/);
+  assert.match(refused(["team: build"]), /is a team without `with.stages`/);
+  assert.match(refused(["team: build", "stage: code"]), /is a team: name it with `with.team`/);
+  assert.match(
+    refused(["team: build", "stages: code", "after: npm test"]),
+    /is a team, which takes no `after`/,
+  );
+  assert.match(refused(["team: code", "stages: design"]), /which is a stage of Codeman's/);
+  // The merge agent's stage runs in teams only.
+  assert.match(
+    errors(TEMPLATE.replace("      stage: test\n", "      stage: merge\n")).join("\n"),
+    /names the merge stage, which is a team's merge agent/,
+  );
+  assert.match(refused(["team: build", "stages: code code"]), /lists `code` twice/);
+  assert.match(refused(["team: build", "stages: Code"]), /lists `Code` in its `stages`/);
+  // As many members as the pipeline lists (decision 34).
+  const many = readPipeline(
+    teamPipeline(["team: build", "stages: web design code test lint docs"]),
+    FILE,
+    SHA,
+  );
+  assert.ok(many.ok, many.ok ? "" : many.errors.join("\n"));
+  assert.deepEqual(many.ok && many.value.teams?.build?.members.length, 6);
+  assert.match(refused(["team: build", "stages: code review"]), /lists `review`, which cannot be/);
+  assert.match(refused(["team: build", "stages: code merge"]), /lists `merge`, which cannot be/);
+  assert.match(
+    refused(
+      ["team: build", "stages: design code"],
+      [
+        "  code:",
+        "    needs: route",
+        `    uses: codenergy-dev/codeman/.github/workflows/stage.yml@${SHA}`,
+        "    with:",
+        "      stage: code",
+      ].join("\n"),
+    ),
+    /lists `code`, which is also the node `code`/,
+  );
+  assert.match(
+    refused(
+      ["team: build", "stages: design code"],
+      [
+        "  other:",
+        "    needs: route",
+        `    uses: codenergy-dev/codeman/.github/workflows/team.yml@${SHA}`,
+        "    with:",
+        "      team: other",
+        "      stages: code",
+      ].join("\n"),
+    ),
+    /`team` and `other` both list `code`/,
+  );
+});
+
+test("a team's members commit their work, and its label is its own", () => {
+  const read = readPipeline(teamPipeline(["team: build", "stages: design lint"]), FILE, SHA);
+  assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  if (!read.ok) return;
+  const lint = stageFromFile("lint", {
+    text: "---\nlabel: codeman:linting\nchanges: none\n---\nLint.\n",
+    path: "l.md",
+    kind: "repository",
+  });
+  assert.ok(lint.ok);
+  const stages = { ...DEFAULT_FLOW.stages, lint: lint.ok ? lint.value : builtInStage("code") };
+  assert.match(
+    checkStages(read.value, read.value.nodes, stages).join("\n"),
+    /lists the lint stage, which commits no work/,
+  );
+  const twin = stageFromFile("lint", {
+    text: "---\nlabel: codeman:build\n---\nLint.\n",
+    path: "l.md",
+    kind: "repository",
+  });
+  assert.ok(twin.ok);
+  assert.match(
+    checkStages(read.value, read.value.nodes, {
+      ...stages,
+      lint: twin.ok ? twin.value : builtInStage("code"),
+    }).join("\n"),
+    /the lint and build team both have the label `codeman:build`/,
+  );
 });

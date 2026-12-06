@@ -19,6 +19,7 @@ import {
   type Read,
   readPipeline,
   type Trigger,
+  teamOf,
 } from "../pipeline.ts";
 import type { Conventions, WorkflowConventions } from "../platform/conventions.ts";
 import type { Platform } from "../platform/platform.ts";
@@ -434,8 +435,11 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     // Settings may also come from the description, which the agent reads without command lines.
     const description = descriptionCommands(task.body);
     const settled = resolveOwn(taskSettings(maintainerComments, description.commands));
+    // A team's agents are admitted by its own start, each alone (docs/tasks/teams.md): the task
+    // goes on there as after `settle`, in no batch.
+    const team = node !== undefined && teamOf(flow, node) !== undefined;
     // The profile depends on the stage the agent works on, and on how many agents the run has.
-    const agentStage: Stage | undefined = node;
+    const agentStage: Stage | undefined = team ? undefined : node;
     const served = agentStage
       ? servedCounts([settled.own, ...inherited], agentStage)
       : { ok: true as const, value: [] };
@@ -457,7 +461,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       agentStage,
       leg: resume?.leg ?? then?.leg ?? [],
       trigger: resume?.trigger ?? then?.trigger,
-      goesOn: then,
+      goesOn: team ? resume : then,
       description,
       own: settled.own,
       rejected: settled.rejected,
@@ -706,7 +710,10 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       admission: { own, inherited, pool, warmPods },
     };
 
-    const needsAgent = action === "plan" || action === "route" || action === "implement";
+    // A team's start admits its agents: select runs none of them.
+    const needsAgent =
+      (action === "plan" || action === "route" || action === "implement") &&
+      teamOf(flow, work.goesOn?.node) === undefined;
     /** Marks the task as started, and writes its context for its jobs. */
     const start = async (): Promise<void> => {
       if (needsAgent) {

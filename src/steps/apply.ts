@@ -23,7 +23,7 @@ import {
   parseStageOutput,
   type RouteOutput,
 } from "../output.ts";
-import { type Flow, isRouted, leg, legOf, routeChoices } from "../pipeline.ts";
+import { type Flow, leg, legOf, nodeChosen, routeChoices } from "../pipeline.ts";
 import type { Conventions } from "../platform/conventions.ts";
 import type { Platform } from "../platform/platform.ts";
 import type { FileChange, TreeFile } from "../platform/types.ts";
@@ -53,6 +53,7 @@ import {
   withNode,
   writeAnswers,
 } from "../record.ts";
+import { type ReplayCommit, replayHistory } from "../replay.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import type { Services } from "../services.ts";
 import { addRow, parseCosts, refreshCosts, type SpendRow } from "../spend.ts";
@@ -80,6 +81,8 @@ import {
 } from "../webdocs.ts";
 import { MAX_OUTPUT_BYTES } from "./agent.ts";
 import { readTask, resultDir } from "./common.ts";
+import { readTeamPlan, type TeamPlan } from "./team.ts";
+import { agentContext, type TeamResult } from "./team-agent.ts";
 
 /**
  * Validates what the earlier jobs produced and writes it to the platform. Runs no LLM. Everything it
@@ -870,9 +873,7 @@ async function applyRoute(task: TaskContext, io: Io): Promise<void> {
   const start = (route: Route, view: Parameters<typeof finish>[3]): Promise<void> => {
     // The nodes of the leg the route chose, and those it does not choose among.
     const chosen = new Set<Stage>(route.stages.map((step) => step.stage));
-    const after = task.leg
-      .slice(1)
-      .filter((stage) => !isRouted(task.flow, stage) || chosen.has(stage));
+    const after = task.leg.slice(1).filter((node) => nodeChosen(task.flow, node, chosen));
     const next: Stage[] = after.length > 0 ? after : ["review"];
     const record: TaskRecord = withNode(
       {
@@ -883,6 +884,8 @@ async function applyRoute(task: TaskContext, io: Io): Promise<void> {
       "route",
       { status: view.outcome === "done" ? "done" : "failed", runs: 0, outputs: { route } },
     );
+    // A dynamic team's members (docs/tasks/teams.md): `${{ needs.route.outputs.stages }}`.
+    io.runtime.output("stages", route.stages.map((step) => step.stage).join(" "));
     return finish(io, task, stageState(next[0] ?? "review", task.flow), { ...view, record });
   };
   const fallback = (error: string): Promise<void> => {
@@ -1653,4 +1656,362 @@ function attachmentWarnings(io: Io, t: Messages): string[] {
     ...missing.map(({ name, url, problem }) => t.missingAttachment(name, url, problem)),
     ...(reference ? [t.refusedAttachments(reference, RELEASES_DOCS_URL)] : []),
   ];
+}
+
+/**
+ * A team node's apply (docs/tasks/teams.md): replays the integration branch's commits on the task
+ * branch, merges included, then records each member's status and outputs and the team's, and
+ * writes one run comment with a section per member and the merge agent. The team's status is its
+ * members': blocked, then decisions, then unfinished, then done; done hands the task over.
+ */
+export async function teamApply(services: Services): Promise<void> {
+  const { runtime } = services;
+  const task = readTask(runtime);
+  const plan = readTeamPlan(runtime, task.number);
+  const io: Io = {
+    repo: services.platform(),
+    runtime,
+    conventions: services.conventions,
+    jobs: jobResults(runtime),
+    resultDir: resultDir(runtime),
+    workflowsPlatform: () => services.platform("workflows"),
+  };
+  const chain = chains(task.action, io.jobs.keyJob, io.jobs.keyStatus);
+  if (!(await keyFailed(task, io))) await applyTeam(task, plan, io);
+  runtime.output("chain", String(chain));
+}
+
+/** A member's or the merge agent's outcome in this run. */
+interface TeamOutcome {
+  stage: Stage;
+  role: "member" | "merge";
+  status: NodeStatus | "waiting";
+  summary?: string | undefined;
+  reason?: string | undefined;
+  why?: string | undefined;
+  declared: Record<string, string | number | boolean | string[]>;
+  decisions: TaskRecord["decisions"];
+  commitMessage?: string | undefined;
+}
+
+async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<void> {
+  if (!task.record) return blocked(io, task, "The task has no record of its plan.");
+  const team = plan.team;
+  const flow = task.flow;
+  const t = say(task);
+  const result = readJson(join(io.resultDir, "team.json")) as TeamResult | undefined;
+  if (result?.version !== 1 || !Array.isArray(result.commits)) {
+    return finish(io, task, "blocked", {
+      outcome: "failed",
+      message: `${t.noResult} ${retryHint(t, task)}`,
+    });
+  }
+  const keys = parseKeys(io.runtime.input("keys"));
+  const warnings: string[] = [];
+
+  // Each agent's outcome, from its manifest and output, as a single stage's apply reads them.
+  const outcomes: TeamOutcome[] = [];
+  for (const agent of plan.agents) {
+    const ran = result.agents[agent.stage];
+    const base = { stage: agent.stage, role: agent.role, declared: {}, decisions: [] };
+    if (keys[agent.stage]?.status !== "opened" || !ran) {
+      outcomes.push({ ...base, status: "waiting", why: t.teamNoKey });
+      continue;
+    }
+    const dir = join(io.resultDir, "members", agent.stage);
+    const manifest = readJson(join(dir, "manifest.json"));
+    if (!isManifest(manifest)) {
+      outcomes.push({
+        ...base,
+        status: "failed",
+        why: ran.error ? oneLine(ran.error) : t.noResult,
+      });
+      continue;
+    }
+    const context = agentContext(task, agent);
+    const output = existsSync(join(dir, "output.json"))
+      ? parseStageOutput(
+          readFileSync(join(dir, "output.json"), "utf8").slice(0, MAX_OUTPUT_BYTES),
+          agent.stage,
+          instructionsOf(context.flow, agent.stage).contract,
+          outputLimits(task.settings),
+          io.conventions.workflows,
+        )
+      : { ok: false as const, error: "The agent did not write output.json." };
+    const unintegrated = agent.role === "member" && ran.commit !== undefined && !ran.integrated;
+    if (!output.ok) {
+      const status: NodeStatus = manifest.timedOut
+        ? "out-of-time"
+        : manifest.budget
+          ? "out-of-budget"
+          : "failed";
+      outcomes.push({ ...base, status, why: status === "failed" ? output.error : undefined });
+      continue;
+    }
+    warnings.push(...cutTexts(t, output.value.cuts).map((text) => `${agent.stage}: ${text}`));
+    let status: NodeStatus | "waiting" = output.value.status;
+    if (manifest.wrappedUp && status !== "blocked") {
+      status = manifest.timedOut ? "out-of-time" : manifest.budget ? "out-of-budget" : status;
+    }
+    if (status === "awaiting-workflow" || status === "changes") status = "partial";
+    if (unintegrated && (status === "done" || status === "skipped")) status = "partial";
+    outcomes.push({
+      ...base,
+      status,
+      summary: status === "skipped" ? output.value.reason : output.value.summary,
+      reason: output.value.reason,
+      why: unintegrated ? t.teamUnintegrated : undefined,
+      declared: output.value.outputs,
+      decisions: status === "decisions" ? (output.value.decisions ?? []) : [],
+      commitMessage: output.value.commitMessage,
+    });
+  }
+  for (const { stage } of plan.waiting) {
+    outcomes.push({
+      stage,
+      role: "member",
+      status: "waiting",
+      why: t.teamNoSeat,
+      declared: {},
+      decisions: [],
+    });
+  }
+
+  // The integration branch's history, replayed on the task branch, moved once.
+  let head = task.baseSha;
+  if (result.commits.length > 0) {
+    const replayed = await replayHistory({
+      base: result.base,
+      commits: result.commits,
+      blobs: join(io.resultDir, "blobs"),
+      policy: (stage) =>
+        stagePolicy(
+          task,
+          stage,
+          io.conventions.workflows,
+          instructionsOf(flow, stage).contract.changes,
+        ),
+      workflows: io.conventions.workflows,
+      baseContent: async (path) => {
+        const text = await io.repo.readFile(task.baseSha, path);
+        return text === undefined ? undefined : Buffer.from(text, "utf8");
+      },
+    });
+    if (!replayed.ok || result.base !== task.baseSha) {
+      const error = replayed.ok
+        ? "The integration branch does not start from the task branch's head."
+        : replayed.error;
+      return blocked(io, task, error, warnings);
+    }
+    warnings.push(
+      ...replayed.dropped.map(
+        ({ stage, path, reason }) => `${stage}: ${t.droppedChange(path, reason)}`,
+      ),
+    );
+    const committed = await commitHistoryOnBranch(io, task, replayed.commits, replayed.paths);
+    if (!committed.ok) {
+      return finish(io, task, "blocked", {
+        outcome: "blocked",
+        message: `${t.branchMoved} ${retryHint(t, task)}`,
+        errors: [t.branchMovedReason(committed.reason), ...warnings],
+      });
+    }
+    head = committed.head;
+    io.runtime.info(
+      `Replayed ${replayed.commits.length} commit(s) on ${task.branch}, now at ${head}.`,
+    );
+  }
+
+  // The record: each member's status and outputs, and the team's.
+  const requested = task.requests.length > 0;
+  const counted: TaskRecord =
+    requested && task.record.nodes
+      ? { ...task.record, nodes: restarted(task.record.nodes) }
+      : task.record;
+  const runs = (task.resume ? 0 : (counted.nodes?.[team]?.runs ?? 0)) + 1;
+  const maxRuns = task.settings["max-runs"];
+  const members = outcomes.filter((one) => one.role === "member");
+  const mergeOutcome = outcomes.find((one) => one.role === "merge");
+  const round: Record<Stage, NodeStatus | "waiting"> = { ...counted.nodes?.[team]?.members };
+  let record: TaskRecord = {
+    ...counted,
+    trigger: task.trigger ?? counted.trigger,
+    awaiting: undefined,
+  };
+  const offset = record.decisions.length;
+  let added: TaskRecord["decisions"] = [];
+  for (const member of members) {
+    round[member.stage] = member.status;
+    const report = member.summary !== undefined ? truncate(member.summary, 2000) : undefined;
+    record = withNode(withDeclared(record, member.stage, member.declared), member.stage, {
+      ...(member.status !== "waiting" ? { status: member.status } : {}),
+      ...(report !== undefined
+        ? { outputs: { ...record.nodes?.[member.stage]?.outputs, ...member.declared, report } }
+        : {}),
+    });
+    const numbered = member.decisions.map((decision) => ({
+      ...decision,
+      id: decision.id + offset + added.length,
+    }));
+    added = [...added, ...numbered];
+  }
+  const statuses = [...members.map((one) => one.status), mergeOutcome?.status];
+  const teamStatus: NodeStatus = statuses.some(
+    (status) => status === "blocked" || status === "failed",
+  )
+    ? "blocked"
+    : added.length > 0
+      ? "decisions"
+      : members.every((one) => one.status === "done" || one.status === "skipped") &&
+          Object.values(round).every((status) => status === "done" || status === "skipped")
+        ? "done"
+        : "partial";
+  const sections = outcomes.map((one) => teamSection(t, one));
+  const report = sections.join("\n\n");
+  const teamOutputs = {
+    report: truncate(
+      members.flatMap((one) => (one.summary ? [`${one.stage}: ${one.summary}`] : [])).join("\n\n"),
+      2000,
+    ),
+    members: Object.fromEntries(
+      members.map((one) => [
+        one.stage,
+        {
+          status: one.status,
+          ...(one.summary !== undefined ? { report: truncate(one.summary, 2000) } : {}),
+          ...one.declared,
+        },
+      ]),
+    ),
+  };
+  const errors = [
+    ...outcomes.flatMap((one) =>
+      one.status === "blocked" && one.reason ? [`${one.stage}: ${t.agentReports(one.reason)}`] : [],
+    ),
+    ...warnings,
+  ];
+  const ran = (base: TaskRecord, status: NodeStatus, members = round): TaskRecord =>
+    withNode(base, team, { status, runs, members, outputs: teamOutputs });
+
+  if (teamStatus === "blocked") {
+    return finish(io, task, "blocked", {
+      outcome: "blocked",
+      record: ran({ ...record, next: hereOf(task, team) }, "blocked"),
+      message: `${t.stageNeedsMaintainer(team)} ${t.stageBlockedHint}`,
+      report,
+      errors,
+    });
+  }
+  if (teamStatus === "decisions") {
+    const asked: TaskRecord = {
+      ...record,
+      decisions: [...record.decisions, ...added],
+      next: undefined,
+      trigger: undefined,
+    };
+    return finish(io, task, "awaiting-decision", {
+      outcome: "decisions",
+      record: withNode(ran(asked, "decisions"), team, { runs: 0 }),
+      message: t.stageDecisions(team, added.length),
+      report,
+      errors,
+    });
+  }
+  if (teamStatus === "partial") {
+    const reached = runs >= maxRuns;
+    return finish(io, task, reached ? "blocked" : stageState(team, flow), {
+      outcome: "partial",
+      record: ran({ ...record, next: hereOf(task, team) }, "partial"),
+      message: reached ? `${t.teamPartial} ${t.maxRuns(team, runs, maxRuns)}` : t.teamPartial,
+      report,
+      errors,
+    });
+  }
+  // Done: the round ends, and the task goes on at the next node, review at the latest.
+  const rest = hereOf(task, team).slice(1);
+  const next: Stage[] = rest.length > 0 ? rest : ["review"];
+  const code = members.find((one) => one.stage === "code");
+  let updated: TaskRecord = ran(
+    {
+      ...record,
+      next,
+      last: team,
+      commitMessage: code?.commitMessage ?? record.commitMessage,
+    },
+    "done",
+    {},
+  );
+  updated = withNode(updated, team, { runs: 0, members: undefined });
+  if (members.some((one) => one.stage === "code" && one.status === "done")) {
+    updated.pullRequest = await openPullRequest(io, task, updated, "draft");
+  }
+  return finish(io, task, stageState(next[0] ?? "review", flow), {
+    outcome: "done",
+    record: updated,
+    report,
+    errors,
+  });
+}
+
+/** A section of the team's run comment: one member's, or the merge agent's. */
+function teamSection(t: Messages, one: TeamOutcome): string {
+  const heading = one.role === "merge" ? t.teamMergeAgent : t.teamMember(one.stage);
+  const text = [one.summary, one.why].filter((part): part is string => !!part).join("\n\n");
+  return `#### ${heading}: ${one.status}\n\n${text === "" ? t.teamNoReport : truncate(text, 4000)}`;
+}
+
+/** Each agent's key outputs, by stage, from `team-open-key`. */
+function parseKeys(text: string): Record<string, Record<string, string>> {
+  if (text === "") return {};
+  try {
+    const value = JSON.parse(text) as unknown;
+    return typeof value === "object" && value !== null
+      ? (value as Record<string, Record<string, string>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Commits a replayed history on the task branch. When the branch moved since the run's head, as
+ * when a maintainer pushed, replays it on the new head instead, if the new commits change none of
+ * `paths`, as `commitOnBranch` does. Once.
+ */
+async function commitHistoryOnBranch(
+  io: Io,
+  task: TaskContext,
+  commits: readonly ReplayCommit[],
+  paths: readonly string[],
+): Promise<{ ok: true; head: string } | { ok: false; reason: BranchMoved }> {
+  const on = (base: string) =>
+    commits.map((one) => ({
+      ...one,
+      parents: one.parents.map((parent) => (parent === task.baseSha ? base : parent)),
+    }));
+  const options = { branch: task.branch, createBranch: !task.branchExists };
+  try {
+    const created = await io.repo.commitHistory({
+      ...options,
+      baseSha: task.baseSha,
+      commits: on(task.baseSha),
+    });
+    return { ok: true, head: created.at(-1) ?? task.baseSha };
+  } catch (error) {
+    if (options.createBranch) throw error;
+    const head = await movedTo(io, task.branch, task.baseSha, error);
+    const changed = await io.repo.changedPaths(task.baseSha, head);
+    if (changed === undefined) return { ok: false, reason: { kind: "not-compared" } };
+    const ours = new Set(paths);
+    const conflicts = [...new Set(changed.filter((path) => ours.has(path)))].sort();
+    if (conflicts.length > 0) return { ok: false, reason: { kind: "conflict", paths: conflicts } };
+    io.runtime.info(`${task.branch} moved during the run; replaying on its head ${head}.`);
+    try {
+      const created = await io.repo.commitHistory({ ...options, baseSha: head, commits: on(head) });
+      return { ok: true, head: created.at(-1) ?? head };
+    } catch (again) {
+      await movedTo(io, task.branch, head, again);
+      return { ok: false, reason: { kind: "moved-again" } };
+    }
+  }
 }

@@ -202,12 +202,12 @@ profiles:
 | Provider | One instance | `concurrency: 2` with `max-tasks: 3` allows | Counted across |
 | --- | --- | --- | --- |
 | `runpod-pod`, `salad-pod` | A pod, which serves up to its [capacity](../glossary.md#capacity) | 2 pods, of 3 runs each | The pool's pods |
-| `openrouter`, `runpod-serverless` | One batch's runs: the profile's most tasks | 6 open runs | The organization's open runs |
+| `openrouter`, `runpod-serverless` | One batch's runs: the profile's most tasks | 6 tasks with an open run | The organization's tasks with an open run |
 
 - **Default:** 1, a whole number from 1 to 10. A profile without it takes the top level's, and each profile counts its own instances.
 - **Where to set it:** the organization's settings and `.codeman/settings.yml`, at the top level or in a profile. Not a manual run's input nor a task's command: a task cannot raise a shared brake.
 - **What counts together:** the instances of the same profile with the same resolved settings, its batch key ([batches](../runs/batches.md#terms)). A task's `/codeman set model` or `gpu` makes other settings, with their own count.
-- **What counts as busy:** a pod being created, serving, or abandoned, which still bills; a run whose [budget reservation](../budget/budget.md#reservations) is open and not expired.
+- **What counts as busy:** a pod being created, serving, or abandoned, which still bills; a task with a run whose [budget reservation](../budget/budget.md#reservations) is open and not expired. A task counts once: a [team's](../tasks/teams.md#seats-keys-and-time) agents share its seat.
 - **A kept pod** has all its seats free, so the next batch takes it ([keeping](../inference/pods.md#keeping)).
 - **Lowering it** terminates nothing: it takes effect as pods end and runs close.
 

@@ -1,0 +1,129 @@
+# A team (docs/tasks/teams.md): once the route chose code and test, one node runs both at once,
+# each its own agent in its own jail, with a merge agent, all three on the team's chat. Codeman
+# commits each member's work as it ends and merges it into the integration branch; the merge
+# agent waits, reading the integration branch through its read-only mount, until both are in.
+# apply replays the history on the task branch, the merge commit included, and the task goes on
+# to review. `concurrency` counts instances, never agents: the task's three runs take one place
+# of the top level's one.
+name: A team of two members works at once, and its history lands on the task branch
+tags: [pipeline, team, openrouter]
+runner: simulator
+timeout: 25m
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2, concurrency: 1 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    route:
+      - steps:
+          - output:
+              summary: Code and test at once, then review.
+              route: [{ stage: code, brief: Add the route. }, { stage: test, brief: Test it. }, { stage: review, brief: Check it. }]
+              skipped: []
+    merge:
+      - steps:
+          # The task file names the team; the chat answers from outside the jail.
+          - bash: grep -q 'the merge agent of the build team' .codeman/task.md
+          - mcp: { tool: team_status }
+          - mcp: { tool: team_post, input: { text: "code writes src/health.ts, test writes src/health.test.ts only." } }
+          # Both members' commits in the integration branch, read-only in this jail.
+          - bash:
+              command: for i in $(seq 1 100); do [ "$(git -C /run/codeman-team/jail/integration log --format=%an | grep -cE '^Codeman \((code|test)\)$')" -ge 2 ] && exit 0; sleep 1; done; exit 1
+              timeout: 120000
+          - bash: "! touch /run/codeman-team/jail/integration/x 2>/dev/null"
+          - output: { status: done, summary: Integrated the code and test members' work. }
+    code:
+      - steps:
+          - mcp: { tool: team_read }
+          - write: { path: src/health.ts, content: "export const ok = true;\n" }
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+    test:
+      - steps:
+          - mcp: { tool: team_wait, input: { seconds: 30 } }
+          # Each member sees its own working copy only: the other's home is closed to it.
+          - bash: for user in codeman-member-1 codeman-member-2; do if ls "/home/$user/work/src" > /dev/null 2>&1 && [ "$(id -un)" != "$user" ]; then exit 1; fi; done
+          - write: { path: src/health.test.ts, content: "import { ok } from './health';\nif (!ok) throw new Error('down');\n" }
+          - output: { status: done, summary: Tests the route., commitMessage: Test the health route }
+    review:
+      - steps: [{ output: { status: done, summary: The route and its test are right. } }]
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Add a pipeline with a team
+      files:
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            route:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: route
+                entry: decisions fix changes
+              secrets: *codeman
+            build:
+              needs: route
+              uses: codenergy-dev/codeman/.github/workflows/team.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                team: build
+                stages: code test
+              secrets: *codeman
+            review:
+              needs: build
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 40 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { ready: true, files: [src/health.ts, src/health.test.ts] }
+      commits: { message: "member's work", files: [src/health.ts, src/health.test.ts] }
+      comments:
+        - { kind: run, contains: ["#### The code member: done", "#### The test member: done", "#### The merge agent: done"] }
+      store:
+        # One agent run each: plan, route, the merge agent, both members, and review.
+        - { collection: organizations/acme/runs, where: { status: closed }, count: 6 }
+      violations: none

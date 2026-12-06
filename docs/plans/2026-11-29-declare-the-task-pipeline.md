@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-11-29T22:29:00-03:00
-updated_at: 2026-12-01T10:05:00-03:00
+updated_at: 2026-12-04T14:45:00-03:00
 commit: ffdf40f
 ---
 
@@ -150,12 +150,12 @@ Each plan has its own branch, cut from the previous one, since each builds on th
 
 | # | Plan | Branch | Delivers |
 | --- | --- | --- | --- |
-| 1 | Run Codeman's jobs from its own workflows | `features/run-codemans-jobs-from-its-own-workflows` | Today's jobs in `select.yml` and a stage workflow, pinned by SHA. Thin templates. `CODEMAN_COMMIT_SHA` dropped. The backend's condition on `job_workflow_ref`. Behavior otherwise unchanged |
+| 1 | [Run Codeman's jobs from its own workflows](2026-11-30-run-codemans-jobs-from-its-own-workflows.md) | `features/run-codemans-jobs-from-its-own-workflows` | Today's jobs in `select.yml` and a stage workflow, pinned by SHA. Thin templates. `CODEMAN_COMMIT_SHA` dropped. The backend's condition on `job_workflow_ref`. Behavior otherwise unchanged |
 | 2a | [Run the task pipeline](2026-11-30-run-the-task-pipeline.md) | `features/run-the-task-pipeline` | `select` reads the pipeline. Nodes, entries, idle nodes, the resume point, the record per node, one node per run. The default pipeline reproduces today's flow |
 | 2b | [Run several stages per run](2026-11-30-run-several-stages-per-run.md) | `features/run-several-stages-per-run` | The nodes after the resume point work in the same run, each admitted on demand (decision 11); the claim records the leg, and its last node ends it |
 | 3 | [Stage instructions as Markdown](2026-12-01-stage-instructions-as-markdown.md) | `features/stage-instructions-as-markdown` | Built-ins in `stages/*.md`, overrides, `extends`, custom stages with declared outputs, changes, statuses and labels |
-| 4 | Checks around the agent | `features/checks-around-the-agent` | `check.yml` (merge, CI), before and after hooks in the jail that feed the fix pass. No `tools:`: the agent's tools come from the setup hook of plan 1 (decision 9) |
-| 5 | Team mode | Its own plan, after validation | Several stages at once, in one job |
+| 4 | [Checks around the agent](2026-12-01-checks-around-the-agent.md) | `features/checks-around-the-agent` | `check.yml` (merge, CI), before and after hooks in the jail that feed the fix pass. No `tools:`: the agent's tools come from the setup hook of plan 1 (decision 9) |
+| 5 | [Team mode](2026-12-02-team-mode.md) | `features/team-mode`, built before validation: the maintainer chose to build it first, on 2026-12-04 | Several stages at once, in one job |
 
 ## Out of scope
 

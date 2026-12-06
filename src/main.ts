@@ -10,12 +10,14 @@ import { GitHubPlatform, octokit } from "./platform/github/platform.ts";
 import type { Runtime } from "./runtime/runtime.ts";
 import type { Services } from "./services.ts";
 import { agent } from "./steps/agent.ts";
-import { apply } from "./steps/apply.ts";
+import { apply, teamApply } from "./steps/apply.ts";
 import { check, checkStart, checkStop } from "./steps/check.ts";
 import { closeKey, openKey, release } from "./steps/keys.ts";
 import { checkRunner } from "./steps/runner.ts";
 import { select } from "./steps/select.ts";
 import { start } from "./steps/start.ts";
+import { teamCloseKey, teamOpenKey, teamRelease, teamStart } from "./steps/team.ts";
+import { teamAgent } from "./steps/team-agent.ts";
 import { backendStore } from "./store/backend.ts";
 import type { Store } from "./store/store.ts";
 
@@ -32,22 +34,30 @@ const STEPS: Record<string, (services: Services) => Promise<void>> = {
   "check-start": checkStart,
   check,
   "check-stop": checkStop,
+  "team-start": teamStart,
+  "team-open-key": teamOpenKey,
+  "team-agent": teamAgent,
+  "team-close-key": teamCloseKey,
+  "team-apply": teamApply,
+  "team-release": teamRelease,
 };
 
 /**
  * Codeman on GitHub: the App's tokens for the platform, the job's token for CI results, the
  * inference provider with the key jobs' credentials, and the store with the job's OIDC token.
  */
-export function gitHubServices(runtime: Runtime): Services {
+export function gitHubServices(runtime: Runtime, shared?: { store: () => Store }): Services {
   const client = (input: string) => octokit(runtime.input(input, { required: true }));
   // One provider per job, which opens or closes its run.
   let provider: InferenceProvider | undefined;
   // One store per job, so its token serves every request.
   let store: Store | undefined;
-  const theStore = () => {
-    store ??= backendStore(runtime, E2E?.fetch);
-    return store;
-  };
+  const theStore =
+    shared?.store ??
+    (() => {
+      store ??= backendStore(runtime, E2E?.fetch);
+      return store;
+    });
   const inference = () => {
     provider ??= inferenceProvider(runtime, theStore);
     return provider;
@@ -72,6 +82,7 @@ export function gitHubServices(runtime: Runtime): Services {
     accounts: () => providerAccounts(runtime),
     store: theStore,
     ledger: (job, pool) => new Ledger(theStore(), { runtime, job, pool }),
+    withRuntime: (other) => gitHubServices(other, { store: theStore }),
   };
 }
 

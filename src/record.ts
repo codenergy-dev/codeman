@@ -60,7 +60,26 @@ export interface NodeOutputs {
   report?: string | undefined;
   /** The route's choice, while the nodes it chose work; review passing ends it. */
   route?: Route | undefined;
-  [declared: string]: string | number | boolean | string[] | Route | undefined;
+  /**
+   * A team's node: each member's status, report and declared outputs in this run
+   * (docs/tasks/teams.md).
+   */
+  members?: Record<Stage, TeamMemberOutputs> | undefined;
+  [declared: string]:
+    | string
+    | number
+    | boolean
+    | string[]
+    | Route
+    | Record<Stage, TeamMemberOutputs>
+    | undefined;
+}
+
+/** A team member's part of the team's outputs. */
+export interface TeamMemberOutputs {
+  status: NodeStatus | "waiting";
+  report?: string | undefined;
+  [declared: string]: string | number | boolean | string[] | undefined;
 }
 
 /** A node of the pipeline, by its stage, in the task's record. */
@@ -72,6 +91,12 @@ export interface NodeRecord {
    * maintainer's request starts every node's count over.
    */
   runs?: number | undefined;
+  /**
+   * A team's node: each member's status in the team's current round (docs/tasks/teams.md), or
+   * `waiting` for a member that found no seat or key. A member `done` or `skipped` does not work
+   * again until the round ends.
+   */
+  members?: Record<Stage, NodeStatus | "waiting"> | undefined;
 }
 
 export interface Decision {
@@ -205,6 +230,8 @@ export function restarted(
       {
         ...node,
         runs: 0,
+        // A team's round ends: each member works again (docs/tasks/teams.md).
+        ...(node.members ? { members: undefined } : {}),
         ...(options.route && stage === "route"
           ? { outputs: { ...node.outputs, route: undefined } }
           : {}),

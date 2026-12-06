@@ -36,6 +36,8 @@ export const RUN_ROUTE = "/run";
 const TASK = /^\d{1,12}$/;
 /** A group of runs that share a pod: the workflow run's ID and a hash of their settings. */
 const GROUP = /^[\w.-]{1,100}$/;
+/** A team's agent, by its stage's name. */
+const AGENT = /^[a-z][a-z0-9-]{0,63}$/;
 /** A prompt of a few hundred thousand tokens is a few megabytes of JSON. */
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 /** Below the 100 seconds after which Runpod's proxy drops a request that got no response. */
@@ -85,6 +87,12 @@ export interface RunSettings {
   start: number;
   /** The task it works on, on a pod that serves several; none replaces every other run. */
   task?: string | undefined;
+  /**
+   * A team's agent, by its stage: the agents of one task run at once, each its own run, and a
+   * run replaces only its own agent's, or a run of its task that names no agent (decision 35 of
+   * the team mode plan). Absent outside teams.
+   */
+  agent?: string | undefined;
   /** The runs that share the pod, for those that come later to find it. */
   group?: string | undefined;
 }
@@ -248,13 +256,19 @@ export class Gateway {
 
   /**
    * Starts a run. A run of a task replaces that task's earlier one; a run that names no task
-   * replaces every run, as when the gateway served one at a time.
+   * replaces every run, as when the gateway served one at a time. A team's agents, which name
+   * themselves, run at once: each replaces only its own agent's earlier run, and its task's runs
+   * that name no agent.
    */
   startRun(settings: RunSettings): void {
     const now = this.#now();
     const task = settings.task ?? "";
+    const replaces = (run: Run) =>
+      task === "" ||
+      (run.task === task &&
+        (settings.agent === undefined || run.agent === undefined || run.agent === settings.agent));
     for (const run of this.#runs) {
-      if (!run.closed && (task === "" || run.task === task)) {
+      if (!run.closed && replaces(run)) {
         this.#end(run, now);
         run.closed = true;
       }
@@ -789,17 +803,22 @@ function parseJson(text: string): unknown {
 /** A run from `POST /admin/run`; undefined when a field is missing or out of range. */
 export function runSettings(body: unknown): RunSettings | undefined {
   if (typeof body !== "object" || body === null) return undefined;
-  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group } = body as Record<
-    string,
-    unknown
-  >;
+  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group, agent } =
+    body as Record<string, unknown>;
   const positive = (value: unknown): value is number =>
     typeof value === "number" && Number.isFinite(value) && value > 0;
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/.test(tokenSha256)) return undefined;
   if (!positive(limit) || !positive(start) || !positive(pricePerSecond)) return undefined;
   if (task !== undefined && (typeof task !== "string" || !TASK.test(task))) return undefined;
   if (group !== undefined && (typeof group !== "string" || !GROUP.test(group))) return undefined;
-  const named = { ...(task ? { task } : {}), ...(group ? { group } : {}) };
+  if (agent !== undefined && (typeof agent !== "string" || !AGENT.test(agent) || !task)) {
+    return undefined;
+  }
+  const named = {
+    ...(task ? { task } : {}),
+    ...(group ? { group } : {}),
+    ...(agent ? { agent } : {}),
+  };
   if (idleSeconds === undefined) {
     return { tokenSha256, limit, start, meter: { kind: "time", pricePerSecond }, ...named };
   }

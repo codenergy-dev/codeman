@@ -16,6 +16,7 @@ export const CODEMAN_WORKFLOWS = [
   ".github/workflows/select.yml",
   ".github/workflows/stage.yml",
   ".github/workflows/check.yml",
+  ".github/workflows/team.yml",
 ];
 
 /** Codeman's reusable workflows from the working tree, by path. */

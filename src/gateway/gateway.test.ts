@@ -427,6 +427,37 @@ test("serves several runs at once, each to its own token, and ending one leaves 
   assert.deepEqual(instance.status().active, ["8"]);
 });
 
+test("a team's agents run at once under their task's seat, each with its own token", async () => {
+  const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
+  const { instance, url } = await gateway({ upstream: upstream.url });
+  // A run of task 7 that names no agent, as an earlier node's left open, is replaced.
+  instance.startRun(taskRun("old", "7", Date.now()));
+  instance.startRun({ ...taskRun("merge", "7", Date.now(), 0.5), agent: "build" });
+  instance.startRun({ ...taskRun("code", "7", Date.now(), 0.3), agent: "code" });
+  instance.startRun(taskRun("other", "8", Date.now()));
+  assert.equal((await call(url, "old")).status, 401);
+  assert.equal((await call(url, "merge")).status, 200);
+  assert.equal((await call(url, "code")).status, 200);
+  assert.equal((await call(url, "code")).status, 200);
+  assert.equal(instance.usage(sha256("merge"))?.requests, 1, "each counts its own requests");
+  assert.equal(instance.usage(sha256("code"))?.requests, 2);
+  // An agent's new run replaces its own agent's only.
+  instance.startRun({ ...taskRun("code2", "7", Date.now()), agent: "code" });
+  assert.equal((await call(url, "code")).status, 401);
+  assert.equal((await call(url, "merge")).status, 200);
+  assert.equal((await call(url, "code2")).status, 200);
+  // Ending one leaves the others.
+  instance.endRun({ tokenSha256: sha256("merge") });
+  assert.equal((await call(url, "merge")).status, 401);
+  assert.equal((await call(url, "code2")).status, 200);
+  assert.deepEqual(instance.status().active, ["8", "7"]);
+  // The admin route takes an agent only with a task, and by a stage's name.
+  const settings = { tokenSha256: sha256("x"), limit: 1, start: 1, pricePerSecond: 1 };
+  assert.equal(runSettings({ ...settings, task: "7", agent: "code" })?.agent, "code");
+  assert.equal(runSettings({ ...settings, agent: "code" }), undefined);
+  assert.equal(runSettings({ ...settings, task: "7", agent: "../x" }), undefined);
+});
+
 test("splits each second of the pod among the runs on it, so a run that ends first pays less", async () => {
   let now = 1_000_000;
   const { instance } = await gateway({ upstream: "unused", now: () => now });
@@ -495,6 +526,20 @@ test("a run's budget is its share; a spent run stops alone while the others go o
   assert.equal((await call(url, "a")).status, 402, "still spent once stopped");
   assert.equal((await call(url, "b")).status, 200);
   assert.ok(Math.abs((instance.usage(sha256("a"))?.cost ?? 0) - 0.01) < 1e-12);
+});
+
+test("a team agent's spent run stops alone; its task's other agents go on", async () => {
+  const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
+  let now = 1_000_000;
+  const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
+  // Two agents of task 7, each with its own limit: US$ 0.01 lasts 100 seconds when shared.
+  instance.startRun({ ...taskRun("a", "7", now, 0.01), agent: "build" });
+  instance.startRun({ ...taskRun("b", "7", now), agent: "code" });
+  now += 100_000;
+  assert.equal((await call(url, "a")).status, 402);
+  assert.equal((await call(url, "b")).status, 200);
+  assert.ok(Math.abs((instance.usage(sha256("a"))?.cost ?? 0) - 0.01) < 1e-12);
+  assert.ok(Math.abs((instance.usage(sha256("b"))?.cost ?? 0) - 0.01) < 1e-12, "its own half");
 });
 
 test("a lone spent run stops and takes no more of the pod; the pod waits for its close", async () => {

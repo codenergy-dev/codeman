@@ -145,6 +145,8 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
       recorded: choice.recorded.spent,
       billed,
       concurrency: runsCap,
+      // A team's agent: its part of what remains (docs/tasks/teams.md).
+      share: Number(runtime.input("budget-share")) || undefined,
     },
     lastsMs,
   );
@@ -204,7 +206,14 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
   let opened: OpenedRun;
   try {
     opened = await inference().open(
-      { task, runId: runtime.run.id, limit, reservationMs: lastsMs },
+      {
+        task,
+        runId: runtime.run.id,
+        limit,
+        reservationMs: lastsMs,
+        // A team's agent, which runs at once with its task's others (docs/tasks/teams.md).
+        ...(runtime.input("team-agent") ? { agent: runtime.input("team-agent") } : {}),
+      },
       runtime,
     );
   } catch (error) {
@@ -408,7 +417,7 @@ export async function release(services: Services): Promise<void> {
 }
 
 /** Releases the kept pod; true when it handed the pod over to the pool's ready tasks. */
-async function releaseKeptPod(services: Services): Promise<boolean> {
+export async function releaseKeptPod(services: Services): Promise<boolean> {
   const { runtime } = services;
   const choice = parseInferenceChoice(runtime.input("inference"));
   if (!onPod(choice)) {

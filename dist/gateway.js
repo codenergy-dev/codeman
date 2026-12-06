@@ -627,6 +627,7 @@ var ROUTES = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/com
 var RUN_ROUTE = "/run";
 var TASK = /^\d{1,12}$/;
 var GROUP = /^[\w.-]{1,100}$/;
+var AGENT = /^[a-z][a-z0-9-]{0,63}$/;
 var MAX_BODY_BYTES = 32 * 1024 * 1024;
 var KEEP_ALIVE_MS = 2e4;
 function sha256(text) {
@@ -693,13 +694,16 @@ var Gateway = class {
   }
   /**
    * Starts a run. A run of a task replaces that task's earlier one; a run that names no task
-   * replaces every run, as when the gateway served one at a time.
+   * replaces every run, as when the gateway served one at a time. A team's agents, which name
+   * themselves, run at once: each replaces only its own agent's earlier run, and its task's runs
+   * that name no agent.
    */
   startRun(settings) {
     const now = this.#now();
     const task = settings.task ?? "";
+    const replaces = (run) => task === "" || run.task === task && (settings.agent === void 0 || run.agent === void 0 || run.agent === settings.agent);
     for (const run of this.#runs) {
-      if (!run.closed && (task === "" || run.task === task)) {
+      if (!run.closed && replaces(run)) {
         this.#end(run, now);
         run.closed = true;
       }
@@ -1168,13 +1172,20 @@ function parseJson(text) {
 }
 function runSettings(body) {
   if (typeof body !== "object" || body === null) return void 0;
-  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group } = body;
+  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group, agent } = body;
   const positive2 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/.test(tokenSha256)) return void 0;
   if (!positive2(limit) || !positive2(start) || !positive2(pricePerSecond)) return void 0;
   if (task !== void 0 && (typeof task !== "string" || !TASK.test(task))) return void 0;
   if (group !== void 0 && (typeof group !== "string" || !GROUP.test(group))) return void 0;
-  const named = { ...task ? { task } : {}, ...group ? { group } : {} };
+  if (agent !== void 0 && (typeof agent !== "string" || !AGENT.test(agent) || !task)) {
+    return void 0;
+  }
+  const named = {
+    ...task ? { task } : {},
+    ...group ? { group } : {},
+    ...agent ? { agent } : {}
+  };
   if (idleSeconds === void 0) {
     return { tokenSha256, limit, start, meter: { kind: "time", pricePerSecond }, ...named };
   }

@@ -220,6 +220,11 @@ export interface PodHandle {
   /** The task's lease in the pod registry: `owner/name#7`. */
   holder: string;
   /**
+   * A team's agent, by its stage: its run lease and its run on the gateway are its own, under its
+   * task's one seat (decision 35 of the team mode plan). Absent outside teams.
+   */
+  agent?: string | undefined;
+  /**
    * On a pod that serves several tasks: the task's seat on the pod, which names its runs on the
    * gateway, and its token's hash, which names this run. The hash of 32 random bytes tells
    * nothing of the token.
@@ -603,7 +608,7 @@ export class PodInference implements InferenceProvider {
         { ...this.#settings, bootstrap: resolution.artifacts },
         holder,
       );
-      await this.#sweep(holder, settings, log);
+      await this.#sweep(holder, settings, log, run.agent !== undefined);
       handle = await this.#claim(run, holder, settings, token, resolution, log);
     } catch (error) {
       if (error instanceof ConcurrencyReached) throw error;
@@ -793,6 +798,7 @@ export class PodInference implements InferenceProvider {
       left = await this.#registry.leave(handle.nonce, handle.holder, {
         keepUntil: keep ? new Date(this.#now().getTime() + KEPT_IDLE_MINUTES * 60_000) : undefined,
         abandon: unreachable,
+        agent: handle.agent,
       });
     } catch (error) {
       log.warning(
@@ -845,7 +851,7 @@ export class PodInference implements InferenceProvider {
    * is always held. A pod without Codeman's environment, of another pool and organization, or of
    * another account is never touched (decision 15 of the plan for GPU batches across repositories).
    */
-  async #sweep(holder: string, settings: string, log: Log): Promise<void> {
+  async #sweep(holder: string, settings: string, log: Log, team = false): Promise<void> {
     const owner = this.#options.repository.owner;
     const pool = this.#pool.id;
     const all = await this.#host.list({});
@@ -863,6 +869,7 @@ export class PodInference implements InferenceProvider {
           now,
           holder,
           settings,
+          team,
           status: pod.pod ? statuses.get(pod.pod) : undefined,
         });
       const changed = decide(record, this.#now())
@@ -972,6 +979,7 @@ export class PodInference implements InferenceProvider {
         run.runId,
         run.reservationMs,
         concurrency?.pods,
+        run.agent,
       );
       if (claim.kind === "full") {
         throw new ConcurrencyReached(
@@ -999,7 +1007,10 @@ export class PodInference implements InferenceProvider {
         log.warning(
           `Could not join pod ${claim.pod.pod}: ${error instanceof Error ? error.message : error}`,
         );
-        const left = await this.#registry.leave(claim.pod.nonce, holder, { abandon: true });
+        const left = await this.#registry.leave(claim.pod.nonce, holder, {
+          abandon: true,
+          agent: run.agent,
+        });
         if (left.ended && claim.pod.pod) {
           this.#events.push(
             await terminatePod(this.#host, claim.pod.pod, claim.pod, {
@@ -1211,6 +1222,7 @@ export class PodInference implements InferenceProvider {
       limit: run.limit,
       reuse: this.#settings.reuse,
       holder,
+      ...(run.agent === undefined ? {} : { agent: run.agent }),
       ...(shared ? { shared: { task: String(seat), tokenSha256: sha256(token) } } : {}),
     };
     // The gateway counts the run's limit from when the provider began billing the pod, when that
@@ -1223,6 +1235,7 @@ export class PodInference implements InferenceProvider {
       start: Math.max(handle.start, handle.billedFrom ?? 0),
       pricePerSecond: handle.pricePerSecond,
       ...(handle.shared ? { task: handle.shared.task } : {}),
+      ...(handle.shared && handle.agent ? { agent: handle.agent } : {}),
     });
     const how = own
       ? `Pod ${podId} serves ${model} after ${((this.#now().getTime() - handle.start) / 60_000).toFixed(1)} minutes`
@@ -1662,6 +1675,11 @@ export function sweepChange(
     now: Date;
     holder: string;
     settings: string;
+    /**
+     * Whether a team's agent sweeps: its task's keep leases stay, for its other agents, whose
+     * profiles may resolve to them (decision 37 of the team mode plan).
+     */
+    team?: boolean | undefined;
     /** What the provider says of the registry's pod; undefined when not known. */
     status: PodStatus | "missing" | undefined;
   },
@@ -1673,7 +1691,7 @@ export function sweepChange(
   if (status === "missing" || status === "terminated") return { end: "it no longer exists" };
   if (status === "stopped" || status === "failed") return { end: `it ${status}` };
   const leases =
-    pod.settings === context.settings
+    pod.settings === context.settings || context.team
       ? pod.leases
       : pod.leases.filter((one) => one.holder !== context.holder || one.kind !== "keep");
   const dropped = leases.length < pod.leases.length;

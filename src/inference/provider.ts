@@ -24,6 +24,11 @@ export interface RunRequest {
   limit: number;
   /** How long the run's reservation lasts: a pod's run lease lasts as long. */
   reservationMs: number;
+  /**
+   * A team's agent, by its stage: the task's agents run at once, each with its own run, under the
+   * task's one seat on a pod (decision 35 of the team mode plan). Absent outside teams.
+   */
+  agent?: string | undefined;
 }
 
 export interface OpenedRun {

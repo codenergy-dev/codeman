@@ -159,6 +159,7 @@ agent:
 | `edit` | `{ path, old, new, all }` | `edit` |
 | `bash` | A command, or `{ command, timeout, workdir }` | `bash` |
 | `read` | A path, or `{ path, offset, limit }` | `read` |
+| `mcp` | `{ tool, input }`, such as `{ tool: team_post, input: { text: Hello. } }` | The tool of an MCP server that OpenCode started, by the name it offers it under, `<server>_<tool>`: a [team's chat](../../tasks/teams.md#the-chat)'s, `team_post`, `team_read`, `team_wait`, `team_status` or `team_resolve` |
 | `output` | The stage's output, as a mapping | `.codeman/output.json`, written as JSON |
 | `raw` | Text | `.codeman/output.json`, written as is: an invalid output |
 | `hang` | The bare word | A reply that starts and never ends |

@@ -56,12 +56,14 @@ The agent follows text it reads. Delimiters and instructions to treat text as da
 
 - Codeman gives it only the title and body of issues opened by [maintainers](../glossary.md#maintainer), and only comments and reviews by maintainers. See [untrusted input](#untrusted-input).
 - The agent still reads other text: third-party text that a maintainer quotes, files maintainers attach or link in releases ([attachments](../tasks/attachments.md)), the repository's files, the dependencies it installs, and the results of workflows.
+- In a [team](../tasks/teams.md), each agent also reads the others' chat messages and the integration branch. A manipulated member can mislead the others through them, as through any file it commits.
 
 ### What a manipulated agent can do
 
 - Write malicious code ([risk 1](#1-code-the-agent-wrote-runs-with-the-repositorys-secrets)).
 - Send its key, and what it reads, over the network ([risk 4](#4-the-agent-can-send-its-task-key-out)).
 - Write a misleading report.
+- As the merge agent, resolve a conflict against one member's work. Its resolution goes through the merge stage's change policy, and review sees every commit.
 - As the routing agent, leave out the [routed stages](../glossary.md#routed-stage) before review. It can never leave out review, which always runs and decides whether the task is done.
 
 ### Third-party pages
@@ -307,3 +309,5 @@ How Codeman handles the text it passes on:
 | Issue text in the agent's task file | Marked as data, and wrapped in markers with a random nonce |
 | Untrusted text written to a log | Collapsed to one line or prefixed, so it cannot inject workflow commands such as `::add-mask::` |
 | Text the agent writes on issues and pull requests | Rendered as safe Markdown; see [status and run comments](../tasks/comments.md#status-and-run-comments) |
+| A team member's chat message, for the other agents | Fenced, marked as untrusted text from that agent, at most 4,000 characters without control characters ([the chat](../tasks/teams.md#the-chat)) |
+| A team's commit messages and merge resolutions | Checked by `apply` before any commit: one to 4,000 characters, a first line of at most 72, no conflict marker, and the change policy ([what lands on the task branch](../tasks/teams.md#what-lands-on-the-task-branch)) |

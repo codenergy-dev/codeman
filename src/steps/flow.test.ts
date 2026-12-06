@@ -2532,11 +2532,11 @@ test("select refuses a pipeline it cannot run, on the log and the task's panel",
   );
   assert.match(
     runtime.logged("error").join("\n"),
-    /\.ci\/workflows\/codeman-task\.yml, line \d+: `test` calls Codeman's `team\.yml`, whose team nodes are not available yet/,
+    /\.ci\/workflows\/codeman-task\.yml, line \d+: `test` is a team: name it with `with\.team`, and its members with `with\.stages`/,
   );
   const panel = platform.botComments(issue).find((body) => isStatusComment(body)) ?? "";
   assert.match(panel, /Codeman cannot run this repository's pipeline/);
-  assert.match(panel, /whose team nodes are not available yet/);
+  assert.match(panel, /`test` is a team: name it with `with\.team`/);
   assert.deepEqual(stateLabels(platform, issue), [], "nothing started");
   // The panel is written once.
   await assert.rejects(select(fakeServices(platform, new FakeRuntime({ inputs: { workdir } }))));

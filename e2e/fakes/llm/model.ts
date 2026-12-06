@@ -360,6 +360,9 @@ export function toolCall(
           ...(action.workdir === undefined ? {} : { workdir: path(action.workdir) }),
         },
       ];
+    // An MCP server's tool: its arguments as the server's schema takes them (src/chat.ts).
+    case "mcp":
+      return [action.tool, action.input];
     // tool/read.ts: `filePath`, optional `offset` and `limit`.
     case "read":
       return [

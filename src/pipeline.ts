@@ -4,7 +4,15 @@ import {
   type NodeInstructions,
   type StageInstructions,
 } from "./instructions.ts";
-import { isStage, STAGE_NAME, STAGES, type Stage } from "./stages.ts";
+import {
+  isPackagedStage,
+  isStage,
+  MERGE_AGENT_STAGE,
+  ROUTED_STAGES,
+  STAGE_NAME,
+  STAGES,
+  type Stage,
+} from "./stages.ts";
 import { parseYaml, type YamlEntry, type YamlMap, type YamlNode } from "./yaml.ts";
 
 /**
@@ -21,7 +29,7 @@ export type Trigger = (typeof TRIGGERS)[number];
 /** Where Codeman's reusable workflows are, as a `uses:` names them. */
 export const CODEMAN_WORKFLOWS = "codenergy-dev/codeman/.github/workflows/";
 
-/** Codeman's node workflows: a stage's, a check's, and team mode's, reserved for later. */
+/** Codeman's node workflows: a stage's, a check's, and a team's (docs/tasks/teams.md). */
 const NODE_WORKFLOWS = { "stage.yml": "stage", "team.yml": "team", "check.yml": "check" } as const;
 
 /** What a check node checks (docs/tasks/checks-and-hooks.md). */
@@ -37,6 +45,16 @@ export interface CheckNode {
   at: string;
 }
 
+/**
+ * A team node (docs/tasks/teams.md): its members, the stages its agents work on at once, with a
+ * merge agent. A dynamic team's `stages` is an expression, such as the route's choice: its
+ * members are the built-in routed stages that have no node of their own.
+ */
+export interface Team {
+  members: Stage[];
+  dynamic?: boolean | undefined;
+}
+
 /** What `codeman.yml`'s pipeline job calls: a file of the repository, or of another one. */
 export type PipelineCall =
   | { kind: "local"; path: string; line: number }
@@ -50,6 +68,8 @@ export interface Graph {
   entries: Record<Trigger, Stage>;
   /** Each node's Codeman nodes after it in the graph, through any job, in `order`. */
   after: Partial<Record<Stage, Stage[]>>;
+  /** The team nodes, by name: a team is a node of `order`, named by its `team` input. */
+  teams?: Record<string, Team> | undefined;
 }
 
 /**
@@ -130,6 +150,8 @@ interface Node {
   instructions?: { value: string; line: number } | undefined;
   changes?: { value: string; line: number } | undefined;
   after?: { value: string; line: number } | undefined;
+  /** A team node's members; undefined for a stage node. */
+  team?: Team | undefined;
 }
 
 /**
@@ -199,12 +221,6 @@ export function readPipeline(
       );
       continue;
     }
-    if (kind === "team") {
-      errors.push(
-        `${at(line)}: \`${job.key}\` calls Codeman's \`${name}\`, whose ${kind} nodes are not available yet: use stage.yml nodes.`,
-      );
-      continue;
-    }
     if (ref === undefined || rest.length > 0 || !FULL_SHA.test(ref)) {
       errors.push(
         `${at(line)}: \`${job.key}\` calls Codeman at \`${ref ?? "no ref"}\`: pin a full commit SHA of codenergy-dev/codeman's main.`,
@@ -219,10 +235,21 @@ export function readPipeline(
       else checks.push(check);
       continue;
     }
-    const stageNode = entry(options, "stage");
+    let team: Team | undefined;
+    if (kind === "team") {
+      const read = readTeam(job.key, options, job.line, at);
+      if (typeof read === "string") {
+        errors.push(read);
+        continue;
+      }
+      team = read;
+    }
+    const stageNode = entry(options, kind === "team" ? "team" : "stage");
     const stage = scalarOf(stageNode);
     if (stage === undefined || stage === "") {
-      errors.push(`${at(job.line)}: \`${job.key}\` has no \`with.stage\`.`);
+      errors.push(
+        `${at(job.line)}: \`${job.key}\` has no \`with.${kind === "team" ? "team" : "stage"}\`${kind === "team" ? ", the team's name" : ""}.`,
+      );
       continue;
     }
     if (!STAGE_NAME.test(stage)) {
@@ -231,10 +258,22 @@ export function readPipeline(
       );
       continue;
     }
+    if (team && (isStage(stage) || isPackagedStage(stage))) {
+      errors.push(
+        `${at(stageNode?.line ?? job.line)}: \`${job.key}\` names its team \`${stage}\`, which is a stage of Codeman's: give the team a name of its own.`,
+      );
+      continue;
+    }
+    if (!team && stage === MERGE_AGENT_STAGE) {
+      errors.push(
+        `${at(stageNode?.line ?? job.line)}: \`${job.key}\` names the ${stage} stage, which is a team's merge agent: only a team node runs it (docs/tasks/teams.md).`,
+      );
+      continue;
+    }
     const twin = nodes.find((node) => node.stage === stage);
     if (twin) {
       errors.push(
-        `${at(stageNode?.line ?? job.line)}: \`${job.key}\` and \`${twin.id}\` are both the ${stage} stage; a stage is one node.`,
+        `${at(stageNode?.line ?? job.line)}: \`${job.key}\` and \`${twin.id}\` are both the ${stage} ${team || twin.team ? "node" : "stage"}; a ${team || twin.team ? "node's name is its own" : "stage is one node"}.`,
       );
       continue;
     }
@@ -274,7 +313,26 @@ export function readPipeline(
       instructions: input("instructions"),
       changes: input("changes"),
       after: input("after"),
+      ...(team ? { team } : {}),
     });
+  }
+  errors.push(...teamErrors(nodes, at));
+
+  // A dynamic team's members: the built-in routed stages with no node of their own.
+  for (const node of nodes) {
+    if (node.team?.dynamic) {
+      node.team = {
+        dynamic: true,
+        members: ROUTED_STAGES.filter(
+          (stage) => stage !== "review" && !nodes.some((other) => other.stage === stage),
+        ),
+      };
+      if (node.team.members.length === 0) {
+        errors.push(
+          `${at(node.line)}: \`${node.id}\`'s \`stages\` come from an expression, but every routed stage has a node of its own, so the team could run none: list its members instead.`,
+        );
+      }
+    }
   }
 
   // One commit of Codeman per run.
@@ -333,6 +391,16 @@ export function readPipeline(
       );
     } else {
       entries[trigger] = first.stage;
+    }
+  }
+
+  // A dynamic team takes the route's choice: the route comes before it.
+  for (const node of sorted.filter((one) => one.team?.dynamic)) {
+    const route = sorted.find((one) => one.stage === "route");
+    if (!route || !(after.route ?? []).includes(node.stage)) {
+      errors.push(
+        `${at(node.line)}: \`${node.id}\`'s \`stages\` come from an expression, such as the route's choice, but no route node comes before it: list its members instead.`,
+      );
     }
   }
 
@@ -397,23 +465,40 @@ export function readPipeline(
     }
   }
   if (errors.length > 0) return { ok: false, errors };
+  const teamNodes = sorted.filter((node) => node.team);
+  const teams = Object.fromEntries(
+    teamNodes.map((node) => [node.stage, node.team as Team] as const),
+  );
+  // Each member's instructions, and the merge agent's, resolved as a stage node's are.
+  const members: NodeInstructions[] = [
+    ...teamNodes.flatMap((node) =>
+      (node.team?.members ?? []).map((stage) => ({ stage, at: at(node.line) })),
+    ),
+    ...(teamNodes[0] ? [{ stage: MERGE_AGENT_STAGE, at: at(teamNodes[0].line) }] : []),
+  ];
   return {
     ok: true,
     value: {
       order: sorted.map((node) => node.stage),
       entries: entries as Record<Trigger, Stage>,
       after,
-      nodes: sorted.map((node) => ({
-        stage: node.stage,
-        at: at(node.line),
-        ...(node.instructions
-          ? { instructions: { value: node.instructions.value, at: at(node.instructions.line) } }
-          : {}),
-        ...(node.changes
-          ? { changes: { value: node.changes.value, at: at(node.changes.line) } }
-          : {}),
-        ...(node.after ? { after: at(node.after.line) } : {}),
-      })),
+      ...(teamNodes.length > 0 ? { teams } : {}),
+      nodes: [
+        ...sorted
+          .filter((node) => !node.team)
+          .map((node) => ({
+            stage: node.stage,
+            at: at(node.line),
+            ...(node.instructions
+              ? { instructions: { value: node.instructions.value, at: at(node.instructions.line) } }
+              : {}),
+            ...(node.changes
+              ? { changes: { value: node.changes.value, at: at(node.changes.line) } }
+              : {}),
+            ...(node.after ? { after: at(node.after.line) } : {}),
+          })),
+        ...members,
+      ],
       checks,
     },
     warnings: [],
@@ -434,6 +519,27 @@ export function checkStages(
   const errors: string[] = [];
   const at = (stage: Stage) => nodes.find((node) => node.stage === stage)?.at ?? stage;
   const labels = new Map<string, Stage>();
+  const teams = graph.teams ?? {};
+  // A team's label is its own, `codeman:<name>`, while its members work.
+  for (const name of Object.keys(teams)) labels.set(`codeman:${name}`, name);
+  for (const [name, team] of Object.entries(teams)) {
+    for (const member of team.members) {
+      const contract = stages[member]?.contract;
+      if (!contract) continue;
+      if (contract.kind !== "work" || !commits(contract)) {
+        errors.push(
+          `${at(member)}: the team ${name} lists the ${member} stage, which commits no work: a team's members are stages that commit theirs.`,
+        );
+      }
+      const twin = labels.get(contract.label);
+      if (twin) {
+        errors.push(
+          `${at(member)}: the ${member} and ${twin} ${teams[twin] ? "team" : "stages"} both have the label \`${contract.label}\`; give each its own.`,
+        );
+      }
+      labels.set(contract.label, member);
+    }
+  }
   for (const stage of graph.order) {
     const contract = stages[stage]?.contract;
     if (!contract) continue;
@@ -526,6 +632,81 @@ function readCheck(
   return { id, check: check as CheckKind, at: at(line) };
 }
 
+/** A team node's `with`, or why it is wrong. Its name is read as a stage node's stage. */
+function readTeam(
+  id: string,
+  options: YamlMap | undefined,
+  line: number,
+  at: (line: number) => string,
+): Team | string {
+  for (const key of ["stage", "instructions", "changes", "before", "after"]) {
+    const node = entry(options, key);
+    if (node !== undefined) {
+      return key === "stage"
+        ? `${at(node.line)}: \`${id}\` is a team: name it with \`with.team\`, and its members with \`with.stages\`.`
+        : `${at(node.line)}: \`${id}\` is a team, which takes no \`${key}\`: each member reads its own stage's file, and hooks run around single stages only.`;
+    }
+  }
+  const stagesNode = entry(options, "stages");
+  const text = scalarOf(stagesNode)?.trim() ?? "";
+  if (text === "") {
+    return `${at(stagesNode?.line ?? line)}: \`${id}\` is a team without \`with.stages\`: list its members, or pass the route's choice, \`\${{ needs.route.outputs.stages }}\`.`;
+  }
+  if (text.includes("${{")) return { members: [], dynamic: true };
+  const members = text.split(/\s+/);
+  const bad = members.find((stage) => !STAGE_NAME.test(stage));
+  if (bad !== undefined) {
+    return `${at(stagesNode?.line ?? line)}: \`${id}\` lists \`${bad}\` in its \`stages\`: a stage's name is lowercase letters, digits and hyphens.`;
+  }
+  const twice = members.find((stage, index) => members.indexOf(stage) !== index);
+  if (twice !== undefined) {
+    return `${at(stagesNode?.line ?? line)}: \`${id}\` lists \`${twice}\` twice in its \`stages\`.`;
+  }
+  const own = members.find(
+    (stage) =>
+      ["plan", "route", "review", MERGE_AGENT_STAGE].includes(stage) || isPackagedStage(stage),
+  );
+  if (own !== undefined) {
+    return `${at(stagesNode?.line ?? line)}: \`${id}\` lists \`${own}\`, which cannot be a member: a team runs stages that work on the plan and commit their work, before review.`;
+  }
+  return { members };
+}
+
+/** What the team nodes need of the other nodes: members of no other node, one dynamic team. */
+function teamErrors(nodes: readonly Node[], at: (line: number) => string): string[] {
+  const errors: string[] = [];
+  const teams = nodes.filter((node) => node.team);
+  for (const node of teams) {
+    for (const member of node.team?.members ?? []) {
+      const own = nodes.find((other) => !other.team && other.stage === member);
+      if (own) {
+        errors.push(
+          `${at(node.line)}: \`${node.id}\` lists \`${member}\`, which is also the node \`${own.id}\`: a stage is one node, or one team's member.`,
+        );
+      }
+      const other = teams.find((one) => one !== node && one.team?.members.includes(member));
+      if (other && teams.indexOf(other) > teams.indexOf(node)) {
+        errors.push(
+          `${at(other.line)}: \`${node.id}\` and \`${other.id}\` both list \`${member}\`: a stage is one team's member.`,
+        );
+      }
+      const team = teams.find((one) => one.stage === member);
+      if (team) {
+        errors.push(
+          `${at(node.line)}: \`${node.id}\` lists \`${member}\`, which is the team \`${team.id}\`: a team's members are stages.`,
+        );
+      }
+    }
+  }
+  const dynamic = teams.filter((node) => node.team?.dynamic);
+  if (dynamic.length > 1) {
+    errors.push(
+      `${at(dynamic[1]?.line ?? 0)}: \`${dynamic[0]?.id}\` and \`${dynamic[1]?.id}\` both take their \`stages\` from an expression: only one team may, the others list their members.`,
+    );
+  }
+  return errors;
+}
+
 function byStage(nodes: readonly Node[], stage: Stage | undefined): Node | undefined {
   return nodes.find((node) => node.stage === stage);
 }
@@ -567,14 +748,45 @@ function fail<T>(error: string): Read<T> {
   return { ok: false, errors: [error] };
 }
 
-/** Whether a node of the flow is routed: its contract says so. */
-export function isRouted(flow: Pick<Flow, "stages">, stage: Stage): boolean {
+/** Whether a node of the flow is routed: its contract says so; a team, when its members all are. */
+export function isRouted(flow: Pick<Flow, "stages" | "teams">, stage: Stage): boolean {
+  const team = flow.teams?.[stage];
+  if (team) return team.members.length > 0 && team.members.every((one) => isRouted(flow, one));
   return flow.stages?.[stage]?.contract.routed ?? false;
 }
 
-/** The routed nodes a route chooses among: those after it in its leg, in order. */
-export function routeChoices(flow: Pick<Flow, "stages">, leg: readonly Stage[]): Stage[] {
-  return leg.slice(1).filter((stage) => isRouted(flow, stage));
+/** The stages a node runs: a team's members, or the node's own stage. */
+export function nodeStages(flow: Pick<Flow, "teams">, node: Stage): Stage[] {
+  return flow.teams?.[node]?.members ?? [node];
+}
+
+/**
+ * The routed stages a route chooses among: those of the nodes after it in its leg, in order, a
+ * team's routed members included.
+ */
+export function routeChoices(flow: Pick<Flow, "stages" | "teams">, leg: readonly Stage[]): Stage[] {
+  return leg
+    .slice(1)
+    .flatMap((node) => nodeStages(flow, node))
+    .filter((stage) => !flow.teams?.[stage] && isRouted(flow, stage));
+}
+
+/**
+ * Whether a node works after a route that chose `chosen`: one the route does not choose among
+ * always does; a routed stage, when chosen; a team, when it has a member that is chosen or not
+ * routed.
+ */
+export function nodeChosen(
+  flow: Pick<Flow, "stages" | "teams">,
+  node: Stage,
+  chosen: ReadonlySet<Stage>,
+): boolean {
+  return nodeStages(flow, node).some((stage) => !isRouted(flow, stage) || chosen.has(stage));
+}
+
+/** The team a node is, if it is one. */
+export function teamOf(flow: Pick<Flow, "teams">, node: Stage | undefined): Team | undefined {
+  return node === undefined ? undefined : flow.teams?.[node];
 }
 
 /**

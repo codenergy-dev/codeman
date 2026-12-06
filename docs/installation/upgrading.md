@@ -106,6 +106,7 @@ flowchart TD
 | 2026-12-01 | [Several stages per run](#several-stages-per-run) | `4a24cc9` to `c60af04` | Every installation; a pool together | Pin the new commit in both files | No: template version 7 stays |
 | 2026-12-01 | [Stage instructions as Markdown](#stage-instructions-as-markdown) | `94669e3` and after | Every installation; repositories with `.codeman/stages/` | Pin the new commit in both files | No: template version 7 stays |
 | 2026-12-02 | [Checks and hooks](#checks-and-hooks) | `eb60a5c` and after | Every installation | Pin the new commit in both files; add two permissions to `codeman.yml` before a `ci` check | No: template version 7 stays |
+| 2026-12-04 | [Team mode](#team-mode) | `963f66b` and after | Every installation; pipelines with a stage of their own called `merge` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -682,6 +683,32 @@ A run now goes through the task's [leg](../glossary.md#leg), one node after anot
 - The panel of a task whose next stage's profile is busy says it waits for that profile, as before.
 
 To roll back, between runs: pin the older commit again.
+
+### Team mode
+
+- **Since:** 2026-12-04, from `963f66b` ([plan for team mode](../plans/2026-12-02-team-mode.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md), decision 7).
+- **Who is affected:** every installation, which may now use teams; a pipeline with a stage of its own called `merge`, which `select` now refuses, since that name is the merge agent's.
+- **Breaking:** no, but for a stage of the repository's own called `merge`. The templates stay version 7, and the default pipeline is unchanged: the team node is shown commented out.
+
+A pipeline can now run several stages at once, each by its own agent, with a merge agent that integrates their commits and a chat between them ([teams](../tasks/teams.md)).
+
+| | Before | Now |
+| --- | --- | --- |
+| `team.yml` | Refused as not available yet | [Team nodes](../tasks/teams.md#declaring-a-team): `team`, `stages` |
+| Stages | Eight | Also [`merge`](../tasks/teams.md#the-merge-agent), the merge agent's, which only teams run |
+| A stage node's outputs | `status`, `result` | Also `stages`: the route's choice, for a [dynamic team](../tasks/teams.md#dynamic-teams) |
+| `concurrency` off pods | Counts the open runs of a profile | Counts the tasks with an open run: the same outside teams, where a task has one run open at a time |
+| The task record | — | A team node's `members`, each member's status; the record stays version 3 |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **To use a team**, uncomment the template's `build` node, remove the nodes of its members, and make the next node need it ([declaring a team](../tasks/teams.md#declaring-a-team)).
+3. **Size the pods**, if a team's profile runs on one: its agents share one pod, and requests beyond its parallel requests wait. Raise `num-parallel` or `max-num-seqs` against `context-length` or `max-model-len` as the team page shows ([calibrating a pod for a team](../tasks/teams.md#calibrating-a-pod-for-a-team)). `concurrency` needs no change: it counts instances, and a team counts once.
+4. **Rename a stage of your own called `merge`**, if you have one: its node's `stage` and its file, `.codeman/stages/merge.md`, which would otherwise become the merge agent's instructions.
+5. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and the team's `Start` logs which agents it admitted.
+
+To roll back, between runs: remove the team nodes, put back the nodes of their members, and pin the older commit again. A task left with a team's label, `codeman:<team>`, goes back to a state of Codeman's by hand.
 
 ### Checks and hooks
 

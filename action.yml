@@ -154,6 +154,16 @@ inputs:
     description: "(release-pod) kept-pod output of the close-key job: the pod to release, when the task does not go on. Empty releases no pod."
   continues:
     description: "(release-pod) continues output of the apply job: true keeps the pod for the task's next run."
+  team:
+    description: "(team-start, team-release) The team node's name, in the pipeline (docs/tasks/teams.md)."
+  stages:
+    description: "(team-start) A dynamic team's members in this run, separated by spaces, as a route node's stages output gives them."
+  agents:
+    description: "(team-open-key, team-close-key, team-release) The team's agents, as team-start's agents output gives them."
+  keys:
+    description: "(team-agent, team-close-key, team-apply, team-release) Each team agent's key, as team-open-key's keys output gives them."
+  closed:
+    description: "(team-release) Each team agent's close, as team-close-key's closed output gives them."
   workdir:
     description: "Directory for Codeman's files. Defaults to RUNNER_TEMP/codeman."
 outputs:
@@ -232,7 +242,15 @@ outputs:
   settle:
     description: "(select) The tasks whose answers to record, or workflows to accept, settle works on, as JSON, each with the node it goes on at in this run, if any."
   works:
-    description: "(start) Whether the node works in this run."
+    description: "(start, team-start) Whether the node works in this run."
+  agents:
+    description: "(team-start) The team's agents admitted in this run, the merge agent first, as JSON: for each, its stage and the run's fields its keys need."
+  keys:
+    description: "(team-open-key) Each team agent's open-key outputs, by stage, as JSON."
+  closed:
+    description: "(team-close-key) Each team agent's close-key outputs, by stage, as JSON."
+  stages:
+    description: "(apply) A route node's chosen stages, separated by spaces; empty for other nodes."
   next:
     description: "(apply) The node due next in the task's leg; empty when none."
   result:

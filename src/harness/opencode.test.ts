@@ -179,3 +179,35 @@ console.log(JSON.stringify(openCode.command(${JSON.stringify(options)}).env));`;
   assert.equal(env.OPENCODE_DISABLE_MODELS_FETCH, "1");
   assert.equal(env.OPENROUTER_API_KEY, "k");
 });
+
+test("a team's agent gets the chat as a local MCP server, whose tools it calls without asking", () => {
+  const config = openCodeConfig("a/b", undefined, undefined, {
+    name: "team",
+    command: [
+      "/opt/codeman/node",
+      "/opt/codeman/chat-bridge.mjs",
+      "/run/codeman-team/jail/chat.sock",
+    ],
+    timeoutMs: 180_000,
+    directories: ["/run/codeman-team/jail"],
+  }) as {
+    mcp: Record<string, unknown>;
+    permission: Record<string, unknown> & { external_directory: Record<string, string> };
+  };
+  assert.deepEqual(config.mcp, {
+    team: {
+      type: "local",
+      command: [
+        "/opt/codeman/node",
+        "/opt/codeman/chat-bridge.mjs",
+        "/run/codeman-team/jail/chat.sock",
+      ],
+      enabled: true,
+      timeout: 180_000,
+    },
+  });
+  assert.equal(config.permission.team_ as unknown, undefined);
+  assert.equal(config.permission["team_*"], "allow");
+  assert.equal(config.permission.external_directory["/run/codeman-team/jail/*"], "allow");
+  assert.equal("mcp" in openCodeConfig("a/b"), false);
+});
