@@ -28,6 +28,7 @@ The month counts estimates and open runs' limits, so its column is named "Month 
 ### Notes under the table
 
 - A note for each provider in its rows says how a run's cost is measured, since only OpenRouter's is exact.
+- With pod runs whose gateway reported them, a note gives what their time went to ([where a pod's time went](#where-a-pods-time-went)).
 - A last note says how the month is counted.
 - A run comment has its own row's notes.
 - Under the table goes what the task spent of its budget.
@@ -88,13 +89,35 @@ Providers bill pods, not tasks. So the task's record lists its pods, the last 20
 
 ### Shared pods
 
-A run's cost is its share of the pod. When `close-key` cannot read it from the gateway, it is the pod's time since the run started, capped at the run's limit, as an estimate it warns of ([pods](../inference/pods.md#closing-a-run)).
+A run's cost is its part of the pod: its [inference](../glossary.md#inference-time), [idle](../glossary.md#idle-time) and [start](../glossary.md#start-time) time ([splitting](../inference/pods.md#splitting)). When `close-key` cannot read it from the gateway, it is the pod's time since the run started, capped at the run's limit, as an estimate it warns of ([pods](../inference/pods.md#closing-a-run)).
 
 Runpod bills the pod as a whole. So a task counts, for a shared pod, what the gateway measured for it as of each of its closes: its runs' shares and the [kept time](../glossary.md#kept-time) it was given.
 
 - The record marks such a pod (`shared`). `close-key` then no longer reads its billing, since the gateway, which knew who used each second, is gone with the pod.
 - The tasks' counts therefore add up to no more than the pod's bill.
 - They leave out the time a task kept the pod after its last close, unless it runs on the pod again, and the time after the last task left it. Both count as the pod's untracked time.
+
+### Where a pod's time went
+
+`close-key` reads from the gateway what each pod run's cost is made of, logs it, and gives it to `apply` in its `pod-time` output:
+
+| Figure | What it is | Kept in |
+| --- | --- | --- |
+| Inference | Its part of the seconds its requests were processed | The ledger (`processingCost`) and the spend row |
+| Idle | Its part of the seconds the pod had runs open and processed nothing: its task's part, among the task's open runs | The ledger (`idleCost`) and the spend row |
+| Start | Its part of the pod's start, which it waited for. On Salad, also the minutes `close-key` counts again ([the months](#the-months)) | The ledger (`startCost`) and the spend row |
+| Processing time | How long its requests were processed, summed | The spend row |
+| [Waiting time](../glossary.md#waiting-time) | How long its requests waited in the gateway's queue, summed. It costs nothing | The spend row |
+
+The three costs add up to the run's cost. They show where a pipeline or a profile can improve: much idle time means agents that run tools while the GPU waits; much waiting time, too few parallel requests for the agents that share the pod.
+
+| Where | Shows |
+| --- | --- |
+| The status comment | A note under the spend table: the task's pod runs' inference, idle and start costs, and their requests' processing and waiting times, folded rows included |
+| A run comment | The same note, for the run |
+| A team's run comment | Each agent's figures in its section; the note, for the team's agents together |
+
+A run whose gateway did not answer, a run on an [older image](../installation/upgrading.md#older-pod-images) that serves one run, and the rows recorded before have none: their cost stays whole, as before.
 
 ### Untracked time
 
@@ -120,7 +143,7 @@ A Runpod pod that terminated itself has no known end, and its time counts once R
 
 Self-hosted rows name `Runpod (pod)`, `Runpod (Serverless)` or `Salad (pod)`. The notes under the table say how their figures are measured:
 
-- A pod run's cost is its pod's time at its price. The task also counts its pod's time between runs, refreshed from billing.
+- A pod run's cost is its part of its pod's time at its price: its requests' processing, its task's part of the idle time, and the start it waited for. The task also counts its pod's time between runs, refreshed from billing.
 - A Serverless run's cost is an estimate. It counts in the month as soon as the run ends, and shrinks when other runs that used the worker at the same times close.
 - A Salad pod run's cost is an estimate, at Salad's listed price for its GPU and priority, from when Salad began billing the pod or the run joined it, when Codeman could tell, else from its creation, the image's free download then included. Nothing refreshes it.
 - The month is the repository's, from the ledger.

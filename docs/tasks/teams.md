@@ -108,12 +108,12 @@ A team runs as many members as its `stages` list. The runner's CPU and memory, w
 - **On OpenRouter and Serverless**, `concurrency` counts the tasks with an open run of the profile, so a team counts once, however many agents it runs.
 - **Members on different profiles** take a seat of each profile, and each profile counts the task once.
 - **A member without a seat** waits for a later run, and the others work. Without a seat or a key for the merge agent, the team does not start: its leg stops, as a node's does.
-- **Keys.** Each agent gets its own key, or its own run on the pod's gateway, and its own budget reservation. They open in order, the merge agent first, each with a limit of what remains of the task's budget divided by the agents still to open ([budget](../budget/budget.md)). On a pod, each agent's run counts in the pod's split as a task's run does ([spend](../budget/spend.md#self-hosted-runs)).
+- **Keys.** Each agent gets its own key, or its own run on the pod's gateway, and its own budget reservation. They open in order, the merge agent first, each with a limit of what remains of the task's budget divided by the agents still to open ([budget](../budget/budget.md)). On a pod, each agent's run pays its own requests' processing, and the task's part of the pod's idle time is split among its agents' open runs ([splitting](../inference/pods.md#splitting)). The run comment gives each agent's figures in its section.
 - **Time.** `agent-minutes` is one deadline for every agent, counted from the first agent's start. Each member gets its notice, wrap-up and fix pass as a single agent does ([the agent](../runs/agent.md)).
 
 #### Calibrating a pod for a team
 
-A team's agents send their requests to one pod at once. The pod's [parallel requests](../settings/pod-engines.md#parallel-requests) still come from the tasks its profile serves, and each request keeps the whole context: Codeman divides neither among the agents. Requests beyond the parallel ones wait in the engine's queue.
+A team's agents send their requests to one pod at once. The pod's [parallel requests](../settings/pod-engines.md#parallel-requests) still come from the tasks its profile serves, and each request keeps the whole context: Codeman divides neither among the agents. Requests beyond the parallel ones wait in the gateway's queue, which costs nothing but time ([the queue](../inference/self-hosted.md#the-queue)): the run comment gives each agent's waiting time, to calibrate with.
 
 To serve the agents side by side, trade context for parallel requests in the profile's engine block. A GPU's K/V cache holds about the parallel requests times the context, beside the model ([Ollama's memory](../settings/ollama.md#memory), [vLLM's](../settings/vllm.md#memory)):
 

@@ -69,7 +69,7 @@ flowchart TD
 - **An explicit value wins** over the derived one.
 - **Both are pod settings.** The derived value is part of the pod settings like an explicit one, so a profile of 4 tasks and one of 3 never share a pod.
 - **They are the pod's capacity.** A pod takes a task only while it has room for its requests ([capacity](../glossary.md#capacity), [shared pods](../inference/pods.md#shared-pods)).
-- **More requests wait.** Requests beyond them, such as those of another repository's tasks on the same pod, wait in the engine's queue, without error.
+- **More requests wait.** Requests beyond them, such as those of another repository's tasks on the same pod, wait in the gateway's queue, without error, and cost nothing while they wait ([the queue](../inference/self-hosted.md#the-queue)).
 - **Older Ollama images derive nothing.** The images that cannot apply Ollama settings get no derived `num-parallel` ([Ollama's pod images](ollama.md#pod-images)).
 
 **Example.** A repository has four pod profiles:
