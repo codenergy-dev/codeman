@@ -1,4 +1,4 @@
-import type { Span } from "../gateway/usage.ts";
+import type { PodTime, Span } from "../gateway/usage.ts";
 import type { Log } from "../runtime/runtime.ts";
 
 /**
@@ -138,6 +138,11 @@ export interface RunUsage {
   pods?: PodEvent[] | undefined;
   /** A Serverless run's billed times, when its gateway reported them. */
   busy?: BusyTime | undefined;
+  /**
+   * A pod run's processing, idle and start costs, which add up to `cost`, and its requests'
+   * processing and waiting times, when its gateway reported them.
+   */
+  podTime?: PodTime | undefined;
 }
 
 /**

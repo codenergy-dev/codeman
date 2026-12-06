@@ -718,8 +718,13 @@ export class PodInference implements InferenceProvider {
           : Math.max(ended.cost, Math.min(ended.cost + credit, handle.limit ?? Infinity));
       const added = ended && cost !== undefined ? cost - ended.cost : 0;
       if (share) podCosts[handle.podId] = Number((share.taskCost + added).toFixed(6));
+      // The minutes added back are the pod's start, which the run waited for.
+      const podTime = ended?.podTime
+        ? { ...ended.podTime, start: ended.podTime.start + added }
+        : undefined;
       return {
         ...usage,
+        ...(podTime ? { podTime } : {}),
         cost: cost ?? estimatedShare(handle, now, log, billedStart),
         podCosts,
         podShared: true,

@@ -440,6 +440,12 @@ export class Ledger {
     })) {
       if (value !== undefined) figures[name] = value;
     }
+    // A pod run's parts, which add up to its cost (the plan to count a pod's cost by its requests).
+    if (usage.podTime) {
+      figures.processingCost = usage.podTime.processing;
+      figures.idleCost = usage.podTime.idle;
+      figures.startCost = usage.podTime.start;
+    }
     const podCost = usage.pod === undefined ? undefined : usage.podCosts?.[usage.pod];
     this.#update(run, {
       status: "closed",
@@ -823,6 +829,10 @@ export function ledgerRuns(documents: readonly StoredDocument[]): LedgerRun[] {
         carried: amount(fields.carried),
         pod: text(fields.pod),
         podCost: amount(fields.podCost),
+        // Runs closed before the split by requests have none.
+        processingCost: amount(fields.processingCost),
+        idleCost: amount(fields.idleCost),
+        startCost: amount(fields.startCost),
         start,
         // Runs opened before reservations expire as theirs would.
         expiresAt: date(fields.expiresAt) ?? new Date(start.getTime() + EARLY_RESERVATION_MS),
