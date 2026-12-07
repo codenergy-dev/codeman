@@ -357,7 +357,7 @@ An entry of `profiles`: a name, profile conditions, and the provider, model and 
 
 ### Profile condition
 
-A profile's `stages`, `tasks`, `min-tasks` or `max-tasks`, which decide when it applies. It is not an attribute condition. See [conditions](settings/profiles.md#conditions).
+A profile's `stages`, `tasks`, `min-tasks`, `max-tasks`, `min-stages` or `max-stages`, which decide when it applies. It is not an attribute condition. See [conditions](settings/profiles.md#conditions).
 
 ### Provider
 

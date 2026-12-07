@@ -36,12 +36,14 @@ import {
   statusMarker,
   type TaskRecord,
 } from "../record.ts";
+import { type UnservedAgent, unservedAgent } from "../rounds.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import type { Services } from "../services.ts";
 import {
   agentJobMinutes,
   INPUT_SETTINGS,
   MAX_JOB_MINUTES,
+  MAX_STAGES,
   mostTasks,
   type PartialSettings,
   parseSetting,
@@ -63,6 +65,7 @@ import {
 import {
   customStates,
   isWorkStage,
+  MERGE_AGENT_STAGE,
   routedStageOfState,
   type Stage,
   stageState,
@@ -182,6 +185,12 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       runtime.info(`The ${stage} stage's instructions: ${sourceText(instructions.source)}.`);
     }
     for (const warning of profileStageWarnings(
+      [inputs, fileSettings.value, shared.value],
+      pipeline.value,
+    )) {
+      runtime.warning(warning);
+    }
+    for (const warning of teamSizeWarnings(
       [inputs, fileSettings.value, shared.value],
       pipeline.value,
     )) {
@@ -440,6 +449,12 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     const team = node !== undefined && teamOf(flow, node) !== undefined;
     // The profile depends on the stage the agent works on, and on how many agents the run has.
     const agentStage: Stage | undefined = team ? undefined : node;
+    // A team that no settings serve at its count is blocked here, where it waits (decision 4 of
+    // the plan for profiles by team size).
+    const unserved =
+      team && node !== undefined
+        ? unservedAgent([settled.own, ...inherited], flow, node, record)
+        : undefined;
     const served = agentStage
       ? servedCounts([settled.own, ...inherited], agentStage)
       : { ok: true as const, value: [] };
@@ -459,6 +474,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       action,
       stage,
       agentStage,
+      unserved,
       leg: resume?.leg ?? then?.leg ?? [],
       trigger: resume?.trigger ?? then?.trigger,
       goesOn: team ? resume : then,
@@ -491,7 +507,8 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
   }
   // Recording answers and accepting workflows come first, take places of the run as before, and
   // are in no batch (choice 9 of the plan for profiles that pick the tasks).
-  const withoutAgent = ready.filter((work) => !work.agentStage).slice(0, cap);
+  const withoutAgent = ready.filter((work) => !work.agentStage && !work.unserved).slice(0, cap);
+  const unservedTeams = ready.filter((work) => work.unserved);
   const agentWork = ready.filter((work) => work.agentStage);
   const workOf = (number: number) => agentWork.find((work) => work.task.number === number);
 
@@ -811,14 +828,20 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
           trigger: work.trigger ?? record.trigger,
         }
       : undefined;
+    const unserved = work.unserved;
     runtime.warning(
-      `#${task.number} ${oneLine(task.title)}: no settings apply to the ${stage} stage at any count; blocked.`,
+      unserved
+        ? `#${task.number} ${oneLine(task.title)}: no settings apply to the ${unserved.team} team's ${unserved.stage === MERGE_AGENT_STAGE ? "merge agent" : `${unserved.stage} member`} with ${unserved.count} stages at once; blocked.`
+        : `#${task.number} ${oneLine(task.title)}: no settings apply to the ${stage} stage at any count; blocked.`,
     );
+    const message = unserved
+      ? t.noSettingsForTeam(unserved.team, unserved.stage, unserved.count)
+      : t.noSettingsForStage(stage);
     await repo.setState(task.number, task.labels, "blocked", custom);
     await repo.upsertComment(
       task.number,
       talk.status?.id ?? null,
-      panel(work, "blocked", `${t.noSettingsForStage(stage)} ${hint}`, "", updated),
+      panel(work, "blocked", `${message} ${hint}`, "", updated),
     );
   };
 
@@ -873,6 +896,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     const work = workOf(number);
     if (work) await block(work);
   }
+  for (const work of unservedTeams) await block(work);
   for (const waiting of board.waiting) {
     const work = workOf(waiting.number);
     if (work) await wait(work, waiting);
@@ -975,6 +999,8 @@ interface Work {
   stage: Stage | undefined;
   /** The stage its agent works on, its node; undefined for a run without an agent. */
   agentStage: Stage | undefined;
+  /** At a team's node: the first of its agents that no settings serve at the team's count. */
+  unserved: UnservedAgent | undefined;
   /** Its node and the nodes after it in its leg. */
   leg: Stage[];
   /** For answers to record or workflows to accept: where the task goes on after `settle`. */
@@ -1238,6 +1264,39 @@ export function profileStageWarnings(
     }
   }
   return [...new Set(warnings)];
+}
+
+/**
+ * The team agents that settings serve at some number of stages at once, but not at every number
+ * their team may run: a round runs from 1 member to all of them, with the merge agent. A task that
+ * reaches the team at such a number is blocked there (decision 4 of the plan for profiles by team
+ * size). An agent that no settings serve at any number is left out: its stage has no settings at
+ * all.
+ */
+export function teamSizeWarnings(
+  layers: readonly SettingsLayer[],
+  flow: Pick<Flow, "teams">,
+): string[] {
+  const warnings: string[] = [];
+  const served = (stage: Stage, count: number) => {
+    const counts = servedCounts(layers, stage, count);
+    if (!counts.ok) throw new Error(counts.error);
+    return counts.value.length > 0;
+  };
+  for (const [team, { members }] of Object.entries(flow.teams ?? {})) {
+    const sizes = members.map((_, index) => index + 2);
+    for (const stage of [MERGE_AGENT_STAGE as Stage, ...members]) {
+      const all = Array.from({ length: MAX_STAGES }, (_, index) => index + 1);
+      if (!all.some((count) => served(stage, count))) continue;
+      const gaps = sizes.filter((count) => !served(stage, count));
+      if (gaps.length === 0) continue;
+      const agent = stage === MERGE_AGENT_STAGE ? "merge agent" : `\`${stage}\` member`;
+      warnings.push(
+        `Team \`${team}\`: no settings serve its ${agent} when it runs ${gaps.join(" or ")} stages at once, its merge agent included (\`min-stages\`, \`max-stages\`): a task that reaches it so is blocked.`,
+      );
+    }
+  }
+  return warnings;
 }
 
 interface Conversation {

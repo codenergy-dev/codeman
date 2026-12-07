@@ -22286,6 +22286,7 @@ var DEFAULTS = {
   provider: "openrouter"
 };
 var MAX_TASKS = 10;
+var MAX_STAGES = 10;
 var LIMIT_BOUNDS = {
   "max-decisions": { min: 1, max: 10 },
   "max-options": { min: 2, max: 6 },
@@ -22484,7 +22485,14 @@ function renamedSetting(name2, value) {
       return void 0;
   }
 }
-var CONDITION_NAMES = ["stages", "tasks", "min-tasks", "max-tasks"];
+var CONDITION_NAMES = [
+  "stages",
+  "tasks",
+  "min-tasks",
+  "max-tasks",
+  "min-stages",
+  "max-stages"
+];
 function isConditionName(name2) {
   return CONDITION_NAMES.includes(name2);
 }
@@ -22570,7 +22578,7 @@ function setting(entry2, what) {
 function misplacedCondition(name2, what, value) {
   const count3 = value !== void 0 && /^[1-9][0-9]*$/.test(value) ? value : "N";
   if (name2 === "when") {
-    return what === "profile" ? "`when` is gone: write the profile's conditions (`stages`, `tasks`, `min-tasks`, `max-tasks`) directly in the profile, beside its `name`." : "`when` is gone, and conditions belong to profiles: write them in a profile, under `profiles`, beside its `name`. The top-level settings apply when no profile does.";
+    return what === "profile" ? "`when` is gone: write the profile's conditions (`stages`, `tasks`, `min-tasks`, `max-tasks`, `min-stages`, `max-stages`) directly in the profile, beside its `name`." : "`when` is gone, and conditions belong to profiles: write them in a profile, under `profiles`, beside its `name`. The top-level settings apply when no profile does.";
   }
   if (name2 === "parallel-tasks") {
     return what === "profile" ? `\`parallel-tasks\` is no longer a condition: write \`min-tasks: ${count3}\` for at least ${count3} tasks in the run, or \`tasks: ${count3}\` for exactly ${count3}.` : `\`parallel-tasks\` is no longer a setting: a run takes as many tasks as its profiles' \`tasks\`, \`min-tasks\` and \`max-tasks\` allow, and one at a time when none sets them. For up to ${count3} tasks at once, write \`max-tasks: ${count3}\` in a profile.`;
@@ -22647,6 +22655,14 @@ function profile(node) {
       error: "`min-tasks` must not be more than `max-tasks`."
     };
   }
+  const { "min-stages": fewest, "max-stages": most } = result3.conditions;
+  if (fewest !== void 0 && most !== void 0 && fewest > most) {
+    return {
+      ok: false,
+      line: node.line,
+      error: "`min-stages` must not be more than `max-stages`."
+    };
+  }
   return { ok: true, value: result3 };
 }
 function condition(entry2, name2) {
@@ -22665,6 +22681,16 @@ function condition(entry2, name2) {
     return { ok: true, value: stages };
   }
   const count3 = value.kind === "scalar" && value.text !== "" ? Number(value.text) : Number.NaN;
+  if (name2 === "min-stages" || name2 === "max-stages") {
+    if (!Number.isInteger(count3) || count3 < 1 || count3 > MAX_STAGES) {
+      return {
+        ok: false,
+        line,
+        error: `\`${name2}\` must be a whole number from 1 to ${MAX_STAGES}: the stages a node runs at once, 1 for a single stage, or a team's members and its merge agent.`
+      };
+    }
+    return { ok: true, value: count3 };
+  }
   if (!Number.isInteger(count3) || count3 < 1 || count3 > MAX_TASKS) {
     return {
       ok: false,
@@ -22752,9 +22778,11 @@ function resolveRun(layers, run3, chosen) {
   const served = !run3 ? { settings: top } : chosen ? candidates.find(({ profile: profile2 }) => profile2?.name === chosen.profile) : candidates[0];
   if (!served) {
     const what = chosen ? `${chosen.profile === void 0 ? "The top-level settings do" : `Profile \`${chosen.profile}\` does`} not apply` : "No settings apply";
+    const count3 = run3?.stageCount ?? 1;
+    const at = `with ${run3?.tasks} task(s)${count3 > 1 ? `, among ${count3} stages at once` : ""}`;
     return {
       ok: false,
-      error: chosen ? `${what} to the \`${run3?.stage}\` stage with ${run3?.tasks} task(s).` : `${what} to the \`${run3?.stage}\` stage with ${run3?.tasks} task(s): no profile does, and the top-level settings have no \`model\`.`
+      error: chosen ? `${what} to the \`${run3?.stage}\` stage ${at}.` : `${what} to the \`${run3?.stage}\` stage ${at}: no profile does, and the top-level settings have no \`model\`.`
     };
   }
   const base = served.settings;
@@ -22783,7 +22811,9 @@ function resolveRun(layers, run3, chosen) {
 }
 function applies(profile2, run3) {
   const { stages, tasks, "min-tasks": min, "max-tasks": max } = profile2.conditions;
-  return (!stages || stages.includes(run3.stage)) && (tasks === void 0 || run3.tasks === tasks) && (min === void 0 || run3.tasks >= min) && (max === void 0 || run3.tasks <= max);
+  const { "min-stages": fewest, "max-stages": most } = profile2.conditions;
+  const count3 = run3.stageCount ?? 1;
+  return (!stages || stages.includes(run3.stage)) && (tasks === void 0 || run3.tasks === tasks) && (min === void 0 || run3.tasks >= min) && (max === void 0 || run3.tasks <= max) && (fewest === void 0 || count3 >= fewest) && (most === void 0 || count3 <= most);
 }
 function tasksPerRun(layers) {
   const list4 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
@@ -22802,14 +22832,18 @@ function mostTasks(layers, profile2) {
   const { tasks, "max-tasks": max } = list4.find(({ name: name2 }) => name2 === profile2)?.conditions ?? {};
   return tasks ?? max ?? cap;
 }
-function servedCounts(layers, stage) {
+function servedCounts(layers, stage, stageCount = 1) {
   const resolved = resolveLayers(layers);
   if (!resolved.ok) return resolved;
   const places = new Map(resolved.value.profiled.map(({ profile: profile2 }, index2) => [profile2, index2]));
   const counts = [];
   for (let tasks = 1; tasks <= MAX_TASKS; tasks++) {
-    for (const served of servingRuns(resolved.value, { stage, tasks })) {
-      const run3 = resolveRun(layers, { stage, tasks }, { profile: served.profile?.name });
+    for (const served of servingRuns(resolved.value, { stage, tasks, stageCount })) {
+      const run3 = resolveRun(
+        layers,
+        { stage, tasks, stageCount },
+        { profile: served.profile?.name }
+      );
       if (!run3.ok) return run3;
       const { settings, profile: profile2 } = run3.value;
       const most = mostTasks(layers, profile2);
@@ -38453,6 +38487,7 @@ Tests: ${test ?? "(no report)"}`,
 
 ${errors.map((error4) => `- ${error4.replace(/\s+/g, " ")}`).join("\n")}`,
   noSettingsForStage: (stage) => `No settings apply to the ${name(stage)} stage: no profile serves it with any number of tasks, and the top-level settings have no \`model\`. Add the stage to a profile, or a top-level \`model\`, in \`.codeman/settings.yml\` or the organization's settings.`,
+  noSettingsForTeam: (team, stage, count3) => `No settings apply to the ${stage === "merge" ? "merge agent" : `${name(stage)} member`} of the \`${team}\` team, which runs ${count3} stages at once with its merge agent: no profile's \`stages\`, \`min-stages\` and \`max-stages\` hold for it, and the top-level settings have no \`model\`. Add a profile that serves it, or a top-level \`model\`, in \`.codeman/settings.yml\` or the organization's settings.`,
   noKey: "Codeman could not give this run access to its model (an OpenRouter key, or a GPU). See the run log.",
   missingCredentials: "Codeman could not give this run access to its model: the workflow does not pass the secret of a provider the run needs, its own or one whose billing counts in the organization's month.",
   taskBudgetSpent: (spent, budget, minimum) => `The task has spent ${spent} of its ${budget} budget, and a run needs at least ${minimum}. A maintainer can raise it with \`/codeman set task-budget <usd>\`, then comment \`/codeman continue\`.`,
@@ -38795,6 +38830,7 @@ Testes: ${test ?? "(sem relat\xF3rio)"}`,
 
 ${errors.map((error4) => `- ${error4.replace(/\s+/g, " ")}`).join("\n")}`,
   noSettingsForStage: (stage) => `Nenhuma configura\xE7\xE3o se aplica \xE0 ${OF_STAGE(stage)}: nenhum perfil a atende com qualquer n\xFAmero de tarefas, e as configura\xE7\xF5es de n\xEDvel superior n\xE3o t\xEAm \`model\`. Inclua a etapa num perfil, ou um \`model\` no n\xEDvel superior, em \`.codeman/settings.yml\` ou nas configura\xE7\xF5es da organiza\xE7\xE3o.`,
+  noSettingsForTeam: (team, stage, count3) => `Nenhuma configura\xE7\xE3o se aplica ${stage === "merge" ? "ao agente de merge" : `ao membro da ${OF_STAGE(stage)}`} do time \`${team}\`, que roda ${count3} etapas ao mesmo tempo com o agente de merge: em nenhum perfil \`stages\`, \`min-stages\` e \`max-stages\` valem para ele, e as configura\xE7\xF5es de n\xEDvel superior n\xE3o t\xEAm \`model\`. Inclua um perfil que o atenda, ou um \`model\` no n\xEDvel superior, em \`.codeman/settings.yml\` ou nas configura\xE7\xF5es da organiza\xE7\xE3o.`,
   noKey: "O Codeman n\xE3o conseguiu dar a esta rodada acesso ao modelo (uma chave do OpenRouter, ou uma GPU). Veja o log da rodada.",
   missingCredentials: "O Codeman n\xE3o conseguiu dar a esta rodada acesso ao modelo: o workflow n\xE3o passa o segredo de um provedor de que a rodada precisa, o dela ou um cuja cobran\xE7a conta no m\xEAs da organiza\xE7\xE3o.",
   taskBudgetSpent: (spent, budget, minimum) => `A tarefa gastou ${spent} do or\xE7amento de ${budget}, e uma rodada precisa de pelo menos ${minimum}. Um mantenedor pode aument\xE1-lo com \`/codeman set task-budget <usd>\` e depois comentar \`/codeman continue\`.`,
@@ -41554,6 +41590,42 @@ function admitMembers(number3, agents, seats) {
   });
 }
 
+// src/rounds.ts
+function roundMembers(flow, team, record, stages) {
+  const node = teamOf(flow, team);
+  if (!node) throw new Error(`${team} is not a team of the pipeline.`);
+  const left = [];
+  const asked = stages.split(/\s+/).filter((stage) => stage !== "");
+  const candidates = node.dynamic && asked.length > 0 ? node.members.filter((stage) => asked.includes(stage)) : node.members;
+  const route = routeOf(record);
+  const chosen = route ? new Set(route.stages.map((one) => one.stage)) : void 0;
+  const round2 = record?.nodes?.[team]?.members ?? {};
+  const members = candidates.filter((stage) => {
+    if (chosen && isRouted(flow, stage) && !chosen.has(stage)) {
+      left.push({ stage, why: "the route did not choose it" });
+      return false;
+    }
+    const status2 = round2[stage];
+    if (status2 === "done" || status2 === "skipped") {
+      left.push({ stage, why: `it ended ${status2} in the team's current round` });
+      return false;
+    }
+    return true;
+  });
+  return { members, left };
+}
+function unservedAgent(layers, flow, team, record) {
+  const { members } = roundMembers(flow, team, record, "");
+  if (members.length === 0) return void 0;
+  const count3 = members.length + 1;
+  for (const stage of [MERGE_AGENT_STAGE, ...members]) {
+    const served = servedCounts(layers, stage, count3);
+    if (!served.ok) throw new Error(served.error);
+    if (served.value.length === 0) return { team, stage, count: count3 };
+  }
+  return void 0;
+}
+
 // src/runtime/overlay.ts
 var OverlayRuntime = class {
   #base;
@@ -42056,6 +42128,12 @@ async function selectTasks(services, written) {
     )) {
       runtime2.warning(warning2);
     }
+    for (const warning2 of teamSizeWarnings(
+      [inputs, fileSettings.value, shared.value],
+      pipeline.value
+    )) {
+      runtime2.warning(warning2);
+    }
   }
   const tasks = (await repo.listOptedIn()).map(toTask).filter((task) => task.kind === "issue");
   runtime2.info(`Found ${tasks.length} open issue(s) labeled "codeman".`);
@@ -42246,6 +42324,7 @@ async function selectTasks(services, written) {
     const settled = resolveOwn(taskSettings(maintainerComments, description.commands));
     const team = node !== void 0 && teamOf(flow, node) !== void 0;
     const agentStage = team ? void 0 : node;
+    const unserved = team && node !== void 0 ? unservedAgent([settled.own, ...inherited], flow, node, record) : void 0;
     const served = agentStage ? servedCounts([settled.own, ...inherited], agentStage) : { ok: true, value: [] };
     if (!served.ok) throw new Error(served.error);
     return {
@@ -42263,6 +42342,7 @@ async function selectTasks(services, written) {
       action,
       stage,
       agentStage,
+      unserved,
       leg: resume?.leg ?? then?.leg ?? [],
       trigger: resume?.trigger ?? then?.trigger,
       goesOn: team ? resume : then,
@@ -42290,7 +42370,8 @@ async function selectTasks(services, written) {
   for (const choice of chooseTasks(candidates, candidates.length)) {
     ready.push(await describe(choice));
   }
-  const withoutAgent = ready.filter((work) => !work.agentStage).slice(0, cap);
+  const withoutAgent = ready.filter((work) => !work.agentStage && !work.unserved).slice(0, cap);
+  const unservedTeams = ready.filter((work) => work.unserved);
   const agentWork = ready.filter((work) => work.agentStage);
   const workOf = (number3) => agentWork.find((work) => work.task.number === number3);
   const store = services.store();
@@ -42547,14 +42628,16 @@ async function selectTasks(services, written) {
       next: work.leg,
       trigger: work.trigger ?? record.trigger
     } : void 0;
+    const unserved = work.unserved;
     runtime2.warning(
-      `#${task.number} ${oneLine(task.title)}: no settings apply to the ${stage} stage at any count; blocked.`
+      unserved ? `#${task.number} ${oneLine(task.title)}: no settings apply to the ${unserved.team} team's ${unserved.stage === MERGE_AGENT_STAGE ? "merge agent" : `${unserved.stage} member`} with ${unserved.count} stages at once; blocked.` : `#${task.number} ${oneLine(task.title)}: no settings apply to the ${stage} stage at any count; blocked.`
     );
+    const message = unserved ? t.noSettingsForTeam(unserved.team, unserved.stage, unserved.count) : t.noSettingsForStage(stage);
     await repo.setState(task.number, task.labels, "blocked", custom);
     await repo.upsertComment(
       task.number,
       talk.status?.id ?? null,
-      panel(work, "blocked", `${t.noSettingsForStage(stage)} ${hint}`, "", updated)
+      panel(work, "blocked", `${message} ${hint}`, "", updated)
     );
   };
   const wait = async (work, waiting) => {
@@ -42593,6 +42676,7 @@ async function selectTasks(services, written) {
     const work = workOf(number3);
     if (work) await block2(work);
   }
+  for (const work of unservedTeams) await block2(work);
   for (const waiting of board.waiting) {
     const work = workOf(waiting.number);
     if (work) await wait(work, waiting);
@@ -42799,6 +42883,28 @@ function profileStageWarnings(layers, flow) {
     }
   }
   return [...new Set(warnings)];
+}
+function teamSizeWarnings(layers, flow) {
+  const warnings = [];
+  const served = (stage, count3) => {
+    const counts = servedCounts(layers, stage, count3);
+    if (!counts.ok) throw new Error(counts.error);
+    return counts.value.length > 0;
+  };
+  for (const [team, { members }] of Object.entries(flow.teams ?? {})) {
+    const sizes = members.map((_, index2) => index2 + 2);
+    for (const stage of [MERGE_AGENT_STAGE, ...members]) {
+      const all = Array.from({ length: MAX_STAGES }, (_, index2) => index2 + 1);
+      if (!all.some((count3) => served(stage, count3))) continue;
+      const gaps = sizes.filter((count3) => !served(stage, count3));
+      if (gaps.length === 0) continue;
+      const agent2 = stage === MERGE_AGENT_STAGE ? "merge agent" : `\`${stage}\` member`;
+      warnings.push(
+        `Team \`${team}\`: no settings serve its ${agent2} when it runs ${gaps.join(" or ")} stages at once, its merge agent included (\`min-stages\`, \`max-stages\`): a task that reaches it so is blocked.`
+      );
+    }
+  }
+  return warnings;
 }
 function startMessage(t, task) {
   if (task.action === "route") return t.startRoute;
@@ -43010,12 +43116,16 @@ function parseEntry(text2) {
     RUN_FIELDS.flatMap((name2) => typeof value[name2] === "string" ? [[name2, value[name2]]] : [])
   );
 }
-function runFields(context3, run3, started) {
+function runFields(context3, run3, started, stageCount = 1) {
   const admission = context3.admission;
   const layers = admission ? [admission.own, ...admission.inherited] : [];
   const resolved = admission ? resolveRun(
     layers,
-    { stage: context3.stage ?? context3.action, tasks: started?.size ?? 1 },
+    {
+      stage: context3.stage ?? context3.action,
+      tasks: started?.size ?? 1,
+      stageCount
+    },
     {
       profile: started?.profile
     }
@@ -43219,29 +43329,6 @@ function readTeamPlan(runtime2, number3) {
   }
   return plan;
 }
-function roundMembers(flow, team, record, stages) {
-  const node = teamOf(flow, team);
-  if (!node) throw new Error(`${team} is not a team of the pipeline.`);
-  const left = [];
-  const asked = stages.split(/\s+/).filter((stage) => stage !== "");
-  const candidates = node.dynamic && asked.length > 0 ? node.members.filter((stage) => asked.includes(stage)) : node.members;
-  const route = routeOf(record);
-  const chosen = route ? new Set(route.stages.map((one) => one.stage)) : void 0;
-  const round2 = record?.nodes?.[team]?.members ?? {};
-  const members = candidates.filter((stage) => {
-    if (chosen && isRouted(flow, stage) && !chosen.has(stage)) {
-      left.push({ stage, why: "the route did not choose it" });
-      return false;
-    }
-    const status2 = round2[stage];
-    if (status2 === "done" || status2 === "skipped") {
-      left.push({ stage, why: `it ended ${status2} in the team's current round` });
-      return false;
-    }
-    return true;
-  });
-  return { members, left };
-}
 async function teamStart(services) {
   const { runtime: runtime2 } = services;
   const number3 = positiveNumber(runtime2, "task");
@@ -43283,12 +43370,19 @@ async function teamStart(services) {
     async () => {
       admitted = await admitTeam(services, base, number3, roles, now);
       const [merge5, ...members] = admitted;
+      if (admitted.some((one) => one.offers.length === 0)) return false;
       return !!merge5?.admission.admitted && members.some((one) => one.admission.admitted);
     }
   );
   runtime2.output("works", String(decision.works));
   if (!decision.works) {
-    const stopped2 = admitted.find((one) => one.stage === MERGE_AGENT_STAGE && !one.admission.admitted) ?? admitted.find((one) => !one.admission.admitted);
+    const unserved = admitted.find((one) => one.offers.length === 0);
+    if (unserved) {
+      runtime2.info(
+        `${line}'s ${unserved.stage === MERGE_AGENT_STAGE ? "merge agent" : `${unserved.stage} member`} has no settings that serve it with ${roles.length} stages at once (\`stages\`, \`min-stages\`, \`max-stages\`); the next run blocks the task.`
+      );
+    }
+    const stopped2 = unserved ?? admitted.find((one) => one.stage === MERGE_AGENT_STAGE && !one.admission.admitted) ?? admitted.find((one) => !one.admission.admitted);
     if (stopped2) {
       await stopLeg(
         services,
@@ -43332,7 +43426,7 @@ async function teamStart(services) {
     }
     const resolved = resolveRun(
       layers,
-      { stage, tasks: one.started.size },
+      { stage, tasks: one.started.size, stageCount: roles.length },
       {
         profile: one.started.profile
       }
@@ -43360,7 +43454,7 @@ async function teamStart(services) {
       settings,
       profile: resolved.value.profile,
       model: settings.model,
-      fields: runFields(agentContext2, run3, one.started)
+      fields: runFields(agentContext2, run3, one.started, roles.length)
     });
     ledger.pick(run3, {
       action: "implement",
@@ -43395,7 +43489,7 @@ async function admitTeam(services, base, number3, roles, now) {
   const admission = base.admission;
   if (!admission) throw new Error("The task's context lacks what a team admits itself with.");
   const agents = roles.map(({ stage }) => {
-    const served = servedCounts([admission.own, ...admission.inherited], stage);
+    const served = servedCounts([admission.own, ...admission.inherited], stage, roles.length);
     if (!served.ok) throw new Error(served.error);
     return { stage, offers: served.value };
   });

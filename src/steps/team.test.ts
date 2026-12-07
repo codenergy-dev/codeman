@@ -10,6 +10,7 @@ import type { InferenceChoice } from "../inference/index.ts";
 import type { IntegrationCommit } from "../integration.ts";
 import { readPipeline } from "../pipeline.ts";
 import { decodeStatus, type TaskRecord } from "../record.ts";
+import { roundMembers, unservedAgent } from "../rounds.ts";
 import { parseSettings, servedCounts } from "../settings.ts";
 import { MemoryStore } from "../store/memory.ts";
 import { FakeInference } from "../testing/fake-inference.ts";
@@ -20,7 +21,7 @@ import { readTask } from "./common.ts";
 import { release } from "./keys.ts";
 import { select } from "./select.ts";
 import { start } from "./start.ts";
-import { roundMembers, teamCloseKey, teamOpenKey, teamRelease, teamStart } from "./team.ts";
+import { teamCloseKey, teamOpenKey, teamRelease, teamStart } from "./team.ts";
 import type { TeamResult } from "./team-agent.ts";
 
 /**
@@ -681,6 +682,135 @@ test("members on two profiles: each profile counts the task once", async () => {
   );
 });
 
+/** Each agent's profile, as `team-start` admitted it. */
+function agentProfiles(started: FakeRuntime): [string, string | undefined][] {
+  const agents = JSON.parse(started.outputs.agents ?? "[]") as {
+    stage: string;
+    inference: string;
+  }[];
+  return agents.map((agent) => [
+    agent.stage,
+    (JSON.parse(agent.inference) as InferenceChoice).profile,
+  ]);
+}
+
+/** A profile for each size of node: single stages and small teams, and larger teams. */
+const BY_SIZE = [
+  "profiles:",
+  "  - name: small-gpu",
+  "    max-stages: 3",
+  "    model: a/b",
+  "  - name: big-gpu",
+  "    min-stages: 4",
+  "    model: c/d",
+].join("\n");
+
+const allDone = {
+  merge: { output: { status: "done", summary: "Integrated." } },
+  design: { output: { status: "done", summary: "Drew it.", commitMessage: "Draw it" } },
+  code: { output: { status: "done", summary: "Built it.", commitMessage: "Build it" } },
+  test: { output: { status: "done", summary: "Tested it.", commitMessage: "Test it" } },
+};
+
+test("a team's size picks its profile: 2 members and the merge agent on one, 3 on another", async () => {
+  // The route chooses 2 of the team's 3 members: 3 stages at once.
+  const small = new FakePlatform({
+    ".codeman/settings.yml": `${BY_SIZE}\n`,
+    ...teamPipeline("design code test"),
+  });
+  const two = await atTheTeam(small, "58", undefined, ["design", "code"], ["web"]);
+  const { test: _test, ...twoDone } = allDone;
+  const smallTeam = await two.run.team((base) => teamResult(base, twoDone, []));
+  assert.match(
+    smallTeam.started.logged("info").join("\n"),
+    /test member rests: the route did not choose it/,
+  );
+  assert.deepEqual(agentProfiles(smallTeam.started), [
+    ["merge", "small-gpu"],
+    ["design", "small-gpu"],
+    ["code", "small-gpu"],
+  ]);
+  // The route chooses all 3: 4 stages at once.
+  const big = new FakePlatform({
+    ".codeman/settings.yml": `${BY_SIZE}\n`,
+    ...teamPipeline("design code test"),
+  });
+  const three = await atTheTeam(big, "59", undefined, ["design", "code", "test"], ["web"]);
+  const bigTeam = await three.run.team((base) => teamResult(base, allDone, []));
+  assert.deepEqual(agentProfiles(bigTeam.started), [
+    ["merge", "big-gpu"],
+    ["design", "big-gpu"],
+    ["code", "big-gpu"],
+    ["test", "big-gpu"],
+  ]);
+  assert.match(
+    bigTeam.started.logged("info").join("\n"),
+    /#1's build team's test member is admitted on profile `big-gpu`, with model c\/d\./,
+  );
+});
+
+test("a merge agent served by another profile still counts among the team's stages", async () => {
+  const settings = [
+    "profiles:",
+    "  - name: merger",
+    "    stages: [merge]",
+    "    model: e/f",
+    "  - name: small-gpu",
+    "    max-stages: 3",
+    "    model: a/b",
+    "  - name: big-gpu",
+    "    min-stages: 4",
+    "    model: c/d",
+  ].join("\n");
+  const platform = new FakePlatform({
+    ".codeman/settings.yml": `${settings}\n`,
+    ...teamPipeline("design code test"),
+  });
+  const { run } = await atTheTeam(platform, "60", undefined, ["design", "code", "test"], ["web"]);
+  const team = await run.team((base) => teamResult(base, allDone, []));
+  assert.deepEqual(agentProfiles(team.started), [
+    ["merge", "merger"],
+    ["design", "big-gpu"],
+    ["code", "big-gpu"],
+    ["test", "big-gpu"],
+  ]);
+});
+
+test("a team that no settings serve at its size stops, and the next run blocks the task", async () => {
+  const settings = ["profiles:", "  - name: small-gpu", "    max-stages: 3", "    model: a/b"];
+  const platform = new FakePlatform({
+    ".codeman/settings.yml": `${settings.join("\n")}\n`,
+    ...teamPipeline("design code test"),
+  });
+  const { issue, run } = await atTheTeam(
+    platform,
+    "61",
+    undefined,
+    ["design", "code", "test"],
+    ["web"],
+  );
+  const team = await run.team((base) => teamResult(base, allDone, []));
+  assert.equal(team.started.outputs.works, "false", "the team does not start");
+  assert.equal(team.started.outputs.chain, "true", "the next run starts");
+  assert.match(
+    team.started.logged("info").join("\n"),
+    /#1's build team's merge agent has no settings that serve it with 4 stages at once/,
+  );
+  const next = new Run(platform, "62");
+  const selected = await next.select();
+  assert.deepEqual(JSON.parse(selected.outputs.tasks ?? "[]"), [], "nothing starts");
+  assert.ok(stateLabels(platform, issue).includes("codeman:blocked"));
+  const panel = platform.botComments(issue).find((body) => body.includes("codeman:status")) ?? "";
+  assert.match(
+    panel,
+    /No settings apply to the merge agent of the `build` team, which runs 4 stages at once with its merge agent/,
+  );
+  assert.match(
+    selected.logged("warning").join("\n"),
+    /no settings apply to the build team's merge agent with 4 stages at once; blocked\./,
+  );
+});
+
 test("a member asking for decisions waits for the answers while the other's work is kept", async () => {
   const platform = new FakePlatform({
     ".codeman/settings.yml": TEAM_SETTINGS,
@@ -730,6 +860,21 @@ test("a member asking for decisions waits for the answers while the other's work
   // The next round runs the design member alone: the code member is done in it.
   const flow = readTask(new FakeRuntime({ inputs: { workdir, task: "1" } })).flow;
   assert.deepEqual(roundMembers(flow, "build", asked, "").members, ["design"]);
+  // So it runs 2 stages at once, the merge agent's included: a profile for teams of 3 or more
+  // serves neither.
+  const sized = (text: string) => {
+    const file = parseSettings(text);
+    assert.ok(file.ok, file.ok ? "" : file.error);
+    return [{}, {}, file.ok ? file.value : {}];
+  };
+  const upToTwo = sized("profiles:\n  - name: small\n    max-stages: 2\n    model: a/b");
+  assert.equal(unservedAgent(upToTwo, flow, "build", asked), undefined);
+  const threeOrMore = sized("profiles:\n  - name: big\n    min-stages: 3\n    model: a/b");
+  assert.deepEqual(unservedAgent(threeOrMore, flow, "build", asked), {
+    team: "build",
+    stage: "merge",
+    count: 2,
+  });
 });
 
 test("a conflict the merge agent resolved lands as a merge commit with both parents", async () => {

@@ -504,6 +504,29 @@ test("conditions sit at the profile's first level, and hold for the run's count"
     STAGES.every((stage) => holds(always, stage, 7)),
     "every stage, any count",
   );
+  // The stages a node runs at once: 1 for a single stage, the default; a team's members and its
+  // merge agent (decisions 1 and 3 of the plan for profiles by team size).
+  const atOnce = (found: ReturnType<typeof profile>, stage: Stage, stageCount?: number) =>
+    applies(found, { stage, tasks: 1, ...(stageCount === undefined ? {} : { stageCount }) });
+  const small = profile("    max-stages: 3");
+  assert.deepEqual(small.conditions, { "max-stages": 3 });
+  assert.deepEqual(
+    [undefined, 1, 3, 4].map((count) => atOnce(small, "code", count)),
+    [true, true, true, false],
+    "a single stage counts 1",
+  );
+  const big = profile("    stages: [merge, code]", "    min-stages: 4", "    max-tasks: 2");
+  assert.deepEqual(
+    [1, 3, 4, 10].map((count) => atOnce(big, "merge", count)),
+    [false, false, true, true],
+  );
+  assert.equal(atOnce(big, "test", 4), false, "another stage");
+  assert.equal(applies(big, { stage: "code", tasks: 3, stageCount: 4 }), false, "both counts");
+  const exactly = profile("    min-stages: 3", "    max-stages: 3");
+  assert.deepEqual(
+    [2, 3, 4].map((count) => atOnce(exactly, "design", count)),
+    [false, true, false],
+  );
 });
 
 test("the counts at which a stage is served, and by what", () => {
@@ -539,6 +562,31 @@ test("the counts at which a stage is served, and by what", () => {
   assert.notEqual(one?.key, four?.key);
   assert.match(one?.key ?? "", /^[0-9a-f]{16}$/);
   assert.deepEqual(servedCounts(pods, "plan"), { ok: true, value: [] }, "nothing serves it");
+  // At a team's count: the profiles whose `min-stages` and `max-stages` hold for it.
+  const sizes = layers([
+    "profiles:",
+    "  - name: small-gpu",
+    "    max-stages: 3",
+    "    model: a/b",
+    "  - name: big-gpu",
+    "    min-stages: 4",
+    "    model: a/b",
+  ]);
+  const by = (count?: number) => {
+    const found = servedCounts(sizes, "code", count);
+    assert.ok(found.ok);
+    return [...new Set(found.ok ? found.value.map((one) => one.profile) : [])];
+  };
+  assert.deepEqual(by(), ["small-gpu"], "a single stage");
+  assert.deepEqual(by(3), ["small-gpu"], "2 members and the merge agent");
+  assert.deepEqual(by(4), ["big-gpu"], "3 members and the merge agent");
+  const smallOnly = layers([
+    "profiles:",
+    "  - name: small-gpu",
+    "    max-stages: 3",
+    "    model: a/b",
+  ]);
+  assert.deepEqual(servedCounts(smallOnly, "merge", 4), { ok: true, value: [] }, "too large");
   // A top level with a model serves every count, after the profiles that do: their fallback.
   const top = layers(["model: e/f", "profiles:", "  - name: four", "    tasks: 4"]);
   const served = servedCounts(top, "plan");
@@ -813,19 +861,26 @@ test("an old name stops the run with an error that gives the new one", () => {
       "model: a/b\nwhen:\n  stages: [plan]",
       "line 2: `when` is gone, and conditions belong to profiles: write them in a profile, under `profiles`, beside its `name`. The top-level settings apply when no profile does.",
     ],
-    ...(["stages: [plan]", "tasks: 2", "min-tasks: 2", "max-tasks: 2"] as const).map(
-      (text): [string, string] => [
-        `model: a/b\n${text}`,
-        `line 2: \`${text.split(":")[0]}\` is a profile's condition: write it in a profile, under \`profiles\`. The top-level settings apply when no profile does.`,
-      ],
-    ),
+    ...(
+      [
+        "stages: [plan]",
+        "tasks: 2",
+        "min-tasks: 2",
+        "max-tasks: 2",
+        "min-stages: 2",
+        "max-stages: 3",
+      ] as const
+    ).map((text): [string, string] => [
+      `model: a/b\n${text}`,
+      `line 2: \`${text.split(":")[0]}\` is a profile's condition: write it in a profile, under \`profiles\`. The top-level settings apply when no profile does.`,
+    ]),
     [
       "model: a/b\nparallel-tasks: 3",
       "line 2: `parallel-tasks` is no longer a setting: a run takes as many tasks as its profiles' `tasks`, `min-tasks` and `max-tasks` allow, and one at a time when none sets them. For up to 3 tasks at once, write `max-tasks: 3` in a profile.",
     ],
     [
       "profiles:\n  - name: a\n    when:\n      stages: [plan]",
-      "line 3: `when` is gone: write the profile's conditions (`stages`, `tasks`, `min-tasks`, `max-tasks`) directly in the profile, beside its `name`.",
+      "line 3: `when` is gone: write the profile's conditions (`stages`, `tasks`, `min-tasks`, `max-tasks`, `min-stages`, `max-stages`) directly in the profile, beside its `name`.",
     ],
     [
       "profiles:\n  - name: a\n    when: plan",
@@ -951,6 +1006,16 @@ test("rejects malformed profiles, naming the line", () => {
     [
       "profiles:\n  - name: a\n    min-tasks: 4\n    max-tasks: 3",
       "line 2: `min-tasks` must not be more than `max-tasks`.",
+    ],
+    [
+      "profiles:\n  - name: a\n    min-stages: 0",
+      "line 3: `min-stages` must be a whole number from 1 to 10: the stages a node runs at once, 1 for a single stage, or a team's members and its merge agent.",
+    ],
+    ["profiles:\n  - name: a\n    max-stages: 11", "line 3: `max-stages` must be a whole number"],
+    ["profiles:\n  - name: a\n    max-stages: two", "line 3: `max-stages` must be a whole number"],
+    [
+      "profiles:\n  - name: a\n    min-stages: 4\n    max-stages: 3",
+      "line 2: `min-stages` must not be more than `max-stages`.",
     ],
     ["profiles:\n  - name: a\n    labels: [x]", "line 3: unknown setting `labels`."],
     ["profiles: [a, b]", "line 1: `profiles` must be a list of profiles"],

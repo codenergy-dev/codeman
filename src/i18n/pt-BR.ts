@@ -258,6 +258,8 @@ export const ptBR: Messages = {
 
   noSettingsForStage: (stage) =>
     `Nenhuma configuração se aplica à ${OF_STAGE(stage)}: nenhum perfil a atende com qualquer número de tarefas, e as configurações de nível superior não têm \`model\`. Inclua a etapa num perfil, ou um \`model\` no nível superior, em \`.codeman/settings.yml\` ou nas configurações da organização.`,
+  noSettingsForTeam: (team, stage, count) =>
+    `Nenhuma configuração se aplica ${stage === "merge" ? "ao agente de merge" : `ao membro da ${OF_STAGE(stage)}`} do time \`${team}\`, que roda ${count} etapas ao mesmo tempo com o agente de merge: em nenhum perfil \`stages\`, \`min-stages\` e \`max-stages\` valem para ele, e as configurações de nível superior não têm \`model\`. Inclua um perfil que o atenda, ou um \`model\` no nível superior, em \`.codeman/settings.yml\` ou nas configurações da organização.`,
 
   noKey:
     "O Codeman não conseguiu dar a esta rodada acesso ao modelo (uma chave do OpenRouter, ou uma GPU). Veja o log da rodada.",

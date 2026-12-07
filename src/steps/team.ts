@@ -5,8 +5,8 @@ import type { Offer } from "../batches.ts";
 import { reservationMs } from "../budget.ts";
 import { decideNode } from "../claims.ts";
 import { leaseHolder } from "../inference/selfhosted.ts";
-import { isRouted, teamOf, whenHolds } from "../pipeline.ts";
-import { routeOf, type TaskRecord } from "../record.ts";
+import { teamOf, whenHolds } from "../pipeline.ts";
+import { roundMembers } from "../rounds.ts";
 import { OverlayRuntime } from "../runtime/overlay.ts";
 import { type Services, servicesFor } from "../services.ts";
 import { MAX_JOB_MINUTES, resolveRun, type Settings, servedCounts } from "../settings.ts";
@@ -64,41 +64,6 @@ export function readTeamPlan(runtime: Services["runtime"], number: number): Team
   return plan;
 }
 
-/** The members of a team that work in this round, and why the others do not. */
-export function roundMembers(
-  flow: TaskContext["flow"],
-  team: string,
-  record: TaskRecord | undefined,
-  stages: string,
-): { members: Stage[]; left: { stage: Stage; why: string }[] } {
-  const node = teamOf(flow, team);
-  if (!node) throw new Error(`${team} is not a team of the pipeline.`);
-  const left: { stage: Stage; why: string }[] = [];
-  const asked = stages.split(/\s+/).filter((stage) => stage !== "");
-  // A dynamic team works on the stages its `stages` gives, of those it may run; on the route's
-  // choice alone when the route did not work in this run, and its `stages` is empty.
-  const candidates =
-    node.dynamic && asked.length > 0
-      ? node.members.filter((stage) => asked.includes(stage))
-      : node.members;
-  const route = routeOf(record);
-  const chosen = route ? new Set(route.stages.map((one) => one.stage)) : undefined;
-  const round = record?.nodes?.[team]?.members ?? {};
-  const members = candidates.filter((stage) => {
-    if (chosen && isRouted(flow, stage) && !chosen.has(stage)) {
-      left.push({ stage, why: "the route did not choose it" });
-      return false;
-    }
-    const status = round[stage];
-    if (status === "done" || status === "skipped") {
-      left.push({ stage, why: `it ended ${status} in the team's current round` });
-      return false;
-    }
-    return true;
-  });
-  return { members, left };
-}
-
 /**
  * The team node's first job: as a single node's `start`, in a transaction on the task's claim,
  * it decides whether the team works in this run. The merge agent is admitted first, then each
@@ -150,12 +115,23 @@ export async function teamStart(services: Services): Promise<void> {
     async () => {
       admitted = await admitTeam(services, base, number, roles, now);
       const [merge, ...members] = admitted;
+      // An agent that no settings serve at the team's count never gets a seat: the team does not
+      // start, and the next run's select blocks the task (decision 4 of the plan for profiles by
+      // team size).
+      if (admitted.some((one) => one.offers.length === 0)) return false;
       return !!merge?.admission.admitted && members.some((one) => one.admission.admitted);
     },
   );
   runtime.output("works", String(decision.works));
   if (!decision.works) {
+    const unserved = admitted.find((one) => one.offers.length === 0);
+    if (unserved) {
+      runtime.info(
+        `${line}'s ${unserved.stage === MERGE_AGENT_STAGE ? "merge agent" : `${unserved.stage} member`} has no settings that serve it with ${roles.length} stages at once (\`stages\`, \`min-stages\`, \`max-stages\`); the next run blocks the task.`,
+      );
+    }
     const stopped =
+      unserved ??
       admitted.find((one) => one.stage === MERGE_AGENT_STAGE && !one.admission.admitted) ??
       admitted.find((one) => !one.admission.admitted);
     if (stopped) {
@@ -205,7 +181,7 @@ export async function teamStart(services: Services): Promise<void> {
     }
     const resolved = resolveRun(
       layers,
-      { stage, tasks: one.started.size },
+      { stage, tasks: one.started.size, stageCount: roles.length },
       {
         profile: one.started.profile,
       },
@@ -233,7 +209,7 @@ export async function teamStart(services: Services): Promise<void> {
       settings,
       profile: resolved.value.profile,
       model: settings.model,
-      fields: runFields(agentContext, run, one.started),
+      fields: runFields(agentContext, run, one.started, roles.length),
     });
     ledger.pick(run, {
       action: "implement",
@@ -267,7 +243,11 @@ export async function teamStart(services: Services): Promise<void> {
   );
 }
 
-/** Admits the merge agent, then each member, each with its stage's offers, sharing the seats. */
+/**
+ * Admits the merge agent, then each member, each with its stage's offers, sharing the seats. Every
+ * agent's offers are at the team's count: its agents in this run, the merge agent included
+ * (decisions 1 and 3 of the plan for profiles by team size).
+ */
 async function admitTeam(
   services: Services,
   base: TaskContext,
@@ -278,7 +258,7 @@ async function admitTeam(
   const admission = base.admission;
   if (!admission) throw new Error("The task's context lacks what a team admits itself with.");
   const agents = roles.map(({ stage }) => {
-    const served = servedCounts([admission.own, ...admission.inherited], stage);
+    const served = servedCounts([admission.own, ...admission.inherited], stage, roles.length);
     if (!served.ok) throw new Error(served.error);
     return { stage, offers: served.value as Offer[] };
   });
