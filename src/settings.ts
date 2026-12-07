@@ -170,6 +170,13 @@ export const DEFAULTS: Omit<Settings, "model"> = {
 export const MAX_TASKS = 10;
 
 /**
+ * The most a profile's `min-stages` and `max-stages` name: the stages a node runs at once, 1 for a
+ * single stage, a team's members and its merge agent (decision 1 of the plan for profiles by team
+ * size).
+ */
+export const MAX_STAGES = 10;
+
+/**
  * Bounds of some settings. The output limits keep what the agent writes within a comment of
  * 65,536 characters, GitHub's limit.
  */
@@ -474,7 +481,14 @@ export function renamedSetting(name: string, value?: string): string | undefined
 }
 
 /** A profile's conditions, written at its first level beside its `name`. */
-export const CONDITION_NAMES = ["stages", "tasks", "min-tasks", "max-tasks"] as const;
+export const CONDITION_NAMES = [
+  "stages",
+  "tasks",
+  "min-tasks",
+  "max-tasks",
+  "min-stages",
+  "max-stages",
+] as const;
 
 export type ConditionName = (typeof CONDITION_NAMES)[number];
 
@@ -492,6 +506,10 @@ export interface Conditions {
   "min-tasks"?: number | undefined;
   /** The run's batch has at most this many tasks. */
   "max-tasks"?: number | undefined;
+  /** The run's node runs at least this many stages at once: a team's members and merge agent. */
+  "min-stages"?: number | undefined;
+  /** The run's node runs at most this many stages at once. */
+  "max-stages"?: number | undefined;
 }
 
 /**
@@ -656,7 +674,7 @@ function misplacedCondition(
   const count = value !== undefined && /^[1-9][0-9]*$/.test(value) ? value : "N";
   if (name === "when") {
     return what === "profile"
-      ? "`when` is gone: write the profile's conditions (`stages`, `tasks`, `min-tasks`, `max-tasks`) directly in the profile, beside its `name`."
+      ? "`when` is gone: write the profile's conditions (`stages`, `tasks`, `min-tasks`, `max-tasks`, `min-stages`, `max-stages`) directly in the profile, beside its `name`."
       : "`when` is gone, and conditions belong to profiles: write them in a profile, under `profiles`, beside its `name`. The top-level settings apply when no profile does.";
   }
   if (name === "parallel-tasks") {
@@ -741,6 +759,14 @@ function profile(node: YamlNode): Read<Profile> {
       error: "`min-tasks` must not be more than `max-tasks`.",
     };
   }
+  const { "min-stages": fewest, "max-stages": most } = result.conditions;
+  if (fewest !== undefined && most !== undefined && fewest > most) {
+    return {
+      ok: false,
+      line: node.line,
+      error: "`min-stages` must not be more than `max-stages`.",
+    };
+  }
   return { ok: true, value: result };
 }
 
@@ -761,6 +787,16 @@ function condition(entry: YamlEntry, name: ConditionName): Read<Stage[] | number
     return { ok: true, value: stages as Stage[] };
   }
   const count = value.kind === "scalar" && value.text !== "" ? Number(value.text) : Number.NaN;
+  if (name === "min-stages" || name === "max-stages") {
+    if (!Number.isInteger(count) || count < 1 || count > MAX_STAGES) {
+      return {
+        ok: false,
+        line,
+        error: `\`${name}\` must be a whole number from 1 to ${MAX_STAGES}: the stages a node runs at once, 1 for a single stage, or a team's members and its merge agent.`,
+      };
+    }
+    return { ok: true, value: count };
+  }
   if (!Number.isInteger(count) || count < 1 || count > MAX_TASKS) {
     return {
       ok: false,
@@ -771,7 +807,10 @@ function condition(entry: YamlEntry, name: ConditionName): Read<Stage[] | number
   return { ok: true, value: count };
 }
 
-/** What a run's profile depends on: its stage, and how many tasks its batch has. */
+/**
+ * What a run's profile depends on: its stage, how many tasks its batch has, and how many stages its
+ * node runs at once.
+ */
 export interface RunConditions {
   stage: Stage;
   /**
@@ -780,6 +819,12 @@ export interface RunConditions {
    * plan for GPU batches across repositories).
    */
   tasks: number;
+  /**
+   * The stages its node runs at once: 1 for a single stage, the default; for a team, the members
+   * that work in the round and the merge agent, the same for each of its agents (decisions 1 and 3
+   * of the plan for profiles by team size).
+   */
+  stageCount?: number | undefined;
 }
 
 /** The settings of one run, and where its model is served. */
@@ -936,11 +981,13 @@ export function resolveRun(
     const what = chosen
       ? `${chosen.profile === undefined ? "The top-level settings do" : `Profile \`${chosen.profile}\` does`} not apply`
       : "No settings apply";
+    const count = run?.stageCount ?? 1;
+    const at = `with ${run?.tasks} task(s)${count > 1 ? `, among ${count} stages at once` : ""}`;
     return {
       ok: false,
       error: chosen
-        ? `${what} to the \`${run?.stage}\` stage with ${run?.tasks} task(s).`
-        : `${what} to the \`${run?.stage}\` stage with ${run?.tasks} task(s): no profile does, and the top-level settings have no \`model\`.`,
+        ? `${what} to the \`${run?.stage}\` stage ${at}.`
+        : `${what} to the \`${run?.stage}\` stage ${at}: no profile does, and the top-level settings have no \`model\`.`,
     };
   }
   const base = served.settings;
@@ -977,11 +1024,15 @@ export function resolveSettings(...layers: SettingsLayer[]): Parsed<Settings> {
 /** Whether all of a profile's conditions hold for a run. */
 export function applies(profile: Profile, run: RunConditions): boolean {
   const { stages, tasks, "min-tasks": min, "max-tasks": max } = profile.conditions;
+  const { "min-stages": fewest, "max-stages": most } = profile.conditions;
+  const count = run.stageCount ?? 1;
   return (
     (!stages || stages.includes(run.stage)) &&
     (tasks === undefined || run.tasks === tasks) &&
     (min === undefined || run.tasks >= min) &&
-    (max === undefined || run.tasks <= max)
+    (max === undefined || run.tasks <= max) &&
+    (fewest === undefined || count >= fewest) &&
+    (most === undefined || count <= most)
   );
 }
 
@@ -1052,19 +1103,25 @@ export interface Instances {
 /**
  * The counts of a batch's tasks, from 1 to `MAX_TASKS`, at which some profile or the top level
  * serves a stage: at each count, each profile that may serve it, then the top level, with what
- * serves it there. Empty when nothing does at any count.
+ * serves it there. Empty when nothing does at any count. `stageCount` is how many stages the node
+ * runs at once: 1 for a single stage, more for a team.
  */
 export function servedCounts(
   layers: readonly SettingsLayer[],
   stage: Stage,
+  stageCount = 1,
 ): Parsed<ServedCount[]> {
   const resolved = resolveLayers(layers);
   if (!resolved.ok) return resolved;
   const places = new Map(resolved.value.profiled.map(({ profile }, index) => [profile, index]));
   const counts: ServedCount[] = [];
   for (let tasks = 1; tasks <= MAX_TASKS; tasks++) {
-    for (const served of servingRuns(resolved.value, { stage, tasks })) {
-      const run = resolveRun(layers, { stage, tasks }, { profile: served.profile?.name });
+    for (const served of servingRuns(resolved.value, { stage, tasks, stageCount })) {
+      const run = resolveRun(
+        layers,
+        { stage, tasks, stageCount },
+        { profile: served.profile?.name },
+      );
       if (!run.ok) return run;
       const { settings, profile } = run.value;
       const most = mostTasks(layers, profile);

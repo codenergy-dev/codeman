@@ -218,6 +218,11 @@ export interface Messages {
   pipelineInvalid(errors: readonly string[]): string;
 
   noSettingsForStage(stage: Stage): string;
+  /**
+   * No settings serve a team's agent (`merge` for the merge agent) with the stages the team runs at
+   * once (decision 4 of the plan for profiles by team size).
+   */
+  noSettingsForTeam(team: string, stage: Stage, count: number): string;
 
   // Keys and budget.
   noKey: string;

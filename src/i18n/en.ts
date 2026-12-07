@@ -251,6 +251,8 @@ export const en: Messages = {
 
   noSettingsForStage: (stage) =>
     `No settings apply to the ${name(stage)} stage: no profile serves it with any number of tasks, and the top-level settings have no \`model\`. Add the stage to a profile, or a top-level \`model\`, in \`.codeman/settings.yml\` or the organization's settings.`,
+  noSettingsForTeam: (team, stage, count) =>
+    `No settings apply to the ${stage === "merge" ? "merge agent" : `${name(stage)} member`} of the \`${team}\` team, which runs ${count} stages at once with its merge agent: no profile's \`stages\`, \`min-stages\` and \`max-stages\` hold for it, and the top-level settings have no \`model\`. Add a profile that serves it, or a top-level \`model\`, in \`.codeman/settings.yml\` or the organization's settings.`,
 
   noKey:
     "Codeman could not give this run access to its model (an OpenRouter key, or a GPU). See the run log.",

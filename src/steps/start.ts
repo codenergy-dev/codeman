@@ -140,14 +140,26 @@ export function parseEntry(text: string): Entry {
   );
 }
 
-/** The run's fields of a node admitted here, as `select`'s `taskOutputs` gives them. */
-export function runFields(context: TaskContext, run: string, started: Started | undefined): Entry {
+/**
+ * The run's fields of a node admitted here, as `select`'s `taskOutputs` gives them; `stageCount`
+ * is how many stages the node runs at once, a team's agents.
+ */
+export function runFields(
+  context: TaskContext,
+  run: string,
+  started: Started | undefined,
+  stageCount = 1,
+): Entry {
   const admission = context.admission;
   const layers = admission ? [admission.own, ...admission.inherited] : [];
   const resolved = admission
     ? resolveRun(
         layers,
-        { stage: context.stage ?? (context.action as Stage), tasks: started?.size ?? 1 },
+        {
+          stage: context.stage ?? (context.action as Stage),
+          tasks: started?.size ?? 1,
+          stageCount,
+        },
         {
           profile: started?.profile,
         },

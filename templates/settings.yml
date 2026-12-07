@@ -103,6 +103,8 @@ provider: openrouter
 # batch, the tasks that run at once with the same settings: `tasks` (exactly), or `min-tasks` and
 # `max-tasks` (a range). On a pod, a batch may take tasks of the organization's other
 # repositories, and of its pool's (`pool`, in the organization's settings only).
+# `min-stages` and `max-stages` test how many stages the node runs at once: 1 for a single
+# stage; for a team, its members in the round and its merge agent.
 # The counts also say how many tasks a run takes at once: the largest `tasks` or `max-tasks`
 # (10 with `min-tasks` alone), and one when no profile has a count. Above one, the workflow needs
 # codeman-task.yml next to codeman.yml, and tasks on pods with the same settings share one.
