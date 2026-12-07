@@ -21873,9 +21873,10 @@ function endpointId(text2) {
 // src/stages.ts
 var ROUTED_STAGES = ["web", "design", "code", "test", "review"];
 var STAGES = ["plan", "route", ...ROUTED_STAGES];
-var PACKAGED_STAGES = ["resolve-conflicts", "merge", "preview"];
+var PACKAGED_STAGES = ["resolve-conflicts", "merge", "docs", "preview"];
 var MERGE_STAGE = "resolve-conflicts";
 var MERGE_AGENT_STAGE = "merge";
+var DOCS_STAGE = "docs";
 var PREVIEW_STAGE = "preview";
 function isPackagedStage(value) {
   return typeof value === "string" && PACKAGED_STAGES.includes(value);
@@ -37994,6 +37995,11 @@ function readPipeline(text2, file, commit) {
           `${at(node.line)}: \`${node.id}\` runs the ${PREVIEW_STAGE} stage, which presents the work review passed: make it need \`${review.id}\`.`
         );
       }
+    }
+    for (const node of later.filter((one) => one.stage === DOCS_STAGE)) {
+      errors.push(
+        `${at(node.line)}: \`${node.id}\` runs the ${DOCS_STAGE} stage, whose changes review must see: make \`${review.id}\` need it.`
+      );
     }
   }
   const starts = new Set(Object.values(entries));

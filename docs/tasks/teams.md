@@ -43,7 +43,7 @@ Its outputs are a stage node's, `status` and `result`. `result` holds `{ report,
 | --- | --- |
 | It lists no stage | A team runs at least one member, besides its merge agent |
 | It lists a stage twice | Each member is one agent |
-| A member is `plan`, `route`, `review`, `resolve-conflicts`, `preview` or `merge`, or a stage that commits nothing | Members work on the plan and commit their work, before review |
+| A member is `plan`, `route`, `review`, `resolve-conflicts`, `docs`, `preview` or `merge`, or a stage that commits nothing | Members work on the plan and commit their work, before review |
 | A member has a node of its own, or is in another team | A stage is one node, or one team's member |
 | Its name is one of Codeman's stages, or another node's | A node's name is its own |
 

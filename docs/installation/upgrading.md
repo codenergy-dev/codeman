@@ -109,6 +109,7 @@ flowchart TD
 | 2026-12-04 | [Team mode](#team-mode) | `963f66b` and after | Every installation; pipelines with a stage of their own called `merge` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
 | 2026-12-05 | [A pod's cost by its requests](#a-pods-cost-by-its-requests) | `fe146ac` and after | Pod profiles; a pool together | Pin the new commit in both files | No: template version 7 stays; tasks may pay less or more of a shared pod |
 | 2026-12-06 | [The preview stage](#the-preview-stage) | `2dfc5af` | Every installation, which may now use it; pipelines with a stage of their own called `preview` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
+| 2026-12-07 | [The docs stage](#the-docs-stage) | The merge of its plan's branch | Every installation, which may now use it; pipelines with a stage of their own called `docs` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -1055,6 +1056,28 @@ Codeman now publishes a [preview](../tasks/preview.md) stage, which presents eac
 4. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and logs that the preview stage's instructions are Codeman's built-in `stages/preview.md`.
 
 To roll back, between runs: remove the preview node and pin the older commit again. A task left with `codeman:preview` goes back to a state of Codeman's by hand, and the folders under `docs/preview/` stay.
+
+### The docs stage
+
+- **Since:** 2026-12-07 ([plan to add a docs stage](../plans/2026-12-07-add-a-docs-stage.md)).
+- **Who is affected:** every installation, which may now use it; above all a pipeline with a stage of its own called `docs`.
+- **Breaking:** no. The templates stay version 7. The default pipeline is unchanged: the new node is shown commented out.
+
+Codeman now publishes a [docs](../tasks/docs-stage.md) stage, which checks the documentation each task changes or affects before review, and fixes it. It changes documentation only.
+
+| | Before | Now |
+| --- | --- | --- |
+| Stages | Seven, `resolve-conflicts`, `merge` and `preview` | Also `docs`, which a pipeline places before review |
+| A node called `docs` | A stage of the repository's own, anywhere | Codeman's docs stage, before review only, and never a team's member |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **Rename a stage of your own called `docs`**, if you have one: its node's `stage`, its file, `.codeman/stages/docs.md`, and the teams and profiles that name it. Otherwise the file narrows Codeman's docs stage, whose label and paths it cannot widen, and `select` may refuse it.
+3. **To use it**, uncomment the template's `docs` node, and make review need it ([add it to the pipeline](../tasks/docs-stage.md#add-it-to-the-pipeline)).
+4. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and logs that the docs stage's instructions are Codeman's built-in `stages/docs.md`.
+
+To roll back, between runs: remove the docs node, make review need test again, and pin the older commit. A task left with `codeman:docs` goes back to a state of Codeman's by hand.
 
 ## Older versions
 

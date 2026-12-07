@@ -3453,6 +3453,81 @@ test("Codeman's preview after review: its task's folder, its size limit, and its
   );
 });
 
+test("Codeman's docs before review: it commits documentation only, and review reads its report", async () => {
+  const platform = new FakePlatform({
+    ...withNode(customNode("docs", "test"), (text) =>
+      text.replace("  review:\n    needs: test\n", "  review:\n    needs: docs\n"),
+    ),
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  let runtime = await selectStep(platform);
+  assert.match(
+    runtime.logged("info").join("\n"),
+    /The docs stage's instructions: Codeman's built-in `stages\/docs\.md`/,
+  );
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:docs"]);
+
+  // Unrouted, it works although the route chose only code and review.
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "docs"]);
+  const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
+  assert.match(prompt, /# Codeman task: docs stage of issue #1/);
+  assert.match(prompt, /Your stage is \*\*docs\*\*: keep the documentation true/);
+  assert.match(prompt, /`git diff origin\/main\.\.\.HEAD`/);
+  assert.match(prompt, /`status` is one of `done`, `skipped`, `partial`, `blocked`\./);
+
+  // Its documentation is committed; code, other plans and previews are dropped.
+  agentResult(
+    {
+      "docs/limits.md": "# Limits\n\nTen requests a minute.\n",
+      "README.md": "# Limiter\n",
+      "src/limit.ts": "export const limit = 1;\n",
+      "docs/plans/2026-01-01-other.md": "# Other\n",
+      "docs/preview/other/README.md": "# Other\n",
+    },
+    {
+      status: "done",
+      summary:
+        "Documented the limit.\n\n**For review**\n\n- `src/limit.ts:1`: the plan says 10 a minute.",
+      commitMessage: "Document the limiter",
+    },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+  assert.equal(platform.file(branch, "docs/limits.md"), "# Limits\n\nTen requests a minute.\n");
+  assert.equal(platform.file(branch, "README.md"), "# Limiter\n");
+  assert.equal(platform.file(branch, "src/limit.ts"), "export const limit = 10;\n");
+  assert.equal(platform.file(branch, "docs/plans/2026-01-01-other.md"), undefined);
+  assert.equal(platform.file(branch, "docs/preview/other/README.md"), undefined);
+  const run = platform.botComments(issue).at(-1) ?? "";
+  assert.match(run, /### Codeman · Docs stage: done/);
+  for (const path of [
+    "src/limit.ts",
+    "docs/plans/2026-01-01-other.md",
+    "docs/preview/other/README.md",
+  ]) {
+    assert.ok(
+      run.includes(`Dropped the change to ${path}: the docs stage's instructions do not allow it.`),
+      path,
+    );
+  }
+
+  // Review reads what the docs stage left for it.
+  runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.stage, "review");
+  assert.match(
+    stagePrompt(readTask(runtime), 50, GITHUB),
+    /## Notes from the docs stage[\s\S]*`src\/limit\.ts:1`: the plan says 10 a minute\./,
+  );
+});
+
 test("a routed stage of the repository's own is one the route chooses among", async () => {
   const audit =
     "---\nrouted: true\ndescription: a security audit of the change.\nchanges: none\n---\nAudit the change.\n";

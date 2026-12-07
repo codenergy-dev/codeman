@@ -70,3 +70,11 @@ The maintainer accepted every recommendation on 2026-12-07: 1A, 2A, 3A, 4A and 5
 - Changing comments and docstrings in code.
 - Rewriting the code or test stages' instructions about documentation.
 - A full audit of a repository's documentation outside the task's reach.
+
+## Progress
+
+- Steps 2 to 7 are done on the branch `features/add-a-docs-stage`. `npm run lint`, `npm run typecheck`, `npm test` (1468 passed) and `npm run build` pass.
+- Step 5, locally on 2026-12-07, with Docker and no profile: `pipeline/docs-before-review` passes in the simulator. The suite on GitHub Actions has not run.
+- Two details the steps did not foresee:
+  - A `.gitignore` pattern cannot take back a file whose folder an earlier pattern matched: `docs/**` matches the folder `docs/plans`, so `!docs/plans/**` alone keeps its files in. The contract also excludes each folder itself, `!docs/plans/` and `!docs/preview/`, and a unit test covers it.
+  - A unit test used `docs` as a team member of the repository's own, which is now refused: it is called `guide`. The team tests' pipeline drops the template's commented docs node, as it drops its commented team.

@@ -365,6 +365,27 @@ test("Codeman's preview stage comes only after review, which passed the work it 
   );
 });
 
+test("Codeman's docs stage comes only before review, which sees what it changed", () => {
+  const before = readPipeline(
+    pipeline([
+      ["plan", "plan", [], "new replan"],
+      ["route", "route", ["plan"], "decisions fix changes"],
+      ["code", "code", ["route"]],
+      ["docs", "docs", ["code"]],
+      ["review", "review", ["docs"]],
+    ]),
+    FILE,
+    SHA,
+  );
+  assert.ok(before.ok, before.ok ? "" : before.errors.join("\n"));
+  const after = readPipeline(WITH_SHOWCASE.replace("stage: showcase", "stage: docs"), FILE, SHA);
+  assert.ok(!after.ok);
+  assert.match(
+    after.ok ? "" : after.errors.join("\n"),
+    /`showcase` runs the docs stage, whose changes review must see: make `review` need it\./,
+  );
+});
+
 test("checks the contracts' places: labels, routed nodes and stages after review", () => {
   const read = readPipeline(WITH_SHOWCASE, FILE, SHA);
   assert.ok(read.ok);
@@ -636,6 +657,19 @@ test("the template's preview node, uncommented, comes after review", () => {
   assert.deepEqual(checkStages(read.value, read.value.nodes, stages), []);
 });
 
+test("the template's docs node, uncommented and needed by review, comes before review", () => {
+  const text = TEMPLATE.replace(/\n {2}# docs:[\s\S]*?\n {2}# {3}secrets: \*codeman\n/, (block) =>
+    block.replace(/\n {2}# (docs:| {2})/g, "\n  $1"),
+  ).replace("  review:\n    needs: test\n", "  review:\n    needs: docs\n");
+  assert.notEqual(text, TEMPLATE);
+  const read = readPipeline(text, FILE, SHA);
+  assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  if (!read.ok) return;
+  assert.deepEqual(read.value.order.slice(-3), ["test", "docs", "review"]);
+  const stages = { ...DEFAULT_FLOW.stages, docs: builtInStage("docs") };
+  assert.deepEqual(checkStages(read.value, read.value.nodes, stages), []);
+});
+
 test("reads a dynamic team, whose members are the routed stages without a node", () => {
   const read = readPipeline(
     teamPipeline(["team: build", `stages: \${{ needs.route.outputs.stages }}`]),
@@ -672,7 +706,7 @@ test("refuses team nodes without what they need", () => {
   assert.match(refused(["team: build", "stages: Code"]), /lists `Code` in its `stages`/);
   // As many members as the pipeline lists (decision 34).
   const many = readPipeline(
-    teamPipeline(["team: build", "stages: web design code test lint docs"]),
+    teamPipeline(["team: build", "stages: web design code test lint guide"]),
     FILE,
     SHA,
   );
@@ -680,6 +714,7 @@ test("refuses team nodes without what they need", () => {
   assert.deepEqual(many.ok && many.value.teams?.build?.members.length, 6);
   assert.match(refused(["team: build", "stages: code review"]), /lists `review`, which cannot be/);
   assert.match(refused(["team: build", "stages: code merge"]), /lists `merge`, which cannot be/);
+  assert.match(refused(["team: build", "stages: code docs"]), /lists `docs`, which cannot be/);
   assert.match(
     refused(
       ["team: build", "stages: design code"],

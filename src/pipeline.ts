@@ -5,6 +5,7 @@ import {
   type StageInstructions,
 } from "./instructions.ts";
 import {
+  DOCS_STAGE,
   isPackagedStage,
   isStage,
   MERGE_AGENT_STAGE,
@@ -457,6 +458,11 @@ export function readPipeline(
           `${at(node.line)}: \`${node.id}\` runs the ${PREVIEW_STAGE} stage, which presents the work review passed: make it need \`${review.id}\`.`,
         );
       }
+    }
+    for (const node of later.filter((one) => one.stage === DOCS_STAGE)) {
+      errors.push(
+        `${at(node.line)}: \`${node.id}\` runs the ${DOCS_STAGE} stage, whose changes review must see: make \`${review.id}\` need it.`,
+      );
     }
   }
   const starts = new Set(Object.values(entries));

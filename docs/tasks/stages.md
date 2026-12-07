@@ -60,6 +60,8 @@ flowchart TD
 
 `resolve-conflicts` merges the default branch into the task branch and resolves the conflicts, and Codeman commits a real merge. It is in no default pipeline: a pipeline places it, usually after a merge check, with a `when` ([checks and hooks](checks-and-hooks.md#resolve-conflicts)). Its label is `codeman:resolve-conflicts`, and it is not routed.
 
+`docs` checks the documentation the task changed or affects, and fixes it: true to the code, coherent, unambiguous and concise. It changes documentation only. It is in no default pipeline: a pipeline places it before review, as the template's commented node shows ([the docs stage](docs-stage.md)). Its label is `codeman:docs`, and it is not routed.
+
 `preview` presents the finished work, once review passed it: screenshots, recordings or explanatory images in `docs/preview/<the plan's name>/`, which the issue shows inline. It is in no default pipeline: a pipeline places it after review, as the template's commented node shows ([preview](preview.md)). Its label is `codeman:preview`, and it is not routed.
 
 `merge` is a [team's](teams.md) merge agent: it resolves the conflicts between the members' commits, and guides them through the team's chat. Only teams run it, never a node of its own ([the merge agent](teams.md#the-merge-agent)).

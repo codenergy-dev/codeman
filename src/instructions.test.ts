@@ -384,6 +384,65 @@ test("the preview stage changes only its task's folder, named after the plan", (
   assert.deepEqual(checked.ok && checked.value.dropped.map((one) => one.path), files.slice(2));
 });
 
+test("the docs stage changes documentation only, and of the plans only its own", () => {
+  const docs = builtInStage("docs");
+  assert.equal(docs.contract.label, "codeman:docs");
+  assert.equal(docs.contract.routed, false);
+  assert.deepEqual(docs.contract.statuses, ["done", "skipped", "partial", "blocked"]);
+  const kept = [
+    "docs/plans/2026-12-07-add-a-limiter.md",
+    "docs/tasks/limits.md",
+    "docs/diagrams/limits.svg",
+    "README.md",
+    "packages/a/README.md",
+    "guide/intro.mdx",
+    "manual/index.rst",
+    "manual/setup.adoc",
+  ];
+  const dropped = [
+    "docs/plans/2026-11-01-other.md",
+    "docs/preview/2026-11-01-other/README.md",
+    "docs/web/a/b.md",
+    "src/a.ts",
+    "requirements.txt",
+    ".codeman/stages/docs.md",
+  ];
+  const checked = checkChanges(
+    {
+      version: 1,
+      harness: "h",
+      exitCode: 0,
+      timedOut: false,
+      changes: [...kept, ...dropped].map((path) => ({
+        path,
+        status: "added",
+        type: "file",
+        size: 1,
+      })),
+    },
+    stagePolicy(
+      { ...task, planPath: "docs/plans/2026-12-07-add-a-limiter.md" },
+      "docs",
+      GITHUB.workflows,
+      docs.contract.changes,
+    ),
+  );
+  assert.ok(checked.ok, checked.ok ? "" : checked.error);
+  assert.deepEqual(checked.ok && checked.value.accepted.map((one) => one.path), kept);
+  assert.deepEqual(checked.ok && checked.value.dropped.map((one) => one.path), dropped);
+  // A repository's file narrows the list, and cannot widen it.
+  const narrowed = stageFromFile("docs", {
+    text: "---\nchanges:\n  - docs/**\n---\nDo it.",
+    path: "d.md",
+    kind: "repository",
+  });
+  assert.ok(narrowed.ok, narrowed.ok ? "" : narrowed.errors.join());
+  assert.deepEqual(narrowed.ok && narrowed.value.contract.changes, {
+    kind: "only",
+    layers: [(docs.contract.changes as { layers: string[][] }).layers[0], ["docs/**"]],
+  });
+});
+
 test("declared outputs are validated strictly: types, required ones, cuts and refusals", () => {
   const made = stageFromFile("showcase", repository("p.md"));
   assert.ok(made.ok);
