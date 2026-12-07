@@ -6,7 +6,7 @@ Each [stage](stages.md) has instructions: a Markdown file whose body tells its a
 
 | File | Holds | Read from |
 | --- | --- | --- |
-| [`stages/<name>.md`](../../stages/code.md) | Codeman's built-in stages: `plan`, `route`, `web`, `design`, `code`, `test` and `review`; [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts), which no default pipeline places; and [`merge`](teams.md#the-merge-agent), which teams run | Codeman's checkout, at the commit the pipeline pins |
+| [`stages/<name>.md`](../../stages/code.md) | Codeman's built-in stages: `plan`, `route`, `web`, `design`, `code`, `test` and `review`; [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts) and [`preview`](preview.md), which no default pipeline places; and [`merge`](teams.md#the-merge-agent), which teams run | Codeman's checkout, at the commit the pipeline pins |
 | `.codeman/stages/<name>.md` | The repository's stage of that name: a built-in overridden or extended, or a new stage | The repository's default branch |
 | A node's `instructions:` | Another file for that node | The default branch, or a public repository at a commit |
 
@@ -38,17 +38,17 @@ A node whose stage has none of them is refused.
 
 ```markdown
 ---
-label: codeman:previewing
+label: codeman:showcasing
 changes:
-  - docs/preview/**
+  - docs/showcase/**
 outputs:
   summary:
     type: string
     max: 200
     required: true
-    description: One line on what the preview shows.
+    description: One line on what the showcase shows.
 ---
-Render a preview of the documentation into `docs/preview/`, from `{{default-branch}}`.
+Render a showcase of the documentation into `docs/showcase/`, from `{{default-branch}}`.
 ```
 
 - The front matter sits between two `---` lines at the file's start, and is optional. It is read with Codeman's own YAML reader: block mappings and lists, `[a, b]` lists, plain, quoted and block scalars.
@@ -65,6 +65,7 @@ Render a preview of the documentation into `docs/preview/`, from `{{default-bran
 | `changes` | `all`, `none`, or a list of paths in `.gitignore` syntax that it may change | `all` by default | A list that narrows the built-in's; refused for `plan`, `route` and `review` |
 | `statuses` | What it may report in `output.json` | Some of `done`, `skipped`, `partial`, `blocked`, `decisions`, `awaiting-workflow`; by default the first four | A subset of the built-in's; refused for `plan` and `route` |
 | `outputs` | Its [declared outputs](#declared-outputs) | None by default | May add some to a working stage, not to `plan` or `route` |
+| `max-bytes` | The most bytes the files one run commits may hold together, the plan aside, up to 64 MiB | None by default; refused with `changes: none` | May lower the built-in's, never raise it; refused for a stage that commits nothing |
 
 Errors name the file and the line. A front matter Codeman cannot read is refused, never guessed: an unknown field, a value of the wrong kind, a status that is not one of the list.
 
@@ -105,14 +106,14 @@ A job of the repository's own reads them:
 
 ```yaml
   publish:
-    needs: preview
-    if: fromJSON(needs.preview.outputs.result).summary != ''
+    needs: showcase
+    if: fromJSON(needs.showcase.outputs.result).summary != ''
     runs-on: ubuntu-26.04
     permissions: {}
     steps:
       - run: echo "$SUMMARY"
         env:
-          SUMMARY: ${{ fromJSON(needs.preview.outputs.result).summary }}
+          SUMMARY: ${{ fromJSON(needs.showcase.outputs.result).summary }}
 ```
 
 ## What Codeman adds
@@ -140,6 +141,7 @@ A body may use these placeholders; any other text between `{{` and `}}` is left 
 | `{{web-tool}}` | Codeman's generic tool for third-party documentation |
 | `{{review-check}}` | What review checks of the agent's staged workflows |
 | `{{max-options}}` | The most options a decision has (`max-options`) |
+| `{{preview-path}}` | The task's folder for the [preview](preview.md#the-tasks-folder): `docs/preview/` and the plan's name |
 | `{{plan-start}}` | For the plan: create the plan, or update the previous one |
 | `{{and-requests}}`, `{{and-earlier-runs}}` | `, the requests` and `, and the reports under Earlier runs`, when there are any |
 
@@ -147,7 +149,9 @@ The plan's and the route's bodies are numbered steps: the frame numbers its own 
 
 ## Changes
 
-A stage's `changes`, its file's and its node's narrow the [change policy](../runs/changes.md#change-policy) together: a path is committed only if every list matches it. The plan is always allowed, for its progress notes. `.codemanignore`, the hard rules, the setup action's protection, and web alone changing `docs/web/` still apply. Nothing widens them.
+A stage's `changes`, its file's and its node's narrow the [change policy](../runs/changes.md#change-policy) together: a path is committed only if every list matches it. The plan is always allowed, for its progress notes. `.codemanignore`, the hard rules, the setup action's protection, and web alone changing `docs/web/` still apply. The preview's paths are also narrowed to its task's folder. Nothing widens them.
+
+A stage's `max-bytes` bounds the files one run commits, all together: past it, the fix pass asks the agent to shrink them, and then Codeman commits nothing and blocks the task, as past `max-files`.
 
 ## Where they came from
 

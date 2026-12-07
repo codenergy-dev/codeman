@@ -6,6 +6,7 @@ import type { Change } from "./collect.ts";
 import type { ChangeScope } from "./instructions.ts";
 import type { Parsed } from "./output.ts";
 import type { WorkflowConventions } from "./platform/conventions.ts";
+import { stageChanges } from "./preview.ts";
 import { isManifest } from "./validate.ts";
 import { isWebPath } from "./webdocs.ts";
 
@@ -211,9 +212,14 @@ export interface Policy {
   only?: { stage: string; layers: string[][] } | undefined;
   /** The stage's changes are all discarded, as its contract says. */
   nothing?: { stage: string } | undefined;
+  /** The most bytes the kept files may hold together, the plan aside: the contract's `max-bytes`. */
+  maxBytes?: { stage: string; bytes: number } | undefined;
 }
 
-/** apply's rules for the changes of a routed stage's run. */
+/**
+ * apply's rules for the changes of a stage's run: its contract's `changes`, narrowed to the task's
+ * folder for the preview stage, and its `max-bytes`.
+ */
 export function stagePolicy(
   task: {
     ignore: string | null;
@@ -223,8 +229,10 @@ export function stagePolicy(
   },
   stage: string,
   workflows: WorkflowConventions,
-  changes: ChangeScope = { kind: "all" },
+  scope: ChangeScope = { kind: "all" },
+  maxBytes?: number | undefined,
 ): Policy {
+  const changes = stageChanges(stage, scope, task.planPath);
   return {
     ignore: task.ignore,
     workflows,
@@ -235,6 +243,7 @@ export function stagePolicy(
     setupAction: task.setupAction,
     ...(changes.kind === "only" ? { only: { stage, layers: changes.layers } } : {}),
     ...(changes.kind === "none" ? { nothing: { stage } } : {}),
+    ...(maxBytes !== undefined ? { maxBytes: { stage, bytes: maxBytes } } : {}),
   };
 }
 
@@ -318,6 +327,17 @@ export function checkChanges(manifest: unknown, policy: Policy): Parsed<CheckedC
       ok: false,
       error: `The agent changed ${count} files; the limit is ${policy.maxFiles} per run (\`max-files\`).`,
     };
+  }
+  if (policy.maxBytes) {
+    const bytes = [...accepted, ...staged]
+      .filter((change) => change.status !== "deleted" && change.path !== policy.planPath)
+      .reduce((sum, change) => sum + (change.size ?? 0), 0);
+    if (bytes > policy.maxBytes.bytes) {
+      return {
+        ok: false,
+        error: `The agent's files hold ${bytes} bytes together; the ${policy.maxBytes.stage} stage commits at most ${policy.maxBytes.bytes} per run (\`max-bytes\`). Make them smaller, or remove some.`,
+      };
+    }
   }
   return { ok: true, value: { accepted, staged, dropped } };
 }

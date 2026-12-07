@@ -21873,9 +21873,10 @@ function endpointId(text2) {
 // src/stages.ts
 var ROUTED_STAGES = ["web", "design", "code", "test", "review"];
 var STAGES = ["plan", "route", ...ROUTED_STAGES];
-var PACKAGED_STAGES = ["resolve-conflicts", "merge"];
+var PACKAGED_STAGES = ["resolve-conflicts", "merge", "preview"];
 var MERGE_STAGE = "resolve-conflicts";
 var MERGE_AGENT_STAGE = "merge";
+var PREVIEW_STAGE = "preview";
 function isPackagedStage(value) {
   return typeof value === "string" && PACKAGED_STAGES.includes(value);
 }
@@ -22933,7 +22934,7 @@ function settingsProblem(settings) {
 }
 
 // src/steps/common.ts
-import { readFileSync as readFileSync2 } from "node:fs";
+import { readFileSync as readFileSync3 } from "node:fs";
 import { join as join3 } from "node:path";
 
 // src/policy.ts
@@ -22941,6 +22942,713 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as join2 } from "node:path";
+
+// src/preview.ts
+import { posix } from "node:path";
+
+// src/instructions.ts
+import { createHash as createHash3 } from "node:crypto";
+import { readFileSync as readFileSync2 } from "node:fs";
+
+// src/state.ts
+var OPT_IN_LABEL = "codeman";
+var STATES = [
+  "planning",
+  "awaiting-decision",
+  "ready",
+  /** The routing agent chooses the stages that run next. */
+  "routing",
+  /** The web stage records third-party documentation. */
+  "researching",
+  "designing",
+  "coding",
+  "testing",
+  "reviewing",
+  /** Before stages, one agent did all the work. Tasks left in it go on in the code stage. */
+  "in-progress",
+  "awaiting-workflow",
+  "blocked",
+  "done"
+];
+function stateLabel(state) {
+  return `${OPT_IN_LABEL}:${state}`;
+}
+function isBuiltInState(state) {
+  return STATES.includes(state);
+}
+function isStageState(state) {
+  return state !== "new" && !isBuiltInState(state);
+}
+function stateOf(labels, custom = []) {
+  const [first, ...rest] = [...STATES, ...custom.filter((state) => !isBuiltInState(state))].filter(
+    (state) => labels.includes(stateLabel(state))
+  );
+  if (first === void 0) return { ok: true, state: "new" };
+  if (rest.length === 0) return { ok: true, state: first };
+  return {
+    ok: false,
+    error: `multiple state labels: ${[first, ...rest].map(stateLabel).join(", ")}`
+  };
+}
+
+// src/instructions.ts
+var BUILT_IN_DIR = new URL("../stages/", import.meta.url);
+var REPOSITORY_STAGES_DIR = ".codeman/stages/";
+var WORK_STATUSES = [
+  "done",
+  "skipped",
+  "partial",
+  "blocked",
+  "decisions",
+  "awaiting-workflow"
+];
+var REQUIRED_STATUSES = ["done", "partial", "blocked"];
+var REVIEW_STATUSES = [
+  "done",
+  "changes",
+  "partial",
+  "blocked",
+  "decisions"
+];
+var DEFAULT_STATUSES = ["done", "skipped", "partial", "blocked"];
+var MAX_DESCRIPTION = 400;
+var MAX_OUTPUTS = 10;
+var MAX_STRING = 4e3;
+var MAX_ITEMS = 50;
+var MAX_OUTPUTS_TOTAL = 8e3;
+var OUTPUT_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+var RESERVED_OUTPUTS = /* @__PURE__ */ new Set(["report", "route"]);
+var LABEL = /^codeman:[a-z][a-z0-9-]{0,39}$/;
+var FRONT_KEYS = [
+  "extends",
+  "label",
+  "routed",
+  "description",
+  "changes",
+  "statuses",
+  "outputs",
+  "max-bytes"
+];
+var MAX_MAX_BYTES = 64 * 1024 * 1024;
+function blobSha(text2) {
+  const content = Buffer.from(text2, "utf8");
+  return createHash3("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+}
+function parseStageFile(text2, file, builtIn = false) {
+  const lines = text2.split(/\r?\n/);
+  if (lines[0]?.trim() !== "---") return { ok: true, value: { front: {}, body: text2.trim() } };
+  const end = lines.findIndex((line, index2) => index2 > 0 && line.trim() === "---");
+  if (end === -1) {
+    return { ok: false, errors: [`${file}, line 1: the front matter has no closing \`---\`.`] };
+  }
+  const parsed = parseYaml(lines.slice(1, end).join("\n"));
+  const at = (line) => `${file}, line ${line + 1}`;
+  if (!parsed.ok) return { ok: false, errors: [`${at(parsed.line)}: ${parsed.error}`] };
+  const errors = [];
+  const front = {};
+  for (const entry2 of parsed.value.entries) {
+    const where = at(entry2.line);
+    if (!FRONT_KEYS.includes(entry2.key)) {
+      errors.push(
+        `${where}: \`${entry2.key}\` is not a field of a stage: ${FRONT_KEYS.join(", ")}.`
+      );
+      continue;
+    }
+    const text3 = entry2.value.kind === "scalar" ? entry2.value.text.trim() : void 0;
+    switch (entry2.key) {
+      case "extends": {
+        const match = /^codeman\/([a-z][a-z0-9-]*)$/.exec(text3 ?? "");
+        if (!match?.[1]) {
+          errors.push(`${where}: \`extends\` names a built-in stage, as \`codeman/code\`.`);
+        } else front.extends = { name: match[1], line: entry2.line + 1 };
+        break;
+      }
+      case "label":
+        if (!text3 || !LABEL.test(text3)) {
+          errors.push(
+            `${where}: \`label\` is \`codeman:\` and a lowercase name, such as \`codeman:previewing\`.`
+          );
+        } else if (isBuiltInState(text3.slice("codeman:".length)) && !builtIn) {
+          errors.push(`${where}: \`${text3}\` is one of Codeman's own state labels.`);
+        } else front.label = { value: text3, line: entry2.line + 1 };
+        break;
+      case "routed":
+        if (text3 !== "true" && text3 !== "false") {
+          errors.push(`${where}: \`routed\` is \`true\` or \`false\`.`);
+        } else front.routed = { value: text3 === "true", line: entry2.line + 1 };
+        break;
+      case "description":
+        if (!text3 || text3.includes("\n") || text3.length > MAX_DESCRIPTION) {
+          errors.push(
+            `${where}: \`description\` is one line of up to ${MAX_DESCRIPTION} characters.`
+          );
+        } else front.description = text3;
+        break;
+      case "changes": {
+        const scope = changeScope(entry2.value, builtIn);
+        if (typeof scope === "string") errors.push(`${where}: ${scope}`);
+        else front.changes = { value: scope, line: entry2.line + 1 };
+        break;
+      }
+      case "statuses": {
+        const list4 = scalarList(entry2.value);
+        const known = builtIn ? [...WORK_STATUSES, "changes"] : WORK_STATUSES;
+        const wrong = list4?.filter((status2) => !known.includes(status2));
+        if (!list4 || list4.length === 0 || wrong && wrong.length > 0) {
+          errors.push(
+            `${where}: \`statuses\` lists some of ${WORK_STATUSES.map((status2) => `\`${status2}\``).join(", ")}${wrong?.length ? `, not ${wrong.map((status2) => `\`${status2}\``).join(", ")}` : ""}.`
+          );
+        } else
+          front.statuses = { value: [...new Set(list4)], line: entry2.line + 1 };
+        break;
+      }
+      case "outputs": {
+        const outputs = outputSpecs(entry2, at);
+        if (!outputs.ok) errors.push(...outputs.errors);
+        else front.outputs = { value: outputs.value, line: entry2.line + 1 };
+        break;
+      }
+      case "max-bytes": {
+        const bytes = /^[1-9][0-9]*$/.test(text3 ?? "") ? Number(text3) : Number.NaN;
+        if (!(bytes <= MAX_MAX_BYTES)) {
+          errors.push(
+            `${where}: \`max-bytes\` is a whole number of bytes, from 1 to ${MAX_MAX_BYTES}.`
+          );
+        } else front.maxBytes = { value: bytes, line: entry2.line + 1 };
+        break;
+      }
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: {
+      front,
+      body: lines.slice(end + 1).join("\n").trim()
+    }
+  };
+}
+function changeScope(node, builtIn) {
+  if (node.kind === "scalar") {
+    const text2 = node.text.trim();
+    if (text2 === "all") return { kind: "all" };
+    if (text2 === "none") return { kind: "none" };
+    if (text2 === "plan" && builtIn) return { kind: "plan" };
+  }
+  const patterns = node.kind === "scalar" ? void 0 : scalarList(node);
+  if (!patterns || patterns.length === 0) {
+    return "`changes` is `all`, `none`, or a list of paths in `.gitignore` syntax, such as `- docs/preview/**`.";
+  }
+  const bad = patterns.find((pattern) => !validPattern(pattern));
+  if (bad !== void 0) return `\`${bad}\` is not a path pattern of one line.`;
+  return { kind: "only", layers: [patterns] };
+}
+function validPattern(pattern) {
+  return pattern.trim() !== "" && !/[\r\n\0]/.test(pattern) && !pattern.trim().startsWith("#");
+}
+function scalarList(node) {
+  if (node.kind !== "list") return void 0;
+  const items = node.items.map((item) => item.kind === "scalar" ? item.text.trim() : void 0);
+  return items.every((item) => item !== void 0 && item !== "") ? items : void 0;
+}
+function outputSpecs(entry2, at) {
+  if (entry2.value.kind !== "map" || entry2.value.entries.length === 0) {
+    return {
+      ok: false,
+      errors: [`${at(entry2.line)}: \`outputs\` maps each output's name to its \`type\`.`]
+    };
+  }
+  const errors = [];
+  const specs = {};
+  if (entry2.value.entries.length > MAX_OUTPUTS) {
+    errors.push(`${at(entry2.line)}: a stage declares at most ${MAX_OUTPUTS} outputs.`);
+  }
+  let total = 0;
+  for (const output of entry2.value.entries) {
+    const where = at(output.line);
+    const name2 = output.key;
+    if (!OUTPUT_NAME.test(name2) || RESERVED_OUTPUTS.has(name2)) {
+      errors.push(
+        `${where}: \`${name2}\` is not an output's name: lowercase letters, digits and \`_\`, and neither \`report\` nor \`route\`, which Codeman records.`
+      );
+      continue;
+    }
+    const spec = outputSpec(output.value);
+    if (typeof spec === "string") {
+      errors.push(`${where}: output \`${name2}\`: ${spec}`);
+      continue;
+    }
+    specs[name2] = spec;
+    total += "max" in spec ? spec.max * ("maxItems" in spec ? spec.maxItems : 1) : 0;
+  }
+  if (total > MAX_OUTPUTS_TOTAL) {
+    errors.push(
+      `${at(entry2.line)}: the outputs' texts hold up to ${total} characters together; the record keeps at most ${MAX_OUTPUTS_TOTAL}.`
+    );
+  }
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, value: specs };
+}
+function outputSpec(node) {
+  if (node.kind !== "map") return "give its `type`, and its limits, each on its own line.";
+  const fields = new Map(node.entries.map((one) => [one.key, one.value]));
+  const known = ["type", "max", "max-items", "items", "values", "required", "description"];
+  const unknown = node.entries.find((one) => !known.includes(one.key));
+  if (unknown) return `\`${unknown.key}\` is not a field of an output: ${known.join(", ")}.`;
+  const text2 = (key) => {
+    const value = fields.get(key);
+    return value?.kind === "scalar" ? value.text.trim() : void 0;
+  };
+  const required = text2("required");
+  if (required !== void 0 && required !== "true" && required !== "false") {
+    return "`required` is `true` or `false`.";
+  }
+  const description = text2("description");
+  if (fields.has("description") && (!description || description.length > MAX_DESCRIPTION)) {
+    return `\`description\` is one line of up to ${MAX_DESCRIPTION} characters.`;
+  }
+  const common = { required: required === "true", ...description ? { description } : {} };
+  const count3 = (key, max) => {
+    const value = text2(key);
+    const number3 = value !== void 0 && /^[1-9][0-9]*$/.test(value) ? Number(value) : Number.NaN;
+    return number3 >= 1 && number3 <= max ? number3 : `\`${key}\` is a whole number from 1 to ${max}.`;
+  };
+  const values = () => {
+    const list4 = fields.get("values");
+    const items = list4 ? scalarList(list4) : void 0;
+    if (!items || items.length === 0 || items.length > 20 || items.some((item) => item.length > 100)) {
+      return "`values` lists 1 to 20 values, each of up to 100 characters.";
+    }
+    return [...new Set(items)];
+  };
+  const extra = (allowed) => {
+    const field = node.entries.find(
+      (one) => !["type", "required", "description", ...allowed].includes(one.key)
+    );
+    return field ? `\`${field.key}\` does not apply to its type.` : void 0;
+  };
+  switch (text2("type")) {
+    case "string": {
+      const max = count3("max", MAX_STRING);
+      return extra(["max"]) ?? (typeof max === "string" ? max : { type: "string", max, ...common });
+    }
+    case "boolean":
+      return extra([]) ?? { type: "boolean", ...common };
+    case "number":
+      return extra([]) ?? { type: "number", ...common };
+    case "enum": {
+      const list4 = values();
+      return extra(["values"]) ?? (typeof list4 === "string" ? list4 : { type: "enum", values: list4, ...common });
+    }
+    case "list": {
+      const maxItems = count3("max-items", MAX_ITEMS);
+      if (typeof maxItems === "string") return maxItems;
+      const items = text2("items");
+      if (items === "string") {
+        const max = count3("max", MAX_STRING);
+        return extra(["items", "max", "max-items"]) ?? (typeof max === "string" ? max : { type: "list", items, max, maxItems, ...common });
+      }
+      if (items === "enum") {
+        const list4 = values();
+        return extra(["items", "values", "max-items"]) ?? (typeof list4 === "string" ? list4 : { type: "list", items, values: list4, maxItems, ...common });
+      }
+      return "a list's `items` are `string` or `enum`.";
+    }
+    default:
+      return "`type` is `string`, `boolean`, `number`, `enum` or `list`.";
+  }
+}
+function builtInPath(name2) {
+  return `stages/${name2}.md`;
+}
+var builtIns = /* @__PURE__ */ new Map();
+function builtInStage(name2) {
+  const known = builtIns.get(name2);
+  if (known) return known;
+  const path = builtInPath(name2);
+  const text2 = readFileSync2(new URL(`${name2}.md`, BUILT_IN_DIR), "utf8");
+  const file = parseStageFile(text2, path, true);
+  if (!file.ok) throw new Error(file.errors.join("\n"));
+  const { front, body } = file.value;
+  const kind = name2 === "plan" || name2 === "route" ? name2 : "work";
+  const contract = {
+    kind,
+    label: front.label?.value ?? "",
+    routed: front.routed?.value ?? false,
+    ...front.description ? { description: front.description } : {},
+    changes: front.changes?.value ?? { kind: "all" },
+    statuses: front.statuses?.value ?? [],
+    outputs: front.outputs?.value ?? {},
+    ...front.maxBytes ? { maxBytes: front.maxBytes.value } : {}
+  };
+  const wiring = wiringProblem(name2, contract);
+  if (wiring || body === "") throw new Error(`${path}: ${wiring ?? "it has no instructions."}`);
+  const stage = { contract, body, source: { kind: "built-in", path, sha: blobSha(text2) } };
+  builtIns.set(name2, stage);
+  return stage;
+}
+function wiringProblem(name2, contract) {
+  if (contract.label !== `codeman:${stageState(name2)}`) return "its label is not its state's.";
+  if (isPackagedStage(name2)) {
+    if (contract.routed) return "a stage of no default pipeline is not routed.";
+    if (!commits(contract)) return "it commits its work.";
+    return REQUIRED_STATUSES.some((status2) => !contract.statuses.includes(status2)) || contract.statuses.includes("changes") ? `its statuses must include ${REQUIRED_STATUSES.join(", ")}, and not changes.` : void 0;
+  }
+  if (name2 === "plan" && contract.changes.kind !== "plan") return "the plan changes only the plan.";
+  if ((name2 === "route" || name2 === "review") && contract.changes.kind !== "none") {
+    return "its changes are discarded: `changes: none`.";
+  }
+  if (contract.routed !== (name2 !== "plan" && name2 !== "route")) return "`routed` is wrong.";
+  if (contract.routed && !contract.description) return "a routed stage needs a description.";
+  if (contract.kind !== "work")
+    return contract.statuses.length > 0 ? "it has no statuses." : void 0;
+  const required = name2 === "review" ? REVIEW_STATUSES : REQUIRED_STATUSES;
+  if (required.some((status2) => !contract.statuses.includes(status2))) {
+    return `its statuses must include ${required.join(", ")}.`;
+  }
+  if (name2 !== "review" && contract.statuses.includes("changes"))
+    return "only review asks for changes.";
+  return void 0;
+}
+function instructionsOf(flow, stage) {
+  const found = flow?.stages?.[stage];
+  if (found) return found;
+  if (isStage(stage) || isPackagedStage(stage)) return builtInStage(stage);
+  throw new Error(`The pipeline has no instructions for the ${stage} stage.`);
+}
+function builtInStages() {
+  return {
+    plan: builtInStage("plan"),
+    route: builtInStage("route"),
+    web: builtInStage("web"),
+    design: builtInStage("design"),
+    code: builtInStage("code"),
+    test: builtInStage("test"),
+    review: builtInStage("review")
+  };
+}
+function stageFromFile(name2, read2, nodeChanges) {
+  const file = parseStageFile(read2.text, read2.path);
+  if (!file.ok) return file;
+  const { front, body } = file.value;
+  const at = (line) => `${read2.path}, line ${line ?? 1}`;
+  const errors = [];
+  const sha = blobSha(read2.text);
+  let contract;
+  let text2 = body;
+  let extended;
+  if (isStage(name2) || isPackagedStage(name2)) {
+    const base = builtInStage(name2);
+    if (front.extends) {
+      if (front.extends.name !== name2) {
+        errors.push(
+          `${at(front.extends.line)}: \`extends: codeman/${front.extends.name}\` in the file of the ${name2} stage; a file extends only the built-in of its own stage, \`codeman/${name2}\`.`
+        );
+      }
+      text2 = `${base.body}
+
+${body}`.trim();
+      extended = { path: base.source.path, sha: base.source.sha };
+    }
+    contract = { ...base.contract, outputs: { ...base.contract.outputs } };
+    if (front.label && front.label.value !== base.contract.label) {
+      errors.push(
+        `${at(front.label.line)}: the ${name2} stage's label is \`${base.contract.label}\`, which Codeman's states rely on.`
+      );
+    }
+    if (front.routed && front.routed.value !== base.contract.routed) {
+      errors.push(
+        `${at(front.routed.line)}: whether the ${name2} stage is routed is Codeman's, not the file's.`
+      );
+    }
+    if (front.description) contract.description = front.description;
+    if (front.changes) {
+      if (base.contract.changes.kind === "plan" || base.contract.changes.kind === "none") {
+        errors.push(
+          `${at(front.changes.line)}: the ${name2} stage's changes are Codeman's: ${base.contract.changes.kind === "plan" ? "the plan only" : "they are discarded"}.`
+        );
+      } else {
+        contract.changes = narrow(contract.changes, front.changes.value);
+        contract.narrowed = true;
+      }
+    }
+    if (front.statuses) {
+      if (base.contract.kind !== "work") {
+        errors.push(`${at(front.statuses.line)}: the ${name2} stage reports no status.`);
+      } else {
+        const wider = front.statuses.value.filter(
+          (status2) => !base.contract.statuses.includes(status2)
+        );
+        const required = name2 === "review" ? REVIEW_STATUSES : REQUIRED_STATUSES;
+        const missing = required.filter((status2) => !front.statuses?.value.includes(status2));
+        if (wider.length > 0) {
+          errors.push(
+            `${at(front.statuses.line)}: the ${name2} stage may report only ${base.contract.statuses.join(", ")}; a file narrows them, and \`${wider.join("`, `")}\` is not among them.`
+          );
+        } else if (missing.length > 0) {
+          errors.push(
+            `${at(front.statuses.line)}: the ${name2} stage always reports ${required.join(", ")}; \`${missing.join("`, `")}\` is missing.`
+          );
+        } else
+          contract.statuses = base.contract.statuses.filter(
+            (status2) => front.statuses?.value.includes(status2)
+          );
+      }
+    }
+    if (front.maxBytes) {
+      if (!commits(base.contract)) {
+        errors.push(
+          `${at(front.maxBytes.line)}: the ${name2} stage commits nothing, so \`max-bytes\` does not apply.`
+        );
+      } else if (base.contract.maxBytes !== void 0 && front.maxBytes.value > base.contract.maxBytes) {
+        errors.push(
+          `${at(front.maxBytes.line)}: the ${name2} stage commits at most ${base.contract.maxBytes} bytes a run; a file may lower \`max-bytes\`, not raise it.`
+        );
+      } else contract.maxBytes = front.maxBytes.value;
+    }
+    if (front.outputs) {
+      if (base.contract.kind !== "work") {
+        errors.push(
+          `${at(front.outputs.line)}: the ${name2} stage's output is Codeman's; it declares no outputs.`
+        );
+      } else contract.outputs = { ...contract.outputs, ...front.outputs.value };
+    }
+  } else {
+    if (front.extends) {
+      errors.push(
+        `${at(front.extends.line)}: \`${name2}\` is no built-in stage, so it extends none: a file extends only the built-in of its own stage.`
+      );
+    }
+    const routed = front.routed?.value ?? false;
+    if (routed && !front.description) {
+      errors.push(
+        `${at(front.routed?.line)}: a routed stage needs a \`description\`, the line the routing agent reads.`
+      );
+    }
+    const statuses = front.statuses?.value ?? [...DEFAULT_STATUSES];
+    const missing = REQUIRED_STATUSES.filter((status2) => !statuses.includes(status2));
+    if (missing.length > 0) {
+      errors.push(
+        `${at(front.statuses?.line)}: a stage always reports ${REQUIRED_STATUSES.join(", ")}; \`${missing.join("`, `")}\` is missing.`
+      );
+    }
+    contract = {
+      kind: "work",
+      label: front.label?.value ?? `codeman:${name2}`,
+      routed,
+      ...front.description ? { description: front.description } : {},
+      changes: front.changes?.value ?? { kind: "all" },
+      statuses: WORK_STATUSES.filter((status2) => statuses.includes(status2)),
+      outputs: front.outputs?.value ?? {},
+      ...front.maxBytes ? { maxBytes: front.maxBytes.value } : {}
+    };
+    if (front.maxBytes && contract.changes.kind === "none") {
+      errors.push(
+        `${at(front.maxBytes.line)}: the stage commits nothing (\`changes: none\`), so \`max-bytes\` does not apply.`
+      );
+    }
+    if (!LABEL.test(contract.label)) {
+      errors.push(
+        `${at(1)}: the stage's name gives no valid label; set \`label: codeman:<name>\`.`
+      );
+    }
+  }
+  if (text2 === "") {
+    errors.push(`${at(1)}: it has no instructions: write the stage's work below the front matter.`);
+  }
+  if (nodeChanges) {
+    if (contract.changes.kind === "plan" || contract.changes.kind === "none" || name2 === "review") {
+      errors.push(
+        `${nodeChanges.at}: the ${name2} stage's changes are ${contract.changes.kind === "plan" ? "the plan only" : "discarded"}; a node's \`changes\` cannot narrow them.`
+      );
+    } else {
+      contract.changes = narrow(contract.changes, nodeChanges.value);
+      contract.narrowed = true;
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: {
+      contract,
+      body: text2,
+      source: { kind: read2.kind, path: read2.path, sha, ...extended ? { extends: extended } : {} }
+    }
+  };
+}
+function narrowedBuiltIn(name2, nodeChanges) {
+  const base = builtInStage(name2);
+  const kind = base.contract.changes.kind;
+  if (kind === "plan" || kind === "none") {
+    return {
+      ok: false,
+      errors: [
+        `${nodeChanges.at}: the ${name2} stage's changes are ${kind === "plan" ? "the plan only" : "discarded"}; a node's \`changes\` cannot narrow them.`
+      ]
+    };
+  }
+  return {
+    ok: true,
+    value: {
+      ...base,
+      contract: {
+        ...base.contract,
+        changes: narrow(base.contract.changes, nodeChanges.value),
+        narrowed: true
+      }
+    }
+  };
+}
+function narrow(scope, by) {
+  if (scope.kind === "none" || by.kind === "none") return { kind: "none" };
+  if (scope.kind === "plan" || by.kind === "plan") return { kind: "plan" };
+  if (scope.kind === "all") return by;
+  if (by.kind === "all") return scope;
+  return { kind: "only", layers: [...scope.layers, ...by.layers] };
+}
+function nodeChangeScope(text2) {
+  const patterns = text2.split(/\s+/).filter((word) => word !== "");
+  if (patterns.length === 0) return void 0;
+  if (patterns.length === 1 && patterns[0] === "none") return { kind: "none" };
+  if (patterns.length === 1 && patterns[0] === "all") return { kind: "all" };
+  return { kind: "only", layers: [patterns] };
+}
+function fillPlaceholders(body, values) {
+  return body.replace(/\{\{([a-z][a-z-]*)\}\}/g, (whole, name2) => values[name2] ?? whole);
+}
+function sourceText(source) {
+  const short = (sha) => sha.slice(0, 7);
+  const file = `\`${source.path}\` (blob ${short(source.sha)})`;
+  const base = source.extends ? `, extending Codeman's \`${source.extends.path}\` (blob ${short(source.extends.sha)})` : "";
+  switch (source.kind) {
+    case "built-in":
+      return `Codeman's built-in ${file}`;
+    case "repository":
+      return `the repository's ${file}${base}`;
+    case "explicit":
+      return `the node's \`instructions\`, ${file}${base}`;
+  }
+}
+function commits(contract) {
+  return contract.changes.kind !== "none";
+}
+var FULL_SHA2 = /^[0-9a-f]{40}$/;
+var REMOTE = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/([^@\s]+)@([^@\s]+)$/;
+function repositoryPath(path) {
+  const segments2 = path.split("/");
+  return /^[A-Za-z0-9._/-]+\.md$/.test(path) && !segments2.some((part) => ["", ".", "..", ".git"].includes(part));
+}
+async function resolveStages(nodes, readers) {
+  const errors = [];
+  const warnings = [];
+  const stages = {};
+  for (const node of nodes) {
+    let changes;
+    if (node.changes) {
+      const scope = nodeChangeScope(node.changes.value);
+      const bad = scope?.kind === "only" ? scope.layers.flat().find((one) => !validPattern(one)) : void 0;
+      if (!scope || bad !== void 0) {
+        errors.push(
+          `${node.changes.at}: the ${node.stage} node's \`changes\` is \`none\`, or paths in \`.gitignore\` syntax separated by spaces or lines.`
+        );
+        continue;
+      }
+      changes = { value: scope, at: node.changes.at };
+    }
+    let read2;
+    if (node.instructions) {
+      const named2 = node.instructions.value.trim();
+      const remote = REMOTE.exec(named2);
+      if (remote) {
+        const [, owner = "", repo = "", path = "", ref = ""] = remote;
+        if (!path.endsWith(".md")) {
+          errors.push(
+            `${node.instructions.at}: the ${node.stage} node's \`instructions\` name a Markdown file, not \`${path}\`.`
+          );
+          continue;
+        }
+        if (!FULL_SHA2.test(ref)) {
+          warnings.push(
+            `${node.instructions.at}: the ${node.stage} node's instructions ${owner}/${repo}/${path} are pinned to \`${ref}\`, not to a full commit SHA: whoever can push to it can change what your agent is told.`
+          );
+        }
+        const text2 = await readers.public(owner, repo, ref, path);
+        if (text2 === void 0) {
+          errors.push(
+            `${node.instructions.at}: the ${node.stage} node's instructions ${named2} cannot be read: its repository must be public, and have the file at that ref.`
+          );
+          continue;
+        }
+        read2 = { text: text2, path: named2, kind: "explicit" };
+      } else if (repositoryPath(named2)) {
+        const text2 = await readers.repository(named2);
+        if (text2 === void 0) {
+          errors.push(
+            `${node.instructions.at}: the ${node.stage} node's instructions \`${named2}\` are not on the default branch.`
+          );
+          continue;
+        }
+        read2 = { text: text2, path: named2, kind: "explicit" };
+      } else {
+        errors.push(
+          `${node.instructions.at}: the ${node.stage} node's \`instructions\` are a Markdown file of the repository, such as \`.codeman/stages/strict-code.md\`, or \`<owner>/<repository>/<path>@<commit>\`.`
+        );
+        continue;
+      }
+    } else {
+      const path = `${REPOSITORY_STAGES_DIR}${node.stage}.md`;
+      const text2 = await readers.repository(path);
+      if (text2 !== void 0) read2 = { text: text2, path, kind: "repository" };
+    }
+    let resolved;
+    if (read2) resolved = stageFromFile(node.stage, read2, changes);
+    else if (isStage(node.stage) || isPackagedStage(node.stage)) {
+      resolved = changes ? narrowedBuiltIn(node.stage, changes) : { ok: true, value: builtInStage(node.stage) };
+    } else {
+      errors.push(
+        `${node.at}: the ${node.stage} stage has no instructions: add \`${REPOSITORY_STAGES_DIR}${node.stage}.md\` to the default branch, or name a file in the node's \`instructions\`.`
+      );
+      continue;
+    }
+    if (!resolved.ok) errors.push(...resolved.errors);
+    else stages[node.stage] = resolved.value;
+  }
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, value: stages, warnings };
+}
+
+// src/preview.ts
+var PREVIEW_ROOT = "docs/preview";
+var IMAGES = /* @__PURE__ */ new Set([".webp", ".png", ".jpg", ".jpeg", ".gif", ".avif"]);
+function previewPath(planPath) {
+  return `${PREVIEW_ROOT}/${posix.basename(planPath, ".md")}`;
+}
+function stageChanges(stage, changes, planPath) {
+  if (stage !== PREVIEW_STAGE) return changes;
+  return narrow(changes, { kind: "only", layers: [[`/${previewPath(planPath)}/**`]] });
+}
+function previewLink(files, link, inert) {
+  const path = relativePath(link.target);
+  const file = path === void 0 ? void 0 : files.get(path);
+  if (!path || !file) return void 0;
+  const label2 = inert(link.label.trim() || posix.basename(path));
+  if (IMAGES.has(posix.extname(path).toLowerCase()) && link.image) {
+    return `![${label2}](${file.raw})`;
+  }
+  const size = file.size === void 0 ? "" : ` (${sizeText(file.size)})`;
+  return `[${label2}](${file.url})${size}`;
+}
+function relativePath(target) {
+  const text2 = target.trim().replace(/^\.\//, "");
+  if (text2 === "" || /^[a-z][a-z0-9+.-]*:|^\/|[?#\\]/i.test(text2)) return void 0;
+  if (!/^[A-Za-z0-9._/-]+$/.test(text2)) return void 0;
+  const segments2 = text2.split("/");
+  if (segments2.some((part) => part === "" || part === "." || part === "..")) return void 0;
+  return text2;
+}
+function sizeText(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 // src/validate.ts
 var MAX_PLAN_BYTES = 256 * 1024;
@@ -23014,7 +23722,7 @@ function inlineText(text2, dialect) {
 function safeInline(text2, dialect) {
   return outsideCode(oneLine(text2), (part) => neutralize(part, dialect));
 }
-function safeMarkdown(text2, dialect) {
+function safeMarkdown(text2, dialect, links) {
   const lines = [];
   let fence;
   for (const line of text2.split(/\r?\n/)) {
@@ -23026,14 +23734,14 @@ function safeMarkdown(text2, dialect) {
       fence = marker;
       lines.push(line);
     } else {
-      lines.push(safeLine(line, dialect));
+      lines.push(safeLine(line, dialect, links));
     }
   }
   if (fence !== void 0) lines.push(fence);
   return lines.join("\n");
 }
-function safeLine(line, dialect) {
-  const transform = (part) => neutralize(part, dialect);
+function safeLine(line, dialect, links) {
+  const transform = (part) => neutralize(part, dialect, links);
   const heading = /^ {0,3}#{1,6}(?=\s|$)/.exec(line);
   if (heading) return `#####${outsideCode(line.slice(heading[0].length), transform)}`;
   if (/^ {0,3}(=+|-{2,})\s*$/.test(line)) return `\\${line.trimStart()}`;
@@ -23053,14 +23761,23 @@ function outsideCode(line, transform) {
   }
   return result3 + transform(line.slice(index2));
 }
-function neutralize(text2, dialect) {
-  return breakMatches(
-    text2.replace(
-      /!?\[([^\]]*)\]\(\s*<?([^)\s>]*)>?(?:\s+[^)]*)?\)/g,
-      (_, label2, url) => url ? `${label2} (${url})` : label2
+function neutralize(text2, dialect, links) {
+  const resolved = [];
+  const inert = breakMatches(
+    text2.replaceAll("\0", "").replace(
+      /(!?)\[([^\]]*)\]\(\s*<?([^)\s>]*)>?(?:\s+[^)]*)?\)/g,
+      (_, bang, label2, url) => {
+        const own = url ? links?.({ image: bang === "!", label: label2, target: url }) : void 0;
+        if (own !== void 0) {
+          resolved.push(own);
+          return `\0${resolved.length - 1}\0`;
+        }
+        return url ? `${label2} (${url})` : label2;
+      }
     ).replace(/[<[\]]/g, (char) => `\\${char}`),
     dialect.references
   );
+  return resolved.length === 0 ? inert : inert.replace(/\0(\d+)\0/g, (_, index2) => resolved[Number(index2)] ?? "");
 }
 
 // src/webdocs.ts
@@ -23274,7 +23991,8 @@ function unprotected(rules, workflows) {
   const ignored = ignoredPaths(rules, probes);
   return probes.filter((probe) => !ignored.has(probe));
 }
-function stagePolicy(task, stage, workflows, changes = { kind: "all" }) {
+function stagePolicy(task, stage, workflows, scope = { kind: "all" }, maxBytes) {
+  const changes = stageChanges(stage, scope, task.planPath);
   return {
     ignore: task.ignore,
     workflows,
@@ -23284,7 +24002,8 @@ function stagePolicy(task, stage, workflows, changes = { kind: "all" }) {
     webDocs: stage === "web" ? "only" : "never",
     setupAction: task.setupAction,
     ...changes.kind === "only" ? { only: { stage, layers: changes.layers } } : {},
-    ...changes.kind === "none" ? { nothing: { stage } } : {}
+    ...changes.kind === "none" ? { nothing: { stage } } : {},
+    ...maxBytes !== void 0 ? { maxBytes: { stage, bytes: maxBytes } } : {}
   };
 }
 function outsideStage(policy, changes) {
@@ -23328,6 +24047,15 @@ function checkChanges(manifest, policy) {
       error: `The agent changed ${count3} files; the limit is ${policy.maxFiles} per run (\`max-files\`).`
     };
   }
+  if (policy.maxBytes) {
+    const bytes = [...accepted, ...staged].filter((change) => change.status !== "deleted" && change.path !== policy.planPath).reduce((sum, change) => sum + (change.size ?? 0), 0);
+    if (bytes > policy.maxBytes.bytes) {
+      return {
+        ok: false,
+        error: `The agent's files hold ${bytes} bytes together; the ${policy.maxBytes.stage} stage commits at most ${policy.maxBytes.bytes} per run (\`max-bytes\`). Make them smaller, or remove some.`
+      };
+    }
+  }
   return { ok: true, value: { accepted, staged, dropped } };
 }
 
@@ -23349,7 +24077,7 @@ function readTask(runtime2) {
   const input = runtime2.input("task");
   if (input !== "" && !/^\d+$/.test(input)) throw new Error("Input task must be an issue number.");
   const number3 = input === "" ? void 0 : Number(input);
-  const task = JSON.parse(readFileSync2(taskFile(runtime2, number3), "utf8"));
+  const task = JSON.parse(readFileSync3(taskFile(runtime2, number3), "utf8"));
   if (task.version !== 1) throw new Error("The task file has an unknown version.");
   if (number3 !== void 0 && task.number !== number3) {
     throw new Error(`The task file of #${number3} holds #${task.number}.`);
@@ -24012,7 +24740,7 @@ function documentId(text2) {
 }
 
 // src/inference/release-policy.ts
-import { createHash as createHash3 } from "node:crypto";
+import { createHash as createHash4 } from "node:crypto";
 var URGENT_FIX_ARTIFACT = "node";
 var MINIMUM_AGE_DAYS = 7;
 var CACHE_HOURS = 24;
@@ -24036,7 +24764,7 @@ function releaseCheckKey(artifacts, exceptions) {
     ]).sort((x, y) => JSON.stringify(x) < JSON.stringify(y) ? -1 : 1),
     exceptions: exceptions.map((e) => [e.id, e.reason]).sort((x, y) => JSON.stringify(x) < JSON.stringify(y) ? -1 : 1)
   };
-  return createHash3("sha256").update(JSON.stringify(canonical)).digest("hex");
+  return createHash4("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 async function checkReleases(artifacts, options) {
   const { now, osv, cache } = options;
@@ -24820,7 +25548,7 @@ function estimateMessage(model, gpuMemoryGb, estimate) {
 }
 
 // src/gateway/gateway.ts
-import { createHash as createHash4, timingSafeEqual } from "node:crypto";
+import { createHash as createHash5, timingSafeEqual } from "node:crypto";
 import {
   createServer,
   request as httpRequest
@@ -25079,7 +25807,7 @@ var AGENT = /^[a-z][a-z0-9-]{0,63}$/;
 var MAX_BODY_BYTES = 32 * 1024 * 1024;
 var KEEP_ALIVE_MS = 2e4;
 function sha256(text2) {
-  return createHash4("sha256").update(text2).digest("hex");
+  return createHash5("sha256").update(text2).digest("hex");
 }
 function matches2(token, hash) {
   if (!token || !hash) return false;
@@ -25749,7 +26477,7 @@ var HuggingFace = class {
     this.#fetch = fetchFn;
   }
   async model(id) {
-    const path = repositoryPath(id);
+    const path = repositoryPath2(id);
     let response;
     try {
       response = await this.#fetch(`${HUB}/api/models/${path}?blobs=true`, {
@@ -25780,7 +26508,7 @@ var HuggingFace = class {
    * docs/web/hugging-face/unsloth-qwen3-8-27b-nvfp4-at-f0b7c9e.md).
    */
   async config(id) {
-    const path = repositoryPath(id);
+    const path = repositoryPath2(id);
     let response;
     try {
       response = await this.#fetch(`${HUB}/${path}/resolve/main/config.json`, {
@@ -25801,7 +26529,7 @@ var HuggingFace = class {
     return config;
   }
 };
-function repositoryPath(id) {
+function repositoryPath2(id) {
   if (!isHuggingFaceId(id)) {
     throw new Error(`\`${id}\` is not a Hugging Face model ID, \`namespace/name\`.`);
   }
@@ -29985,7 +30713,7 @@ var GITHUB = {
 };
 
 // node_modules/@actions/github/lib/context.js
-import { readFileSync as readFileSync3, existsSync } from "fs";
+import { readFileSync as readFileSync4, existsSync } from "fs";
 import { EOL } from "os";
 var Context = class {
   /**
@@ -29996,7 +30724,7 @@ var Context = class {
     this.payload = {};
     if (process.env.GITHUB_EVENT_PATH) {
       if (existsSync(process.env.GITHUB_EVENT_PATH)) {
-        this.payload = JSON.parse(readFileSync3(process.env.GITHUB_EVENT_PATH, { encoding: "utf8" }));
+        this.payload = JSON.parse(readFileSync4(process.env.GITHUB_EVENT_PATH, { encoding: "utf8" }));
       } else {
         const path = process.env.GITHUB_EVENT_PATH;
         process.stdout.write(`GITHUB_EVENT_PATH ${path} does not exist${EOL}`);
@@ -34149,47 +34877,6 @@ function getOctokit(token, options, ...additionalPlugins) {
   return new GitHubWithPlugins(getOctokitOptions(token, options));
 }
 
-// src/state.ts
-var OPT_IN_LABEL = "codeman";
-var STATES = [
-  "planning",
-  "awaiting-decision",
-  "ready",
-  /** The routing agent chooses the stages that run next. */
-  "routing",
-  /** The web stage records third-party documentation. */
-  "researching",
-  "designing",
-  "coding",
-  "testing",
-  "reviewing",
-  /** Before stages, one agent did all the work. Tasks left in it go on in the code stage. */
-  "in-progress",
-  "awaiting-workflow",
-  "blocked",
-  "done"
-];
-function stateLabel(state) {
-  return `${OPT_IN_LABEL}:${state}`;
-}
-function isBuiltInState(state) {
-  return STATES.includes(state);
-}
-function isStageState(state) {
-  return state !== "new" && !isBuiltInState(state);
-}
-function stateOf(labels, custom = []) {
-  const [first, ...rest] = [...STATES, ...custom.filter((state) => !isBuiltInState(state))].filter(
-    (state) => labels.includes(stateLabel(state))
-  );
-  if (first === void 0) return { ok: true, state: "new" };
-  if (rest.length === 0) return { ok: true, state: first };
-  return {
-    ok: false,
-    error: `multiple state labels: ${[first, ...rest].map(stateLabel).join(", ")}`
-  };
-}
-
 // src/platform/github/platform.ts
 var COMPARE_FILES = 300;
 function octokit(token) {
@@ -34463,7 +35150,8 @@ var GitHubPlatform = class {
       if (entry2.type === "blob" && entry2.path?.startsWith(prefix) && entry2.sha) {
         files.set(entry2.path, {
           sha: entry2.sha,
-          mode: entry2.mode === "100755" ? "100755" : "100644"
+          mode: entry2.mode === "100755" ? "100755" : "100644",
+          ...entry2.size !== void 0 ? { size: entry2.size } : {}
         });
       }
     }
@@ -34610,6 +35298,9 @@ var GitHubPlatform = class {
   }
   fileUrl(branch, path) {
     return `${this.#web}/blob/${branch}/${path}`;
+  }
+  rawFileUrl(commit, path) {
+    return `${this.#web}/blob/${commit}/${path.split("/").map(encodeURIComponent).join("/")}?raw=true`;
   }
   changeRequestUrl(number3) {
     return `${this.#web}/pull/${number3}`;
@@ -35861,7 +36552,7 @@ function deriveKey(secret, salt) {
 
 // src/harness/opencode.ts
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { chmodSync, mkdirSync as mkdirSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { join as join7 } from "node:path";
 var OPENCODE_VERSION = "1.18.32";
@@ -35951,7 +36642,7 @@ async function downloadOpenCode(pkg, fetchFn) {
   const response = await fetchFn(url);
   if (!response.ok) throw new Error(`Downloading ${url} failed with ${response.status}.`);
   const tarball = Buffer.from(await response.arrayBuffer());
-  const integrity = `sha512-${createHash5("sha512").update(tarball).digest("base64")}`;
+  const integrity = `sha512-${createHash6("sha512").update(tarball).digest("base64")}`;
   if (integrity !== pkg.integrity) {
     throw new Error(`${pkg.name}@${OPENCODE_VERSION} does not match its pinned integrity.`);
   }
@@ -36566,595 +37257,6 @@ function close(server) {
     server.close(() => resolve2());
     server.closeAllConnections();
   });
-}
-
-// src/instructions.ts
-import { createHash as createHash6 } from "node:crypto";
-import { readFileSync as readFileSync4 } from "node:fs";
-var BUILT_IN_DIR = new URL("../stages/", import.meta.url);
-var REPOSITORY_STAGES_DIR = ".codeman/stages/";
-var WORK_STATUSES = [
-  "done",
-  "skipped",
-  "partial",
-  "blocked",
-  "decisions",
-  "awaiting-workflow"
-];
-var REQUIRED_STATUSES = ["done", "partial", "blocked"];
-var REVIEW_STATUSES = [
-  "done",
-  "changes",
-  "partial",
-  "blocked",
-  "decisions"
-];
-var DEFAULT_STATUSES = ["done", "skipped", "partial", "blocked"];
-var MAX_DESCRIPTION = 400;
-var MAX_OUTPUTS = 10;
-var MAX_STRING = 4e3;
-var MAX_ITEMS = 50;
-var MAX_OUTPUTS_TOTAL = 8e3;
-var OUTPUT_NAME = /^[a-z][a-z0-9_]{0,39}$/;
-var RESERVED_OUTPUTS = /* @__PURE__ */ new Set(["report", "route"]);
-var LABEL = /^codeman:[a-z][a-z0-9-]{0,39}$/;
-var FRONT_KEYS = ["extends", "label", "routed", "description", "changes", "statuses", "outputs"];
-function blobSha(text2) {
-  const content = Buffer.from(text2, "utf8");
-  return createHash6("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
-}
-function parseStageFile(text2, file, builtIn = false) {
-  const lines = text2.split(/\r?\n/);
-  if (lines[0]?.trim() !== "---") return { ok: true, value: { front: {}, body: text2.trim() } };
-  const end = lines.findIndex((line, index2) => index2 > 0 && line.trim() === "---");
-  if (end === -1) {
-    return { ok: false, errors: [`${file}, line 1: the front matter has no closing \`---\`.`] };
-  }
-  const parsed = parseYaml(lines.slice(1, end).join("\n"));
-  const at = (line) => `${file}, line ${line + 1}`;
-  if (!parsed.ok) return { ok: false, errors: [`${at(parsed.line)}: ${parsed.error}`] };
-  const errors = [];
-  const front = {};
-  for (const entry2 of parsed.value.entries) {
-    const where = at(entry2.line);
-    if (!FRONT_KEYS.includes(entry2.key)) {
-      errors.push(
-        `${where}: \`${entry2.key}\` is not a field of a stage: ${FRONT_KEYS.join(", ")}.`
-      );
-      continue;
-    }
-    const text3 = entry2.value.kind === "scalar" ? entry2.value.text.trim() : void 0;
-    switch (entry2.key) {
-      case "extends": {
-        const match = /^codeman\/([a-z][a-z0-9-]*)$/.exec(text3 ?? "");
-        if (!match?.[1]) {
-          errors.push(`${where}: \`extends\` names a built-in stage, as \`codeman/code\`.`);
-        } else front.extends = { name: match[1], line: entry2.line + 1 };
-        break;
-      }
-      case "label":
-        if (!text3 || !LABEL.test(text3)) {
-          errors.push(
-            `${where}: \`label\` is \`codeman:\` and a lowercase name, such as \`codeman:previewing\`.`
-          );
-        } else if (isBuiltInState(text3.slice("codeman:".length)) && !builtIn) {
-          errors.push(`${where}: \`${text3}\` is one of Codeman's own state labels.`);
-        } else front.label = { value: text3, line: entry2.line + 1 };
-        break;
-      case "routed":
-        if (text3 !== "true" && text3 !== "false") {
-          errors.push(`${where}: \`routed\` is \`true\` or \`false\`.`);
-        } else front.routed = { value: text3 === "true", line: entry2.line + 1 };
-        break;
-      case "description":
-        if (!text3 || text3.includes("\n") || text3.length > MAX_DESCRIPTION) {
-          errors.push(
-            `${where}: \`description\` is one line of up to ${MAX_DESCRIPTION} characters.`
-          );
-        } else front.description = text3;
-        break;
-      case "changes": {
-        const scope = changeScope(entry2.value, builtIn);
-        if (typeof scope === "string") errors.push(`${where}: ${scope}`);
-        else front.changes = { value: scope, line: entry2.line + 1 };
-        break;
-      }
-      case "statuses": {
-        const list4 = scalarList(entry2.value);
-        const known = builtIn ? [...WORK_STATUSES, "changes"] : WORK_STATUSES;
-        const wrong = list4?.filter((status2) => !known.includes(status2));
-        if (!list4 || list4.length === 0 || wrong && wrong.length > 0) {
-          errors.push(
-            `${where}: \`statuses\` lists some of ${WORK_STATUSES.map((status2) => `\`${status2}\``).join(", ")}${wrong?.length ? `, not ${wrong.map((status2) => `\`${status2}\``).join(", ")}` : ""}.`
-          );
-        } else
-          front.statuses = { value: [...new Set(list4)], line: entry2.line + 1 };
-        break;
-      }
-      case "outputs": {
-        const outputs = outputSpecs(entry2, at);
-        if (!outputs.ok) errors.push(...outputs.errors);
-        else front.outputs = { value: outputs.value, line: entry2.line + 1 };
-        break;
-      }
-    }
-  }
-  if (errors.length > 0) return { ok: false, errors };
-  return {
-    ok: true,
-    value: {
-      front,
-      body: lines.slice(end + 1).join("\n").trim()
-    }
-  };
-}
-function changeScope(node, builtIn) {
-  if (node.kind === "scalar") {
-    const text2 = node.text.trim();
-    if (text2 === "all") return { kind: "all" };
-    if (text2 === "none") return { kind: "none" };
-    if (text2 === "plan" && builtIn) return { kind: "plan" };
-  }
-  const patterns = node.kind === "scalar" ? void 0 : scalarList(node);
-  if (!patterns || patterns.length === 0) {
-    return "`changes` is `all`, `none`, or a list of paths in `.gitignore` syntax, such as `- docs/preview/**`.";
-  }
-  const bad = patterns.find((pattern) => !validPattern(pattern));
-  if (bad !== void 0) return `\`${bad}\` is not a path pattern of one line.`;
-  return { kind: "only", layers: [patterns] };
-}
-function validPattern(pattern) {
-  return pattern.trim() !== "" && !/[\r\n\0]/.test(pattern) && !pattern.trim().startsWith("#");
-}
-function scalarList(node) {
-  if (node.kind !== "list") return void 0;
-  const items = node.items.map((item) => item.kind === "scalar" ? item.text.trim() : void 0);
-  return items.every((item) => item !== void 0 && item !== "") ? items : void 0;
-}
-function outputSpecs(entry2, at) {
-  if (entry2.value.kind !== "map" || entry2.value.entries.length === 0) {
-    return {
-      ok: false,
-      errors: [`${at(entry2.line)}: \`outputs\` maps each output's name to its \`type\`.`]
-    };
-  }
-  const errors = [];
-  const specs = {};
-  if (entry2.value.entries.length > MAX_OUTPUTS) {
-    errors.push(`${at(entry2.line)}: a stage declares at most ${MAX_OUTPUTS} outputs.`);
-  }
-  let total = 0;
-  for (const output of entry2.value.entries) {
-    const where = at(output.line);
-    const name2 = output.key;
-    if (!OUTPUT_NAME.test(name2) || RESERVED_OUTPUTS.has(name2)) {
-      errors.push(
-        `${where}: \`${name2}\` is not an output's name: lowercase letters, digits and \`_\`, and neither \`report\` nor \`route\`, which Codeman records.`
-      );
-      continue;
-    }
-    const spec = outputSpec(output.value);
-    if (typeof spec === "string") {
-      errors.push(`${where}: output \`${name2}\`: ${spec}`);
-      continue;
-    }
-    specs[name2] = spec;
-    total += "max" in spec ? spec.max * ("maxItems" in spec ? spec.maxItems : 1) : 0;
-  }
-  if (total > MAX_OUTPUTS_TOTAL) {
-    errors.push(
-      `${at(entry2.line)}: the outputs' texts hold up to ${total} characters together; the record keeps at most ${MAX_OUTPUTS_TOTAL}.`
-    );
-  }
-  return errors.length > 0 ? { ok: false, errors } : { ok: true, value: specs };
-}
-function outputSpec(node) {
-  if (node.kind !== "map") return "give its `type`, and its limits, each on its own line.";
-  const fields = new Map(node.entries.map((one) => [one.key, one.value]));
-  const known = ["type", "max", "max-items", "items", "values", "required", "description"];
-  const unknown = node.entries.find((one) => !known.includes(one.key));
-  if (unknown) return `\`${unknown.key}\` is not a field of an output: ${known.join(", ")}.`;
-  const text2 = (key) => {
-    const value = fields.get(key);
-    return value?.kind === "scalar" ? value.text.trim() : void 0;
-  };
-  const required = text2("required");
-  if (required !== void 0 && required !== "true" && required !== "false") {
-    return "`required` is `true` or `false`.";
-  }
-  const description = text2("description");
-  if (fields.has("description") && (!description || description.length > MAX_DESCRIPTION)) {
-    return `\`description\` is one line of up to ${MAX_DESCRIPTION} characters.`;
-  }
-  const common = { required: required === "true", ...description ? { description } : {} };
-  const count3 = (key, max) => {
-    const value = text2(key);
-    const number3 = value !== void 0 && /^[1-9][0-9]*$/.test(value) ? Number(value) : Number.NaN;
-    return number3 >= 1 && number3 <= max ? number3 : `\`${key}\` is a whole number from 1 to ${max}.`;
-  };
-  const values = () => {
-    const list4 = fields.get("values");
-    const items = list4 ? scalarList(list4) : void 0;
-    if (!items || items.length === 0 || items.length > 20 || items.some((item) => item.length > 100)) {
-      return "`values` lists 1 to 20 values, each of up to 100 characters.";
-    }
-    return [...new Set(items)];
-  };
-  const extra = (allowed) => {
-    const field = node.entries.find(
-      (one) => !["type", "required", "description", ...allowed].includes(one.key)
-    );
-    return field ? `\`${field.key}\` does not apply to its type.` : void 0;
-  };
-  switch (text2("type")) {
-    case "string": {
-      const max = count3("max", MAX_STRING);
-      return extra(["max"]) ?? (typeof max === "string" ? max : { type: "string", max, ...common });
-    }
-    case "boolean":
-      return extra([]) ?? { type: "boolean", ...common };
-    case "number":
-      return extra([]) ?? { type: "number", ...common };
-    case "enum": {
-      const list4 = values();
-      return extra(["values"]) ?? (typeof list4 === "string" ? list4 : { type: "enum", values: list4, ...common });
-    }
-    case "list": {
-      const maxItems = count3("max-items", MAX_ITEMS);
-      if (typeof maxItems === "string") return maxItems;
-      const items = text2("items");
-      if (items === "string") {
-        const max = count3("max", MAX_STRING);
-        return extra(["items", "max", "max-items"]) ?? (typeof max === "string" ? max : { type: "list", items, max, maxItems, ...common });
-      }
-      if (items === "enum") {
-        const list4 = values();
-        return extra(["items", "values", "max-items"]) ?? (typeof list4 === "string" ? list4 : { type: "list", items, values: list4, maxItems, ...common });
-      }
-      return "a list's `items` are `string` or `enum`.";
-    }
-    default:
-      return "`type` is `string`, `boolean`, `number`, `enum` or `list`.";
-  }
-}
-function builtInPath(name2) {
-  return `stages/${name2}.md`;
-}
-var builtIns = /* @__PURE__ */ new Map();
-function builtInStage(name2) {
-  const known = builtIns.get(name2);
-  if (known) return known;
-  const path = builtInPath(name2);
-  const text2 = readFileSync4(new URL(`${name2}.md`, BUILT_IN_DIR), "utf8");
-  const file = parseStageFile(text2, path, true);
-  if (!file.ok) throw new Error(file.errors.join("\n"));
-  const { front, body } = file.value;
-  const kind = name2 === "plan" || name2 === "route" ? name2 : "work";
-  const contract = {
-    kind,
-    label: front.label?.value ?? "",
-    routed: front.routed?.value ?? false,
-    ...front.description ? { description: front.description } : {},
-    changes: front.changes?.value ?? { kind: "all" },
-    statuses: front.statuses?.value ?? [],
-    outputs: front.outputs?.value ?? {}
-  };
-  const wiring = wiringProblem(name2, contract);
-  if (wiring || body === "") throw new Error(`${path}: ${wiring ?? "it has no instructions."}`);
-  const stage = { contract, body, source: { kind: "built-in", path, sha: blobSha(text2) } };
-  builtIns.set(name2, stage);
-  return stage;
-}
-function wiringProblem(name2, contract) {
-  if (contract.label !== `codeman:${stageState(name2)}`) return "its label is not its state's.";
-  if (isPackagedStage(name2)) {
-    if (contract.routed) return "a stage of no default pipeline is not routed.";
-    if (!commits(contract)) return "it commits its work.";
-    return REQUIRED_STATUSES.some((status2) => !contract.statuses.includes(status2)) || contract.statuses.includes("changes") ? `its statuses must include ${REQUIRED_STATUSES.join(", ")}, and not changes.` : void 0;
-  }
-  if (name2 === "plan" && contract.changes.kind !== "plan") return "the plan changes only the plan.";
-  if ((name2 === "route" || name2 === "review") && contract.changes.kind !== "none") {
-    return "its changes are discarded: `changes: none`.";
-  }
-  if (contract.routed !== (name2 !== "plan" && name2 !== "route")) return "`routed` is wrong.";
-  if (contract.routed && !contract.description) return "a routed stage needs a description.";
-  if (contract.kind !== "work")
-    return contract.statuses.length > 0 ? "it has no statuses." : void 0;
-  const required = name2 === "review" ? REVIEW_STATUSES : REQUIRED_STATUSES;
-  if (required.some((status2) => !contract.statuses.includes(status2))) {
-    return `its statuses must include ${required.join(", ")}.`;
-  }
-  if (name2 !== "review" && contract.statuses.includes("changes"))
-    return "only review asks for changes.";
-  return void 0;
-}
-function instructionsOf(flow, stage) {
-  const found = flow?.stages?.[stage];
-  if (found) return found;
-  if (isStage(stage) || isPackagedStage(stage)) return builtInStage(stage);
-  throw new Error(`The pipeline has no instructions for the ${stage} stage.`);
-}
-function builtInStages() {
-  return {
-    plan: builtInStage("plan"),
-    route: builtInStage("route"),
-    web: builtInStage("web"),
-    design: builtInStage("design"),
-    code: builtInStage("code"),
-    test: builtInStage("test"),
-    review: builtInStage("review")
-  };
-}
-function stageFromFile(name2, read2, nodeChanges) {
-  const file = parseStageFile(read2.text, read2.path);
-  if (!file.ok) return file;
-  const { front, body } = file.value;
-  const at = (line) => `${read2.path}, line ${line ?? 1}`;
-  const errors = [];
-  const sha = blobSha(read2.text);
-  let contract;
-  let text2 = body;
-  let extended;
-  if (isStage(name2) || isPackagedStage(name2)) {
-    const base = builtInStage(name2);
-    if (front.extends) {
-      if (front.extends.name !== name2) {
-        errors.push(
-          `${at(front.extends.line)}: \`extends: codeman/${front.extends.name}\` in the file of the ${name2} stage; a file extends only the built-in of its own stage, \`codeman/${name2}\`.`
-        );
-      }
-      text2 = `${base.body}
-
-${body}`.trim();
-      extended = { path: base.source.path, sha: base.source.sha };
-    }
-    contract = { ...base.contract, outputs: { ...base.contract.outputs } };
-    if (front.label && front.label.value !== base.contract.label) {
-      errors.push(
-        `${at(front.label.line)}: the ${name2} stage's label is \`${base.contract.label}\`, which Codeman's states rely on.`
-      );
-    }
-    if (front.routed && front.routed.value !== base.contract.routed) {
-      errors.push(
-        `${at(front.routed.line)}: whether the ${name2} stage is routed is Codeman's, not the file's.`
-      );
-    }
-    if (front.description) contract.description = front.description;
-    if (front.changes) {
-      if (base.contract.changes.kind === "plan" || base.contract.changes.kind === "none") {
-        errors.push(
-          `${at(front.changes.line)}: the ${name2} stage's changes are Codeman's: ${base.contract.changes.kind === "plan" ? "the plan only" : "they are discarded"}.`
-        );
-      } else {
-        contract.changes = narrow(contract.changes, front.changes.value);
-        contract.narrowed = true;
-      }
-    }
-    if (front.statuses) {
-      if (base.contract.kind !== "work") {
-        errors.push(`${at(front.statuses.line)}: the ${name2} stage reports no status.`);
-      } else {
-        const wider = front.statuses.value.filter(
-          (status2) => !base.contract.statuses.includes(status2)
-        );
-        const required = name2 === "review" ? REVIEW_STATUSES : REQUIRED_STATUSES;
-        const missing = required.filter((status2) => !front.statuses?.value.includes(status2));
-        if (wider.length > 0) {
-          errors.push(
-            `${at(front.statuses.line)}: the ${name2} stage may report only ${base.contract.statuses.join(", ")}; a file narrows them, and \`${wider.join("`, `")}\` is not among them.`
-          );
-        } else if (missing.length > 0) {
-          errors.push(
-            `${at(front.statuses.line)}: the ${name2} stage always reports ${required.join(", ")}; \`${missing.join("`, `")}\` is missing.`
-          );
-        } else
-          contract.statuses = base.contract.statuses.filter(
-            (status2) => front.statuses?.value.includes(status2)
-          );
-      }
-    }
-    if (front.outputs) {
-      if (base.contract.kind !== "work") {
-        errors.push(
-          `${at(front.outputs.line)}: the ${name2} stage's output is Codeman's; it declares no outputs.`
-        );
-      } else contract.outputs = { ...contract.outputs, ...front.outputs.value };
-    }
-  } else {
-    if (front.extends) {
-      errors.push(
-        `${at(front.extends.line)}: \`${name2}\` is no built-in stage, so it extends none: a file extends only the built-in of its own stage.`
-      );
-    }
-    const routed = front.routed?.value ?? false;
-    if (routed && !front.description) {
-      errors.push(
-        `${at(front.routed?.line)}: a routed stage needs a \`description\`, the line the routing agent reads.`
-      );
-    }
-    const statuses = front.statuses?.value ?? [...DEFAULT_STATUSES];
-    const missing = REQUIRED_STATUSES.filter((status2) => !statuses.includes(status2));
-    if (missing.length > 0) {
-      errors.push(
-        `${at(front.statuses?.line)}: a stage always reports ${REQUIRED_STATUSES.join(", ")}; \`${missing.join("`, `")}\` is missing.`
-      );
-    }
-    contract = {
-      kind: "work",
-      label: front.label?.value ?? `codeman:${name2}`,
-      routed,
-      ...front.description ? { description: front.description } : {},
-      changes: front.changes?.value ?? { kind: "all" },
-      statuses: WORK_STATUSES.filter((status2) => statuses.includes(status2)),
-      outputs: front.outputs?.value ?? {}
-    };
-    if (!LABEL.test(contract.label)) {
-      errors.push(
-        `${at(1)}: the stage's name gives no valid label; set \`label: codeman:<name>\`.`
-      );
-    }
-  }
-  if (text2 === "") {
-    errors.push(`${at(1)}: it has no instructions: write the stage's work below the front matter.`);
-  }
-  if (nodeChanges) {
-    if (contract.changes.kind === "plan" || contract.changes.kind === "none" || name2 === "review") {
-      errors.push(
-        `${nodeChanges.at}: the ${name2} stage's changes are ${contract.changes.kind === "plan" ? "the plan only" : "discarded"}; a node's \`changes\` cannot narrow them.`
-      );
-    } else {
-      contract.changes = narrow(contract.changes, nodeChanges.value);
-      contract.narrowed = true;
-    }
-  }
-  if (errors.length > 0) return { ok: false, errors };
-  return {
-    ok: true,
-    value: {
-      contract,
-      body: text2,
-      source: { kind: read2.kind, path: read2.path, sha, ...extended ? { extends: extended } : {} }
-    }
-  };
-}
-function narrowedBuiltIn(name2, nodeChanges) {
-  const base = builtInStage(name2);
-  const kind = base.contract.changes.kind;
-  if (kind === "plan" || kind === "none") {
-    return {
-      ok: false,
-      errors: [
-        `${nodeChanges.at}: the ${name2} stage's changes are ${kind === "plan" ? "the plan only" : "discarded"}; a node's \`changes\` cannot narrow them.`
-      ]
-    };
-  }
-  return {
-    ok: true,
-    value: {
-      ...base,
-      contract: {
-        ...base.contract,
-        changes: narrow(base.contract.changes, nodeChanges.value),
-        narrowed: true
-      }
-    }
-  };
-}
-function narrow(scope, by) {
-  if (scope.kind === "none" || by.kind === "none") return { kind: "none" };
-  if (scope.kind === "plan" || by.kind === "plan") return { kind: "plan" };
-  if (scope.kind === "all") return by;
-  if (by.kind === "all") return scope;
-  return { kind: "only", layers: [...scope.layers, ...by.layers] };
-}
-function nodeChangeScope(text2) {
-  const patterns = text2.split(/\s+/).filter((word) => word !== "");
-  if (patterns.length === 0) return void 0;
-  if (patterns.length === 1 && patterns[0] === "none") return { kind: "none" };
-  if (patterns.length === 1 && patterns[0] === "all") return { kind: "all" };
-  return { kind: "only", layers: [patterns] };
-}
-function fillPlaceholders(body, values) {
-  return body.replace(/\{\{([a-z][a-z-]*)\}\}/g, (whole, name2) => values[name2] ?? whole);
-}
-function sourceText(source) {
-  const short = (sha) => sha.slice(0, 7);
-  const file = `\`${source.path}\` (blob ${short(source.sha)})`;
-  const base = source.extends ? `, extending Codeman's \`${source.extends.path}\` (blob ${short(source.extends.sha)})` : "";
-  switch (source.kind) {
-    case "built-in":
-      return `Codeman's built-in ${file}`;
-    case "repository":
-      return `the repository's ${file}${base}`;
-    case "explicit":
-      return `the node's \`instructions\`, ${file}${base}`;
-  }
-}
-function commits(contract) {
-  return contract.changes.kind !== "none";
-}
-var FULL_SHA2 = /^[0-9a-f]{40}$/;
-var REMOTE = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/([^@\s]+)@([^@\s]+)$/;
-function repositoryPath2(path) {
-  const segments2 = path.split("/");
-  return /^[A-Za-z0-9._/-]+\.md$/.test(path) && !segments2.some((part) => ["", ".", "..", ".git"].includes(part));
-}
-async function resolveStages(nodes, readers) {
-  const errors = [];
-  const warnings = [];
-  const stages = {};
-  for (const node of nodes) {
-    let changes;
-    if (node.changes) {
-      const scope = nodeChangeScope(node.changes.value);
-      const bad = scope?.kind === "only" ? scope.layers.flat().find((one) => !validPattern(one)) : void 0;
-      if (!scope || bad !== void 0) {
-        errors.push(
-          `${node.changes.at}: the ${node.stage} node's \`changes\` is \`none\`, or paths in \`.gitignore\` syntax separated by spaces or lines.`
-        );
-        continue;
-      }
-      changes = { value: scope, at: node.changes.at };
-    }
-    let read2;
-    if (node.instructions) {
-      const named2 = node.instructions.value.trim();
-      const remote = REMOTE.exec(named2);
-      if (remote) {
-        const [, owner = "", repo = "", path = "", ref = ""] = remote;
-        if (!path.endsWith(".md")) {
-          errors.push(
-            `${node.instructions.at}: the ${node.stage} node's \`instructions\` name a Markdown file, not \`${path}\`.`
-          );
-          continue;
-        }
-        if (!FULL_SHA2.test(ref)) {
-          warnings.push(
-            `${node.instructions.at}: the ${node.stage} node's instructions ${owner}/${repo}/${path} are pinned to \`${ref}\`, not to a full commit SHA: whoever can push to it can change what your agent is told.`
-          );
-        }
-        const text2 = await readers.public(owner, repo, ref, path);
-        if (text2 === void 0) {
-          errors.push(
-            `${node.instructions.at}: the ${node.stage} node's instructions ${named2} cannot be read: its repository must be public, and have the file at that ref.`
-          );
-          continue;
-        }
-        read2 = { text: text2, path: named2, kind: "explicit" };
-      } else if (repositoryPath2(named2)) {
-        const text2 = await readers.repository(named2);
-        if (text2 === void 0) {
-          errors.push(
-            `${node.instructions.at}: the ${node.stage} node's instructions \`${named2}\` are not on the default branch.`
-          );
-          continue;
-        }
-        read2 = { text: text2, path: named2, kind: "explicit" };
-      } else {
-        errors.push(
-          `${node.instructions.at}: the ${node.stage} node's \`instructions\` are a Markdown file of the repository, such as \`.codeman/stages/strict-code.md\`, or \`<owner>/<repository>/<path>@<commit>\`.`
-        );
-        continue;
-      }
-    } else {
-      const path = `${REPOSITORY_STAGES_DIR}${node.stage}.md`;
-      const text2 = await readers.repository(path);
-      if (text2 !== void 0) read2 = { text: text2, path, kind: "repository" };
-    }
-    let resolved;
-    if (read2) resolved = stageFromFile(node.stage, read2, changes);
-    else if (isStage(node.stage) || isPackagedStage(node.stage)) {
-      resolved = changes ? narrowedBuiltIn(node.stage, changes) : { ok: true, value: builtInStage(node.stage) };
-    } else {
-      errors.push(
-        `${node.at}: the ${node.stage} stage has no instructions: add \`${REPOSITORY_STAGES_DIR}${node.stage}.md\` to the default branch, or name a file in the node's \`instructions\`.`
-      );
-      continue;
-    }
-    if (!resolved.ok) errors.push(...resolved.errors);
-    else stages[node.stage] = resolved.value;
-  }
-  return errors.length > 0 ? { ok: false, errors } : { ok: true, value: stages, warnings };
 }
 
 // src/merge.ts
@@ -37885,6 +37987,13 @@ function readPipeline(text2, file, commit) {
       errors.push(
         `${at(node.line)}: \`${node.id}\` comes after \`${review.id}\`: none of Codeman's stages comes after review, which has the last word.`
       );
+    }
+    for (const node of sorted.filter((one) => one.stage === PREVIEW_STAGE)) {
+      if (!later.includes(node)) {
+        errors.push(
+          `${at(node.line)}: \`${node.id}\` runs the ${PREVIEW_STAGE} stage, which presents the work review passed: make it need \`${review.id}\`.`
+        );
+      }
     }
   }
   const starts = new Set(Object.values(entries));
@@ -39365,6 +39474,7 @@ function placeholders(task, conventions, extra = {}) {
     "web-tool": WEB_TOOL_PATH,
     "review-check": conventions.workflows.reviewCheck,
     "max-options": String(outputLimits(task.settings).options),
+    "preview-path": previewPath(task.planPath),
     ...extra
   };
 }
@@ -39454,9 +39564,14 @@ ${lines.join("\n")}`;
 var PROGRESS_RULE = "Keep the plan current as you work: mark the steps you finish, and keep a `## Progress` section at its end (or the progress section it already has) with what you tried, what failed, what worked and what is left. Update it after each step that matters, not only at the end: if the run is cut short, it is committed with your work, and the next run starts from it. Progress notes do not change the plan's scope or decisions, which stay as approved.\n\nWork in small, finished steps: finish and verify each one, with its tests where it has any, before you start the next, and update the progress notes after each. If the work does not fit in this run, report `partial` with what is left rather than attempt everything at once: a run cut short then still leaves finished work.";
 var REVIEW_STEPS_RULE = `Review in small steps: check one part of the change at a time, and add what you checked and found to \`${OUTPUT_FILE}\` as you go.`;
 var OUTPUT_STEPS_RULE = `Work in small steps, and add what you did and found to \`${OUTPUT_FILE}\` as you go: it is all this stage leaves.`;
-function changesRule(stage, contract) {
+function changesRule(stage, contract, planPath) {
+  const bytes = contract.maxBytes === void 0 || !commits(contract) ? "" : `
+- The files you leave may hold at most ${contract.maxBytes} bytes together, besides the plan, or nothing is committed.`;
+  return pathsRule(stage, contract, planPath) + bytes;
+}
+function pathsRule(stage, contract, planPath) {
   if (isStage(stage) && !contract.narrowed) return "";
-  const { changes } = contract;
+  const changes = stageChanges(stage, contract.changes, planPath);
   if (changes.kind === "none") {
     return "\n- You change nothing: every file change you make is discarded.";
   }
@@ -39510,7 +39625,7 @@ ${RULES_RULE}
 ${untrustedRule(conventions)}
 - Leave your changes in the working tree. Do not commit, push, or change git's configuration. Codeman commits what you leave.
 - Keep scratch work out of the working tree: clones of other repositories, copies of this one, test output, probe scripts and backups go in a temporary directory, such as one \`mktemp -d\` creates under \`/tmp\`. Leave in the working tree only what belongs in the commit. ${OUTSIDE_TREE}.
-- Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), ${task.setupAction ? `under the repository's setup action \`${task.setupAction}/\`, ` : ""}symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.${changesRule(stage, contract)}
+- Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), ${task.setupAction ? `under the repository's setup action \`${task.setupAction}/\`, ` : ""}symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.${changesRule(stage, contract, task.planPath)}
 - Never write secrets or environment variable values into any file.
 ${conventions.workflows.agentRules(task.branch, staged)}
 - You have about ${minutes} minutes${untilText(deadline)}. Well before that, ${stage === "review" ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict: review commits nothing, so only your output is kept` : !commitsWork ? `write \`${OUTPUT_FILE}\` with what you did and found: the ${stage} stage commits nothing, so only your output is kept` : `leave the work in a consistent state, update the plan's progress notes and write \`${OUTPUT_FILE}\`. Unfinished work is committed and the next run of this stage continues it`}.
@@ -40060,14 +40175,10 @@ function liveDroppedChanges(runtime2, task, conventions, worktree, excluded) {
 }
 function droppedChanges(task, conventions, changes) {
   const stage = task.stage ?? "code";
+  const { contract } = instructionsOf(task.flow, stage);
   const checked3 = checkChanges(
     { version: 1, harness: "", exitCode: 0, timedOut: false, changes },
-    stagePolicy(
-      task,
-      stage,
-      conventions.workflows,
-      instructionsOf(task.flow, stage).contract.changes
-    )
+    stagePolicy(task, stage, conventions.workflows, contract.changes, contract.maxBytes)
   );
   return checked3.ok ? { dropped: checked3.value.dropped } : { dropped: [], error: checked3.error };
 }
@@ -40948,7 +41059,9 @@ function renderRun(view) {
   if (view.message) lines.push(view.message, "");
   const md = view.conventions.markdown;
   if (view.instructions) lines.push(instructionsLine(t, md, view.instructions), "");
-  if (view.report) lines.push(`#### ${t.report}`, "", safeMarkdown(view.report, md), "");
+  if (view.report) {
+    lines.push(`#### ${t.report}`, "", safeMarkdown(view.report, md, view.links), "");
+  }
   if (view.errors && view.errors.length > 0) {
     lines.push(`#### ${t.problems}`, "");
     for (const error4 of view.errors) lines.push(`- ${safeInline(error4, md)}`);
@@ -44357,7 +44470,13 @@ async function applyStage(task, io) {
       message: `${t.noResult} ${retryHint(t, task)}`
     });
   }
-  const policy = stagePolicy(task, stage, io.conventions.workflows, contract.changes);
+  const policy = stagePolicy(
+    task,
+    stage,
+    io.conventions.workflows,
+    contract.changes,
+    contract.maxBytes
+  );
   const merge4 = commitsWork && stage === MERGE_STAGE && manifest.merge && !manifest.merge.nothing ? await checkMerge(io, task, manifest, policy) : void 0;
   if (merge4 && !merge4.ok) return blocked(io, task, merge4.error);
   const checked3 = !commitsWork ? { ok: true, value: { accepted: [], staged: [], dropped: [] } } : merge4 ? { ok: true, value: merge4.value } : checkChanges(manifest, policy);
@@ -45093,6 +45212,29 @@ async function recordAnswers(task, io) {
     message: pending === 0 ? t.allAnswered : t.stillPending(pending)
   });
 }
+async function previewLinks(io, task) {
+  if (task.action !== "implement" || task.stage !== PREVIEW_STAGE) return void 0;
+  try {
+    const head = await io.repo.branchSha(task.branch);
+    if (!head) return void 0;
+    const folder = `${previewPath(task.planPath)}/`;
+    const files = /* @__PURE__ */ new Map();
+    for (const [path, file] of await io.repo.filesUnder(head, folder)) {
+      files.set(path.slice(folder.length), {
+        url: io.repo.fileUrl(head, path),
+        raw: io.repo.rawFileUrl(head, path),
+        size: file.size
+      });
+    }
+    const md = io.conventions.markdown;
+    return (link) => previewLink(files, link, (text2) => inlineText(text2, md));
+  } catch (error4) {
+    io.runtime.warning(
+      `Could not read the preview's files, so the report's links show as text: ${error4 instanceof Error ? error4.message : String(error4)}`
+    );
+    return void 0;
+  }
+}
 function cutTexts(t, cuts) {
   return cuts.map((cut) => t.cutText(cut.field, cut.length, cut.limit * MARGIN));
 }
@@ -45206,6 +45348,7 @@ async function finish(io, task, state, view) {
         message: view.message,
         instructions: node ? task.flow.stages?.[node]?.source : void 0,
         report: view.report,
+        links: view.report ? await previewLinks(io, task) : void 0,
         errors,
         hooks: hookResultsOfRun(io),
         cost: spent,
@@ -45418,12 +45561,16 @@ async function applyTeam(task, plan, io) {
       base: result3.base,
       commits: result3.commits,
       blobs: join13(io.resultDir, "blobs"),
-      policy: (stage) => stagePolicy(
-        task,
-        stage,
-        io.conventions.workflows,
-        instructionsOf(flow, stage).contract.changes
-      ),
+      policy: (stage) => {
+        const { contract } = instructionsOf(flow, stage);
+        return stagePolicy(
+          task,
+          stage,
+          io.conventions.workflows,
+          contract.changes,
+          contract.maxBytes
+        );
+      },
       workflows: io.conventions.workflows,
       baseContent: async (path) => {
         const text2 = await io.repo.readFile(task.baseSha, path);

@@ -2065,11 +2065,11 @@ describe("hosts and priority", () => {
 
 test("a profile's stages may name the pipeline's own stages", () => {
   const parsed = parseSettings(
-    "profiles:\n  - name: cheap\n    stages: [preview, review]\n    model: a/b",
+    "profiles:\n  - name: cheap\n    stages: [showcase, review]\n    model: a/b",
   );
   assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
   assert.deepEqual(parsed.ok && parsed.value.profiles?.[0]?.conditions.stages, [
-    "preview",
+    "showcase",
     "review",
   ]);
 });

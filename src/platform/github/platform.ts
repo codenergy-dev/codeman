@@ -394,6 +394,7 @@ export class GitHubPlatform implements Platform {
         files.set(entry.path, {
           sha: entry.sha,
           mode: entry.mode === "100755" ? "100755" : "100644",
+          ...(entry.size !== undefined ? { size: entry.size } : {}),
         });
       }
     }
@@ -566,6 +567,12 @@ export class GitHubPlatform implements Platform {
 
   fileUrl(branch: string, path: string): string {
     return `${this.#web}/blob/${branch}/${path}`;
+  }
+
+  rawFileUrl(commit: string, path: string): string {
+    // GitHub's own link to the content: it serves a private repository's file to those who can
+    // read it, which raw.githubusercontent.com does not without a token.
+    return `${this.#web}/blob/${commit}/${path.split("/").map(encodeURIComponent).join("/")}?raw=true`;
   }
 
   changeRequestUrl(number: number): string {

@@ -8,6 +8,7 @@ import {
   isPackagedStage,
   isStage,
   MERGE_AGENT_STAGE,
+  PREVIEW_STAGE,
   ROUTED_STAGES,
   STAGE_NAME,
   STAGES,
@@ -449,6 +450,13 @@ export function readPipeline(
       errors.push(
         `${at(node.line)}: \`${node.id}\` comes after \`${review.id}\`: none of Codeman's stages comes after review, which has the last word.`,
       );
+    }
+    for (const node of sorted.filter((one) => one.stage === PREVIEW_STAGE)) {
+      if (!later.includes(node)) {
+        errors.push(
+          `${at(node.line)}: \`${node.id}\` runs the ${PREVIEW_STAGE} stage, which presents the work review passed: make it need \`${review.id}\`.`,
+        );
+      }
     }
   }
   const starts = new Set(Object.values(entries));

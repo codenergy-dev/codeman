@@ -316,42 +316,63 @@ test("finds the pipeline codeman.yml calls, here or in another repository", () =
   assert.ok(!odd.ok && odd.errors[0]?.includes("which is neither"));
 });
 
-/** A pipeline with the repository's own `preview` node after review. */
-const WITH_PREVIEW = pipeline([
+/** A pipeline with the repository's own `showcase` node after review. */
+const WITH_SHOWCASE = pipeline([
   ["plan", "plan", [], "new replan"],
   ["route", "route", ["plan"], "decisions fix changes"],
   ["code", "code", ["route"]],
   ["review", "review", ["code"]],
-  ["preview", "preview", ["review"]],
+  ["showcase", "showcase", ["review"]],
 ]);
 
 test("a stage of the repository's own may come after review, and gives its inputs", () => {
   const read = readPipeline(
-    WITH_PREVIEW.replace(
-      "      stage: preview",
-      "      stage: preview\n      instructions: shared/preview.md\n      changes: docs/preview/**",
+    WITH_SHOWCASE.replace(
+      "      stage: showcase",
+      "      stage: showcase\n      instructions: shared/showcase.md\n      changes: docs/preview/**",
     ),
     FILE,
     SHA,
   );
   assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
-  assert.deepEqual(read.ok && read.value.after.review, ["preview"]);
-  assert.deepEqual(read.ok && read.value.nodes.find((node) => node.stage === "preview"), {
-    stage: "preview",
+  assert.deepEqual(read.ok && read.value.after.review, ["showcase"]);
+  assert.deepEqual(read.ok && read.value.nodes.find((node) => node.stage === "showcase"), {
+    stage: "showcase",
     at: `${FILE}, line 29`,
-    instructions: { value: "shared/preview.md", at: `${FILE}, line 35` },
+    instructions: { value: "shared/showcase.md", at: `${FILE}, line 35` },
     changes: { value: "docs/preview/**", at: `${FILE}, line 36` },
   });
 });
 
+test("Codeman's preview stage comes only after review, which passed the work it presents", () => {
+  const after = readPipeline(WITH_SHOWCASE.replace("stage: showcase", "stage: preview"), FILE, SHA);
+  assert.ok(after.ok, after.ok ? "" : after.errors.join("\n"));
+  const before = readPipeline(
+    pipeline([
+      ["plan", "plan", [], "new replan"],
+      ["route", "route", ["plan"], "decisions fix changes"],
+      ["code", "code", ["route"]],
+      ["show", "preview", ["code"]],
+      ["review", "review", ["show"]],
+    ]),
+    FILE,
+    SHA,
+  );
+  assert.ok(!before.ok);
+  assert.match(
+    before.ok ? "" : before.errors.join("\n"),
+    /`show` runs the preview stage, which presents the work review passed: make it need `review`\./,
+  );
+});
+
 test("checks the contracts' places: labels, routed nodes and stages after review", () => {
-  const read = readPipeline(WITH_PREVIEW, FILE, SHA);
+  const read = readPipeline(WITH_SHOWCASE, FILE, SHA);
   assert.ok(read.ok);
   if (!read.ok) return;
-  const preview = (front: string) => {
-    const made = stageFromFile("preview", {
-      text: `---\n${front}\n---\nRender the preview.`,
-      path: ".codeman/stages/preview.md",
+  const showcase = (front: string) => {
+    const made = stageFromFile("showcase", {
+      text: `---\n${front}\n---\nRender the showcase.`,
+      path: ".codeman/stages/showcase.md",
       kind: "repository",
     });
     assert.ok(made.ok, made.ok ? "" : made.errors.join("\n"));
@@ -362,10 +383,10 @@ test("checks the contracts' places: labels, routed nodes and stages after review
     route: builtInStage("route"),
     code: builtInStage("code"),
     review: builtInStage("review"),
-    preview: preview(front),
+    showcase: showcase(front),
   });
   assert.deepEqual(
-    checkStages(read.value, read.value.nodes, stages("label: codeman:previewing")),
+    checkStages(read.value, read.value.nodes, stages("label: codeman:showcasing")),
     [],
   );
   assert.match(
@@ -374,7 +395,7 @@ test("checks the contracts' places: labels, routed nodes and stages after review
       read.value.nodes,
       stages("routed: true\ndescription: Previews."),
     ).join(),
-    /line 29: the preview stage is routed, but comes after review/,
+    /line 29: the showcase stage is routed, but comes after review/,
   );
   assert.match(
     checkStages(
@@ -387,11 +408,11 @@ test("checks the contracts' places: labels, routed nodes and stages after review
   // Two stages with one label.
   const twin = {
     ...stages(""),
-    preview: { ...preview(""), contract: { ...preview("").contract, label: "codeman:coding" } },
+    showcase: { ...showcase(""), contract: { ...showcase("").contract, label: "codeman:coding" } },
   };
   assert.match(
     checkStages(read.value, read.value.nodes, twin).join(),
-    /the preview and code stages both have the label `codeman:coding`/,
+    /the showcase and code stages both have the label `codeman:coding`/,
   );
 });
 
@@ -598,6 +619,21 @@ test("the template's team node, uncommented in place of design and code, reads",
     "review",
   ]);
   assert.deepEqual(read.ok && read.value.teams, { build: { members: ["design", "code"] } });
+});
+
+test("the template's preview node, uncommented, comes after review", () => {
+  const text = TEMPLATE.replace(
+    /\n {2}# preview:[\s\S]*?\n {2}# {3}secrets: \*codeman\n/,
+    (block) => block.replace(/\n {2}# (preview:| {2})/g, "\n  $1"),
+  );
+  assert.notEqual(text, TEMPLATE);
+  const read = readPipeline(text, FILE, SHA);
+  assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  if (!read.ok) return;
+  assert.deepEqual(read.value.order.slice(-2), ["review", "preview"]);
+  assert.deepEqual(read.value.after.review, ["preview"]);
+  const stages = { ...DEFAULT_FLOW.stages, preview: builtInStage("preview") };
+  assert.deepEqual(checkStages(read.value, read.value.nodes, stages), []);
 });
 
 test("reads a dynamic team, whose members are the routed stages without a node", () => {

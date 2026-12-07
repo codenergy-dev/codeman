@@ -150,6 +150,11 @@ export interface Platform {
   // Links and references, as the platform renders them.
 
   fileUrl(branch: string, path: string): string;
+  /**
+   * A link to a file's content at a commit, which Markdown shows as an image when the file is
+   * one: it stays valid after the branch is gone.
+   */
+  rawFileUrl(commit: string, path: string): string;
   changeRequestUrl(number: number): string;
   /** A link to one comment on the issue at `issueUrl`. */
   commentUrl(issueUrl: string, commentId: number): string;

@@ -108,6 +108,7 @@ flowchart TD
 | 2026-12-02 | [Checks and hooks](#checks-and-hooks) | `eb60a5c` and after | Every installation | Pin the new commit in both files; add two permissions to `codeman.yml` before a `ci` check | No: template version 7 stays |
 | 2026-12-04 | [Team mode](#team-mode) | `963f66b` and after | Every installation; pipelines with a stage of their own called `merge` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
 | 2026-12-05 | [A pod's cost by its requests](#a-pods-cost-by-its-requests) | `fe146ac` and after | Pod profiles; a pool together | Pin the new commit in both files | No: template version 7 stays; tasks may pay less or more of a shared pod |
+| 2026-12-06 | [The preview stage](#the-preview-stage) | The merge of its plan's branch | Every installation, which may now use it; pipelines with a stage of their own called `preview` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -1030,6 +1031,30 @@ To roll back, between runs, pin the older commit again. The ledger's new fields 
 #### How to verify
 
 After a pod run, its `close-key` log has a line "On its pod, this run spent …", and its run comment a note **Pod time**.
+
+### The preview stage
+
+- **Since:** 2026-12-06 ([plan to add a preview stage](../plans/2026-12-06-add-a-preview-stage.md)).
+- **Who is affected:** every installation, which may now use it; above all a pipeline with a stage of its own called `preview`.
+- **Breaking:** no. The templates stay version 7. The default pipeline is unchanged: the new node is shown commented out.
+
+Codeman now publishes a [preview](../tasks/preview.md) stage, which presents each task's finished work after review, in `docs/preview/<the plan's name>/`, and shows its media in the issue.
+
+| | Before | Now |
+| --- | --- | --- |
+| Stages | Seven, `resolve-conflicts` and `merge` | Also `preview`, which a pipeline places after review |
+| A stage's contract | — | `max-bytes`: the most bytes one run commits, all files together |
+| Placeholders | — | `{{preview-path}}`, the task's preview folder |
+| The preview's run comment | Links and images as text | Its links to files of its task's folder, pinned to a commit; images inline |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **Rename a stage of your own called `preview`**, if you have one: its node's `stage` and its file, `.codeman/stages/preview.md`. Otherwise the file narrows Codeman's preview, whose label, folder and size limit it cannot change, and `select` may refuse it.
+3. **To use it**, uncomment the template's `preview` node, after review ([add it to the pipeline](../tasks/preview.md#add-it-to-the-pipeline)).
+4. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and logs that the preview stage's instructions are Codeman's built-in `stages/preview.md`.
+
+To roll back, between runs: remove the preview node and pin the older commit again. A task left with `codeman:preview` goes back to a state of Codeman's by hand, and the folders under `docs/preview/` stay.
 
 ## Older versions
 

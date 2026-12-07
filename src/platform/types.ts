@@ -94,6 +94,8 @@ export interface TreeFile {
   /** Its git blob SHA: equal SHAs, equal content. */
   sha: string;
   mode: FileMode;
+  /** Its size in bytes, when the platform gives it. */
+  size?: number | undefined;
 }
 
 /** A run of a CI pipeline or workflow on a commit. */
