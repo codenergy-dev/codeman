@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-12-06T21:54:00-03:00
-updated_at: 2026-12-06T22:44:00-03:00
+updated_at: 2026-12-07T12:07:00-03:00
 commit: a9cd8fb
 ---
 
@@ -72,8 +72,8 @@ The maintainer accepted every recommendation on 2026-12-06: 1A, 2A, 3B, 4B, 5A a
 7. **Flow tests and e2e scenarios.** A flow test of a preview after review that commits an image and shows it in the run comment. The scenario `pipeline/custom-preview-after-review` writes outside the task's folder, so its own stage is renamed, keeping what it tests; a new scenario covers the packaged preview. Done when the unit and flow tests pass. Whether and where the e2e scenarios run is the maintainer's decision.
 8. **Docs.** A new `docs/tasks/preview.md` (what it makes, the folder, the size limits, the tools, an example `setup` action, how the issue shows the media), listed in `docs/README.md`. Also updated: `docs/tasks/stages.md` (stages Codeman publishes besides the seven), `docs/tasks/stage-instructions.md` (files, `max-bytes`, `{{preview-path}}`), `docs/tasks/comments.md` (safe rendering), `docs/runs/changes.md` (the size check) and the glossary if it needs a term. Done when they match the code.
 9. **Build.** `dist/` rebuilt; `npm test`, lint and typecheck pass.
-10. **Check on GitHub.** On a private test repository, a task with the preview node shows its images in the issue to a maintainer who is signed in. Done when the maintainer confirms it.
-11. **Complete.** Set `completed`.
+10. **Check on GitHub.** On a private test repository, a task with the preview node shows its images in the issue to a maintainer who is signed in. Done when the maintainer confirms it. Waived by the maintainer on 2026-12-07: see Progress.
+11. **Complete.** Set `completed`. Done on 2026-12-07.
 
 ## Out of scope
 
@@ -91,6 +91,6 @@ The maintainer accepted every recommendation on 2026-12-06: 1A, 2A, 3B, 4B, 5A a
   - `select` refuses a `preview` node that does not come after review, since it presents the work review passed (`src/pipeline.ts`, [what Codeman enforces](../tasks/pipeline.md#what-codeman-enforces-and-what-it-teaches)).
   - An image of the folder shows inline from its content's link (`blob/<commit>/<path>?raw=true`); any other link of the folder, a video or the `README.md`, goes to the file's page at the commit, which renders it, with its size.
   - The scenario `pipeline/custom-preview-after-review` is now `pipeline/custom-stage-after-review`, and its stage, and the unit tests' example of a stage of the repository's own, are called `showcase`.
-- The upgrading entry names no commit yet: add it once the branch is merged.
-- Left: step 10, on a private test repository, and step 11.
+- Committed as `2dfc5af`, which the upgrading entry names. On 2026-12-07, CI and the whole e2e suite passed on GitHub Actions for `features/add-a-preview-stage`.
+- Step 10 was not run: on 2026-12-07 the maintainer chose to complete the plan without it. Whether a private repository's issue shows the images to a signed-in maintainer is still unverified; if a real repository shows a problem, the plan is reopened.
 

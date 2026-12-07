@@ -108,7 +108,7 @@ flowchart TD
 | 2026-12-02 | [Checks and hooks](#checks-and-hooks) | `eb60a5c` and after | Every installation | Pin the new commit in both files; add two permissions to `codeman.yml` before a `ci` check | No: template version 7 stays |
 | 2026-12-04 | [Team mode](#team-mode) | `963f66b` and after | Every installation; pipelines with a stage of their own called `merge` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
 | 2026-12-05 | [A pod's cost by its requests](#a-pods-cost-by-its-requests) | `fe146ac` and after | Pod profiles; a pool together | Pin the new commit in both files | No: template version 7 stays; tasks may pay less or more of a shared pod |
-| 2026-12-06 | [The preview stage](#the-preview-stage) | The merge of its plan's branch | Every installation, which may now use it; pipelines with a stage of their own called `preview` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
+| 2026-12-06 | [The preview stage](#the-preview-stage) | `2dfc5af` | Every installation, which may now use it; pipelines with a stage of their own called `preview` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -1034,7 +1034,7 @@ After a pod run, its `close-key` log has a line "On its pod, this run spent …"
 
 ### The preview stage
 
-- **Since:** 2026-12-06 ([plan to add a preview stage](../plans/2026-12-06-add-a-preview-stage.md)).
+- **Since:** 2026-12-06, from `2dfc5af` ([plan to add a preview stage](../plans/2026-12-06-add-a-preview-stage.md)).
 - **Who is affected:** every installation, which may now use it; above all a pipeline with a stage of its own called `preview`.
 - **Breaking:** no. The templates stay version 7. The default pipeline is unchanged: the new node is shown commented out.
 
