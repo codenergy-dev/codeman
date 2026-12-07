@@ -21,7 +21,7 @@ export type BuiltInStage = (typeof STAGES)[number];
  * Codeman reads their instructions from `stages/<name>.md` when the repository has none of its own.
  * They are custom stages otherwise: their labels are their own, and they are not routed.
  */
-export const PACKAGED_STAGES = ["resolve-conflicts", "merge", "preview"] as const;
+export const PACKAGED_STAGES = ["resolve-conflicts", "merge", "docs", "preview"] as const;
 export type PackagedStage = (typeof PACKAGED_STAGES)[number];
 
 /** The stage whose agent resolves the default branch's merge into the task branch. */
@@ -29,6 +29,12 @@ export const MERGE_STAGE: PackagedStage = "resolve-conflicts";
 
 /** The stage of a team's merge agent, which integrates its members' commits (docs/tasks/teams.md). */
 export const MERGE_AGENT_STAGE: PackagedStage = "merge";
+
+/**
+ * The stage that checks and fixes the documentation in the task's reach, before review
+ * (docs/tasks/docs-stage.md).
+ */
+export const DOCS_STAGE: PackagedStage = "docs";
 
 /**
  * The stage that presents the finished work after review, in its task's folder of `docs/preview/`

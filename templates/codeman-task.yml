@@ -179,6 +179,19 @@ jobs:
   #     stages: design code
   #   secrets: *codeman
 
+  # Checks the documentation the task changed or affects, and fixes it: true to the code, coherent,
+  # unambiguous and concise. It changes documentation only (Markdown, MDX, reStructuredText,
+  # AsciiDoc and docs/), never other tasks' plans, and reports what the code gets wrong to review.
+  # To use it, uncomment it, and make review need docs. See docs/tasks/docs-stage.md.
+  # docs:
+  #   needs: test
+  #   uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+  #   permissions: *permissions
+  #   with:
+  #     task: ${{ inputs.task }}
+  #     stage: docs
+  #   secrets: *codeman
+
   # Reviews the work against the plan, and has the last word: it passes the task, asks the
   # maintainers, or sends it back to the node whose entry lists `changes`.
   review:

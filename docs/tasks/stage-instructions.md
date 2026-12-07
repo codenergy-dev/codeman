@@ -6,7 +6,7 @@ Each [stage](stages.md) has instructions: a Markdown file whose body tells its a
 
 | File | Holds | Read from |
 | --- | --- | --- |
-| [`stages/<name>.md`](../../stages/code.md) | Codeman's built-in stages: `plan`, `route`, `web`, `design`, `code`, `test` and `review`; [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts) and [`preview`](preview.md), which no default pipeline places; and [`merge`](teams.md#the-merge-agent), which teams run | Codeman's checkout, at the commit the pipeline pins |
+| [`stages/<name>.md`](../../stages/code.md) | Codeman's built-in stages: `plan`, `route`, `web`, `design`, `code`, `test` and `review`; [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts), [`docs`](docs-stage.md) and [`preview`](preview.md), which no default pipeline places; and [`merge`](teams.md#the-merge-agent), which teams run | Codeman's checkout, at the commit the pipeline pins |
 | `.codeman/stages/<name>.md` | The repository's stage of that name: a built-in overridden or extended, or a new stage | The repository's default branch |
 | A node's `instructions:` | Another file for that node | The default branch, or a public repository at a commit |
 
@@ -149,7 +149,7 @@ The plan's and the route's bodies are numbered steps: the frame numbers its own 
 
 ## Changes
 
-A stage's `changes`, its file's and its node's narrow the [change policy](../runs/changes.md#change-policy) together: a path is committed only if every list matches it. The plan is always allowed, for its progress notes. `.codemanignore`, the hard rules, the setup action's protection, and web alone changing `docs/web/` still apply. The preview's paths are also narrowed to its task's folder. Nothing widens them.
+A stage's `changes`, its file's and its node's narrow the [change policy](../runs/changes.md#change-policy) together: a path is committed only if every list matches it. The plan is always allowed, for its progress notes. `.codemanignore`, the hard rules, the setup action's protection, and web alone changing `docs/web/` still apply. The preview's paths are also narrowed to its task's folder. The [docs stage](docs-stage.md#what-it-may-change)'s list allows documentation only. Nothing widens them.
 
 A stage's `max-bytes` bounds the files one run commits, all together: past it, the fix pass asks the agent to shrink them, and then Codeman commits nothing and blocks the task, as past `max-files`.
 

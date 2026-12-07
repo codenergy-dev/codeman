@@ -34,7 +34,7 @@ flowchart TD
 
 1. **Codeman's own rules.** Whatever `.codemanignore` says, the agent never changes `.codemanignore` or `.codeman/`, since it must not change its own rules. Invalid paths are dropped too.
 2. **Third-party documentation.** Only the web stage changes `docs/web/`, and it changes nothing else but the plan; see [third-party documentation](#third-party-documentation).
-3. **The stage's own paths.** A stage whose [instructions](../tasks/stage-instructions.md#the-contract) or node list the paths it may change keeps only the changes that every list matches, and the plan, which it keeps current. The web stage's built-in list is `docs/web/**`, and the [preview](../tasks/preview.md#the-tasks-folder)'s is its task's folder; the others allow every path by default. A list only narrows the rules here, never widens them.
+3. **The stage's own paths.** A stage whose [instructions](../tasks/stage-instructions.md#the-contract) or node list the paths it may change keeps only the changes that every list matches, and the plan, which it keeps current. The web stage's built-in list is `docs/web/**`, the [docs stage](../tasks/docs-stage.md#what-it-may-change)'s is documentation files, and the [preview](../tasks/preview.md#the-tasks-folder)'s is its task's folder; the others allow every path by default. A list only narrows the rules here, never widens them.
 4. **Protected paths.** The paths that [`.codemanignore`](#protected-paths) protects are dropped. The plan file is always accepted.
 5. **Regular files.** Only regular files and deletions pass ([collecting](agent.md#collecting)).
 6. **Size.** Each file may have at most `max-file-bytes`.

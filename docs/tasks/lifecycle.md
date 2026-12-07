@@ -62,6 +62,7 @@ stateDiagram-v2
 | `codeman:testing` | The test stage is working. |
 | `codeman:reviewing` | The review stage is working. |
 | `codeman:resolve-conflicts` | The [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts) stage is merging the default branch, in a pipeline that places it. |
+| `codeman:docs` | The [docs](docs-stage.md) stage is checking the documentation, in a pipeline that places it before review. |
 | `codeman:preview` | The [preview](preview.md) stage is presenting the finished work, in a pipeline that places it after review. |
 | `codeman:<team>` | A [team](teams.md) is working: its members and its merge agent, at once. |
 | `codeman:<name>` | A [stage of the repository's own](stage-instructions.md#new-stages) is working: `codeman:<stage>` by default, or the `label` of its instructions. |
