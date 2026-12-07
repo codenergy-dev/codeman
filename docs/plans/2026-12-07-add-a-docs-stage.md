@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-12-07T12:51:00-03:00
-updated_at: 2026-12-07T14:02:00-03:00
+updated_at: 2026-12-07T14:13:00-03:00
 commit: 2dfae40
 ---
 
@@ -62,7 +62,7 @@ The maintainer accepted every recommendation on 2026-12-07: 1A, 2A, 3A, 4A and 5
 5. **Tests.** A flow test of a docs node before review whose change to a code file is dropped and whose change to a page is committed. An e2e scenario `pipeline/docs-before-review`. Done when the unit and flow tests pass; whether and where the e2e scenario runs is the maintainer's decision.
 6. **Docs.** A new `docs/tasks/docs-stage.md` (what it checks, what it may change, where it goes, how to narrow it), listed in `docs/README.md`. Also updated: `docs/tasks/stages.md`, `docs/tasks/stage-instructions.md` (the files table), `docs/tasks/pipeline.md` (what `select` enforces), `docs/tasks/lifecycle.md` (the label), `docs/tasks/teams.md` (members), `docs/runs/changes.md` (the stage's own paths), `docs/glossary.md` (stage) and an entry in `docs/installation/upgrading.md`. Done when they match the code.
 7. **Build.** `dist/` rebuilt; `npm run lint`, `npm run typecheck` and `npm test` pass.
-8. **Complete.** Set `completed`.
+8. **Complete.** Set `completed`. Done on 2026-12-07.
 
 ## Out of scope
 
@@ -73,8 +73,9 @@ The maintainer accepted every recommendation on 2026-12-07: 1A, 2A, 3A, 4A and 5
 
 ## Progress
 
-- Steps 2 to 7 are done on the branch `features/add-a-docs-stage`. `npm run lint`, `npm run typecheck`, `npm test` (1468 passed) and `npm run build` pass.
+- Steps 2 to 7 are done, committed as `80e0972`, which the upgrading entry names, on the branch `features/add-a-docs-stage`. `npm run lint`, `npm run typecheck`, `npm test` (1468 passed) and `npm run build` pass.
 - Step 5, locally on 2026-12-07, with Docker and no profile: `pipeline/docs-before-review` passes in the simulator. The suite on GitHub Actions has not run.
 - Two details the steps did not foresee:
   - A `.gitignore` pattern cannot take back a file whose folder an earlier pattern matched: `docs/**` matches the folder `docs/plans`, so `!docs/plans/**` alone keeps its files in. The contract also excludes each folder itself, `!docs/plans/` and `!docs/preview/`, and a unit test covers it.
   - A unit test used `docs` as a team member of the repository's own, which is now refused: it is called `guide`. The team tests' pipeline drops the template's commented docs node, as it drops its commented team.
+- The plan is complete before the suite runs on GitHub Actions, which is the maintainer's to start. If it fails, the plan is reopened.
