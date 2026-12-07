@@ -110,6 +110,7 @@ flowchart TD
 | 2026-12-05 | [A pod's cost by its requests](#a-pods-cost-by-its-requests) | `fe146ac` and after | Pod profiles; a pool together | Pin the new commit in both files | No: template version 7 stays; tasks may pay less or more of a shared pod |
 | 2026-12-06 | [The preview stage](#the-preview-stage) | `2dfc5af` | Every installation, which may now use it; pipelines with a stage of their own called `preview` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
 | 2026-12-07 | [The docs stage](#the-docs-stage) | `80e0972` | Every installation, which may now use it; pipelines with a stage of their own called `docs` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
+| 2026-12-07 | [Profiles by team size](#profiles-by-team-size) | `97c3207` | Every installation, which may now use it; organizations whose shared settings would use it | Pin the new commit in every repository before shared settings use `min-stages` or `max-stages` | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -1078,6 +1079,28 @@ Codeman now publishes a [docs](../tasks/docs-stage.md) stage, which checks the d
 4. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and logs that the docs stage's instructions are Codeman's built-in `stages/docs.md`.
 
 To roll back, between runs: remove the docs node, make review need test again, and pin the older commit. A task left with `codeman:docs` goes back to a state of Codeman's by hand.
+
+### Profiles by team size
+
+- **Since:** 2026-12-07, from `97c3207` ([plan for profiles by team size](../plans/2026-12-07-profiles-by-team-size.md)).
+- **Who is affected:** every installation, which may now use it; above all an organization whose `CODEMAN_SETTINGS` serve repositories on several commits.
+- **Breaking:** no. The templates stay version 7, and settings without the new conditions choose the same profiles as before.
+
+A profile's `min-stages` and `max-stages` test how many stages a node runs at once: 1 for a single stage, and for a team its members in the round plus the merge agent ([by team size](../settings/profiles.md#by-team-size)).
+
+| | Before | Now |
+| --- | --- | --- |
+| A team's agents | Each served by its stage's profile alone | Also by the team's count, through `min-stages` and `max-stages` |
+| `min-stages` or `max-stages` in a profile | Stops the run: "unknown setting" | A condition |
+| A team's agent that no settings serve | The leg stops before the team, and the next run tries again | The task is blocked, and its panel names the agent and the count |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **Before shared settings use the conditions**, pin it in every repository that reads them: an older commit stops the run on `min-stages` or `max-stages`.
+3. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and warns of no team size that the settings leave unserved.
+
+To roll back: remove `min-stages` and `max-stages` from the settings, then pin the older commit.
 
 ## Older versions
 

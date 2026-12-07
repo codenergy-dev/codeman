@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-12-07T17:30:00-03:00
-updated_at: 2026-12-07T18:04:00-03:00
+updated_at: 2026-12-07T18:05:00-03:00
 commit: 203c1a2
 ---
 
@@ -72,7 +72,7 @@ The maintainer accepted every recommendation on 2026-12-07: 1B, 2A, 3A, 4A and 5
 6. **Docs.** `docs/settings/profiles.md` (the conditions table, and an example of a small and a large GPU), `docs/tasks/teams.md` (seats, keys and time), `docs/glossary.md` (profile condition), the comment in `templates/settings.yml`, and an entry in `docs/installation/upgrading.md`: a repository on an older commit stops at `min-stages` in shared settings. Done when they match the code.
 7. **Tests.** A flow test of a dynamic team whose route chooses 2 stages, then 3, on two pod profiles. Whether an e2e scenario is added, and whether and where it runs, is the maintainer's decision.
 8. **Build.** `dist/` rebuilt; `npm run lint`, `npm run typecheck` and `npm test` pass.
-9. **Complete.** Set `completed`.
+9. **Complete.** Set `completed`. Done on 2026-12-07.
 
 ## Out of scope
 
@@ -82,7 +82,7 @@ The maintainer accepted every recommendation on 2026-12-07: 1B, 2A, 3A, 4A and 5
 
 ## Progress
 
-- Steps 2 to 6 and 8 are done; the upgrading entry follows the code's commit, which it names. `npm run lint`, `npm run typecheck`, `npm test` (1472 passed, 10 skipped) and `npm run build` pass.
+- Steps 2 to 8 are done, committed as `97c3207`, which the upgrading entry names, on the branch `features/profiles-by-team-size`. `npm run lint`, `npm run typecheck`, `npm test` (1472 passed, 10 skipped) and `npm run build` pass.
 - Three details the steps did not foresee:
   - `select` will read a team's round, and `team.ts` imports `start.ts`, which imports `select.ts`. `roundMembers` moved from `src/steps/team.ts` to `src/rounds.ts`, beside the new `unservedAgent`, so that `select` does not import a step.
   - Decision 4: `team-start` has no way to write the panel. It does not start the team when an agent has no settings at the team's count, logs why, and stops the leg; the next run's `select` sees the same round and blocks the task with the panel message. The maintainer sees the same outcome, one run later and at no cost.
