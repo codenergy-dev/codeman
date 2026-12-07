@@ -110,3 +110,29 @@ test("a dialect with other references breaks each of them", () => {
 test("a dialect must match globally", () => {
   assert.throws(() => safeInline("@a @b", { references: /@/, mentions: /@/ }), TypeError);
 });
+
+test("safe Markdown gives the links its resolver knows Codeman's own Markdown, and only those", () => {
+  const seen: unknown[] = [];
+  const links = (link: { image: boolean; label: string; target: string }) => {
+    seen.push(link);
+    return link.target === "a.webp" ? "![A](https://x.test/a.webp)" : undefined;
+  };
+  const text =
+    "See ![shot](a.webp) and [shot](a.webp), not ![other](b.webp) or `![code](a.webp)`, @alice #1.\0";
+  assert.equal(
+    safeMarkdown(text, GITHUB.markdown, links),
+    "See ![A](https://x.test/a.webp) and ![A](https://x.test/a.webp), not other (b.webp) or `![code](a.webp)`, @​alice #​1.",
+  );
+  assert.deepEqual(seen, [
+    { image: true, label: "shot", target: "a.webp" },
+    { image: false, label: "shot", target: "a.webp" },
+    { image: true, label: "other", target: "b.webp" },
+  ]);
+  // Text that imitates a resolved link's mark stays text.
+  assert.equal(
+    safeMarkdown("x\u00000\u0000 ![s](a.webp)", GITHUB.markdown, links),
+    "x0 ![A](https://x.test/a.webp)",
+  );
+  // Without a resolver, every link is text, as before.
+  assert.equal(safeMarkdown("![shot](a.webp)", GITHUB.markdown), "shot (a.webp)");
+});

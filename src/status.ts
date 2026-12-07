@@ -6,7 +6,7 @@ import type { Conventions, MarkdownDialect } from "./platform/conventions.ts";
 import { type Decision, encodeStatus, pendingDecisions, type TaskRecord } from "./record.ts";
 import { type Spending, type SpendRow, spendNotes, spendTable } from "./spend.ts";
 import type { State } from "./state.ts";
-import { inlineText, safeInline, safeMarkdown } from "./text.ts";
+import { inlineText, type LinkResolver, safeInline, safeMarkdown } from "./text.ts";
 import { OLD_PAGE_DAYS, oldPages } from "./webdocs.ts";
 
 export interface StatusView {
@@ -235,6 +235,8 @@ export interface RunView {
   instructions?: InstructionsSource | undefined;
   /** The agent's summary. Rendered as untrusted text. */
   report?: string | undefined;
+  /** Codeman's own Markdown for some of the report's links, such as the preview's media. */
+  links?: LinkResolver | undefined;
   /** Problems with commands or the agent's output. Rendered as untrusted text. */
   errors?: readonly string[] | undefined;
   /** The repository's hooks that ran around the agent, from its manifest. */
@@ -251,7 +253,9 @@ export function renderRun(view: RunView): string {
   if (view.message) lines.push(view.message, "");
   const md = view.conventions.markdown;
   if (view.instructions) lines.push(instructionsLine(t, md, view.instructions), "");
-  if (view.report) lines.push(`#### ${t.report}`, "", safeMarkdown(view.report, md), "");
+  if (view.report) {
+    lines.push(`#### ${t.report}`, "", safeMarkdown(view.report, md, view.links), "");
+  }
   if (view.errors && view.errors.length > 0) {
     lines.push(`#### ${t.problems}`, "");
     for (const error of view.errors) lines.push(`- ${safeInline(error, md)}`);

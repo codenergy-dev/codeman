@@ -26,7 +26,7 @@ flowchart TD
   wf -->|deleted| d6["Dropped: left to a maintainer"]
   wf -->|written| staged["Staged in .codeman/workflows/"]
   wf -->|no| ok["Accepted"]
-  staged --> count{"Over max-files?"}
+  staged --> count{"Over max-files, or the<br/>stage's max-bytes?"}
   ok --> count
   count -->|yes| blocked["Nothing committed, task blocked"]
   count -->|no| commit["Committed to the task branch"]
@@ -34,12 +34,13 @@ flowchart TD
 
 1. **Codeman's own rules.** Whatever `.codemanignore` says, the agent never changes `.codemanignore` or `.codeman/`, since it must not change its own rules. Invalid paths are dropped too.
 2. **Third-party documentation.** Only the web stage changes `docs/web/`, and it changes nothing else but the plan; see [third-party documentation](#third-party-documentation).
-3. **The stage's own paths.** A stage whose [instructions](../tasks/stage-instructions.md#the-contract) or node list the paths it may change keeps only the changes that every list matches, and the plan, which it keeps current. The web stage's built-in list is `docs/web/**`; the others allow every path by default. A list only narrows the rules here, never widens them.
+3. **The stage's own paths.** A stage whose [instructions](../tasks/stage-instructions.md#the-contract) or node list the paths it may change keeps only the changes that every list matches, and the plan, which it keeps current. The web stage's built-in list is `docs/web/**`, and the [preview](../tasks/preview.md#the-tasks-folder)'s is its task's folder; the others allow every path by default. A list only narrows the rules here, never widens them.
 4. **Protected paths.** The paths that [`.codemanignore`](#protected-paths) protects are dropped. The plan file is always accepted.
 5. **Regular files.** Only regular files and deletions pass ([collecting](agent.md#collecting)).
 6. **Size.** Each file may have at most `max-file-bytes`.
 7. **Workflows.** Workflow files are never committed where they would run; see [on-demand workflows](#on-demand-workflows).
 8. **Count.** A run whose kept changes, accepted and staged after the drops above, are more than `max-files` files commits nothing and blocks the task.
+9. **Total size.** A run of a stage whose [instructions](../tasks/stage-instructions.md#the-contract) set `max-bytes`, such as the preview, commits nothing and blocks the task when its kept files hold more bytes together, the plan aside.
 
 Review's changes are all discarded, and so are those of a stage whose instructions say `changes: none`. The planning stage commits only its plan. The web stage's pages are also checked for their format ([third-party documentation](#third-party-documentation)).
 

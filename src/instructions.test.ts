@@ -24,8 +24,8 @@ import { DEFAULTS } from "./settings.ts";
 import { customStates, STAGES, stageState } from "./stages.ts";
 import { stateOf } from "./state.ts";
 
-const PREVIEW = `---
-label: codeman:previewing
+const SHOWCASE = `---
+label: codeman:showcasing
 changes:
   - docs/preview/**
 outputs:
@@ -36,10 +36,10 @@ outputs:
   ready:
     type: boolean
 ---
-Render a preview of the documentation in \`docs/preview/\`.
+Render a showcase of the documentation in \`docs/preview/\`.
 `;
 
-const repository = (path: string) => ({ text: PREVIEW, path, kind: "repository" as const });
+const repository = (path: string) => ({ text: SHOWCASE, path, kind: "repository" as const });
 
 test("every built-in stage is published with the contract its machinery needs", () => {
   const stages = builtInStages();
@@ -80,31 +80,31 @@ test("a blob SHA is git's", () => {
   const dir = mkdtempSync(join(tmpdir(), "codeman-blob-"));
   try {
     const file = join(dir, "a.md");
-    writeFileSync(file, PREVIEW);
+    writeFileSync(file, SHOWCASE);
     const sha = execFileSync("git", ["hash-object", file], { encoding: "utf8" }).trim();
-    assert.equal(blobSha(PREVIEW), sha);
+    assert.equal(blobSha(SHOWCASE), sha);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test("a stage of the repository's own gets its contract from its front matter", () => {
-  const made = stageFromFile("preview", repository(".codeman/stages/preview.md"));
+  const made = stageFromFile("showcase", repository(".codeman/stages/showcase.md"));
   assert.ok(made.ok, made.ok ? "" : made.errors.join("\n"));
   if (!made.ok) return;
   const { contract, body, source } = made.value;
   assert.equal(contract.kind, "work");
-  assert.equal(contract.label, "codeman:previewing");
+  assert.equal(contract.label, "codeman:showcasing");
   assert.equal(contract.routed, false);
   assert.deepEqual(contract.changes, { kind: "only", layers: [["docs/preview/**"]] });
   assert.deepEqual(contract.statuses, ["done", "skipped", "partial", "blocked"]);
   assert.deepEqual(contract.outputs.summary, { type: "string", max: 300, required: true });
   assert.deepEqual(contract.outputs.ready, { type: "boolean", required: false });
-  assert.match(body, /^Render a preview/);
+  assert.match(body, /^Render a showcase/);
   assert.deepEqual(source, {
     kind: "repository",
-    path: ".codeman/stages/preview.md",
-    sha: blobSha(PREVIEW),
+    path: ".codeman/stages/showcase.md",
+    sha: blobSha(SHOWCASE),
   });
   // Without a front matter: every default, and the label its name gives.
   const plain = stageFromFile("lint", { text: "Lint it.", path: "x.md", kind: "explicit" });
@@ -112,12 +112,12 @@ test("a stage of the repository's own gets its contract from its front matter", 
 });
 
 test("refuses a malformed front matter, naming the file and the line", () => {
-  const errors = (text: string, name = "preview") => {
+  const errors = (text: string, name = "showcase") => {
     const made = stageFromFile(name, { text, path: "p.md", kind: "repository" });
     assert.ok(!made.ok, "expected a refusal");
     return made.ok ? "" : made.errors.join("\n");
   };
-  assert.match(errors("---\nlabel: previewing\n---\nx"), /p\.md, line 2: `label` is `codeman:`/);
+  assert.match(errors("---\nlabel: showcasing\n---\nx"), /p\.md, line 2: `label` is `codeman:`/);
   assert.match(errors("---\nlabel: codeman:coding\n---\nx"), /one of Codeman's own state labels/);
   assert.match(errors("---\ncolor: red\n---\nx"), /line 2: `color` is not a field of a stage/);
   assert.match(errors("---\nstatuses: [done, changes]\n---\nx"), /not `changes`/);
@@ -231,12 +231,14 @@ test("narrowing never widens: every layer must allow a path, and none wins", () 
   assert.equal(nodeChangeScope("  "), undefined);
 });
 
+/** A task, as the change policy reads it. */
+const task = {
+  ignore: null,
+  planPath: "docs/plans/p.md",
+  settings: { "max-files": 10, "max-file-bytes": 1000 },
+};
+
 test("the change policy drops what the stage's contract does not allow, but keeps the plan", () => {
-  const task = {
-    ignore: null,
-    planPath: "docs/plans/p.md",
-    settings: { "max-files": 10, "max-file-bytes": 1000 },
-  };
   const change = (path: string) => ({
     path,
     status: "added" as const,
@@ -254,7 +256,7 @@ test("the change policy drops what the stage's contract does not allow, but keep
   };
   const checked = checkChanges(
     manifest,
-    stagePolicy(task, "preview", GITHUB.workflows, {
+    stagePolicy(task, "showcase", GITHUB.workflows, {
       kind: "only",
       layers: [["docs/preview/**"], ["docs/preview/*.html", "docs/plans/*"]],
     }),
@@ -266,13 +268,13 @@ test("the change policy drops what the stage's contract does not allow, but keep
     ["docs/preview/a.html", "docs/plans/p.md"],
   );
   assert.deepEqual(checked.value.dropped, [
-    { path: "docs/preview/b/c.png", reason: { kind: "stage-only", stage: "preview" } },
-    { path: "src/a.ts", reason: { kind: "stage-only", stage: "preview" } },
+    { path: "docs/preview/b/c.png", reason: { kind: "stage-only", stage: "showcase" } },
+    { path: "src/a.ts", reason: { kind: "stage-only", stage: "showcase" } },
   ]);
   // The rules still apply within what the stage may change, and nothing of a stage that commits none.
   const hard = checkChanges(
     { ...manifest, changes: [change(".codeman/x.md")] },
-    stagePolicy(task, "preview", GITHUB.workflows, { kind: "only", layers: [["**"]] }),
+    stagePolicy(task, "showcase", GITHUB.workflows, { kind: "only", layers: [["**"]] }),
   );
   assert.deepEqual(hard.ok && hard.value.dropped[0]?.reason, { kind: "codeman-settings" });
   const none = checkChanges(
@@ -283,20 +285,114 @@ test("the change policy drops what the stage's contract does not allow, but keep
   // Only the web stage changes docs/web/, whatever a custom stage's contract says.
   const web = checkChanges(
     { ...manifest, changes: [change("docs/web/a/b.md")] },
-    stagePolicy(task, "preview", GITHUB.workflows, { kind: "only", layers: [["docs/**"]] }),
+    stagePolicy(task, "showcase", GITHUB.workflows, { kind: "only", layers: [["docs/**"]] }),
   );
   assert.deepEqual(web.ok && web.value.dropped[0]?.reason, { kind: "web-docs" });
 });
 
+test("`max-bytes` caps what a run commits, and a file of a built-in may only lower it", () => {
+  const preview = builtInStage("preview");
+  assert.equal(preview.contract.maxBytes, 4 * 1024 * 1024);
+  assert.equal(preview.contract.label, "codeman:preview");
+  assert.equal(preview.contract.routed, false);
+  assert.deepEqual(preview.contract.statuses, ["done", "partial", "blocked"]);
+  const file = (name: string, front: string) =>
+    stageFromFile(name, {
+      text: `---\n${front}\n---\nDo it.`,
+      path: "p.md",
+      kind: "repository",
+    });
+  const lowered = file("preview", "max-bytes: 1000");
+  assert.equal(lowered.ok && lowered.value.contract.maxBytes, 1000);
+  const raised = file("preview", "max-bytes: 9999999");
+  assert.match(
+    raised.ok ? "" : raised.errors.join(),
+    /p\.md, line 2: the preview stage commits at most 4194304 bytes a run; a file may lower `max-bytes`, not raise it/,
+  );
+  const own = file("lint", "max-bytes: 5");
+  assert.equal(own.ok && own.value.contract.maxBytes, 5);
+  for (const wrong of ["0", "-1", "1.5", "lots", String(64 * 1024 * 1024 + 1)]) {
+    const made = file("lint", `max-bytes: ${wrong}`);
+    assert.match(made.ok ? "" : made.errors.join(), /`max-bytes` is a whole number of bytes/);
+  }
+  const none = file("lint", "changes: none\nmax-bytes: 5");
+  assert.match(
+    none.ok ? "" : none.errors.join(),
+    /commits nothing .* so `max-bytes` does not apply/,
+  );
+  const review = file("review", "max-bytes: 5");
+  assert.match(review.ok ? "" : review.errors.join(), /the review stage commits nothing/);
+
+  // The kept files count, but the plan, deletions and dropped files do not.
+  const change = (path: string, size: number) => ({
+    path,
+    status: "added" as const,
+    type: "file" as const,
+    size,
+  });
+  const manifest = (changes: object[]) => ({
+    version: 1,
+    harness: "h",
+    exitCode: 0,
+    timedOut: false,
+    changes,
+  });
+  const policy = stagePolicy(task, "lint", GITHUB.workflows, { kind: "all" }, 100);
+  const within = checkChanges(
+    manifest([
+      change("a.txt", 60),
+      change("b.txt", 40),
+      change(task.planPath, 500),
+      change(".codeman/x", 500),
+      { path: "c.txt", status: "deleted" },
+    ]),
+    policy,
+  );
+  assert.ok(within.ok, within.ok ? "" : within.error);
+  const over = checkChanges(manifest([change("a.txt", 60), change("b.txt", 41)]), policy);
+  assert.equal(
+    over.ok ? "" : over.error,
+    "The agent's files hold 101 bytes together; the lint stage commits at most 100 per run (`max-bytes`). Make them smaller, or remove some.",
+  );
+});
+
+test("the preview stage changes only its task's folder, named after the plan", () => {
+  const files = [
+    "docs/preview/2026-12-06-add-a-limiter/README.md",
+    "docs/preview/2026-12-06-add-a-limiter/shots/after.webp",
+    "docs/preview/2026-11-01-other/after.webp",
+    "docs/preview/README.md",
+    "src/a.ts",
+  ];
+  const checked = checkChanges(
+    {
+      version: 1,
+      harness: "h",
+      exitCode: 0,
+      timedOut: false,
+      changes: files.map((path) => ({ path, status: "added", type: "file", size: 1 })),
+    },
+    stagePolicy(
+      { ...task, planPath: "docs/plans/2026-12-06-add-a-limiter.md" },
+      "preview",
+      GITHUB.workflows,
+      builtInStage("preview").contract.changes,
+    ),
+  );
+  assert.ok(checked.ok);
+  assert.deepEqual(checked.ok && checked.value.accepted.map((one) => one.path), files.slice(0, 2));
+  assert.deepEqual(checked.ok && checked.value.dropped.map((one) => one.path), files.slice(2));
+});
+
 test("declared outputs are validated strictly: types, required ones, cuts and refusals", () => {
-  const made = stageFromFile("preview", repository("p.md"));
+  const made = stageFromFile("showcase", repository("p.md"));
   assert.ok(made.ok);
   if (!made.ok) return;
   const limits = outputLimits(DEFAULTS);
   const parse = (outputs: unknown) =>
     parseStageOutput(
       JSON.stringify({ status: "done", summary: "s", outputs }),
-      "preview",
+      "showcase",
       made.value.contract,
       limits,
       GITHUB.workflows,
@@ -348,7 +444,7 @@ test("declared outputs are validated strictly: types, required ones, cuts and re
   // A custom stage never reports `changes`, which is review's.
   const changes = parseStageOutput(
     JSON.stringify({ status: "changes", summary: "s", reason: "r", outputs: { summary: "s" } }),
-    "preview",
+    "showcase",
     made.value.contract,
     limits,
     GITHUB.workflows,
@@ -358,7 +454,7 @@ test("declared outputs are validated strictly: types, required ones, cuts and re
 
 test("resolves each node's instructions: explicit, then the repository's, then the built-in", async () => {
   const files: Record<string, string> = {
-    ".codeman/stages/preview.md": PREVIEW,
+    ".codeman/stages/showcase.md": SHOWCASE,
     ".codeman/stages/code.md": "---\nextends: codeman/code\n---\nAlso lint.",
     "shared/strict-test.md": "---\nextends: codeman/test\n---\nBe strict.",
   };
@@ -391,7 +487,7 @@ test("resolves each node's instructions: explicit, then the repository's, then t
         },
         changes: { value: "CHANGELOG.md", at: "p, line 7" },
       },
-      { stage: "preview", at: "p, line 8" },
+      { stage: "showcase", at: "p, line 8" },
     ],
     readers,
   );
@@ -410,17 +506,17 @@ test("resolves each node's instructions: explicit, then the repository's, then t
     kind: "only",
     layers: [["CHANGELOG.md"]],
   });
-  assert.equal(resolved.value.preview?.contract.label, "codeman:previewing");
+  assert.equal(resolved.value.showcase?.contract.label, "codeman:showcasing");
   assert.match(resolved.warnings.join(), /pinned to `main`, not to a full commit SHA/);
   // An explicit file is read instead of the repository's convention.
   assert.ok(!reads.includes(".codeman/stages/test.md"));
   const flow = { stages: resolved.value };
-  assert.deepEqual(customStates(flow), ["notes", "previewing"]);
-  assert.deepEqual(stateOf(["codeman:previewing"], customStates(flow)), {
+  assert.deepEqual(customStates(flow), ["notes", "showcasing"]);
+  assert.deepEqual(stateOf(["codeman:showcasing"], customStates(flow)), {
     ok: true,
-    state: "previewing",
+    state: "showcasing",
   });
-  assert.equal(stageState("preview", flow), "previewing");
+  assert.equal(stageState("showcase", flow), "showcasing");
 
   const refused = await resolveStages(
     [
@@ -450,7 +546,10 @@ test("placeholders stand for this run's values; others are left as they are", ()
     "`git diff origin/main...HEAD` {{unknown}} {{ inputs.task }}",
   );
   assert.equal(instructionsOf(undefined, "code"), builtInStage("code"));
-  assert.throws(() => instructionsOf({ stages: {} }, "preview"), /no instructions for the preview/);
+  assert.throws(
+    () => instructionsOf({ stages: {} }, "showcase"),
+    /no instructions for the showcase/,
+  );
 });
 
 test("a front matter is optional, and a file without one is all body", () => {

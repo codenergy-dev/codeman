@@ -20,6 +20,7 @@ import {
 import { isRouted, nodeStages, routeChoices } from "./pipeline.ts";
 import type { Conventions } from "./platform/conventions.ts";
 import { type DropReason, defaultIgnore, ignoredPaths } from "./policy.ts";
+import { previewPath, stageChanges } from "./preview.ts";
 import { handoffOf, nextDecisionId, routeOf } from "./record.ts";
 import { RESULTS_DIR } from "./results.ts";
 import type { CommandRun } from "./sandbox.ts";
@@ -555,6 +556,7 @@ function placeholders(
     "web-tool": WEB_TOOL_PATH,
     "review-check": conventions.workflows.reviewCheck,
     "max-options": String(outputLimits(task.settings).options),
+    "preview-path": previewPath(task.planPath),
     ...extra,
   };
 }
@@ -688,11 +690,20 @@ const OUTPUT_STEPS_RULE = `Work in small steps, and add what you did and found t
 
 /**
  * What a stage may change, when its instructions or its node narrowed it, or it is one of the
- * repository's own: the built-ins' bodies say it for their defaults.
+ * repository's own: the built-ins' bodies say it for their defaults. The preview stage's paths
+ * are its task's folder. Then the most bytes a run may commit, when the contract says.
  */
-function changesRule(stage: Stage, contract: Contract): string {
+function changesRule(stage: Stage, contract: Contract, planPath: string): string {
+  const bytes =
+    contract.maxBytes === undefined || !commits(contract)
+      ? ""
+      : `\n- The files you leave may hold at most ${contract.maxBytes} bytes together, besides the plan, or nothing is committed.`;
+  return pathsRule(stage, contract, planPath) + bytes;
+}
+
+function pathsRule(stage: Stage, contract: Contract, planPath: string): string {
   if (isStage(stage) && !contract.narrowed) return "";
-  const { changes } = contract;
+  const changes = stageChanges(stage, contract.changes, planPath);
   if (changes.kind === "none") {
     return "\n- You change nothing: every file change you make is discarded.";
   }
@@ -753,7 +764,7 @@ ${RULES_RULE}
 ${untrustedRule(conventions)}
 - Leave your changes in the working tree. Do not commit, push, or change git's configuration. Codeman commits what you leave.
 - Keep scratch work out of the working tree: clones of other repositories, copies of this one, test output, probe scripts and backups go in a temporary directory, such as one \`mktemp -d\` creates under \`/tmp\`. Leave in the working tree only what belongs in the commit. ${OUTSIDE_TREE}.
-- Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), ${task.setupAction ? `under the repository's setup action \`${task.setupAction}/\`, ` : ""}symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.${changesRule(stage, contract)}
+- Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), ${task.setupAction ? `under the repository's setup action \`${task.setupAction}/\`, ` : ""}symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.${changesRule(stage, contract, task.planPath)}
 - Never write secrets or environment variable values into any file.
 ${conventions.workflows.agentRules(task.branch, staged)}
 - You have about ${minutes} minutes${untilText(deadline)}. Well before that, ${

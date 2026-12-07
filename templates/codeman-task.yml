@@ -189,3 +189,18 @@ jobs:
       task: ${{ inputs.task }}
       stage: review
     secrets: *codeman
+
+  # Presents the finished work once review passes: screenshots, recordings, or images that explain
+  # what has nothing visual to show, in docs/preview/<the plan's name>/, which the issue shows
+  # inline. Its runs commit at most 4 MiB each. To present your tasks, uncomment it; the pull
+  # request is then marked ready when it ends. To photograph your application, add `before`
+  # commands that install its dependencies; to give it ffmpeg or libwebp's tools, a `setup`
+  # action, as the code node shows. See docs/tasks/preview.md.
+  # preview:
+  #   needs: review
+  #   uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+  #   permissions: *permissions
+  #   with:
+  #     task: ${{ inputs.task }}
+  #     stage: preview
+  #   secrets: *codeman

@@ -512,14 +512,10 @@ export function droppedChanges(
   changes: Change[],
 ): DroppedChanges {
   const stage = task.stage ?? "code";
+  const { contract } = instructionsOf(task.flow, stage);
   const checked = checkChanges(
     { version: 1, harness: "", exitCode: 0, timedOut: false, changes },
-    stagePolicy(
-      task,
-      stage,
-      conventions.workflows,
-      instructionsOf(task.flow, stage).contract.changes,
-    ),
+    stagePolicy(task, stage, conventions.workflows, contract.changes, contract.maxBytes),
   );
   return checked.ok ? { dropped: checked.value.dropped } : { dropped: [], error: checked.error };
 }

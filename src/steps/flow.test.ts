@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { claimsOf, endClaim } from "../claims.ts";
@@ -3256,7 +3256,7 @@ function withNode(node: string, change: (text: string) => string = (text) => tex
   });
 }
 
-const PREVIEW_STAGE = `---
+const SHOWCASE_STAGE = `---
 changes:
   - docs/preview/**
 outputs:
@@ -3264,15 +3264,15 @@ outputs:
     type: string
     max: 200
     required: true
-    description: One line on what the preview shows.
+    description: One line on what the showcase shows.
 ---
-Render a preview of the documentation into \`docs/preview/\`, from \`{{default-branch}}\`.
+Render a showcase of the documentation into \`docs/preview/\`, from \`{{default-branch}}\`.
 `;
 
 test("a stage of the repository's own after review: its own label, changes and declared output", async () => {
   const platform = new FakePlatform({
-    ...withNode(customNode("preview", "review")),
-    ".codeman/stages/preview.md": PREVIEW_STAGE,
+    ...withNode(customNode("showcase", "review")),
+    ".codeman/stages/showcase.md": SHOWCASE_STAGE,
     ".codeman/settings.yml": "model: a/b\n",
   });
   const { issue, branch } = await plannedTask(platform);
@@ -3280,7 +3280,7 @@ test("a stage of the repository's own after review: its own label, changes and d
   let runtime = await selectStep(platform);
   assert.match(
     runtime.logged("info").join("\n"),
-    /The preview stage's instructions: the repository's `\.codeman\/stages\/preview\.md` \(blob [0-9a-f]{7}\)\./,
+    /The showcase stage's instructions: the repository's `\.codeman\/stages\/showcase\.md` \(blob [0-9a-f]{7}\)\./,
   );
   agentResult(
     { "src/limit.ts": "export const limit = 10;\n" },
@@ -3288,23 +3288,23 @@ test("a stage of the repository's own after review: its own label, changes and d
   );
   await applyStep(platform);
 
-  // Review passes: its report goes on the pull request, which stays a draft for preview.
+  // Review passes: its report goes on the pull request, which stays a draft for showcase.
   runtime = await selectStep(platform);
-  assert.deepEqual(readTask(runtime).leg, ["review", "preview"]);
+  assert.deepEqual(readTask(runtime).leg, ["review", "showcase"]);
   agentResult({}, { status: "done", summary: "Looks right." });
   await applyStep(platform);
-  assert.deepEqual(stateLabels(platform, issue), ["codeman:preview"]);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:showcase"]);
   assert.equal(platform.changeRequests.get(1001)?.draft, true);
   assert.equal(platform.changeRequestComments.get(1001)?.length, 1, "review's report");
 
-  // Preview works from its own instructions, in the frame Codeman adds.
+  // The showcase works from its own instructions, in the frame Codeman adds.
   runtime = await selectStep(platform);
-  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "preview"]);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "showcase"]);
   const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
-  assert.match(prompt, /# Codeman task: preview stage of issue #1/);
+  assert.match(prompt, /# Codeman task: showcase stage of issue #1/);
   assert.match(
     prompt,
-    /Render a preview of the documentation into `docs\/preview\/`, from `main`\./,
+    /Render a showcase of the documentation into `docs\/preview\/`, from `main`\./,
   );
   assert.match(prompt, /Change only the paths that match `docs\/preview\/\*\*`/);
   assert.match(prompt, /"outputs": \{\n {4}"summary": "Text of up to 200 characters\."/);
@@ -3325,13 +3325,13 @@ test("a stage of the repository's own after review: its own label, changes and d
   assert.match(platform.botComments(issue).at(-1) ?? "", /outputs must hold summary/);
   platform.say(issue, "alice", "/codeman continue");
   runtime = await selectStep(platform);
-  assert.equal(runtime.outputs.stage, "preview");
+  assert.equal(runtime.outputs.stage, "showcase");
   agentResult(
     { "docs/preview/index.html": "<p>ok</p>\n", "src/limit.ts": "export const limit = 1;\n" },
     {
       status: "done",
-      summary: "Rendered the preview.",
-      commitMessage: "Render the preview",
+      summary: "Rendered the showcase.",
+      commitMessage: "Render the showcase",
       outputs: { summary: "Two pages." },
     },
   );
@@ -3339,23 +3339,118 @@ test("a stage of the repository's own after review: its own label, changes and d
   assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
   assert.equal(platform.file(branch, "docs/preview/index.html"), "<p>ok</p>\n");
   assert.equal(platform.file(branch, "src/limit.ts"), "export const limit = 10;\n");
-  assert.equal(platform.changeRequests.get(1001)?.draft, false, "ready once preview ends");
+  assert.equal(platform.changeRequests.get(1001)?.draft, false, "ready once showcase ends");
   assert.equal(platform.changeRequestComments.get(1001)?.length, 1, "review's report, once");
   const run = platform.botComments(issue).at(-1) ?? "";
-  assert.match(run, /### Codeman · Preview stage: done/);
+  assert.match(run, /### Codeman · Showcase stage: done/);
   assert.match(
     run,
-    /Dropped the change to src\/limit\.ts: the preview stage's instructions do not allow it\./,
+    /Dropped the change to src\/limit\.ts: the showcase stage's instructions do not allow it\./,
   );
   assert.match(
     run,
-    /Instructions: the repository's `?\.codeman\/stages\/preview\.md`? \([0-9a-f]{7}\)\./,
+    /Instructions: the repository's `?\.codeman\/stages\/showcase\.md`? \([0-9a-f]{7}\)\./,
   );
   assert.deepEqual(JSON.parse(applied.outputs.result ?? "{}"), {
-    report: "Rendered the preview.",
+    report: "Rendered the showcase.",
     summary: "Two pages.",
   });
-  assert.equal(record(platform, issue)?.nodes?.preview?.outputs?.summary, "Two pages.");
+  assert.equal(record(platform, issue)?.nodes?.showcase?.outputs?.summary, "Two pages.");
+});
+
+test("Codeman's preview after review: its task's folder, its size limit, and its media in the issue", async () => {
+  const platform = new FakePlatform({
+    ...withNode(customNode("preview", "review")),
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  let runtime = await selectStep(platform);
+  assert.match(
+    runtime.logged("info").join("\n"),
+    /The preview stage's instructions: Codeman's built-in `stages\/preview\.md`/,
+  );
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  await selectStep(platform);
+  agentResult({}, { status: "done", summary: "Looks right." });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:preview"]);
+  assert.equal(platform.changeRequests.get(1001)?.draft, true);
+
+  // Its instructions name the task's folder, and the frame its paths and its size limit.
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "preview"]);
+  const task = readTask(runtime);
+  const folder = `docs/preview/${basename(task.planPath, ".md")}`;
+  const prompt = stagePrompt(task, 50, GITHUB);
+  assert.match(prompt, /# Codeman task: preview stage of issue #1/);
+  assert.ok(prompt.includes(`Write everything in \`${folder}/\``), "the folder, filled in");
+  assert.ok(prompt.includes(`(\`docs/preview/**\`) and (\`/${folder}/**\`)`));
+  assert.match(prompt, /may hold at most 4194304 bytes together, besides the plan/);
+  assert.match(prompt, /`status` is one of `done`, `partial`, `blocked`\./);
+
+  // Over its `max-bytes`, nothing is committed and the task is blocked.
+  const large = "x".repeat(900_000);
+  agentResult(
+    Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`${folder}/frame-${n}.webp`, large])),
+    { status: "done", summary: "Five frames.", commitMessage: "Present the limiter" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
+  assert.match(
+    platform.botComments(issue).at(-1) ?? "",
+    /hold 4500000 bytes together; the preview stage commits at most 4194304 per run \(`max-bytes`\)/,
+  );
+  assert.equal(platform.file(branch, `${folder}/frame-1.webp`), undefined);
+
+  // Within it, the files of its folder are committed, and the report shows them from the commit.
+  platform.say(issue, "alice", "/codeman continue");
+  runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.stage, "preview");
+  agentResult(
+    {
+      [`${folder}/README.md`]: "# The limiter\n",
+      [`${folder}/after.webp`]: "webp",
+      [`${folder}/flow.mp4`]: "mp4!",
+      "docs/preview/another-task/after.webp": "webp",
+    },
+    {
+      status: "done",
+      summary: [
+        "The limiter refuses the 11th request.",
+        "",
+        "![The limiter <b>at work</b>](after.webp)",
+        "",
+        "[The flow](flow.mp4), [the presentation](./README.md), ![gone](gone.webp), ![up](../another-task/after.webp) and [a site](https://example.com/a.webp).",
+      ].join("\n"),
+      commitMessage: "Present the limiter",
+    },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+  assert.equal(platform.changeRequests.get(1001)?.draft, false, "ready once preview ends");
+  assert.equal(platform.file(branch, `${folder}/after.webp`), "webp");
+  assert.equal(platform.file(branch, "docs/preview/another-task/after.webp"), undefined);
+  const head = platform.branches.get(branch) ?? "";
+  const raw = (path: string) => `https://forge.test/o/r/raw/${head}/${folder}/${path}`;
+  const page = (path: string) => `https://forge.test/o/r/files/${head}/${folder}/${path}`;
+  const run = platform.botComments(issue).at(-1) ?? "";
+  assert.match(run, /### Codeman · Preview stage: done/);
+  assert.ok(run.includes(`![The limiter \\<b\\>at work\\</b\\>](${raw("after.webp")})`), run);
+  assert.ok(run.includes(`[The flow](${page("flow.mp4")}) (4 B)`));
+  assert.ok(run.includes(`[the presentation](${page("README.md")}) (14 B)`));
+  // Files the folder does not hold, paths out of it and other links stay text.
+  assert.ok(run.includes("gone (gone.webp)"));
+  assert.ok(run.includes("up (../another-task/after.webp)"));
+  assert.ok(run.includes("a site (https://example.com/a.webp)"));
+  assert.match(
+    run,
+    /Dropped the change to docs\/preview\/another-task\/after\.webp: the preview stage's instructions do not allow it\./,
+  );
 });
 
 test("a routed stage of the repository's own is one the route chooses among", async () => {

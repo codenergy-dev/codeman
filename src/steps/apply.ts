@@ -39,6 +39,7 @@ import {
   stagePolicy,
   workflowPath,
 } from "../policy.ts";
+import { type PreviewFile, previewLink, previewPath } from "../preview.ts";
 import type { CommandError } from "../problems.ts";
 import { pullRequestBody, pullRequestFooter, pullRequestTitle, replaceFooter } from "../pull.ts";
 import {
@@ -69,6 +70,7 @@ import {
   customStates,
   isWorkStage,
   MERGE_STAGE,
+  PREVIEW_STAGE,
   routedStageOfState,
   type Stage,
   stageState,
@@ -76,7 +78,7 @@ import {
 import { isStageState, type State } from "../state.ts";
 import { decisionsUrl, renderDecisions, renderRun, renderStatus, reportUrl } from "../status.ts";
 import { commandsAfter, type TaskContext } from "../tasks.ts";
-import { oneLine, safeMarkdown, truncate } from "../text.ts";
+import { inlineText, type LinkResolver, oneLine, safeMarkdown, truncate } from "../text.ts";
 import { checkPlanResult, decodeText, isManifest, missingAttachmentsOf } from "../validate.ts";
 import {
   frontMatter,
@@ -376,7 +378,13 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
       message: `${t.noResult} ${retryHint(t, task)}`,
     });
   }
-  const policy = stagePolicy(task, stage, io.conventions.workflows, contract.changes);
+  const policy = stagePolicy(
+    task,
+    stage,
+    io.conventions.workflows,
+    contract.changes,
+    contract.maxBytes,
+  );
   // The resolve-conflicts stage's merge, committed with two parents once it is checked.
   const merge =
     commitsWork && stage === MERGE_STAGE && manifest.merge && !manifest.merge.nothing
@@ -1360,6 +1368,35 @@ async function recordAnswers(task: TaskContext, io: Io): Promise<void> {
   });
 }
 
+/**
+ * For a preview run, the report's links to files of the task's preview folder, as the branch holds
+ * them now: images inline, other files as links, each pinned to the branch's head commit. Without
+ * them, as when the folder cannot be read, the report's links show as text.
+ */
+async function previewLinks(io: Io, task: TaskContext): Promise<LinkResolver | undefined> {
+  if (task.action !== "implement" || task.stage !== PREVIEW_STAGE) return undefined;
+  try {
+    const head = await io.repo.branchSha(task.branch);
+    if (!head) return undefined;
+    const folder = `${previewPath(task.planPath)}/`;
+    const files = new Map<string, PreviewFile>();
+    for (const [path, file] of await io.repo.filesUnder(head, folder)) {
+      files.set(path.slice(folder.length), {
+        url: io.repo.fileUrl(head, path),
+        raw: io.repo.rawFileUrl(head, path),
+        size: file.size,
+      });
+    }
+    const md = io.conventions.markdown;
+    return (link) => previewLink(files, link, (text) => inlineText(text, md));
+  } catch (error) {
+    io.runtime.warning(
+      `Could not read the preview's files, so the report's links show as text: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return undefined;
+  }
+}
+
 /** Each cut text of the agent's output, in the task's language. */
 function cutTexts(t: Messages, cuts: readonly Cut[]): string[] {
   return cuts.map((cut) => t.cutText(cut.field, cut.length, cut.limit * MARGIN));
@@ -1525,6 +1562,7 @@ async function finish(
         message: view.message,
         instructions: node ? task.flow.stages?.[node]?.source : undefined,
         report: view.report,
+        links: view.report ? await previewLinks(io, task) : undefined,
         errors,
         hooks: hookResultsOfRun(io),
         cost: spent,
@@ -1796,13 +1834,16 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
       base: result.base,
       commits: result.commits,
       blobs: join(io.resultDir, "blobs"),
-      policy: (stage) =>
-        stagePolicy(
+      policy: (stage) => {
+        const { contract } = instructionsOf(flow, stage);
+        return stagePolicy(
           task,
           stage,
           io.conventions.workflows,
-          instructionsOf(flow, stage).contract.changes,
-        ),
+          contract.changes,
+          contract.maxBytes,
+        );
+      },
       workflows: io.conventions.workflows,
       baseContent: async (path) => {
         const text = await io.repo.readFile(task.baseSha, path);

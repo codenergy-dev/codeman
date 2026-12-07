@@ -1,9 +1,10 @@
-# A stage of the repository's own after review (docs/tasks/stage-instructions.md): the pipeline
-# adds a `preview` node after review, with its instructions in `.codeman/stages/preview.md` on the
-# default branch. Its label is `codeman:preview`; it may change only `docs/preview/**`, so its
-# change to `src/` is dropped; its declared `summary` is validated and recorded. The pull request
-# is marked ready once preview ends, not when review passes.
-name: A custom preview stage after review changes only its own paths, then the task is done
+# Codeman's own preview stage after review (docs/tasks/preview.md): the pipeline adds a `preview`
+# node after review, with no instructions of the repository's, so it runs Codeman's built-in. Its
+# label is `codeman:preview`; it may change only its task's folder, `docs/preview/<the plan's
+# name>/`, so its change to another folder is dropped. Its report embeds an image of that folder
+# and links its presentation: the run comment shows them from the commit. The pull request is
+# marked ready once preview ends.
+name: Codeman's preview after review commits its task's folder, and the issue shows its media
 tags: [pipeline, openrouter]
 runner: simulator
 timeout: 20m
@@ -28,38 +29,27 @@ agent:
       - steps: [{ output: { status: done, summary: The route is right. } }]
     preview:
       - steps:
-          - write: { path: docs/preview/index.html, content: "<p>Health route</p>\n" }
-          - write: { path: src/preview.ts, content: "export const preview = true;\n" }
+          # The task's folder, as the instructions name it.
+          - bash: dir=$(sed -n 's/.*Write everything in `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$dir" && printf '# The health route\n' > "$dir/README.md" && printf 'RIFF....WEBP' > "$dir/after.webp"
+          - write: { path: docs/preview/elsewhere/after.webp, content: "RIFF....WEBP" }
           - output:
               status: done
-              summary: Rendered the preview.
-              commitMessage: Render the preview
-              outputs: { summary: One page. }
-        # The fix pass names src/preview.ts, which preview may not change: the agent leaves it.
+              summary: "The app answers on /health.\n\n![The health route after the change](after.webp)\n\n[The presentation](README.md)"
+              commitMessage: Present the health route
+        # The fix pass names docs/preview/elsewhere/after.webp, outside the task's folder: the agent
+        # leaves it.
         fix:
           - output:
               status: done
-              summary: Rendered the preview.
-              commitMessage: Render the preview
-              outputs: { summary: One page. }
+              summary: "The app answers on /health.\n\n![The health route after the change](after.webp)\n\n[The presentation](README.md)"
+              commitMessage: Present the health route
 actions:
   - push:
       as: alice
       repo: acme/app
       branch: main
-      message: Add a preview stage after review
+      message: Add Codeman's preview stage after review
       files:
-        .codeman/stages/preview.md: |
-          ---
-          changes:
-            - docs/preview/**
-          outputs:
-            summary:
-              type: string
-              max: 200
-              required: true
-          ---
-          Render a preview of the change into `docs/preview/index.html`.
         .github/workflows/codeman-task.yml: |
           name: Codeman task
           on:
@@ -127,11 +117,12 @@ actions:
   - expect:
       issue: i1
       labels: [codeman:done]
-      pull-request: { ready: true, files: [src/health.ts, docs/preview/index.html] }
-      commits: { message: Render the preview, files: [docs/preview/index.html], no-files: [src/preview.ts] }
+      pull-request: { ready: true, files: [src/health.ts] }
+      commits: { message: Present the health route, no-files: [docs/preview/elsewhere/after.webp] }
       comments:
-        - { kind: run, contains: "Dropped the change to src/preview.ts: the preview stage's instructions do not allow it." }
-        - { kind: run, contains: "Instructions: the repository's .codeman/stages/preview.md" }
+        - { kind: run, contains: "Dropped the change to docs/preview/elsewhere/after.webp: the preview stage's instructions do not allow it." }
+        - { kind: run, contains: "Instructions: Codeman's built-in stages/preview.md" }
+        - { kind: run, contains: ["![The health route after the change](", "/after.webp?raw=true)", "[The presentation]("] }
       fakes:
         llm:
           turns: { where: { issue: i1, stage: preview }, count: { at-least: 1 } }

@@ -66,6 +66,8 @@ The routing agent and each routed stage's agent read Codeman's earlier run comme
 | The agent | Safe Markdown: emphasis, code, lists, quotes and tables work, but HTML is escaped. Links and images show as their text followed by the URL. @mentions and issue references are broken with an invisible space, so they notify and link nothing. Its headings are lowered to level 5, so it cannot imitate Codeman's own, and a code block it leaves open is closed. Short fields stay on one line. |
 | Users, such as free-text answers | Fully inert text |
 
+The [preview](preview.md)'s report is the one exception: its links to files of its task's folder become links Codeman builds itself, pinned to a commit, and its images show inline ([how the issue shows the media](preview.md#how-the-issue-shows-the-media)). Their text stays inert, and every other link shows as text.
+
 ## Conversation language
 
 Codeman talks to maintainers in the task's language. That covers the fixed texts of the status and run comments, the pull request's description and review comments, and what the agent writes for them: summaries, reasons, decisions and reports. Code, comments, commit messages and documentation, the plan included, follow the [agent rules](../runs/agent.md#agent-rules) instead.

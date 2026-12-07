@@ -25,6 +25,7 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [Stages](tasks/stages.md) | Know what each stage does, and how routing chooses them |
 | [Stage instructions](tasks/stage-instructions.md) | Override, extend or add stages, with their instructions and contracts |
 | [Teams](tasks/teams.md) | Run several stages at once, each by its own agent, with a merge agent and a chat between them |
+| [Preview](tasks/preview.md) | Present each task's finished work with screenshots, recordings or explanatory images, shown in the issue |
 | [Checks and hooks](tasks/checks-and-hooks.md) | Check a task without an LLM, skip nodes with `when`, resolve conflicts with a real merge, and run the repository's commands around an agent |
 | [Commands](tasks/commands.md) | Steer a task with `/codeman` commands |
 | [Comments](tasks/comments.md) | Read the status, decisions and run comments |

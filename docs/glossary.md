@@ -449,7 +449,7 @@ The hash of what serves a task at a [count](#count): the profile, provider, mode
 
 ### Stage
 
-A step of a task that an agent runs: one of Codeman's seven, `plan`, `route`, `web`, `design`, `code`, `test` and `review`, or one of the repository's own, named in its pipeline. Each is one [node](#node) of the pipeline, and has [instructions](#stage-instructions). Every agent run is a stage; recording answers and accepting workflows are not. See [stages](tasks/stages.md).
+A step of a task that an agent runs: one of Codeman's seven, `plan`, `route`, `web`, `design`, `code`, `test` and `review`; one Codeman publishes for a pipeline to place, such as `resolve-conflicts` or `preview`; or one of the repository's own, named in its pipeline. Each is one [node](#node) of the pipeline, and has [instructions](#stage-instructions). Every agent run is a stage; recording answers and accepting workflows are not. See [stages](tasks/stages.md).
 
 ### Stage instructions
 

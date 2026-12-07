@@ -337,7 +337,11 @@ export class FakePlatform implements Platform {
   async filesUnder(ref: string, prefix: string): Promise<Map<string, TreeFile>> {
     const commit = this.#commit(ref);
     if (!commit) throw new Error(`No branch or commit ${ref}.`);
-    return new Map([...commit.files].filter(([path]) => path.startsWith(prefix)));
+    return new Map(
+      [...commit.files]
+        .filter(([path]) => path.startsWith(prefix))
+        .map(([path, file]) => [path, { ...file, size: this.blobs.get(file.sha)?.length }]),
+    );
   }
 
   async changedPaths(base: string, head: string): Promise<string[] | undefined> {
@@ -457,6 +461,10 @@ export class FakePlatform implements Platform {
 
   fileUrl(branch: string, path: string): string {
     return `https://forge.test/o/r/files/${branch}/${path}`;
+  }
+
+  rawFileUrl(commit: string, path: string): string {
+    return `https://forge.test/o/r/raw/${commit}/${path}`;
   }
 
   changeRequestUrl(number: number): string {

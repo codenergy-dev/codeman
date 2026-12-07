@@ -160,6 +160,7 @@ A later node is admitted on demand, by its `start`, with the rules `select` form
 | No node is the plan, or a node comes before it | Every other stage works from the plan |
 | No node is review, a node other than the plan does not come before it, or a built-in stage comes after it | Review has the last word |
 | A node after review is routed, or may report `awaiting-workflow` | The route ends with review, which sees the workflows first |
+| A [`preview`](preview.md) node does not come after review | It presents the work review passed |
 | A node comes after no entry node | It would never work |
 
 > [!NOTE]

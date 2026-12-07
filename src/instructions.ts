@@ -101,6 +101,8 @@ export interface Contract {
   statuses: StageStatus[];
   /** Its declared outputs, by name, in `output.json`'s `outputs`. */
   outputs: Record<string, OutputSpec>;
+  /** The most bytes one run's committed files may hold together, the plan aside; none by default. */
+  maxBytes?: number | undefined;
 }
 
 /** Where a stage's instructions came from, for the log and the panel. */
@@ -134,6 +136,7 @@ interface FrontMatter {
   changes?: { value: ChangeScope; line: number } | undefined;
   statuses?: { value: StageStatus[]; line: number } | undefined;
   outputs?: { value: Record<string, OutputSpec>; line: number } | undefined;
+  maxBytes?: { value: number; line: number } | undefined;
 }
 
 /** A stage file: its front matter and its body, with the line the body starts on. */
@@ -152,7 +155,18 @@ const OUTPUT_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 /** Names the node's record uses for its own outputs. */
 const RESERVED_OUTPUTS = new Set(["report", "route"]);
 const LABEL = /^codeman:[a-z][a-z0-9-]{0,39}$/;
-const FRONT_KEYS = ["extends", "label", "routed", "description", "changes", "statuses", "outputs"];
+const FRONT_KEYS = [
+  "extends",
+  "label",
+  "routed",
+  "description",
+  "changes",
+  "statuses",
+  "outputs",
+  "max-bytes",
+];
+/** The most `max-bytes` may say: 64 MiB, far beyond what a run should commit. */
+export const MAX_MAX_BYTES = 64 * 1024 * 1024;
 
 /** The blob SHA git gives a file's content. */
 export function blobSha(text: string): string {
@@ -237,6 +251,15 @@ export function parseStageFile(text: string, file: string, builtIn = false): Che
         const outputs = outputSpecs(entry, at);
         if (!outputs.ok) errors.push(...outputs.errors);
         else front.outputs = { value: outputs.value, line: entry.line + 1 };
+        break;
+      }
+      case "max-bytes": {
+        const bytes = /^[1-9][0-9]*$/.test(text ?? "") ? Number(text) : Number.NaN;
+        if (!(bytes <= MAX_MAX_BYTES)) {
+          errors.push(
+            `${where}: \`max-bytes\` is a whole number of bytes, from 1 to ${MAX_MAX_BYTES}.`,
+          );
+        } else front.maxBytes = { value: bytes, line: entry.line + 1 };
         break;
       }
     }
@@ -438,6 +461,7 @@ export function builtInStage(name: BuiltInStage | PackagedStage): StageInstructi
     changes: front.changes?.value ?? { kind: "all" },
     statuses: front.statuses?.value ?? [],
     outputs: front.outputs?.value ?? {},
+    ...(front.maxBytes ? { maxBytes: front.maxBytes.value } : {}),
   };
   const wiring = wiringProblem(name, contract);
   if (wiring || body === "") throw new Error(`${path}: ${wiring ?? "it has no instructions."}`);
@@ -584,6 +608,20 @@ export function stageFromFile(
           );
       }
     }
+    if (front.maxBytes) {
+      if (!commits(base.contract)) {
+        errors.push(
+          `${at(front.maxBytes.line)}: the ${name} stage commits nothing, so \`max-bytes\` does not apply.`,
+        );
+      } else if (
+        base.contract.maxBytes !== undefined &&
+        front.maxBytes.value > base.contract.maxBytes
+      ) {
+        errors.push(
+          `${at(front.maxBytes.line)}: the ${name} stage commits at most ${base.contract.maxBytes} bytes a run; a file may lower \`max-bytes\`, not raise it.`,
+        );
+      } else contract.maxBytes = front.maxBytes.value;
+    }
     if (front.outputs) {
       if (base.contract.kind !== "work") {
         errors.push(
@@ -618,7 +656,13 @@ export function stageFromFile(
       changes: front.changes?.value ?? { kind: "all" },
       statuses: WORK_STATUSES.filter((status) => statuses.includes(status)),
       outputs: front.outputs?.value ?? {},
+      ...(front.maxBytes ? { maxBytes: front.maxBytes.value } : {}),
     };
+    if (front.maxBytes && contract.changes.kind === "none") {
+      errors.push(
+        `${at(front.maxBytes.line)}: the stage commits nothing (\`changes: none\`), so \`max-bytes\` does not apply.`,
+      );
+    }
     if (!LABEL.test(contract.label)) {
       errors.push(
         `${at(1)}: the stage's name gives no valid label; set \`label: codeman:<name>\`.`,
