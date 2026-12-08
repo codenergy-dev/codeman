@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-08T20:50:54-03:00
+updated_at: 2026-12-08T20:53:50-03:00
 commit: ef8a9e6
 ---
 
@@ -86,7 +86,7 @@ From the pages recorded at `ef8a9e6`:
 
 - A model's record, `GET /api/v1/model/{author}/{slug}`, gives its `architecture.output_modalities` and the API paths that serve it, `endpoints` ([Get a model by its slug](../web/openrouter/get-a-model-by-its-slug.md)).
 - Generated media stays in OpenRouter's storage up to 24 hours. Video is not eligible for zero data retention, and image and speech jobs never route to such endpoints ([Video Generation](../web/openrouter/video-generation.md), [image job](../web/openrouter/create-an-image-generation-job.md)).
-- The recorded [Limits](../web/openrouter/limits.md) page says a spent key limit answers `402`; OpenRouter's current pages say `403`. The tool takes both.
+- A spent key limit answers `403` with `limit_source` `openrouter_key_limit` ("Budget limits" in [Limits](../web/openrouter/limits.md#a-spent-key-limit-402-or-403), [Errors](../web/openrouter/errors-and-debugging.md), [Image Generation](../web/openrouter/image-generation.md)); Limits' "Handling 402 errors" still names a `402` with the same `limit_source`. The tool takes both.
 
 ## Decisions
 
