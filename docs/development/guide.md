@@ -149,6 +149,7 @@ The gateway has its own entry point, [`src/gateway/main.ts`](../../src/gateway/m
 | Tasks and their state labels | `src/tasks.ts`, `src/state.ts` | [Task lifecycle](../tasks/lifecycle.md) |
 | Commands | `src/commands.ts`, `src/problems.ts` | [Commands](../tasks/commands.md) |
 | Stages | `src/stages.ts` | [Stages](../tasks/stages.md) |
+| Stage instructions: front matter, contracts, resolution | `src/instructions.ts` | [Stage instructions](../tasks/stage-instructions.md) |
 | The status comment and the [task record](../glossary.md#task-record) | `src/status.ts`, `src/record.ts` | [Comments](../tasks/comments.md) |
 | Messages in the task's language | `src/i18n/` (`en`, `pt-BR`) | [Conversation language](../tasks/comments.md#conversation-language) |
 | The sandbox and collecting the agent's changes | `src/sandbox.ts`, `src/collect.ts` | [Agent sandbox](../runs/agent.md#agent-sandbox) |
@@ -159,7 +160,7 @@ The gateway has its own entry point, [`src/gateway/main.ts`](../../src/gateway/m
 | The pull request | `src/pull.ts` | [The pull request](../tasks/stages.md#the-pull-request) |
 | The task key between jobs | `src/crypto.ts` | [The key between jobs](../inference/openrouter.md#the-key-between-jobs) |
 | Third-party documentation | `src/webdocs.ts` | [Third-party documentation](../runs/changes.md#third-party-documentation) |
-| Codeman's checkout and the template version | `src/action.ts` | [Codeman's checkout](../runs/runs-and-jobs.md#codemans-checkout), [template version](#template-version) |
+| Codeman's checkout and the template version | `src/action.ts` | [Codeman's commit](../runs/runs-and-jobs.md#codemans-commit), [template version](#template-version) |
 | Safe text for logs and Markdown | `src/text.ts` | [Safe rendering](../tasks/comments.md#safe-rendering) |
 
 ### Outside src/
@@ -168,7 +169,9 @@ The gateway has its own entry point, [`src/gateway/main.ts`](../../src/gateway/m
 | --- | --- |
 | `action.yml` | The action's metadata. It runs `dist/index.js` on Node 24 |
 | `dist/` | The bundled action and gateway |
+| `stages/` | The built-in stages' instructions, which `dist/` reads beside it at runtime, from Codeman's checkout ([stage instructions](../tasks/stage-instructions.md)). The e2e runtime copies them into its checkout too |
 | `templates/` | The files that target repositories copy; see [template version](#template-version) |
+| `.github/workflows/select.yml`, `.github/workflows/stage.yml` | Codeman's reusable workflows, which the templates call, pinned to a commit: every job that runs Codeman ([runs and jobs](../runs/runs-and-jobs.md)) |
 | `firebase/firestore.rules` | The backend's security rules, which deny every client. [Installation](../installation/setup.md#4-set-up-the-backend) publishes them |
 | `scripts/scan-image.sh` | Scans an image with Trivy before it is pinned; see [pin a new engine version](../security/release-policy.md#pin-a-new-engine-version) |
 | `docker/runner/`, `scripts/runner.sh` | A local stand-in for GitHub's `ubuntu-26.04` runner, and the script that runs a command in it; see [running Actions locally](local-actions.md) |
@@ -190,25 +193,26 @@ The gateway has its own entry point, [`src/gateway/main.ts`](../../src/gateway/m
 
 Codeman has no tags or packages: every commit of `main` is a version that repositories may run.
 
-- **Merging to `main` releases.** Each repository runs the commit that its `CODEMAN_COMMIT_SHA` variable names, its [Codeman's commit](../glossary.md#codemans-commit). It moves to a new one only when that variable changes ([installation](../installation/setup.md#5-add-the-workflow-and-settings)).
+- **Merging to `main` releases.** Each repository runs the commit its workflow files pin in their calls to Codeman's workflows, its [Codeman's commit](../glossary.md#codemans-commit). It moves to a new one only when those files change ([installation](../installation/setup.md#5-add-the-workflow-and-settings)).
+- **Codeman's workflows are part of the release.** `.github/workflows/select.yml` and `stage.yml` run every job of every repository at the commit it pins: a change to them reaches a repository only with that pin.
 - **A user-facing change** goes in [upgrading](../installation/upgrading.md): what changed, and what to do.
 - **A change the templates must follow** bumps the [template version](#template-version).
 - **A change to the gateway** reaches new pods with the commit a repository runs. **A new engine or Node.js release** reaches them once it is pinned; see [pod images](#pod-images).
 
 ## Template version
 
-Repositories run the Codeman commit that their `CODEMAN_COMMIT_SHA` variable names. Their workflow files were copied from `templates/` at some commit, maybe an older one. The template version tells the code whether those files fit it.
+Repositories run the Codeman commit their workflow files pin. Those files were copied from `templates/` at some commit, maybe an older one. The template version tells the code, and Codeman's workflows of the same commit, whether those files fit them.
 
-- Every Codeman step of both templates passes `template-version`.
+- `codeman.yml` passes `template-version` to `select.yml`, which passes it on to its Codeman steps; `select` writes it in each task's context, from which each node's `stage.yml` passes it on. `select` checks the pipeline itself, by its rules ([what Codeman enforces](../tasks/pipeline.md#what-codeman-enforces-and-what-it-teaches)).
 - `TEMPLATE_VERSION` in [`src/action.ts`](../../src/action.ts) is the version the code expects.
-- On any other value, every step fails before it starts. It says to copy `codeman.yml` and `codeman-task.yml` again from the variable's commit ([installation](../installation/setup.md#5-add-the-workflow-and-settings)).
+- On any other value, every step fails before it starts. It says to copy `codeman.yml` and `codeman-task.yml` again from the pinned commit, and to pin it again ([installation](../installation/setup.md#5-add-the-workflow-and-settings)).
 
 ```mermaid
 flowchart TD
   A["A job runs a Codeman step<br/>with its template-version input"] --> B{"Equal to TEMPLATE_VERSION<br/>in src/action.ts?"}
   B -- yes --> C["Run the step that the step input names"]
-  B -- "no: missing, older or not a number" --> D["Fail before the step starts:<br/>copy both templates again<br/>from CODEMAN_COMMIT_SHA's commit"]
-  B -- "no: newer" --> E["Fail: copy them again,<br/>or set CODEMAN_COMMIT_SHA<br/>to the files' commit"]
+  B -- "no: missing, older or not a number" --> D["Fail before the step starts:<br/>copy both templates again<br/>from the pinned commit"]
+  B -- "no: newer" --> E["Fail: copy them again,<br/>or pin the files' commit"]
 ```
 
 ### When to bump
@@ -216,19 +220,19 @@ flowchart TD
 > [!IMPORTANT]
 > Each bump makes every repository copy its workflow files again. Bump only when the code needs it.
 
-- **Bump it** when the code comes to depend on something in the templates that older copies lack or do differently: an input or an output it reads, a job, a permission, a secret, a step, or the checkout's path.
+- **Bump it** when the code or Codeman's workflows come to depend on something in the templates that older copies lack or do differently: an input of a call, an output it reads, a job, a permission or a secret.
   1. Add one to `TEMPLATE_VERSION`.
-  2. Write the new value in every `template-version:` of both templates.
+  2. Write the new value in the `template-version:` of each call in both templates.
   3. Say what changed in [upgrading](../installation/upgrading.md).
 - **Keep it** for comments, and for changes the code does not depend on, such as a step a repository may do without.
-- `src/templates.test.ts` fails when a template's value differs from `TEMPLATE_VERSION`. It cannot tell whether a change needed a bump: the reviewer of a change to `templates/` decides.
+- `src/templates.test.ts` fails when a template's value differs from `TEMPLATE_VERSION`. It cannot tell whether a change needed a bump: the reviewer of a change to `templates/` or to Codeman's workflows decides.
 
 ```mermaid
 flowchart TD
-  A["A change to templates/,<br/>or to code that reads what they pass"] --> B{"Does the code now depend on it?<br/>An input, output, job, permission,<br/>secret, step or checkout path"}
+  A["A change to templates/, to Codeman's<br/>workflows, or to code that reads what they pass"] --> B{"Do the code or Codeman's workflows<br/>now depend on it? An input, output,<br/>job, permission or secret"}
   B -- yes --> C["TEMPLATE_VERSION + 1, and the same value<br/>in every template-version of both templates"]
   C --> D["Describe it in installation/upgrading.md"]
-  B -- "no: a comment, an optional step" --> E["Keep the version"]
+  B -- "no: a comment, a change inside Codeman's workflows" --> E["Keep the version"]
 ```
 
 ## Pod images

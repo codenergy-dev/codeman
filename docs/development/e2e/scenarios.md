@@ -123,8 +123,8 @@ A repository whose owner is no organization of the world belongs to a user accou
 
 ### What the runtime adds
 
-- Codeman's workflow templates in each repository's `.github/workflows/`.
-- Codeman's own repository on the fake, at the commit `CODEMAN_COMMIT_SHA` names.
+- Codeman's own repository on the fake, with its workflows `select.yml` and `stage.yml` from the working tree. A `push` of a workflow file pins it as the templates do: `<codeman-commit-sha>` becomes that repository's commit.
+- Codeman's workflow templates in each repository's `.github/workflows/`, pinned to that repository's commit.
 - The App, its private key, the key encryption secret, and fake provider keys.
 - The Google side, which admits the world's repository owners, and a new Firestore project.
 
@@ -147,8 +147,9 @@ agent:
 | Round field | Value |
 | --- | --- |
 | `steps` | Required. One model turn each, in order |
-| `fix` | The steps of the [fix pass](../../runs/agent.md#the-fix-pass), when Codeman resumes the session with its output's problems |
-| `wrap-up` | The steps of the [wrap-up](../../runs/agent.md#wrap-up), the new session after the round ran out of time. Like `steps`, its first turn reads the task file |
+| `fix` | The steps of the [fix pass](../../runs/agent.md#the-fix-pass), when Codeman resumes the session with its output's problems or the changes it would drop. `[]` answers at once and changes nothing |
+| `notice` | The steps after Codeman's [notice](../../runs/agent.md#the-notice), in the same session. Without them, the round's `steps` go on where the notice interrupted them |
+| `wrap-up` | The steps of the [wrap-up](../../runs/agent.md#wrap-up), after the round ran out of time or reached its budget reserve, in the same session |
 | `usage` | `{ prompt, completion, cached }` tokens that each reply reports, for deterministic costs |
 | `final` | The text of the last reply, which ends OpenCode's loop. `Done.` by default |
 
@@ -158,6 +159,7 @@ agent:
 | `edit` | `{ path, old, new, all }` | `edit` |
 | `bash` | A command, or `{ command, timeout, workdir }` | `bash` |
 | `read` | A path, or `{ path, offset, limit }` | `read` |
+| `mcp` | `{ tool, input }`, such as `{ tool: team_post, input: { text: Hello. } }` | The tool of an MCP server that OpenCode started, by the name it offers it under, `<server>_<tool>`: a [team's chat](../../tasks/teams.md#the-chat)'s, `team_post`, `team_read`, `team_wait`, `team_status` or `team_resolve` |
 | `output` | The stage's output, as a mapping | `.codeman/output.json`, written as JSON |
 | `raw` | Text | `.codeman/output.json`, written as is: an invalid output |
 | `hang` | The bare word | A reply that starts and never ends |
@@ -174,7 +176,7 @@ agent:
 > `delay` waits in the scripted model, after the engine's reply: it keeps the agent's turn away from the engine, not at it. To make two tasks' agents meet at a pod's engine, which start seconds apart, use `world.runpod.tee.meet`, as `parallel/vllm-two-seats` does.
 
 > [!NOTE]
-> A reply's usage counts the request's size unless `usage` sets it, and OpenCode compacts its conversation once that nears the run's context. On a pod with a small context, such as `parallel/vllm-two-seats`'s 8192 tokens, its own prompt takes about 4,500: keep the rounds to a few steps. A compaction's request matches no step, so it fails the scenario as unscripted.
+> A reply's usage counts the request's size unless `usage` sets it, and OpenCode compacts its conversation once that passes the run's context less its output. On a pod with a small context, such as `parallel/vllm-two-seats`'s 8192 tokens, OpenCode's own prompt and the task file take about 6,000: set the round's `usage`, as that scenario does, so the prompt's growth never reaches the limit. A compaction's request matches no step, so it fails the scenario as unscripted.
 
 A request that no round covers gets an error and a violation, which fails the scenario. How the model tells the scenario, issue, stage and round apart is in [the scripted model](fakes.md#the-scripted-model).
 
@@ -205,8 +207,9 @@ Each one runs on the fake GitHub as the user `as:` names, and records the events
 
 - **Events:** `issues.labeled`, `issues.unlabeled`, `issues.closed`, `issues.reopened`, `issue_comment.created`, `pull_request_review.submitted`, `schedule` and `workflow_dispatch`.
 - **`inputs`** are only for `workflow_dispatch`: the [manual run's inputs](../../glossary.md#manual-runs-inputs) `model`, `task-budget`, `monthly-budget`, `max-runs` and `batch`.
-- **`max-runs`** counts runs that were not skipped. `advance` fails when it is reached, or when nothing is left to run. `run`'s, 10 by default, counts the runs its chain starts, beyond its first.
-- **A `run`'s chain:** on GitHub, `next-run`'s and `dispatch`'s dispatches, and the events Codeman's App causes, start their runs at once. So `run` runs them too, those that appeared since it began, until none is left. Users' events, such as a comment made after the `run`, wait for an `advance`.
+- **`max-runs`** counts runs in which a job ran: a run whose jobs were all skipped, at any depth, does not count, even when it concludes success, as a call to a workflow whose jobs all skipped does. `advance` fails when it is reached, or when nothing is left to run. `run`'s, 10 by default, counts the runs its chain starts, beyond its first.
+- **A `run`'s chain:** on GitHub, each task's `next-run`'s and `dispatch`'s dispatches, and the events Codeman's App causes, start their runs at once. So `run` runs them too, those that appeared since it began, until none is left. Users' events, such as a comment made after the `run`, wait for an `advance`.
+- **When the chain starts:** `run` starts its chain only once all its runs ended. A task's `next-run` that dispatches while another task of the same run still works starts its run then on GitHub, not later. To check that, `wait` for the dispatch and `advance` it in another list of a `parallel`, as `parallel/short-task-goes-on` does; `run`'s chain then goes on from the dispatches after.
 - **`parallel`:** each list sees the refs defined before it. After it, every list's new refs are defined.
 
 ### Settings and the store
@@ -229,7 +232,7 @@ In `seed`'s `data`, `now`, `now-45m` and `now+1h` are times relative to when it 
 | `google` | `{ refuse-repositories, disabled-accounts, expiry }` | Refuses those repositories' tokens or those service accounts, or shortens the tokens' expiry |
 | `openrouter` | `{ lags: { usage, analytics } }` | Changes the lags from now on |
 | `pod` | `{ pod, action }` | The pod a ref names: `restart`, `exit` or `fail` |
-| `job` | `{ name, issue, conclusion, times }`, `name` required | The template's job, for one task or all. `failure`, the default: it fails instead of running. `cancelled`: the run is cancelled, as a user would, when the job reaches its Codeman step (its first step, for `next-run`, `dispatch` and `forward-review`); that step does not run, and the job's and the run's `always()` steps and jobs do |
+| `job` | `{ name, issue, conclusion, times }`, `name` required | A job of Codeman's workflows, for one task or all. `failure`, the default: it fails instead of running. `cancelled`: the run is cancelled, as a user would, when the job reaches its Codeman step (its first step, for `next-run`, `dispatch` and `forward-review`); that step does not run, and the job's and the run's `always()` steps and jobs do |
 | `firestore` | `down` or `up` | Takes the emulator off the jobs' network, or back |
 | `clear` | A list of fakes, or `all` | Clears their faults |
 

@@ -364,6 +364,93 @@ ${step("true")}`,
   assert.deepEqual(byName(result)["#1 / After"]?.permissions, {});
 });
 
+const REMOTE_SHA = "c".repeat(40);
+const IDENTITY =
+  "      - run: out repo=${{ job.workflow_repository }} sha=${{ job.workflow_sha }} ref=${{ job.workflow_ref }} path=${{ job.workflow_file_path }}\n";
+
+test("a workflow of another repository, called by a called one: each job sees its own workflow's identity", {
+  skip,
+}, async () => {
+  const { executor } = scripted();
+  const files = (ref: string) => ({
+    ".github/workflows/main.yml": `on: workflow_dispatch
+permissions:
+  id-token: write
+jobs:
+  own:
+    runs-on: ubuntu-latest
+    steps:
+${IDENTITY}  task:
+    name: Task
+    uses: ./.github/workflows/pipeline.yml
+`,
+    ".github/workflows/pipeline.yml": `on: workflow_call
+permissions: {}
+jobs:
+  node:
+    name: Node
+    uses: codenergy-dev/codeman/.github/workflows/inner.yml@${ref}
+    permissions:
+      id-token: write
+`,
+    ".github/workflows/inner.yml": `on:
+  workflow_call:
+    outputs:
+      sha:
+        value: \${{ jobs.work.outputs.sha }}
+permissions: {}
+jobs:
+  work:
+    name: Work
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    outputs:
+      sha: \${{ job.workflow_sha }}
+    steps:
+${IDENTITY}`,
+  });
+  const { simulator, github, identities } = await setup(files(REMOTE_SHA), executor);
+  const result = await dispatch(simulator);
+  assert.equal(result.conclusion, "success");
+  const app = await github.resolve("acme/app", "main");
+  assert.equal(
+    executor.of("own")[0]?.script,
+    `out repo=acme/app sha=${app} ref=acme/app/.github/workflows/main.yml@refs/heads/main path=.github/workflows/main.yml`,
+  );
+  assert.equal(
+    executor.of("Task / Node / Work")[0]?.script,
+    `out repo=codenergy-dev/codeman sha=${REMOTE_SHA} ref=codenergy-dev/codeman/.github/workflows/inner.yml@${REMOTE_SHA} path=.github/workflows/inner.yml`,
+  );
+  // Its OIDC token names the called workflow of the other repository; the run stays the caller's.
+  assert.deepEqual(
+    identities.map((identity) => [
+      identity.repository,
+      identity.workflowFile,
+      identity.jobWorkflowRef,
+      identity.jobWorkflowSha,
+    ]),
+    [
+      ["acme/app", "main.yml", "acme/app/.github/workflows/main.yml@refs/heads/main", app],
+      [
+        "acme/app",
+        "main.yml",
+        `codenergy-dev/codeman/.github/workflows/inner.yml@${REMOTE_SHA}`,
+        REMOTE_SHA,
+      ],
+    ].sort(),
+  );
+
+  // A ref GitHub cannot resolve, such as the templates' placeholder, fails the run at its start.
+  const unpinned = await setup(files("<codeman-commit-sha>"), scripted().executor);
+  const failed = await dispatch(unpinned.simulator);
+  assert.equal(failed.conclusion, "startup_failure");
+  assert.match(
+    failed.error ?? "",
+    /reference to workflow should be either a valid branch, tag, or commit/,
+  );
+});
+
 test("a called workflow's job may not ask for more than the calling job grants", {
   skip,
 }, async () => {

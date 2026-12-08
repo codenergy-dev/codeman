@@ -29,6 +29,7 @@ test("OpenRouter takes only an OpenRouter model", () => {
     ["engine", "ollama"],
     ["endpoint", "abc"],
     ["pod-reuse", "run"],
+    ["fit-margin", 5],
   ]) {
     assert.equal(
       providerProblem({ provider: "openrouter", model: "a/b", [setting as string]: value }),
@@ -48,11 +49,13 @@ test("a pod needs a GPU, serves Ollama models, and keeps the pod for the task by
     "pod-reuse": "task",
     hosts: "secure",
     priority: "on-demand",
+    "fit-margin": 10,
   });
+  assert.equal(providerProblem({ ...settings, "fit-margin": 0 }), undefined);
   assert.equal(providerProblem({ ...settings, "pod-reuse": "run" }), undefined);
   assert.equal(
     providerProblem({ ...settings, endpoint: "abc" }),
-    "`runpod-pod` does not accept `endpoint`; besides `model`, it takes `engine`, `gpu`, `pod-reuse`, `hosts`, `priority`, `ollama` and `vllm`.",
+    "`runpod-pod` does not accept `endpoint`; besides `model`, it takes `engine`, `gpu`, `pod-reuse`, `hosts`, `priority`, `fit-margin`, `ollama` and `vllm`.",
   );
   assert.equal(
     providerProblem({ ...settings, engine: "sglang" }),
@@ -173,7 +176,7 @@ test("Salad pods take Runpod pods' settings, with Salad's priorities", () => {
   );
   assert.equal(
     providerProblem({ ...pod, endpoint: "abc" }),
-    "`salad-pod` does not accept `endpoint`; besides `model`, it takes `engine`, `gpu`, `pod-reuse`, `hosts`, `priority`, `ollama` and `vllm`.",
+    "`salad-pod` does not accept `endpoint`; besides `model`, it takes `engine`, `gpu`, `pod-reuse`, `hosts`, `priority`, `fit-margin`, `ollama` and `vllm`.",
   );
   assert.equal(
     providerProblem({ provider: "salad-pod", model: "qwen3-coder:30b" }),
@@ -189,6 +192,7 @@ test("Salad pods take Runpod pods' settings, with Salad's priorities", () => {
     "pod-reuse": "task",
     hosts: "secure",
     priority: "high",
+    "fit-margin": 10,
   });
 });
 

@@ -9,6 +9,7 @@ Codeman talks to maintainers through comments on each [task](../glossary.md#task
 Codeman keeps one [status comment](../glossary.md#status-comment) per task up to date, as the task's panel. It shows:
 
 - where the task is now, and what comes next;
+- where the instructions of the stage at work, or due next, came from: Codeman's built-in, the repository's file, or a node's `instructions`, with the file's path and blob SHA ([stage instructions](stage-instructions.md#where-they-came-from));
 - links to the plan and the pull request, and to the decisions;
 - the workflows to review;
 - the task's spend and the model;
@@ -16,7 +17,7 @@ Codeman keeps one [status comment](../glossary.md#status-comment) per task up to
 
 ### The task record
 
-A hidden block in the status comment stores the [task record](../glossary.md#task-record): branch, plan path, decisions, answers, last handled comment and review, pull request, runs in a row, spend, and the blob SHA of each staged workflow it listed ([accepting](../runs/changes.md#accepting)). It is gzip-compressed and in base64url, because the comment holds at most 65,536 characters.
+A hidden block in the status comment stores the [task record](../glossary.md#task-record): branch, plan path, decisions, answers, last handled comment and review, pull request, spend, the blob SHA of each staged workflow it listed ([accepting](../runs/changes.md#accepting)), and each [node](../glossary.md#node) of the pipeline that worked: its status, its outputs and its [runs in a row](stages.md#runs-in-a-row), with the nodes that work next. It is gzip-compressed and in base64url, because the comment holds at most 65,536 characters. It carries its version, 3 since [the task pipeline](../installation/upgrading.md#the-task-pipeline); Codeman does not read older ones ([tasks from before the pipeline](lifecycle.md#tasks-from-before-the-pipeline)).
 
 > [!IMPORTANT]
 > Codeman reads that block only from comments written by its own GitHub App, because anyone can post a comment containing it.
@@ -34,10 +35,11 @@ Once a task has decisions, a decisions comment shows them, with the recommendati
 Each run that moves the task also posts a new comment on the issue, so the issue keeps the task's history in order. A run comment holds:
 
 1. a title that says what the run worked on (a [stage](stages.md), recorded answers or accepted workflows) and how it ended, such as "Design stage: skipped";
-2. the agent's report;
-3. the problems;
-4. what comes next: the next stage, the maintainers' decisions, accepting workflows, a maintainer, or reviewing the pull request;
-5. what the run spent.
+2. where the run's stage's instructions came from, with the file's path and blob SHA;
+3. the agent's report;
+4. the problems;
+5. what comes next: the next stage, the maintainers' decisions, accepting workflows, a maintainer, or reviewing the pull request;
+6. what the run spent.
 
 A run of planning, routing or a routed stage that only waits to try again later updates the panel only. It waits because the monthly budget, or the organization's, is reached.
 
@@ -63,6 +65,8 @@ The routing agent and each routed stage's agent read Codeman's earlier run comme
 | --- | --- |
 | The agent | Safe Markdown: emphasis, code, lists, quotes and tables work, but HTML is escaped. Links and images show as their text followed by the URL. @mentions and issue references are broken with an invisible space, so they notify and link nothing. Its headings are lowered to level 5, so it cannot imitate Codeman's own, and a code block it leaves open is closed. Short fields stay on one line. |
 | Users, such as free-text answers | Fully inert text |
+
+The [preview](preview.md)'s report is the one exception: its links to files of its task's folder become links Codeman builds itself, pinned to a commit, and its images show inline ([how the issue shows the media](preview.md#how-the-issue-shows-the-media)). Their text stays inert, and every other link shows as text.
 
 ## Conversation language
 

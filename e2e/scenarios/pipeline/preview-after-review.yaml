@@ -1,0 +1,129 @@
+# Codeman's own preview stage after review (docs/tasks/preview.md): the pipeline adds a `preview`
+# node after review, with no instructions of the repository's, so it runs Codeman's built-in. Its
+# label is `codeman:preview`; it may change only its task's folder, `docs/preview/<the plan's
+# name>/`, so its change to another folder is dropped. Its report embeds an image of that folder
+# and links its presentation: the run comment shows them from the commit. The pull request is
+# marked ready once preview ends.
+name: Codeman's preview after review commits its task's folder, and the issue shows its media
+tags: [pipeline, openrouter]
+runner: simulator
+timeout: 20m
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    code:
+      - steps:
+          - write: { path: src/health.ts, content: "export const ok = true;\n" }
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+    test:
+      - steps: [{ output: { status: skipped, summary: Too small to test., reason: Too small. } }]
+    review:
+      - steps: [{ output: { status: done, summary: The route is right. } }]
+    preview:
+      - steps:
+          # The task's folder, as the instructions name it.
+          - bash: dir=$(sed -n 's/.*Write everything in `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$dir" && printf '# The health route\n' > "$dir/README.md" && printf 'RIFF....WEBP' > "$dir/after.webp"
+          - write: { path: docs/preview/elsewhere/after.webp, content: "RIFF....WEBP" }
+          - output:
+              status: done
+              summary: "The app answers on /health.\n\n![The health route after the change](after.webp)\n\n[The presentation](README.md)"
+              commitMessage: Present the health route
+        # The fix pass names docs/preview/elsewhere/after.webp, outside the task's folder: the agent
+        # leaves it.
+        fix:
+          - output:
+              status: done
+              summary: "The app answers on /health.\n\n![The health route after the change](after.webp)\n\n[The presentation](README.md)"
+              commitMessage: Present the health route
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Add Codeman's preview stage after review
+      files:
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            code:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: code
+                entry: decisions fix changes
+              secrets: *codeman
+            test:
+              needs: code
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: test
+              secrets: *codeman
+            review:
+              needs: test
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
+              secrets: *codeman
+            preview:
+              needs: review
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: preview
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 40 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { ready: true, files: [src/health.ts] }
+      commits: { message: Present the health route, no-files: [docs/preview/elsewhere/after.webp] }
+      comments:
+        - { kind: run, contains: "Dropped the change to docs/preview/elsewhere/after.webp: the preview stage's instructions do not allow it." }
+        - { kind: run, contains: "Instructions: Codeman's built-in stages/preview.md" }
+        - { kind: run, contains: ["![The health route after the change](", "/after.webp?raw=true)", "[The presentation]("] }
+      fakes:
+        llm:
+          turns: { where: { issue: i1, stage: preview }, count: { at-least: 1 } }
+      violations: none

@@ -1,0 +1,112 @@
+# A code node's after hook checks the agent's work in its jail (docs/tasks/checks-and-hooks.md):
+# it fails after the agent's session, so the fix pass gives the agent its output, quoted; the agent
+# fixes the file, and the hook passes. The run comment lists both runs of the hook.
+name: An after hook fails once, and passes after the fix pass
+tags: [pipeline, checks, openrouter]
+runner: simulator
+timeout: 20m
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    route:
+      - steps:
+          - output:
+              summary: Code, then review.
+              route: [{ stage: code, brief: Add the route. }, { stage: review, brief: Check it. }]
+              skipped: []
+    code:
+      - steps:
+          # The before hook ran first, as the agent, in its working copy.
+          - bash: grep -q 'before-hook-ran' .codeman/task.md
+          - write: { path: src/health.ts, content: "export const ok = false;\n" }
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+        # The after hook's failure, with its output quoted.
+        fix:
+          - bash: grep -q "The repository's commands that check your work fail" .codeman/task.md || true
+          - write: { path: src/health.ts, content: "export const ok = true;\n" }
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+    review:
+      - steps: [{ output: { status: done, summary: The route is right. } }]
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: A pipeline with hooks
+      files:
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            route:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: route
+                entry: decisions fix changes
+              secrets: *codeman
+            code:
+              needs: route
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: code
+                before: echo before-hook-ran
+                after: |
+                  test "$(id -un)" = codeman-agent
+                  grep -q 'ok = true' src/health.ts
+                after-attempts: 2
+              secrets: *codeman
+            review:
+              needs: code
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 20 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      commits: { message: Add a health route, files: [src/health.ts] }
+      comments:
+        - { kind: run, contains: ["Repository commands", "After the agent, failed with exit code 1", "After the agent, passed", "Before the agent, passed"] }
+      violations: none

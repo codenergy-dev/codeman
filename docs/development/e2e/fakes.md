@@ -21,7 +21,7 @@ The Compose file, [`e2e/infra/compose.yaml`](../../../e2e/infra/compose.yaml), r
 | `firestore` | Firestore, as Google's emulator with Codeman's rules | `http://firestore:8080` |
 
 - **The fake Hub** serves `GET /api/models/{namespace}/{name}`, the one route Codeman calls before it creates a vLLM pod ([`huggingface.ts`](../../../e2e/fakes/huggingface/huggingface.ts)). Its models come from the `codeman-e2e-hf` volume, mounted read-only, in [the client's cache layout](../../web/hugging-face/understand-caching.md): each file's size and hash from its blob. Without the `vllm` profile the volume is empty, and every model answers 401, as the Hub does for a missing one. Its unit tests use `models.json`, the pinned model as the seeded volume gives it.
-- **The fake Salad** answers one organization and one project, `e2e-salad/codeman`, which the world's `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT` name, with the `Salad-Api-Key` of the world's `CODEMAN_SALAD_API_KEY` ([`salad.ts`](../../../e2e/fakes/salad/salad.ts)). Its classes are two community ones, `RTX 4090 (24 GB)` and `RTX 3090 (24 GB)`, and a secure one, `RTX PRO 6000 (96 GB)`, at Salad's prices by priority. A group is `pending`, then `deploying` while its container starts, then `running`; it has its `networking.dns` once it runs. A deleted group answers 404, and its container is stopped. Its errors are problem details.
+- **The fake Salad** answers one organization and one project, `e2e-salad/codeman`, which the world's `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT` name, with the `Salad-Api-Key` of the world's `CODEMAN_SALAD_API_KEY` ([`salad.ts`](../../../e2e/fakes/salad/salad.ts)). Its classes are two community ones, `RTX 4090 (24 GB)` and `RTX 3090 (24 GB)`, and a secure one, `RTX PRO 6000 (96 GB)`, at Salad's prices by priority. A group is `pending`, then `deploying` while its container starts, then `running`; it has its `networking.dns` once it runs. A deleted group answers 404, and its container is stopped. It lists no instances, so Codeman cannot tell when it began or stopped billing a group, and counts each one from its creation to its deletion. Its errors are problem details.
 - **The fake Runpod's errors** are Runpod's problems, `application/problem+json`: 400 for a GPU without capacity, 402 under the `low-balance` fault, 422 for a body outside the contract ([create a pod](../../web/runpod/create-a-pod.md#errors)).
 - **The fake GitHub's permissions** follow [GitHub's table](../../web/github/permissions-required-for-github-apps.md): one pull request reads with Contents or Pull requests, an issue with Issues alone. Where the table lists Issues and Pull requests as alternatives, as for an issue's labels and comments, the fake takes Pull requests only on a pull request.
 - **The fake GitHub** serves HTTPS under a `*.localhost` name, which `@actions/artifact` requires. A test CA signs its certificate, made once and kept in a volume while valid. Node, git and `gh` in the job image trust it.
@@ -72,7 +72,7 @@ Each fake's own routes are under `/_fake/<fake>/`.
 
 | Fake | Routes |
 | --- | --- |
-| `github` | `POST users`, `orgs`, `repos` (with `files` and their `submodules`, gitlinks by path), `apps`, `installations`, `tokens` (with the `job` that asks); `GET` and `PATCH tokens`; `PUT repos/{owner}/{repo}/collaborators/{login}`; `POST act`, a user's action; `runs`, `jobs` and `artifacts`, for the simulator and act's driver; `GET events`, `dispatches`, `runs` (each with its event, status, conclusion and concurrency group), `violations`, `repos/{owner}/{repo}/issues` |
+| `github` | `POST users`, `orgs`, `repos` (with `files` and their `submodules`, gitlinks by path), `apps`, `installations`, `tokens` (with the `job` that asks); `GET` and `PATCH tokens`; `PUT repos/{owner}/{repo}/collaborators/{login}`; `POST act`, a user's action; `runs`, `jobs`, `artifacts` and `PUT runs/{id}/groups`, a job's place in a job-level concurrency group, for the simulator and act's driver; `GET events`, `dispatches`, `runs` (each with its event, status, conclusion and concurrency group), `violations`, `repos/{owner}/{repo}/issues` |
 | `google` | `PUT setup`, the provider, service accounts and condition; `POST runs`, a run's OIDC request token; `PUT faults` |
 | `openrouter` | `GET keys`, with each key's shown `usage` and real spend; `PUT keys/{hash}/usage`; `PUT credits`, the account's credits until the next reset; `PUT lags`; `POST settle`; `PUT prices`; `PUT completions`; `GET generations`, each billed request |
 | `runpod` | `GET pods`, terminated ones included, with each one's env, `cost` and `billing` (`running`, or `stopped` once it exited or was terminated); `POST pods/{id}/{action}`; `PUT setup`; `GET` and `PATCH catalog`; `PUT endpoints/{id}` and its `workers`; `GET jobs`, the Serverless jobs; `GET endpoints/{id}/cost`; `PUT faults`, `{ podStart, lowBalance, holdQueues, podAgeMs }`, where `podAgeMs` dates the pods created from then on, and their billing, that far back. The setup's shapes refuse unknown keys |
@@ -105,11 +105,12 @@ No gateway passes a token upstream, so the model tells a request's place from it
 | The scenario and the issue | The marker |
 | The stage | The task file's first heading |
 | The round | The nonce of the task file's quoted blocks, new for each run of the stage |
-| The fix pass | The last user message is Codeman's fix prompt |
-| The wrap-up | The conversation's user message is Codeman's wrap-up prompt. Its task file has the round's nonce, so it is the same round |
+| The fix pass | The last user message is Codeman's fix prompt, which always starts the same way |
+| The notice | The last user message is Codeman's notice, which always starts the same way |
+| The wrap-up | The last user message is Codeman's wrap-up prompt, which always starts the same way. Its task file has the round's nonce, so it is the same round |
 | The turn | The tool results since the last user message |
 
-The first turn of every conversation but the fix pass's reads the task file. OpenCode's title request gets a title.
+The first turn of a new session reads the task file: the agent's, and a wrap-up's when the harness cannot resume a session. A resumed session already holds it, so the fix pass, the notice and a resumed wrap-up play their first step at once. A notice the round does not script lets the round's own steps go on where the notice interrupted them. OpenCode's title request gets a title.
 
 ## The tee
 

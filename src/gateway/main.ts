@@ -115,6 +115,9 @@ async function main(): Promise<void> {
           });
     gateway.fit = fit;
     gateway.contextLength = fit.contextLength;
+    // Completions beyond the requests the engine serves at once wait in the gateway's queue, so
+    // that each one's processing is measured from its forward.
+    gateway.parallel = fit.parallel;
     gateway.ready = true;
     gateway.lastActivity = Date.now();
     log("Ready.");

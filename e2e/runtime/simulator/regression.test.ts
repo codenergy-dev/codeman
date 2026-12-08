@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { hasGit } from "../../fakes/github/git.ts";
+import { codemanWorkflows, installedTemplates } from "../templates.ts";
 import { RecordingExecutor } from "./executor.ts";
 import { writeOutputs } from "./files.ts";
 import { fixedWorkflows, type RunResult } from "./simulator.ts";
@@ -13,9 +14,12 @@ import { byName, setup } from "./testing.ts";
  * The `always()` regression of the MVP plan: a run that only records answers skips `open-key`
  * and `agent`, and a job's implicit `success()` covers every job before it, so `next-run` was
  * skipped even though `apply` succeeded. `7ff267b` fixed it; the template before that commit
- * must skip `next-run`, and today's templates must run it.
+ * must skip `next-run`, and today's templates must start the next run: now from select.yml's
+ * settle job, which records the answers and ends the claim, since recording is no node.
  */
 const FIX = "7ff267b";
+/** The commit of Codeman the templates pin, whose workflows the simulator reads as the working tree's. */
+const CODEMAN_SHA = "c".repeat(40);
 
 function before(path: string): string | undefined {
   const shown = spawnSync("git", ["show", `${FIX}^:${path}`], { encoding: "utf8" });
@@ -39,7 +43,9 @@ function recordOnly() {
       mkdirSync(join(temp, "codeman", "task"), { recursive: true });
       writeFileSync(join(temp, "codeman", "task", "1.json"), "{}\n");
       const task = {
-        task: "1",
+        number: "1",
+        title: "Answer",
+        "codeman-commit": CODEMAN_SHA,
         action: "record",
         "needs-agent": "false",
         stage: "",
@@ -49,6 +55,7 @@ function recordOnly() {
         "organization-monthly-budget": "",
         inference: "{}",
         "ledger-run": "",
+        "template-version": "7",
       };
       writeOutputs(command.env, {
         action: "record",
@@ -57,15 +64,19 @@ function recordOnly() {
         "base-sha": task["base-sha"],
         "task-budget": "2",
         "monthly-budget": "20",
-        tasks: JSON.stringify([task]),
+        // Older templates read every task from `tasks`; today's, those of the pipeline only.
+        tasks: JSON.stringify(old && command.inputs["template-version"] !== "7" ? [task] : []),
+        settle: JSON.stringify([task]),
         dispatches: "[]",
       });
     }
     if (step === "apply") {
+      // Older templates' next-run looked for this mark, as an artifact.
       mkdirSync(join(temp, "codeman", "chain"), { recursive: true });
       writeFileSync(join(temp, "codeman", "chain", "1"), "");
       writeOutputs(command.env, { chain: "true", continues: "false" });
     }
+    if (step === "release-pod") writeOutputs(command.env, { wanted: "false" });
     return undefined;
   });
 }
@@ -110,25 +121,33 @@ test("with the template before the fix, next-run is skipped after a record-only 
   assert.equal(result.graph["next-run"]?.result, "skipped");
 });
 
-test("with today's templates, next-run runs after a record-only run", { skip }, async () => {
+test("with today's templates, select's settle job starts the next run after recording", {
+  skip,
+}, async () => {
   const { result, executor } = await answer({
-    ".github/workflows/codeman.yml": readFileSync("templates/codeman.yml", "utf8"),
-    ".github/workflows/codeman-task.yml": readFileSync("templates/codeman-task.yml", "utf8"),
+    ...installedTemplates(CODEMAN_SHA),
+    ...codemanWorkflows(),
   });
   const jobs = byName(result);
-  const select = result.jobs.find((job) => job.id === "select");
+  const select = jobs["Codeman / Select tasks"];
   assert.equal(select?.result, "success", select?.log);
-  for (const job of ["Open key", "Agent ()", "Close key", "Release pod"]) {
-    assert.equal(jobs[`#1 / ${job}`]?.result, "skipped", job);
-  }
-  assert.equal(jobs["#1 / Apply"]?.result, "success", jobs["#1 / Apply"]?.log);
-  assert.equal(result.graph.task?.result, "success");
-  assert.equal(result.graph.dispatch?.result, "skipped");
-  assert.equal(result.graph["next-run"]?.result, "success");
-  assert.match(executor.of("Next run")[0]?.script ?? "", /gh workflow run "\$WORKFLOW"/);
+  // Recording runs no node: the pipeline is not called.
+  const settle = jobs["Codeman / Settle #1 Answer"];
+  assert.equal(settle?.result, "success", settle?.log);
+  assert.equal(result.graph.task?.result, "skipped");
+  assert.equal(result.jobs.find((job) => job.id === "dispatch")?.result, "skipped");
+  // apply, then release-pod, which ends the claim whatever apply did, then the next run.
+  const steps = executor
+    .of("Codeman / Settle #1 Answer")
+    .map((command) =>
+      command.kind === "action" ? `step ${command.inputs?.step}` : command.script,
+    );
+  const apply = steps.indexOf("step apply");
+  const release = steps.indexOf("step release-pod");
+  const next = steps.findIndex((step) => /gh workflow run codeman\.yml/.test(step ?? ""));
+  assert.ok(apply >= 0 && apply < release && release < next, steps.join("\n"));
   assert.equal(result.conclusion, "success");
-  // apply's token has no permission, and only select's job got an OIDC request token.
-  assert.deepEqual(jobs["#1 / Apply"]?.permissions, {});
+  // Only select's and settle's jobs got an OIDC request token.
   assert.ok(select?.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
-  assert.equal(jobs["#1 / Apply"]?.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN, undefined);
+  assert.ok(settle?.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
 });

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { fixPrompt, TASK_FILE } from "../../../src/prompt.ts";
 import { HttpError } from "../http.ts";
 import { identify } from "./identify.ts";
+import { toolCall } from "./model.ts";
 import { MARKER, marker, scriptOf } from "./script.ts";
 import { readResult, Session, taskFile, tools, WORKDIR } from "./session.ts";
 
@@ -52,12 +53,40 @@ test("a script's steps become turns, with delay and usage on the turn after them
   assert.deepEqual(round.fix?.[0]?.action, { kind: "raw", text: "not json" });
 });
 
+test("an mcp step calls an MCP server's tool, by the name OpenCode offers it under", () => {
+  const script = scriptOf({
+    i1: {
+      merge: [
+        {
+          steps: [
+            { mcp: { tool: "team_post", input: { text: "Hello." } } },
+            { mcp: { tool: "team_status" } },
+          ],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(
+    script.i1?.merge?.[0]?.steps.map((turn) => turn.action),
+    [
+      { kind: "mcp", tool: "team_post", input: { text: "Hello." } },
+      { kind: "mcp", tool: "team_status", input: {} },
+    ],
+  );
+  assert.deepEqual(toolCall({ kind: "mcp", tool: "team_status", input: {} }, WORKDIR), [
+    "team_status",
+    {},
+  ]);
+  rejects({ i1: { merge: [{ steps: [{ mcp: { tool: "a b" } }] }] } }, /mcp\.tool/);
+  rejects({ i1: { merge: [{ steps: [{ mcp: { tool: "x", input: [] } }] }] } }, /mcp\.input/);
+});
+
 test("an invalid script names the field at fault", () => {
   rejects(
     { i1: { code: [{ steps: [{ write: { content: "x" } }] }] } },
     /\$\.i1\.code\[0\]\.steps\[0\]\.write\.path/,
   );
-  rejects({ i1: { deploy: [] } }, /\$\.i1\.deploy: expected a stage/);
+  rejects({ i1: { Deploy_1: [] } }, /\$\.i1\.Deploy_1: expected a stage/);
   rejects({ i1: { plan: [{ steps: [{ jump: true }] }] } }, /steps\[0\]: expected one of/);
   rejects({ i1: { plan: [{ steps: [], usage: { prompt: -1, completion: 0 } }] } }, /usage\.prompt/);
   rejects({ "bad ref": {} }, /an issue ref/);
@@ -109,6 +138,15 @@ test("each task file is its own run; the first turn and the fix pass are told ap
   const fix = identify(session.request());
   assert.ok(fix.kind === "turn");
   assert.deepEqual([fix.phase, fix.turn], ["fix", 0]);
+
+  // A fix pass for dropped changes alone, with a valid output.
+  const dropped = afterRead(taskFile("s", "i1", "code"));
+  dropped.resume(
+    fixPrompt([], { dropped: [{ path: "AGENTS.md", reason: { kind: "protected" } }] }),
+  );
+  const found = identify(dropped.request());
+  assert.ok(found.kind === "turn");
+  assert.equal(found.phase, "fix");
 });
 
 test("OpenCode's title request, and a task without the marker", () => {

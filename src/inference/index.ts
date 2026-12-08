@@ -3,7 +3,7 @@ import { E2E } from "../e2e.ts";
 import type { RepositoryRef } from "../platform/types.ts";
 import { isLogin, isPoolId, MAX_POOL_MEMBERS, type Pool, soloPool } from "../pool.ts";
 import type { Runtime } from "../runtime/runtime.ts";
-import { MAX_TASKS, type Settings } from "../settings.ts";
+import { LIMIT_BOUNDS, MAX_TASKS, type Settings, type WarmPods } from "../settings.ts";
 import { positiveNumber } from "../steps/common.ts";
 import type { Store } from "../store/store.ts";
 import type { ProviderAccounts } from "./budget.ts";
@@ -67,6 +67,11 @@ export type PodChoice = SelfHostedChoice & {
   /** The pod's priority (`priority`); absent for the provider's default, the highest. */
   priority?: string | undefined;
   /**
+   * The whole percentage a pod starts below a cached context the GPU's memory bounded
+   * (`fit-margin`); absent for the default, `DEFAULT_FIT_MARGIN`, and from older choices.
+   */
+  fitMargin?: number | undefined;
+  /**
    * The most tasks the run's profile serves at once, which `num-parallel` defaults to on
    * images that apply Ollama settings (choices 5 and 6 of the plan for fitting Ollama to the
    * GPU); absent from older choices.
@@ -77,6 +82,11 @@ export type PodChoice = SelfHostedChoice & {
    * across repositories); absent for a task of no batch, and from older choices.
    */
   batch?: string | undefined;
+  /**
+   * `in-order` when the organization's `warm-pods` keeps the profiles' order, which the pod's
+   * hand-over at release follows; absent for the default, `first`, and from older choices.
+   */
+  warmPods?: "in-order" | undefined;
 };
 
 /** Whether a choice's runs are served by a pod Codeman creates. */
@@ -144,6 +154,8 @@ export function inferenceChoice(
     batch?: string | undefined;
     /** The run's batch key, which its `concurrency` caps. */
     key?: string | undefined;
+    /** The organization's `warm-pods`. */
+    warmPods?: WarmPods | undefined;
   } = {},
 ): InferenceChoice {
   const budgeted: Budgeted = {
@@ -181,8 +193,10 @@ export function inferenceChoice(
       : {}),
     ...(settings.vllm && Object.keys(settings.vllm).length > 0 ? { vllm: settings.vllm } : {}),
     ...podPlacement(settings),
+    ...podFitMargin(settings),
     ...(options.parallel === undefined ? {} : { parallel: options.parallel }),
     ...(options.batch === undefined ? {} : { batch: options.batch }),
+    ...(options.warmPods === "in-order" ? { warmPods: "in-order" as const } : {}),
   };
 }
 
@@ -192,12 +206,21 @@ export function inferenceChoice(
  */
 function podPlacement(settings: Settings): { hosts?: HostKind[]; priority?: string } {
   const specs = PROVIDERS[settings.provider].settings;
-  const hosts = settings.hosts ?? specs.hosts?.default;
-  const priority = settings.priority ?? specs.priority?.default;
+  const { hosts, priority } = settings;
   return {
     ...(hosts !== undefined && hosts !== specs.hosts?.default ? { hosts: hostKinds(hosts) } : {}),
     ...(priority !== undefined && priority !== specs.priority?.default ? { priority } : {}),
   };
+}
+
+/**
+ * A pod's `fit-margin`, when not its provider's default: left out otherwise, so that choices and
+ * pods' settings stay as before it.
+ */
+function podFitMargin(settings: Settings): { fitMargin?: number } {
+  const margin = settings["fit-margin"];
+  const fallback = PROVIDERS[settings.provider].settings["fit-margin"]?.default;
+  return margin === undefined || margin === fallback ? {} : { fitMargin: margin };
 }
 
 /** A batch's ID: the workflow run and attempt that formed it, and its place among them. */
@@ -276,6 +299,16 @@ export function parseInferenceChoice(text: string): InferenceChoice {
     if (!listed || (priority !== undefined && !values.includes(priority))) {
       throw new Error("The inference input is not a valid choice.");
     }
+  }
+  if (onPod(choice) && choice.fitMargin !== undefined) {
+    const { fitMargin } = choice;
+    const most = LIMIT_BOUNDS["fit-margin"]?.max ?? 0;
+    if (!Number.isInteger(fitMargin) || fitMargin < 0 || fitMargin > most) {
+      throw new Error("The inference input is not a valid choice.");
+    }
+  }
+  if (onPod(choice) && choice.warmPods !== undefined && choice.warmPods !== "in-order") {
+    throw new Error("The inference input is not a valid choice.");
   }
   if (onPod(choice) && choice.parallel !== undefined) {
     const { parallel } = choice;
@@ -451,6 +484,7 @@ export function selfHosted(
         ...(choice.engine === "vllm" ? { vllm: checkedVllm(choice.vllm) } : {}),
         ...(choice.hosts ? { hosts: choice.hosts } : {}),
         ...(choice.priority ? { priority: choice.priority } : {}),
+        ...(choice.fitMargin !== undefined ? { fitMargin: choice.fitMargin } : {}),
         parallel: choice.parallel,
         batch: choice.batch,
         ...(choice.concurrency

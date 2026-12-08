@@ -224,6 +224,16 @@ export interface Run {
   jobs: Job[];
 }
 
+/** A job in a job-level concurrency group. */
+export interface JobGroupMember {
+  run: Run;
+  /** As GitHub names it, such as `#1 / Apply`. */
+  job: string;
+  group: string;
+  status: "pending" | "in_progress";
+  since: string;
+}
+
 export interface Artifact {
   id: number;
   nodeId: string;
@@ -311,6 +321,8 @@ export class World {
   readonly events: GitHubEvent[] = [];
   readonly dispatches: Dispatch[] = [];
   readonly violations: Violation[] = [];
+  /** The jobs that hold or wait for a job-level concurrency group, by run and job name. */
+  readonly jobGroups = new Map<string, JobGroupMember>();
   /** SHAs of the commits made through the API, which GitHub signs. */
   readonly signed = new Set<string>();
   readonly secret = randomBytes(32);
@@ -353,6 +365,7 @@ export class World {
     this.events.length = 0;
     this.dispatches.length = 0;
     this.violations.length = 0;
+    this.jobGroups.clear();
     this.signed.clear();
     this.users.set(ACTIONS_BOT.login, { ...ACTIONS_BOT, nodeId: nodeId("Bot", ACTIONS_BOT.id) });
   }
@@ -1537,6 +1550,21 @@ export class World {
     );
     this.runtimeTokens.set(runtimeToken, { run, job });
     return { job, runtimeToken };
+  }
+
+  /**
+   * A job's place in a job-level concurrency group, as the runner reports it: `pending` or
+   * `in_progress`; undefined once it left the group.
+   */
+  setJobGroup(
+    run: Run,
+    job: string,
+    group: string,
+    status: "pending" | "in_progress" | undefined,
+  ): void {
+    const key = `${run.id}/${job}`;
+    if (status === undefined) this.jobGroups.delete(key);
+    else this.jobGroups.set(key, { run, job, group, status, since: this.iso() });
   }
 
   finishJob(job: Job, options: { conclusion: string; log?: string }): void {

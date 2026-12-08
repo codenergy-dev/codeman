@@ -1,6 +1,12 @@
 import { createHash } from "node:crypto";
-import { HARNESS_PROMPT, OUTPUT_FILE, TASK_FILE, WRAP_UP_OPENING } from "../../../src/prompt.ts";
-import { ROUTED_STAGES, type Stage } from "../../../src/stages.ts";
+import {
+  FIX_OPENING,
+  HARNESS_PROMPT,
+  NOTICE_OPENING,
+  TASK_FILE,
+  WRAP_UP_OPENING,
+} from "../../../src/prompt.ts";
+import { STAGE_NAME, type Stage } from "../../../src/stages.ts";
 import type { ChatMessage, ChatRequest } from "../openrouter/chat.ts";
 import { MARKER } from "./script.ts";
 
@@ -14,14 +20,14 @@ import { MARKER } from "./script.ts";
  * - the task's first heading names the stage (src/prompt.ts);
  * - the nonce of its quoted blocks, random per task file, tells one run of the stage from the
  *   next, so the model counts rounds by the nonces it sees;
- * - the last user message is the harness prompt, Codeman's fix prompt for the fix pass, or its
- *   wrap-up prompt for the new session after a run out of time, which reads the task file first
- *   too;
+ * - the last user message is the harness prompt, Codeman's fix prompt for the fix pass, its
+ *   notice, or its wrap-up prompt. A wrap-up continues the agent's session, as a notice does;
+ *   a harness that cannot resume gets it in a new session, which reads the task file first too;
  * - the turn is the number of tool results since that message: each scripted turn makes one
  *   tool call.
  */
 
-export type Phase = "main" | "fix" | "wrap-up";
+export type Phase = "main" | "fix" | "notice" | "wrap-up";
 
 export type Identified =
   /** A conversation's first turn: the model reads the task file. */
@@ -37,6 +43,10 @@ export type Identified =
       phase: Phase;
       /** Tool results since the last user message: 1 for the turn after the task file's read. */
       turn: number;
+      /** Whether the phase's first turn read the task file: a new session's, not a resumed one's. */
+      readsTaskFile: boolean;
+      /** Tool results since the harness prompt, the task file's read included, across notices. */
+      mainTurn: number;
       workdir: string | undefined;
       /** What the last tool call returned, for the log. */
       lastResult: string | undefined;
@@ -47,10 +57,9 @@ export type Identified =
 
 /** The stage a task file's first heading names. */
 const HEADING =
-  /# Codeman task: (?:(plan) issue|choose the next stages of issue|(\w+) stage of issue) #\d+/;
+  /# Codeman task: (?:(plan) issue|choose the next stages of issue|([a-z][a-z0-9-]*) stage of issue) #\d+/;
 const NONCE = /<<<ISSUE BODY ([0-9a-f]+)/;
 const WORKDIR = /Working directory: (\S[^\n]*)/;
-const FIX = `Codeman cannot use ${OUTPUT_FILE} as it is`;
 /** OpenCode's title request starts with this user message (session/prompt.ts, `ensureTitle`). */
 const TITLE = "Generate a title for this conversation:";
 
@@ -98,24 +107,28 @@ export function identify(request: ChatRequest): Identified {
   const last = messages.findLastIndex((message) => message.role === "user");
   if (last < 0) return { kind: "unknown", reason: "The request has no user message." };
   const prompt = textOf(messages[last]);
-  const phase: Phase | undefined = prompt.includes(FIX)
+  // The harness prompt may carry a notice, when the run starts past its threshold.
+  const phase: Phase | undefined = prompt.includes(FIX_OPENING)
     ? "fix"
     : prompt.includes(WRAP_UP_OPENING)
       ? "wrap-up"
       : prompt.includes(HARNESS_PROMPT)
         ? "main"
-        : undefined;
+        : prompt.includes(NOTICE_OPENING)
+          ? "notice"
+          : undefined;
   if (!phase) {
     return { kind: "unknown", reason: "The last user message is not Codeman's harness prompt." };
   }
   const after = messages.slice(last + 1);
   const results = after.filter((message) => message.role === "tool");
-  if (phase !== "fix" && results.length === 0) return { kind: "start", workdir };
+  const isTaskFile = (message: ChatMessage) =>
+    message.role === "tool" && MARKER.test(textOf(message)) && HEADING.test(textOf(message));
+  // A resumed session read the task file before; a new one reads it first.
+  const readsTaskFile = !messages.slice(0, last).some(isTaskFile);
+  if (readsTaskFile && results.length === 0) return { kind: "start", workdir };
 
-  const text = messages
-    .filter((message) => message.role === "tool")
-    .map(textOf)
-    .find((content) => MARKER.test(content) && HEADING.test(content));
+  const text = messages.filter(isTaskFile).map(textOf)[0];
   if (text === undefined) {
     return {
       kind: "unknown",
@@ -126,7 +139,7 @@ export function identify(request: ChatRequest): Identified {
   const heading = HEADING.exec(text);
   // Planning names itself in group 1, a routed stage in group 2; routing has neither.
   const stage = (heading?.[1] ?? heading?.[2] ?? "route") as Stage;
-  if (stage !== "plan" && stage !== "route" && !ROUTED_STAGES.includes(stage)) {
+  if (!STAGE_NAME.test(stage)) {
     return { kind: "unknown", reason: `The task file names an unknown stage, "${stage}".` };
   }
   const run = NONCE.exec(text)?.[1] ?? createHash("sha256").update(text).digest("hex").slice(0, 16);
@@ -138,7 +151,18 @@ export function identify(request: ChatRequest): Identified {
     run,
     phase,
     turn: results.length,
+    readsTaskFile,
+    mainTurn: mainTurn(messages),
     workdir,
     lastResult: results.length > 0 ? textOf(results.at(-1)) : undefined,
   };
+}
+
+/** Tool results since the first harness prompt, across the notices that resumed the session. */
+function mainTurn(messages: readonly ChatMessage[]): number {
+  const main = messages.findIndex(
+    (message) => message.role === "user" && textOf(message).includes(HARNESS_PROMPT),
+  );
+  if (main < 0) return 0;
+  return messages.slice(main + 1).filter((message) => message.role === "tool").length;
 }

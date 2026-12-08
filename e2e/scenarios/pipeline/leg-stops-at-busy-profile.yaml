@@ -1,0 +1,64 @@
+# A leg stops before a node that no seat admits (docs/tasks/pipeline.md, admission): the code
+# stage's profile, `coder`, runs one instance at a time, and another task's open run holds it,
+# seeded in the ledger with coder's batch key with these settings, which
+# e2e/runtime/scenario/scenarios.test.ts checks. The route works in the leg's run; code's start
+# finds no seat, says why, ends the claim and starts the next run; that run's select makes the
+# task wait in view at code. No code agent runs.
+name: A leg stops before a node whose profile has no free seat, and the task waits at it
+tags: [pipeline, profiles, openrouter]
+runner: simulator
+timeout: 20m
+world:
+  organizations:
+    - name: acme
+      settings:
+        task-budget: 2
+        profiles:
+          - { name: coder, stages: [code], max-tasks: 1, concurrency: 1, model: deepseek/deepseek-v4.1-flash }
+          - { name: others, stages: [plan, route, web, design, test, review], model: deepseek/deepseek-v4.1-flash }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    route:
+      - steps:
+          - output:
+              summary: Code, then review.
+              route: [{ stage: code, brief: Add the route. }, { stage: review, brief: Check it. }]
+              skipped: [{ stage: web, reason: No docs. }, { stage: design, reason: Settled. }, { stage: test, reason: Too small. }]
+actions:
+  # Another repository's task holds coder's one instance for an hour.
+  - seed:
+      doc: organizations/acme/runs/7000-1-9
+      data:
+        repository: acme/other
+        task: 9
+        workflowRun: "7000"
+        attempt: 1
+        status: open
+        pickedAt: now
+        reservedAt: now
+        expiresAt: now+1h
+        limit: 1
+        stage: code
+        model: deepseek/deepseek-v4.1-flash
+        provider: openrouter
+        profile: coder
+        key: 6db6dc97999376f3
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 40 }
+  - expect:
+      issue: i1
+      labels: [codeman:coding]
+      comments: [{ kind: status, contains: "Waiting for profile `coder`" }]
+      store:
+        - { collection: organizations/acme/runs, where: { stage: route, status: closed }, count: 1 }
+        - { collection: organizations/acme/claims, count: 0 }
+      fakes:
+        llm:
+          turns: { where: { issue: i1, stage: code }, count: 0 }
+      violations: none

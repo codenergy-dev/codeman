@@ -1,0 +1,157 @@
+# A pod run that reaches its budget reserve wraps up before its budget is spent
+# (docs/runs/agent.md, "Wrap-up"). Planning and routing run on OpenRouter; the code stage on a pod
+# at US$ 36 an hour, 0.01 a second, whose run's limit is what remains of US$ 6: about 600 seconds
+# of the pod, counted from its creation. With `budget-reserve: 50`, the agent job's watch reads the
+# run's spend from the gateway (`GET /run`) and, at half the limit, stops the agent and resumes its
+# session with the wrap-up prompt. The agent wrote the route and a probe's log, then works on, a
+# turn every 20 seconds, for longer than the limit allows; the wrap-up removes the log, notes the
+# progress in the plan and reports `partial`. Apply commits the route and the notes without the
+# log, and reports the run out of budget. `max-runs: 1` then blocks the task, so the scenario ends
+# there, however much of the budget is left.
+#
+# A pod that starts slowly may leave the agent at half its limit before it starts: the watch then
+# goes straight to a wrap-up in a new session, which reads the task file first and plays the same
+# steps, and only the plan's notes are committed.
+name: A pod run at its budget reserve wraps up, and its work is committed out of budget
+tags: [budgets, pods, ollama]
+runner: simulator
+profiles: [ollama]
+timeout: 30m
+world:
+  organizations:
+    - name: acme
+      settings:
+        model: deepseek/deepseek-v4.1-flash
+        task-budget: 6
+        budget-reserve: 50
+        max-runs: 1
+        profiles:
+          - { name: gpu, stages: [code], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+  runpod:
+    catalog:
+      - id: NVIDIA GeForce RTX 4090
+        name: RTX 4090
+        pool: ADA_24
+        manufacturer: NVIDIA
+        memory: 24
+        secure: true
+        community: true
+        price: { secure: 36, community: 18, serverless: 1.1 }
+        maxCount: { secure: 8, community: 4 }
+        availability: HIGH
+        cudaVersions: [{ version: "12.8", available: true }, { version: "13.0", available: true }]
+agent:
+  i1:
+    plan:
+      - usage: { prompt: 10, completion: 10 }
+        steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    route:
+      - usage: { prompt: 10, completion: 10 }
+        steps:
+          - output:
+              summary: Code, then review.
+              route: [{ stage: code, brief: Add the route. }, { stage: review, brief: Check it. }]
+              skipped: [{ stage: web, reason: No docs. }, { stage: design, reason: Settled. }, { stage: test, reason: Too small. }]
+    code:
+      # The route and a probe's log, then a turn every 20 seconds for 10 minutes: the reserve, not
+      # the script, ends them.
+      - steps:
+          - write: { path: src/health.ts, content: "export const ok = true;\n" }
+          - write: { path: probe.log, content: "a probe's output\n" }
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - { delay: 20000 }
+          - bash: ls
+          - { delay: 20000 }
+          - bash: ls src
+          - output: { status: done, summary: Not reached., commitMessage: Not reached }
+        # The wrap-up removes the log, notes the progress in the plan, and reports partial.
+        wrap-up:
+          - bash: rm -f probe.log
+          - bash: plan=$(sed -n 's/.*The plan at `\([^`]*\)` is approved.*/\1/p' .codeman/task.md | head -n 1) && printf '\n## Progress\n\n- The route is in; its test is left.\n' >> "$plan"
+          - output: { status: partial, summary: The route is in; its test is left., commitMessage: "Add the health route, before its test" }
+actions:
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - run: { event: issues.labeled }
+  - expect:
+      issue: i1
+      # Out of budget, after its one run: max-runs is 1.
+      labels: [codeman:blocked]
+      comments:
+        - kind: run
+          contains:
+            - Code stage
+            - out of budget
+            - The run's budget ran low. A wrap-up left its work consistent, and it is committed.
+            - The route is in; its test is left.
+      commits: { message: "Add the health route, before its test", no-files: [probe.log] }
+      store:
+        - { collection: organizations/acme/runs, where: { stage: code, status: closed }, count: 1 }
+      fakes:
+        llm:
+          # The wrap-up played its three steps, in the code stage's one round.
+          turns: { where: { stage: code, round: 0, phase: wrap-up, kind: step }, count: 3 }
+      violations: none
+  # The run's gateway never refused it: the wrap-up spent part of the reserve, not more.
+  - expect:
+      fakes:
+        runpod:
+          requests: { where: { method: POST, status: 402 }, count: 0 }

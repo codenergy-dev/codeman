@@ -427,6 +427,37 @@ test("serves several runs at once, each to its own token, and ending one leaves 
   assert.deepEqual(instance.status().active, ["8"]);
 });
 
+test("a team's agents run at once under their task's seat, each with its own token", async () => {
+  const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
+  const { instance, url } = await gateway({ upstream: upstream.url });
+  // A run of task 7 that names no agent, as an earlier node's left open, is replaced.
+  instance.startRun(taskRun("old", "7", Date.now()));
+  instance.startRun({ ...taskRun("merge", "7", Date.now(), 0.5), agent: "build" });
+  instance.startRun({ ...taskRun("code", "7", Date.now(), 0.3), agent: "code" });
+  instance.startRun(taskRun("other", "8", Date.now()));
+  assert.equal((await call(url, "old")).status, 401);
+  assert.equal((await call(url, "merge")).status, 200);
+  assert.equal((await call(url, "code")).status, 200);
+  assert.equal((await call(url, "code")).status, 200);
+  assert.equal(instance.usage(sha256("merge"))?.requests, 1, "each counts its own requests");
+  assert.equal(instance.usage(sha256("code"))?.requests, 2);
+  // An agent's new run replaces its own agent's only.
+  instance.startRun({ ...taskRun("code2", "7", Date.now()), agent: "code" });
+  assert.equal((await call(url, "code")).status, 401);
+  assert.equal((await call(url, "merge")).status, 200);
+  assert.equal((await call(url, "code2")).status, 200);
+  // Ending one leaves the others.
+  instance.endRun({ tokenSha256: sha256("merge") });
+  assert.equal((await call(url, "merge")).status, 401);
+  assert.equal((await call(url, "code2")).status, 200);
+  assert.deepEqual(instance.status().active, ["8", "7"]);
+  // The admin route takes an agent only with a task, and by a stage's name.
+  const settings = { tokenSha256: sha256("x"), limit: 1, start: 1, pricePerSecond: 1 };
+  assert.equal(runSettings({ ...settings, task: "7", agent: "code" })?.agent, "code");
+  assert.equal(runSettings({ ...settings, agent: "code" }), undefined);
+  assert.equal(runSettings({ ...settings, task: "7", agent: "../x" }), undefined);
+});
+
 test("splits each second of the pod among the runs on it, so a run that ends first pays less", async () => {
   let now = 1_000_000;
   const { instance } = await gateway({ upstream: "unused", now: () => now });
@@ -495,6 +526,20 @@ test("a run's budget is its share; a spent run stops alone while the others go o
   assert.equal((await call(url, "a")).status, 402, "still spent once stopped");
   assert.equal((await call(url, "b")).status, 200);
   assert.ok(Math.abs((instance.usage(sha256("a"))?.cost ?? 0) - 0.01) < 1e-12);
+});
+
+test("a team agent's spent run stops alone; its task's other agents go on", async () => {
+  const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
+  let now = 1_000_000;
+  const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
+  // Two agents of task 7, each with its own limit: US$ 0.01 lasts 100 seconds when shared.
+  instance.startRun({ ...taskRun("a", "7", now, 0.01), agent: "build" });
+  instance.startRun({ ...taskRun("b", "7", now), agent: "code" });
+  now += 100_000;
+  assert.equal((await call(url, "a")).status, 402);
+  assert.equal((await call(url, "b")).status, 200);
+  assert.ok(Math.abs((instance.usage(sha256("a"))?.cost ?? 0) - 0.01) < 1e-12);
+  assert.ok(Math.abs((instance.usage(sha256("b"))?.cost ?? 0) - 0.01) < 1e-12, "its own half");
 });
 
 test("a lone spent run stops and takes no more of the pod; the pod waits for its close", async () => {
@@ -690,4 +735,315 @@ test("the status names the engine, and a vLLM pod's settings and fit", async () 
   assert.equal(status.engine, "fake");
   assert.deepEqual(status.vllm, instance.vllm);
   assert.deepEqual(status.fit, instance.fit);
+});
+
+test("a run whose start is its pod's billed start counts its limit from then, as its token reads it", async () => {
+  const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
+  // The group's creation; Salad began billing it 14 minutes later, once its image was downloaded.
+  let now = 1_000_000;
+  const billed = now + 14 * 60_000;
+  now += 15 * 60_000;
+  const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
+  const admin = (path: string, body: unknown) =>
+    fetch(`${url}${path}`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin" },
+      body: JSON.stringify(body),
+    });
+  // As `open-key` gives it, US$ 0.03: 150 seconds alone.
+  const started = await admin("/admin/run", {
+    tokenSha256: sha256("a"),
+    limit: 0.03,
+    start: billed,
+    pricePerSecond: 0.0002,
+    task: "1",
+  });
+  assert.equal(started.status, 200);
+  const spend = async () =>
+    (await (await fetch(`${url}/run`, { headers: { Authorization: "Bearer a" } })).json()) as {
+      cost: number;
+      limit: number;
+      spent: boolean;
+    };
+  // A minute since the billed start, not 15 since the creation, which would have spent it.
+  near((await spend()).cost, 0.012);
+  assert.ok(Math.abs((instance.runs[0]?.deadline ?? 0) - (now + 90_000)) <= 1, "90 seconds left");
+  assert.equal((await call(url, "a")).status, 200);
+  now += 90_000;
+  instance.expireRuns(30 * 60_000);
+  assert.equal((await spend()).spent, true);
+  assert.equal((await call(url, "a")).status, 402);
+});
+
+test("a run's token reads its own spend and limit, which neither counts as activity nor reaches the engine", async () => {
+  const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
+  let now = 1_000_000;
+  const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
+  const spend = async (token: string) => {
+    const response = await fetch(`${url}/run`, { headers: { Authorization: `Bearer ${token}` } });
+    return { status: response.status, body: (await response.json()) as unknown };
+  };
+  assert.equal((await spend("a")).status, 401, "no run yet");
+  // US$ 0.01 lasts 50 seconds alone, 100 when shared.
+  instance.startRun(taskRun("a", "7", now, 0.01));
+  instance.startRun(taskRun("b", "8", now));
+  now += 60_000;
+  const read = await spend("a");
+  assert.equal(read.status, 200);
+  const body = read.body as { cost: number; limit: number; spent: boolean };
+  near(body.cost, 0.006);
+  assert.equal(body.limit, 0.01);
+  assert.equal(body.spent, false);
+  assert.equal(instance.lastActivity, 1_000_000, "a read is no request of the agent");
+  assert.equal((await spend("other")).status, 401);
+  assert.equal((await fetch(`${url}/run`)).status, 401, "a token is needed");
+
+  now += 40_000;
+  instance.expireRuns(30 * 60_000);
+  const spent = (await spend("a")).body as { cost: number; spent: boolean };
+  near(spent.cost, 0.01);
+  assert.equal(spent.spent, true, "the gateway refuses its requests");
+  instance.endRun({ tokenSha256: sha256("a") });
+  assert.equal((await spend("a")).status, 401, "an ended run's token is revoked");
+  assert.equal(upstream.bodies.length, 0, "nothing reached the engine");
+});
+
+/**
+ * An engine that holds each request until the test releases it, by its order of arrival, and
+ * counts how many it holds at once.
+ */
+async function heldEngine(type = "application/json") {
+  const releases: (() => void)[] = [];
+  let holding = 0;
+  let most = 0;
+  const upstream = await engine((body) => {
+    let release = () => {};
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    releases.push(release);
+    holding++;
+    most = Math.max(most, holding);
+    void hold.then(() => holding--);
+    const chunks =
+      type === "text/event-stream"
+        ? [`data: ${JSON.stringify({ choices: [{ delta: { content: String(body.n) } }] })}\n\n`]
+        : [JSON.stringify(completion)];
+    return { hold, chunks, type };
+  });
+  return {
+    ...upstream,
+    release: (index: number) => (releases[index] as () => void)(),
+    most: () => most,
+  };
+}
+
+/** Waits until `check` holds, as for a request to reach the engine or the gateway's queue. */
+async function until(check: () => boolean): Promise<void> {
+  for (let i = 0; i < 400 && !check(); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  assert.ok(check(), "timed out");
+}
+
+test("completions beyond the parallel requests wait in the gateway's queue, in order", async () => {
+  const upstream = await heldEngine();
+  const { instance, url } = await gateway({ upstream: upstream.url });
+  instance.parallel = 2;
+  instance.startRun(taskRun("a", "7", Date.now()));
+  instance.startRun(taskRun("b", "8", Date.now()));
+  const answers = [0, 1, 2, 3].map((n) => call(url, n % 2 ? "b" : "a", { model: "m", n }));
+  await until(() => upstream.bodies.length === 2 && instance.queued === 2);
+  assert.deepEqual(
+    upstream.bodies.map((body) => body.n),
+    [0, 1],
+  );
+  assert.equal(instance.status().queued, 2);
+  assert.equal(instance.status().parallel, 2);
+  // The model list never waits.
+  const models = fetch(`${url}/v1/models`, { headers: { Authorization: "Bearer a" } });
+  await until(() => upstream.bodies.length === 3);
+  upstream.release(2);
+  assert.equal((await models).status, 200);
+  upstream.release(1);
+  await until(() => upstream.bodies.length === 4);
+  upstream.release(0);
+  await until(() => upstream.bodies.length === 5);
+  assert.deepEqual(
+    upstream.bodies.map((body) => body.n),
+    [0, 1, undefined, 2, 3],
+    "the queue's first request went first",
+  );
+  for (const index of [3, 4]) upstream.release(index);
+  for (const answer of answers) assert.equal((await answer).status, 200);
+  assert.equal(upstream.most(), 3, "two completions at the engine, and the model list");
+  assert.equal(instance.queued, 0);
+});
+
+test("a request cancelled while it waits leaves the queue, and never reaches the engine", async () => {
+  const upstream = await heldEngine();
+  let now = 1_000_000;
+  const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
+  instance.parallel = 1;
+  instance.startRun(taskRun("a", "7", now));
+  instance.startRun(taskRun("b", "8", now));
+  const first = call(url, "a");
+  await until(() => upstream.bodies.length === 1);
+  const controller = new AbortController();
+  const cancelled = fetch(`${url}/v1/chat/completions`, {
+    method: "POST",
+    headers: { Authorization: "Bearer b", "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "m", n: "cancelled" }),
+    signal: controller.signal,
+  }).catch((error: unknown) => error);
+  await until(() => instance.queued === 1);
+  now += 5_000;
+  controller.abort();
+  await cancelled;
+  await until(() => instance.queued === 0);
+  const third = call(url, "b", { model: "m", n: "third" });
+  await until(() => instance.queued === 1);
+  now += 5_000;
+  upstream.release(0);
+  await until(() => upstream.bodies.length === 2);
+  assert.equal(upstream.bodies[1]?.n, "third", "the cancelled one was skipped");
+  upstream.release(1);
+  assert.equal((await first).status, 200);
+  assert.equal((await third).status, 200);
+  const b = instance.usage(sha256("b"));
+  assert.equal(b?.requests, 2);
+  // The cancelled request waited 5 seconds, the third 5 more; neither was processed before.
+  assert.equal(b?.podTime?.waitingMs, 10_000);
+  assert.equal(b?.podTime?.processingMs, 0);
+  assert.equal(instance.usage(sha256("a"))?.podTime?.processingMs, 10_000);
+});
+
+test("a streamed request is kept alive while it waits in the queue", async () => {
+  const upstream = await heldEngine("text/event-stream");
+  const { instance, url } = await gateway({ upstream: upstream.url, keepAliveMs: 30 });
+  instance.parallel = 1;
+  instance.startRun(taskRun("a", "7", Date.now()));
+  const first = call(url, "a", { model: "m", stream: true, n: 1 });
+  await until(() => upstream.bodies.length === 1);
+  const second = call(url, "a", { model: "m", stream: true, n: 2 });
+  await until(() => instance.queued === 1);
+  // Long enough for the waiting stream's keep-alive comments.
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  upstream.release(0);
+  await until(() => upstream.bodies.length === 2);
+  upstream.release(1);
+  assert.match(await (await first).text(), /"content":"1"/);
+  const text = await (await second).text();
+  assert.match(text, /^: keep-alive\n\n/, "it started at once, and stayed alive");
+  assert.match(text, /"content":"2"/);
+});
+
+test("waiting costs nothing; a run stopped or ended while its request waits gets its answer", async () => {
+  const upstream = await heldEngine();
+  let now = 1_000_000;
+  const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
+  instance.parallel = 1;
+  // US$ 0.01 lasts 50 seconds alone.
+  instance.startRun(taskRun("a", "7", now));
+  instance.startRun(taskRun("b", "8", now, 0.01));
+  instance.startRun(taskRun("c", "9", now));
+  // 30 idle seconds among three tasks: 10 for run b.
+  now += 30_000;
+  const first = call(url, "a");
+  await until(() => upstream.bodies.length === 1);
+  const spent = call(url, "b");
+  const ended = call(url, "c");
+  await until(() => instance.queued === 2);
+  // Run a's request is processed for 300 seconds: run b, which waits, pays nothing for it.
+  now += 300_000;
+  instance.expireRuns(30 * 60_000);
+  near(instance.usage(sha256("b"))?.cost, 0.002);
+  instance.endRun({ tokenSha256: sha256("c") });
+  instance.endRun({ tokenSha256: sha256("a") });
+  // Run b alone now, idle while its request waits behind run a's, which goes on after its end.
+  now += 40_000;
+  instance.expireRuns(30 * 60_000);
+  assert.equal((await spent).status, 402, "stopped for its budget while it waited");
+  upstream.release(0);
+  assert.equal((await first).status, 200);
+  assert.equal((await ended).status, 401, "its run ended while it waited");
+  assert.equal(upstream.bodies.length, 1, "neither reached the engine");
+  assert.equal(instance.queued, 0);
+  near(instance.usage(sha256("b"))?.cost, 0.01);
+  assert.equal(instance.usage(sha256("b"))?.podTime?.waitingMs, 340_000);
+});
+
+test("a team and another task on one pod: each run pays its requests, its task's idle part and the start it waited", async () => {
+  const upstream = await heldEngine();
+  const created = 1_000_000;
+  let now = created + 100_000;
+  const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
+  instance.parallel = 1;
+  // Task 7's two agents waited for the pod's start; task 8 joined it serving.
+  instance.startRun({ ...taskRun("a", "7", created), agent: "build" });
+  instance.startRun({ ...taskRun("b", "7", created), agent: "code" });
+  instance.startRun(taskRun("c", "8", now));
+  const first = call(url, "a");
+  await until(() => upstream.bodies.length === 1);
+  const second = call(url, "c");
+  await until(() => instance.queued === 1);
+  now += 10_000;
+  upstream.release(0);
+  await until(() => upstream.bodies.length === 2);
+  now += 20_000;
+  upstream.release(1);
+  assert.equal((await first).status, 200);
+  assert.equal((await second).status, 200);
+  now += 30_000;
+  const a = instance.endRun({ tokenSha256: sha256("a") });
+  const b = instance.endRun({ tokenSha256: sha256("b") });
+  const c = instance.endRun({ tokenSha256: sha256("c") });
+  // At US$ 0.0002 a second: 100 seconds of start for the two that waited; 10 seconds of a's
+  // request, then 20 of c's, which waited 10; 30 idle seconds, half to each task.
+  near(a?.podTime?.start, 0.01);
+  near(a?.podTime?.processing, 0.002);
+  near(a?.podTime?.idle, 0.0015);
+  near(b?.podTime?.start, 0.01);
+  near(b?.podTime?.processing, 0);
+  near(b?.podTime?.idle, 0.0015);
+  near(c?.podTime?.start, 0);
+  near(c?.podTime?.processing, 0.004);
+  near(c?.podTime?.idle, 0.003);
+  assert.equal(c?.podTime?.waitingMs, 10_000);
+  assert.equal(c?.podTime?.processingMs, 20_000);
+  assert.equal(a?.podTime?.processingMs, 10_000);
+  // Each cost is its parts, and together they are the pod's 160 seconds.
+  near(a?.cost, 0.0135);
+  near((a?.cost ?? 0) + (b?.cost ?? 0) + (c?.cost ?? 0), 0.032);
+  near(c?.share?.taskCost, 0.007);
+});
+
+test("a run's limit bounds its processing, idle and start together", async () => {
+  const upstream = await heldEngine();
+  const created = 1_000_000;
+  let now = created + 20_000;
+  const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
+  instance.parallel = 2;
+  // US$ 0.01 is 50 seconds at US$ 0.0002: 20 of them went to the pod's start, which it waited.
+  instance.startRun(taskRun("a", "7", created, 0.01));
+  instance.startRun(taskRun("b", "8", now));
+  near(instance.usage(sha256("a"))?.podTime?.start, 0.004);
+  // 10 idle seconds with task 8: 5 of them.
+  now += 10_000;
+  // Its request is processed alone for 25 seconds: all of them, though task 8 is on the pod.
+  const request = call(url, "a");
+  await until(() => upstream.bodies.length === 1);
+  now += 24_000;
+  instance.expireRuns(30 * 60_000);
+  assert.deepEqual(instance.status().active, ["7", "8"], "US$ 0.0002 left");
+  now += 1_000;
+  instance.expireRuns(30 * 60_000);
+  assert.deepEqual(instance.status().active, ["8"]);
+  upstream.release(0);
+  assert.equal((await request).status, 402, "stopped in flight, for its budget");
+  const usage = instance.usage(sha256("a"));
+  near(usage?.cost, 0.01);
+  near(usage?.podTime?.processing, 0.005);
+  near(usage?.podTime?.idle, 0.001);
+  near(usage?.podTime?.start, 0.004);
 });

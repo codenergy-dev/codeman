@@ -1,10 +1,13 @@
 # A profile's concurrency on pods (docs/settings/profiles.md, "Concurrency"; docs/inference/
 # pods.md, "Capacity"): the setup of two-batches-two-pods, but with `concurrency: 1`. The first
-# run's batch of 1 takes solo's one pod, and the other task waits instead of creating a second.
-# Once i1's run closes and its pod ends, next-run's run plans i2 on a pod of its own: never two
-# pods at once.
-name: A pod profile with concurrency 1 serves one batch at a time, and the other task waits
-tags: [parallel, ollama, pods, concurrency]
+# run's batch of 1 takes solo's one pod, and the other task waits on the board instead of creating
+# a second. Once i1's plan awaits decisions, its release-pod would end the pod, but i2 is ready for
+# its key: it hands the pod over (docs/runs/batches.md, "Handing a pod over"), and next-run's run
+# plans i2 on the same pod. Before that, the pod was terminated and i2's run created an identical
+# one seconds later, as in the live test of docs/plans/2026-11-27-keep-pods-only-for-runs-that-
+# will-use-them.md: never two pods at once, and now one pod for both.
+name: A pod profile with concurrency 1 serves one batch at a time; the other task waits, then takes the pod over
+tags: [parallel, ollama, pods, concurrency, hand-over]
 runner: simulator
 profiles: [ollama]
 timeout: 25m
@@ -33,7 +36,7 @@ actions:
   - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
   - open-issue: { ref: i2, as: alice, title: Add a version route, labels: [codeman] }
   - parallel:
-      # The run plans i1 on solo's pod, then next-run's run plans i2 on another.
+      # The run plans i1 on solo's pod, then next-run's run plans i2 on the same pod.
       - - run: { event: issues.labeled }
       # Meanwhile, i2 waits for solo's one pod, which serves i1 alone.
       - - wait:
@@ -46,12 +49,19 @@ actions:
   - expect: { issue: i2, labels: [codeman:awaiting-decision] }
   - expect:
       pods:
-        - { status: TERMINATED, count: 2, where: { billing: stopped } }
+        - { count: 1 }
+        - { status: TERMINATED, count: 1, where: { billing: stopped } }
       store:
-        # One creator each, one after the other.
-        - { collection: pools/acme/pods, where: { live: false, status: ended, capacity: 1 }, count: 2 }
-        - { collection: organizations/acme/events, where: { type: pod-created }, count: 2 }
+        # One creator; i1's release handed the pod over to i2, which joined it.
+        - { collection: pools/acme/pods, count: 1 }
+        - { collection: pools/acme/pods, where: { live: false, status: ended, capacity: 1, claimedBy: acme/app#1, seats: [acme/app#1, acme/app#2] }, count: 1 }
+        - { collection: organizations/acme/events, where: { type: pod-created }, count: 1 }
+        - { collection: organizations/acme/events, where: { type: pod-joined }, count: 1 }
+        - { collection: organizations/acme/events, where: { type: pod-terminated }, count: 1 }
         - { collection: organizations/acme/runs, where: { provider: runpod-pod, status: closed, stage: plan, profile: solo }, count: 2 }
         - { collection: organizations/acme/runs, where: { status: refused }, count: 0 }
+      fakes:
+        runpod:
+          requests: { where: { method: POST, path: /v2/pods }, count: 1 }
       ledger: { runs: 2, cost-at-least: 0.0001, cost-at-most: 0.2 }
       violations: none

@@ -10,9 +10,13 @@ This page says which of the agent's changes Codeman commits, how workflows the a
 flowchart TD
   path["A changed path"] --> hard{"Absolute, '..' or '.git',<br/>or .codemanignore or .codeman/?"}
   hard -->|yes| d1["Dropped"]
-  hard -->|no| web{"Breaks the docs/web/ rule?"}
+  hard -->|no| setup{"Under the repository's<br/>setup action?"}
+  setup -->|yes| d0["Dropped: setup action"]
+  setup -->|no| web{"Breaks the docs/web/ rule?"}
   web -->|yes| d2["Dropped"]
-  web -->|no| ign{"Protected by .codemanignore,<br/>or the default rules?"}
+  web -->|no| stage{"Outside what the stage's<br/>instructions allow?"}
+  stage -->|yes| d7["Dropped: not the stage's"]
+  stage -->|no| ign{"Protected by .codemanignore,<br/>or the default rules?"}
   ign -->|yes| d3["Dropped: protected"]
   ign -->|no| reg{"A regular file, or a deletion?"}
   reg -->|no| d4["Dropped: not a regular file"]
@@ -22,7 +26,7 @@ flowchart TD
   wf -->|deleted| d6["Dropped: left to a maintainer"]
   wf -->|written| staged["Staged in .codeman/workflows/"]
   wf -->|no| ok["Accepted"]
-  staged --> count{"Over max-files?"}
+  staged --> count{"Over max-files, or the<br/>stage's max-bytes?"}
   ok --> count
   count -->|yes| blocked["Nothing committed, task blocked"]
   count -->|no| commit["Committed to the task branch"]
@@ -30,13 +34,17 @@ flowchart TD
 
 1. **Codeman's own rules.** Whatever `.codemanignore` says, the agent never changes `.codemanignore` or `.codeman/`, since it must not change its own rules. Invalid paths are dropped too.
 2. **Third-party documentation.** Only the web stage changes `docs/web/`, and it changes nothing else but the plan; see [third-party documentation](#third-party-documentation).
-3. **Protected paths.** The paths that [`.codemanignore`](#protected-paths) protects are dropped. The plan file is always accepted.
-4. **Regular files.** Only regular files and deletions pass ([collecting](agent.md#collecting)).
-5. **Size.** Each file may have at most `max-file-bytes`.
-6. **Workflows.** Workflow files are never committed where they would run; see [on-demand workflows](#on-demand-workflows).
-7. **Count.** A run whose kept changes, accepted and staged after the drops above, are more than `max-files` files commits nothing and blocks the task.
+3. **The stage's own paths.** A stage whose [instructions](../tasks/stage-instructions.md#the-contract) or node list the paths it may change keeps only the changes that every list matches, and the plan, which it keeps current. The web stage's built-in list is `docs/web/**`, the [docs stage](../tasks/docs-stage.md#what-it-may-change)'s is documentation files, and the [preview](../tasks/preview.md#the-tasks-folder)'s is its task's folder; the others allow every path by default. A list only narrows the rules here, never widens them.
+4. **Protected paths.** The paths that [`.codemanignore`](#protected-paths) protects are dropped. The plan file is always accepted.
+5. **Regular files.** Only regular files and deletions pass ([collecting](agent.md#collecting)).
+6. **Size.** Each file may have at most `max-file-bytes`.
+7. **Workflows.** Workflow files are never committed where they would run; see [on-demand workflows](#on-demand-workflows).
+8. **Count.** A run whose kept changes, accepted and staged after the drops above, are more than `max-files` files commits nothing and blocks the task.
+9. **Total size.** A run of a stage whose [instructions](../tasks/stage-instructions.md#the-contract) set `max-bytes`, such as the preview, commits nothing and blocks the task when its kept files hold more bytes together, the plan aside.
 
-Review's changes are all discarded. The web stage's pages are also checked for their format ([third-party documentation](#third-party-documentation)).
+Review's changes are all discarded, and so are those of a stage whose instructions say `changes: none`. The planning stage commits only its plan. The web stage's pages are also checked for their format ([third-party documentation](#third-party-documentation)).
+
+Before the session ends, the agent learns which of its changes these rules would drop, and why, in its [fix pass](agent.md#the-fix-pass). It can then move or undo them, and its summary does not claim them.
 
 ### When the branch moved during the run
 
@@ -52,6 +60,15 @@ Review's changes are all discarded. The web stage's pages are also checked for t
 - The run's paths are the files it writes and deletes, and each staged workflow's `.codeman/workflows/` path and the `.github/workflows/` path the accept would overwrite.
 - When the task blocks, the run's changes are not kept. `/codeman continue <guidance>` runs the stage again from the new commits.
 - The same holds for the `.codemanignore` that review proposes.
+
+### A team's commits
+
+A [team](../tasks/teams.md) lands several commits, merges included, which `apply` replays one by one ([what lands on the task branch](../tasks/teams.md#what-lands-on-the-task-branch)):
+
+- Each member's commit goes through its own stage's policy, as a single run's changes do.
+- A merge's resolution goes through the merge stage's policy, and may not change a path a member's policy dropped, nor a workflow: either blocks the task.
+- A member's fix pass checks its output only: it is not told which of its changes the policy would drop.
+- The branch-moved rules above hold for the paths of every replayed commit together.
 
 ### Protected paths
 
@@ -78,6 +95,7 @@ CLAUDE.md
 
 - They protect the harness's configuration and agent instructions. Agent instructions are protected because later runs would follow a changed version before anyone reviewed it.
 - When the repository's file stops protecting one of those paths, `select` warns in the run's summary.
+- The folder of the repository's [setup action](agent.md#the-repositorys-setup-action), the `setup` input of a node of the pipeline, is always protected, whatever this file says: it runs outside the sandbox.
 - The proposed rules protect all of `.github/`. To let the agent write workflows while keeping the rest of `.github/` protected, use `/.github/**`, `!/.github/workflows/` and `!/.github/workflows/**`.
 
 > [!NOTE]
@@ -113,6 +131,8 @@ sequenceDiagram
 - The status comment lists these files. Each run that lists them records each file's blob SHA in the [task record](../glossary.md#task-record): the versions an accept may move.
 - Deleting a workflow is left to a maintainer.
 
+The agent is told what holds for the task. When the protected paths cover `.github/workflows/`, as Codeman's default rules do, it is told that workflow files are dropped, and never to report `awaiting-workflow`. A workflow the task needs then goes as a fenced YAML block in the plan's progress notes, for a maintainer to add, and the agent says so in its summary, or in its reason when it reports `blocked`.
+
 ### Accepting
 
 1. After reading the staged files in the pull request or on the branch, a maintainer comments `/codeman accept-workflows`.
@@ -134,7 +154,7 @@ Accepting workflows of a blocked task resumes the stage that blocked, with a new
 
 A workflow can be what the task delivers, such as a deploy workflow. It can also be something the agent needs: another operating system, a device, a secret.
 
-- In that case the agent writes a workflow that runs on pushes to the task branch, and reports `awaiting-workflow`, with the workflows it waits for. The task becomes `codeman:awaiting-workflow`.
+- In that case the agent writes a workflow that runs on pushes to the task branch, and reports `awaiting-workflow`, with the workflows it waits for. The task becomes `codeman:awaiting-workflow`. This needs [staging](#staging): protected paths that cover `.github/workflows/` leave the agent no workflow to wait for.
 - The agent never waits for a workflow that deploys, publishes or releases: from the task branch, it would ship work nobody reviewed.
 - A workflow the agent waits for includes its own file in its `paths` filters, so the push that accepts it runs it.
 - Codeman looks for the runs on the branch's head, so a later commit that the filters skip leaves the task waiting. `/codeman continue <guidance>` goes on without them.

@@ -538,32 +538,119 @@ function meterCost(meter, start, records, now, samples = []) {
   const ms = meter.kind === "time" ? Math.max(0, now - start) : busyMs(records, meter.idleMs, now, samples);
   return ms / 1e3 * meter.pricePerSecond;
 }
-function podShares(runs, kept, now, pricePerSecond) {
-  const until = (end) => Math.min(end ?? now, now);
-  const points = /* @__PURE__ */ new Set();
-  for (const run of runs) points.add(Math.min(run.start, now)).add(until(run.end));
-  for (const span of kept) points.add(Math.min(span.from, now)).add(until(span.to));
-  const times = [...points].sort((a, b) => a - b);
-  const shares = { runs: /* @__PURE__ */ new Map(), kept: /* @__PURE__ */ new Map() };
-  for (let i = 1; i < times.length; i++) {
-    const from = times[i - 1];
-    const to = times[i];
-    const seconds = (to - from) / 1e3;
-    const on = runs.filter((run) => run.start <= from && until(run.end) >= to);
-    for (const run of on) {
-      const share = seconds * run.pricePerSecond / on.length;
-      shares.runs.set(run.id, (shares.runs.get(run.id) ?? 0) + share);
-    }
-    if (on.length > 0) continue;
-    const keepers = new Set(
-      kept.filter((span) => span.from <= from && until(span.to) >= to).map((span) => span.task)
+function partsCost(parts) {
+  return parts ? parts.processing + parts.idle + parts.start : 0;
+}
+function podSplit(runs, kept, now, pricePerSecond) {
+  const changes = [];
+  const span = (from, to, enter, leave) => {
+    const end = Math.min(to ?? now, now);
+    if (end <= from) return;
+    changes.push({ at: from, apply: enter }, { at: end, apply: leave });
+  };
+  const waiting = /* @__PURE__ */ new Set();
+  const open = /* @__PURE__ */ new Set();
+  const openByTask = /* @__PURE__ */ new Map();
+  const processing = /* @__PURE__ */ new Map();
+  let inProcess = 0;
+  const keepers = /* @__PURE__ */ new Map();
+  const count2 = (map, key, delta) => {
+    const value = (map.get(key) ?? 0) + delta;
+    if (value > 0) map.set(key, value);
+    else map.delete(key);
+  };
+  for (const run of runs) {
+    const opened = Math.max(run.opened, run.start);
+    const end = run.end === void 0 ? void 0 : Math.max(run.end, opened);
+    span(
+      run.start,
+      opened,
+      () => waiting.add(run),
+      () => waiting.delete(run)
     );
-    for (const task of keepers) {
-      const share = seconds * pricePerSecond / keepers.size;
-      shares.kept.set(task, (shares.kept.get(task) ?? 0) + share);
+    span(
+      opened,
+      end,
+      () => {
+        open.add(run);
+        count2(openByTask, run.task, 1);
+      },
+      () => {
+        open.delete(run);
+        count2(openByTask, run.task, -1);
+      }
+    );
+    const until = Math.min(end ?? now, now);
+    for (const request of run.requests) {
+      span(
+        Math.max(request.from, opened),
+        Math.min(request.to ?? until, until),
+        () => {
+          count2(processing, run, 1);
+          inProcess++;
+        },
+        () => {
+          count2(processing, run, -1);
+          inProcess--;
+        }
+      );
     }
   }
-  return shares;
+  for (const keep of kept) {
+    span(
+      keep.from,
+      keep.to,
+      () => count2(keepers, keep.task, 1),
+      () => count2(keepers, keep.task, -1)
+    );
+  }
+  changes.sort((a, b) => a.at - b.at);
+  const split = { runs: /* @__PURE__ */ new Map(), kept: /* @__PURE__ */ new Map() };
+  for (const run of runs) split.runs.set(run.id, { processing: 0, idle: 0, start: 0 });
+  const add = (run, kind, amount2) => {
+    const parts = split.runs.get(run.id);
+    parts[kind] += amount2;
+  };
+  for (let i = 0; i < changes.length; ) {
+    const at = changes[i].at;
+    while (i < changes.length && changes[i].at === at) {
+      changes[i].apply();
+      i++;
+    }
+    const next = changes[i]?.at;
+    if (next === void 0) break;
+    const seconds = (next - at) / 1e3;
+    if (inProcess > 0) {
+      for (const [run, requests3] of processing) {
+        add(run, "processing", seconds * run.pricePerSecond * requests3 / inProcess);
+      }
+    } else if (open.size > 0) {
+      for (const run of open) {
+        const runsOfTask = openByTask.get(run.task) ?? 1;
+        add(run, "idle", seconds * run.pricePerSecond / (openByTask.size * runsOfTask));
+      }
+    } else if (waiting.size > 0) {
+      for (const run of waiting) add(run, "start", seconds * run.pricePerSecond / waiting.size);
+    } else {
+      for (const task of keepers.keys()) {
+        split.kept.set(
+          task,
+          (split.kept.get(task) ?? 0) + seconds * pricePerSecond / keepers.size
+        );
+      }
+    }
+  }
+  return split;
+}
+function requestTimes(records, now) {
+  let processingMs = 0;
+  let waitingMs = 0;
+  for (const record of records) {
+    const end = Math.min(record.end ?? now, now);
+    if (record.forwarded !== void 0) processingMs += Math.max(0, end - record.forwarded);
+    waitingMs += Math.max(0, Math.min(record.forwarded ?? end, end) - record.start);
+  }
+  return { processingMs, waitingMs };
 }
 function summarize(records, meter, start, now, samples = []) {
   let inputTokens = 0;
@@ -624,8 +711,11 @@ var EventReader = class {
 
 // src/gateway/gateway.ts
 var ROUTES = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models"]);
+var COMPLETIONS = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/completions"]);
+var RUN_ROUTE = "/run";
 var TASK = /^\d{1,12}$/;
 var GROUP = /^[\w.-]{1,100}$/;
+var AGENT = /^[a-z][a-z0-9-]{0,63}$/;
 var MAX_BODY_BYTES = 32 * 1024 * 1024;
 var KEEP_ALIVE_MS = 2e4;
 function sha256(text) {
@@ -668,6 +758,11 @@ var Gateway = class {
   /** When each task kept the pod between its runs. */
   #kept = [];
   #nextId = 1;
+  /** The requests forwarded to the engine and not ended yet, which hold a place each. */
+  #atEngine = 0;
+  /** The requests waiting for a place, first come, first served. */
+  #queue = [];
+  #parallel;
   /** The group of runs that share the pod, as the last run that named one gave it. */
   group;
   /** The last time a request arrived or a run started or ended. */
@@ -691,14 +786,74 @@ var Gateway = class {
     this.lastActivity = this.#now();
   }
   /**
+   * The requests the engine processes at once, its parallel requests as the fit served them
+   * (the plan to count a pod's cost by its requests, decision 1): completions beyond them wait in
+   * the gateway's queue, so that a request's processing starts when the gateway forwards it.
+   * Undefined forwards every request at once, as the agent job's gateway for Serverless does.
+   */
+  get parallel() {
+    return this.#parallel;
+  }
+  set parallel(value) {
+    this.#parallel = value === void 0 ? void 0 : Math.max(1, Math.floor(value));
+    this.#drain();
+  }
+  /** How many completions wait in the queue now. */
+  get queued() {
+    return this.#queue.length;
+  }
+  /**
+   * Takes a place at the engine for a completion, at once when one is free and nothing waits,
+   * else once the requests before it took theirs and one ended. Rejects with the signal's reason
+   * when it is aborted first, as when its agent stops waiting or its run stops: it then leaves the
+   * queue, and takes no place.
+   */
+  #take(signal) {
+    if (signal.aborted) return Promise.reject(signal.reason);
+    if (this.#queue.length === 0 && this.#free()) {
+      this.#atEngine++;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        grant: () => {
+          signal.removeEventListener("abort", leave);
+          this.#atEngine++;
+          resolve();
+        }
+      };
+      const leave = () => {
+        const index = this.#queue.indexOf(waiter);
+        if (index >= 0) this.#queue.splice(index, 1);
+        reject(signal.reason);
+      };
+      signal.addEventListener("abort", leave, { once: true });
+      this.#queue.push(waiter);
+    });
+  }
+  /** Frees a place at the engine, and gives it to the first request waiting. */
+  #leave() {
+    this.#atEngine--;
+    this.#drain();
+  }
+  #free() {
+    return this.#parallel === void 0 || this.#atEngine < this.#parallel;
+  }
+  #drain() {
+    while (this.#queue.length > 0 && this.#free()) this.#queue.shift().grant();
+  }
+  /**
    * Starts a run. A run of a task replaces that task's earlier one; a run that names no task
-   * replaces every run, as when the gateway served one at a time.
+   * replaces every run, as when the gateway served one at a time. A team's agents, which name
+   * themselves, run at once: each replaces only its own agent's earlier run, and its task's runs
+   * that name no agent.
    */
   startRun(settings) {
     const now = this.#now();
     const task = settings.task ?? "";
+    const replaces = (run) => task === "" || run.task === task && (settings.agent === void 0 || run.agent === void 0 || run.agent === settings.agent);
     for (const run of this.#runs) {
-      if (!run.closed && (task === "" || run.task === task)) {
+      if (!run.closed && replaces(run)) {
         this.#end(run, now);
         run.closed = true;
       }
@@ -708,6 +863,7 @@ var Gateway = class {
       ...settings,
       id: this.#nextId++,
       task,
+      opened: now,
       active: true,
       records: [],
       samples: [],
@@ -781,15 +937,19 @@ var Gateway = class {
     const now = this.#now();
     for (const span of this.#kept) if (span.task === task && span.to === void 0) span.to = now;
   }
-  /** What a run, by its token's hash, or the last one, used so far. */
+  /**
+   * What a run, by its token's hash, or the last one, used so far. On a pod, also its processing,
+   * idle and start costs, which add up to its cost, and its requests' processing and waiting times.
+   */
   usage(tokenSha256) {
     const run = this.#find(tokenSha256);
     if (!run) return void 0;
     const now = run.end ?? this.#now();
-    return {
-      ...summarize(run.records, run.meter, run.start, now, run.samples),
-      cost: this.#cost(run)
-    };
+    const usage = summarize(run.records, run.meter, run.start, now, run.samples);
+    if (run.meter.kind !== "time") return { ...usage, cost: this.#cost(run) };
+    const parts = this.#split(this.#now()).runs.get(run.id) ?? { processing: 0, idle: 0, start: 0 };
+    const podTime = { ...parts, ...requestTimes(run.records, now) };
+    return { ...usage, cost: partsCost(parts), podTime };
   }
   #find(tokenSha256) {
     if (tokenSha256 === void 0) return this.#runs.at(-1);
@@ -837,33 +997,41 @@ var Gateway = class {
       }
     }
   }
-  /** What a run cost so far: its share of the pod's time, or its workers' busy time. */
+  /**
+   * What a run cost so far: on a pod, its processing, idle and start together; on Serverless,
+   * its workers' busy time.
+   */
   #cost(run) {
     const now = this.#now();
     if (run.meter.kind === "busy") {
       return meterCost(run.meter, run.start, run.records, run.end ?? now, run.samples);
     }
-    return this.#shares(now).runs.get(run.id) ?? 0;
+    return partsCost(this.#split(now).runs.get(run.id));
   }
-  /** The pod's split among its runs and the tasks that keep it. */
-  #shares(now) {
-    const spans = [];
+  /** The pod's split among its runs, by their requests, and the tasks that keep it. */
+  #split(now) {
+    const runs = [];
     for (const run of this.#runs) {
       if (run.meter.kind !== "time") continue;
-      spans.push({
+      runs.push({
         id: run.id,
+        task: run.task,
         start: run.start,
+        opened: run.opened,
         end: run.end,
-        pricePerSecond: run.meter.pricePerSecond
+        pricePerSecond: run.meter.pricePerSecond,
+        requests: run.records.flatMap(
+          (record) => record.forwarded === void 0 ? [] : [{ from: record.forwarded, to: record.end }]
+        )
       });
     }
-    return podShares(spans, this.#kept, now, spans.at(-1)?.pricePerSecond ?? 0);
+    return podSplit(runs, this.#kept, now, runs.at(-1)?.pricePerSecond ?? 0);
   }
   #share(task, now) {
-    const shares = this.#shares(now);
-    let taskCost = shares.kept.get(task) ?? 0;
+    const split = this.#split(now);
+    let taskCost = split.kept.get(task) ?? 0;
     for (const run of this.#runs) {
-      if (run.task === task) taskCost += shares.runs.get(run.id) ?? 0;
+      if (run.task === task) taskCost += partsCost(split.runs.get(run.id));
     }
     const tasks = (runs) => [
       ...new Set(runs.map((run) => run.task).filter((one) => one !== ""))
@@ -897,6 +1065,8 @@ var Gateway = class {
       failure: this.failure,
       serving: this.serving,
       deadline: this.deadline,
+      // Optional too: the queue's width and its length now.
+      ...this.#parallel === void 0 ? {} : { parallel: this.#parallel, queued: this.queued },
       lastActivity: this.lastActivity,
       group: this.group,
       tasks: [...new Set(this.#runs.map((run) => run.task).filter((task) => task !== ""))],
@@ -931,6 +1101,7 @@ var Gateway = class {
     }
     if (path.startsWith("/admin/") || path === "/usage")
       return this.#admin(route, request, response);
+    if (route === `GET ${RUN_ROUTE}`) return this.#spend(request, response);
     if (!ROUTES.has(route)) return send(response, 404, error("Not found."));
     const token = bearer(request);
     const run = this.#runs.findLast((one) => matches(token, one.tokenSha256));
@@ -940,6 +1111,21 @@ var Gateway = class {
     if (!this.#withinBudget(run)) return answer(response, SPENT);
     if (!this.ready) return send(response, 503, error("The model is not loaded yet."));
     await this.#forward(run, request, response, path);
+  }
+  /**
+   * A run's spend, to its own token, until its key job ends it. A read is not the agent's
+   * activity: the agent job watches a silent run too, which must still stop.
+   */
+  #spend(request, response) {
+    const token = bearer(request);
+    const run = this.#runs.findLast((one) => matches(token, one.tokenSha256));
+    if (!run || run.closed) {
+      send(response, 401, error("Invalid token."));
+      return;
+    }
+    const cost = this.#cost(run);
+    const spent = run.stopped === SPENT || cost >= run.limit;
+    send(response, 200, { cost, limit: run.limit, spent });
   }
   async #admin(route, request, response) {
     if (!matches(bearer(request), this.#options.adminSha256)) {
@@ -987,6 +1173,8 @@ var Gateway = class {
     }
     const record = { start: this.#now(), streamed: stream };
     run.records.push(record);
+    const queued = COMPLETIONS.has(`${request.method} ${path}`);
+    let placed = false;
     const abort = new AbortController();
     run.open.add(abort);
     response.on("close", () => {
@@ -1007,8 +1195,23 @@ var Gateway = class {
       Math.max(1, Math.floor((this.#options.keepAliveMs ?? KEEP_ALIVE_MS) / 2))
     ) : void 0;
     try {
-      const send2 = this.#options.send ?? this.#http;
-      const upstream = await send2({
+      if (queued) {
+        await this.#take(abort.signal);
+        placed = true;
+        if (!run.active) {
+          record.end = this.#now();
+          const stop2 = run.stopped;
+          const body2 = stop2 ? error(stop2.message, stop2.code) : error("Invalid token.");
+          if (!response.headersSent) send(response, stop2 ? stop2.status : 401, body2);
+          else response.end(`data: ${JSON.stringify(body2)}
+
+`);
+          return;
+        }
+      }
+      record.forwarded = this.#now();
+      const reach = this.#options.send ?? this.#http;
+      const upstream = await reach({
         method: request.method ?? "GET",
         path,
         body,
@@ -1071,6 +1274,7 @@ var Gateway = class {
 
 `);
     } finally {
+      if (placed) this.#leave();
       run.open.delete(abort);
       clearInterval(keepAlive);
       this.lastActivity = run.lastActivity = this.#now();
@@ -1151,13 +1355,20 @@ function parseJson(text) {
 }
 function runSettings(body) {
   if (typeof body !== "object" || body === null) return void 0;
-  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group } = body;
+  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group, agent } = body;
   const positive2 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/.test(tokenSha256)) return void 0;
   if (!positive2(limit) || !positive2(start) || !positive2(pricePerSecond)) return void 0;
   if (task !== void 0 && (typeof task !== "string" || !TASK.test(task))) return void 0;
   if (group !== void 0 && (typeof group !== "string" || !GROUP.test(group))) return void 0;
-  const named = { ...task ? { task } : {}, ...group ? { group } : {} };
+  if (agent !== void 0 && (typeof agent !== "string" || !AGENT.test(agent) || !task)) {
+    return void 0;
+  }
+  const named = {
+    ...task ? { task } : {},
+    ...group ? { group } : {},
+    ...agent ? { agent } : {}
+  };
   if (idleSeconds === void 0) {
     return { tokenSha256, limit, start, meter: { kind: "time", pricePerSecond }, ...named };
   }
@@ -2280,6 +2491,7 @@ async function main() {
     });
     gateway.fit = fit;
     gateway.contextLength = fit.contextLength;
+    gateway.parallel = fit.parallel;
     gateway.ready = true;
     gateway.lastActivity = Date.now();
     log("Ready.");

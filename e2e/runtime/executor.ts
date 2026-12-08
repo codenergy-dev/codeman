@@ -17,7 +17,7 @@ import type {
  * docs/development/local-actions.md runs the local runner, with `--init`, `SYS_ADMIN` and
  * seccomp and AppArmor unconfined, which the agent's jail needs. The job's directory is mounted
  * where the runner keeps it (`/home/runner/work`), the session's CA on `/etc/codeman-e2e`, and
- * e2e/.build/ with AGENTS.md and the web tool's page for `uses: ./`, which the job copies into its
+ * e2e/.build/ with AGENTS.md, the web tool's page and the built-in stages for `uses: ./`, which the job copies into its
  * checkout of Codeman as `dist/`, so the bundle sees the action's own directory as on GitHub.
  */
 
@@ -34,8 +34,8 @@ export interface DockerExecutorOptions {
   network: string;
   /** The volume of the session's CA: `codeman-e2e-ca`. */
   caVolume: string;
-  /** Host paths: the e2e bundle's directory, AGENTS.md, and docs/web/tools/. */
-  bundle: { dir: string; rules: string; tools: string };
+  /** Host paths: the e2e bundle's directory, AGENTS.md, docs/web/tools/ and stages/. */
+  bundle: { dir: string; rules: string; tools: string; stages: string };
   /** Every job's machine environment, such as `CODEMAN_E2E_ENDPOINTS` and `GH_HOST`. */
   env: Record<string, string>;
   /** Labels on each container, so a scenario's end removes them. */
@@ -88,6 +88,8 @@ export class DockerExecutor implements JobExecutor {
       `${options.bundle.rules}:${BUNDLE_ROOT}/AGENTS.md:ro`,
       "--volume",
       `${options.bundle.tools}:${BUNDLE_ROOT}/docs/web/tools:ro`,
+      "--volume",
+      `${options.bundle.stages}:${BUNDLE_ROOT}/stages:ro`,
       "--entrypoint",
       "sleep",
       options.image,
@@ -287,11 +289,12 @@ export function actionArgv(actionPath: string | undefined): string[] {
   const script = [
     "set -e",
     'a="$1"',
-    'mkdir -p "$a/dist" "$a/docs/web/tools"',
+    'mkdir -p "$a/dist" "$a/docs/web/tools" "$a/stages"',
     `cp ${BUNDLE_ROOT}/dist/index.js "$a/dist/index.js"`,
     `cp ${BUNDLE_ROOT}/dist/gateway.js "$a/dist/gateway.js"`,
     `cp ${BUNDLE_ROOT}/AGENTS.md "$a/AGENTS.md"`,
     `cp ${BUNDLE_ROOT}/docs/web/tools/fetch-markdown.md "$a/docs/web/tools/fetch-markdown.md"`,
+    `cp ${BUNDLE_ROOT}/stages/*.md "$a/stages/"`,
     `exec ${ACTION_NODE} "$a/dist/index.js"`,
   ].join("\n");
   return ["bash", "-c", script, "codeman-action", posix.normalize(actionPath)];

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { en } from "../i18n/en.ts";
+import { DEFAULT_FLOW } from "../pipeline.ts";
 import type { TaskRecord } from "../record.ts";
 import { afterAccept, afterReview, chains, defer, goesOn } from "./apply.ts";
 
@@ -30,24 +31,31 @@ test("accepting workflows resumes a blocked stage", () => {
     summary: "",
     decisions: [],
     processedCommentId: 0,
-    stage: "test",
-    runs: 2,
+    next: ["test", "review"],
+    nodes: { test: { status: "blocked", runs: 2 } },
   };
   const workflows = [".github/workflows/deploy.yml"];
   const accepted = { by: "alice", workflows };
 
-  const blocked = afterAccept(en, "blocked", record, "alice", workflows);
+  const blocked = afterAccept(en, "blocked", record, "alice", workflows, DEFAULT_FLOW);
   assert.equal(blocked.state, "testing");
-  assert.equal(blocked.record.runs, 0, "a fresh run count");
+  assert.equal(blocked.record.nodes?.test?.runs, 0, "a fresh run count");
   assert.deepEqual(blocked.record.accepted, accepted);
   assert.match(blocked.message, /test stage goes on/);
 
-  const waiting = afterAccept(en, "awaiting-workflow", record, "alice", workflows);
+  const waiting = afterAccept(en, "awaiting-workflow", record, "alice", workflows, DEFAULT_FLOW);
   assert.equal(waiting.state, "awaiting-workflow", "waits for the runs");
-  assert.equal(waiting.record.runs, 2);
+  assert.equal(waiting.record.nodes?.test?.runs, 2);
   assert.deepEqual(waiting.record.accepted, accepted);
 
-  const planning = afterAccept(en, "blocked", { ...record, stage: undefined }, "alice", workflows);
+  const planning = afterAccept(
+    en,
+    "blocked",
+    { ...record, next: undefined },
+    "alice",
+    workflows,
+    DEFAULT_FLOW,
+  );
   assert.equal(planning.state, "blocked", "no stage to resume");
   assert.equal(planning.message, "");
 });
@@ -75,13 +83,13 @@ test("a stage that needs staged workflows defers its wait, and the task goes on"
 });
 
 test("after review, staged workflows wait for the accept; deferred runs, for their runs", () => {
-  const deferred = {
+  const deferred: TaskRecord = {
     ...base,
-    stage: "review" as const,
+    next: ["review"],
     deferred: { stage: "code" as const, workflows: [ios] },
   };
 
-  const waiting = afterReview(en, deferred, [ios]);
+  const waiting = afterReview(en, deferred, [ios], DEFAULT_FLOW);
   assert.equal(waiting.state, "awaiting-workflow");
   assert.equal(waiting.record.reviewed, true);
   assert.deepEqual(waiting.record.deferred, deferred.deferred, "kept for the accept");
@@ -90,27 +98,27 @@ test("after review, staged workflows wait for the accept; deferred runs, for the
     /Review passed\. The task waits for the staged workflows to be accepted: \.github\/workflows\/ios\.yml/,
   );
 
-  const accepted = afterReview(en, deferred, []);
+  const accepted = afterReview(en, deferred, [], DEFAULT_FLOW);
   assert.equal(accepted.state, "awaiting-workflow", "accepted meanwhile: wait for their runs");
-  assert.equal(accepted.record.stage, "code");
+  assert.deepEqual(accepted.record.next, ["code", "test", "review"]);
   assert.deepEqual(accepted.record.awaiting, [ios]);
   assert.equal(accepted.record.deferred, undefined);
 
-  const done = afterReview(en, { ...base, stage: "review" }, []);
+  const done = afterReview(en, { ...base, next: ["review"] }, [], DEFAULT_FLOW);
   assert.equal(done.state, "done");
-  assert.equal(done.record.stage, undefined);
+  assert.equal(done.record.next, undefined);
 });
 
 test("accepting after review finishes the task, or waits for the deferred runs", () => {
   const reviewed = { ...base, reviewed: true };
-  const done = afterAccept(en, "awaiting-workflow", reviewed, "alice", [ios]);
+  const done = afterAccept(en, "awaiting-workflow", reviewed, "alice", [ios], DEFAULT_FLOW);
   assert.equal(done.state, "done");
   assert.equal(done.record.reviewed, undefined);
 
   const deferred = { ...reviewed, deferred: { stage: "test" as const, workflows: [ios] } };
-  const runs = afterAccept(en, "awaiting-workflow", deferred, "alice", [ios]);
+  const runs = afterAccept(en, "awaiting-workflow", deferred, "alice", [ios], DEFAULT_FLOW);
   assert.equal(runs.state, "awaiting-workflow");
-  assert.equal(runs.record.stage, "test");
+  assert.deepEqual(runs.record.next, ["test", "review"]);
   assert.deepEqual(runs.record.awaiting, [ios]);
   assert.equal(runs.record.deferred, undefined);
   assert.equal(runs.record.reviewed, undefined);

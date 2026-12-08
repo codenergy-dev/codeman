@@ -21,21 +21,31 @@ export interface JobFault {
   times: number | undefined;
 }
 
-/** The jobs without a Codeman step: a cancel reaches their first step. */
-const WITHOUT_CODEMAN = /^(Forward review|Next run|Wake .*)$/;
+/**
+ * A task's jobs, as `#<number> <title> / <node> / <job>`: each node of the pipeline, named by its
+ * job's id, calls stage.yml.
+ */
+const TASK = String.raw`#\d+ .* \/ (?:plan|route|web|design|code|test|review) \/ `;
 
-/** How GitHub names each job of the templates, as the simulator does. */
+/** The jobs without a Codeman step: a cancel reaches their first step. */
+const WITHOUT_CODEMAN = new RegExp(
+  String.raw`^(Codeman \/ Forward review|${TASK}Start|${TASK}Next run|Codeman \/ Wake .*)$`,
+);
+
+/** How GitHub names each job of the templates and Codeman's workflows, as the simulator does. */
 const NAMES: Record<JobName, RegExp> = {
-  "forward-review": /^Forward review$/,
-  select: /^Select tasks$/,
-  dispatch: /^Wake /,
-  task: /^#\d+ \/ /,
-  "next-run": /^Next run$/,
-  "open-key": /^#\d+ \/ Open key$/,
-  agent: /^#\d+ \/ Agent \(/,
-  "close-key": /^#\d+ \/ Close key$/,
-  apply: /^#\d+ \/ Apply$/,
-  "release-pod": /^#\d+ \/ Release pod$/,
+  "forward-review": /^Codeman \/ Forward review$/,
+  select: /^Codeman \/ Select tasks$/,
+  settle: /^Codeman \/ Settle #/,
+  dispatch: /^Codeman \/ Wake /,
+  task: /^#\d+ /,
+  start: new RegExp(`^${TASK}Start$`),
+  "next-run": new RegExp(`^${TASK}Next run$`),
+  "open-key": new RegExp(`^${TASK}Open key$`),
+  agent: new RegExp(String.raw`^${TASK}Agent \(`),
+  "close-key": new RegExp(`^${TASK}Close key$`),
+  apply: new RegExp(`^${TASK}Apply$`),
+  "release-pod": new RegExp(`^${TASK}Release$`),
 };
 
 /** The fault that applies to a job, counted against its `times`; undefined for none. */
@@ -43,7 +53,7 @@ export function takeFault(faults: JobFault[], name: string): JobFault | undefine
   const index = faults.findIndex((fault) => {
     if (!NAMES[fault.job].test(name)) return false;
     if (fault.issue === undefined) return true;
-    return name.startsWith(`#${fault.issue} / `);
+    return name.startsWith(`#${fault.issue} `);
   });
   const fault = faults[index];
   if (!fault) return undefined;

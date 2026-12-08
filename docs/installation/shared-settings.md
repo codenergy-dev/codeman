@@ -35,17 +35,18 @@ The organization's settings are the second [layer](../glossary.md#layer): a repo
 
 ## Settings only the organization sets
 
-Two settings are set only in `CODEMAN_SETTINGS`, not in `.codeman/settings.yml`. A repository's `.codeman/settings.yml` that sets either stops its runs with an error.
+Three settings are set only in `CODEMAN_SETTINGS`, not in `.codeman/settings.yml`. A repository's `.codeman/settings.yml` that sets one stops its runs with an error.
 
 | Setting | What it does | Without it |
 | --- | --- | --- |
 | `organization-monthly-budget` | Limits what all the organization's repositories spend in a calendar month together, every provider included, with the Runpod account's whole billing ([budget](../budget/budget.md)) | Only each repository's `monthly-budget` holds |
 | `pool` | Names the organizations whose repositories batch tasks on shared pods, this one included, such as `pool: [organization-a, organization-b]` ([a pool of organizations](pool.md), [batches across repositories](../runs/batches.md#pools)) | The organization's repositories batch only with each other |
+| `warm-pods` | `in-order` keeps the profiles' strict order, even when a later profile has a live pod with a free seat ([warm pods first](../settings/profiles.md#warm-pods-first)) | `first`: a later profile's warm pod comes before a new pod of an earlier one |
 
 Each organization of a pool must declare the same list in its own `CODEMAN_SETTINGS`, use the same Runpod account and the same backend, and have the App installed.
 
 > [!WARNING]
-> Anyone with write access to a repository can create a repository variable `CODEMAN_SETTINGS` ([GitHub](../web/github/store-information-in-variables.md#creating-configuration-variables-for-a-repository)). These two settings hold only as far as you trust everyone with write access to the repositories that use Codeman.
+> Anyone with write access to a repository can create a repository variable `CODEMAN_SETTINGS` ([GitHub](../web/github/store-information-in-variables.md#creating-configuration-variables-for-a-repository)). These settings hold only as far as you trust everyone with write access to the repositories that use Codeman.
 
 Such a variable replaces the organization's, and that repository's runs read only what it sets:
 

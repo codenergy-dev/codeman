@@ -17,11 +17,12 @@ import type { JobFault } from "./faults.ts";
 import { FaultingExecutor } from "./faults.ts";
 import { RemoteGitHub } from "./github.ts";
 import { Timeline } from "./report.ts";
-import { ScenarioFailure, ScenarioRun } from "./run.ts";
+import { ScenarioFailure, ScenarioRun, worked } from "./run.ts";
 import { parseScenario, SCENARIOS_ROOT } from "./scenario/load.ts";
 import type { Scenario } from "./scenario/schema.ts";
 import { type Handler, RecordingExecutor } from "./simulator/executor.ts";
 import { writeOutputs } from "./simulator/files.ts";
+import type { JobResult, RunResult } from "./simulator/simulator.ts";
 import { Simulator } from "./simulator/simulator.ts";
 import { buildWorld, CODEMAN } from "./world.ts";
 
@@ -175,9 +176,21 @@ test("each action runs against the fakes, a run through the simulator included",
   await run.runAll(chosen.actions);
   await run.finish();
 
-  // The world: Codeman's repository, whose main CODEMAN_COMMIT_SHA names, and the scenario's.
+  // The world: Codeman's repository with its workflows, whose main the templates pin, and the
+  // scenario's.
   const codeman = await github.resolve(`${CODEMAN.owner}/${CODEMAN.name}`, "main");
-  assert.equal(world.vars("acme/app").CODEMAN_COMMIT_SHA, codeman);
+  assert.equal(world.codemanSha, codeman);
+  assert.ok(!("CODEMAN_COMMIT_SHA" in world.vars("acme/app")));
+  const app = (await github.resolve("acme/app", "main")) ?? "";
+  const installed = await github.readFile("acme/app", app, ".github/workflows/codeman.yml");
+  assert.ok(installed?.includes(`codenergy-dev/codeman/.github/workflows/select.yml@${codeman}`));
+  assert.ok(
+    await github.readFile(
+      `${CODEMAN.owner}/${CODEMAN.name}`,
+      codeman ?? "",
+      ".github/workflows/stage.yml",
+    ),
+  );
   assert.equal(world.vars("acme/app").EXTRA, "1");
   assert.match(world.vars("acme/app").CODEMAN_SETTINGS ?? "", /model: deepseek/);
   assert.ok(world.secrets("acme/app").CODEMAN_GITHUB_APP_PRIVATE_KEY?.includes("PRIVATE KEY"));
@@ -187,7 +200,7 @@ test("each action runs against the fakes, a run through the simulator included",
   assert.match(issue?.body ?? "", /<!-- codeman-e2e scenario=unit\/actions issue=i1 -->/);
 
   // The run: the select job got its App token from the fake over its REST API, and ran Codeman.
-  const select = recording.of("Select tasks");
+  const select = recording.of("Codeman / Select tasks");
   assert.equal(select.find((command) => command.kind === "action")?.inputs?.step, "select");
   assert.equal(run.results.length, 1);
   assert.equal(run.results[0]?.conclusion, "success");
@@ -269,19 +282,21 @@ test("a job fault fails the job without running it", { skip }, async () => {
   );
   await run.runAll(run.context.scenario.actions);
   assert.equal(run.results[0]?.conclusion, "failure");
-  assert.equal(recording.of("Select tasks").length, 0);
+  assert.equal(recording.of("Codeman / Select tasks").length, 0);
 });
 
 /**
- * Codeman's steps as a record-only run answers them: the first select picks task 1 to record,
- * apply moves it, and `next-run` dispatches the workflow once, whose select then picks nothing.
+ * Codeman's steps as a run without a key answers them: the first select picks task 1 for its plan
+ * node, whose key opens nothing, apply moves it, and `next-run` dispatches the workflow once,
+ * whose select then picks nothing.
  */
 function chain(): Handler {
   let selects = 0;
   let dispatched = false;
   return async (command, job) => {
     const temp = command.env.RUNNER_TEMP ?? "";
-    if (command.kind === "run" && job.name === "Next run" && !dispatched) {
+    // Each task's own next-run, as `#1 <title> / <node> / Next run`.
+    if (command.kind === "run" && job.name.endsWith("/ Next run") && !dispatched) {
       dispatched = true;
       await fakes.github.request(
         "POST",
@@ -291,31 +306,45 @@ function chain(): Handler {
       return undefined;
     }
     if (command.kind !== "action") return undefined;
+    // Each node's start: the plan node works, as the claim of the first select says.
+    if (command.inputs.step === "start") {
+      writeOutputs(command.env, {
+        works: String(command.inputs.stage === "plan"),
+        "agent-job-minutes": "70",
+        inference: "{}",
+        "ledger-run": "",
+      });
+      return undefined;
+    }
     if (command.inputs.step === "select" && ++selects === 1) {
       mkdirSync(join(temp, "codeman", "task"), { recursive: true });
       writeFileSync(join(temp, "codeman", "task", "1.json"), "{}\n");
       const task = {
-        task: "1",
-        action: "record",
-        "needs-agent": "false",
-        stage: "",
+        number: "1",
+        title: "Add a route",
+        "codeman-commit": "",
+        action: "plan",
+        "needs-agent": "true",
+        stage: "plan",
         "base-sha": "a".repeat(40),
         "task-budget": "2",
         "monthly-budget": "20",
         "organization-monthly-budget": "",
         inference: "{}",
+        "agent-job-minutes": "70",
         "ledger-run": "",
+        node: "plan",
+        results: {},
+        "template-version": "7",
       };
       writeOutputs(command.env, {
-        action: "record",
+        action: "plan",
         tasks: JSON.stringify([task]),
         dispatches: "[]",
       });
     } else if (command.inputs.step === "select") {
       writeOutputs(command.env, { action: "none", tasks: "[]", dispatches: "[]" });
     } else if (command.inputs.step === "apply") {
-      mkdirSync(join(temp, "codeman", "chain"), { recursive: true });
-      writeFileSync(join(temp, "codeman", "chain", "1"), "");
       writeOutputs(command.env, { chain: "true", continues: "false" });
     }
     return undefined;
@@ -341,12 +370,16 @@ test("a run runs the chain its next-run dispatches at once, but not users' later
   // The labeled event's run, then the dispatched one; the comment waits for an advance.
   assert.deepEqual(
     run.results.map((result) => [result.event, result.conclusion]),
+
     [
       ["issues", "success"],
       ["workflow_dispatch", "success"],
     ],
   );
-  assert.equal(recording.of("Select tasks").filter((one) => one.kind === "action").length, 2);
+  assert.equal(
+    recording.of("Codeman / Select tasks").filter((one) => one.kind === "action").length,
+    2,
+  );
 });
 
 test("a run whose chain goes on past its max-runs fails", { skip }, async () => {
@@ -366,16 +399,35 @@ test("apply: skip cancels the run as apply reaches Codeman's step; always() jobs
 `),
     chain(),
   );
-  await assert.rejects(run.runAll(run.context.scenario.actions), /still runs after 0/);
+  await run.runAll(run.context.scenario.actions);
   const [first] = run.results;
+  assert.equal(run.results.length, 1);
   assert.equal(first?.conclusion, "cancelled");
   const jobs = Object.fromEntries((first?.jobs ?? []).map((job) => [job.name, job]));
-  assert.equal(jobs["#1 / Apply"]?.result, "cancelled", jobs["#1 / Apply"]?.log);
-  // apply's Codeman step never ran; next-run, whose if: has always(), ran and dispatched.
-  assert.equal(recording.of("#1 / Apply").filter((one) => one.kind === "action").length, 0);
-  const applySteps = jobs["#1 / Apply"]?.steps.map((step) => step.outcome);
+  assert.equal(
+    jobs["#1 Add a route / plan / Apply"]?.result,
+    "cancelled",
+    jobs["#1 Add a route / plan / Apply"]?.log,
+  );
+  // apply's Codeman step never ran; release-pod, whose if: is always(), ran and ended the
+  // claim; next-run, without apply's chain, started no run.
+  assert.equal(
+    recording.of("#1 Add a route / plan / Apply").filter((one) => one.kind === "action").length,
+    0,
+  );
+  const applySteps = jobs["#1 Add a route / plan / Apply"]?.steps.map((step) => step.outcome);
   assert.ok(applySteps?.includes("cancelled"), JSON.stringify(applySteps));
-  assert.equal(jobs["Next run"]?.result, "success", jobs["Next run"]?.log);
+  assert.equal(
+    jobs["#1 Add a route / plan / Release"]?.result,
+    "success",
+    jobs["#1 Add a route / plan / Release"]?.log,
+  );
+  assert.equal(
+    jobs["#1 Add a route / plan / Next run"]?.result,
+    "cancelled",
+    "a cancelled run's job that did not run",
+  );
+  assert.equal(recording.of("#1 Add a route / plan / Next run").length, 0);
 });
 
 test("a cancelled job fault cancels its run before the job's Codeman step", { skip }, async () => {
@@ -388,10 +440,25 @@ test("a cancelled job fault cancels its run before the job's Codeman step", { sk
   await run.runAll(run.context.scenario.actions);
   assert.equal(run.results.length, 1);
   assert.equal(run.results[0]?.conclusion, "cancelled");
-  const select = run.results[0]?.jobs.find((job) => job.name === "Select tasks");
+  const select = run.results[0]?.jobs.find((job) => job.name === "Codeman / Select tasks");
   assert.equal(select?.result, "cancelled");
-  // Its first step ran; Codeman's did not; next-run, whose if: needs select's success, did not.
-  assert.ok(recording.of("Select tasks").some((one) => one.kind === "run"));
-  assert.equal(recording.of("Select tasks").filter((one) => one.kind === "action").length, 0);
-  assert.equal(recording.of("Next run").length, 0);
+  // Its first step ran; Codeman's did not; no task ran, so no task's next-run either.
+  assert.ok(recording.of("Codeman / Select tasks").some((one) => one.kind === "run"));
+  assert.equal(
+    recording.of("Codeman / Select tasks").filter((one) => one.kind === "action").length,
+    0,
+  );
+  assert.equal(recording.commands.filter((one) => one.job.endsWith("/ Next run")).length, 0);
+});
+
+test("a run counts toward max-runs only when a job in it ran", () => {
+  const job = (result: JobResult["result"]) => ({ result }) as JobResult;
+  const run = (conclusion: RunResult["conclusion"], jobs: JobResult[]) =>
+    ({ conclusion, jobs }) as RunResult;
+  // A call to select.yml whose jobs all skipped passes, as on GitHub, but did no work.
+  assert.equal(worked(run("success", [job("skipped"), job("skipped")])), false);
+  assert.equal(worked(run("skipped", [])), false);
+  assert.equal(worked(run("success", [job("skipped"), job("success")])), true);
+  assert.equal(worked(run("failure", [job("skipped"), job("failure")])), true);
+  assert.equal(worked(run("startup_failure", [])), true);
 });

@@ -3,10 +3,10 @@ import type { RepositoryRef } from "../platform/types.ts";
 /**
  * Where Codeman keeps its documents in the store (docs/backend/data-layout.md). What belongs to an
  * organization, the repository's owner (a user account is its own organization), is under it:
- * its runs and events, which the budgets read. What a pool of organizations shares is under the
- * pool (decision 9 of the plan for GPU batches across repositories): the pod registry, the
- * Serverless endpoints' runs, the board and the batches. The cache of fits and the release checks
- * are shared by all.
+ * its runs and events, which the budgets read, and its tasks' claims. What a pool of
+ * organizations shares is under the pool (decision 9 of the plan for GPU batches across
+ * repositories): the pod registry, the Serverless endpoints' runs, the board and the batches. The
+ * cache of fits and the release checks are shared by all.
  * Owners, repositories and pools are lowercase, as GitHub compares them.
  *
  * The budgets' queries (an organization's or a repository's runs of a month, a task's runs)
@@ -17,6 +17,12 @@ export const LAYOUT = {
   /** A run of a task's agent: one per task a workflow run's attempt picked for an agent. */
   runs: (owner: string) => `${LAYOUT.organization(owner)}/runs`,
   run: (owner: string, run: string) => `${LAYOUT.runs(owner)}/${documentId(run)}`,
+  /**
+   * The claims: each task a workflow run works on, from its `select` to its `release-pod` job,
+   * named by its repository (`owner/name`) and number, as in `owner/name#4` (`claims.ts`).
+   */
+  claims: (owner: string) => `${LAYOUT.organization(owner)}/claims`,
+  claim: (owner: string, id: string) => `${LAYOUT.claims(owner)}/${documentId(id)}`,
   /** What the jobs did, one document each, named after its run and what happened. */
   events: (owner: string) => `${LAYOUT.organization(owner)}/events`,
   event: (owner: string, event: string) => `${LAYOUT.events(owner)}/${documentId(event)}`,
@@ -76,8 +82,14 @@ export const LAYOUT = {
  * re-run of failed jobs keeps the attempt that picked the task, and so the run's documents; a
  * re-run of the whole workflow picks again, as a new run.
  */
-export function ledgerRunId(workflowRun: string, attempt: number, task: number): string {
-  return `${workflowRun}-${attempt}-${task}`;
+export function ledgerRunId(
+  workflowRun: string,
+  attempt: number,
+  task: number,
+  node?: string,
+): string {
+  // A later node of a run's leg gets its own run, named by its stage; the task stays last.
+  return node ? `${workflowRun}-${attempt}-${node}-${task}` : `${workflowRun}-${attempt}-${task}`;
 }
 
 /** The month a run counts in, for the budgets' queries: its UTC month, such as `2026-10`. */
@@ -86,7 +98,8 @@ export function ledgerMonth(date: Date): string {
 }
 
 export function isLedgerRunId(text: string): boolean {
-  return /^\d+-\d+-\d+$/.test(text);
+  // A later node of a run's leg names its stage before the task.
+  return /^\d+-\d+-(?:[a-z][a-z0-9-]{0,39}-)?\d+$/.test(text);
 }
 
 /** The repository as the ledger names it in its documents' fields: `owner/name`, lowercase. */

@@ -7,6 +7,7 @@ import type { FitReport } from "../gateway/pod.ts";
 import { closeKey, openKey } from "../steps/keys.ts";
 import { LAYOUT } from "../store/layout.ts";
 import { MemoryStore } from "../store/memory.ts";
+import type { Fields } from "../store/store.ts";
 import { FakeGateways, FakeGpu } from "../testing/fake-gpu.ts";
 import { FakePlatform, fakeServices } from "../testing/fake-platform.ts";
 import {
@@ -32,7 +33,13 @@ import { ENGINE_RELEASES, IMAGES_BEFORE_SALAD } from "./images.ts";
 import { IMAGES_WITHOUT_OLLAMA_SETTINGS, ollama, SINGLE_RUN_IMAGES } from "./ollama.ts";
 import type { OllamaModels } from "./ollama-registry.ts";
 import { ConcurrencyReached, OpenFailure, ProfileUnavailable } from "./provider.ts";
-import { CREATE_LEASE_MS, PodRegistry, UNAVAILABLE_MINUTES } from "./registry.ts";
+import {
+  CREATE_LEASE_MS,
+  POOL_HOLDER,
+  PodRegistry,
+  type RegisteredPod,
+  UNAVAILABLE_MINUTES,
+} from "./registry.ts";
 import {
   ALLOCATION_MINUTES,
   accountFingerprint,
@@ -44,6 +51,7 @@ import {
   type PodHandle,
   PodInference,
   type PodSettings,
+  type PodTakers,
   podCapacity,
   podSettingsKey,
   podVllm,
@@ -130,12 +138,19 @@ function setup(
     return { provider, opened, handle: JSON.parse(opened.handle) as PodHandle, runtime };
   };
   const registry = new PodRegistry(store, "o", () => now);
-  const release = (handle: string, runtime = new FakeRuntime()) =>
+  const handOver = (
+    handle: string,
+    runtime = new FakeRuntime(),
+    takers?: (pod: RegisteredPod) => Promise<PodTakers | undefined>,
+  ) =>
     releasePod(gpu.pods, registry, handle, runtime, {
       provider: gpu.name,
       now: () => now,
       gateway: { accountKey: "account-key", fetch: gateways.fetch },
+      ...(takers ? { takers } : {}),
     });
+  const release = async (handle: string, runtime = new FakeRuntime()) =>
+    (await handOver(handle, runtime)).pods;
   return {
     gpu,
     gateways,
@@ -145,6 +160,7 @@ function setup(
     make,
     open,
     release,
+    handOver,
     now: () => now,
     advance: (ms: number) => {
       now = new Date(now.getTime() + ms);
@@ -416,7 +432,7 @@ test("without the provider's billing, as on Salad, a run costs its pod's time fr
 });
 
 test("on a cloud that bills a pod only while it runs, as Salad, the pod counts from then", async () => {
-  const { gpu, open, advance, setWait, release } = setup({
+  const { gpu, gateways, open, advance, setWait, release } = setup({
     noBilling: true,
     billsWhileRunning: true,
   });
@@ -426,8 +442,17 @@ test("on a cloud that bills a pod only while it runs, as Salad, the pod counts f
   const first = await open("7", "300", {}, repository, 1.5);
   const created = Date.parse("2026-10-03T12:00:00Z");
   assert.equal(first.handle.created, created);
-  assert.equal(first.handle.start, created, "the run's limit still counts from the creation");
+  assert.equal(first.handle.start, created, "close's fallback, when Salad tells another time");
   assert.equal(first.handle.billedFrom, created + 4 * 60_000);
+  assert.equal(
+    gateways.state("pod1").run?.start,
+    created + 4 * 60_000,
+    "the gateway counts the run's limit from then",
+  );
+  assert.match(
+    first.runtime.logged("info").join("\n"),
+    /The provider began billing pod pod1 4\.0 minutes after its creation: the run counts from then\./,
+  );
   advance(10 * 60_000);
   const usage = await first.provider.close(first.opened.handle, new FakeRuntime());
   // 0.0002 USD a second: the 10 minutes it ran, not the 4 before.
@@ -455,6 +480,190 @@ test("a pod counts from its creation when the provider no longer tells the time 
   assert.deepEqual(usage.podCosts, { pod1: 0.168 });
   const ended = usage.pods?.find((event) => event.event === "terminated");
   assert.equal(ended?.life?.from, Date.parse("2026-10-03T12:00:00Z"));
+});
+
+test("a shared run's limit counts from when Salad began billing its pod, and close takes the credit back when Salad then tells another time", async () => {
+  const opened = async (limit: number) => {
+    const fake = setup({
+      real: true,
+      image: SHARED_IMAGE,
+      noBilling: true,
+      billsWhileRunning: true,
+    });
+    // 4 minutes of allocation and download, which Salad does not bill.
+    fake.gpu.startAfter = 4;
+    fake.setWait(async () => fake.advance(60_000));
+    const run = await fake.open("7", "300", {}, repository, limit);
+    return { ...fake, run, token: sha256(run.opened.credential) };
+  };
+  const created = Date.parse("2026-10-03T12:00:00Z");
+  const billed = created + 4 * 60_000;
+
+  const same = await opened(1);
+  assert.equal(same.run.handle.start, created);
+  assert.equal(same.run.handle.billedFrom, billed);
+  const gateway = same.gateways.gateway("pod1");
+  assert.equal(gateway?.usage(same.token)?.start, billed);
+  same.advance(10 * 60_000);
+  // The 10 minutes Salad billed, at 0.0002 USD a second, as the agent job's watch reads them.
+  near(gateway?.usage(same.token)?.cost, 0.12);
+  const deadline = (gateway?.runs[0]?.deadline ?? 0) - same.now().getTime();
+  assert.ok(Math.abs(deadline - 4_400_000) <= 1, "the US$ 0.88 left, 4,400 seconds alone");
+  const kept = await same.run.provider.close(same.run.opened.handle, new FakeRuntime());
+  near(kept.cost, 0.12);
+  assert.deepEqual(kept.podCosts, { pod1: 0.12 });
+  // Its parts, as the gateway measured them, add up to its cost: no request, so start and idle.
+  const parts = (time: typeof kept.podTime) =>
+    (time?.processing ?? Number.NaN) + (time?.idle ?? 0) + (time?.start ?? 0);
+  near(parts(kept.podTime), 0.12);
+  assert.equal(kept.podTime?.processing, 0);
+
+  // Salad placed the pod on another node: the 4 minutes count again, as from its creation.
+  const moved = await opened(1);
+  moved.advance(10 * 60_000);
+  moved.gpu.runningSince.set("pod1", new Date("2026-10-03T12:09:00Z"));
+  const runtime = new FakeRuntime();
+  const recounted = await moved.run.provider.close(moved.run.opened.handle, runtime);
+  near(recounted.cost, 0.168);
+  assert.deepEqual(recounted.podCosts, { pod1: 0.168 });
+  // The 4 minutes counted again are the pod's start.
+  near(parts(recounted.podTime), 0.168);
+  assert.ok((recounted.podTime?.start ?? 0) >= 0.048 - 1e-9);
+  assert.match(runtime.logged("info").join("\n"), /no longer tells when it began billing pod pod1/);
+
+  // Never past the run's limit, which the gateway stopped it at.
+  const capped = await opened(0.15);
+  capped.advance(10 * 60_000);
+  capped.gpu.runningSince.set("pod1", new Date("2026-10-03T12:09:00Z"));
+  const limited = await capped.run.provider.close(capped.run.opened.handle, new FakeRuntime());
+  near(limited.cost, 0.15);
+  near(parts(limited.podTime), 0.15);
+  assert.deepEqual(limited.podCosts, { pod1: 0.15 });
+});
+
+test("a run that waits for the pod's start counts from when Salad began billing it, as its creator does", async () => {
+  const { gpu, gateways, registry, open, advance, setWait } = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    noBilling: true,
+    billsWhileRunning: true,
+  });
+  const description = {
+    settings: keyOf({ ...settings, image: SHARED_IMAGE }, "o/r#7"),
+    model: settings.model,
+    gpuType: "GPU-A",
+    image: SHARED_IMAGE,
+    reuse: "task",
+    provider: "fake",
+  };
+  const claim = await registry.claim(description, "o/r#7", "300", 2 * 3_600_000);
+  const nonce = claim.pod.nonce;
+  const pod = await gpu.pods.create({
+    name: "n",
+    image: SHARED_IMAGE,
+    port: 8080,
+    gpuType: "GPU-A",
+    diskGb: 1,
+    env: {
+      CODEMAN_ORGANIZATION: "o",
+      CODEMAN_NONCE: nonce,
+      CODEMAN_ADMIN_SHA256: sha256(adminToken("account-key", nonce)),
+    },
+  });
+  // Its node downloads the image until the second read, then runs it; it serves a minute later.
+  gpu.startAfter = 1;
+  gateways.state(pod.id).ready = false;
+  let waits = 0;
+  setWait(async () => {
+    waits++;
+    if (waits === 1) {
+      await registry.register(nonce, {
+        pod: pod.id,
+        createdAt: pod.createdAt,
+        pricePerSecond: 0.0002,
+      });
+      return;
+    }
+    if (waits === 3) gateways.state(pod.id).ready = true;
+    advance(60_000);
+  });
+  const b = await open("8", "300");
+  const billed = Date.parse("2026-10-03T12:01:00Z");
+  assert.equal(b.handle.start, pod.createdAt.getTime(), "it shares the pod from its start");
+  assert.equal(b.handle.billedFrom, billed);
+  assert.equal(gateways.gateway(pod.id)?.usage(sha256(b.opened.credential))?.start, billed);
+  assert.match(b.runtime.logged("info").join("\n"), /Sharing pod pod1, from its start/);
+});
+
+test("a run that joins a serving pod counts from when it joined, and its pod from when Salad began billing it", async () => {
+  const { gpu, gateways, open, advance, setWait } = setup({
+    noBilling: true,
+    billsWhileRunning: true,
+  });
+  gpu.startAfter = 4;
+  setWait(async () => advance(60_000));
+  const first = await open("7", "300", {}, repository, 1.5);
+  advance(10 * 60_000);
+  await first.provider.close(first.opened.handle, new FakeRuntime());
+  // The task's next run takes the pod it kept, two minutes later, at 12:16.
+  advance(2 * 60_000);
+  const second = await open("7", "301", {}, repository, 1.5);
+  const joined = Date.parse("2026-10-03T12:16:00Z");
+  assert.equal(second.handle.start, joined);
+  assert.equal(second.handle.billedFrom, Date.parse("2026-10-03T12:04:00Z"));
+  assert.equal(gateways.state("pod1").run?.start, joined, "the gateway too");
+  advance(5 * 60_000);
+  const usage = await second.provider.close(second.opened.handle, new FakeRuntime());
+  near(usage.cost, 0.06);
+  // The pod's 17 minutes since 12:04, not the 21 since its creation.
+  assert.deepEqual(usage.podCosts, { pod1: 0.204 });
+});
+
+test("a pod that stopped itself and is deleted later ends its life at its stop", async () => {
+  const stopped = async (
+    end: (fake: ReturnType<typeof setup>, handle: string) => Promise<unknown>,
+  ) => {
+    const fake = setup({ noBilling: true, billsWhileRunning: true });
+    fake.gpu.startAfter = 4;
+    fake.setWait(async () => fake.advance(60_000));
+    const first = await fake.open("7", "300", {}, repository, 1.5);
+    fake.advance(10 * 60_000);
+    await first.provider.close(first.opened.handle, new FakeRuntime());
+    // Kept, it served no other run: its gateway exited 15 idle minutes later, at 12:29.
+    fake.advance(15 * 60_000);
+    fake.gpu.setStatus("pod1", "stopped");
+    fake.gpu.stoppedAt.set("pod1", fake.now());
+    // Deleted 21 minutes after its stop.
+    fake.advance(21 * 60_000);
+    await end(fake, first.opened.handle);
+    return fake;
+  };
+  // By the next open's sweep.
+  let events: { event: string; life?: { from: number; to: number } }[] = [];
+  const swept = await stopped(async (fake) => {
+    const next = await fake.open("8", "301");
+    events = next.opened.pods ?? [];
+  });
+  const life = events.find((event) => event.event === "terminated")?.life;
+  assert.deepEqual(swept.gpu.terminated, ["pod1"]);
+  assert.equal(life?.to, Date.parse("2026-10-03T12:29:00Z"), "its stop, not the sweep at 12:50");
+  // Salad no longer tells when a stopped pod began running: its life starts at its creation.
+  assert.equal(life?.from, Date.parse("2026-10-03T12:00:00Z"));
+
+  // By the release of the task that kept it.
+  await stopped(async (fake, handle) => {
+    events = await fake.release(handle);
+  });
+  assert.equal(events[0]?.life?.to, Date.parse("2026-10-03T12:29:00Z"));
+
+  // A pod that runs until its deletion ends then.
+  const fake = setup({ noBilling: true, billsWhileRunning: true });
+  const run = await fake.open("7", "300", {}, repository, 1.5);
+  fake.advance(10 * 60_000);
+  await run.provider.close(run.opened.handle, new FakeRuntime());
+  fake.advance(60_000);
+  const released = await fake.release(run.opened.handle);
+  assert.equal(released[0]?.life?.to, Date.parse("2026-10-03T12:11:00Z"));
 });
 
 test("a pod that never served counts from its creation, or from when it ran when it did", async () => {
@@ -685,6 +894,57 @@ test("at its concurrency, a full pod's key creates no other pod, and the run is 
     concurrency: { key: "0123456789abcdef", pods: 2 },
   });
   assert.equal(second.handle.podId, "pod2");
+});
+
+test("a team's agents share their task's seat on a pod of capacity 1, each with its own run", async () => {
+  const { gpu, gateways, registry, make, release } = setup({ real: true, image: SHARED_IMAGE });
+  const capped: Partial<PodSettings> = {
+    parallel: 1,
+    ollama: { OLLAMA_NUM_PARALLEL: "1" },
+    concurrency: { key: "0123456789abcdef", pods: 1 },
+  };
+  const open = async (task: string, agent?: string) => {
+    const provider = make(capped);
+    const opened = await provider.open(
+      { task, runId: "300", limit: 0.3, reservationMs: 2 * 3_600_000, agent },
+      new FakeRuntime(),
+    );
+    return { provider, opened, handle: JSON.parse(opened.handle) as PodHandle };
+  };
+  const agents = [await open("7", "build"), await open("7", "code"), await open("7", "test")];
+  assert.equal(gpu.created.length, 1, "one pod, within `concurrency: 1`");
+  assert.deepEqual(
+    agents.map(({ handle }) => [handle.podId, handle.shared?.task, handle.agent]),
+    [
+      ["pod1", "1", "build"],
+      ["pod1", "1", "code"],
+      ["pod1", "1", "test"],
+    ],
+  );
+  assert.equal(new Set(agents.map(({ opened }) => opened.credential)).size, 3);
+  // The gateway serves the three runs at once: none replaced another.
+  const gateway = gateways.gateway("pod1");
+  for (const { handle } of agents) {
+    assert.ok(gateway?.usage(handle.shared?.tokenSha256), handle.agent);
+  }
+  assert.equal(gateway?.runs.length, 3);
+  // Another task finds the pod full, and no other pod may be created.
+  await assert.rejects(open("8"), ConcurrencyReached);
+
+  // Each agent's close ends its own run; the pod stays while the others run, then for the task.
+  const [build, code, test] = agents;
+  await build?.provider.close(build.opened.handle, new FakeRuntime());
+  assert.equal(gateway?.runs.length, 2);
+  assert.deepEqual(gpu.terminated, []);
+  await code?.provider.close(code.opened.handle, new FakeRuntime());
+  await test?.provider.close(test.opened.handle, new FakeRuntime());
+  const [pod] = await registry.live();
+  assert.deepEqual(
+    pod?.leases.map((lease) => [lease.holder, lease.kind]),
+    [["o/r#7", "keep"]],
+  );
+  await release(build?.opened.handle ?? "");
+  assert.deepEqual(gpu.terminated, ["pod1"]);
 });
 
 test("tasks of two repositories with the same issue number share a pod, each with its own seat and share", async () => {
@@ -1166,7 +1426,8 @@ test("the cache of fits: written after a search by the pod's creator, read into 
   // The next pod of these settings starts from the cached context; nothing is written again.
   gpu.setStatus("pod1", "terminated");
   const { runtime } = await open("9", "301", { parallel: 4 });
-  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":65536,"digest":"digest-1"}');
+  // 10% below 65536 is under the floor: the pod starts with the floor.
+  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":64000,"digest":"digest-1"}');
   assert.ok(
     runtime
       .logged("info")
@@ -1604,13 +1865,132 @@ test("vLLM's cache of fits: written after the creator's search, read into the ne
   assert.ok(recordedAt instanceof Date);
   gpu.setStatus("pod1", "terminated");
   const { runtime } = await open("8", "301", onVllm);
-  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":131072}');
+  // 10% below 131072, the margin's default, in multiples of 1024.
+  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":117760}');
   assert.ok(runtime.logged("info").some((line) => line.includes("; from the cache of fits.")));
   assert.equal((await store.get(LAYOUT.context(key)))?.version, cached?.version);
   // An explicit context needs no cache, and writes none.
   await open("9", "302", { ...onVllm, vllm: { ...onVllm.vllm, "max-model-len": "65536" } });
   assert.equal(gpu.created[2]?.env.CODEMAN_FIT, undefined);
   assert.equal((await store.query(LAYOUT.contexts())).length, 1);
+});
+
+/** Records a fit in the cache of fits, as a pod of `pod`'s settings found it. */
+async function recordFit(store: MemoryStore, pod: Parameters<typeof fitKey>[0], fields: Fields) {
+  await store.write([{ op: "set", path: LAYOUT.context(fitKey(pod)), fields }]);
+}
+
+test("a cached fit the GPU's memory bounded starts below it, by the margin", async () => {
+  const { gpu, store, open } = vllmSetup();
+  const values = { "kv-cache-dtype": "fp8", "max-num-seqs": "4", "tool-call-parser": "qwen3_xml" };
+  const pod = { ...settings, ...onVllm, image: VLLM_IMAGE, ollama: {}, vllm: values };
+  await recordFit(store, pod, { contextLength: 131200, modelContextLength: 262144 });
+  const { runtime } = await open("7", "300", onVllm);
+  assert.equal(gpu.created[0]?.env.CODEMAN_FIT, '{"contextLength":117760}');
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "The cache of fits gives these settings a context of 131200 tokens; with the margin of 10% (`fit-margin`), the pod starts with 117760.",
+      ),
+  );
+  assert.ok(runtime.logged("info").some((line) => line.includes("; from the cache of fits.")));
+  // A cached start writes nothing: the next pod starts from the same record.
+  assert.equal((await store.get(LAYOUT.context(fitKey(pod))))?.fields.contextLength, 131200);
+
+  await open("8", "300", { ...onVllm, fitMargin: 20 });
+  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":104448}');
+  const off = await open("9", "300", { ...onVllm, fitMargin: 0 });
+  assert.equal(gpu.created[2]?.env.CODEMAN_FIT, '{"contextLength":131200}');
+  assert.ok(
+    off.runtime
+      .logged("info")
+      .includes("The cache of fits gives these settings a context of 131200 tokens."),
+  );
+});
+
+test("a cached fit without the model's own context counts as bounded", async () => {
+  const { gpu, store, open } = vllmSetup();
+  const values = { "kv-cache-dtype": "fp8", "max-num-seqs": "4", "tool-call-parser": "qwen3_xml" };
+  const pod = { ...settings, ...onVllm, image: VLLM_IMAGE, ollama: {}, vllm: values };
+  await recordFit(store, pod, { contextLength: 131200 });
+  await open("7", "300", onVllm);
+  assert.equal(gpu.created[0]?.env.CODEMAN_FIT, '{"contextLength":117760}');
+});
+
+test("a cached fit at the model's own context, or at the floor, starts as it is", async () => {
+  const { gpu, store, open } = setup({ real: true, image: SHARED_IMAGE });
+  const variables = { OLLAMA_NUM_PARALLEL: "4" };
+  const pod = { ...settings, image: SHARED_IMAGE, ollama: variables };
+  const fit = { digest: "digest-1", modelContextLength: 262144 };
+  await recordFit(store, pod, { ...fit, contextLength: 262144 });
+  const own = await open("7", "300", { parallel: 4 });
+  assert.equal(gpu.created[0]?.env.CODEMAN_FIT, '{"contextLength":262144,"digest":"digest-1"}');
+  assert.ok(
+    own.runtime
+      .logged("info")
+      .includes(
+        "The cache of fits gives these settings a context of 262144 tokens, the model's own: the pod starts with it.",
+      ),
+  );
+  // 10% below 65536 would be under the floor of 64000: the floor.
+  gpu.setStatus("pod1", "terminated");
+  await recordFit(store, pod, { ...fit, contextLength: 65536 });
+  const floor = await open("8", "301", { parallel: 4 });
+  assert.equal(gpu.created[1]?.env.CODEMAN_FIT, '{"contextLength":64000,"digest":"digest-1"}');
+  assert.ok(
+    floor.runtime
+      .logged("info")
+      .includes(
+        "The cache of fits gives these settings a context of 65536 tokens; with the margin of 10% (`fit-margin`), the pod starts with 64000, the floor.",
+      ),
+  );
+  // At the floor, or below it for an older record that does not say the model's own, it stays.
+  for (const [contextLength, task] of [
+    [64000, "9"],
+    [32768, "10"],
+  ] as const) {
+    gpu.setStatus(`pod${Number(task) - 7}`, "terminated");
+    await recordFit(store, pod, { digest: "digest-1", contextLength });
+    await open(task, "302", { parallel: 4 });
+    assert.equal(
+      gpu.created.at(-1)?.env.CODEMAN_FIT,
+      `{"contextLength":${contextLength},"digest":"digest-1"}`,
+    );
+  }
+});
+
+test("a vLLM search from the cache keeps the model's own context the record had", async () => {
+  const { gpu, gateways, store, open } = vllmSetup();
+  await open("7", "300", onVllm);
+  const values = { "kv-cache-dtype": "fp8", "max-num-seqs": "4", "tool-call-parser": "qwen3_xml" };
+  const path = LAYOUT.context(
+    fitKey({ ...settings, ...onVllm, image: VLLM_IMAGE, ollama: {}, vllm: values }),
+  );
+  gpu.setStatus("pod1", "terminated");
+  // The cached start held too few requests, so the gateway restarted vLLM with a smaller context:
+  // a search, without the auto-fit that tells the model's own context.
+  gateways.adjustFit = (fit) => ({
+    ...fit,
+    contextLength: 129600,
+    modelContextLength: undefined,
+    source: "search",
+    loads: 2,
+  });
+  await open("8", "301", onVllm);
+  const fields = (await store.get(path))?.fields;
+  assert.equal(fields?.contextLength, 129600);
+  assert.equal(fields?.pod, "pod2");
+  assert.equal(fields?.modelContextLength, 262144, "kept from the record before it");
+
+  // A record without it, from before, gives none.
+  const { modelContextLength: _own, ...older } = fields ?? {};
+  await store.write([{ op: "set", path, fields: { ...older, pod: "pod0" } }]);
+  gpu.setStatus("pod2", "terminated");
+  await open("9", "302", onVllm);
+  const after = (await store.get(path))?.fields;
+  assert.equal(after?.pod, "pod3");
+  assert.equal(after?.modelContextLength, undefined);
 });
 
 test("a vLLM pod whose gateway does not report vLLM's settings and fit fails the run", async () => {
@@ -1775,6 +2155,15 @@ test("kinds of host and a priority are part of a pod's settings, only when not t
   assert.notEqual(podSettingsKey({ ...shared, priority: "low" }, "o/r#7"), before);
 });
 
+test("the fit margin is part of a pod's settings, only when not the default", () => {
+  const shared = { ...settings, image: SHARED_IMAGE };
+  const before = podSettingsKey(shared, "o/r#7");
+  assert.equal(podSettingsKey({ ...shared, fitMargin: 10 }, "o/r#7"), before);
+  const none = podSettingsKey({ ...shared, fitMargin: 0 }, "o/r#7");
+  assert.notEqual(none, before);
+  assert.notEqual(podSettingsKey({ ...shared, fitMargin: 20 }, "o/r#7"), none);
+});
+
 /** The catalog's Ollama image in tests, which the release policy checks. */
 const OLLAMA_IMAGE = TEST_ENGINES.ollama?.image ?? "";
 const RUN = { limit: 1, reservationMs: 2 * 3_600_000 };
@@ -1859,7 +2248,7 @@ test("a release the policy blocks stops the run before any pod, naming the advis
   assert.ok(error instanceof OpenFailure && !(error instanceof ProfileUnavailable));
   assert.equal(
     error.message,
-    "The release policy blocks ollama 0.40.10 and node 24.22.1, so no pod was created, and the run stops rather than fall back to another profile: ollama 0.40.10: it has GHSA-aaaa-bbbb-cccc (high): Ollama leaks the model's files. It is fixed in 0.41.0; pin that release, or add an exception for GHSA-aaaa-bbbb-cccc with its reason. Codeman pins these releases (`ENGINE_RELEASES` and `NODE_RELEASE` in src/inference/images.ts): set CODEMAN_COMMIT_SHA to a commit of Codeman whose releases pass, or, for Ollama, choose an image with the `pod-image` input, which the policy does not check.",
+    "The release policy blocks ollama 0.40.10 and node 24.22.1, so no pod was created, and the run stops rather than fall back to another profile: ollama 0.40.10: it has GHSA-aaaa-bbbb-cccc (high): Ollama leaks the model's files. It is fixed in 0.41.0; pin that release, or add an exception for GHSA-aaaa-bbbb-cccc with its reason. Codeman pins these releases (`ENGINE_RELEASES` and `NODE_RELEASE` in src/inference/images.ts): pin a commit of Codeman whose releases pass, or, for Ollama, choose an image with the `pod-image` input, which the policy does not check.",
   );
   assert.deepEqual(runtime.logged("error"), [
     "Release policy: ollama 0.40.10: it has GHSA-aaaa-bbbb-cccc (high): Ollama leaks the model's files. It is fixed in 0.41.0; pin that release, or add an exception for GHSA-aaaa-bbbb-cccc with its reason.",
@@ -2167,4 +2556,88 @@ test("an Ollama pod that the estimate allows, or cannot read, is created as befo
   const before = setup({ real: true, image: ONE_RUN_IMAGE, ollamaModels: qwenRegistry() });
   await before.open("7", "300", { model: "qwen2.5:0.5b" });
   assert.equal(before.gpu.created.length, 1);
+});
+
+test("a release that would end the pod hands it over to the ready tasks a batch on its key takes", async () => {
+  const { gpu, gateways, registry, open, handOver, advance } = setup({
+    real: true,
+    image: SHARED_IMAGE,
+  });
+  const a = await open("7", "300");
+  advance(10 * 60_000);
+  await a.provider.close(a.opened.handle, new FakeRuntime());
+  advance(60_000);
+  let asked: RegisteredPod | undefined;
+  const runtime = new FakeRuntime();
+  const released = await handOver(a.opened.handle, runtime, async (pod) => {
+    asked = pod;
+    return { tasks: ["o/s#8"], profile: "solo" };
+  });
+  assert.deepEqual(released, { pods: [], handedOver: { tasks: ["o/s#8"], profile: "solo" } });
+  assert.equal(asked?.pod, "pod1");
+  assert.match(
+    runtime.logged("info").join("\n"),
+    /Handed pod pod1 to o\/s#8 of profile `solo`: their batch takes it now\. The pool keeps it for 15 minutes at most, a time no task counts\./,
+  );
+  assert.ok(gpu.live.has("pod1"));
+  const [pod] = await registry.live();
+  assert.deepEqual(
+    pod?.leases.map((lease) => [lease.holder, lease.kind, lease.until.toISOString()]),
+    [[POOL_HOLDER, "keep", "2026-10-03T12:26:00.000Z"]],
+  );
+  // The gateway gives the kept time to no task: the task was released on it first.
+  assert.ok(
+    gateways.calls.some((call) => call.endsWith(" /admin/release")),
+    "released on the gateway",
+  );
+  // The taker joins the pod, and drops the pool's lease.
+  const b = await open("8", "301", {}, { owner: "o", name: "s" });
+  assert.equal(b.handle.podId, "pod1");
+  assert.deepEqual(
+    (await registry.live())[0]?.leases.map((lease) => lease.holder),
+    ["o/s#8"],
+  );
+});
+
+test("a release hands no pod over when none takes it, nor when another task still holds it", async () => {
+  const { gpu, open, handOver, advance } = setup({ real: true, image: SHARED_IMAGE });
+  const a = await open("7", "300");
+  const b = await open("8", "300");
+  advance(10 * 60_000);
+  await a.provider.close(a.opened.handle, new FakeRuntime());
+  await b.provider.close(b.opened.handle, new FakeRuntime());
+  let asked = 0;
+  const takers = async () => {
+    asked++;
+    return undefined;
+  };
+  // Task 8 still keeps it: no taker is looked for.
+  assert.deepEqual(await handOver(a.opened.handle, new FakeRuntime(), takers), { pods: [] });
+  assert.equal(asked, 0);
+  // The last release looks, finds none, and terminates it.
+  const runtime = new FakeRuntime();
+  const released = await handOver(b.opened.handle, runtime, takers);
+  assert.equal(asked, 1);
+  assert.equal(
+    released.pods[0]?.reason,
+    "the task does not go on to another run now, no other task uses or keeps it, and no ready task takes it",
+  );
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+});
+
+test("a release whose takers cannot be read ends the pod as before, with a warning", async () => {
+  const { gpu, open, handOver, advance } = setup();
+  const a = await open("7", "300");
+  advance(10 * 60_000);
+  await a.provider.close(a.opened.handle, new FakeRuntime());
+  const runtime = new FakeRuntime();
+  const released = await handOver(a.opened.handle, runtime, async () => {
+    throw new Error("the board is down");
+  });
+  assert.equal(released.pods.length, 1);
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  assert.match(
+    runtime.logged("warning").join("\n"),
+    /Could not read whether a ready task takes pod pod1 \(the board is down\): it is released as before\./,
+  );
 });

@@ -204,3 +204,172 @@ jobs:
   assert.equal((await run?.finished)?.conclusion, "success");
   assert.equal(executor.commands[0]?.script, "echo codeman");
 });
+
+/** Steps that wait at a gate, one per run and script, until the test opens it. */
+function namedGates() {
+  const open = new Map<string, () => void>();
+  const arrived = new Map<string, () => void>();
+  const arrivals = new Map<string, Promise<void>>();
+  const order: string[] = [];
+  const arrival = (key: string) => {
+    let promise = arrivals.get(key);
+    if (!promise) {
+      promise = new Promise((resolve) => arrived.set(key, resolve));
+      arrivals.set(key, promise);
+    }
+    return promise;
+  };
+  const executor = new RecordingExecutor(async (command: Command, job) => {
+    if (command.kind !== "run") return undefined;
+    const key = `${job.runId}:${command.script.trim()}`;
+    order.push(key);
+    arrival(key);
+    arrived.get(key)?.();
+    await new Promise<void>((resolve) => {
+      open.set(key, resolve);
+      command.signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+    return { exitCode: command.signal.aborted ? 143 : 0, output: "" };
+  });
+  return {
+    executor,
+    order,
+    arrival: (run: SimRun, script: string) => arrival(`${run.id}:${script}`),
+    open: (run: SimRun, script: string) => open.get(`${run.id}:${script}`)?.(),
+  };
+}
+
+const JOB_GROUPS = `on:
+  workflow_dispatch:
+    inputs:
+      queue: { type: string }
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pick
+      cancel-in-progress: false
+    steps:
+      - run: pick
+  free:
+    runs-on: ubuntu-latest
+    steps:
+      - run: free
+  task:
+    needs: pick
+    strategy:
+      matrix:
+        include: [{ n: 1 }]
+    concurrency:
+      group: task-\${{ matrix.n }}
+      queue: \${{ inputs.queue }}
+    uses: ./.github/workflows/task.yml
+`;
+
+const TASK = `on:
+  workflow_call:
+jobs:
+  first:
+    runs-on: ubuntu-latest
+    steps:
+      - run: first
+  second:
+    needs: first
+    runs-on: ubuntu-latest
+    steps:
+      - run: second
+`;
+
+test("a job's group runs one leg and keeps one pending; other jobs of the runs go on", {
+  skip,
+}, async () => {
+  const gate = namedGates();
+  const { simulator, fake } = await setup(
+    { ".github/workflows/main.yml": JOB_GROUPS, ".github/workflows/task.yml": TASK },
+    gate.executor,
+  );
+  const start = () =>
+    simulator.start({
+      repository: "acme/app",
+      workflow: ".github/workflows/main.yml",
+      event: "workflow_dispatch",
+      inputs: { queue: "single" },
+    });
+  const a = await start();
+  await gate.arrival(a, "pick");
+  const b = await start();
+  // b's other job runs while its pick waits for a's.
+  await gate.arrival(b, "free");
+  const members = () =>
+    [...fake.world.jobGroups.values()]
+      .filter((member) => member.group === "pick")
+      .map((member) => [member.run.id, member.status]);
+  assert.deepEqual(members(), [
+    [a.id, "in_progress"],
+    [b.id, "pending"],
+  ]);
+  const c = await start();
+  await gate.arrival(c, "free");
+  // c's pick replaces b's, which never runs.
+  gate.open(b, "free");
+  const replaced = await b.finished;
+  assert.equal(replaced.conclusion, "cancelled");
+  assert.equal(replaced.jobs.find((job) => job.id === "pick")?.result, "cancelled");
+  assert.ok(!gate.order.includes(`${b.id}:pick`));
+
+  gate.open(a, "pick");
+  gate.open(a, "free");
+  await gate.arrival(c, "pick");
+  assert.deepEqual(members(), [[c.id, "in_progress"]]);
+  gate.open(c, "pick");
+  gate.open(c, "free");
+  // Each run's task leg holds task-1 for its whole called workflow: c's waits for a's second job.
+  await gate.arrival(a, "first");
+  gate.open(a, "first");
+  await gate.arrival(a, "second");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(!gate.order.includes(`${c.id}:first`), "c's task waits for a's called workflow");
+  gate.open(a, "second");
+  await gate.arrival(c, "first");
+  gate.open(c, "first");
+  await gate.arrival(c, "second");
+  gate.open(c, "second");
+  assert.equal((await a.finished).conclusion, "success");
+  assert.equal((await c.finished).conclusion, "success");
+  await simulator.idle();
+  assert.deepEqual([...fake.world.jobGroups.values()], []);
+});
+
+test("a job's group with queue: max keeps every pending leg, in order", { skip }, async () => {
+  const gate = namedGates();
+  const { simulator } = await setup(
+    { ".github/workflows/main.yml": JOB_GROUPS, ".github/workflows/task.yml": TASK },
+    gate.executor,
+  );
+  const runs: SimRun[] = [];
+  for (let index = 0; index < 3; index++) {
+    const run = await simulator.start({
+      repository: "acme/app",
+      workflow: ".github/workflows/main.yml",
+      event: "workflow_dispatch",
+      inputs: { queue: "max" },
+    });
+    runs.push(run);
+    // One pick at a time; each run's task waits for the one before it.
+    await gate.arrival(run, "pick");
+    gate.open(run, "pick");
+    gate.open(run, "free");
+  }
+  for (const run of runs) {
+    await gate.arrival(run, "first");
+    gate.open(run, "first");
+    await gate.arrival(run, "second");
+    gate.open(run, "second");
+  }
+  for (const run of runs) assert.equal((await run.finished).conclusion, "success");
+  const firsts = gate.order.filter((key) => key.endsWith(":first"));
+  assert.deepEqual(
+    firsts,
+    runs.map((run) => `${run.id}:first`),
+  );
+});

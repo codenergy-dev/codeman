@@ -12,6 +12,36 @@ import { truncate } from "./text.ts";
  */
 export const AGENT_USER = "codeman-agent";
 export const AGENT_HOME = `/home/${AGENT_USER}`;
+
+/**
+ * A user an agent runs as, with its home: the single agent's, or one per agent of a team
+ * (docs/tasks/teams.md), so that no agent reads or changes another's files.
+ */
+export interface AgentUser {
+  name: string;
+  home: string;
+}
+
+/** The single agent's user. */
+export const DEFAULT_AGENT: AgentUser = { name: AGENT_USER, home: AGENT_HOME };
+
+/** An agent's user by its name, with its home under /home. */
+export function agentUser(name: string): AgentUser {
+  if (!/^codeman-[a-z0-9-]{1,24}$/.test(name)) throw new Error(`Not an agent's user: ${name}`);
+  return { name, home: `/home/${name}` };
+}
+
+/**
+ * What a jail mounts besides the read-only machine, for a team's agent: paths bound read-only at
+ * a target that exists, such as the agent's chat socket and the integration repository, then
+ * directories hidden under an empty tmpfs, such as the one that holds every agent's socket.
+ */
+export interface JailMounts {
+  binds: { source: string; target: string }[];
+  hide: string[];
+}
+
+const NO_MOUNTS: JailMounts = { binds: [], hide: [] };
 /** The base of the agent's own PATH. Codeman never looks a program up in it. */
 const SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -136,8 +166,8 @@ function optionalProgram(name: string): string | undefined {
   }
 }
 
-/** The programs the agent job always needs; checked before the agent starts. */
-const REQUIRED_PROGRAMS = [
+/** The programs the agent job always needs; checked by check-runner and before the agent starts. */
+export const REQUIRED_PROGRAMS = [
   "sudo",
   "id",
   "useradd",
@@ -227,15 +257,15 @@ const NOLOGIN = "/usr/sbin/nologin";
  * reaches its model. The image's world-writable paths stay as they are: the agent runs in a
  * jail where they are read-only (see `jailScript`).
  */
-export function createAgentUser(): void {
+export function createAgentUser(user: AgentUser = DEFAULT_AGENT): void {
   for (const name of REQUIRED_PROGRAMS) program(name);
-  if (spawnSync(program("id"), ["-u", AGENT_USER]).status !== 0) {
-    sudo("useradd", ["--create-home", "--shell", NOLOGIN, AGENT_USER]);
+  if (spawnSync(program("id"), ["-u", user.name]).status !== 0) {
+    sudo("useradd", ["--create-home", "--shell", NOLOGIN, user.name]);
   }
-  sudo("usermod", ["--shell", NOLOGIN, AGENT_USER]);
+  sudo("usermod", ["--shell", NOLOGIN, user.name]);
   // Give the home back to the agent, in case a previous run's collection took it away.
-  sudo("chown", [`${AGENT_USER}:${AGENT_USER}`, AGENT_HOME]);
-  sudo("chmod", ["700", AGENT_HOME]);
+  sudo("chown", [`${user.name}:${user.name}`, user.home]);
+  sudo("chmod", ["700", user.home]);
   sudo("chmod", ["o-rwx", homedir()]);
 }
 
@@ -250,7 +280,12 @@ export function installForAgent(source: string, name: string): string {
  * Copies `source` to `target`, for the agent, without the paths of `exclude` (relative to
  * `source`, with `/` separators), which are removed before the agent can see them.
  */
-export function copyToAgent(source: string, target: string, exclude: readonly string[] = []): void {
+export function copyToAgent(
+  source: string,
+  target: string,
+  exclude: readonly string[] = [],
+  user: AgentUser = DEFAULT_AGENT,
+): void {
   for (const path of exclude) {
     if (path.startsWith("/") || path.split("/").some((part) => ["", ".", ".."].includes(part))) {
       throw new Error(`Cannot leave out ${path}: not a path inside the copy.`);
@@ -259,22 +294,22 @@ export function copyToAgent(source: string, target: string, exclude: readonly st
   sudo("rm", ["-rf", target]);
   sudo("cp", ["-a", source, target]);
   for (const path of exclude) sudo("rm", ["-rf", "--", `${target}/${path}`]);
-  sudo("chown", ["-R", `${AGENT_USER}:${AGENT_USER}`, target]);
+  sudo("chown", ["-R", `${user.name}:${user.name}`, target]);
 }
 
-export function writeAsAgent(file: string, content: string): void {
-  sudoAs(AGENT_USER, "mkdir", ["-p", file.slice(0, file.lastIndexOf("/"))]);
-  sudoAs(AGENT_USER, "tee", [file], content);
+export function writeAsAgent(file: string, content: string, user: AgentUser = DEFAULT_AGENT): void {
+  sudoAs(user.name, "mkdir", ["-p", file.slice(0, file.lastIndexOf("/"))]);
+  sudoAs(user.name, "tee", [file], content);
 }
 
 /** Sends `signal` to every process of the agent, in the jail or not. */
-function signalAgentProcesses(signal: "TERM" | "KILL"): void {
-  spawnSync(program("sudo"), sudoArgs("pkill", [`-${signal}`, "-u", AGENT_USER]));
+function signalAgentProcesses(signal: "TERM" | "KILL", user: AgentUser = DEFAULT_AGENT): void {
+  spawnSync(program("sudo"), sudoArgs("pkill", [`-${signal}`, "-u", user.name]));
 }
 
 /** Stops every process the agent left behind, so nothing changes files while they are collected. */
-export function killAgentProcesses(): void {
-  signalAgentProcesses("KILL");
+export function killAgentProcesses(user: AgentUser = DEFAULT_AGENT): void {
+  signalAgentProcesses("KILL", user);
 }
 
 /**
@@ -300,27 +335,27 @@ function pause(ms: number): void {
  * `at` or `loginctl`. The agent owns its home, so until root owns it the agent could rename an
  * entry and put a symlink in its place; `chown` without `-L` never follows a link out.
  */
-export function sealAgentSandbox(worktree: string): void {
-  trySudo("crontab", ["-r", "-u", AGENT_USER]);
+export function sealAgentSandbox(worktree: string, user: AgentUser = DEFAULT_AGENT): void {
+  trySudo("crontab", ["-r", "-u", user.name]);
   // List and remove the agent's own `at` jobs, as the agent, tolerating a missing `at`. These
   // programs run as the agent, which gains nothing from planting them.
-  trySudo("bash", ["-c", "atq 2>/dev/null | awk '{print $1}' | xargs -r atrm"], AGENT_USER);
-  trySudo("loginctl", ["disable-linger", AGENT_USER]);
+  trySudo("bash", ["-c", "atq 2>/dev/null | awk '{print $1}' | xargs -r atrm"], user.name);
+  trySudo("loginctl", ["disable-linger", user.name]);
   // Kills the whole user slice, including a systemd user manager and its timers.
-  trySudo("loginctl", ["terminate-user", AGENT_USER]);
-  trySudo("usermod", ["-L", "-s", NOLOGIN, AGENT_USER]);
+  trySudo("loginctl", ["terminate-user", user.name]);
+  trySudo("usermod", ["-L", "-s", NOLOGIN, user.name]);
   // Kill, then wait briefly for the processes to be gone; a signalled process may still be dying.
   let alive = true;
   for (let attempt = 0; alive && attempt < 20; attempt++) {
-    killAgentProcesses();
-    alive = spawnSync(program("sudo"), sudoArgs("pgrep", ["-u", AGENT_USER])).status === 0;
+    killAgentProcesses(user);
+    alive = spawnSync(program("sudo"), sudoArgs("pgrep", ["-u", user.name])).status === 0;
     if (alive) pause(100);
   }
   if (alive) {
     throw new Error("A process of the agent survived; refusing to collect from a live sandbox.");
   }
   // After this, the agent owns neither its home nor its work tree, so it cannot swap any path.
-  sudo("chown", ["-h", "root:root", AGENT_HOME]);
+  sudo("chown", ["-h", "root:root", user.home]);
   sudo("chown", ["-R", "-h", "root:root", worktree]);
 }
 
@@ -339,20 +374,31 @@ export function agentPath(jobPath: string, runnerHome: string): string {
   return [...new Set(entries)].join(":");
 }
 
-/** The agent's whole environment, besides the harness's own variables. */
-export function agentEnv(path: string): Record<string, string> {
+/** The agent's own temporary directories: empty tmpfs in the jail, its only scratch places outside its home. */
+export const TEMP_DIRS = ["/tmp", "/var/tmp", "/dev/shm"] as const;
+
+/**
+ * The agent's whole environment, besides the harness's own variables, and `extra`, such as a team
+ * agent's git configuration (docs/tasks/teams.md).
+ */
+export function agentEnv(
+  path: string,
+  user: AgentUser = DEFAULT_AGENT,
+  extra: Readonly<Record<string, string>> = {},
+): Record<string, string> {
   return {
-    HOME: AGENT_HOME,
-    USER: AGENT_USER,
-    LOGNAME: AGENT_USER,
+    HOME: user.home,
+    USER: user.name,
+    LOGNAME: user.name,
     SHELL: "/bin/bash",
     PATH: path,
     LANG: "C.UTF-8",
     TMPDIR: "/tmp",
-    XDG_CONFIG_HOME: `${AGENT_HOME}/.config`,
-    XDG_DATA_HOME: `${AGENT_HOME}/.local/share`,
-    XDG_STATE_HOME: `${AGENT_HOME}/.local/state`,
-    XDG_CACHE_HOME: `${AGENT_HOME}/.cache`,
+    XDG_CONFIG_HOME: `${user.home}/.config`,
+    XDG_DATA_HOME: `${user.home}/.local/share`,
+    XDG_STATE_HOME: `${user.home}/.local/state`,
+    XDG_CACHE_HOME: `${user.home}/.cache`,
+    ...extra,
   };
 }
 
@@ -390,8 +436,29 @@ exec "$@"`;
  * PID 1 of the namespace: it reaps orphans, and when the harness exits, the kernel kills every
  * process left in the namespace. Arguments: the launcher, then the launcher's own.
  */
-export function jailScript(resolve: (name: string) => string = program): string {
+export function jailScript(
+  resolve: (name: string) => string = program,
+  user: AgentUser = DEFAULT_AGENT,
+  mounts: JailMounts = NO_MOUNTS,
+): string {
   const mount = resolve("mount");
+  const quoted = (path: string) => {
+    if (!/^\/[A-Za-z0-9._/-]+$/.test(path) || path.split("/").includes("..")) {
+      throw new Error(`Not a path the jail mounts: ${path}`);
+    }
+    return `'${path}'`;
+  };
+  // A team agent's mounts: each bound, then made read-only, before the directories that held
+  // their sources are hidden.
+  const extra = [
+    ...mounts.binds.flatMap(({ source, target }) => [
+      `${mount} -n --bind ${quoted(source)} ${quoted(target)}`,
+      `${mount} -n -o remount,bind,ro,nosuid,nodev ${quoted(target)}`,
+    ]),
+    ...mounts.hide.map(
+      (dir) => `${mount} -n -t tmpfs -o mode=755,nosuid,nodev,noexec,size=64k tmpfs ${quoted(dir)}`,
+    ),
+  ];
   return `set -euo pipefail
 targets=$(${resolve("findmnt")} -rn -o TARGET)
 while IFS= read -r target; do
@@ -400,15 +467,15 @@ while IFS= read -r target; do
   ${mount} -n -o remount,bind,ro "$target"
 done <<< "$targets"
 ${mount} -n -t proc -o nosuid,nodev,noexec proc /proc
-for dir in /tmp /var/tmp /dev/shm; do
+for dir in ${TEMP_DIRS.join(" ")}; do
   ${mount} -n -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$dir"
 done
 if [ -d /run/dbus ]; then ${mount} -n -t tmpfs -o mode=755,nosuid,nodev,noexec tmpfs /run/dbus; fi
-${mount} -n --bind ${AGENT_HOME} ${AGENT_HOME}
-${mount} -n -o remount,bind,rw,nosuid,nodev ${AGENT_HOME}
+${extra.map((line) => `${line}\n`).join("")}${mount} -n --bind ${user.home} ${user.home}
+${mount} -n -o remount,bind,rw,nosuid,nodev ${user.home}
 launcher=$1; shift
-${resolve("setpriv")} --reuid=${AGENT_USER} --regid=${AGENT_USER} --init-groups --no-new-privs \
-  --inh-caps=-all --bounding-set=-all -- ${resolve("bash")} -c "$launcher" ${AGENT_USER} "$@"
+${resolve("setpriv")} --reuid=${user.name} --regid=${user.name} --init-groups --no-new-privs \
+  --inh-caps=-all --bounding-set=-all -- ${resolve("bash")} -c "$launcher" ${user.name} "$@"
 exit $?`;
 }
 
@@ -422,11 +489,13 @@ export function jailArgs(
   cwd: string,
   launcherScript: string,
   resolve: (name: string) => string = program,
+  user: AgentUser = DEFAULT_AGENT,
+  mounts: JailMounts = NO_MOUNTS,
 ): string[] {
   const keep = Object.keys(command.env);
   return [
     "-n",
-    `--preserve-env=${keep.join(",")}`,
+    ...(keep.length > 0 ? [`--preserve-env=${keep.join(",")}`] : []),
     "--",
     resolve("unshare"),
     "--mount",
@@ -439,7 +508,7 @@ export function jailArgs(
     "--",
     resolve("bash"),
     "-c",
-    jailScript(resolve),
+    jailScript(resolve, user, mounts),
     "codeman-jail",
     launcherScript,
     keep.join(" "),
@@ -451,7 +520,8 @@ export function jailArgs(
 
 /**
  * Runs the harness as the agent, until it exits, its time is up, or `stop` is aborted, as when
- * its model can no longer be reached; `stopped` then holds the reason.
+ * its model can no longer be reached; `stopped` then holds the reason. `interrupt` stops it the
+ * same way for Codeman to resume its session, and sets `interrupted`.
  */
 export async function runAsAgent(
   command: HarnessCommand,
@@ -459,11 +529,23 @@ export async function runAsAgent(
   timeoutMs: number,
   log: Log,
   stop?: AbortSignal,
-): Promise<{ exitCode: number | null; timedOut: boolean; stopped?: string }> {
+  interrupt?: AbortSignal,
+  onLine?: (line: string) => void,
+  jail: {
+    user?: AgentUser;
+    mounts?: JailMounts;
+    env?: Record<string, string>;
+    prefix?: string;
+  } = {},
+): Promise<AgentRun> {
+  const user = jail.user ?? DEFAULT_AGENT;
   const args = jailArgs(
     command,
     cwd,
-    launcher(agentEnv(agentPath(process.env.PATH ?? "", homedir()))),
+    launcher(agentEnv(agentPath(process.env.PATH ?? "", homedir()), user, jail.env)),
+    program,
+    user,
+    jail.mounts,
   );
   const child = spawn(program("sudo"), args, {
     env: { PATH: process.env.PATH ?? SAFE_PATH, ...command.env },
@@ -472,7 +554,10 @@ export async function runAsAgent(
 
   // Agent output is untrusted: prefix every line so it cannot issue workflow commands.
   for (const stream of [child.stdout, child.stderr]) {
-    createInterface({ input: stream }).on("line", (line) => log.info(`│ ${truncate(line, 4000)}`));
+    createInterface({ input: stream }).on("line", (line) => {
+      log.info(`${jail.prefix ?? ""}│ ${truncate(line, 4000)}`);
+      onLine?.(line);
+    });
   }
 
   // SIGTERM to the agent's processes, each second for 10 seconds, then SIGKILL, until the jail
@@ -481,9 +566,9 @@ export async function runAsAgent(
   const end = () => {
     if (stopper) return;
     const ended = Date.now();
-    signalAgentProcesses("TERM");
+    signalAgentProcesses("TERM", user);
     stopper = setInterval(
-      () => signalAgentProcesses(Date.now() - ended < 10_000 ? "TERM" : "KILL"),
+      () => signalAgentProcesses(Date.now() - ended < 10_000 ? "TERM" : "KILL", user),
       1_000,
     );
   };
@@ -502,6 +587,15 @@ export async function runAsAgent(
   };
   if (stop?.aborted) onStop();
   else stop?.addEventListener("abort", onStop, { once: true });
+  // Codeman's own interruption, to give the agent a notice or wrap up: not the run's end.
+  let interrupted = false;
+  const onInterrupt = () => {
+    if (timedOut || stopped !== undefined) return;
+    interrupted = true;
+    end();
+  };
+  if (interrupt?.aborted) onInterrupt();
+  else interrupt?.addEventListener("abort", onInterrupt, { once: true });
 
   // `exit`, not `close`: processes the agent left in the background may keep the pipes open.
   const exitCode = await new Promise<number | null>((resolve, reject) => {
@@ -511,5 +605,69 @@ export async function runAsAgent(
   clearTimeout(timer);
   clearInterval(stopper);
   stop?.removeEventListener("abort", onStop);
-  return stopped === undefined ? { exitCode, timedOut } : { exitCode, timedOut, stopped };
+  interrupt?.removeEventListener("abort", onInterrupt);
+  return {
+    exitCode,
+    timedOut,
+    ...(stopped === undefined ? {} : { stopped }),
+    ...(interrupted ? { interrupted } : {}),
+  };
+}
+
+/** How a harness run ended. */
+export interface AgentRun {
+  exitCode: number | null;
+  /** It reached its time limit. */
+  timedOut: boolean;
+  /** Why the run stopped before the agent ended, such as a Serverless run with no worker. */
+  stopped?: string;
+  /** Codeman interrupted it, to give the agent a notice or to wrap up. */
+  interrupted?: boolean;
+}
+
+/** How a repository command ended, run as the agent in its jail. */
+export interface CommandRun {
+  command: string;
+  exitCode: number | null;
+  timedOut: boolean;
+  durationMs: number;
+  /** The last characters of its output, stdout and stderr as they came; untrusted text. */
+  output: string;
+}
+
+/** The most output a command keeps: the end, which says most about a failure. */
+export const COMMAND_OUTPUT_CHARS = 16_000;
+
+/**
+ * Runs a repository command with `bash -c`, as the agent, in its jail, in `cwd`, with the agent's
+ * environment, within `timeoutMs` (docs/tasks/checks-and-hooks.md). The kernel kills what it
+ * leaves running when it ends. Its output goes to the log, each line prefixed, and its end is kept.
+ */
+export async function runCommandAsAgent(
+  command: string,
+  cwd: string,
+  timeoutMs: number,
+  log: Log,
+): Promise<CommandRun> {
+  let output = "";
+  const started = Date.now();
+  const run = await runAsAgent(
+    { file: program("bash"), args: ["-c", command], env: {} },
+    cwd,
+    timeoutMs,
+    log,
+    undefined,
+    undefined,
+    (line) => {
+      output += `${line}\n`;
+      if (output.length > 2 * COMMAND_OUTPUT_CHARS) output = output.slice(-COMMAND_OUTPUT_CHARS);
+    },
+  );
+  return {
+    command,
+    exitCode: run.exitCode,
+    timedOut: run.timedOut,
+    durationMs: Date.now() - started,
+    output: output.slice(-COMMAND_OUTPUT_CHARS),
+  };
 }

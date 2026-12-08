@@ -497,6 +497,61 @@ test("runs, jobs and concurrency groups read as the templates' gh calls read the
   );
 });
 
+test("a job-level group lists the jobs that hold it and wait for it, through the control API too", {
+  skip,
+}, async () => {
+  const first = fake.startRun({
+    repository: "acme/app",
+    workflow: ".github/workflows/codeman.yml",
+    event: "workflow_dispatch",
+    status: "in_progress",
+  });
+  const second = fake.startRun({
+    repository: "acme/app",
+    workflow: ".github/workflows/codeman.yml",
+    event: "workflow_dispatch",
+    status: "in_progress",
+  });
+  fake.setJobGroup(first.id, "Select tasks", "codeman-select", "in_progress");
+  const put = await fetch(`${origin}/_fake/github/runs/${second.id}/groups`, {
+    method: "PUT",
+    headers: { authorization: "Bearer control", "content-type": "application/json" },
+    body: JSON.stringify({ job: "Select tasks", group: "codeman-select", status: "pending" }),
+  });
+  assert.equal(put.ok, true);
+  const token = await appToken({ actions: "read" });
+  const group = await call(
+    "GET",
+    "/api/v3/repos/acme/app/actions/concurrency_groups/Codeman-Select",
+    token,
+  );
+  assert.deepEqual(
+    group.body.group_members.map((m: { run_id: number; job_name: string; status: string }) => [
+      m.run_id,
+      m.job_name,
+      m.status,
+    ]),
+    [
+      [first.id, "Select tasks", "in_progress"],
+      [second.id, "Select tasks", "pending"],
+    ],
+  );
+  const groups = await call("GET", "/api/v3/repos/acme/app/actions/concurrency_groups", token);
+  assert.ok(
+    groups.body.concurrency_groups.some(
+      (one: { group_name: string }) => one.group_name === "codeman-select",
+    ),
+  );
+  fake.setJobGroup(first.id, "Select tasks", "codeman-select", undefined);
+  fake.setJobGroup(second.id, "Select tasks", "codeman-select", undefined);
+  const after = await call(
+    "GET",
+    "/api/v3/repos/acme/app/actions/concurrency_groups/codeman-select",
+    token,
+  );
+  assert.equal(after.status, 404);
+});
+
 test("the control API builds a world over HTTP and needs its token", { skip }, async () => {
   const control = (method: string, path: string, body?: unknown, token = "control") =>
     fetch(`${origin}/_fake/github${path}`, {

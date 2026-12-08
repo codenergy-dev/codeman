@@ -1,15 +1,27 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { COMMIT_PLACEHOLDER } from "../action.ts";
 import type { ProviderAccounts } from "../inference/budget.ts";
 import type { InferenceProvider } from "../inference/provider.ts";
 import { Ledger } from "../ledger.ts";
 import type { Conventions } from "../platform/conventions.ts";
-import type { CiResults, Platform } from "../platform/platform.ts";
+import type {
+  AttachmentLink,
+  Attachments,
+  CiResults,
+  Download,
+  DownloadProblem,
+  Expansion,
+  Platform,
+  TextRef,
+} from "../platform/platform.ts";
 import type {
   ChangeRequest,
   CiArtifact,
   CiJob,
   CiRun,
   Comment,
+  CommitCheck,
   FileChange,
   FileMode,
   Issue,
@@ -42,7 +54,10 @@ export const FAKE_CONVENTIONS: Conventions = {
     fileDescription: "files directly under .ci/workflows/",
     protect: "# CI configuration.\n/.ci/**\n",
     probes: [".ci/workflows/build.yml"],
-    agentRules: (branch) => `- Write CI files under \`.ci/workflows/\`; they run on \`${branch}\`.`,
+    agentRules: (branch, staged) =>
+      staged
+        ? `- Write CI files under \`.ci/workflows/\`; they run on \`${branch}\`.`
+        : "- CI files under `.ci/workflows/` are dropped.",
     reviewCheck: "Check the staged CI files.",
   },
 };
@@ -55,6 +70,8 @@ interface File {
 interface Commit {
   sha: string;
   parent: string | undefined;
+  /** A merge's second parent. */
+  mergeParent?: string | undefined;
   message: string;
   /** ISO 8601. */
   time: string;
@@ -69,6 +86,29 @@ interface StoredChangeRequest extends ChangeRequest {
 }
 
 /** An in-memory platform with one repository. Comment and review IDs grow across it. */
+/** The commit of Codeman that the fake repositories' pipelines pin. */
+export const FAKE_CODEMAN_COMMIT = "c0de0000000000000000000000000000000000c0";
+
+/**
+ * The templates as a repository of this platform has them: in its workflow directory, with
+ * Codeman's commit pinned.
+ */
+export function pipelineFiles(
+  dir = FAKE_CONVENTIONS.workflows.dir,
+  commit = FAKE_CODEMAN_COMMIT,
+): Record<string, string> {
+  const read = (name: string) =>
+    readFileSync(new URL(`../../templates/${name}`, import.meta.url), "utf8")
+      .replaceAll(COMMIT_PLACEHOLDER, commit)
+      .replaceAll("./.github/workflows/", `./${dir}`);
+  return {
+    [`${dir}codeman.yml`]: read("codeman.yml"),
+    [`${dir}codeman-task.yml`]: read("codeman-task.yml"),
+  };
+}
+
+const PIPELINE_FILES = pipelineFiles();
+
 export class FakePlatform implements Platform {
   readonly repository: RepositoryRef;
   readonly issues = new Map<number, Issue>();
@@ -83,16 +123,23 @@ export class FakePlatform implements Platform {
   readonly blobs = new Map<string, Buffer>();
   readonly bot: User = { login: "codeman-bot", bot: true };
   readonly defaultBranchName = "main";
+  /** Files of other repositories, public, as `owner/name@ref:path`. */
+  readonly publicFiles = new Map<string, string>();
   #nextId = 1;
   #nextChangeRequest = 1001;
   #clock = Date.parse("2026-10-01T12:00:00Z");
 
+  /**
+   * A repository whose default branch has `files`, and the default pipeline unless `files` has a
+   * `codeman.yml` of its own.
+   */
   constructor(
     files: Record<string, string> = {},
     repository: RepositoryRef = { owner: "o", name: "r" },
   ) {
     this.repository = repository;
-    const sha = this.#store(undefined, "Initial commit", new Map(), files);
+    const pipeline = `${FAKE_CONVENTIONS.workflows.dir}codeman.yml` in files ? {} : PIPELINE_FILES;
+    const sha = this.#store(undefined, "Initial commit", new Map(), { ...pipeline, ...files });
     this.branches.set(this.defaultBranchName, sha);
   }
 
@@ -161,9 +208,14 @@ export class FakePlatform implements Platform {
     return [...this.#issue(issue).labels];
   }
 
-  async setState(issue: number, _labels: readonly string[], state: State | "new"): Promise<void> {
+  async setState(
+    issue: number,
+    _labels: readonly string[],
+    state: State | "new",
+    custom: readonly string[] = [],
+  ): Promise<void> {
     const stored = this.#issue(issue);
-    const states = new Set(STATES.map(stateLabel));
+    const states = new Set([...STATES, ...custom].map(stateLabel));
     stored.labels = stored.labels.filter((label) => !states.has(label));
     if (state !== "new") stored.labels.push(stateLabel(state));
   }
@@ -273,10 +325,23 @@ export class FakePlatform implements Platform {
     return file ? this.blobs.get(file.sha)?.toString("utf8") : undefined;
   }
 
+  async readPublicFile(
+    owner: string,
+    name: string,
+    ref: string,
+    path: string,
+  ): Promise<string | undefined> {
+    return this.publicFiles.get(`${owner}/${name}@${ref}:${path}`);
+  }
+
   async filesUnder(ref: string, prefix: string): Promise<Map<string, TreeFile>> {
     const commit = this.#commit(ref);
     if (!commit) throw new Error(`No branch or commit ${ref}.`);
-    return new Map([...commit.files].filter(([path]) => path.startsWith(prefix)));
+    return new Map(
+      [...commit.files]
+        .filter(([path]) => path.startsWith(prefix))
+        .map(([path, file]) => [path, { ...file, size: this.blobs.get(file.sha)?.length }]),
+    );
   }
 
   async changedPaths(base: string, head: string): Promise<string[] | undefined> {
@@ -292,12 +357,34 @@ export class FakePlatform implements Platform {
     });
   }
 
+  /** Change requests' mergeability: false when they conflict, undefined while computed. */
+  readonly mergeability = new Map<number, boolean | undefined>();
+
+  async contains(branch: string, sha: string): Promise<boolean> {
+    const seen = new Set<string>();
+    const pending = [this.branches.get(branch)];
+    for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
+      if (at === sha) return true;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      const commit = this.commits.get(at);
+      pending.push(commit?.parent, commit?.mergeParent);
+    }
+    return false;
+  }
+
+  async mergeable(number: number): Promise<boolean | undefined> {
+    this.#changeRequest(number);
+    return this.mergeability.has(number) ? this.mergeability.get(number) : true;
+  }
+
   async commit(options: {
     branch: string;
     baseSha: string;
     createBranch: boolean;
     changes: readonly FileChange[];
     message: string;
+    mergeParent?: string | undefined;
   }): Promise<string> {
     const head = this.branches.get(options.branch);
     if (options.createBranch ? head !== undefined : head !== options.baseSha) {
@@ -319,15 +406,65 @@ export class FakePlatform implements Platform {
         });
       }
     }
-    const sha = this.#store(options.baseSha, options.message, files, {});
+    if (options.mergeParent && !this.commits.has(options.mergeParent)) {
+      throw new Error(`No commit ${options.mergeParent}.`);
+    }
+    const sha = this.#store(options.baseSha, options.message, files, {}, options.mergeParent);
     this.branches.set(options.branch, sha);
     return sha;
+  }
+
+  async commitHistory(options: {
+    branch: string;
+    baseSha: string;
+    createBranch: boolean;
+    commits: readonly {
+      parents: readonly (string | number)[];
+      changes: readonly FileChange[];
+      message: string;
+    }[];
+  }): Promise<string[]> {
+    const head = this.branches.get(options.branch);
+    if (options.createBranch ? head !== undefined : head !== options.baseSha) {
+      throw new Error(`${options.branch} moved since ${options.baseSha}.`);
+    }
+    const created: string[] = [];
+    for (const one of options.commits) {
+      const parents = one.parents.map((parent) =>
+        typeof parent === "number" ? created[parent] : parent,
+      );
+      const [first, second] = parents;
+      const base = first ? this.commits.get(first) : undefined;
+      if (!first || !base) throw new Error(`No commit ${first}.`);
+      if (parents.length > 2) throw new Error("The fake platform keeps two parents at most.");
+      if (second !== undefined && !this.commits.has(second)) {
+        throw new Error(`No commit ${second}.`);
+      }
+      const files = new Map(base.files);
+      for (const change of one.changes) {
+        if (change.content === null) files.delete(change.path);
+        else {
+          files.set(change.path, {
+            sha: change.sha ?? this.#blob(change.content),
+            mode: change.mode ?? "100644",
+          });
+        }
+      }
+      created.push(this.#store(first, one.message, files, {}, second));
+    }
+    const last = created.at(-1);
+    if (last) this.branches.set(options.branch, last);
+    return created;
   }
 
   // Links and references.
 
   fileUrl(branch: string, path: string): string {
     return `https://forge.test/o/r/files/${branch}/${path}`;
+  }
+
+  rawFileUrl(commit: string, path: string): string {
+    return `https://forge.test/o/r/raw/${commit}/${path}`;
   }
 
   changeRequestUrl(number: number): string {
@@ -385,6 +522,7 @@ export class FakePlatform implements Platform {
     message: string,
     files: Map<string, File>,
     added: Record<string, string>,
+    mergeParent?: string,
   ): string {
     for (const [path, text] of Object.entries(added)) {
       files.set(path, { sha: this.#blob(Buffer.from(text, "utf8")), mode: "100644" });
@@ -393,7 +531,7 @@ export class FakePlatform implements Platform {
     const sha = createHash("sha1")
       .update(`${parent ?? ""}\n${message}\n${time}\n${this.commits.size}`)
       .digest("hex");
-    this.commits.set(sha, { sha, parent, message, time, files });
+    this.commits.set(sha, { sha, parent, message, time, files, mergeParent });
     return sha;
   }
 
@@ -410,6 +548,12 @@ export class FakeCi implements CiResults {
   readonly jobs = new Map<number, CiJob[]>();
   readonly logs = new Map<number, string>();
   readonly artifacts = new Map<number, (CiArtifact & { zip: Buffer })[]>();
+  /** Each commit's checks, by its SHA. */
+  readonly checks = new Map<string, CommitCheck[]>();
+
+  async checksForCommit(sha: string): Promise<CommitCheck[]> {
+    return this.checks.get(sha) ?? [];
+  }
 
   async runsForCommit(sha: string): Promise<CiRun[]> {
     return this.runs.filter((run) => run.sha === sha).map(({ sha: _, ...run }) => run);
@@ -436,6 +580,83 @@ export class FakeCi implements CiResults {
   }
 }
 
+/**
+ * Attachments as `attachment://<name>` links, unlike GitHub's, served from memory: a file, or the
+ * problem its download has. A link it does not hold is refused.
+ */
+/**
+ * Attachments as `attachment://<name>` links, and releases as `release://<name>` links, whose
+ * assets are `asset://<release>/<name>` links.
+ */
+export class FakeAttachments implements Attachments {
+  readonly files = new Map<string, Buffer | DownloadProblem>();
+  /** Each release's asset names, or why it cannot be read. */
+  readonly releases = new Map<string, string[] | "refused" | "failed">();
+  readonly downloads: { url: string; where: TextRef; maxBytes: number }[] = [];
+  /** What a refused attachment, not an asset, points to. */
+  reference: string | undefined;
+
+  find(text: string): AttachmentLink[] {
+    const links = new Map<string, AttachmentLink>();
+    for (const match of text.matchAll(
+      /(attachment|release|asset):\/\/((?:[\w-]+\/)?[\w-]+(?:\.[\w-]+)*)/g,
+    )) {
+      const name = match[2] ?? "";
+      const kind =
+        match[1] === "attachment"
+          ? "attachment"
+          : match[1] === "asset"
+            ? "release-asset"
+            : "release";
+      links.set(match[0], {
+        kind,
+        url: match[0],
+        id: name,
+        ...(kind === "release" ? {} : { name: name.split("/").pop() }),
+      });
+    }
+    return [...links.values()];
+  }
+
+  async expand(link: AttachmentLink, signal: AbortSignal): Promise<Expansion> {
+    if (link.kind !== "release") return { ok: true, links: [link] };
+    if (signal.aborted) return { ok: false, problem: "failed", detail: "out of time" };
+    const assets = this.releases.get(link.url);
+    if (assets === undefined) return { ok: false, problem: "refused", detail: "no such release" };
+    if (typeof assets === "string") return { ok: false, problem: assets };
+    return {
+      ok: true,
+      links: assets.map((name) => ({
+        kind: "release-asset",
+        url: `asset://${link.id}/${name}`,
+        id: `${link.id}/${name}`,
+        name,
+      })),
+    };
+  }
+
+  async download(
+    link: AttachmentLink,
+    where: TextRef,
+    maxBytes: number,
+    signal: AbortSignal,
+  ): Promise<Download> {
+    this.downloads.push({ url: link.url, where, maxBytes });
+    if (signal.aborted) return { ok: false, problem: "failed", detail: "out of time" };
+    const file = this.files.get(link.url);
+    const reference =
+      link.kind === "attachment" && this.reference ? { reference: this.reference } : {};
+    if (file === undefined) {
+      return { ok: false, problem: "refused", detail: "not found", ...reference };
+    }
+    if (typeof file === "string") {
+      return { ok: false, problem: file, ...(file === "refused" ? reference : {}) };
+    }
+    if (file.length > maxBytes) return { ok: false, problem: "too-large" };
+    return { ok: true, data: file, name: link.name };
+  }
+}
+
 /** Services over a fake platform, CI and inference, for one step with this runtime. */
 export function fakeServices(
   platform: FakePlatform,
@@ -444,17 +665,23 @@ export function fakeServices(
   inference: InferenceProvider = new FakeInference(),
   accounts: ProviderAccounts = new FakeAccounts(),
   store: Store = new MemoryStore(),
+  attachments: Attachments = new FakeAttachments(),
 ): Services {
   return {
     runtime,
     conventions: FAKE_CONVENTIONS,
+    // Not the checkout's: a test's select must not depend on how the repository was checked out.
+    commit: undefined,
     platform: () => platform,
     ci: () => ci,
+    attachments: () => attachments,
     inference: () => inference,
     accounts: () => accounts,
     store: () => store,
     // No waits between attempts: a store that fails, fails at once.
     ledger: (job, pool) =>
       new Ledger(store, { runtime, job, pool }, { wait: async () => undefined }),
+    withRuntime: (other) =>
+      fakeServices(platform, other, ci, inference, accounts, store, attachments),
   };
 }

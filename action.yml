@@ -3,7 +3,7 @@ description: Runs an AI agent on opted-in issues and pull requests, asking a hum
 author: codenergy
 inputs:
   step:
-    description: "Which job of the Codeman workflow this is: select, open-key, agent, close-key, apply or release-pod."
+    description: "Which job of the Codeman workflow this is: select, open-key, agent, close-key, apply or release-pod; or check-runner, the agent job's first step, which checks that the runner can hold the agent's jail."
     required: true
   template-version:
     description: "The version of the workflow templates the workflow files were copied from; the templates pass it in every Codeman step. A step whose files are not the version this commit of Codeman expects fails, saying to copy the templates again."
@@ -39,7 +39,46 @@ inputs:
     description: "(open-key) Hours until a task key expires."
     default: "24"
   task:
-    description: "(open-key, agent, apply) Issue number of the job's task, one of select's tasks. agent and apply read its context; empty, as from older workflow files, reads the only one they had."
+    description: "(open-key, agent, apply, release-pod) Issue number of the job's task, one of select's tasks. agent and apply read its context; empty, as from older workflow files, reads the only one they had. release-pod ends this run's claim on it."
+  stage:
+    description: "(start, release-pod) The node's stage, in the pipeline."
+  task-entry:
+    description: "(start) The task's entry of select's tasks output, as JSON: the fields the node's jobs read from start when select admitted it."
+  next:
+    description: "(release-pod) The node due next in the task's leg, as apply outputs it."
+  when:
+    description: "(start, check) The node's `when`, as GitHub evaluated it: `false`, `0`, `null` and an empty value make the node idle in this run, and skip it when it is due."
+    default: "true"
+  before:
+    description: "(agent) The repository's commands to run before the agent's first session, one per line, in its jail, as the agent; their output goes into its task file."
+  after:
+    description: "(agent) The repository's commands to run after each of the agent's sessions with time left, one per line, in its jail, as the agent; a failure goes back to the agent through the fix pass."
+  after-attempts:
+    description: "(agent) The most fix passes that after hooks' failures start."
+    default: "2"
+  hook-minutes:
+    description: "(agent) Each hook's time limit, in minutes, out of the agent's own."
+    default: "10"
+  check:
+    description: "(check-start, check) What a check node checks: merge, ci or run."
+  head:
+    description: "(check) The task branch's head, as check-start read it; empty when the branch does not exist."
+  branch:
+    description: "(check) The task branch."
+  default-head:
+    description: "(check) The default branch's head, as check-start read it."
+  run:
+    description: "(check) A run check's command, from the node's `run`; it runs in the agent's jail."
+  timeout-minutes:
+    description: "(check) A run check's time limit, in minutes."
+    default: "10"
+  wait-minutes:
+    description: "(check) How long a ci check polls checks that are pending, in minutes."
+    default: "10"
+  expected:
+    description: "(release-pod, in settle) The node select predicted the task goes on at in this run; empty when none."
+  setup-action:
+    description: "(agent, apply) The folder of the repository's setup action, as a node's setup input names it, such as .github/actions/codeman-setup. The agent's changes to it are always dropped. Empty is none."
   management-key:
     description: "(open-key, close-key) OpenRouter management key, for OpenRouter inference. Without it, open-key does not refresh what the task's expired OpenRouter runs cost."
   inference:
@@ -111,6 +150,22 @@ inputs:
     description: "(apply) pod output of the close-key job."
   pod-shared:
     description: "(apply) pod-shared output of the close-key job."
+  pod-time:
+    description: "(apply) pod-time output of the close-key job."
+  kept-pod:
+    description: "(release-pod) kept-pod output of the close-key job: the pod to release, when the task does not go on. Empty releases no pod."
+  continues:
+    description: "(release-pod) continues output of the apply job: true keeps the pod for the task's next run."
+  team:
+    description: "(team-start, team-release) The team node's name, in the pipeline (docs/tasks/teams.md)."
+  stages:
+    description: "(team-start) A dynamic team's members in this run, separated by spaces, as a route node's stages output gives them."
+  agents:
+    description: "(team-open-key, team-close-key, team-release) The team's agents, as team-start's agents output gives them."
+  keys:
+    description: "(team-agent, team-close-key, team-apply, team-release) Each team agent's key, as team-open-key's keys output gives them."
+  closed:
+    description: "(team-apply, team-release) Each team agent's close, as team-close-key's closed output gives them."
   workdir:
     description: "Directory for Codeman's files. Defaults to RUNNER_TEMP/codeman."
 outputs:
@@ -176,6 +231,8 @@ outputs:
     description: "(close-key) The pod that served the run, for the runpod-pod provider."
   pod-shared:
     description: "(close-key) true when the run's pod serves several tasks: the ledger counts the task's share of it, as the pod's gateway measured it, not the pod's billing."
+  pod-time:
+    description: "(close-key, team-close-key) A pod run's processing, idle and start costs in USD and its requests' processing and waiting times in milliseconds, as JSON, when its gateway reported them; a team's summed."
   kept-pod:
     description: "(close-key) The pod the task keeps for the next run on its settings; release-pod ends the task's keep lease if the task does not go on, and terminates the pod when no other task uses or keeps it."
   gateway-usage:
@@ -183,9 +240,31 @@ outputs:
   encrypted-key:
     description: "(open-key) The task key, encrypted."
   chain:
-    description: "(apply) Whether to start another run: true or false. When true, apply also writes a mark of its task under the workdir's chain/ directory, for the workflow to upload."
+    description: "(apply) Whether to start another run: true or false."
   continues:
     description: "(apply) Whether the task goes on to another agent run: true or false."
+  settle:
+    description: "(select) The tasks whose answers to record, or workflows to accept, settle works on, as JSON, each with the node it goes on at in this run, if any."
+  works:
+    description: "(start, team-start) Whether the node works in this run."
+  agents:
+    description: "(team-start) The team's agents admitted in this run, the merge agent first, as JSON: for each, its stage and the run's fields its keys need."
+  keys:
+    description: "(team-open-key) Each team agent's open-key outputs, by stage, as JSON."
+  closed:
+    description: "(team-close-key) Each team agent's close-key outputs, by stage, as JSON."
+  stages:
+    description: "(apply) A route node's chosen stages, separated by spaces; empty for other nodes."
+  next:
+    description: "(apply) The node due next in the task's leg; empty when none."
+  result:
+    description: "(apply) The node's recorded outputs, as JSON."
+  goes-on:
+    description: "(release-pod) Whether the task's leg goes on in this run, at the node due next: then the claim stays, and no next run starts."
+  wanted:
+    description: "(release-pod) Whether another run's select skipped the task while this run held it, and it had new commands: true or false. When true, the next run starts for them."
+  handed-over:
+    description: "(release-pod) Whether the kept pod went to ready tasks of the pool that a batch on its key takes now, with a pool keep lease, rather than being terminated: true or false. When true, the next run starts, and its select forms their batch."
 runs:
   using: node24
   main: dist/index.js

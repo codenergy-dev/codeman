@@ -47,7 +47,7 @@ Codeman answers in the language of the issue. Code, commit messages and document
 | A GitHub App for Codeman | Codeman acts on your repository as the App | Free |
 | An [OpenRouter](https://openrouter.ai) account | Reaching the models. Each [agent run](docs/glossary.md#agent-run) gets its own key, capped at what remains of the task's budget | The credits you add |
 | A [Firebase](https://firebase.google.com) project | The [backend](docs/glossary.md#backend), where Codeman records its runs | Free: the free quota covers Codeman's use |
-| Two workflow files and their credentials | Running Codeman, at the [commit](docs/glossary.md#codemans-commit) that the `CODEMAN_COMMIT_SHA` variable names | Your GitHub Actions minutes |
+| Two workflow files and their credentials | Calling Codeman's own workflows, at the [commit](docs/glossary.md#codemans-commit) they pin | Your GitHub Actions minutes |
 | A [Runpod](https://www.runpod.io) or [Salad](https://salad.com) account | Optional: serving an open model on your own rented GPUs | What Runpod or Salad bills |
 
 ```mermaid

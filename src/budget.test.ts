@@ -4,8 +4,10 @@ import {
   costsByWorkflowRun,
   EARLY_RESERVATION_MS,
   type LedgerRun,
+  MIN_RUN_BUDGET,
   reconciledMonth,
   runLimit,
+  shareLimit,
   spentBy,
   taskTotal,
   usd,
@@ -175,4 +177,13 @@ test("a pool on one Runpod account: each billed hour's excess splits by what eac
   assert.ok(Math.abs(reconciledMonth([], idle, NOW, { others: [], members: 2 }) - 0.1) < 1e-9);
   // Alone, an organization counts the higher of the bill and its estimate, as before pools.
   assert.ok(Math.abs(reconciledMonth([ours], billed, NOW) - 0.6) < 1e-9);
+});
+
+test("a team's agent gets its part of what remains, in cents rounded down", () => {
+  assert.equal(shareLimit(10, 3), 3.33);
+  assert.equal(shareLimit(10, 1), 10);
+  assert.equal(shareLimit(10, undefined), 10);
+  assert.equal(shareLimit(undefined, 2), undefined);
+  // Below the least a run needs: no key.
+  assert.equal(shareLimit(MIN_RUN_BUDGET * 1.5, 2), undefined);
 });

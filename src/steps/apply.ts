@@ -1,7 +1,10 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { RELEASES_DOCS_URL, refusedReference } from "../attachments.ts";
 import { MIN_RUN_BUDGET, runLimit } from "../budget.ts";
-import type { Change } from "../collect.ts";
+import type { Change, Manifest } from "../collect.ts";
+import type { PodTime } from "../gateway/usage.ts";
+import { type HookResult, hookResultsOf } from "../hooks.ts";
 import {
   type BranchMoved,
   type Messages,
@@ -11,6 +14,7 @@ import {
 } from "../i18n/index.ts";
 import { UNAVAILABLE_MINUTES } from "../inference/registry.ts";
 import { addPod } from "../inference/spend.ts";
+import { commits, instructionsOf } from "../instructions.ts";
 import {
   type Cut,
   MARGIN,
@@ -20,6 +24,7 @@ import {
   parseStageOutput,
   type RouteOutput,
 } from "../output.ts";
+import { type Flow, leg, legOf, nodeChosen, routeChoices } from "../pipeline.ts";
 import type { Conventions } from "../platform/conventions.ts";
 import type { Platform } from "../platform/platform.ts";
 import type { FileChange, TreeFile } from "../platform/types.ts";
@@ -28,36 +33,53 @@ import {
   checkChanges,
   defaultIgnore,
   IGNORE_FILE,
+  type Policy,
   STAGED_WORKFLOWS_DIR,
   stagedPath,
+  stagePolicy,
   workflowPath,
 } from "../policy.ts";
+import { type PreviewFile, previewLink, previewPath } from "../preview.ts";
 import type { CommandError } from "../problems.ts";
 import { pullRequestBody, pullRequestFooter, pullRequestTitle, replaceFooter } from "../pull.ts";
 import {
   applyCommands,
+  type NodeStatus,
   nextDecisionId,
   pendingDecisions,
   planRecord,
   type Route,
+  reportOf,
+  restarted,
   type TaskRecord,
+  withNode,
   writeAnswers,
 } from "../record.ts";
+import { type ReplayCommit, replayHistory } from "../replay.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import type { Services } from "../services.ts";
-import { addRow, parseCosts, refreshCosts, type SpendRow } from "../spend.ts";
 import {
-  nextInRoute,
-  ROUTED_STAGE_STATE,
-  type RoutedStage,
+  addRow,
+  duration,
+  parseCosts,
+  parsePodTime,
+  refreshCosts,
+  type SpendRow,
+} from "../spend.ts";
+import {
+  customStates,
+  isWorkStage,
+  MERGE_STAGE,
+  PREVIEW_STAGE,
   routedStageOfState,
-  stagesFrom,
+  type Stage,
+  stageState,
 } from "../stages.ts";
-import type { State } from "../state.ts";
+import { isStageState, type State } from "../state.ts";
 import { decisionsUrl, renderDecisions, renderRun, renderStatus, reportUrl } from "../status.ts";
 import { commandsAfter, type TaskContext } from "../tasks.ts";
-import { oneLine, safeMarkdown, truncate } from "../text.ts";
-import { checkPlanResult, decodeText, isManifest } from "../validate.ts";
+import { inlineText, type LinkResolver, oneLine, safeMarkdown, truncate } from "../text.ts";
+import { checkPlanResult, decodeText, isManifest, missingAttachmentsOf } from "../validate.ts";
 import {
   frontMatter,
   isWebPath,
@@ -68,7 +90,9 @@ import {
   webPages,
 } from "../webdocs.ts";
 import { MAX_OUTPUT_BYTES } from "./agent.ts";
-import { chainDir, readTask, resultDir } from "./common.ts";
+import { readTask, resultDir } from "./common.ts";
+import { readTeamPlan, type TeamPlan } from "./team.ts";
+import { agentContext, type TeamResult } from "./team-agent.ts";
 
 /**
  * Validates what the earlier jobs produced and writes it to the platform. Runs no LLM. Everything it
@@ -94,13 +118,8 @@ export async function apply(services: Services): Promise<void> {
     else if (task.action === "route") await applyRoute(task, io);
     else await applyPlan(task, io);
   }
+  // The task's own next-run job reads it: each task's jobs start the next run themselves.
   runtime.output("chain", String(chain));
-  if (chain) {
-    // A run's tasks are legs of a matrix, whose outputs keep one leg's value: next-run looks
-    // for this mark of each task that moved instead.
-    mkdirSync(chainDir(runtime), { recursive: true });
-    writeFileSync(join(chainDir(runtime), String(task.number)), `${task.number}\n`);
-  }
 }
 
 /** What apply works with. */
@@ -148,6 +167,8 @@ export interface JobResults {
   pod?: string | undefined;
   /** The pod served several tasks: its billing is not this task's alone. */
   podShared?: boolean | undefined;
+  /** A pod run's processing, idle and start costs, and its requests' times. */
+  podTime?: PodTime | undefined;
 }
 
 export function jobResults(runtime: Runtime): JobResults {
@@ -174,6 +195,7 @@ export function jobResults(runtime: Runtime): JobResults {
     taskCosts: parseCosts(runtime.input("task-costs")),
     pod: /^[\w-]{1,64}$/.test(runtime.input("pod")) ? runtime.input("pod") : undefined,
     podShared: runtime.input("pod-shared") === "true",
+    podTime: parsePodTime(runtime.input("pod-time")),
   };
 }
 
@@ -183,7 +205,12 @@ export function jobResults(runtime: Runtime): JobResults {
  * self-hosted inference plan).
  */
 export function goesOn(state: State | "new"): boolean {
-  return state === "ready" || state === "routing" || routedStageOfState(state) !== undefined;
+  return (
+    state === "ready" ||
+    state === "routing" ||
+    routedStageOfState(state) !== undefined ||
+    isStageState(state)
+  );
 }
 
 /**
@@ -313,12 +340,20 @@ async function applyPlan(task: TaskContext, io: Io): Promise<void> {
     message: `Plan #${task.number}: ${truncate(oneLine(task.title), 60)}`,
   });
 
-  const state = pendingDecisions(record).length > 0 ? "awaiting-decision" : "ready";
+  const pending = pendingDecisions(record).length > 0;
+  const state = pending ? "awaiting-decision" : "ready";
   const t = say(task, record);
   const ignored = checked.value.ignored.map((path) => t.ignoredChange(path));
+  // The plan is a gate: answered decisions, or none, start the decisions leg.
+  const status: NodeStatus = pending ? "decisions" : "done";
   await finish(io, task, state, {
     outcome: "done",
-    record,
+    status,
+    record: withNode(record, "plan", {
+      status,
+      runs: 0,
+      outputs: { report: truncate(output.value.summary, 2000) },
+    }),
     errors: [...ignored, ...cutTexts(t, output.value.cuts)],
   });
 }
@@ -330,6 +365,10 @@ async function applyPlan(task: TaskContext, io: Io): Promise<void> {
 async function applyStage(task: TaskContext, io: Io): Promise<void> {
   if (!task.record) return blocked(io, task, "The task has no record of its plan.");
   const stage = task.stage ?? "code";
+  const { contract } = instructionsOf(task.flow, stage);
+  // Review's changes, and those of any stage whose instructions say so, are discarded.
+  const commitsWork = commits(contract);
+  const flow = task.flow;
   const t = say(task);
   const dir = io.resultDir;
   const manifest = readJson(join(dir, "manifest.json"));
@@ -339,18 +378,25 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
       message: `${t.noResult} ${retryHint(t, task)}`,
     });
   }
+  const policy = stagePolicy(
+    task,
+    stage,
+    io.conventions.workflows,
+    contract.changes,
+    contract.maxBytes,
+  );
+  // The resolve-conflicts stage's merge, committed with two parents once it is checked.
+  const merge =
+    commitsWork && stage === MERGE_STAGE && manifest.merge && !manifest.merge.nothing
+      ? await checkMerge(io, task, manifest, policy)
+      : undefined;
+  if (merge && !merge.ok) return blocked(io, task, merge.error);
   // Review's merge and checks stay in its sandbox.
-  const checked =
-    stage === "review"
-      ? { ok: true as const, value: { accepted: [], staged: [], dropped: [] } }
-      : checkChanges(manifest, {
-          ignore: task.ignore,
-          workflows: io.conventions.workflows,
-          maxFiles: task.settings["max-files"],
-          maxFileBytes: task.settings["max-file-bytes"],
-          planPath: task.planPath,
-          webDocs: stage === "web" ? "only" : "never",
-        });
+  const checked = !commitsWork
+    ? { ok: true as const, value: { accepted: [], staged: [], dropped: [] } }
+    : merge
+      ? { ok: true as const, value: merge.value }
+      : checkChanges(manifest, policy);
   if (!checked.ok) return blocked(io, task, checked.error);
   if (stage === "web") {
     checked.value = await checkWebFiles(io.repo, task.baseSha, join(dir, "tree"), checked.value);
@@ -363,35 +409,50 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
     ? parseStageOutput(
         readFileSync(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
         stage,
+        contract,
         outputLimits(task.settings),
         io.conventions.workflows,
       )
     : { ok: false as const, error: "The agent did not write output.json." };
 
-  // Runs of this stage in a row that did not finish it; a request starts a new count.
-  const fresh = task.resume || task.record.stage !== stage;
-  const runs = (fresh ? 0 : (task.record.runs ?? 0)) + 1;
-  const maxRuns = task.settings["max-runs"];
-  // Both counters block the task at their max-runs-th: a stage's runs in a row, review's rounds.
-  const reached = (count: number): boolean => count >= maxRuns;
-  // A maintainer's request starts the review rounds over, as it does the runs in a row.
+  // This node's runs in a row that did not finish it, review's rounds asking for changes
+  // included; a maintainer's request starts every node's count over.
   const requested = task.requests.length > 0;
-  // A run that awaits a workflow sets `awaiting` again; any other outcome ends the wait.
-  const record: TaskRecord = {
-    ...task.record,
+  const counted: TaskRecord =
+    requested && task.record.nodes
+      ? { ...task.record, nodes: restarted(task.record.nodes) }
+      : task.record;
+  const runs = (task.resume ? 0 : (counted.nodes?.[stage]?.runs ?? 0)) + 1;
+  const maxRuns = task.settings["max-runs"];
+  // The count blocks the task at its max-runs-th.
+  const reached = (count: number): boolean => count >= maxRuns;
+  // The task resumes at this node until it finishes. A run that awaits a workflow sets
+  // `awaiting` again; any other outcome ends the wait.
+  let record: TaskRecord = withNode(
+    {
+      ...counted,
+      next: hereOf(task, stage),
+      trigger: task.trigger ?? counted.trigger,
+      awaiting: undefined,
+    },
     stage,
-    runs,
-    awaiting: undefined,
-    reviewRounds: requested ? 0 : task.record.reviewRounds,
-  };
+    { runs },
+  );
+  /** The record with this node's status, and its report when it has one. */
+  const ran = (base: TaskRecord, status: NodeStatus, report?: string): TaskRecord =>
+    withNode(base, stage, {
+      status,
+      ...(report !== undefined ? { outputs: { ...base.nodes?.[stage]?.outputs, report } } : {}),
+    });
   const unfinished = (
-    outcome: "partial" | "out-of-time",
+    outcome: "partial" | "out-of-time" | "out-of-budget",
     message: string,
     report?: string,
+    updated: TaskRecord = record,
   ): Promise<void> =>
-    finish(io, task, reached(runs) ? "blocked" : ROUTED_STAGE_STATE[stage], {
+    finish(io, task, reached(runs) ? "blocked" : stageState(stage, flow), {
       outcome,
-      record,
+      record: ran(updated, outcome),
       message: reached(runs) ? `${message} ${t.maxRuns(stage, runs, maxRuns)}` : message,
       report,
       errors: warnings,
@@ -414,21 +475,30 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
   const moved = (reason: BranchMoved): Promise<void> =>
     finish(io, task, "blocked", {
       outcome: "blocked",
-      record,
+      record: ran(record, "blocked"),
       message: `${t.branchMoved} ${retryHint(t, task)}`,
       report: output.ok ? output.value.summary : undefined,
       errors: [t.branchMovedReason(reason), ...warnings],
     });
   let head = task.baseSha;
+  // A merge is committed only once its agent resolved it: never half-resolved.
+  const mergeDone = output.ok && output.value.status === "done";
+  if (merge && !mergeDone) {
+    changes.length = 0;
+    warnings.push(
+      "The merge of the default branch is not committed: the agent did not resolve it. The next run starts it again.",
+    );
+  }
   if (changes.length > 0) {
     const committed = await commitOnBranch(io, {
+      ...(merge ? { mergeParent: merge.parent } : {}),
       branch: task.branch,
       baseSha: head,
       createBranch: !task.branchExists,
       changes,
       message:
         (output.ok ? output.value.commitMessage : undefined) ??
-        `${STAGE_NAMES[stage]} for #${task.number}`,
+        `${STAGE_NAMES[stage] ?? capitalized(stage)} for #${task.number}`,
       paths,
     });
     if (!committed.ok) return moved(committed.reason);
@@ -439,23 +509,41 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
     if (manifest.timedOut) {
       return unfinished("out-of-time", t.outOfTime);
     }
+    if (manifest.budget) return unfinished("out-of-budget", t.outOfBudget);
     const exit = manifest.exitCode === 0 ? "" : ` The agent exited with code ${manifest.exitCode}.`;
-    return blocked(io, task, `${output.error}${exit}`, warnings, record);
+    return blocked(io, task, `${output.error}${exit}`, warnings, ran(record, "failed"));
   }
 
   warnings.push(...cutTexts(t, output.value.cuts));
   const { status, summary, reason } = output.value;
-  // A wrap-up's output: the run is out of time whatever it reports, unless the plan is blocked.
-  if (manifest.timedOut && manifest.wrappedUp && status !== "blocked") {
-    return unfinished("out-of-time", t.outOfTimeWrappedUp, summary);
+  // The stage's declared outputs, this run's: the pipeline's `result` gives them.
+  record = withDeclared(record, stage, output.value.outputs);
+  // A wrap-up's output: the run is out of time or budget whatever it reports, unless the plan is
+  // blocked. Review's wrap-up only reports, and its status stands.
+  if (manifest.wrappedUp && status !== "blocked" && commitsWork) {
+    if (manifest.timedOut) return unfinished("out-of-time", t.outOfTimeWrappedUp, summary);
+    if (manifest.budget) return unfinished("out-of-budget", t.outOfBudgetWrappedUp, summary);
   }
   switch (status) {
     case "partial":
+      // Review commits nothing, nor does a stage whose instructions say so: its next run gets
+      // what it did as notes.
+      if (!commitsWork) {
+        const notes = ran({ ...record, last: stage }, "partial", truncate(summary, 4000));
+        return unfinished(
+          "partial",
+          stage === "review" ? t.reviewPartial : t.partial,
+          summary,
+          notes,
+        );
+      }
+      // An output it wrote before its provider refused it for its budget.
+      if (manifest.budget) return unfinished("out-of-budget", t.outOfBudget, summary);
       return unfinished("partial", t.partial, summary);
     case "blocked":
       return finish(io, task, "blocked", {
         outcome: "blocked",
-        record,
+        record: ran(record, "blocked"),
         message: `${t.stageNeedsMaintainer(stage)} ${t.stageBlockedHint}`,
         report: summary,
         errors: [t.agentReports(reason ?? ""), ...warnings],
@@ -473,11 +561,17 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
       ]);
       const missing = workflows.filter((path) => !present.has(path));
       if (missing.length > 0) {
-        return blocked(io, task, t.missingWorkflows(missing.join(", ")), warnings, record);
+        return blocked(
+          io,
+          task,
+          t.missingWorkflows(missing.join(", ")),
+          warnings,
+          ran(record, "blocked"),
+        );
       }
-      const deferring = defer(record, stage, workflows, staged);
+      const deferring = isWorkStage(stage) ? defer(record, stage, workflows, staged) : undefined;
       if (deferring) {
-        const next = nextInRoute(record.route, stage);
+        const next = (record.next ?? []).slice(1).find(isWorkStage);
         return handOver(
           "awaiting-workflow",
           summary,
@@ -487,7 +581,10 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
       }
       return finish(io, task, "awaiting-workflow", {
         outcome: "awaiting-workflow",
-        record: { ...record, runs: runs - 1, awaiting: workflows },
+        // Waiting is no unfinished run.
+        record: withNode(ran({ ...record, awaiting: workflows }, "awaiting-workflow"), stage, {
+          runs: runs - 1,
+        }),
         message: t.awaitingWorkflows(stage, workflows.join(", "), reason ?? ""),
         report: summary,
         errors: warnings,
@@ -501,45 +598,45 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
         id: decision.id + offset,
       }));
       if (stage === "review") await postReview(io, t, task, record, summary, reason);
-      return finish(io, task, "awaiting-decision", {
-        outcome: "decisions",
-        record: {
+      // Once they are answered, the decisions leg starts again, at its entry node.
+      const asked: TaskRecord = withNode(
+        {
           ...record,
           decisions: [...record.decisions, ...added],
-          stage: stage === "review" ? "code" : stage,
-          // Once they are answered, the routing agent chooses again.
-          route: undefined,
-          runs: 0,
-          handoff: stage === "review" ? { stage, text: truncate(summary, 4000) } : record.handoff,
+          next: undefined,
+          trigger: undefined,
+          // Review's questions are its notes for the stages that act on the answers.
+          last: stage === "review" ? stage : record.last,
         },
+        stage,
+        { status: "decisions", runs: 0 },
+      );
+      return finish(io, task, "awaiting-decision", {
+        outcome: "decisions",
+        record: stage === "review" ? ran(asked, "decisions", truncate(summary, 4000)) : asked,
         message: t.stageDecisions(stage, added.length),
         report: summary,
         errors: warnings,
       });
     }
     case "changes": {
-      const rounds = (record.reviewRounds ?? 0) + 1;
+      // Review's runs count its rounds asking for changes.
       await postReview(io, t, task, record, summary, reason);
-      if (reached(rounds)) {
+      const notes = truncate(`${reason ?? ""}\n\n${summary}`, 4000);
+      if (reached(runs)) {
         return finish(io, task, "blocked", {
           outcome: "changes",
-          record: { ...record, reviewRounds: rounds },
-          message: t.reviewRounds(rounds, maxRuns),
+          record: ran({ ...record, last: stage }, "changes", notes),
+          message: t.reviewRounds(runs, maxRuns),
           report: summary,
           errors: warnings,
         });
       }
-      // The routing agent chooses what addresses the review.
-      return finish(io, task, "routing", {
+      // Back to the node whose entry lists `changes`, which addresses the review.
+      const next = legOf(task.flow, "changes");
+      return finish(io, task, stageState(next[0] ?? "route", flow), {
         outcome: "changes",
-        record: {
-          ...record,
-          stage: "code",
-          route: undefined,
-          runs: 0,
-          reviewRounds: rounds,
-          handoff: { stage, text: truncate(`${reason ?? ""}\n\n${summary}`, 4000) },
-        },
+        record: ran({ ...record, next, trigger: "changes", last: stage }, "changes", notes),
         report: summary,
         errors: warnings,
       });
@@ -552,7 +649,13 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
       : handOver("done", summary, record);
   }
 
-  return reviewPassed(record, summary);
+  const reviewed = ran(withNode(record, stage, { runs: 0 }), "done", truncate(summary, 2000));
+  // The repository's own stages after review work before the task is done.
+  if ((reviewed.next ?? []).length > 1) {
+    await postReview(io, t, task, reviewed, summary, undefined);
+    return handOver("done", summary, reviewed);
+  }
+  return reviewPassed(reviewed, summary);
 
   /**
    * Hands the task over to the next stage of its route, with this stage's report as its notes.
@@ -566,24 +669,32 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
     message?: string,
     notes = report,
   ): Promise<void> {
-    const next = nextInRoute(base.route, stage) ?? "review";
+    // The next node of the leg; review, which has the last word, ends every leg, or the
+    // repository's own stages after it.
+    const rest = (base.next ?? []).slice(1);
+    const pastReview = stage === "review" || (flow.after.review ?? []).includes(stage);
+    const next: Stage[] = rest.length > 0 ? rest : pastReview ? [] : ["review"];
     // Kept short: the record lives in the status comment, which the platform limits in size.
     const text = truncate(notes, 2000);
-    const updated: TaskRecord = {
-      ...base,
-      stage: next,
-      runs: 0,
-      handoff: { stage, text },
-      reports: { ...base.reports, [stage]: text },
-      commitMessage:
-        stage === "code" && output.ok && output.value.commitMessage
-          ? output.value.commitMessage
-          : base.commitMessage,
-    };
+    const updated: TaskRecord = withNode(
+      {
+        ...base,
+        next,
+        last: stage,
+        commitMessage:
+          stage === "code" && output.ok && output.value.commitMessage
+            ? output.value.commitMessage
+            : base.commitMessage,
+      },
+      stage,
+      { status: outcome, runs: 0, outputs: { ...base.nodes?.[stage]?.outputs, report: text } },
+    );
     if (stage === "code") {
       updated.pullRequest = await openPullRequest(io, task, updated, "draft");
     }
-    return finish(io, task, ROUTED_STAGE_STATE[next], {
+    // The last stage after review ends the work, as review passing does without them.
+    if (next.length === 0) return reviewPassed(updated, report, false);
+    return finish(io, task, stageState(next[0] ?? "review", flow), {
       outcome,
       record: updated,
       message,
@@ -593,11 +704,12 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
   }
 
   /**
-   * Ends the work once review passed: adds the proposed `.codemanignore` if the repository has
-   * none, opens or updates the pull request and marks it ready, unless staged workflows still
-   * wait for a maintainer, and posts review's report on it.
+   * Ends the work once review passed, and the stages after it, if any: adds the proposed
+   * `.codemanignore` if the repository has none, opens or updates the pull request and marks it
+   * ready, unless staged workflows still wait for a maintainer, and posts review's report on it,
+   * unless review posted it already.
    */
-  async function reviewPassed(record: TaskRecord, report: string): Promise<void> {
+  async function reviewPassed(record: TaskRecord, report: string, post = true): Promise<void> {
     if (task.ignore === null && (await io.repo.readFile(task.branch, IGNORE_FILE)) === undefined) {
       const committed = await commitOnBranch(io, {
         branch: task.branch,
@@ -618,7 +730,7 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
     // Listed, and recorded, as review read them.
     const files = await io.repo.filesUnder(head, STAGED_WORKFLOWS_DIR);
     const staged = [...files.keys()].map((path) => workflowPath(path, io.conventions.workflows));
-    const next = afterReview(t, record, staged);
+    const next = afterReview(t, record, staged, task.flow);
     const pullRequest = await openPullRequest(
       io,
       task,
@@ -626,7 +738,7 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
       next.state === "done" ? "ready" : "draft",
     );
     const done = { ...next.record, pullRequest };
-    await postReview(io, t, { ...task, record: done }, done, report, undefined);
+    if (post) await postReview(io, t, { ...task, record: done }, done, report, undefined);
     await finish(io, task, next.state, {
       outcome: "done",
       pullRequestWritten: true,
@@ -637,6 +749,18 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
       staged: files,
     });
   }
+}
+
+/** The node a run of `task` works on: its stage, the route or the plan; none without an agent. */
+function nodeOf(task: TaskContext): Stage | undefined {
+  if (task.action === "implement") return task.stage ?? "code";
+  if (task.action === "route" || task.action === "plan") return task.action;
+  return undefined;
+}
+
+/** The leg as this node works in it: from this node on. */
+function hereOf(task: TaskContext, stage: Stage): Stage[] {
+  return task.leg[0] === stage ? task.leg : leg(task.flow, stage);
 }
 
 /**
@@ -654,6 +778,8 @@ async function commitOnBranch(
   } catch (error) {
     if (commit.createBranch) throw error;
     const head = await movedTo(io, commit.branch, commit.baseSha, error);
+    // A merge's first parent is the head it was resolved on: it is never moved to another.
+    if (commit.mergeParent) return { ok: false, reason: { kind: "moved-again" } };
     const changed = await io.repo.changedPaths(commit.baseSha, head);
     if (changed === undefined) return { ok: false, reason: { kind: "not-compared" } };
     const ours = new Set(paths);
@@ -678,6 +804,71 @@ async function movedTo(io: Io, branch: string, baseSha: string, error: unknown):
 }
 
 /**
+ * Checks the resolve-conflicts stage's merge before it is committed with two parents
+ * (docs/tasks/checks-and-hooks.md): its first parent is the head the job started from, its second
+ * a commit of the default branch, no conflict marker is left, no path of the workflows directory
+ * changes, and every change is either the default branch's content or a resolution the stage's
+ * policy keeps. The changes to commit, or why the merge cannot be.
+ */
+export async function checkMerge(
+  io: Pick<Io, "repo" | "conventions">,
+  task: Pick<TaskContext, "baseSha" | "defaultBranch">,
+  manifest: Manifest,
+  policy: Policy,
+): Promise<
+  | { ok: true; parent: string; value: { accepted: Change[]; staged: Change[]; dropped: [] } }
+  | { ok: false; error: string }
+> {
+  const merge = manifest.merge;
+  const sha = /^[0-9a-f]{40}$/;
+  const fail = (error: string) => ({
+    ok: false as const,
+    error: `${error} Merge the default branch into the task branch by hand, or with /codeman fix.`,
+  });
+  if (!merge || !sha.test(merge.parent) || merge.base !== task.baseSha) {
+    return fail("The merge does not start from the task branch's head the job checked out.");
+  }
+  if (!(await io.repo.contains(task.defaultBranch, merge.parent))) {
+    return fail(`The merged commit ${merge.parent} is not a commit of the default branch.`);
+  }
+  if (merge.markers.length > 0) {
+    return fail(
+      `Conflict markers remain in ${merge.markers.map((path) => `\`${oneLine(path)}\``).join(", ")}.`,
+    );
+  }
+  const workflows = io.conventions.workflows.dir;
+  const touched = manifest.changes.filter((change) => change.path.startsWith(workflows));
+  if (touched.length > 0) {
+    return fail(
+      `The merge changes ${touched.map((change) => `\`${oneLine(change.path)}\``).join(", ")}, under ${workflows}: committing it needs a permission Codeman's apply job does not hold.`,
+    );
+  }
+  const fromDefault = new Set(merge.fromDefault);
+  const merged = manifest.changes.filter((change) => fromDefault.has(change.path));
+  if (merged.some((change) => change.status !== "deleted" && change.type !== "file")) {
+    return fail("The merge brings a path that is not a regular file.");
+  }
+  const ours = checkChanges(
+    { ...manifest, changes: manifest.changes.filter((change) => !fromDefault.has(change.path)) },
+    policy,
+  );
+  if (!ours.ok) return fail(ours.error);
+  if (ours.value.dropped.length > 0 || ours.value.staged.length > 0) {
+    const paths = [...ours.value.dropped, ...ours.value.staged].map(
+      (change) => `\`${oneLine(change.path)}\``,
+    );
+    return fail(
+      `The merge's resolution changes ${paths.join(", ")}, which the stage may not change.`,
+    );
+  }
+  return {
+    ok: true,
+    parent: merge.parent,
+    value: { accepted: [...merged, ...ours.value.accepted], staged: [], dropped: [] },
+  };
+}
+
+/**
  * Records the routing agent's choice and starts its first stage; review always ends the route.
  * A route that cannot be used falls back to the fixed order, so a router failure does not stop
  * the task.
@@ -696,18 +887,30 @@ async function applyRoute(task: TaskContext, io: Io): Promise<void> {
           upTo: task.processed,
         }
       : undefined;
+  // The routed nodes after the route in its leg, among which it chooses.
+  const choices = routeChoices(task.flow, task.leg);
   const start = (route: Route, view: Parameters<typeof finish>[3]): Promise<void> => {
-    const first = route.stages[0]?.stage ?? "code";
-    const record: TaskRecord = {
-      ...(task.record as TaskRecord),
-      route,
-      stage: first,
-      runs: 0,
-    };
-    return finish(io, task, ROUTED_STAGE_STATE[first], { ...view, record });
+    // The nodes of the leg the route chose, and those it does not choose among.
+    const chosen = new Set<Stage>(route.stages.map((step) => step.stage));
+    const after = task.leg.slice(1).filter((node) => nodeChosen(task.flow, node, chosen));
+    const next: Stage[] = after.length > 0 ? after : ["review"];
+    const record: TaskRecord = withNode(
+      {
+        ...(task.record as TaskRecord),
+        next,
+        trigger: task.trigger ?? task.record?.trigger,
+      },
+      "route",
+      { status: view.outcome === "done" ? "done" : "failed", runs: 0, outputs: { route } },
+    );
+    // A dynamic team's members (docs/tasks/teams.md): `${{ needs.route.outputs.stages }}`.
+    io.runtime.output("stages", route.stages.map((step) => step.stage).join(" "));
+    return finish(io, task, stageState(next[0] ?? "review", task.flow), { ...view, record });
   };
   const fallback = (error: string): Promise<void> => {
-    const stages = stagesFrom(task.route?.fallback ?? "design");
+    // The leg's routed nodes, from the fallback's on when the pipeline has it.
+    const from = choices.indexOf(task.route?.fallback ?? "design");
+    const stages = from === -1 ? choices : choices.slice(from);
     io.runtime.warning(oneLine(error));
     return start(
       { stages: stages.map((stage) => ({ stage, brief: "" })), skipped: [], requests },
@@ -726,6 +929,7 @@ async function applyRoute(task: TaskContext, io: Io): Promise<void> {
   const output = parseRouteOutput(
     readFileSync(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
     outputLimits(task.settings),
+    choices,
   );
   if (!output.ok) return fallback(output.error);
   const { value } = output;
@@ -762,7 +966,32 @@ function routeReport(t: Messages, output: RouteOutput): string {
   return lines.join("\n");
 }
 
-const STAGE_NAMES: Record<RoutedStage, string> = {
+/** A name with its first letter in capitals, for a commit message's subject. */
+function capitalized(name: string): string {
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+/**
+ * The record with a stage's declared outputs from this run: they replace the ones it recorded
+ * before, and keep its report and the route's choice.
+ */
+function withDeclared(
+  record: TaskRecord,
+  stage: Stage,
+  declared: Record<string, string | number | boolean | string[]>,
+): TaskRecord {
+  const previous = record.nodes?.[stage]?.outputs;
+  if (Object.keys(declared).length === 0 && !previous) return record;
+  return withNode(record, stage, {
+    outputs: {
+      ...(previous?.report !== undefined ? { report: previous.report } : {}),
+      ...(previous?.route !== undefined ? { route: previous.route } : {}),
+      ...declared,
+    },
+  });
+}
+
+const STAGE_NAMES: Record<string, string> = {
   web: "Third-party docs",
   design: "Design",
   code: "Code",
@@ -791,7 +1020,7 @@ async function openPullRequest(
     planSummary: record.summary,
     summary:
       mode === "ready"
-        ? t.readySummary(record.reports?.code, record.reports?.test)
+        ? t.readySummary(reportOf(record, "code"), reportOf(record, "test"))
         : t.draftSummary,
     commitMessage: record.commitMessage ?? "",
     runUrl: task.runUrl,
@@ -891,7 +1120,7 @@ async function acceptWorkflows(task: TaskContext, io: Io): Promise<void> {
     ]),
     message: `Accept workflows for #${task.number}\n\nAccepted by ${accept.author} in comment ${accept.id}.`,
   });
-  const next = afterAccept(t, task.fromState, task.record, accept.author, moved);
+  const next = afterAccept(t, task.fromState, task.record, accept.author, moved, task.flow);
   const record: TaskRecord = { ...next.record, acceptedCommentId: accept.id };
   // Review already passed, and nothing waits for the workflows' runs: the work is done.
   if (next.state === "done") record.pullRequest = await openPullRequest(io, task, record, "ready");
@@ -911,7 +1140,7 @@ async function acceptWorkflows(task: TaskContext, io: Io): Promise<void> {
  */
 export function defer(
   record: TaskRecord,
-  stage: RoutedStage,
+  stage: Stage,
   workflows: readonly string[],
   staged: ReadonlySet<string>,
 ): TaskRecord | undefined {
@@ -929,14 +1158,15 @@ export function afterReview(
   t: Messages,
   record: TaskRecord,
   staged: readonly string[],
+  flow: Flow,
 ): { state: State; record: TaskRecord; message: string } {
+  // The leg is over: every count starts over, and the route's choice goes.
   const reviewed: TaskRecord = {
     ...record,
-    stage: undefined,
-    route: undefined,
-    runs: 0,
-    reviewRounds: 0,
-    handoff: undefined,
+    next: undefined,
+    trigger: undefined,
+    last: undefined,
+    ...(record.nodes ? { nodes: restarted(record.nodes, { route: true }) } : {}),
   };
   if (staged.length > 0) {
     return {
@@ -951,7 +1181,7 @@ export function afterReview(
       state: "awaiting-workflow",
       record: {
         ...reviewed,
-        stage: deferred.stage,
+        next: leg(flow, deferred.stage),
         awaiting: deferred.workflows,
         deferred: undefined,
       },
@@ -974,6 +1204,7 @@ export function afterAccept(
   record: TaskRecord,
   by: string,
   workflows: string[],
+  flow: Flow,
 ): { state: State | "new"; record: TaskRecord; message: string } {
   const accepted = { ...record, accepted: { by, workflows } };
   if (state === "awaiting-workflow" && record.reviewed) {
@@ -984,24 +1215,28 @@ export function afterAccept(
     }
     return {
       state,
-      record: {
-        ...reviewed,
-        stage: deferred.stage,
-        awaiting: deferred.workflows,
-        deferred: undefined,
-        runs: 0,
-      },
+      record: withNode(
+        {
+          ...reviewed,
+          next: leg(flow, deferred.stage),
+          awaiting: deferred.workflows,
+          deferred: undefined,
+        },
+        deferred.stage,
+        { runs: 0 },
+      ),
       message: t.acceptWaits,
     };
   }
   if (state === "awaiting-workflow") {
     return { state, record: accepted, message: t.acceptWaits };
   }
-  if (state === "blocked" && record.stage) {
+  const stopped = record.next?.[0];
+  if (state === "blocked" && stopped && isWorkStage(stopped)) {
     return {
-      state: ROUTED_STAGE_STATE[record.stage],
-      record: { ...accepted, runs: 0 },
-      message: t.acceptResumes(record.stage),
+      state: stageState(stopped, flow),
+      record: withNode(accepted, stopped, { runs: 0 }),
+      message: t.acceptResumes(stopped),
     };
   }
   return { state, record: accepted, message: "" };
@@ -1133,6 +1368,35 @@ async function recordAnswers(task: TaskContext, io: Io): Promise<void> {
   });
 }
 
+/**
+ * For a preview run, the report's links to files of the task's preview folder, as the branch holds
+ * them now: images inline, other files as links, each pinned to the branch's head commit. Without
+ * them, as when the folder cannot be read, the report's links show as text.
+ */
+async function previewLinks(io: Io, task: TaskContext): Promise<LinkResolver | undefined> {
+  if (task.action !== "implement" || task.stage !== PREVIEW_STAGE) return undefined;
+  try {
+    const head = await io.repo.branchSha(task.branch);
+    if (!head) return undefined;
+    const folder = `${previewPath(task.planPath)}/`;
+    const files = new Map<string, PreviewFile>();
+    for (const [path, file] of await io.repo.filesUnder(head, folder)) {
+      files.set(path.slice(folder.length), {
+        url: io.repo.fileUrl(head, path),
+        raw: io.repo.rawFileUrl(head, path),
+        size: file.size,
+      });
+    }
+    const md = io.conventions.markdown;
+    return (link) => previewLink(files, link, (text) => inlineText(text, md));
+  } catch (error) {
+    io.runtime.warning(
+      `Could not read the preview's files, so the report's links show as text: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return undefined;
+  }
+}
+
 /** Each cut text of the agent's output, in the task's language. */
 function cutTexts(t: Messages, cuts: readonly Cut[]): string[] {
   return cuts.map((cut) => t.cutText(cut.field, cut.length, cut.limit * MARGIN));
@@ -1189,9 +1453,23 @@ async function finish(
     pullRequestWritten?: boolean;
     /** The staged workflows to list, as this run read them; else as they are on the branch. */
     staged?: ReadonlyMap<string, TreeFile>;
+    /** The node's status, when it is not the outcome's, as for a plan with decisions. */
+    status?: NodeStatus;
   },
 ): Promise<void> {
   io.runtime.output("continues", String(goesOn(state)));
+  // The node due next in the task's leg, which `release-pod` lets work in this run.
+  io.runtime.output("next", (view.record ?? task.record)?.next?.[0] ?? "");
+  // The node's outputs, for the pipeline's jobs after it: its status, or `waiting` for a run that
+  // tries again later, and what it recorded.
+  const node = nodeOf(task);
+  if (node) {
+    io.runtime.output("status", view.status ?? view.outcome ?? (view.retry ? "waiting" : "done"));
+    io.runtime.output(
+      "result",
+      JSON.stringify((view.record ?? task.record)?.nodes?.[node]?.outputs ?? {}),
+    );
+  }
   const cost = runCosts(io, task);
   const spend = spendRow(io, task, cost.run);
   let record = view.record ?? task.record ?? undefined;
@@ -1224,9 +1502,17 @@ async function finish(
       processedReviewId: Math.max(record.processedReviewId ?? 0, task.processed.reviewId),
     };
   }
+  // A node that stopped before its own logic ran, as without a key, resumes where this run was.
+  if (record && node && !view.record && !view.retry) {
+    record = { ...record, next: task.leg, trigger: task.trigger ?? record.trigger };
+  }
   const t = say(task, record);
   const problems = task.action === "record" ? [] : task.problems;
-  const errors = [...problems.map((error) => commandError(t, error)), ...(view.errors ?? [])];
+  const errors = [
+    ...problems.map((error) => commandError(t, error)),
+    ...(view.errors ?? []),
+    ...attachmentWarnings(io, t),
+  ];
   // Workflows the agent wrote that wait for a maintainer, as they are on the branch now. The
   // record keeps each listed file's blob: an accept moves only those versions.
   const stagedFiles =
@@ -1248,7 +1534,12 @@ async function finish(
     task: cost.task ?? record?.spent,
     budget: task.settings["task-budget"],
   };
-  await io.repo.setState(task.number, await io.repo.currentLabels(task.number), state);
+  await io.repo.setState(
+    task.number,
+    await io.repo.currentLabels(task.number),
+    state,
+    customStates(task.flow),
+  );
   // A run that waits to try again moved nothing: only the panel says so.
   const quiet =
     view.retry &&
@@ -1269,8 +1560,11 @@ async function finish(
         model: task.model,
         runUrl: task.runUrl,
         message: view.message,
+        instructions: node ? task.flow.stages?.[node]?.source : undefined,
         report: view.report,
+        links: view.report ? await previewLinks(io, task) : undefined,
         errors,
+        hooks: hookResultsOfRun(io),
         cost: spent,
         spend,
       }),
@@ -1304,6 +1598,8 @@ async function finish(
           }
         : undefined,
       message: view.message,
+      // The instructions of the node the task goes on at, when it goes on.
+      instructions: goesOn(state) ? task.flow.stages?.[record?.next?.[0] ?? ""]?.source : undefined,
       staged,
       cost: spent,
       reportUrl: reportUrl(record, (id) => io.repo.commentUrl(task.url, id)),
@@ -1331,7 +1627,10 @@ function runCosts(
 ): { run?: number | undefined; task?: number | undefined } {
   const { taskSpent: before, runCost, taskCosts: costs, taskTotal } = io.jobs;
   const id = io.runtime.runIdOf(task.runUrl);
-  const run = (id === undefined ? undefined : costs?.[id]) ?? runCost;
+  // The ledger sums a workflow run's agent runs: after an earlier node of the same run, this
+  // node's own cost is close-key's.
+  const shared = task.record?.spending?.rows.some((row) => row.runUrl === task.runUrl);
+  const run = (id === undefined || shared ? undefined : costs?.[id]) ?? runCost;
   if (taskTotal !== undefined) return { run, task: taskTotal };
   if (before === undefined) return { run, task: task.record?.spent };
   return { run, task: before + (run ?? 0) };
@@ -1366,6 +1665,7 @@ function spendRow(io: Io, task: TaskContext, cost: number | undefined): SpendRow
     requests: io.jobs.requests,
     maxInputTokens: io.jobs.maxInputTokens,
     tokensPerSecond: io.jobs.tokensPerSecond,
+    ...(io.jobs.podTime ? { podTime: io.jobs.podTime } : {}),
   };
 }
 
@@ -1387,5 +1687,389 @@ function readJson(file: string): unknown {
     return JSON.parse(readFileSync(file, "utf8"));
   } catch {
     return undefined;
+  }
+}
+
+/** The repository's hooks that ran around the agent, from its manifest, if it has one. */
+function hookResultsOfRun(io: Io): HookResult[] {
+  const manifest = readJson(join(io.resultDir, "manifest.json"));
+  return isManifest(manifest) ? hookResultsOf(manifest.hooks) : [];
+}
+
+/** The attachments the agent did not get whole, from the agent job's manifest, if it has one. */
+function attachmentWarnings(io: Io, t: Messages): string[] {
+  const manifest = readJson(join(io.resultDir, "manifest.json"));
+  if (!isManifest(manifest)) return [];
+  const missing = missingAttachmentsOf(manifest);
+  const reference = refusedReference(missing.map(({ problem }) => problem));
+  return [
+    ...missing.map(({ name, url, problem }) => t.missingAttachment(name, url, problem)),
+    ...(reference ? [t.refusedAttachments(reference, RELEASES_DOCS_URL)] : []),
+  ];
+}
+
+/**
+ * A team node's apply (docs/tasks/teams.md): replays the integration branch's commits on the task
+ * branch, merges included, then records each member's status and outputs and the team's, and
+ * writes one run comment with a section per member and the merge agent. The team's status is its
+ * members': blocked, then decisions, then unfinished, then done; done hands the task over.
+ */
+export async function teamApply(services: Services): Promise<void> {
+  const { runtime } = services;
+  const task = readTask(runtime);
+  const plan = readTeamPlan(runtime, task.number);
+  const io: Io = {
+    repo: services.platform(),
+    runtime,
+    conventions: services.conventions,
+    jobs: jobResults(runtime),
+    resultDir: resultDir(runtime),
+    workflowsPlatform: () => services.platform("workflows"),
+  };
+  const chain = chains(task.action, io.jobs.keyJob, io.jobs.keyStatus);
+  if (!(await keyFailed(task, io))) await applyTeam(task, plan, io);
+  runtime.output("chain", String(chain));
+}
+
+/** A member's or the merge agent's outcome in this run. */
+interface TeamOutcome {
+  stage: Stage;
+  role: "member" | "merge";
+  status: NodeStatus | "waiting";
+  summary?: string | undefined;
+  reason?: string | undefined;
+  why?: string | undefined;
+  declared: Record<string, string | number | boolean | string[]>;
+  decisions: TaskRecord["decisions"];
+  commitMessage?: string | undefined;
+}
+
+async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<void> {
+  if (!task.record) return blocked(io, task, "The task has no record of its plan.");
+  const team = plan.team;
+  const flow = task.flow;
+  const t = say(task);
+  const result = readJson(join(io.resultDir, "team.json")) as TeamResult | undefined;
+  if (result?.version !== 1 || !Array.isArray(result.commits)) {
+    return finish(io, task, "blocked", {
+      outcome: "failed",
+      message: `${t.noResult} ${retryHint(t, task)}`,
+    });
+  }
+  const keys = parseKeys(io.runtime.input("keys"));
+  const warnings: string[] = [];
+
+  // Each agent's outcome, from its manifest and output, as a single stage's apply reads them.
+  const outcomes: TeamOutcome[] = [];
+  for (const agent of plan.agents) {
+    const ran = result.agents[agent.stage];
+    const base = { stage: agent.stage, role: agent.role, declared: {}, decisions: [] };
+    if (keys[agent.stage]?.status !== "opened" || !ran) {
+      outcomes.push({ ...base, status: "waiting", why: t.teamNoKey });
+      continue;
+    }
+    const dir = join(io.resultDir, "members", agent.stage);
+    const manifest = readJson(join(dir, "manifest.json"));
+    if (!isManifest(manifest)) {
+      outcomes.push({
+        ...base,
+        status: "failed",
+        why: ran.error ? oneLine(ran.error) : t.noResult,
+      });
+      continue;
+    }
+    const context = agentContext(task, agent);
+    const output = existsSync(join(dir, "output.json"))
+      ? parseStageOutput(
+          readFileSync(join(dir, "output.json"), "utf8").slice(0, MAX_OUTPUT_BYTES),
+          agent.stage,
+          instructionsOf(context.flow, agent.stage).contract,
+          outputLimits(task.settings),
+          io.conventions.workflows,
+        )
+      : { ok: false as const, error: "The agent did not write output.json." };
+    const unintegrated = agent.role === "member" && ran.commit !== undefined && !ran.integrated;
+    if (!output.ok) {
+      const status: NodeStatus = manifest.timedOut
+        ? "out-of-time"
+        : manifest.budget
+          ? "out-of-budget"
+          : "failed";
+      outcomes.push({ ...base, status, why: status === "failed" ? output.error : undefined });
+      continue;
+    }
+    warnings.push(...cutTexts(t, output.value.cuts).map((text) => `${agent.stage}: ${text}`));
+    let status: NodeStatus | "waiting" = output.value.status;
+    if (manifest.wrappedUp && status !== "blocked") {
+      status = manifest.timedOut ? "out-of-time" : manifest.budget ? "out-of-budget" : status;
+    }
+    if (status === "awaiting-workflow" || status === "changes") status = "partial";
+    if (unintegrated && (status === "done" || status === "skipped")) status = "partial";
+    outcomes.push({
+      ...base,
+      status,
+      summary: status === "skipped" ? output.value.reason : output.value.summary,
+      reason: output.value.reason,
+      why: unintegrated ? t.teamUnintegrated : undefined,
+      declared: output.value.outputs,
+      decisions: status === "decisions" ? (output.value.decisions ?? []) : [],
+      commitMessage: output.value.commitMessage,
+    });
+  }
+  for (const { stage } of plan.waiting) {
+    outcomes.push({
+      stage,
+      role: "member",
+      status: "waiting",
+      why: t.teamNoSeat,
+      declared: {},
+      decisions: [],
+    });
+  }
+
+  // The integration branch's history, replayed on the task branch, moved once.
+  let head = task.baseSha;
+  if (result.commits.length > 0) {
+    const replayed = await replayHistory({
+      base: result.base,
+      commits: result.commits,
+      blobs: join(io.resultDir, "blobs"),
+      policy: (stage) => {
+        const { contract } = instructionsOf(flow, stage);
+        return stagePolicy(
+          task,
+          stage,
+          io.conventions.workflows,
+          contract.changes,
+          contract.maxBytes,
+        );
+      },
+      workflows: io.conventions.workflows,
+      baseContent: async (path) => {
+        const text = await io.repo.readFile(task.baseSha, path);
+        return text === undefined ? undefined : Buffer.from(text, "utf8");
+      },
+    });
+    if (!replayed.ok || result.base !== task.baseSha) {
+      const error = replayed.ok
+        ? "The integration branch does not start from the task branch's head."
+        : replayed.error;
+      return blocked(io, task, error, warnings);
+    }
+    warnings.push(
+      ...replayed.dropped.map(
+        ({ stage, path, reason }) => `${stage}: ${t.droppedChange(path, reason)}`,
+      ),
+    );
+    const committed = await commitHistoryOnBranch(io, task, replayed.commits, replayed.paths);
+    if (!committed.ok) {
+      return finish(io, task, "blocked", {
+        outcome: "blocked",
+        message: `${t.branchMoved} ${retryHint(t, task)}`,
+        errors: [t.branchMovedReason(committed.reason), ...warnings],
+      });
+    }
+    head = committed.head;
+    io.runtime.info(
+      `Replayed ${replayed.commits.length} commit(s) on ${task.branch}, now at ${head}.`,
+    );
+  }
+
+  // The record: each member's status and outputs, and the team's.
+  const requested = task.requests.length > 0;
+  const counted: TaskRecord =
+    requested && task.record.nodes
+      ? { ...task.record, nodes: restarted(task.record.nodes) }
+      : task.record;
+  const runs = (task.resume ? 0 : (counted.nodes?.[team]?.runs ?? 0)) + 1;
+  const maxRuns = task.settings["max-runs"];
+  const members = outcomes.filter((one) => one.role === "member");
+  const mergeOutcome = outcomes.find((one) => one.role === "merge");
+  const round: Record<Stage, NodeStatus | "waiting"> = { ...counted.nodes?.[team]?.members };
+  let record: TaskRecord = {
+    ...counted,
+    trigger: task.trigger ?? counted.trigger,
+    awaiting: undefined,
+  };
+  const offset = record.decisions.length;
+  let added: TaskRecord["decisions"] = [];
+  for (const member of members) {
+    round[member.stage] = member.status;
+    const report = member.summary !== undefined ? truncate(member.summary, 2000) : undefined;
+    record = withNode(withDeclared(record, member.stage, member.declared), member.stage, {
+      ...(member.status !== "waiting" ? { status: member.status } : {}),
+      ...(report !== undefined
+        ? { outputs: { ...record.nodes?.[member.stage]?.outputs, ...member.declared, report } }
+        : {}),
+    });
+    const numbered = member.decisions.map((decision) => ({
+      ...decision,
+      id: decision.id + offset + added.length,
+    }));
+    added = [...added, ...numbered];
+  }
+  const statuses = [...members.map((one) => one.status), mergeOutcome?.status];
+  const teamStatus: NodeStatus = statuses.some(
+    (status) => status === "blocked" || status === "failed",
+  )
+    ? "blocked"
+    : added.length > 0
+      ? "decisions"
+      : members.every((one) => one.status === "done" || one.status === "skipped") &&
+          Object.values(round).every((status) => status === "done" || status === "skipped")
+        ? "done"
+        : "partial";
+  // Each agent's pod time, from its close (team-close-key's `closed`).
+  const closed = parseKeys(io.runtime.input("closed"));
+  const sections = outcomes.map((one) =>
+    teamSection(t, one, parsePodTime(closed[one.stage]?.["pod-time"] ?? "")),
+  );
+  const report = sections.join("\n\n");
+  const teamOutputs = {
+    report: truncate(
+      members.flatMap((one) => (one.summary ? [`${one.stage}: ${one.summary}`] : [])).join("\n\n"),
+      2000,
+    ),
+    members: Object.fromEntries(
+      members.map((one) => [
+        one.stage,
+        {
+          status: one.status,
+          ...(one.summary !== undefined ? { report: truncate(one.summary, 2000) } : {}),
+          ...one.declared,
+        },
+      ]),
+    ),
+  };
+  const errors = [
+    ...outcomes.flatMap((one) =>
+      one.status === "blocked" && one.reason ? [`${one.stage}: ${t.agentReports(one.reason)}`] : [],
+    ),
+    ...warnings,
+  ];
+  const ran = (base: TaskRecord, status: NodeStatus, members = round): TaskRecord =>
+    withNode(base, team, { status, runs, members, outputs: teamOutputs });
+
+  if (teamStatus === "blocked") {
+    return finish(io, task, "blocked", {
+      outcome: "blocked",
+      record: ran({ ...record, next: hereOf(task, team) }, "blocked"),
+      message: `${t.stageNeedsMaintainer(team)} ${t.stageBlockedHint}`,
+      report,
+      errors,
+    });
+  }
+  if (teamStatus === "decisions") {
+    const asked: TaskRecord = {
+      ...record,
+      decisions: [...record.decisions, ...added],
+      next: undefined,
+      trigger: undefined,
+    };
+    return finish(io, task, "awaiting-decision", {
+      outcome: "decisions",
+      record: withNode(ran(asked, "decisions"), team, { runs: 0 }),
+      message: t.stageDecisions(team, added.length),
+      report,
+      errors,
+    });
+  }
+  if (teamStatus === "partial") {
+    const reached = runs >= maxRuns;
+    return finish(io, task, reached ? "blocked" : stageState(team, flow), {
+      outcome: "partial",
+      record: ran({ ...record, next: hereOf(task, team) }, "partial"),
+      message: reached ? `${t.teamPartial} ${t.maxRuns(team, runs, maxRuns)}` : t.teamPartial,
+      report,
+      errors,
+    });
+  }
+  // Done: the round ends, and the task goes on at the next node, review at the latest.
+  const rest = hereOf(task, team).slice(1);
+  const next: Stage[] = rest.length > 0 ? rest : ["review"];
+  const code = members.find((one) => one.stage === "code");
+  let updated: TaskRecord = ran(
+    {
+      ...record,
+      next,
+      last: team,
+      commitMessage: code?.commitMessage ?? record.commitMessage,
+    },
+    "done",
+    {},
+  );
+  updated = withNode(updated, team, { runs: 0, members: undefined });
+  if (members.some((one) => one.stage === "code" && one.status === "done")) {
+    updated.pullRequest = await openPullRequest(io, task, updated, "draft");
+  }
+  return finish(io, task, stageState(next[0] ?? "review", flow), {
+    outcome: "done",
+    record: updated,
+    report,
+    errors,
+  });
+}
+
+/** A section of the team's run comment: one member's, or the merge agent's. */
+function teamSection(t: Messages, one: TeamOutcome, podTime?: PodTime): string {
+  const heading = one.role === "merge" ? t.teamMergeAgent : t.teamMember(one.stage);
+  const text = [one.summary, one.why].filter((part): part is string => !!part).join("\n\n");
+  const time = podTime ? `\n\n${t.teamPodTime(podTime, duration)}` : "";
+  return `#### ${heading}: ${one.status}\n\n${text === "" ? t.teamNoReport : truncate(text, 4000)}${time}`;
+}
+
+/** Each agent's key outputs, by stage, from `team-open-key`. */
+function parseKeys(text: string): Record<string, Record<string, string>> {
+  if (text === "") return {};
+  try {
+    const value = JSON.parse(text) as unknown;
+    return typeof value === "object" && value !== null
+      ? (value as Record<string, Record<string, string>>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Commits a replayed history on the task branch. When the branch moved since the run's head, as
+ * when a maintainer pushed, replays it on the new head instead, if the new commits change none of
+ * `paths`, as `commitOnBranch` does. Once.
+ */
+async function commitHistoryOnBranch(
+  io: Io,
+  task: TaskContext,
+  commits: readonly ReplayCommit[],
+  paths: readonly string[],
+): Promise<{ ok: true; head: string } | { ok: false; reason: BranchMoved }> {
+  const on = (base: string) =>
+    commits.map((one) => ({
+      ...one,
+      parents: one.parents.map((parent) => (parent === task.baseSha ? base : parent)),
+    }));
+  const options = { branch: task.branch, createBranch: !task.branchExists };
+  try {
+    const created = await io.repo.commitHistory({
+      ...options,
+      baseSha: task.baseSha,
+      commits: on(task.baseSha),
+    });
+    return { ok: true, head: created.at(-1) ?? task.baseSha };
+  } catch (error) {
+    if (options.createBranch) throw error;
+    const head = await movedTo(io, task.branch, task.baseSha, error);
+    const changed = await io.repo.changedPaths(task.baseSha, head);
+    if (changed === undefined) return { ok: false, reason: { kind: "not-compared" } };
+    const ours = new Set(paths);
+    const conflicts = [...new Set(changed.filter((path) => ours.has(path)))].sort();
+    if (conflicts.length > 0) return { ok: false, reason: { kind: "conflict", paths: conflicts } };
+    io.runtime.info(`${task.branch} moved during the run; replaying on its head ${head}.`);
+    try {
+      const created = await io.repo.commitHistory({ ...options, baseSha: head, commits: on(head) });
+      return { ok: true, head: created.at(-1) ?? head };
+    } catch (again) {
+      await movedTo(io, task.branch, head, again);
+      return { ok: false, reason: { kind: "moved-again" } };
+    }
   }
 }

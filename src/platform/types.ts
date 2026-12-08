@@ -61,6 +61,8 @@ export interface Review {
 
 /** A review's comment on a line of the diff. */
 export interface ReviewComment {
+  /** Its own ID, where the platform gives one. */
+  id?: number | undefined;
   /** The review it belongs to, if any. */
   reviewId: number | null;
   path: string;
@@ -92,6 +94,8 @@ export interface TreeFile {
   /** Its git blob SHA: equal SHAs, equal content. */
   sha: string;
   mode: FileMode;
+  /** Its size in bytes, when the platform gives it. */
+  size?: number | undefined;
 }
 
 /** A run of a CI pipeline or workflow on a commit. */
@@ -119,4 +123,10 @@ export interface CiArtifact {
   name: string;
   bytes: number;
   expired: boolean;
+}
+
+/** A check of a commit, as a CI check reads it: a check run's, or a commit status's. */
+export interface CommitCheck {
+  name: string;
+  state: "pending" | "passed" | "failed";
 }

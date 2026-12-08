@@ -57,7 +57,7 @@ Ollama ignores a variable it does not know. So Codeman checks each key and value
 
 ## Parallel requests
 
-Without `num-parallel`, a pod's Ollama serves as many requests at once as the most tasks its profile serves in a run. The rule, with an example, is in [pod engines](pod-engines.md#parallel-requests). An explicit `num-parallel` wins, and more requests wait in Ollama's queue (`max-queue`), without error.
+Without `num-parallel`, a pod's Ollama serves as many requests at once as the most tasks its profile serves in a run. The rule, with an example, is in [pod engines](pod-engines.md#parallel-requests). An explicit `num-parallel` wins, and more requests wait in the gateway's queue, without error ([the queue](../inference/self-hosted.md#the-queue)), so Ollama's own (`max-queue`) stays empty.
 
 ### Families served one request at a time
 
@@ -109,7 +109,7 @@ Without `context-length`, the gateway searches the candidates, from the floor up
 
 The first try is the first of these that applies:
 
-1. The context cached for the same settings and the same model digest ([the cache of fits](pod-engines.md#the-cache-of-fits)).
+1. The context cached for the same settings and the same model digest ([the cache of fits](pod-engines.md#the-cache-of-fits)), less [the margin](pod-engines.md#the-margin) when the GPU's memory bounded it. A context that is not a multiple of 4096 is tried as it is.
 2. The estimate below.
 3. The model's own context, when the estimate cannot be made: for a model with a sliding window, a field missing from `/api/show`, or an unknown GPU memory.
 

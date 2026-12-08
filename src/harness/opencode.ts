@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Fetch } from "../budget.ts";
 import { E2E } from "../e2e.ts";
-import { program } from "../sandbox.ts";
+import { program, TEMP_DIRS } from "../sandbox.ts";
 import type { Harness, HarnessCommand, HarnessOptions } from "./harness.ts";
 
 /** An OpenCode platform package: its npm name and `dist.integrity`. */
@@ -41,6 +41,7 @@ export function openCodeConfig(
   model: string,
   instructions?: string,
   provider?: HarnessOptions["provider"] & { apiKey: string },
+  chat?: HarnessOptions["chat"],
 ): Record<string, unknown> {
   const id = provider ? SELF_HOSTED_PROVIDER : "openrouter";
   const limit = provider?.contextLength
@@ -82,6 +83,20 @@ export function openCodeConfig(
             models: { [model]: {} },
           },
         },
+    // A team's chat: a local server OpenCode starts over stdio, whose tools are named
+    // `<server>_<tool>` (docs/web/opencode/, mcp/catalog.ts and session/tools.ts).
+    ...(chat
+      ? {
+          mcp: {
+            [chat.name]: {
+              type: "local",
+              command: chat.command,
+              enabled: true,
+              timeout: chat.timeoutMs,
+            },
+          },
+        }
+      : {}),
     permission: {
       read: "allow",
       edit: "allow",
@@ -93,9 +108,19 @@ export function openCodeConfig(
       lsp: "allow",
       webfetch: "deny",
       websearch: "deny",
-      external_directory: "deny",
+      // Outside the working tree, only the jail's temporary directories. A tool asks for
+      // `<directory>/*`, and the last matching rule wins (docs/web/opencode/, shell.ts,
+      // external-directory.ts and permission/index.ts).
+      external_directory: {
+        "*": "deny",
+        ...Object.fromEntries(
+          [...TEMP_DIRS, ...(chat?.directories ?? [])].map((dir) => [`${dir}/*`, "allow"]),
+        ),
+      },
       question: "deny",
       doom_loop: "deny",
+      // MCP tools ask by default: nobody is there to answer.
+      ...(chat ? { [`${chat.name}_*`]: "allow" } : {}),
     },
   };
 }
@@ -115,6 +140,8 @@ export async function downloadOpenCode(pkg: OpenCodePackage, fetchFn: Fetch): Pr
 
 export const openCode: Harness = {
   name: "opencode",
+  // A stopped session keeps what it stored (docs/web/opencode/, session.ts and run.ts).
+  resumes: true,
 
   async install(dir: string): Promise<string> {
     const platform = `${process.platform}-${process.arch}`;
@@ -142,8 +169,9 @@ export const openCode: Harness = {
     prompt,
     instructions,
     resume,
+    chat,
   }: HarnessOptions): HarnessCommand {
-    const config = openCodeConfig(model, instructions, provider && { ...provider, apiKey });
+    const config = openCodeConfig(model, instructions, provider && { ...provider, apiKey }, chat);
     return {
       file: executable,
       // `--continue` takes the last session that is not a subagent's.

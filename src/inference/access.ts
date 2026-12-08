@@ -1,8 +1,11 @@
 import type { Server } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Fetch } from "../budget.ts";
+import { E2E } from "../e2e.ts";
 import { Gateway, sha256 } from "../gateway/gateway.ts";
 import { RunpodQueue } from "../gateway/queue.ts";
 import type { GatewayUsage, WorkerSample, Workers } from "../gateway/usage.ts";
+import { gatewaySpend, openRouterSpend, type SpendSource } from "../watch.ts";
 import type { InferenceEngine } from "./engine.ts";
 import { isPodProvider, type ProviderName } from "./providers.ts";
 import { parseHandle, START_MINUTES } from "./selfhosted.ts";
@@ -21,6 +24,8 @@ export interface AgentAccess {
   vision?: boolean | undefined;
   /** Aborted, with the reason, when the run stops before the agent ends: the agent must stop. */
   stopped?: AbortSignal | undefined;
+  /** What the run spent of its limit, as its provider tells it, with the agent's own credential. */
+  spend: SpendSource;
   /** Stops what the agent job started for the run, and reports what it measured. */
   finish(): Promise<GatewayUsage | undefined>;
 }
@@ -45,6 +50,8 @@ export interface AccessInputs {
   /** For tests: how long a request may wait with no worker before the run stops. */
   noWorkerMs?: number;
   log?: (message: string) => void;
+  /** For tests: how the spend is read. */
+  fetch?: Fetch;
 }
 
 /**
@@ -55,7 +62,14 @@ export interface AccessInputs {
  */
 export async function agentAccess(inputs: AccessInputs): Promise<AgentAccess> {
   const done = async () => undefined;
-  if (inputs.provider === "openrouter") return { apiKey: inputs.credential, finish: done };
+  const fetchFn = inputs.fetch ?? E2E?.fetch ?? fetch;
+  if (inputs.provider === "openrouter") {
+    return {
+      apiKey: inputs.credential,
+      spend: openRouterSpend(inputs.credential, fetchFn),
+      finish: done,
+    };
+  }
   if (isPodProvider(inputs.provider)) {
     if (!inputs.baseUrl) throw new Error("The pod's gateway URL is missing.");
     const handle = inputs.handle ? parseHandle(inputs.handle) : undefined;
@@ -64,6 +78,7 @@ export async function agentAccess(inputs: AccessInputs): Promise<AgentAccess> {
       baseUrl: inputs.baseUrl,
       contextLength: inputs.contextLength,
       ...(handle?.mode === "pod" && handle.vision ? { vision: true } : {}),
+      spend: gatewaySpend(inputs.baseUrl, inputs.credential, fetchFn),
       finish: done,
     };
   }
@@ -112,6 +127,8 @@ export async function agentAccess(inputs: AccessInputs): Promise<AgentAccess> {
     baseUrl: `${url}/v1`,
     contextLength: handle.contextLength,
     stopped: stop.signal,
+    // On the loopback: never redirected.
+    spend: gatewaySpend(`${url}/v1`, inputs.credential, inputs.fetch ?? fetch),
     finish: async () => {
       // Time after the last sample counts as billed: the idle timeout after the last request.
       await sampling();

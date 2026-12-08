@@ -1,4 +1,4 @@
-import type { Span } from "../gateway/usage.ts";
+import type { PodTime, Span } from "../gateway/usage.ts";
 import type { Log } from "../runtime/runtime.ts";
 
 /**
@@ -24,6 +24,11 @@ export interface RunRequest {
   limit: number;
   /** How long the run's reservation lasts: a pod's run lease lasts as long. */
   reservationMs: number;
+  /**
+   * A team's agent, by its stage: the task's agents run at once, each with its own run, under the
+   * task's one seat on a pod (decision 35 of the team mode plan). Absent outside teams.
+   */
+  agent?: string | undefined;
 }
 
 export interface OpenedRun {
@@ -52,7 +57,10 @@ export interface PodEvent {
   life?: PodLife | undefined;
 }
 
-/** A pod's life, from its creation to its termination, in milliseconds since the epoch. */
+/**
+ * A pod's life, in milliseconds since the epoch: from its creation, or from when its provider began
+ * billing it when known, to its termination, or to its stop when it stopped on its own before.
+ */
 export interface PodLife {
   /** The pod's document in the registry: the nonce of its admin token. */
   record: string;
@@ -130,6 +138,11 @@ export interface RunUsage {
   pods?: PodEvent[] | undefined;
   /** A Serverless run's billed times, when its gateway reported them. */
   busy?: BusyTime | undefined;
+  /**
+   * A pod run's processing, idle and start costs, which add up to `cost`, and its requests'
+   * processing and waiting times, when its gateway reported them.
+   */
+  podTime?: PodTime | undefined;
 }
 
 /**

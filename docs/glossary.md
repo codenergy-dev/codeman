@@ -20,6 +20,10 @@ What `select` makes a workflow run do for a task: `plan`, `route`, `implement` (
 
 The token that manages a pod's gateway, on `/usage` and the `/admin/` routes: an HMAC of the [GPU account's](#gpu-account) key and the pod's nonce. Only the [key jobs](#key-jobs) can derive it; the pod keeps only its hash. See [the admin token](inference/self-hosted.md#the-admin-token).
 
+### Admission
+
+What serves a node's agent run: the first node of a [leg](#leg) is admitted by `select` with its [batches](#batch); a later node, by its own `start`, with the same rules, alone. A node no seat admits stops the leg. See [admission](tasks/pipeline.md#admission).
+
 ### Agent run
 
 One stage of one task: one agent, run by the harness in the task's `agent` job, with its own task key or run token. See [stages](tasks/stages.md).
@@ -30,7 +34,7 @@ A token of the [GitHub App](#github-app)'s installation, which a job requests wi
 
 ### Attribute condition
 
-The expression on the Workload Identity provider that decides which GitHub OIDC tokens reach the backend: those of the organization's repositories, or of listed ones, from `codeman.yml` on the default branch. It is not a profile condition. See [installation](installation/setup.md#4-set-up-the-backend).
+The expression on the Workload Identity provider that decides which GitHub OIDC tokens reach the backend: those of the organization's repositories, or of listed ones, from `codeman.yml` on the default branch, and from a job of Codeman's own workflows. It is not a profile condition. See [installation](installation/setup.md#4-set-up-the-backend).
 
 ## B
 
@@ -76,9 +80,21 @@ The rules by which `apply` keeps or drops each path the agent changed, stages th
 
 The name the platform interface gives a pull request, so that other platforms can map theirs. On GitHub, it is a pull request. See [platforms](development/platforms.md).
 
+### Claim
+
+A task that a [workflow run](#workflow-run) works on, from its `select` to the end of its [leg](#leg), in Codeman's store: no other run's `select` picks it meanwhile. It records the node due next and what each node of the run decided. It expires after the task's agent job's timeout plus an hour, which each node that works pushes on. See [claims](runs/runs-and-jobs.md#claims).
+
+### Check node
+
+A [node](#node) that calls Codeman's `check.yml`: a `merge`, `ci` or `run` check without an LLM, whose outputs feed the `when` of the nodes after it. It is no stage: legs pass through it. See [checks and hooks](tasks/checks-and-hooks.md#check-nodes).
+
+### Chat
+
+A [team's](#team) MCP server of Codeman's, outside every jail, through which its agents post and read messages. It relays them as untrusted text. See [the chat](tasks/teams.md#the-chat).
+
 ### Codeman's commit
 
-The commit of Codeman that every job checks out and runs: a full SHA on Codeman's `main`, in the `CODEMAN_COMMIT_SHA` variable. It is what a "version of Codeman" means. See [installation](installation/setup.md#5-add-the-workflow-and-settings).
+The commit of Codeman that every job checks out and runs: a full SHA on Codeman's `main`, which the repository's workflow files pin in each `uses:` of Codeman's workflows. It is what a "version of Codeman" means. See [Codeman's commit](runs/runs-and-jobs.md#codemans-commit).
 
 ### Condition
 
@@ -88,6 +104,10 @@ Always qualified: an [attribute condition](#attribute-condition), on the backend
 
 The tokens one request can hold. A pod serves the largest context that fits its GPU, at least 64000 tokens or the model's own when smaller, and the agent is told it. See [Ollama's memory](settings/ollama.md#memory).
 
+### Contract
+
+The front matter of a stage's [instructions](#stage-instructions): its label, whether it is routed, the paths it may change, the statuses it may report and its declared outputs. A file of a built-in stage may only narrow the built-in's. See [the contract](tasks/stage-instructions.md#the-contract).
+
 ### Contract tests
 
 The tests that every [store](#store) must pass ([`src/store/contract.ts`](../src/store/contract.ts)): the store in memory always, and Firestore's emulator when it runs. See [Firestore's emulator](development/guide.md#firestores-emulator).
@@ -95,6 +115,12 @@ The tests that every [store](#store) must pass ([`src/store/contract.ts`](../src
 ### Count
 
 The size of a batch, from 1 to 10, which a profile's `tasks`, `min-tasks` and `max-tasks` conditions test. The counts also decide how many tasks a workflow run takes. See [profiles](settings/profiles.md#conditions).
+
+## D
+
+### Declared output
+
+A typed value a stage's [contract](#contract) declares, which its agent writes in `output.json`'s `outputs`, and which its node records and gives in its `result`. See [declared outputs](tasks/stage-instructions.md#declared-outputs).
 
 ## E
 
@@ -105,6 +131,10 @@ What serves the model on a pod: Ollama or vLLM, chosen with `engine`. A Serverle
 ### Engine block
 
 The `ollama` or `vllm` block of the settings, whose keys tune a pod's [engine](#engine). A layer or profile that names another provider drops it, and one that names another engine drops the other engine's block. See [the block](settings/pod-engines.md#the-block).
+
+### Entry
+
+The triggers that start the pipeline at a [node](#node): `new`, `replan`, `decisions`, `fix` and `changes`, each on exactly one node. See [entries](tasks/pipeline.md#entries).
 
 ### Estimate
 
@@ -128,7 +158,7 @@ The context and parallel requests at which a pod's model and its K/V cache fit w
 
 ### Fixed order
 
-The routed stages in their order, which run without a route when the routing agent's result cannot be used. They start at design when the task was just planned, and at code otherwise, so web never runs. See [when its result cannot be used](tasks/stages.md#when-its-result-cannot-be-used).
+The routed nodes of the route's leg in the pipeline's order, which run without a route when the routing agent's result cannot be used. They start at design when the task was just planned, and at code otherwise, so web never runs. See [when its result cannot be used](tasks/stages.md#when-its-result-cannot-be-used).
 
 ### Flex price
 
@@ -168,19 +198,39 @@ The kinds of host a pod may run on, by preference, with the `hosts` setting: `se
 
 ## I
 
+### Hook
+
+A command of the repository that a stage node runs around its agent, in the agent's jail, as the agent: `before` its first session, or `after` each session, whose failures feed the fix pass. See [hooks](tasks/checks-and-hooks.md#hooks).
+
+### Idle node
+
+A [node](#node) that does not work in a run: it runs only its `start` job, gives `idle` as its status and its recorded result. See [several stages per run](tasks/pipeline.md#several-stages-per-run).
+
+### Idle time
+
+A second of a [pod](#pod) when runs are open on it and it processes no request, as while the agents run tools. It goes evenly to the tasks with a run open, and each task's part evenly to its open runs. See [splitting](inference/pods.md#splitting).
+
+### Integration branch
+
+The branch, in a repository of Codeman's on the runner, into which Codeman merges a [team's](#team) members' commits as they land. Each jail reads it, read-only; `apply` replays its commits on the task branch. See [how a team runs](tasks/teams.md#how-a-team-runs).
+
 ### Inference provider
 
 Where an agent run's model is served, chosen with `provider`: `openrouter`, `runpod-pod`, `runpod-serverless` or `salad-pod`. It is not the Workload Identity provider. See [providers](settings/providers.md).
 
+### Inference time
+
+A second of a [pod](#pod) when it processes requests, from each one's forward to the engine to its end. It goes evenly to those requests, each one's part to its run. See [splitting](inference/pods.md#splitting).
+
 ### Instance
 
-What serves one batch of a profile: a pod on `runpod-pod` or `salad-pod`, or as many open runs as the profile's most tasks on OpenRouter and Serverless. `concurrency` caps how many run at once. See [concurrency](settings/profiles.md#concurrency).
+What serves one batch of a profile: a pod on `runpod-pod` or `salad-pod`, or as many tasks with an open run as the profile's most tasks on OpenRouter and Serverless. `concurrency` caps how many run at once. See [concurrency](settings/profiles.md#concurrency).
 
 ## K
 
 ### Kept time
 
-A second of a shared pod with no run on it, which goes to the tasks that keep the pod then. See [shared pods](inference/pods.md#shared-pods).
+A second of a shared pod with no run open or waiting for its start, which goes to the tasks that keep the pod then. See [shared pods](inference/pods.md#shared-pods).
 
 ### Key encryption secret
 
@@ -202,7 +252,7 @@ One source of settings, in this order: Codeman's defaults, the organization's se
 
 ### Lease
 
-A task's hold in the pod registry: a creation lease on a pod's settings while the task creates the pod (5 minutes), a run lease while its run is open (as long as its budget reservation), or a keep lease after the run (15 minutes). A pod that no unexpired lease holds is terminated. See [pods](inference/pods.md).
+A task's hold in the pod registry: a creation lease on a pod's settings while the task creates the pod (5 minutes), a run lease while its run is open (as long as its budget reservation), or a keep lease after the run (15 minutes). The pool's keep lease, which no task owns, holds a pod handed over to ready tasks until one joins it (15 minutes). A pod that no unexpired lease holds is terminated. See [pods](inference/pods.md#leases).
 
 ### Ledger
 
@@ -212,11 +262,23 @@ The backend's records of agent runs and of what the jobs did, which the budgets 
 
 The ledger's document of one agent run, with its status, limit and cost. Its ID is `{workflow run}-{attempt}-{task}`. See [data layout](backend/data-layout.md).
 
+### Leg
+
+The nodes a trigger starts: its [entry](#entry) node, then the nodes after it in the pipeline, less the routed nodes the route did not choose. A run goes through it, one node after another, until a node stops the flow. See [entries](tasks/pipeline.md#entries).
+
 ## M
 
 ### Maintainer
 
 A user with admin or write permission on the repository; GitHub reports maintain as write. Only maintainers' issues are tasks, and only their comments count. See [commands](tasks/commands.md).
+
+### Member
+
+One of a [team's](#team) stages, run by its own agent, in its own jail, at the same time as the team's other members. See [teams](tasks/teams.md).
+
+### Merge agent
+
+The agent of a [team](#team) that resolves the conflicts between its members' commits, and guides them through the [chat](#chat). Its stage is the built-in `merge`. See [the merge agent](tasks/teams.md#the-merge-agent).
 
 ### Management key
 
@@ -235,6 +297,12 @@ Always qualified, and always a calendar month in UTC. A ledger run counts in the
 
 See [the three budgets](budget/budget.md#the-three-budgets).
 
+## N
+
+### Node
+
+A job of the [pipeline](#pipeline) that calls Codeman's `stage.yml`: one [stage](#stage), named by it. It gives a `status` and a `result`. A [check node](#check-node) calls `check.yml`, and a [team](#team) `team.yml`. See [nodes](tasks/pipeline.md#nodes).
+
 ## O
 
 ### OIDC token
@@ -243,7 +311,7 @@ The token that GitHub gives a job granted `id-token: write`, which proves its re
 
 ### Organization's settings
 
-The settings an organization shares with its repositories, in its `CODEMAN_SETTINGS` variable, which the template passes as `select`'s `settings` input. They are the second layer, and the only one that sets `organization-monthly-budget` and `pool`. See [shared settings](installation/shared-settings.md).
+The settings an organization shares with its repositories, in its `CODEMAN_SETTINGS` variable, which the template passes as `select`'s `settings` input. They are the second layer, and the only one that sets `organization-monthly-budget`, `pool` and `warm-pods`. See [shared settings](installation/shared-settings.md).
 
 ### Orphan pod
 
@@ -259,6 +327,10 @@ How many requests a pod's engine serves at once: Ollama's `num-parallel` or vLLM
 
 The official image of an engine that pods run, pinned by its index digest in `ENGINE_RELEASES`, not the latest release. A new engine release reaches pods only once it is pinned. See [pod images](settings/pod-engines.md#pod-images).
 
+### Pipeline
+
+A repository's `codeman-task.yml`: the workflow that runs one [task](#task), which `codeman.yml` calls once per task `select` picked. Its jobs are [nodes](#node), and any job of the repository's own. `select` reads it from the default branch. See [the pipeline](tasks/pipeline.md).
+
 ### Pod
 
 A GPU container that Codeman creates, from its engine's official image, to serve the pool's tasks with the same pod settings: a pod on Runpod, or a container group of one replica on Salad. It runs on the [hosts](#hosts) its settings allow. Runpod bills every second it exists, Salad every second its container runs. See [pods](inference/pods.md).
@@ -269,7 +341,7 @@ The pool's documents of its pods in the backend: each pod's settings, capacity, 
 
 ### Pod settings
 
-The hash of what a pod serves: its model, GPU type, image and `pod-reuse`, its `hosts` and `priority` when not the provider's defaults, its engine's settings with their derived values, and what its [bootstrap](#bootstrap) downloads. Tasks share a pod only when their pod settings are the same. See [pods](inference/pods.md).
+The hash of what a pod serves: its model, GPU type, image and `pod-reuse`, its `hosts`, `priority` and `fit-margin` when not the provider's defaults, its engine's settings with their derived values, and what its [bootstrap](#bootstrap) downloads. Tasks share a pod only when their pod settings are the same. See [pods](inference/pods.md).
 
 ### Pool
 
@@ -285,7 +357,7 @@ An entry of `profiles`: a name, profile conditions, and the provider, model and 
 
 ### Profile condition
 
-A profile's `stages`, `tasks`, `min-tasks` or `max-tasks`, which decide when it applies. It is not an attribute condition. See [conditions](settings/profiles.md#conditions).
+A profile's `stages`, `tasks`, `min-tasks`, `max-tasks`, `min-stages` or `max-stages`, which decide when it applies. It is not an attribute condition. See [conditions](settings/profiles.md#conditions).
 
 ### Provider
 
@@ -293,7 +365,7 @@ Always qualified: an [inference provider](#inference-provider), in the settings,
 
 ### Provider settings
 
-The settings that only some [inference providers](#inference-provider) take: `engine`, `gpu`, `endpoint`, `pod-reuse`, `hosts` and `priority`, and the [engine blocks](#engine-block). A layer or profile that names another provider keeps none of the inherited ones. See [provider settings across layers](settings/provider-settings-across-layers.md).
+The settings that only some [inference providers](#inference-provider) take: `engine`, `gpu`, `endpoint`, `pod-reuse`, `hosts`, `priority` and `fit-margin`, and the [engine blocks](#engine-block). A layer or profile that names another provider keeps none of the inherited ones. See [provider settings across layers](settings/provider-settings-across-layers.md).
 
 ## R
 
@@ -305,13 +377,17 @@ What `open-key` checks of the releases a pod would run, before any pod: their ag
 
 Always qualified. A budget reservation is a run's limit, which `open-key` writes in the ledger before it opens the run ([budget](budget/budget.md)); a batch reservation is a task that another repository's batch reserved for this repository's next run ([reservations](runs/batches.md#reservations)).
 
+### Resume point
+
+The [node](#node) a task resumes at in a run: a trigger's [entry](#entry), or where its record says it stopped. See [the resume point](tasks/pipeline.md#the-resume-point).
+
 ### Review round
 
-One `changes` from review. The `max-runs`th round in a row blocks the task. The count starts over when review passes, and in the runs that carry out a `fix` or `continue` request. See [runs in a row and review rounds](tasks/stages.md#runs-in-a-row-and-review-rounds).
+One `changes` from review, which counts as one of review's [runs in a row](#runs-in-a-row). See [runs in a row](tasks/stages.md#runs-in-a-row).
 
 ### Routed stage
 
-A stage that the routing stage may choose: web, design, code, test, or review, which always runs last. See [routing](tasks/stages.md#routing).
+A stage that the routing stage may choose: web, design, code, test, review, which always runs last, or a stage of the repository's own whose [contract](#contract) says `routed: true`. See [routing](tasks/stages.md#routing).
 
 ### Run
 
@@ -331,7 +407,7 @@ The most tasks a [workflow run](#workflow-run) takes: the largest `tasks` or `ma
 
 ### Runs in a row
 
-The runs of the same routed stage that end unfinished, `partial` or out of time, one after another. The `max-runs`th blocks the task. The count starts over when another stage runs, or when a `fix` or `continue` request resumes the task. See [runs in a row and review rounds](tasks/stages.md#runs-in-a-row-and-review-rounds).
+A node's runs that did not finish it, one count per node: `partial` or out of time, and review's `changes`. The `max-runs`th blocks the task. A node's count starts over when it finishes, and every node's when a `fix` or `continue` request resumes the task. See [runs in a row](tasks/stages.md#runs-in-a-row).
 
 ## S
 
@@ -345,7 +421,7 @@ How the agent job isolates the agent: it runs as the `codeman-agent` user, witho
 
 ### Seat
 
-A task's position on a pod, given when the task first joins it and kept for the pod's life. The gateway names the task's runs by it. See [shared pods](inference/pods.md#shared-pods).
+A task's position on a pod, given when the task first joins it and kept for the pod's life. The gateway names the task's runs by it. A [team's](#team) agents share their task's seat, each with its own run. See [shared pods](inference/pods.md#shared-pods).
 
 ### Secure Cloud
 
@@ -373,11 +449,19 @@ The hash of what serves a task at a [count](#count): the profile, provider, mode
 
 ### Stage
 
-One of the seven steps of a task that an agent runs: `plan`, `route`, `web`, `design`, `code`, `test` and `review`. Every agent run is a stage; recording answers and accepting workflows are not. See [stages](tasks/stages.md).
+A step of a task that an agent runs: one of Codeman's seven, `plan`, `route`, `web`, `design`, `code`, `test` and `review`; one Codeman publishes for a pipeline to place, such as `resolve-conflicts`, `docs` or `preview`; or one of the repository's own, named in its pipeline. Each is one [node](#node) of the pipeline, and has [instructions](#stage-instructions). Every agent run is a stage; recording answers and accepting workflows are not. See [stages](tasks/stages.md).
+
+### Stage instructions
+
+A stage's Markdown file: its body tells the agent the stage's work, and its front matter is its [contract](#contract). Codeman's built-ins are in `stages/`; a repository overrides, extends or adds stages in `.codeman/stages/`, or with a node's `instructions`. See [stage instructions](tasks/stage-instructions.md).
 
 ### Staged workflow
 
 A workflow file that the agent wrote under `.github/workflows/`, which `apply` commits under `.codeman/workflows/` instead. It reaches `.github/workflows/` only when a maintainer accepts it with `/codeman accept-workflows`. See [on-demand workflows](runs/changes.md#on-demand-workflows).
+
+### Start time
+
+The seconds from a [pod's](#pod) creation, or from when Salad began billing it, to its first run's start on the [gateway](#gateway): the model's download and load. They go evenly to the runs that waited for the pod. See [splitting](inference/pods.md#splitting).
 
 ### Status comment
 
@@ -403,15 +487,19 @@ The OpenRouter key of one agent run, limited to what remains of the task's budge
 
 ### Task record
 
-The task's state beyond its labels, such as its branch, decisions, answers and spend, kept in a hidden block of the status comment. See [comments](tasks/comments.md#status-and-run-comments).
+The task's state beyond its labels, such as its branch, decisions, answers and spend, and each node's status, outputs and runs, kept in a hidden block of the status comment. See [comments](tasks/comments.md#status-and-run-comments).
 
 ### Task's commands
 
 The `/codeman set` commands of a [task](#task), in its issue's description and comments: the sixth [layer](#layer). They set only `model`, `task-budget`, `max-runs`, `language` and `gpu`, and the last one for a setting wins. See [layers](settings/reference.md#layers).
 
+### Team
+
+A [node](#node) that calls Codeman's `team.yml`: several stages at once, its [members](#member), each by its own agent, with a [merge agent](#merge-agent) and a [chat](#chat). It is named by its `team` input. See [teams](tasks/teams.md).
+
 ### Template version
 
-The version of the workflow templates a repository copied, which every Codeman step passes as `template-version`. A Codeman commit that expects another version fails at its first job. See [template version](development/guide.md#template-version).
+The version of the workflow templates a repository copied, which they pass to Codeman's workflows, and those to every Codeman step, as `template-version`. A Codeman commit that expects another version fails at its first job. See [template version](development/guide.md#template-version).
 
 ### Top level
 
@@ -431,9 +519,17 @@ Always qualified: [Codeman's commit](#codemans-commit), the [template version](#
 
 ## W
 
+### Waiting time
+
+How long a request waits in a pod's [gateway](#gateway) for one of the engine's [parallel requests](#parallel-requests) to free up. It costs nothing, and the run comment reports it. See [the queue](inference/self-hosted.md#the-queue).
+
+### When
+
+A node's input that GitHub evaluates before the node starts. When it is false, the node is idle in the run; a node due next is skipped, and the next node of its leg becomes due. See [`when`](tasks/checks-and-hooks.md#when).
+
 ### Workflow run
 
-One run of the `codeman.yml` workflow: `select`, then the jobs of each task it picked, at once, then `next-run`. A repository has one active at a time, with as many tasks as the profiles' counts allow. See [runs](runs/runs-and-jobs.md#runs).
+One run of the `codeman.yml` workflow: `select`, then each task it picked through its pipeline, at once, each ending with its own `next-run`. A repository may have several active at once, one `select` at a time, and at most as many tasks as the profiles' counts allow, which [claims](#claim) keep apart. See [runs](runs/runs-and-jobs.md#runs).
 
 ### Workload Identity pool
 

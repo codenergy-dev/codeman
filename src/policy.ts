@@ -3,8 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Change } from "./collect.ts";
+import type { ChangeScope } from "./instructions.ts";
 import type { Parsed } from "./output.ts";
 import type { WorkflowConventions } from "./platform/conventions.ts";
+import { stageChanges } from "./preview.ts";
 import { isManifest } from "./validate.ts";
 import { isWebPath } from "./webdocs.ts";
 
@@ -62,6 +64,8 @@ const PROBES = [
 export type DropReason =
   | { kind: "invalid-path" }
   | { kind: "codeman-settings" }
+  /** The repository's setup action, which the agent job runs outside the sandbox. */
+  | { kind: "setup-action" }
   | { kind: "protected" }
   | { kind: "not-a-file" }
   | { kind: "too-large"; max: number }
@@ -70,6 +74,10 @@ export type DropReason =
   | { kind: "web-stage-only" }
   /** Only the web stage changes `docs/web/`. */
   | { kind: "web-docs" }
+  /** The stage's instructions, or its node, allow only some paths. */
+  | { kind: "stage-only"; stage: string }
+  /** The stage's changes are discarded, as its instructions say. */
+  | { kind: "stage-changes-nothing"; stage: string }
   /** A page or tool in `docs/web/` whose front matter or name is invalid. */
   | { kind: "invalid-web-page"; problem: string };
 
@@ -80,6 +88,33 @@ function hardRule(path: string): DropReason | undefined {
     return { kind: "invalid-path" };
   }
   if (path === IGNORE_FILE || segments[0] === ".codeman") return { kind: "codeman-settings" };
+  return undefined;
+}
+
+/**
+ * The repository's setup action (a node's `setup` input, in `stage.yml`), checked: a path of the repository,
+ * without a trailing slash; undefined when there is none. The agent job runs it outside the
+ * sandbox, so a value that could reach outside the repository is refused.
+ */
+export function setupActionPath(value: string): string | undefined {
+  const path = value.trim().replace(/\/+$/, "");
+  if (path === "") return undefined;
+  const segments = path.split("/");
+  if (
+    !/^[A-Za-z0-9._/-]+$/.test(path) ||
+    segments.some((part) => ["", ".", "..", ".git"].includes(part)) ||
+    segments[0] === ".codeman"
+  ) {
+    throw new Error(
+      `The setup action's path "${path}" must be a folder of the repository, such as .github/actions/codeman-setup: letters, digits, ".", "_", "-" and "/", outside .codeman/.`,
+    );
+  }
+  return path;
+}
+
+/** The setup action is the maintainers' alone: the agent never changes it, nor its folder. */
+function setupRule(path: string, setup: string | undefined): DropReason | undefined {
+  if (setup && (path === setup || path.startsWith(`${setup}/`))) return { kind: "setup-action" };
   return undefined;
 }
 
@@ -168,6 +203,65 @@ export interface Policy {
    * plan; `never` for the other stages, which read it as data.
    */
   webDocs?: "only" | "never" | undefined;
+  /** The repository's setup action, whose folder no change reaches, whatever the rules say. */
+  setupAction?: string | undefined;
+  /**
+   * What the stage's contract lets it change, besides the plan: every layer's `.gitignore`
+   * patterns must match a path (docs/runs/changes.md). Undefined allows what the rules allow.
+   */
+  only?: { stage: string; layers: string[][] } | undefined;
+  /** The stage's changes are all discarded, as its contract says. */
+  nothing?: { stage: string } | undefined;
+  /** The most bytes the kept files may hold together, the plan aside: the contract's `max-bytes`. */
+  maxBytes?: { stage: string; bytes: number } | undefined;
+}
+
+/**
+ * apply's rules for the changes of a stage's run: its contract's `changes`, narrowed to the task's
+ * folder for the preview stage, and its `max-bytes`.
+ */
+export function stagePolicy(
+  task: {
+    ignore: string | null;
+    planPath: string;
+    settings: { "max-files": number; "max-file-bytes": number };
+    setupAction?: string | undefined;
+  },
+  stage: string,
+  workflows: WorkflowConventions,
+  scope: ChangeScope = { kind: "all" },
+  maxBytes?: number | undefined,
+): Policy {
+  const changes = stageChanges(stage, scope, task.planPath);
+  return {
+    ignore: task.ignore,
+    workflows,
+    maxFiles: task.settings["max-files"],
+    maxFileBytes: task.settings["max-file-bytes"],
+    planPath: task.planPath,
+    webDocs: stage === "web" ? "only" : "never",
+    setupAction: task.setupAction,
+    ...(changes.kind === "only" ? { only: { stage, layers: changes.layers } } : {}),
+    ...(changes.kind === "none" ? { nothing: { stage } } : {}),
+    ...(maxBytes !== undefined ? { maxBytes: { stage, bytes: maxBytes } } : {}),
+  };
+}
+
+/**
+ * The changed paths the stage's contract does not allow: those some layer of its patterns does
+ * not match. The plan is always allowed, for its progress notes.
+ */
+function outsideStage(policy: Policy, changes: readonly Change[]): Set<string> {
+  const outside = new Set<string>();
+  if (!policy.only) return outside;
+  const paths = changes
+    .map((change) => change.path)
+    .filter((path) => path !== policy.planPath && hardRule(path) === undefined);
+  for (const layer of policy.only.layers) {
+    const allowed = ignoredPaths(`${layer.join("\n")}\n`, paths);
+    for (const path of paths) if (!allowed.has(path)) outside.add(path);
+  }
+  return outside;
 }
 
 export interface CheckedChanges {
@@ -189,8 +283,18 @@ export function checkChanges(manifest: unknown, policy: Policy): Parsed<CheckedC
   if (!isManifest(manifest)) return { ok: false, error: "The agent's manifest is malformed." };
   const dropped: CheckedChanges["dropped"] = [];
   const candidates: Change[] = [];
+  const outside = outsideStage(policy, manifest.changes);
   for (const change of manifest.changes) {
-    const reason = hardRule(change.path) ?? webRule(change.path, policy);
+    const reason =
+      hardRule(change.path) ??
+      setupRule(change.path, policy.setupAction) ??
+      webRule(change.path, policy) ??
+      (policy.nothing
+        ? { kind: "stage-changes-nothing" as const, stage: policy.nothing.stage }
+        : undefined) ??
+      (outside.has(change.path) && policy.only
+        ? { kind: "stage-only" as const, stage: policy.only.stage }
+        : undefined);
     if (reason) dropped.push({ path: change.path, reason });
     else candidates.push(change);
   }
@@ -223,6 +327,17 @@ export function checkChanges(manifest: unknown, policy: Policy): Parsed<CheckedC
       ok: false,
       error: `The agent changed ${count} files; the limit is ${policy.maxFiles} per run (\`max-files\`).`,
     };
+  }
+  if (policy.maxBytes) {
+    const bytes = [...accepted, ...staged]
+      .filter((change) => change.status !== "deleted" && change.path !== policy.planPath)
+      .reduce((sum, change) => sum + (change.size ?? 0), 0);
+    if (bytes > policy.maxBytes.bytes) {
+      return {
+        ok: false,
+        error: `The agent's files hold ${bytes} bytes together; the ${policy.maxBytes.stage} stage commits at most ${policy.maxBytes.bytes} per run (\`max-bytes\`). Make them smaller, or remove some.`,
+      };
+    }
   }
   return { ok: true, value: { accepted, staged, dropped } };
 }

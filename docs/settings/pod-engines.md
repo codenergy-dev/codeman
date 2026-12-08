@@ -32,7 +32,7 @@ ollama:
 ```
 
 - **Where.** The block goes at the top level or in a [profile](profiles.md), on indented lines.
-- **No braces.** `ollama: { num-parallel: 4 }` is outside the settings' YAML subset. Its error says: "the value of `ollama` is in braces, which the settings do not read: write each `name: value` on its own line, indented under `ollama:`."
+- **No braces.** `ollama: { num-parallel: 4 }` is outside the settings' YAML subset. Its error says: "the value of `ollama` is in braces, which Codeman does not read: write each `name: value` on its own line, indented under `ollama:`."
 - **A block, not a value.** `ollama: 4` stops the run: "`ollama` must be a block of Ollama's settings, one `name: value` per line, indented under it, such as `num-parallel: 4`." The `vllm` block has the same message, with `tool-call-parser: qwen3_xml` as its example.
 - **Layers.** Each key is inherited like a provider setting: a [layer](../glossary.md#layer) or profile on the same provider and engine keeps the keys it inherits, and replaces those it sets. So an organization's `num-parallel` and a profile's `context-length` both apply.
 - **Another provider or engine.** A layer or profile that names another provider drops the block. One that names another engine drops the other engine's block ([provider settings across layers](provider-settings-across-layers.md)).
@@ -69,7 +69,7 @@ flowchart TD
 - **An explicit value wins** over the derived one.
 - **Both are pod settings.** The derived value is part of the pod settings like an explicit one, so a profile of 4 tasks and one of 3 never share a pod.
 - **They are the pod's capacity.** A pod takes a task only while it has room for its requests ([capacity](../glossary.md#capacity), [shared pods](../inference/pods.md#shared-pods)).
-- **More requests wait.** Requests beyond them, such as those of another repository's tasks on the same pod, wait in the engine's queue, without error.
+- **More requests wait.** Requests beyond them, such as those of another repository's tasks on the same pod, wait in the gateway's queue, without error, and cost nothing while they wait ([the queue](../inference/self-hosted.md#the-queue)).
 - **Older Ollama images derive nothing.** The images that cannot apply Ollama settings get no derived `num-parallel` ([Ollama's pod images](ollama.md#pod-images)).
 
 **Example.** A repository has four pod profiles:
@@ -187,12 +187,29 @@ The [cache of fits](../glossary.md#cache-of-fits) keeps, in the [backend](../bac
 | --- | --- | --- |
 | Key | The image, the model, the GPU type, and the Ollama variables but `OLLAMA_CONTEXT_LENGTH`, the derived `num-parallel` included | The image, the model, the GPU type, the engine, and the vLLM settings but `max-model-len`, the derived `max-num-seqs` included |
 | Read | By the task that creates a pod, without `context-length` | By the task that creates a pod, without `max-model-len` |
-| Given to the pod | `CODEMAN_FIT`, with the model's digest | `CODEMAN_FIT` |
+| Given to the pod | `CODEMAN_FIT`, less [the margin](#the-margin), with the model's digest | `CODEMAN_FIT`, less the margin |
 | Used | Only for the same model digest, and checked like any other try | As vLLM's first start, without auto-fit |
-| Written | By the same task, after a search | By the same task, after a search |
+| Written | By the same task, after a search, with the model's own context | By the same task, after a search, with the model's own context: from vLLM's auto-fit, or kept from the record when the search started from it |
 | Replaced | When the cached context no longer fits: the pod searches again, and the task records the new one | The same |
 
 When the cache cannot be read, `open-key` warns, and the pod searches for its context itself. When it cannot be written, `open-key` warns, and the next pod searches again.
+
+### The margin
+
+Hosts of the same GPU type can leave different amounts of free memory: Salad's hosts run Windows with WSL2, which reserves a part of the GPU's memory that varies. A cached context found on one host may then fall just short on another, which costs a restart. So a pod starts a little below a cached context that the GPU's memory bounded.
+
+| Cached context | The pod starts with |
+| --- | --- |
+| Below the model's own, or without the model's own recorded | ⌊cached × (100 − `fit-margin`) ÷ 100 ÷ 1024⌋ × 1024, at least the floor of 64000, at most the cached context |
+| The model's own | The cached context: memory did not bound it |
+
+- **`fit-margin`** is a whole percentage, 10 by default, from 1 to 50; `0` turns the margin off. It is a setting of `runpod-pod` and `salad-pod`, at the top level or in a profile ([providers](providers.md)). Pods whose margins differ do not share a pod: a margin other than 10 is part of the [pod settings](../glossary.md#pod-settings).
+- **`open-key` applies it** to the context it gives the pod in `CODEMAN_FIT`, and logs it, such as "The cache of fits gives these settings a context of 131200 tokens; with the margin of 10% (`fit-margin`), the pod starts with 117760."
+- **The engines take it as any cached context.** Ollama tries it first, then searches the multiples of 4096 below it when it does not fit ([Ollama](ollama.md#the-computed-context)); vLLM starts with it, and restarts with a smaller one when its cache holds too few requests ([vLLM](vllm.md#without-max-model-len)).
+- **The cache keeps what the search found.** A pod that serves the reduced context writes nothing, so the next pod starts again from the same record. Only a pod whose reduced context still falls short searches, and records what it found.
+- **A fresh search has no margin.** It measures the host it runs on.
+
+**Example**, from Salad's vLLM pods on 2026-11-26: a search found 131200 tokens, whose K/V cache held 1.01 requests. Another host of the same GPU class held 0.998 requests of it, and restarted vLLM. With the margin, the next pod starts with 117760 tokens, about 10% fewer, and serves at once.
 
 ## From settings to the pod
 
@@ -229,7 +246,7 @@ sequenceDiagram
    | `CODEMAN_OLLAMA` | The Ollama variables as JSON, the derived `num-parallel` included; only when there are some | `{"OLLAMA_NUM_PARALLEL":"4"}` |
    | `CODEMAN_VLLM` | The vLLM settings as JSON, by key, the derived `max-num-seqs` included | `{"max-num-seqs":"4","tool-call-parser":"qwen3_xml"}` |
    | `CODEMAN_GPU_MEMORY_GB` | The GPU type's memory, from Runpod's catalog or the Salad class's name; Ollama pods only | `96` |
-   | `CODEMAN_FIT` | The cached context, from the cache of fits | `{"contextLength":131072}` |
+   | `CODEMAN_FIT` | The cached context, from the cache of fits, less [the margin](#the-margin) | `{"contextLength":117760}` |
 
 4. **The gateway checks them again**, against the same list of keys. A pod terminates itself, saying why, when it cannot read them, or when its `CODEMAN_ENGINE` names an engine the gateway does not serve. The environment, not the image, names the engine: an image without the engine's command (`ollama` or `vllm`) on its `PATH` fails the pod's start, saying so.
 5. **The gateway starts the engine** on the pod's loopback with the settings, and Codeman's own settings on top. It logs the settings, such as "Ollama settings: OLLAMA_NUM_PARALLEL=4." or "vLLM settings: max-num-seqs=4, tool-call-parser=qwen3_xml."

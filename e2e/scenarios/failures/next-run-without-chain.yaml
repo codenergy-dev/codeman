@@ -1,11 +1,11 @@
-# next-run starts another run only when the run has a `codeman-chain-` artifact, which only an
-# apply that succeeded uploads (docs/runs/runs-and-jobs.md, "What each job does" and "The next
-# run"). Here the plan's agent runs, its key closes and its cost is recorded, but apply fails: the
-# run has no chain artifact, so next-run, which runs whatever the task's jobs did, lists the run's
-# artifacts, logs "No task moved", and starts no run. The task keeps `codeman:planning`, with no
-# run comment. A later run picks it up and plans it again.
-name: next-run starts no run when apply failed and left no chain artifact
-tags: [failures, openrouter]
+# A task's next-run starts another run only when its apply says the task moved, which only an
+# apply that succeeded says (docs/runs/runs-and-jobs.md, "What each job does" and "The next
+# run"). Here the plan's agent runs, its key closes and its cost is recorded, but apply fails:
+# release-pod, which runs whatever the task's jobs did, ends the task's claim, and next-run is
+# skipped, so no run starts. The task keeps `codeman:planning`, with no run comment. A later run
+# picks it up, since no claim holds it, and plans it again.
+name: next-run starts no run when apply failed, and release-pod still ends the claim
+tags: [failures, openrouter, claims]
 runner: simulator
 world:
   organizations:
@@ -43,19 +43,19 @@ actions:
       store:
         # The agent ran, and close-key recorded its spend.
         - { collection: organizations/acme/runs, where: { status: closed, stage: plan }, count: 1 }
+        # release-pod ended the run's claim on the task.
+        - { collection: organizations/acme/claims, count: 0 }
       fakes:
         github:
-          # next-run listed the run's artifacts, found no chain, and dispatched nothing.
+          # next-run was skipped: it asked GitHub nothing, and dispatched nothing.
           requests:
             where:
-              method: GET
-              path: { contains: [/api/v3/repos/acme/app/actions/runs/, /artifacts] }
-              headers: { user-agent: { contains: GitHub CLI } }
-            count: 1
+              path: { contains: /actions/concurrency_groups/codeman-select }
+            count: 0
           dispatches: { count: 0 }
           runs: { where: { event: workflow_dispatch }, count: 0 }
   # A later run, here a manual one, picks the task up: it plans it again, and each run that moved
-  # it starts the next, to the end.
+  # it starts the next, to the end: the plan's run, then one run through route, code and review.
   - run: { event: workflow_dispatch }
   - expect:
       issue: i1
@@ -65,5 +65,5 @@ actions:
         - { collection: organizations/acme/runs, where: { status: closed, stage: plan }, count: 2 }
       fakes:
         github:
-          dispatches: { count: { at-least: 3 } }
+          dispatches: { count: { at-least: 2 } }
       violations: none

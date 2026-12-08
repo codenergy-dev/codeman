@@ -10,11 +10,11 @@ Severity is the harm when the risk happens, with the templates as they are.
 | --- | --- | --- | --- | --- | --- |
 | [1](#1-code-the-agent-wrote-runs-with-the-repositorys-secrets) | Code the agent wrote runs in CI with the repository's secrets | Public and private | High | The secrets that workflows on `codeman/*` expose | Secrets in an Environment with required reviewers; reviewed pull requests |
 | [2](#2-prompt-injection-through-what-the-agent-reads) | Prompt injection | Public and private; more on public | High | The pull request's review; the budgets | Issues in your own words; review |
-| [3](#3-steps-added-to-the-agent-job-run-outside-the-sandbox) | Steps added to the `agent` job | Repositories that add steps there | High | What the job holds | Only steps that install tools, pinned |
+| [3](#3-jobs-of-the-repositorys-own-run-outside-the-sandbox) | The repository's setup action, and jobs of its own in the pipeline | Repositories that name a setup action, or add jobs to their pipeline | High | What the job holds, or is given | A setup action that installs tools only, pinned; none of Codeman's secrets for your jobs |
 | [4](#4-the-agent-can-send-its-task-key-out) | The task key or run token sent out | Public and private | Medium | What remains of the task's budget, until the run ends | Low budgets |
 | [5](#5-results-of-accepted-workflows-reach-the-agent) | Accepted workflows' results reach the agent | Repositories that accept workflows | Medium | What the workflow writes to its logs and artifacts | Read the workflow before accepting it |
 | [6](#6-the-agents-output-and-the-repositorys-code-leave-the-repository) | Output and code leave the repository | Logs: public; model provider: both | Medium | What the repository holds | A provider whose data policy you accept |
-| [7](#7-codemans-own-code-and-dependencies) | Codeman's own code and dependencies | Public and private | Medium | The check against Codeman's `main`; pinning | The organization's variable; the audit log |
+| [7](#7-codemans-own-code-and-dependencies) | Codeman's own code and dependencies | Public and private | Medium | The check against Codeman's `main`; pinning | A full SHA, checked before pinning; reviewed changes to the workflow files |
 | [8](#8-a-pool-shares-one-app-key) | A pool shares one App key | Pools of organizations | High, for a pool | The pool's members and their installations | Pool only organizations you trust as your own |
 
 ## 1. Code the agent wrote runs with the repository's secrets
@@ -55,13 +55,15 @@ The agent follows text it reads. Delimiters and instructions to treat text as da
 ### What reaches the agent
 
 - Codeman gives it only the title and body of issues opened by [maintainers](../glossary.md#maintainer), and only comments and reviews by maintainers. See [untrusted input](#untrusted-input).
-- The agent still reads other text: third-party text that a maintainer quotes, the repository's files, the dependencies it installs, and the results of workflows.
+- The agent still reads other text: third-party text that a maintainer quotes, files maintainers attach or link in releases ([attachments](../tasks/attachments.md)), the repository's files, the dependencies it installs, and the results of workflows.
+- In a [team](../tasks/teams.md), each agent also reads the others' chat messages and the integration branch. A manipulated member can mislead the others through them, as through any file it commits.
 
 ### What a manipulated agent can do
 
 - Write malicious code ([risk 1](#1-code-the-agent-wrote-runs-with-the-repositorys-secrets)).
 - Send its key, and what it reads, over the network ([risk 4](#4-the-agent-can-send-its-task-key-out)).
 - Write a misleading report.
+- As the merge agent, resolve a conflict against one member's work. Its resolution goes through the merge stage's change policy, and review sees every commit.
 - As the routing agent, leave out the [routed stages](../glossary.md#routed-stage) before review. It can never leave out review, which always runs and decides whether the task is done.
 
 ### Third-party pages
@@ -70,40 +72,51 @@ The web [stage](../glossary.md#stage) brings third-party pages into the reposito
 
 ### How to protect (risk 2)
 
-- Open issues in your own words. Do not paste a third party's text as the task.
+- Open issues in your own words. Do not paste a third party's text as the task, nor attach files you have not looked at.
 - Review the pull request, as in [risk 1](#1-code-the-agent-wrote-runs-with-the-repositorys-secrets).
 - There is no network restriction yet: [roadmap](overview.md#roadmap) item 1.
 
-## 3. Steps added to the agent job run outside the sandbox
+<a id="3-steps-added-to-the-agent-job-run-outside-the-sandbox"></a>
 
-*Public and private repositories.*
+## 3. Jobs of the repository's own run outside the sandbox
 
-Only Codeman's step runs the agent as the unprivileged `codeman-agent` user, in the [sandbox](../glossary.md#sandbox). Any other step in the `agent` job runs as the runner's user, which has `sudo`.
+*Repositories that name a [setup action](../runs/agent.md#the-repositorys-setup-action), or add jobs to their pipeline.*
 
-The agent itself cannot run code as the runner's user, through Codeman's step or through the steps after it. Those include the post steps of `actions/checkout`, which run `git` from the job's `PATH`. Codeman runs its programs from root's directories ([before the agent runs](../runs/agent.md#before-the-agent-runs)), and the agent runs in a jail where every mount but its home and temporary directories is read-only ([the jail](../runs/agent.md#the-jail)). This does not depend on which directories the image and the setup actions put on the `PATH`.
+The `agent` job is Codeman's, in its `stage.yml`. Only Codeman's step runs the agent, as the unprivileged `codeman-agent` user, in the [sandbox](../glossary.md#sandbox). The job's other steps are Codeman's checkouts, its commit check, its check of the runner, its artifact download and, when the pipeline names one, the repository's setup action.
 
-The job checks out the [task branch](../glossary.md#task-branch). So a step that runs repository code (`npm ci`, `make`, a test script) runs code the agent wrote. A setup action is such a step too: third-party code that runs as the runner's user, with the same reach.
+The agent itself cannot run code as the runner's user, through Codeman's step or through the steps after it. Those include the post steps of `actions/checkout`, which run `git` from the job's `PATH`. Codeman runs its programs from root's directories ([before the agent runs](../runs/agent.md#before-the-agent-runs)), and the agent runs in a jail where every mount but its home and temporary directories is read-only ([the jail](../runs/agent.md#the-jail)). This does not depend on which directories the image puts on the `PATH`.
 
-### What an added step can read
+The [pipeline](../glossary.md#pipeline), `codeman-task.yml`, is the repository's own. A maintainer may add jobs to it, and Codeman does not check them: they run as the runner's user, with what the pipeline gives them.
 
-It can read the job's secrets from the runner's memory, among them:
+### What the setup action can reach
+
+It runs in the `agent` job as the runner's user, which has `sudo`, before the jail. Codeman checks it out from the run's commit of the default branch, never from the task branch, and drops the agent's changes to its folder. So the agent cannot change what it runs. But what it runs is the repository's: an action it calls, or a script that runs the repository's code (`npm ci`, `make`, a test script), which may be code the agent wrote on an earlier task branch that a maintainer merged.
+
+It can read the job's secrets from the runner's memory:
 
 - the key encryption secret, with which it can also decrypt the task keys in the run logs;
-- the run's [task key](../glossary.md#task-key), which reaches the job encrypted with that secret, and which Codeman's step decrypts and holds;
 - the Serverless key (`CODEMAN_RUNPOD_SERVERLESS_KEY`);
-- the job's `GITHUB_TOKEN`.
+- the job's `GITHUB_TOKEN`, which reads the repository, its runs, issues and pull requests.
 
-### What an added step can change
+It can also leave things on the runner for the steps after it, as any step can: a program on the `PATH` that Codeman never uses, but the agent may.
 
-Such a step can also change the job's outputs, among them a Serverless [gateway](../glossary.md#gateway)'s usage, which `close-key` trusts. It can make its run count nothing, or claim times its run did not use the endpoint's worker. Those lower the costs of the organization's runs that used the worker then, and its own run counts that time instead. So the runs' total in the budgets does not drop ([Serverless](../inference/serverless.md)).
+### What a job of your own can reach
+
+- **Codeman's secrets.** `codeman.yml` passes the pipeline every secret with `secrets: inherit`, so a job of the pipeline that references one gets it: the App's private key, the providers' keys, the key encryption secret.
+- **Its token's permissions**, up to what `codeman.yml` grants the pipeline: `actions: write` among them. An `id-token: write` gets it no access to the backend: the [attribute condition](../glossary.md#attribute-condition) admits only Codeman's own workflows.
+- **The agent's code.** A job that checks out the [task branch](../glossary.md#task-branch) and runs its code (`npm ci`, `make`, a test script) runs code the agent wrote, with whatever the job holds. A third-party action is code too, with the same reach.
+
+### Hooks and run checks
+
+A stage node's `before` and `after` hooks, and a `run` check's command, are the repository's code too, but Codeman runs them only in the agent's jail, as `codeman-agent`, with the agent's environment ([hooks](../tasks/checks-and-hooks.md#hooks)). They reach what the agent reaches: its working copy, the network, the run's model credential when they run in the agent job, and nothing of the job's secrets. A `run` check's job holds no secret and no OIDC token. Their output is quoted as untrusted wherever it goes, so it is one more path for [prompt injection](#2-prompt-injection-through-what-the-agent-reads): write hooks whose output you trust as much as the code they run.
 
 ### How to protect (risk 3)
 
-- In the `agent` job (in `codeman-task.yml`), add only steps that install tools, such as `actions/setup-node`.
-- Pin each action to a full commit SHA.
-- Turn off an action's options that install the project's dependencies, which run repository code.
-- Leave installing dependencies and running scripts to the agent, inside the sandbox.
-- Run the `agent` job on a GitHub-hosted runner: a new VM per job drops the agent's user, its home and anything a step left behind.
+- Make the setup action install tools only, such as `actions/setup-node`, each pinned to a full commit SHA, with the options that install the project's dependencies turned off. Leave installing dependencies and running scripts to the agent, inside the sandbox.
+- Give your own jobs none of Codeman's secrets, and never pass them to another workflow or action.
+- Give each job of your own only the permissions it needs, in its own `permissions`. The pipeline's top-level `permissions: {}` gives it none by default.
+- Never check out the task branch and run its code in a job with secrets.
+- Pin each action and called workflow to a full commit SHA.
 
 ## 4. The agent can send its task key out
 
@@ -178,8 +191,8 @@ The workflow runs Codeman, third-party actions and the OpenCode [harness](../glo
 
 ### Pinned dependencies
 
-- Each job that runs Codeman checks it out at the commit in the `CODEMAN_COMMIT_SHA` variable, after a check of that commit (below).
-- The templates pin every other action to a full commit SHA.
+- The repository's workflow files pin Codeman's workflows to a full commit SHA: [Codeman's commit](../glossary.md#codemans-commit). Each job that runs Codeman checks it out at that commit, after a check of it (below).
+- Codeman's workflows pin every other action to a full commit SHA.
 - OpenCode is pinned to a version, and checked against its npm integrity hash.
 - Each engine's official image is pinned by digest, and Node.js for pods by SHA-256.
 - `open-key` checks the engine's and Node.js's releases on every run on a pod, and a block stops the run ([release policy](release-policy.md)).
@@ -204,10 +217,12 @@ A pod starts from its engine's official image, then downloads what Codeman adds 
 
 ### The commit check
 
-A step before the checkout fails unless the variable's value is a full commit SHA of Codeman's `main` branch:
+Each job that runs Codeman, before its checkout, checks the commit of its own workflow, which GitHub gives it as `job.workflow_sha` ([Codeman's commit](../runs/runs-and-jobs.md#codemans-commit)):
 
-- A branch or tag would let the code change by itself, so the value must be 40 lowercase hexadecimal characters.
+- Its workflow must be `codenergy-dev/codeman`'s, at a full SHA.
+- A pin by tag or branch lets the code change without a change to the files: the job warns.
 - GitHub also serves its forks' commits under Codeman's name. So the step asks GitHub to compare the commit with `main`, and the answer must be `behind` or `identical`.
+- In `stage.yml` and `settle`, the commit must be the one `select` ran: one commit per run. `select` also refuses a pipeline whose nodes pin another ([what Codeman enforces](../tasks/pipeline.md#what-codeman-enforces-and-what-it-teaches)).
 
 ```text
 GET /repos/codenergy-dev/codeman/compare/main...<sha>
@@ -215,35 +230,32 @@ GET /repos/codenergy-dev/codeman/compare/main...<sha>
 
 ```mermaid
 flowchart LR
-  value["vars.CODEMAN_COMMIT_SHA<br/>a repository variable wins"] --> sha{"40 lowercase<br/>hexadecimal characters?"}
-  sha -->|"no"| fail["The job fails"]
-  sha -->|"yes"| compare{"compare main...SHA:<br/>behind or identical?"}
+  pin["uses: codenergy-dev/codeman/<br/>.github/workflows/...@SHA"] --> own{"job.workflow_repository<br/>is codenergy-dev/codeman?"}
+  own -->|"no"| fail["The job fails"]
+  own -->|"yes"| compare{"compare main...SHA:<br/>behind or identical?"}
   compare -->|"no: ahead, diverged or not found"| fail
-  compare -->|"yes"| run["Check out codenergy-dev/codeman<br/>at the SHA, and run it"]
+  compare -->|"yes"| same{"stage.yml: the commit<br/>select ran?"}
+  same -->|"no"| fail
+  same -->|"yes"| run["Check out codenergy-dev/codeman<br/>at the SHA, and run it"]
 ```
+
+> [!WARNING]
+> The check runs inside the workflow it checks. It catches a commit pinned by mistake, such as one copied from a fork's pull request. But a fork's commit could leave the check out of its workflows, which would then run with every secret the pipeline passes them, and reach the backend. Check a commit before you pin it: `gh api repos/codenergy-dev/codeman/compare/main...<sha> --jq .status` prints `behind` or `identical` for a commit of `main`.
 
 ### Who chooses the commit
 
-The variable is the trade-off of the [plan for Codeman's commit from a variable](../plans/2026-10-14-commit-from-a-variable.md). One change moves every repository to another version. But **whoever can change the variable chooses which of Codeman's published commits runs with its secrets**, with no commit and no review. Since the check against `main`, that is never code of their own: at worst an older commit of Codeman's, with whatever it lacked.
+The workflow files on the default branch name it, so **whoever can change them chooses which commit of Codeman's workflows runs with its secrets**, and could pin a fork's commit. The decision was made in the [umbrella plan for the task pipeline](../plans/2026-11-29-declare-the-task-pipeline.md) (decision 2).
 
-- An organization variable is changed by the organization's owners. A repository variable of the same name overrides it, and anyone with write access to the repository can create one ([variables](../web/github/store-information-in-variables.md#creating-configuration-variables-for-a-repository), [precedence](../web/github/variables-reference.md#configuration-variable-precedence)).
+- A change to the files is a commit to the default branch: it is in the repository's history, and goes through a pull request when the branch requires one.
 - Such a person could already read Codeman's secrets, with a workflow of their own on any branch ([who can read Codeman's secrets](overview.md#who-can-read-codemans-secrets)).
-- The change leaves no trace in the repository's history. GitHub records it only in the organization's audit log.
-
-### Why the check against main
-
-A full SHA alone does not prove a commit is Codeman's: a commit pushed to a fork of `codenergy-dev/codeman` is served under its name. Without the check, the variable would also have let such a person's own code run in `codeman.yml` on the default branch. Its jobs would get the OIDC token the backend's [attribute condition](../installation/setup.md#4-set-up-the-backend) admits, and reach a pool's [board](../glossary.md#board), batches and [pod registry](../glossary.md#pod-registry).
-
-The check closes that: a commit that is not on Codeman's `main` fails the job before it is checked out.
-
-What remains: moving to an older commit of Codeman's `main`, or to a newer one before you read it.
+- A repository variable no longer moves Codeman's commit: `CODEMAN_COMMIT_SHA` is gone ([upgrading](../installation/upgrading.md#codemans-workflows-pinned-by-sha)).
 
 ### How to protect (risk 7)
 
-- Set `CODEMAN_COMMIT_SHA` once, in the organization, and read Codeman's changes before moving to a newer commit.
+- Pin Codeman's workflows by full SHA, the same commit in `codeman.yml` and `codeman-task.yml`. Check that it is on Codeman's `main` before pinning it, and read Codeman's changes before moving to a newer commit.
+- Require reviewed pull requests on the default branch, so that a change to the workflow files is read before it runs.
 - Name a `pod-image` only by digest, and only when you audited that image.
 - Give write access to the repositories that run Codeman, and to every repository of a pool that receives Codeman's secrets, only to people you would trust with all of those secrets. Write access is access to them ([who can read Codeman's secrets](overview.md#who-can-read-codemans-secrets)).
-- Check from time to time that no repository has a variable of that name of its own (**Settings → Secrets and variables → Actions → Variables**), and read the audit log for changes to it.
 
 ## 8. A pool shares one App key
 
@@ -297,3 +309,5 @@ How Codeman handles the text it passes on:
 | Issue text in the agent's task file | Marked as data, and wrapped in markers with a random nonce |
 | Untrusted text written to a log | Collapsed to one line or prefixed, so it cannot inject workflow commands such as `::add-mask::` |
 | Text the agent writes on issues and pull requests | Rendered as safe Markdown; see [status and run comments](../tasks/comments.md#status-and-run-comments) |
+| A team member's chat message, for the other agents | Fenced, marked as untrusted text from that agent, at most 4,000 characters without control characters ([the chat](../tasks/teams.md#the-chat)) |
+| A team's commit messages and merge resolutions | Checked by `apply` before any commit: one to 4,000 characters, a first line of at most 72, no conflict marker, and the change policy ([what lands on the task branch](../tasks/teams.md#what-lands-on-the-task-branch)) |

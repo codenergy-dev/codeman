@@ -44,7 +44,7 @@ A run can read its cost before OpenRouter has counted all of it, and a run whose
 - `open-key` and `close-key` of a run on another [inference provider](../glossary.md#inference-provider) do it too, when the task has an OpenRouter run that ended.
 
 > [!NOTE]
-> Refreshing needs OpenRouter's management key in the job, which the templates pass to both key jobs. Without it, the costs stay as the ledger has them. Failing to read the keys only warns.
+> Refreshing needs OpenRouter's management key in the job, which Codeman's `stage.yml` passes to both key jobs. Without it, the costs stay as the ledger has them. Failing to read the keys only warns.
 
 ### Usage figures
 

@@ -7,6 +7,7 @@ import {
   estimateVllm,
   type FitEstimate,
 } from "../gateway/estimate.ts";
+import { FLOOR_CONTEXT } from "../gateway/fit.ts";
 import { type EndedRun, GATEWAY_VERSION, sha256 } from "../gateway/gateway.ts";
 import { type FitReport, GATEWAY_PORT } from "../gateway/pod.ts";
 import type { GatewayUsage, Span } from "../gateway/usage.ts";
@@ -47,6 +48,7 @@ import {
   type RunRequest,
   type RunUsage,
 } from "./provider.ts";
+import { DEFAULT_FIT_MARGIN } from "./providers.ts";
 import {
   type Change,
   CREATE_LEASE_MS,
@@ -147,6 +149,11 @@ export interface PodSettings extends SelfHostedSettings {
   /** The pod's priority, as its provider names it; the provider's highest when undefined. */
   priority?: string | undefined;
   /**
+   * The whole percentage the pod starts below a cached context that the GPU's memory bounded
+   * (`fit-margin`); `DEFAULT_FIT_MARGIN` when undefined.
+   */
+  fitMargin?: number | undefined;
+  /**
    * The run's batch key, and how many live pods of it may run at once (decision 4 of the plan
    * for limiting concurrent instances of a profile); undefined: no cap.
    */
@@ -195,11 +202,12 @@ export interface PodHandle {
   /** When the pod was created; its whole life counts in the task's spend. */
   created?: number | undefined;
   /**
-   * When the provider began billing the pod, as the run that created it saw it once it served:
-   * on Salad, its instance's start of `running`, after its allocation and image download, which
-   * Salad does not bill. `close` counts from it while the provider still reports the same, else
-   * from `created` (decision 5 of the plan for Salad pods). Absent on other providers' pods, and
-   * on runs that joined a pod.
+   * When the provider began billing the pod, as the run saw it once the pod served: on Salad, its
+   * instance's start of `running`, after its allocation and image download, which Salad does not
+   * bill. A run whose `start` is earlier counts from it on the gateway, and `close` counts from it
+   * while the provider still reports the same, else from `start` (decision 5 of the plan for Salad
+   * pods, and decision 1 of the plan to count Salad pods as Salad bills them). Absent on other
+   * providers' pods, and when the provider could not tell.
    */
   billedFrom?: number | undefined;
   pricePerSecond: number;
@@ -211,6 +219,11 @@ export interface PodHandle {
   reuse: "task" | "run";
   /** The task's lease in the pod registry: `owner/name#7`. */
   holder: string;
+  /**
+   * A team's agent, by its stage: its run lease and its run on the gateway are its own, under its
+   * task's one seat (decision 35 of the team mode plan). Absent outside teams.
+   */
+  agent?: string | undefined;
   /**
    * On a pod that serves several tasks: the task's seat on the pod, which names its runs on the
    * gateway, and its token's hash, which names this run. The hash of 32 random bytes tells
@@ -284,6 +297,25 @@ export function fitKey(
   );
 }
 
+/** The step of a context that a margin reduces: vLLM's and Ollama's contexts take any. */
+const MARGIN_STEP = 1024;
+
+/**
+ * The context a pod starts with from a cached one (the plan to leave a margin on cached fits):
+ * `margin` percent below it, in multiples of 1024 tokens, when the GPU's memory bounded it: below
+ * the model's own context, or with none recorded. Never below the floor of 64000 tokens, nor
+ * above the cached context. See docs/settings/pod-engines.md#the-margin.
+ */
+export function marginContext(
+  cached: number,
+  modelContext: number | undefined,
+  margin: number,
+): number {
+  if (margin <= 0 || (modelContext !== undefined && cached >= modelContext)) return cached;
+  const reduced = Math.floor((cached * (100 - margin)) / 100 / MARGIN_STEP) * MARGIN_STEP;
+  return Math.min(cached, Math.max(reduced, FLOOR_CONTEXT));
+}
+
 /** The vLLM settings of pod settings, as `key=value`; empty without any. */
 function vllmValues(settings: Partial<Pick<PodSettings, "vllm">>): string[] {
   return Object.entries(settings.vllm ?? {}).map(([key, value]) => `${key}=${value}`);
@@ -306,18 +338,21 @@ function quotedVariables(settings: Pick<PodSettings, "ollama">): string {
  * share it by. On an image that serves one run at a time, the task is one of them: it gets a pod
  * of its own. Ollama settings are part of them, only when there are some, so pods without any
  * keep their hash (choice 9 of the Ollama settings plan); a vLLM pod's has its engine and its
- * vLLM settings (decision 9 of the plan for vLLM on pods). Its kinds of host and its priority
- * are part of them only when not the defaults, so pods from before them keep their hash. A pod
- * its bootstrap starts has the gateway's SHA-256, and a hash of the bootstrap's command and the
- * Node.js it downloads, so pods whose gateways or bootstraps differ never mix (the plan to start
- * pods from official engine images): before it, the image's digest named the gateway.
+ * vLLM settings (decision 9 of the plan for vLLM on pods). Its kinds of host, its priority and
+ * its fit margin are part of them only when not the defaults, so pods from before them keep their
+ * hash. A pod its bootstrap starts has the gateway's SHA-256, and a hash of the bootstrap's
+ * command and the Node.js it downloads, so pods whose gateways or bootstraps differ never mix (the
+ * plan to start pods from official engine images): before it, the image's digest named the
+ * gateway.
  */
 export function podSettingsKey(
   settings: Pick<PodSettings, "model" | "gpuType" | "image" | "reuse" | "ollama"> &
-    Partial<Pick<PodSettings, "engine" | "vllm" | "hosts" | "priority" | "bootstrap">>,
+    Partial<
+      Pick<PodSettings, "engine" | "vllm" | "hosts" | "priority" | "fitMargin" | "bootstrap">
+    >,
   holder: string,
 ): string {
-  const { model, gpuType, image, reuse, priority, bootstrap } = settings;
+  const { model, gpuType, image, reuse, priority, fitMargin, bootstrap } = settings;
   const ollama = ollamaVariables(settings);
   const vllm = settings.engine && onVllm({ engine: settings.engine });
   const hosts = (settings.hosts ?? DEFAULT_HOSTS).join(",");
@@ -331,6 +366,9 @@ export function podSettingsKey(
     ...(vllm ? ["engine vllm", `vllm ${vllmValues(settings).join(" ")}`] : []),
     ...(hosts !== DEFAULT_HOSTS.join(",") ? [`hosts ${hosts}`] : []),
     ...(priority !== undefined ? [`priority ${priority}`] : []),
+    ...(fitMargin !== undefined && fitMargin !== DEFAULT_FIT_MARGIN
+      ? [`fit-margin ${fitMargin}`]
+      : []),
     ...(bootstrap
       ? [
           `gateway ${bootstrap.gateway.sha256}`,
@@ -570,7 +608,7 @@ export class PodInference implements InferenceProvider {
         { ...this.#settings, bootstrap: resolution.artifacts },
         holder,
       );
-      await this.#sweep(holder, settings, log);
+      await this.#sweep(holder, settings, log, run.agent !== undefined);
       handle = await this.#claim(run, holder, settings, token, resolution, log);
     } catch (error) {
       if (error instanceof ConcurrencyReached) throw error;
@@ -660,14 +698,34 @@ export class PodInference implements InferenceProvider {
     await this.#leave(handle, keep, ended === undefined, log, billedStart);
     const now = this.#now();
     const usage = { ...tokens(ended), pod: handle.podId, keptPod: keep ? handle.podId : undefined };
+    // The minutes the gateway did not count, before the provider began billing the pod, count
+    // again once it no longer tells the same time (decision 1 of the plan to count Salad pods as
+    // Salad bills them).
+    const credit = billedStart === undefined ? credited(handle) : 0;
+    if (credit > 0) {
+      log.info(
+        `The provider no longer tells when it began billing pod ${handle.podId} as it did when the run opened: the run counts from the pod's creation, ${usd(credit)} more at most.`,
+      );
+    }
     if (shared) {
       const share = ended?.share;
       const billed = await this.#billing(this.#settings.pods, now, log);
       const podCosts = { ...billed };
-      if (share) podCosts[handle.podId] = Number(share.taskCost.toFixed(6));
+      // Never past the run's limit, at which the gateway stopped it.
+      const cost =
+        ended === undefined
+          ? undefined
+          : Math.max(ended.cost, Math.min(ended.cost + credit, handle.limit ?? Infinity));
+      const added = ended && cost !== undefined ? cost - ended.cost : 0;
+      if (share) podCosts[handle.podId] = Number((share.taskCost + added).toFixed(6));
+      // The minutes added back are the pod's start, which the run waited for.
+      const podTime = ended?.podTime
+        ? { ...ended.podTime, start: ended.podTime.start + added }
+        : undefined;
       return {
         ...usage,
-        cost: ended?.cost ?? estimatedShare(handle, now, log),
+        ...(podTime ? { podTime } : {}),
+        cost: cost ?? estimatedShare(handle, now, log, billedStart),
         podCosts,
         podShared: true,
         pods: this.#takeEvents(),
@@ -745,6 +803,7 @@ export class PodInference implements InferenceProvider {
       left = await this.#registry.leave(handle.nonce, handle.holder, {
         keepUntil: keep ? new Date(this.#now().getTime() + KEPT_IDLE_MINUTES * 60_000) : undefined,
         abandon: unreachable,
+        agent: handle.agent,
       });
     } catch (error) {
       log.warning(
@@ -797,7 +856,7 @@ export class PodInference implements InferenceProvider {
    * is always held. A pod without Codeman's environment, of another pool and organization, or of
    * another account is never touched (decision 15 of the plan for GPU batches across repositories).
    */
-  async #sweep(holder: string, settings: string, log: Log): Promise<void> {
+  async #sweep(holder: string, settings: string, log: Log, team = false): Promise<void> {
     const owner = this.#options.repository.owner;
     const pool = this.#pool.id;
     const all = await this.#host.list({});
@@ -815,6 +874,7 @@ export class PodInference implements InferenceProvider {
           now,
           holder,
           settings,
+          team,
           status: pod.pod ? statuses.get(pod.pod) : undefined,
         });
       const changed = decide(record, this.#now())
@@ -924,6 +984,7 @@ export class PodInference implements InferenceProvider {
         run.runId,
         run.reservationMs,
         concurrency?.pods,
+        run.agent,
       );
       if (claim.kind === "full") {
         throw new ConcurrencyReached(
@@ -951,7 +1012,10 @@ export class PodInference implements InferenceProvider {
         log.warning(
           `Could not join pod ${claim.pod.pod}: ${error instanceof Error ? error.message : error}`,
         );
-        const left = await this.#registry.leave(claim.pod.nonce, holder, { abandon: true });
+        const left = await this.#registry.leave(claim.pod.nonce, holder, {
+          abandon: true,
+          agent: run.agent,
+        });
         if (left.ended && claim.pod.pod) {
           this.#events.push(
             await terminatePod(this.#host, claim.pod.pod, claim.pod, {
@@ -1142,12 +1206,13 @@ export class PodInference implements InferenceProvider {
         await this.#reportFit(status.fit, podId, own, log);
       }
     }
-    const billedFrom = own ? await billedSince(this.#host, podId, created, this.#now()) : undefined;
+    const billedFrom = await billedSince(this.#host, podId, created, this.#now());
     const handle: PodHandle = {
       mode: "pod",
       podId,
       nonce: record.nonce,
       url: target.url,
+      // One that joins a pod already serving counts from now, as on any provider.
       start: startedBefore && !own ? this.#now().getTime() : created,
       created,
       ...(billedFrom !== undefined ? { billedFrom } : {}),
@@ -1162,14 +1227,20 @@ export class PodInference implements InferenceProvider {
       limit: run.limit,
       reuse: this.#settings.reuse,
       holder,
+      ...(run.agent === undefined ? {} : { agent: run.agent }),
       ...(shared ? { shared: { task: String(seat), tokenSha256: sha256(token) } } : {}),
     };
+    // The gateway counts the run's limit from when the provider began billing the pod, when that
+    // is later: the minutes before are credited back, and `close` takes them back when the
+    // provider then tells another time (decision 1 of the plan to count Salad pods as Salad bills
+    // them). Any gateway takes it, since `start` is only where its count begins.
     await this.#admin(handle, "POST", "/admin/run", {
       tokenSha256: sha256(token),
       limit: run.limit,
-      start: handle.start,
+      start: Math.max(handle.start, handle.billedFrom ?? 0),
       pricePerSecond: handle.pricePerSecond,
       ...(handle.shared ? { task: handle.shared.task } : {}),
+      ...(handle.shared && handle.agent ? { agent: handle.agent } : {}),
     });
     const how = own
       ? `Pod ${podId} serves ${model} after ${((this.#now().getTime() - handle.start) / 60_000).toFixed(1)} minutes`
@@ -1180,6 +1251,12 @@ export class PodInference implements InferenceProvider {
           : `Sharing pod ${podId}, from its start`;
     const among = shared ? ", with the organization's tasks on the same settings" : "";
     log.info(`${how}${among}, for up to ${usd(run.limit)}.`);
+    if (handle.billedFrom !== undefined && handle.billedFrom > handle.start) {
+      const minutes = ((handle.billedFrom - handle.start) / 60_000).toFixed(1);
+      log.info(
+        `The provider began billing pod ${podId} ${minutes} minutes after its creation: the run counts from then.`,
+      );
+    }
     return handle;
   }
 
@@ -1377,15 +1454,18 @@ export class PodInference implements InferenceProvider {
     );
   }
 
-  /** The context that served a vLLM pod's settings before, from the cache of fits. */
+  /**
+   * The context a vLLM pod starts with from the cache of fits: the one that served its settings
+   * before, less the margin.
+   */
   async #cachedContext(log: Log): Promise<{ contextLength: number } | undefined> {
     if (this.#settings.vllm?.["max-model-len"]) return undefined;
     const path = LAYOUT.context(fitKey(this.#settings));
     try {
-      const contextLength = (await this.#options.store.get(path))?.fields.contextLength;
+      const fields = (await this.#options.store.get(path))?.fields;
+      const contextLength = fields?.contextLength;
       if (!Number.isSafeInteger(contextLength)) return undefined;
-      log.info(`The cache of fits gives these settings a context of ${contextLength} tokens.`);
-      return { contextLength: contextLength as number };
+      return { contextLength: this.#withMargin(contextLength as number, fields, log) };
     } catch (error) {
       log.warning(
         `Could not read the cache of fits (${error instanceof Error ? error.message : error}); the pod fits the context itself.`,
@@ -1414,11 +1494,16 @@ export class PodInference implements InferenceProvider {
     const values = Object.fromEntries(
       Object.entries(this.#settings.vllm ?? {}).filter(([key]) => key !== "max-model-len"),
     );
+    const path = LAYOUT.context(fitKey(this.#settings));
     try {
+      // A search that started from the cache has no auto-fit to tell the model's own context:
+      // the record before it does, for the same model.
+      const theirs =
+        fit.modelContextLength ?? (await this.#recordedModelContext(path).catch(() => undefined));
       await this.#options.store.write([
         {
           op: "set",
-          path: LAYOUT.context(fitKey(this.#settings)),
+          path,
           fields: {
             engine: "vllm",
             image,
@@ -1426,7 +1511,7 @@ export class PodInference implements InferenceProvider {
             gpuType,
             vllm: values,
             contextLength: fit.contextLength,
-            ...(fit.modelContextLength ? { modelContextLength: fit.modelContextLength } : {}),
+            ...(theirs ? { modelContextLength: theirs } : {}),
             parallel: fit.parallel,
             concurrency: fit.concurrency,
             cacheTokens: fit.cacheTokens,
@@ -1443,9 +1528,34 @@ export class PodInference implements InferenceProvider {
     }
   }
 
+  /** A cached context less the pod's margin (`marginContext`), logged. */
+  #withMargin(cached: number, fields: Readonly<Record<string, unknown>> | undefined, log: Log) {
+    const own = fields?.modelContextLength;
+    const modelContext =
+      Number.isSafeInteger(own) && (own as number) > 0 ? (own as number) : undefined;
+    const margin = this.#settings.fitMargin ?? DEFAULT_FIT_MARGIN;
+    const start = marginContext(cached, modelContext, margin);
+    const given = `The cache of fits gives these settings a context of ${cached} tokens`;
+    log.info(
+      start < cached
+        ? `${given}; with the margin of ${margin}% (\`fit-margin\`), the pod starts with ${start}${start === FLOOR_CONTEXT ? ", the floor" : ""}.`
+        : modelContext !== undefined && cached >= modelContext && margin > 0
+          ? `${given}, the model's own: the pod starts with it.`
+          : `${given}.`,
+    );
+    return start;
+  }
+
+  /** The model's own context that a record of the cache of fits holds; undefined without one. */
+  async #recordedModelContext(path: string): Promise<number | undefined> {
+    const value = (await this.#options.store.get(path))?.fields.modelContextLength;
+    return Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : undefined;
+  }
+
   /**
-   * The context that fitted these settings before, from the cache of fits, with its model's
-   * digest; none with a context length in the settings, or when the cache cannot be read.
+   * The context an Ollama pod tries first from the cache of fits: the one that fitted these
+   * settings before, less the margin, with its model's digest; none with a context length in the
+   * settings, or when the cache cannot be read.
    */
   async #cachedFit(log: Log): Promise<{ contextLength: number; digest: string } | undefined> {
     if (this.#settings.ollama?.OLLAMA_CONTEXT_LENGTH) return undefined;
@@ -1454,8 +1564,7 @@ export class PodInference implements InferenceProvider {
       const fields = (await this.#options.store.get(path))?.fields;
       const { contextLength, digest } = fields ?? {};
       if (!Number.isSafeInteger(contextLength) || typeof digest !== "string") return undefined;
-      log.info(`The cache of fits gives these settings a context of ${contextLength} tokens.`);
-      return { contextLength: contextLength as number, digest };
+      return { contextLength: this.#withMargin(contextLength as number, fields, log), digest };
     } catch (error) {
       log.warning(
         `Could not read the cache of fits (${error instanceof Error ? error.message : error}); the pod searches for the context that fits.`,
@@ -1571,6 +1680,11 @@ export function sweepChange(
     now: Date;
     holder: string;
     settings: string;
+    /**
+     * Whether a team's agent sweeps: its task's keep leases stay, for its other agents, whose
+     * profiles may resolve to them (decision 37 of the team mode plan).
+     */
+    team?: boolean | undefined;
     /** What the provider says of the registry's pod; undefined when not known. */
     status: PodStatus | "missing" | undefined;
   },
@@ -1582,7 +1696,7 @@ export function sweepChange(
   if (status === "missing" || status === "terminated") return { end: "it no longer exists" };
   if (status === "stopped" || status === "failed") return { end: `it ${status}` };
   const leases =
-    pod.settings === context.settings
+    pod.settings === context.settings || context.team
       ? pod.leases
       : pod.leases.filter((one) => one.holder !== context.holder || one.kind !== "keep");
   const dropped = leases.length < pod.leases.length;
@@ -1597,10 +1711,13 @@ export function sweepChange(
 
 /**
  * Terminates a pod, and says what the ledger records of it: the event, with its reason, and its
- * life, from the registry's record or as given, when known.
+ * life, from the registry's record or as given, when known. A pod that stopped on its own before,
+ * as a Salad pod whose gateway exited, ends its life at its stop, when the provider tells it
+ * (decision 2 of the plan to count Salad pods as Salad bills them); it is read before the
+ * termination, which would stop it then.
  */
 async function terminatePod(
-  host: Pick<PodHost, "terminate">,
+  host: Pick<PodHost, "terminate" | "billedUntil">,
   id: string,
   record: RegisteredPod | undefined,
   options: {
@@ -1612,11 +1729,7 @@ async function terminatePod(
     warning?: boolean;
   },
 ): Promise<PodEvent> {
-  await host.terminate(id);
-  const message = `Terminated pod ${id}: ${options.reason}.`;
-  if (options.warning) options.log.warning(message);
-  else options.log.info(message);
-  const life =
+  const given =
     options.life ??
     (record?.createdAt && record.pricePerSecond && options.provider && options.now
       ? {
@@ -1627,7 +1740,30 @@ async function terminatePod(
           pricePerSecond: record.pricePerSecond,
         }
       : undefined);
+  const stop = given ? await billedUntil(host, id, given) : undefined;
+  await host.terminate(id);
+  const stopped = stop === undefined ? "" : ` It had stopped at ${new Date(stop).toISOString()}.`;
+  const message = `Terminated pod ${id}: ${options.reason}.${stopped}`;
+  if (options.warning) options.log.warning(message);
+  else options.log.info(message);
+  const life = given && stop !== undefined ? { ...given, to: stop } : given;
   return { pod: id, event: "terminated", reason: options.reason, ...(life ? { life } : {}) };
+}
+
+/**
+ * When the provider stopped billing a pod that stopped on its own, in ms, for a provider that says
+ * (`billedUntil`): undefined when it does not, cannot tell, or tells a time outside the pod's life.
+ */
+async function billedUntil(
+  host: Pick<PodHost, "billedUntil">,
+  id: string,
+  life: PodLife,
+): Promise<number | undefined> {
+  const until = await host.billedUntil?.(id).catch(() => undefined);
+  const at = until?.getTime();
+  return at !== undefined && Number.isFinite(at) && at >= life.from && at < life.to
+    ? at
+    : undefined;
 }
 
 /**
@@ -1678,12 +1814,26 @@ async function billedFromHandle(
 }
 
 /**
- * A shared pod's run without the gateway's figure: the pod's time since the run started, capped
- * at the run's limit, since the gateway never lets a run's share pass it. Warns that it is an
- * estimate.
+ * What the gateway was told not to count of a run: the pod's time from the run's start to when the
+ * provider began billing the pod, when later (`PodHandle.billedFrom`), in USD.
  */
-function estimatedShare(handle: PodHandle, now: Date, log: Log): number {
-  const elapsed = podCost(new Date(handle.start), now, handle.pricePerSecond);
+function credited(handle: PodHandle): number {
+  return handle.billedFrom !== undefined && handle.billedFrom > handle.start
+    ? podCost(new Date(handle.start), new Date(handle.billedFrom), handle.pricePerSecond)
+    : 0;
+}
+
+/**
+ * A shared pod's run without the gateway's figure: the pod's time since the run started, or since
+ * the provider began billing it when it still tells the same time (`billed`), capped at the run's
+ * limit, since the gateway never lets a run's share pass it. Warns that it is an estimate.
+ */
+function estimatedShare(handle: PodHandle, now: Date, log: Log, billed?: number): number {
+  const elapsed = podCost(
+    new Date(Math.max(handle.start, billed ?? 0)),
+    now,
+    handle.pricePerSecond,
+  );
   const capped = handle.limit !== undefined && handle.limit < elapsed;
   const cost = capped ? (handle.limit as number) : elapsed;
   log.warning(
@@ -1708,13 +1858,29 @@ function tokens(usage: GatewayUsage | undefined): Omit<RunUsage, "cost"> {
   };
 }
 
+/** The ready tasks of the pool a released pod is handed over to, and the profile of their batch. */
+export interface PodTakers {
+  /** `owner/name#7`, in priority order. */
+  tasks: string[];
+  profile?: string | undefined;
+}
+
+/** What `releasePod` did: the pods it terminated, and to whom it handed the pod over, if it did. */
+export interface Released {
+  pods: PodEvent[];
+  handedOver?: PodTakers | undefined;
+}
+
 /**
  * Releases the task's keep lease on the pod that `close` kept, once the task does not go on to
  * another run now, and terminates the pod when no other lease holds it. A shared pod first
- * releases the task on its gateway, so its idle time no longer goes to the task.
+ * releases the task on its gateway, so its idle time no longer goes to the task. A serving pod the
+ * release would end goes instead to the pool's ready tasks that `takers` finds, with a pool keep
+ * lease of `KEPT_IDLE_MINUTES`, whose time no task counts (decision 1 of the plan for keeping pods
+ * only for runs that will use them).
  */
 export async function releasePod(
-  host: Pick<PodHost, "terminate" | "billedSince">,
+  host: Pick<PodHost, "terminate" | "billedSince" | "billedUntil">,
   registry: PodRegistry,
   text: string,
   log: Log,
@@ -1722,10 +1888,12 @@ export async function releasePod(
     provider: string;
     now?: () => Date;
     gateway?: { accountKey: string; fetch?: typeof fetch };
+    /** The ready tasks a batch on the pod's key would take now; none when undefined or empty. */
+    takers?: (pod: RegisteredPod) => Promise<PodTakers | undefined>;
   },
-): Promise<PodEvent[]> {
+): Promise<Released> {
   const handle = parseHandle(text);
-  if (handle.mode !== "pod") return [];
+  if (handle.mode !== "pod") return { pods: [] };
   const { gateway } = options;
   if (handle.shared && gateway) {
     await callGateway(
@@ -1739,24 +1907,71 @@ export async function releasePod(
       },
     ).catch(() => undefined);
   }
-  const left = await registry.leave(handle.nonce, handle.holder, { onlyKeep: true });
+  const takers = await handOverTo(registry, handle, log, options);
+  const poolKeepUntil = takers
+    ? new Date((options.now?.() ?? new Date()).getTime() + KEPT_IDLE_MINUTES * 60_000)
+    : undefined;
+  const left = await registry.leave(handle.nonce, handle.holder, { onlyKeep: true, poolKeepUntil });
+  if (left.handedOver && takers) {
+    const batch =
+      takers.profile === undefined ? "the top-level settings" : `profile \`${takers.profile}\``;
+    log.info(
+      `Handed pod ${handle.podId} to ${takers.tasks.join(", ")} of ${batch}: their batch takes it now. The pool keeps it for ${KEPT_IDLE_MINUTES} minutes at most, a time no task counts.`,
+    );
+    return { pods: [], handedOver: takers };
+  }
   if (!left.ended) {
     log.info(
       left.holders.length > 0
         ? `Released pod ${handle.podId} for this task; it stays for ${tasksOn(left.holders)}.`
         : `Pod ${handle.podId} had already left the pod registry.`,
     );
-    return [];
+    return { pods: [] };
   }
   const now = options.now?.() ?? new Date();
   const billed = await billedFromHandle(host, handle, now);
-  return [
-    await terminatePod(host, handle.podId, undefined, {
-      reason: "the task does not go on to another run now, and no other task uses or keeps it",
-      log,
-      life: lifeOf(handle, options.provider, now, billed),
-    }),
-  ];
+  const none = options.takers
+    ? ", no other task uses or keeps it, and no ready task takes it"
+    : ", and no other task uses or keeps it";
+  return {
+    pods: [
+      await terminatePod(host, handle.podId, undefined, {
+        reason: `the task does not go on to another run now${none}`,
+        log,
+        life: lifeOf(handle, options.provider, now, billed),
+      }),
+    ],
+  };
+}
+
+/**
+ * The ready tasks to hand the pod over to, when the task's release would end it: it serves, and
+ * no other unexpired lease holds it. Undefined otherwise, or when none takes it; a failure to find
+ * them only warns, and the pod ends as before.
+ */
+async function handOverTo(
+  registry: PodRegistry,
+  handle: PodHandle,
+  log: Log,
+  options: { now?: () => Date; takers?: (pod: RegisteredPod) => Promise<PodTakers | undefined> },
+): Promise<PodTakers | undefined> {
+  const { takers } = options;
+  if (!takers) return undefined;
+  try {
+    const pod = await registry.pod(handle.nonce);
+    if (!pod?.live || pod.status !== "serving") return undefined;
+    const others = pod.leases.filter(
+      (one) => !(one.holder === handle.holder && one.kind === "keep"),
+    );
+    if (heldBy(others, options.now?.() ?? new Date()).length > 0) return undefined;
+    const found = await takers(pod);
+    return found && found.tasks.length > 0 ? found : undefined;
+  } catch (error) {
+    log.warning(
+      `Could not read whether a ready task takes pod ${handle.podId} (${error instanceof Error ? error.message : error}): it is released as before.`,
+    );
+    return undefined;
+  }
 }
 
 export function parseHandle(text: string): PodHandle | ServerlessHandle {

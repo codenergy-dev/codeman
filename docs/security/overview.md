@@ -45,10 +45,11 @@ flowchart LR
 
 - **Codeman's secrets** are repository or organization secrets. Every workflow of a repository that receives them can read them, so write access is the outer boundary ([who can read Codeman's secrets](#who-can-read-codemans-secrets)).
 - **The jobs that hold keys** (`select`, `dispatch`, the [key jobs](../glossary.md#key-jobs) and `apply`) run no LLM and no repository code. Each job references only its own secrets ([where each credential goes](secrets.md#where-each-credential-goes)).
-- **The [agent job](../runs/agent.md)**: only Codeman's step holds its secrets. The agent runs in the [sandbox](../glossary.md#sandbox), as another user, with only its own [task key](../glossary.md#task-key) or [run token](../glossary.md#run-token). Steps added to the job run outside the sandbox ([risk 3](risks.md#3-steps-added-to-the-agent-job-run-outside-the-sandbox)).
+- **The [agent job](../runs/agent.md)**: only Codeman's step holds its secrets. The agent runs in the [sandbox](../glossary.md#sandbox), as another user, with only its own [task key](../glossary.md#task-key) or [run token](../glossary.md#run-token). The job is Codeman's own; a repository adds to it only a setup action, which runs outside the sandbox, as do the jobs a repository adds to its pipeline ([risk 3](risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)).
 - **`apply`** treats the agent's result as untrusted, and filters it through the [change policy](../runs/changes.md#change-policy).
 - **Commits to [task branches](../glossary.md#task-branch)** run the repository's other workflows, with the secrets they reference ([risk 1](risks.md#1-code-the-agent-wrote-runs-with-the-repositorys-secrets)).
-- **The [backend](../glossary.md#backend)** admits only the jobs of `codeman.yml` on the default branch, of the repositories its [attribute condition](../glossary.md#attribute-condition) admits ([backend admission](forks.md#what-a-fork-cannot-reach)). The agent job never gets an OIDC token.
+- **The [backend](../glossary.md#backend)** admits only the jobs of Codeman's own workflows, in a run of `codeman.yml` on the default branch, of the repositories its [attribute condition](../glossary.md#attribute-condition) admits ([backend admission](forks.md#what-a-fork-cannot-reach)). The agent job never gets an OIDC token.
+- **A [team's](../tasks/teams.md) agents** each run as their own user, in their own sandbox, with their own key. None can read another member's working copy; each reads the integration branch through a read-only mount. Codeman merges and commits outside every sandbox, with git's trusted configuration only. The chat relays text between them, outside every sandbox, through a Unix socket per agent; it gives no agent a way to act on another's files.
 - **A Serverless run's gateway** runs in Codeman's step, outside the sandbox, and listens only on the runner's loopback. It holds the Serverless key; the agent sends it only the run token.
 
 ## Who can read Codeman's secrets
@@ -58,17 +59,16 @@ flowchart LR
 | Who | Can read or change | How |
 | --- | --- | --- |
 | Anyone with write access to a repository that receives Codeman's secrets | Every one it receives: the App's private key, the OpenRouter management key, the Runpod and Salad keys and the encryption secret | A workflow pushed to a branch of their own, with no review and no change to the default branch |
-| The same people | That repository's `CODEMAN_SETTINGS` and `CODEMAN_COMMIT_SHA` | A repository variable of the same name, which overrides the organization's |
+| The same people | That repository's `CODEMAN_SETTINGS` | A repository variable of the same name, which overrides the organization's |
 | With a [pool of organizations](../glossary.md#pool-of-organizations), anyone with write access to such a repository in any member | Every member's installed repositories, with the App's permissions | The App's key, read as above ([risk 8](risks.md#8-a-pool-shares-one-app-key)) |
-| Whoever can change `codeman.yml` or `codeman-task.yml` on the default branch | The backend: all of the project's Firestore data | A change on the default branch, which a ruleset that requires a reviewed pull request holds back |
+| Whoever can change `codeman.yml` or `codeman-task.yml` on the default branch | [Codeman's commit](../glossary.md#codemans-commit), which could be a fork's, and with it the backend: all of the project's Firestore data | A change on the default branch, which a ruleset that requires a reviewed pull request holds back ([risk 7](risks.md#who-chooses-the-commit)) |
 | Organization owners | The organization's secrets and variables | The organization's settings |
 
 A repository variable overrides the organization's variable of the same name, and write access lets a person create one ([variables](../web/github/store-information-in-variables.md#creating-configuration-variables-for-a-repository), [precedence](../web/github/variables-reference.md#configuration-variable-precedence)):
 
 - `CODEMAN_SETTINGS` replaces the [organization's settings](../glossary.md#organizations-settings) whole for that repository, `organization-monthly-budget` and `pool` included ([shared settings](../installation/shared-settings.md#settings-only-the-organization-sets)). Its runs also write the pool that variable sets, or the organization alone, as the pool the whole organization declares. Until another of the organization's repositories runs `select`, the other members batch with none of the organization's repositories ([the handshake](../runs/batches.md#the-handshake)).
-- `CODEMAN_COMMIT_SHA` chooses which commit of Codeman's `main` runs with the secrets ([risk 7](risks.md#7-codemans-own-code-and-dependencies)).
 
-Codeman does not detect these variables. Whoever can create one can already read every secret above, and spend or stop the pool's pods with them. So a check in `select` would hold back no one it targets.
+Codeman does not detect this variable. Whoever can create one can already read every secret above, and spend or stop the pool's pods with them. So a check in `select` would hold back no one it targets.
 
 The backend is the exception. Its attribute condition admits only `codeman.yml` on the default branch ([installation](../installation/setup.md#4-set-up-the-backend)). So reaching it takes changing that file there, which a ruleset that requires a reviewed pull request holds back.
 
@@ -93,7 +93,7 @@ Before running Codeman on a repository, go through these items. Each one sets on
 
 5. Add a ruleset on the default branch that requires a reviewed pull request.
 6. Check which secrets the workflows that run on `codeman/*` branches expose. Move secrets that deploy or publish to an Environment with required reviewers ([risk 1](risks.md#1-code-the-agent-wrote-runs-with-the-repositorys-secrets)).
-7. In the `agent` job, add only steps that install tools, each pinned to a full commit SHA. They run outside the sandbox, with the job's secrets in reach ([risk 3](risks.md#3-steps-added-to-the-agent-job-run-outside-the-sandbox)).
+7. Give the jobs you add to the pipeline none of Codeman's secrets and only the permissions they need, and pin their actions to full commit SHAs. They run outside the sandbox ([risk 3](risks.md#3-jobs-of-the-repositorys-own-run-outside-the-sandbox)).
 
 ### Budgets
 
@@ -105,7 +105,7 @@ Before running Codeman on a repository, go through these items. Each one sets on
 
 ### Codeman's version
 
-11. Set `CODEMAN_COMMIT_SHA` in the organization to a commit of Codeman's `main` branch, which each job checks ([risk 7](risks.md#7-codemans-own-code-and-dependencies)).
+11. Pin Codeman's workflows to one full commit SHA of Codeman's `main`, the same in both files, and check it before pinning it ([risk 7](risks.md#7-codemans-own-code-and-dependencies)).
 
 ### The backend
 

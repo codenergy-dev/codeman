@@ -16,6 +16,7 @@ The [task record](../glossary.md#task-record) is not in the backend: it lives in
 organizations/{owner}                        the organization's pool declaration
 ├── runs/{run}                               ledger runs
 ├── events/{run}-{type}[-{subject}]          what the jobs did
+├── claims/{owner%2Fname#number}             the tasks runs work on
 └── pods/, contexts/, endpoints/             from before pools: history
 pools/{pool}
 ├── pods/{nonce}                             the pod registry
@@ -34,8 +35,9 @@ releaseChecks/{key}                          release checks that passed
 | `organizations/{owner}` | `select`, which declares the organization's pool | The `select` of every member of the pool | Rewritten by each `select` |
 | `organizations/{owner}/runs/{run}` | `select`, `open-key`, `close-key` | `open-key` (the reservation), `close-key` (the task's total, the split), and the job that records a pod's untracked time | Kept |
 | `organizations/{owner}/events/…` | `select` and the [key jobs](../glossary.md#key-jobs) | No job: they are an audit | Kept |
+| `organizations/{owner}/claims/{owner%2Fname#number}` | `select`, in its transaction with the board and batches; each node's `start` and `release-pod`, which mark its leg; the `release-pod` or `start` that ends the leg, or `settle`, which delete their own run's | The repository's `select`s, and each node's `start` | Deleted at the end of the run's leg, by the `select` that fails after writing it, or by the next `select` once expired |
 | `organizations/{owner}/pods`, `contexts`, `endpoints` | No job any more | The budgets, for the older pods' untracked time | History from before pools ([upgrading](../installation/upgrading.md#gpu-batches-across-repositories)) |
-| `pools/{pool}/pods/{nonce}` | `open-key` (claim, register, sweep), `close-key` and `release-pod` (leave), and the job that terminates the pod (untracked time) | `open-key`; the budgets, for untracked time | Kept, `live: false` once ended |
+| `pools/{pool}/pods/{nonce}` | `open-key` (claim, register, sweep), `close-key` and `release-pod` (leave, hand over), and the job that terminates the pod (untracked time) | `open-key`; `select` and `release-pod`, for the free seats; the budgets, for untracked time | Kept, `live: false` once ended |
 | `pools/{pool}/board/{owner%2Fname}` | `select`, which rewrites its repository's snapshot whole | The pool's `select`s | Read until `expiresAt`, 25 hours later |
 | `pools/{pool}/batches/{run}-{attempt}-{n}` | `select` | `select`; `open-key`, for a pod's room | Read until `expiresAt`, 30 minutes after it forms; kept as history |
 | `pools/{pool}/endpoints/{endpoint}/runs/…` | `close-key` | `close-key`, for the split | Kept |
@@ -65,7 +67,7 @@ releaseChecks/{key}                          release checks that passed
 | Opened | `openedAt` |
 | Refused | `status: refused`, `refusedAt`, `refusal` (the `open-key` status), `reason` |
 | Failed | `status: failed`, `failedAt`, `reason`, and a `cost` of 0 |
-| Closed, by `close-key` | `status: closed`, `closedAt`, `cost`, and when known `inputTokens`, `outputTokens`, `requests`, `maxInputTokens`, `tokensPerSecond`, `pod` and `podCost`, `endpoint` (Serverless) |
+| Closed, by `close-key` | `status: closed`, `closedAt`, `cost`, and when known `inputTokens`, `outputTokens`, `requests`, `maxInputTokens`, `tokensPerSecond`, `pod` and `podCost`, `endpoint` (Serverless); for a pod run whose gateway reported them, `processingCost`, `idleCost` and `startCost`, which add up to `cost` ([where a pod's time went](../budget/spend.md#where-a-pods-time-went)). Runs closed before them have none |
 | Reopened | `spentBefore`, when `open-key` ran again after the run closed |
 | Refreshed | A new `cost` or `podCost`; `status: expired` |
 
@@ -85,6 +87,19 @@ Only a refresh of an OpenRouter run's cost from its key writes `expired`. Other 
 | `run-stopped` | `result`: the agent job's, when it did not succeed | `close-key` |
 | `run-closed` | `cost` | `close-key` |
 
+### Claims
+
+`organizations/{owner}/claims/{owner%2Fname#number}`: one document per task that a workflow run works on, from its `select` to the end of its leg ([claims](../runs/runs-and-jobs.md#claims)). `select` reads them by `repository`, an equality that Firestore's automatic indexes serve, and leaves the expired ones out.
+
+| Field | Value |
+| --- | --- |
+| `repository`, `number` | The task: `owner/name`, lowercase, and its issue |
+| `workflowRun`, `attempt` | The run that holds it, and the attempt that picked the task. A later attempt of the same run takes it over |
+| `claimedAt` | When `select` wrote it |
+| `expiresAt` | The claim time plus the task's agent job minutes plus an hour; each later node that works pushes it to its own start plus the longest agent job and an hour |
+| `wanted` | `true` once another run's `select` skipped the task while it had new commands: the holder's jobs then start the next run |
+| `leg` | Text, JSON: the run's leg through the task's pipeline. `next`, the node due next; `first`, the node `select` admitted, empty after `settle`; `settle`, whether `settle` works on the task first; `nodes`, what each node of the run decided: `working`, `idle` or `finished`. Absent for a task only `settle` works on |
+
 ### Pod registry
 
 `pools/{pool}/pods/{nonce}`: one document per pod Codeman created, named by the nonce of its admin token ([pods](../inference/pods.md#the-registry)). The task that takes the creation lease writes it before the pod exists.
@@ -102,7 +117,7 @@ Only a refresh of an OpenRouter run's cost from its key writes `expired`. Other 
 | `status` | `creating`, `serving`, `abandoned` or `ended` |
 | `live` | Whether the registry holds it: until it ends |
 | `claimedAt`, `claimedBy`, `creatingUntil` | The creation lease |
-| `leases` | Each with `holder` (`owner/name#task`), `run`, `kind` (`run` or `keep`) and `until` |
+| `leases` | Each with `holder` (`owner/name#task`, or `pool` for a [pool keep lease](../inference/pods.md#leases)), `run`, `kind` (`run` or `keep`) and `until` |
 | `seats` | The holders, by [seat](../glossary.md#seat) |
 | `resolution` | What the pod runs and the release policy's check of it, written with the creation lease; see [below](#resolution). Absent from older pods |
 | `pod`, `createdAt`, `pricePerSecond` | Once the pod exists |
@@ -149,11 +164,12 @@ The `resolution` of a pod's document records, for audits, what its [bootstrap](.
 
 ### Cache of fits
 
-`contexts/{key}`: one combination of a pod's image, model, GPU type and engine settings, by their hash (`fitKey` in [`src/inference/selfhosted.ts`](../../src/inference/selfhosted.ts)). It holds the context that fitted it, and no secret ([Ollama's memory](../settings/ollama.md#memory)).
+`contexts/{key}`: one combination of a pod's image, model, GPU type and engine settings, by their hash (`fitKey` in [`src/inference/selfhosted.ts`](../../src/inference/selfhosted.ts)). It holds the context that fitted it, and no secret ([Ollama's memory](../settings/ollama.md#memory)). A record without `modelContextLength` counts as bounded by the GPU's memory ([the margin](../settings/pod-engines.md#the-margin)).
 
 | Field | Ollama | vLLM |
 | --- | --- | --- |
-| `image`, `model`, `gpuType`, `contextLength`, `modelContextLength`, `pod` (the pod that searched), `recordedAt` | Yes | Yes |
+| `image`, `model`, `gpuType`, `contextLength`, `pod` (the pod that searched), `recordedAt` | Yes | Yes |
+| `modelContextLength` | The model's own context, from Ollama | The model's own context, from vLLM's auto-fit; a search that started from the cache keeps the record's |
 | `digest` | The model's, from Ollama | No |
 | `ollama` | The variables, without `OLLAMA_CONTEXT_LENGTH` | No |
 | `parallel` | The requests Ollama serves at once | No |

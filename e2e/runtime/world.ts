@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { Permissions } from "../fakes/github/auth.ts";
 import type { Role } from "../fakes/github/world.ts";
 import type { Fakes } from "./fakes.ts";
@@ -14,18 +13,16 @@ import {
   secretsOf,
   type World,
 } from "./scenario/schema.ts";
+import { codemanWorkflows, installedTemplates } from "./templates.ts";
 
 /**
  * Builds a scenario's world on fakes that were just reset: its users, organizations and
- * repositories (each from its fixture, with Codeman's workflow templates), Codeman's own public
- * repository at the commit `CODEMAN_COMMIT_SHA` names, the App and its installations, the
+ * repositories (each from its fixture, with Codeman's workflow templates pinned to Codeman's
+ * commit), Codeman's own public repository with its reusable workflows, the App and its installations, the
  * Google side that admits the scenario's owners, Runpod's, Salad's and OpenRouter's setups, and the agent's
  * script on the scripted model. Each scenario gets its own Firestore project, so no document of
  * an earlier scenario is in its store.
  */
-
-const ROOT = fileURLToPath(new URL("../../", import.meta.url));
-const TEMPLATES = join(ROOT, "templates");
 
 /** Codeman's repository, as the templates check it out and compare its commit. */
 export const CODEMAN = { owner: "codenergy-dev", name: "codeman" };
@@ -101,6 +98,8 @@ export async function buildWorld(
     drafts: true,
     files: {
       "README.md": "Codeman, as the e2e suite's fake GitHub holds it.\n",
+      // The workflows the templates call, at the commit they pin.
+      ...codemanWorkflows(),
       ...options.codemanFiles,
     },
     collaborators: {},
@@ -108,10 +107,7 @@ export async function buildWorld(
   const codemanSha = await github.resolve(codeman.fullName, codeman.defaultBranch);
   if (!codemanSha) throw new Error("Codeman's repository on the fake has no commit.");
 
-  const workflows = {
-    ".github/workflows/codeman.yml": readFileSync(join(TEMPLATES, "codeman.yml"), "utf8"),
-    ".github/workflows/codeman-task.yml": readFileSync(join(TEMPLATES, "codeman-task.yml"), "utf8"),
-  };
+  const workflows = installedTemplates(codemanSha);
   const ownerIds = new Set<string>();
   for (const repository of world.repositories) {
     const collaborators: Record<string, Role> = { ...repository.collaborators };
@@ -170,7 +166,6 @@ export async function buildWorld(
     });
   }
   const base = {
-    CODEMAN_COMMIT_SHA: codemanSha,
     CODEMAN_GITHUB_APP_CLIENT_ID: clientId,
     CODEMAN_FIREBASE_PROJECT: project,
     CODEMAN_WORKLOAD_IDENTITY_PROVIDER: PROVIDER,

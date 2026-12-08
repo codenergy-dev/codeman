@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { builtInStage } from "./instructions.ts";
 import {
   outputLimits,
   outputProblems,
@@ -14,7 +15,12 @@ import type { RoutedStage } from "./stages.ts";
 const limits = outputLimits(DEFAULTS);
 const parsePlanOutput = (text: string) => parsePlan(text, limits);
 const parseStageOutput = (text: string, stage: RoutedStage) =>
-  parseStage(text, stage, limits, GITHUB.workflows);
+  parseStage(text, stage, builtInStage(stage).contract, limits, GITHUB.workflows);
+/** A stage as the fix pass names it: its name and its contract. */
+const named = (name: "code" | "review" | "route") => ({
+  name,
+  contract: builtInStage(name).contract,
+});
 
 const decision = (id: number) => ({
   id,
@@ -98,10 +104,9 @@ test("each stage reports only its own statuses, with reasons where needed", () =
   assert.ok(parseStageOutput(out("skipped", { reason: "No screens." }), "design").ok);
   assert.equal(parseStageOutput(out("changes", { reason: "x" }), "code").ok, false);
   assert.ok(parseStageOutput(out("changes", { reason: "Fix the null check." }), "review").ok);
-  assert.equal(
+  assert.ok(
     parseStageOutput(out("partial"), "review").ok,
-    false,
-    "review never leaves work half done",
+    "a review cut short says what it checked",
   );
   assert.equal(
     parseStageOutput(
@@ -265,14 +270,14 @@ test("all decisions together must fit in a comment", () => {
     wide,
   );
   assert.ok(!tooMuch.ok);
-  assert.match(tooMuch.error, /in total; the limit is 25000\.$/);
+  assert.match(tooMuch.error, /in total; the target is 25000\.$/);
 });
 
-test("lists what the agent must fix, with the limits it was told", () => {
+test("lists what the agent must fix, with the targets it was told", () => {
   assert.deepEqual(outputProblems(undefined, undefined, limits, GITHUB.workflows), [
     "output.json is missing.",
   ]);
-  assert.deepEqual(outputProblems("{", "code", limits, GITHUB.workflows), [
+  assert.deepEqual(outputProblems("{", named("code"), limits, GITHUB.workflows), [
     "output.json is not valid JSON.",
   ]);
   assert.deepEqual(
@@ -282,7 +287,7 @@ test("lists what the agent must fix, with the limits it was told", () => {
       limits,
       GITHUB.workflows,
     ),
-    [`summary has 5000 characters; the limit is ${limits.summary}.`],
+    [`summary has 5000 characters; the target is ${limits.summary}.`],
   );
   assert.deepEqual(
     outputProblems(
@@ -297,7 +302,7 @@ test("lists what the agent must fix, with the limits it was told", () => {
   assert.deepEqual(
     outputProblems(
       JSON.stringify({ status: "done", summary: "s" }),
-      "review",
+      named("review"),
       limits,
       GITHUB.workflows,
     ),
@@ -392,7 +397,7 @@ test("a route rejects one without review, out of order, listed twice, missing or
     assert.ok(!parsed.ok);
     assert.match(parsed.error, error);
   }
-  assert.deepEqual(outputProblems("{}", "route", limits, GITHUB.workflows), [
+  assert.deepEqual(outputProblems("{}", named("route"), limits, GITHUB.workflows), [
     "summary must be a non-empty string.",
   ]);
 });

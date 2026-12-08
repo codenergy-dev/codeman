@@ -1,0 +1,96 @@
+# Handing a pod over at release (docs/runs/batches.md, "Handing a pod over"), across the
+# organizations of a pool. acme's task plans on solo's one pod while globex's task waits on the
+# board for it (`concurrency: 1`). When acme's plan awaits decisions, its release-pod would end the
+# pod, but globex's task is ready for its key: it keeps the pod under the pool's keep lease, and
+# next-run starts acme's run, whose select forms the batch with globex's task reserved, and whose
+# dispatch job wakes globex's repository. globex's run honors the reservation, and its task joins
+# the same pod. No job holds a new token: the App's dispatch is the dispatch job's, as for any
+# batch.
+name: A released pod goes to another repository's ready task of its key, through the next run
+tags: [pools, ollama, pods, concurrency, hand-over]
+runner: simulator
+profiles: [ollama]
+timeout: 30m
+world:
+  organizations:
+    - name: acme
+      settings: &settings
+        pool: [acme, globex]
+        task-budget: 2
+        profiles:
+          - { name: solo, stages: [plan], tasks: 1, concurrency: 1, provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b }
+    - { name: globex, settings: *settings }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+    - { name: globex/site, fixture: node-small, maintainers: [bob] }
+agent:
+  a1:
+    plan:
+      - steps:
+          # Long enough for globex's run to find solo's one pod busy.
+          - delay: 90000
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# A small change\n' > "$plan"
+          - output: &output
+              summary: Plans a small change.
+              decisions:
+                - { id: 1, title: Port, question: Which port?, options: [{ key: a, label: "8080" }, { key: b, label: "3000" }], recommendation: a }
+  b1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# A small change\n' > "$plan"
+          - output: *output
+actions:
+  # globex declares the pool first, so acme's run batches with it.
+  - run: { event: workflow_dispatch, repo: globex/site }
+  - expect: { store: [{ doc: organizations/globex, fields: { pool: acme+globex } }] }
+  - open-issue: { ref: a1, repo: acme/app, as: alice, title: Add a health route, labels: [codeman] }
+  - parallel:
+      # acme's run plans a1 on solo's pod; once it awaits decisions, its next-run's run forms the
+      # batch that takes globex's task, and dispatches globex's workflow.
+      - - run: { event: issues.labeled, repo: acme/app }
+      - - wait: { until: { pods: [{ ref: p1, status: RUNNING }] }, timeout: 10m }
+        - open-issue: { ref: b1, repo: globex/site, as: bob, title: Add a status page, labels: [codeman] }
+        - run: { event: issues.labeled, repo: globex/site }
+        - expect:
+            issue: b1
+            no-labels: [codeman:awaiting-decision]
+            comments: [{ kind: status, contains: "Waiting for profile `solo`: its one instance is busy" }]
+            store:
+              - { doc: pools/acme+globex/board/globex%2Fsite, fields: { tasks: [{ number: 1, stage: plan }] } }
+            pods: [{ count: 1 }]
+        - wait:
+            timeout: 15m
+            until:
+              fakes:
+                github:
+                  dispatches: { where: { repository: globex/site, sender: "codeman[bot]" }, count: 1 }
+        - advance: { repo: globex/site, max-runs: 4, until: { issue: b1, labels: [codeman:awaiting-decision] } }
+  - expect: { issue: a1, labels: [codeman:awaiting-decision] }
+  - expect: { issue: b1, labels: [codeman:awaiting-decision], comments: [{ kind: decisions, contains: Which port? }] }
+  - expect:
+      pods:
+        - { count: 1 }
+        - { pod: p1, status: TERMINATED, where: { billing: stopped } }
+      store:
+        # acme's next run formed the batch from the board: globex's task reserved, then started.
+        - collection: pools/acme+globex/batches
+          where:
+            size: 1
+            profile: solo
+            formedBy: { repository: acme/app }
+            members: [{ repository: globex/site, number: 1, status: started }]
+          count: 1
+        # One pod, created by acme's task and joined by globex's after the hand-over.
+        - { collection: pools/acme+globex/pods, count: 1 }
+        - { collection: pools/acme+globex/pods, where: { capacity: 1, claimedBy: acme/app#1, seats: [acme/app#1, globex/site#1], live: false }, count: 1 }
+        - { collection: organizations/acme/events, where: { type: pod-created }, count: 1 }
+        - { collection: organizations/globex/events, where: { type: pod-joined }, count: 1 }
+        - { collection: organizations/acme/runs, where: { repository: acme/app, provider: runpod-pod, status: closed, stage: plan, profile: solo }, count: 1 }
+        - { collection: organizations/globex/runs, where: { repository: globex/site, provider: runpod-pod, status: closed, stage: plan, profile: solo }, count: 1 }
+      fakes:
+        runpod:
+          requests: { where: { method: POST, path: /v2/pods }, count: 1 }
+        github:
+          # The App's one dispatch, from acme's dispatch job; the others are next-run's.
+          dispatches: { where: { sender: "codeman[bot]" }, count: 1 }
+      violations: none

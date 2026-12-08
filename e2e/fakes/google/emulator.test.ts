@@ -46,6 +46,7 @@ test("the backend store reaches the emulator past its rules with the fake's toke
     repository: "acme/app",
     repositoryId: "200",
     ownerId: "100",
+    jobWorkflowRef: `codenergy-dev/codeman/.github/workflows/select.yml@${"c".repeat(40)}`,
   });
   const e2e = redirects({
     CODEMAN_E2E_ENDPOINTS: JSON.stringify({

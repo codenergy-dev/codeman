@@ -305,7 +305,7 @@ test("a repository's submodules are gitlinks of its first commit", {
     entries.map((entry) => `${entry.mode} ${entry.type} ${entry.sha} ${entry.path}`),
     [
       `100644 blob ${entries[0]?.sha} README.md`,
-      "040000 tree " + entries[1]?.sha + " vendor",
+      `040000 tree ${entries[1]?.sha} vendor`,
       `160000 commit ${sha} vendor/lib`,
     ],
   );

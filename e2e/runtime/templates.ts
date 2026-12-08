@@ -1,0 +1,37 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { COMMIT_PLACEHOLDER } from "../../src/action.ts";
+
+/**
+ * Codeman's workflow files as the e2e suite installs them: its reusable workflows in Codeman's
+ * repository, and the templates in a target repository, with Codeman's commit pinned where the
+ * templates hold the placeholder, as setup.md says to do.
+ */
+
+const ROOT = fileURLToPath(new URL("../../", import.meta.url));
+
+/** Codeman's reusable workflows, which the templates call, by path in its repository. */
+export const CODEMAN_WORKFLOWS = [
+  ".github/workflows/select.yml",
+  ".github/workflows/stage.yml",
+  ".github/workflows/check.yml",
+  ".github/workflows/team.yml",
+];
+
+/** Codeman's reusable workflows from the working tree, by path. */
+export function codemanWorkflows(): Record<string, string> {
+  return Object.fromEntries(
+    CODEMAN_WORKFLOWS.map((path) => [path, readFileSync(join(ROOT, path), "utf8")]),
+  );
+}
+
+/** The templates as a repository installs them, pinned to Codeman's commit `sha`, by path. */
+export function installedTemplates(sha: string): Record<string, string> {
+  const read = (name: string) =>
+    readFileSync(join(ROOT, "templates", name), "utf8").replaceAll(COMMIT_PLACEHOLDER, sha);
+  return {
+    ".github/workflows/codeman.yml": read("codeman.yml"),
+    ".github/workflows/codeman-task.yml": read("codeman-task.yml"),
+  };
+}

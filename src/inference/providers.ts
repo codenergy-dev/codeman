@@ -32,6 +32,7 @@ export const PROVIDER_SETTINGS = [
   "pod-reuse",
   "hosts",
   "priority",
+  "fit-margin",
 ] as const;
 export type ProviderSettingName = (typeof PROVIDER_SETTINGS)[number];
 
@@ -74,8 +75,8 @@ export interface ProviderSetting {
    * `a,b` (`listSetting`), such as `hosts`.
    */
   list?: boolean;
-  /** Its value when no layer sets it. */
-  default?: string;
+  /** Its value when no layer sets it: a number for a numeric setting, such as `fit-margin`. */
+  default?: string | number;
   /** A value, for errors. */
   example?: string;
 }
@@ -131,6 +132,13 @@ export const ACCOUNTS: Readonly<Record<string, Account>> = {
   },
 };
 
+/**
+ * The whole percentage a pod starts below a cached context that the GPU's memory bounded, when
+ * `fit-margin` is not set (the plan to leave a margin on cached fits). See
+ * docs/settings/pod-engines.md#the-margin.
+ */
+export const DEFAULT_FIT_MARGIN = 10;
+
 export interface Provider {
   /** The account whose key opens its runs and whose billing counts them. */
   account: string;
@@ -169,6 +177,7 @@ export const PROVIDERS: Readonly<Record<ProviderName, Provider>> = {
       hosts: { values: HOST_KINDS, default: "secure", list: true },
       // Runpod's REST API offers no interruptible pods (decision 2 of the plan for Salad pods).
       priority: { values: ["on-demand"], default: "on-demand" },
+      "fit-margin": { default: DEFAULT_FIT_MARGIN },
     },
     blocks: { ollama: { engine: "ollama" }, vllm: { engine: "vllm" } },
     model: "engine",
@@ -196,6 +205,7 @@ export const PROVIDERS: Readonly<Record<ProviderName, Provider>> = {
       "pod-reuse": { values: ["task", "run"], default: "task" },
       hosts: { values: HOST_KINDS, default: "secure", list: true },
       priority: { values: SALAD_PRIORITIES, default: "high" },
+      "fit-margin": { default: DEFAULT_FIT_MARGIN },
     },
     blocks: { ollama: { engine: "ollama" }, vllm: { engine: "vllm" } },
     model: "engine",
@@ -246,8 +256,12 @@ export function settingValues(name: ProviderSettingName): string[] | undefined {
 
 /** The settings of one run on a provider, as `providerProblem` checks them. */
 export type ProviderSettings = { provider: string; model: string } & Partial<
-  Record<ProviderSettingName, string>
-> & { ollama?: OllamaSettings | undefined; vllm?: VllmSettings | undefined };
+  Record<Exclude<ProviderSettingName, "fit-margin">, string>
+> & {
+    "fit-margin"?: number | undefined;
+    ollama?: OllamaSettings | undefined;
+    vllm?: VllmSettings | undefined;
+  };
 
 /**
  * Why settings do not fit their provider: a setting it does not accept, a value it does not
@@ -270,8 +284,9 @@ export function providerProblem(settings: ProviderSettings, serves = true): stri
   }
   for (const setting of PROVIDER_SETTINGS) {
     const spec = provider.settings[setting];
-    const value = settings[setting];
+    const given = settings[setting];
     if (!spec) continue;
+    const value = given === undefined ? undefined : String(given);
     if (value === undefined) {
       if (spec.required && serves) {
         return `\`${name}\` needs \`${setting}\`${spec.example ? `, such as \`${spec.example}\`` : ""}.`;

@@ -28,6 +28,7 @@ The month counts estimates and open runs' limits, so its column is named "Month 
 ### Notes under the table
 
 - A note for each provider in its rows says how a run's cost is measured, since only OpenRouter's is exact.
+- With pod runs whose gateway reported them, a note gives what their time went to ([where a pod's time went](#where-a-pods-time-went)).
 - A last note says how the month is counted.
 - A run comment has its own row's notes.
 - Under the table goes what the task spent of its budget.
@@ -50,7 +51,7 @@ The month counts estimates and open runs' limits, so its column is named "Month 
 | A task's pod time between its runs (`podCost`) | Yes | Yes | Yes, reconciled with Runpod's billing; Salad's as it is |
 | A Serverless run's share of the worker's estimated time | Yes | Yes | Yes, reconciled with the billing |
 | A pod's [untracked time](../glossary.md#untracked-time) | No | No | Yes, split among the pool's organizations |
-| A pod that terminated itself | No | No | Once Runpod bills it; never on Salad |
+| A pod that terminated itself | No | No | Once Runpod bills it; on Salad, when a job deletes its group, up to its stop |
 
 A task whose runs use several providers, through [profiles](../settings/profiles.md) or a change of `provider`, adds them up in the ledger.
 
@@ -62,9 +63,11 @@ The organization's month reconciles Runpod's with its billing by the hour (`GET 
 
 Salad has no billing API ([plan for Salad pods](../plans/2026-10-29-add-salad-pods.md), decision 5), so its account is not hourly:
 
-- A Salad run's cost is an estimate: the pod's time at the listed price of its GPU class and priority. It counts from when Salad began billing the pod: its instance's start of `running`, after the allocation and the image's download, which Salad does not bill (decision 5, answered again on 2026-11-24). The run that creates the pod reads that time once the pod serves, and `close-key` reads it again: when Salad no longer tells the same time, as after it placed the pod on another node, or tells none, the run counts from the group's creation, which never falls short of the bill.
-- While the run is open, its [budget](budget.md#reservations) and its gateway's limit count from the group's creation: an open run never counts less than Salad bills.
-- A run that joins a pod another run created, and the pods a run did not create but terminated, count from the group's creation.
+- A Salad run's cost is an estimate: the pod's time at the listed price of its GPU class and priority. It counts from when Salad began billing the pod: its instance's start of `running`, after the allocation and the image's download, which Salad does not bill (decision 5 of the plan for Salad pods, answered again on 2026-11-24 and on 2026-11-27).
+- Each run reads that time once the pod serves. A run that created the pod, or waited for its start, tells its gateway to count its limit from then: the minutes before are credited back, so a slow start does not eat the agent's budget, and the agent job's [watch](../runs/agent.md#the-watch) sees the same cost ([plan to count Salad pods as Salad bills them](../plans/2026-11-27-count-salad-pods-as-salad-bills-them.md), decision 1).
+- `close-key` reads that time again. When Salad no longer tells the same time, as after it placed the pod on another node, or tells none, the run counts from the group's creation again, which never falls short of the bill. On a [shared pod](#shared-pods), the minutes credited back are added to the gateway's figure, up to the run's limit.
+- A run that joins a pod already serving counts from when it joined, on Salad as on Runpod (decision 3).
+- A pod's life, which its [untracked time](#untracked-time) comes from, starts when Salad began billing it when the job that ends it knows that time, else at the group's creation. A pod that ended itself has its life end at its instance's stop when Salad still tells it, else when a job deleted its group (decision 2).
 - The organization's month counts those estimates as they are. It reads no Salad billing, so a run on another provider needs no Salad key for the month's past Salad runs.
 - A pod's time that no run accounts for counts only when a Codeman job ends the pod ([untracked time](#untracked-time)).
 
@@ -86,13 +89,35 @@ Providers bill pods, not tasks. So the task's record lists its pods, the last 20
 
 ### Shared pods
 
-A run's cost is its share of the pod. When `close-key` cannot read it from the gateway, it is the pod's time since the run started, capped at the run's limit, as an estimate it warns of ([pods](../inference/pods.md#closing-a-run)).
+A run's cost is its part of the pod: its [inference](../glossary.md#inference-time), [idle](../glossary.md#idle-time) and [start](../glossary.md#start-time) time ([splitting](../inference/pods.md#splitting)). When `close-key` cannot read it from the gateway, it is the pod's time since the run started, capped at the run's limit, as an estimate it warns of ([pods](../inference/pods.md#closing-a-run)).
 
 Runpod bills the pod as a whole. So a task counts, for a shared pod, what the gateway measured for it as of each of its closes: its runs' shares and the [kept time](../glossary.md#kept-time) it was given.
 
 - The record marks such a pod (`shared`). `close-key` then no longer reads its billing, since the gateway, which knew who used each second, is gone with the pod.
 - The tasks' counts therefore add up to no more than the pod's bill.
 - They leave out the time a task kept the pod after its last close, unless it runs on the pod again, and the time after the last task left it. Both count as the pod's untracked time.
+
+### Where a pod's time went
+
+`close-key` reads from the gateway what each pod run's cost is made of, logs it, and gives it to `apply` in its `pod-time` output:
+
+| Figure | What it is | Kept in |
+| --- | --- | --- |
+| Inference | Its part of the seconds its requests were processed | The ledger (`processingCost`) and the spend row |
+| Idle | Its part of the seconds the pod had runs open and processed nothing: its task's part, among the task's open runs | The ledger (`idleCost`) and the spend row |
+| Start | Its part of the pod's start, which it waited for. On Salad, also the minutes `close-key` counts again ([the months](#the-months)) | The ledger (`startCost`) and the spend row |
+| Processing time | How long its requests were processed, summed | The spend row |
+| [Waiting time](../glossary.md#waiting-time) | How long its requests waited in the gateway's queue, summed. It costs nothing | The spend row |
+
+The three costs add up to the run's cost. They show where a pipeline or a profile can improve: much idle time means agents that run tools while the GPU waits; much waiting time, too few parallel requests for the agents that share the pod.
+
+| Where | Shows |
+| --- | --- |
+| The status comment | A note under the spend table: the task's pod runs' inference, idle and start costs, and their requests' processing and waiting times, folded rows included |
+| A run comment | The same note, for the run |
+| A team's run comment | Each agent's figures in its section; the note, for the team's agents together |
+
+A run whose gateway did not answer, a run on an [older image](../installation/upgrading.md#older-pod-images) that serves one run, and the rows recorded before have none: their cost stays whole, as before.
 
 ### Untracked time
 
@@ -104,7 +129,7 @@ When a Codeman job terminates a pod, it records on the pod's document ([decision
 
 The untracked time is:
 
-- the time after its tasks' last closes, kept or not;
+- the time after its tasks' last closes, kept or not, including the time a [pool keep lease](../inference/pods.md#leases) holds it for ready tasks before one joins;
 - the time a pod whose runs were all stopped waits for their closes;
 - all of a pod that never served a run.
 
@@ -112,15 +137,15 @@ It counts in the organization's month at once, spread over the pod's life and re
 
 A pod that the pool's organizations shared splits it among them, in proportion to what their runs counted on it (`untrackedBy`). When none counted anything, it all goes to the organization that created the pod ([decision 14 of the plan for GPU batches across repositories](../plans/2026-10-13-gpu-batches-across-repositories.md)).
 
-A pod that terminated itself has no known end, and its time counts once Runpod bills it. A Salad pod that ended itself counts only what its runs counted, since Salad has no billing to read.
+A Runpod pod that terminated itself has no known end, and its time counts once Runpod bills it. A Salad pod that ended itself stays until a job deletes its group, which records its life up to its instance's stop when Salad still tells it, else up to the deletion ([the months](#the-months)).
 
 ### In the spend table
 
 Self-hosted rows name `Runpod (pod)`, `Runpod (Serverless)` or `Salad (pod)`. The notes under the table say how their figures are measured:
 
-- A pod run's cost is its pod's time at its price. The task also counts its pod's time between runs, refreshed from billing.
+- A pod run's cost is its part of its pod's time at its price: its requests' processing, its task's part of the idle time, and the start it waited for. The task also counts its pod's time between runs, refreshed from billing.
 - A Serverless run's cost is an estimate. It counts in the month as soon as the run ends, and shrinks when other runs that used the worker at the same times close.
-- A Salad pod run's cost is an estimate, at Salad's listed price for its GPU and priority, from when Salad began billing the pod when Codeman could tell, else from its creation, the image's free download then included. Nothing refreshes it.
+- A Salad pod run's cost is an estimate, at Salad's listed price for its GPU and priority, from when Salad began billing the pod or the run joined it, when Codeman could tell, else from its creation, the image's free download then included. Nothing refreshes it.
 - The month is the repository's, from the ledger.
 
 ## How it works

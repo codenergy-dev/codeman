@@ -200,21 +200,44 @@ const SAMPLE: Contexts = {
     "monthly-budget": "",
     "max-runs": "",
     batch: "",
-    task: "1",
-    action: "record",
-    "needs-agent": "false",
-    stage: "",
-    "base-sha": "abc",
-    "organization-monthly-budget": "",
-    inference: "{}",
-    // select outputs it for every task, one without an agent too.
-    "agent-job-minutes": "70",
-    "ledger-run": "",
+    "template-version": "7",
+    // An entry of select's tasks, as JSON, for a node of the pipeline.
+    task: JSON.stringify({
+      number: "1",
+      title: "Add a cache",
+      "codeman-commit": "0".repeat(40),
+      action: "implement",
+      "needs-agent": "true",
+      stage: "code",
+      "base-sha": "abc",
+      "task-budget": "2",
+      "monthly-budget": "20",
+      "organization-monthly-budget": "",
+      inference: "{}",
+      "agent-job-minutes": "70",
+      "ledger-run": "9001-1-1",
+      node: "code",
+      results: { plan: '{"report":"Adds a cache."}' },
+      "template-version": "7",
+    }),
+    stage: "test",
+    entry: "",
+    setup: "",
+    runner: "ubuntu-26.04",
   },
   needs: {
     select: {
       result: "success",
-      outputs: { action: "record", tasks: '[{"task":"1"}]', dispatches: "[]" },
+      outputs: {
+        action: "record",
+        tasks: '[{"number":"1"}]',
+        "to-settle": '[{"number":"2","action":"record"}]',
+        dispatches: "[]",
+      },
+    },
+    start: {
+      result: "success",
+      outputs: { works: "true", "agent-job-minutes": "70", inference: "{}", "ledger-run": "r" },
     },
     "open-key": { result: "skipped", outputs: {} },
     agent: { result: "skipped", outputs: {} },
@@ -222,28 +245,47 @@ const SAMPLE: Contexts = {
     apply: { result: "success", outputs: { chain: "true", continues: "false" } },
     task: { result: "success", outputs: {} },
   },
-  matrix: { task: "1", owner: "acme", repository: "site", batches: "b1" },
+  matrix: {
+    task: { number: "1", title: "Add a cache" },
+    owner: "acme",
+    repository: "site",
+    batches: "b1",
+  },
   strategy: { "fail-fast": false, "job-index": 0, "job-total": 1, "max-parallel": 1 },
   steps: {
     codeman: { outputs: { action: "record", chain: "true" } },
     "app-token": { outputs: { token: "ghs_app" } },
   },
   secrets: { CODEMAN_GITHUB_APP_PRIVATE_KEY: "key" },
-  vars: { CODEMAN_COMMIT_SHA: "0".repeat(40) },
+  vars: { CODEMAN_GITHUB_APP_CLIENT_ID: "Iv1.e2e" },
   env: {},
   runner: { temp: "/home/runner/work/_temp" },
-  job: { status: "success" },
-  jobs: {},
+  job: {
+    status: "success",
+    workflow_ref: `codenergy-dev/codeman/.github/workflows/stage.yml@${"0".repeat(40)}`,
+    workflow_sha: "0".repeat(40),
+    workflow_repository: "codenergy-dev/codeman",
+    workflow_file_path: ".github/workflows/stage.yml",
+  },
+  jobs: {
+    start: { result: "success", outputs: { works: "false" } },
+    apply: { result: "skipped", outputs: {} },
+    select: { result: "success", outputs: { action: "none", tasks: "[]" } },
+  },
 };
 
 /** Expressions the simulator cannot evaluate from a sample, with why; none today. */
 const KNOWN = new Map<string, string>();
 
-test("every expression of the templates is in the subset and evaluates where it is", () => {
+test("every expression of the templates and Codeman's workflows is in the subset and evaluates where it is", () => {
   const seen = new Set<string>();
   let count = 0;
-  for (const name of ["codeman.yml", "codeman-task.yml"]) {
-    const file = `templates/${name}`;
+  for (const file of [
+    "templates/codeman.yml",
+    "templates/codeman-task.yml",
+    ".github/workflows/select.yml",
+    ".github/workflows/stage.yml",
+  ]) {
     const source = readFileSync(file, "utf8");
     loadWorkflow(source, file);
     for (const located of workflowExpressions(source, file)) {
@@ -271,19 +313,49 @@ test("every expression of the templates is in the subset and evaluates where it 
   for (const expression of KNOWN.keys()) assert.ok(seen.has(expression), `stale: ${expression}`);
 });
 
-test("the concurrency group is codeman exactly when select runs", () => {
-  const file = "templates/codeman.yml";
-  const source = readFileSync(file, "utf8");
-  const [group] = workflowExpressions(source, file).filter(
-    (located) => located.key === "concurrency.group",
-  );
+test("a node's outputs are idle and its recorded result when it does not work", () => {
+  const file = ".github/workflows/stage.yml";
+  const expressions = workflowExpressions(readFileSync(file, "utf8"), file);
+  const output = (name: string) => {
+    const located = expressions.find((one) => one.key === `on.workflow_call.outputs.${name}.value`);
+    assert.ok(located, name);
+    return (jobs: Record<string, unknown>, stage: string) =>
+      evaluate(
+        located.expression,
+        {
+          jobs,
+          inputs: { task: (SAMPLE.inputs as { task?: string }).task, stage },
+          github: SAMPLE.github,
+        },
+        scopeOf(file, located),
+      );
+  };
+  const idle = { start: { outputs: { works: "false" } }, apply: { outputs: {} } };
+  assert.equal(output("status")(idle, "plan"), "idle");
+  assert.equal(output("result")(idle, "plan"), '{"report":"Adds a cache."}');
+  assert.equal(output("result")(idle, "test"), "{}", "a node that never worked");
+  const worked = {
+    start: { outputs: { works: "true" } },
+    apply: { outputs: { status: "partial", result: '{"report":"Half."}' } },
+  };
+  assert.equal(output("status")(worked, "code"), "partial");
+  assert.equal(output("result")(worked, "code"), '{"report":"Half."}');
+  const failed = { start: { outputs: { works: "true" } }, apply: { outputs: {} } };
+  assert.equal(output("status")(failed, "code"), "failed");
+});
+
+test("select's group is codeman-select exactly when select runs, and each task has its own", () => {
+  const file = ".github/workflows/select.yml";
+  const expressions = workflowExpressions(readFileSync(file, "utf8"), file);
+  const [group] = expressions.filter((located) => located.key === "jobs.select.concurrency.group");
   assert.ok(group);
+  assert.ok(!expressions.some((located) => located.key === "concurrency.group"), "no run's group");
   const scope = scopeOf(file, group);
   const at = (event: Record<string, unknown>, name: string) =>
     evaluate(group.expression, { github: { event_name: name, event, run_id: "7" } }, scope);
   assert.equal(
     at({ comment: { body: "/codeman go", user: { type: "User" } } }, "issue_comment"),
-    "codeman",
+    "codeman-select",
   );
   assert.equal(
     at({ comment: { body: "/codeman go", user: { type: "Bot" } } }, "issue_comment"),
@@ -295,7 +367,17 @@ test("the concurrency group is codeman exactly when select runs", () => {
   );
   assert.equal(
     at({ action: "closed", issue: { labels: [{ name: "codeman" }] } }, "issues"),
-    "codeman",
+    "codeman-select",
   );
-  assert.equal(at({}, "schedule"), "codeman");
+  assert.equal(at({}, "schedule"), "codeman-select");
+  assert.equal(at({}, "pull_request_review"), "codeman-skipped-7");
+  const caller = "templates/codeman.yml";
+  const [task] = workflowExpressions(readFileSync(caller, "utf8"), caller).filter(
+    (located) => located.key === "jobs.task.concurrency.group",
+  );
+  assert.ok(task);
+  assert.equal(
+    evaluate(task.expression, { matrix: { task: { number: "12" } } }, scopeOf(caller, task)),
+    "12",
+  );
 });

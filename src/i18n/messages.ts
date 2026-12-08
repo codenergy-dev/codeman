@@ -1,7 +1,9 @@
+import type { AttachmentProblem } from "../attachments.ts";
+import type { PodTime } from "../gateway/usage.ts";
 import type { ProviderName } from "../inference/providers.ts";
 import type { DropReason } from "../policy.ts";
 import type { CommandProblem } from "../problems.ts";
-import type { RoutedStage, Stage } from "../stages.ts";
+import type { Stage } from "../stages.ts";
 import type { State } from "../state.ts";
 
 /** How a run ended. */
@@ -14,6 +16,7 @@ export type RunOutcome =
   | "decisions"
   | "changes"
   | "out-of-time"
+  | "out-of-budget"
   | "failed";
 
 /** Why the agent's changes were not committed on a task branch that moved during the run. */
@@ -54,7 +57,7 @@ export interface Messages {
   /** What a run worked on and how it ended, such as "Design stage: skipped". */
   runTitle(run: {
     action: "plan" | "route" | "implement" | "record" | "accept";
-    stage?: RoutedStage | undefined;
+    stage?: Stage | undefined;
     revised: boolean;
     outcome?: RunOutcome | undefined;
   }): string;
@@ -100,6 +103,15 @@ export interface Messages {
   nextStep(state: State | "new"): string;
   report: string;
   problems: string;
+  /** The heading of the repository's hooks in a run comment. */
+  hooksHeading: string;
+  /** How a hook ended: its phase, outcome, exit code and seconds. */
+  hookResult: (
+    phase: "before" | "after",
+    outcome: "passed" | "failed" | "timed-out",
+    exitCode: number | null,
+    seconds: number,
+  ) => string;
   costHeading: string;
   /** With an empty `model`, as for a run without an agent and without one, it is left out. */
   runFooter(model: string, spent: string | undefined, runUrl: string): string;
@@ -124,6 +136,15 @@ export interface Messages {
   provider(provider: ProviderName): string;
   /** A note under the table: how a run's cost is measured on `provider`. */
   spendNote(provider: ProviderName): string;
+  /**
+   * A note under the table: what the pod runs' time went to, summed over the task's runs or for
+   * the one run of a run comment; `duration` formats milliseconds.
+   */
+  podTimeNote(scope: "task" | "run", time: PodTime, duration: (ms: number) => string): string;
+  /**
+   * A line of a team agent's section: its pod run's figures, as `podTimeNote` gives a run's.
+   */
+  teamPodTime(time: PodTime, duration: (ms: number) => string): string;
   /** The note under the table after those: how Codeman's ledger counts the month. */
   monthNote: string;
   earlierRuns(runs: number): string;
@@ -144,7 +165,16 @@ export interface Messages {
 
   // Start of a run.
   startPlan(revising: boolean): string;
-  startStage(stage: RoutedStage): string;
+  startStage(stage: Stage): string;
+  /**
+   * Where the instructions of a stage came from: Codeman's built-in, the repository's file, or a
+   * node's `instructions`. `file` and `base` are rendered paths with their blob SHAs.
+   */
+  instructionsFrom(
+    kind: "built-in" | "repository" | "explicit",
+    file: string,
+    base: string | undefined,
+  ): string;
   startRoute: string;
   startWithWorkflowResults: string;
   startWithChanges: string;
@@ -182,7 +212,17 @@ export interface Messages {
    */
   waitingForRoom(profile: string | undefined, until: string, others?: number): string;
   /** A task whose stage no profile, nor the top level, serves at any count. */
+  /** A record from before the pipeline, which Codeman does not read. */
+  olderRecord: string;
+  /** The repository's pipeline cannot run: its problems, each naming a file and a line. */
+  pipelineInvalid(errors: readonly string[]): string;
+
   noSettingsForStage(stage: Stage): string;
+  /**
+   * No settings serve a team's agent (`merge` for the merge agent) with the stages the team runs at
+   * once (decision 4 of the plan for profiles by team size).
+   */
+  noSettingsForTeam(team: string, stage: Stage, count: number): string;
 
   // Keys and budget.
   noKey: string;
@@ -208,28 +248,47 @@ export interface Messages {
   /** A text of the agent's output was too long: `length` characters, cut to `max`. */
   cutText(field: string, length: number, max: number): string;
   droppedChange(path: string, reason: DropReason): string;
+  /** An attachment the agent did not get whole, named by its file or link's name. */
+  missingAttachment(name: string, url: string, problem: AttachmentProblem): string;
+  /**
+   * After the attachments the platform refused for a limit of its own: why, with `reference`,
+   * and how to give the agent such files through a release, with `docs`.
+   */
+  refusedAttachments(reference: string, docs: string): string;
   outOfTime: string;
   outOfTimeWrappedUp: string;
+  /** The run's budget stopped it: its provider refused it, or it reached the reserve. */
+  outOfBudget: string;
+  outOfBudgetWrappedUp: string;
   partial: string;
-  maxRuns(stage: RoutedStage, runs: number, max: number): string;
-  stageNeedsMaintainer(stage: RoutedStage): string;
+  /** Review's `partial`: it did not finish, and its next run starts from its notes. */
+  reviewPartial: string;
+  maxRuns(stage: Stage, runs: number, max: number): string;
+  stageNeedsMaintainer(stage: Stage): string;
+  /** A team's run comment (docs/tasks/teams.md): a member's section heading, and the merge agent's. */
+  teamMember(stage: Stage): string;
+  teamMergeAgent: string;
+  /** A section without a report. */
+  teamNoReport: string;
+  /** A member that found no seat, or no key, in this run. */
+  teamNoSeat: string;
+  teamNoKey: string;
+  /** A member whose commit Codeman could not integrate in time. */
+  teamUnintegrated: string;
+  /** A team with members left to work: a later run resumes them. */
+  teamPartial: string;
   agentReports(reason: string): string;
   missingWorkflows(paths: string): string;
   /** The task branch moved during the run, and nothing of the run was committed. */
   branchMoved: string;
   /** Why, with paths that come from the repository: the caller makes them inert. */
   branchMovedReason(reason: BranchMoved): string;
-  awaitingWorkflows(stage: RoutedStage, paths: string, reason: string): string;
+  awaitingWorkflows(stage: Stage, paths: string, reason: string): string;
   /** A stage needs the runs of workflows that are still staged, so the task goes on meanwhile. */
-  deferredWorkflows(
-    stage: RoutedStage,
-    paths: string,
-    reason: string,
-    next: RoutedStage | undefined,
-  ): string;
+  deferredWorkflows(stage: Stage, paths: string, reason: string, next: Stage | undefined): string;
   /** Review passed, and the staged workflows wait to be accepted. */
   acceptAfterReview(paths: string): string;
-  stageDecisions(stage: RoutedStage, count: number): string;
+  stageDecisions(stage: Stage, count: number): string;
   reviewRounds(rounds: number, max: number): string;
   skipped(reason: string): string;
   workDone: string;
@@ -245,7 +304,7 @@ export interface Messages {
   // Accepting workflows.
   accepted(by: string, paths: string): string;
   acceptWaits: string;
-  acceptResumes(stage: RoutedStage): string;
+  acceptResumes(stage: Stage): string;
   nothingStaged: string;
   stagedChanged: string;
   stagedChangedDetail(paths: string): string;

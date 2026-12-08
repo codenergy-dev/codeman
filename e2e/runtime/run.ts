@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { COMMIT_PLACEHOLDER } from "../../src/action.ts";
 import type { Store, Value } from "../../src/store/store.ts";
 import type { Act } from "../fakes/github/github.ts";
 import type { GitHubEvent } from "../fakes/github/world.ts";
@@ -164,10 +165,16 @@ export class ScenarioRun {
             throw new ScenarioFailure(`push: ${action.branch.task} has no task branch yet.`);
           branch = found;
         }
+        // A workflow file pushed by a scenario pins Codeman's commit as the templates do: the
+        // placeholder, replaced by the commit of Codeman's repository on the fake.
+        const pin = (text: string | null) =>
+          text === null ? null : text.replaceAll(COMMIT_PLACEHOLDER, this.context.world.codemanSha);
         return this.#act(action.repo, action.as, {
           action: "push",
           branch,
-          files: action.files,
+          files: Object.fromEntries(
+            Object.entries(action.files).map(([path, text]) => [path, pin(text)]),
+          ),
           ...(action.message !== undefined ? { message: action.message } : {}),
           ...(action.base !== undefined ? { base: action.base } : {}),
           force: action.force,
@@ -334,8 +341,8 @@ export class ScenarioRun {
   }
 
   /**
-   * One run for an event, awaited, then the chain it starts: on GitHub a run's `next-run` and
-   * `dispatch`, and what Codeman's App does on the issues, start their runs at once, before any
+   * One run for an event, awaited, then the chain it starts: on GitHub each task's `next-run`, a
+   * run's `dispatch`, and what Codeman's App does on the issues, start their runs at once, before any
    * user acts again. So the dispatches and the App's events since the run began run too, until
    * none is left, within `maxRuns`. Users' events wait for an `advance`.
    */
@@ -405,7 +412,7 @@ export class ScenarioRun {
         );
       }
       const results = await this.#settle(await this.#start(repository, pending));
-      counted += results.filter((result) => result.conclusion !== "skipped").length;
+      counted += results.filter(worked).length;
     }
   }
 
@@ -465,7 +472,7 @@ export class ScenarioRun {
         );
       }
       const results = await this.#settle(await this.#start(repository, pending));
-      counted += results.filter((result) => result.conclusion !== "skipped").length;
+      counted += results.filter(worked).length;
     }
   }
 
@@ -591,6 +598,17 @@ export class ScenarioRun {
 type Pending =
   | { kind: "event"; event: GitHubEvent; at: string; key: string }
   | { kind: "dispatch"; dispatch: DispatchRecord; at: string; key: string };
+
+/**
+ * Whether a run counts toward `max-runs`: it was not skipped, and some job in it, at any depth, ran
+ * or failed to start. A run whose jobs were all skipped, such as one for the App's own label that
+ * select.yml skips, can conclude success: a skipped job reports success, so a call to a workflow
+ * whose jobs all skipped passes.
+ */
+export function worked(result: RunResult): boolean {
+  if (result.conclusion === "skipped") return false;
+  return result.jobs.length === 0 || result.jobs.some((job) => job.result !== "skipped");
+}
 
 function sender(event: GitHubEvent): string {
   return String((event.payload.sender as { login?: unknown } | undefined)?.login ?? "");

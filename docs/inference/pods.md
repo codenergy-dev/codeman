@@ -32,24 +32,48 @@ The registry gives each task a [seat](../glossary.md#seat) on the pod when it fi
 
 Each task starts its own run on the pod, with its own token and limit.
 
-- A task that waited for the pod's start shares it: its run's cost starts with the pod's creation.
-- A task that joins a pod already serving starts then.
+- A task that waited for the pod's start shares it: its run's cost starts with the pod's creation. On Salad, it starts when Salad began billing the pod, when Salad tells it ([spend](../budget/spend.md#the-months)).
+- A task that joins a pod already serving starts then, on every provider.
 
 ### Splitting
 
-Each second of the pod is split evenly among the runs on it ([decision 3 of the parallel tasks plan](../plans/2026-10-06-parallel-tasks-and-inference-profiles.md)). A second with no run, [kept time](../glossary.md#kept-time), goes to the tasks that keep the pod then.
+The gateway splits each second of the pod by what used it ([plan to count a pod's cost by its requests](../plans/2026-12-04-count-a-pods-cost-by-its-requests.md)). Each second is of one kind, at the pod's price:
 
-For example, tasks A and B run on a pod together for 10 minutes: each run counts 5 minutes of the pod's price. Then A's run closes and A keeps the pod for 2 minutes while B's run goes on: B counts those 2 minutes whole. Then B closes too, and both keep the pod for 1 minute with no run: each counts 30 seconds.
+| The second | Goes to | Figure |
+| --- | --- | --- |
+| Requests are processed | Evenly among those requests; each one's part to its run | [Inference time](../glossary.md#inference-time) |
+| Runs are open, and no request is processed | Evenly among the tasks with a run open; each task's part evenly among its open runs | [Idle time](../glossary.md#idle-time) |
+| No run is open yet, and runs wait for the pod's start | Evenly among the runs that wait | [Start time](../glossary.md#start-time) |
+| No run is open or waits | Evenly among the tasks that keep the pod | [Kept time](../glossary.md#kept-time) |
+| Nobody uses or keeps the pod | No task | [Untracked time](../glossary.md#untracked-time) |
 
-The gateway measures both runs' shares and the kept time, since it sees every run. `release-pod` releases the task on the gateway before it ends the task's keep lease.
+- **A request is processed** from when the gateway forwards it to the engine to its end. Its time in [the gateway's queue](self-hosted.md#the-queue) before that, its [waiting time](../glossary.md#waiting-time), costs nothing.
+- **A request counts while its run is open.** One that still streams after its run ended or stopped costs nothing more.
+- **A team's agents** each have a run: each pays its own requests, and they share their task's part of an idle second.
+- **The parts add up.** Each second some run or keeper covers is split whole, so the runs' and keepers' parts add up to the pod's price over that time.
+- **The start** is the time from the pod's creation, or from when Salad began billing it, to its first run's start on the gateway: the model's download and load. A run that joins the pod while another is open pays nothing for the seconds before its own start.
+
+For example, a pod starts in 4 minutes for task A's run and task B's, which waited for it: each counts 2 minutes of start. Then for 10 minutes A's requests are processed for 3 minutes, B's for 2, both at once for 1, and none for 4. A counts 3 + 0.5 minutes of inference and 2 of idle time; B 2 + 0.5 of inference and 2 of idle. Then A's run closes and A keeps the pod for 2 minutes while B's run goes on: B counts those 2 minutes, as inference or idle. Then B closes too, and both keep the pod for 1 minute with no run: each counts 30 seconds of kept time.
+
+The gateway measures the runs' parts and the kept time, since it sees every request. `release-pod` releases the task on the gateway before it ends the task's keep lease.
 
 ### Keeping
 
 A kept pod serves the next run on its settings, whichever task kept it, of whichever repository of the pool. Keep leases do not count against its capacity, so a kept pod also serves the next batch.
 
+A pod is kept only for runs that will use it ([plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)):
+
+| When | The pod |
+| --- | --- |
+| The task goes on to another run | Stays under the task's keep lease. The task's next run starts at once ([the next run](../runs/runs-and-jobs.md#the-next-run)) |
+| The task does not go on, and a batch on the pod's key would take ready tasks of the pool now | Goes to them, under a pool keep lease ([handing a pod over](../runs/batches.md#handing-a-pod-over)) |
+| Neither, and no other task uses or keeps it | Is terminated |
+
+`select` also leaves out the seats of a pod whose leases all expired, and prefers a later profile's live pod to a new pod of an earlier one ([warm pods first](../settings/profiles.md#warm-pods-first)).
+
 ## Leases
 
-A task holds one lease on a pod at a time.
+A task holds one lease on a pod at a time. The pool holds at most one, the pool keep lease, which no task owns.
 
 ```mermaid
 stateDiagram-v2
@@ -58,7 +82,9 @@ stateDiagram-v2
   run --> [*]: close-key, with pod-reuse run or a silent gateway
   run --> [*]: its reservation expires
   keep --> run: the task's next run joins the pod
+  keep --> pool: release-pod, when ready tasks of the pool take the pod
   keep --> [*]: release-pod, 15 minutes, or the sweep
+  pool --> [*]: a task joins the pod, or 15 minutes
 ```
 
 | Lease | Taken by | Lasts | Ends when | Counts against capacity |
@@ -66,9 +92,11 @@ stateDiagram-v2
 | Creation | The `open-key` that creates the pod, on its settings | 5 minutes | The pod is registered; or it expires, as when its job died, and the next task takes it | Not a run lease |
 | Run | `open-key`, when it joins or creates the pod | As long as the run's [budget reservation](../budget/budget.md#expiry): an hour past the `agent` job's timeout | `close-key` turns it into a keep lease or drops it | Yes |
 | Keep | `close-key`, with `pod-reuse: task` (the default) and a gateway that answered | 15 minutes | `release-pod`, the task's next run, its expiry, or the sweep when the task now runs on other settings | No |
+| Pool keep | `release-pod`, when its release would end a serving pod that ready tasks of the pool take ([handing a pod over](../runs/batches.md#handing-a-pod-over)). Its holder is `pool`, not a task | 15 minutes | The first task that joins the pod, or its expiry | No |
 
-- `release-pod` ends the task's keep lease when `apply` says the task does not go on: it is not ready, routing or in a routed stage.
-- The job that leaves no unexpired lease on the pod ends it in the registry and terminates it. That is `close-key` with `pod-reuse: run` or when the gateway does not answer, or `release-pod`.
+- `release-pod` ends the task's keep lease when `apply` says the task does not go on: it is not ready, routing or in a routed stage. When that would end the pod, it first looks for ready tasks of the pool that a batch on the pod's key takes now, and hands the pod over to them with a pool keep lease.
+- No task counts the pool keep lease's time: `release-pod` released the task on the gateway first. It is the pod's [untracked time](../budget/spend.md#untracked-time).
+- The job that leaves no unexpired lease on the pod ends it in the registry and terminates it. That is `close-key` with `pod-reuse: run` or when the gateway does not answer, or `release-pod`. `close-key` never hands a pod over: with `pod-reuse: run` a pod ends with its runs, and a silent gateway abandons it.
 - A pod whose gateway did not answer a close, or that a task could not join, takes no new task. It stays while other leases hold it.
 - When the job cannot reach the registry, the pod stays. It terminates itself once no run uses it, after 15 idle minutes ([self-termination](#self-termination)).
 
@@ -79,7 +107,7 @@ stateDiagram-v2
 | Creation lease | 5 minutes |
 | Claims while another task creates the pod | Every 10 seconds, 40 claims at most: about 7 minutes |
 | Run lease | An hour past the `agent` job's timeout: 2 hours 10 minutes with the default [agent time](../settings/reference.md#agent-time) |
-| Keep lease | 15 minutes |
+| Keep lease, and pool keep lease | 15 minutes |
 | The model served | Within 25 minutes of the pod's creation |
 | A failed start reported | 2 minutes, then the pod terminates itself |
 | A pod with no run served | 15 minutes, then it terminates itself |
@@ -157,7 +185,9 @@ sequenceDiagram
 | This task's keep lease on a pod of other settings, as after a model change | The lease is dropped |
 | A pod without Codeman's environment, another pool's that another organization created, or a pod of another account | Never touched |
 
-Each termination is logged with its reason, and recorded as a `pod-terminated` event. The sweep lists pods before it reads the documents, and a creator writes its document first, so a pod being created is always held.
+Each termination is logged with its reason, and recorded as a `pod-terminated` event, with the pod's life. The sweep lists pods before it reads the documents, and a creator writes its document first, so a pod being created is always held.
+
+A Salad pod that [ended itself](#self-termination) has its life end at its instance's stop, not at the sweep, when Salad still tells it ([untracked time](../budget/spend.md#untracked-time)).
 
 #### Claiming
 
@@ -165,7 +195,7 @@ In one store transaction, `open-key` reads the live pods of its pod settings on 
 
 - the model, GPU type, image and `pod-reuse`;
 - the gateway's SHA-256, the bootstrap's command and Node.js's tarball, so pods with different gateways never mix;
-- `hosts` and `priority`, only when they differ from the provider's defaults, so pods from before them keep their hash;
+- `hosts`, `priority` and `fit-margin`, only when they differ from the provider's defaults, so pods from before them keep their hash;
 - for an Ollama pod, the [Ollama settings](../settings/ollama.md) when there are some, the derived `num-parallel` included;
 - for a vLLM pod, the engine and its [vLLM settings](../settings/vllm.md), the derived `max-num-seqs` included.
 
@@ -201,7 +231,7 @@ Its command, in place of the image's, is the [bootstrap](../glossary.md#bootstra
 | `CODEMAN_OLLAMA` | An Ollama pod's settings, only when there are some |
 | `CODEMAN_GPU_MEMORY_GB` | An Ollama pod's GPU memory: from Runpod's catalog, or from the Salad class's name, such as `(24 GB)` |
 | `CODEMAN_VLLM` | A vLLM pod's settings |
-| `CODEMAN_FIT` | The context that fitted the same settings before, from the [cache of fits](../glossary.md#cache-of-fits), when there is one; for Ollama, with its model's digest |
+| `CODEMAN_FIT` | The context that fitted the same settings before, from the [cache of fits](../glossary.md#cache-of-fits), less [the margin](../settings/pod-engines.md#the-margin) when the GPU's memory bounded it, when there is one; for Ollama, with its model's digest |
 | `CODEMAN_ORGANIZATION`, `CODEMAN_POOL` | The creating organization and its pool |
 | `CODEMAN_ACCOUNT` | The account's fingerprint, never the key |
 | `CODEMAN_POD_SETTINGS`, `CODEMAN_NONCE` | The settings' hash and the document's nonce |
@@ -213,7 +243,7 @@ A vLLM pod also gets a container disk sized for its model, and `open-key` checks
 - **On Runpod,** the pod asks for such a host (`minCudaVersion`), and `open-key` checks that one has room. Otherwise it stops the run, at no cost.
 - **On Salad,** which cannot pick hosts by CUDA version, the gateway reads the driver's version before it starts vLLM. An older one fails the pod's start, with a reason that names it.
 
-The run's cost starts with the pod, since Runpod bills the image and model pulls. Salad bills only once the container runs, but Codeman counts from the group's creation all the same ([spend](../budget/spend.md#self-hosted-runs)). `open-key` waits up to 25 minutes for the gateway to report the model served, and ends and terminates a pod that does not.
+The run's cost starts with the pod, since Runpod bills the image and model pulls. Salad bills only once the container runs, so on Salad the run's cost and its gateway's limit start then, once `open-key` reads that time ([spend](../budget/spend.md#the-months)). `open-key` waits up to 25 minutes for the gateway to report the model served, and ends and terminates a pod that does not.
 
 A gateway that reports its start failed, such as for a model that does not fit the GPU, fails the run at once, with its reason. The tasks that waited for the pod fail with it rather than create another.
 
@@ -261,7 +291,7 @@ In the pod, the gateway starts the engine with the pod's settings, finds the lar
 
 | The gateway | The run's cost |
 | --- | --- |
-| Answered | Its share of the pod since the run started, at the pod's billed rate. Alone on the pod, its share is the pod's whole time |
+| Answered | Its part of the pod since the run started, at the pod's billed rate: its inference, idle and start time ([splitting](#splitting)), which `close-key` logs and records. Alone on the pod, it is the pod's whole time |
 | Never answered, or did not know the run, as after a restart, which `close-key` warns of | The pod's time since the run started, capped at its limit, which its share never passes. `close-key` warns that the cost is an estimate ([choice 4 of the plan for keeping a spent pod for its close](../plans/2026-10-15-keep-a-spent-pod-for-its-close.md)) |
 
 What the task counts for the pod, beyond its runs, is in [spend](../budget/spend.md#self-hosted-runs).
@@ -273,7 +303,7 @@ A pod terminates itself, each provider its own way:
 | Provider | How |
 | --- | --- |
 | `runpod-pod` | It asks Runpod to, with the pod-scoped key Runpod gives it, and stops its container either way |
-| `salad-pod` | Its gateway exits, which stops the container. Salad gives no key that a pod could hold safely, and its group never restarts the container. The group stays until a key job deletes it: the job that ends the pod, or the next `open-key`'s sweep |
+| `salad-pod` | Its gateway exits, which stops the container, and Salad's billing with it. Salad gives no key that a pod could hold safely, and its group never restarts the container. The group stays until a key job deletes it: the job that ends the pod, or the next `open-key`'s sweep. That job reads the instance's stop first, where the pod's life ends |
 
 | When | Why |
 | --- | --- |

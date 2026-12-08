@@ -1,5 +1,6 @@
+import { checkRunState, commitStatusState } from "../../checks.ts";
 import type { CiResults } from "../platform.ts";
-import type { CiArtifact, CiJob, CiRun, RepositoryRef } from "../types.ts";
+import type { CiArtifact, CiJob, CiRun, CommitCheck, RepositoryRef } from "../types.ts";
 import type { Octokit } from "./platform.ts";
 
 /** GitHub Actions' shape of a workflow run, as far as Codeman reads it. */
@@ -40,6 +41,27 @@ export class GitHubActionsResults implements CiResults {
       per_page: 100,
     });
     return data.workflow_runs.map(toCiRun);
+  }
+
+  async checksForCommit(sha: string): Promise<CommitCheck[]> {
+    const runs = await this.#octokit.paginate(this.#octokit.rest.checks.listForRef, {
+      ...this.#scope,
+      ref: sha,
+      filter: "latest",
+      per_page: 100,
+    });
+    const { data } = await this.#octokit.rest.repos.getCombinedStatusForRef({
+      ...this.#scope,
+      ref: sha,
+      per_page: 100,
+    });
+    return [
+      ...runs.map((run) => ({ name: run.name, state: checkRunState(run.status, run.conclusion) })),
+      ...data.statuses.map((status) => ({
+        name: status.context,
+        state: commitStatusState(status.state),
+      })),
+    ];
   }
 
   async runJobs(runId: number): Promise<CiJob[]> {

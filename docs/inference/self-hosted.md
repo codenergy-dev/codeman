@@ -73,16 +73,32 @@ The [gateway](../glossary.md#gateway) serves several [gateway runs](../glossary.
 
 - Only `POST /v1/chat/completions`, `POST /v1/completions` and `GET /v1/models` reach the engine.
 - Streamed requests ask the engine for usage in their last chunk.
+- `GET /run` takes a run's token, and reports what its run spent of its limit, in USD, and whether the gateway refuses the run's requests for its budget: `{ cost, limit, spent }`. It is how the agent job [watches](../runs/agent.md#the-watch) a run. It counts as no request of the agent, and reaches no engine. An ended run's token gets `401`, and a gateway from before it `404`.
 - `GET /usage` and the `/admin/` routes take an admin token ([the admin token](#the-admin-token)). The `/admin/` routes start, end and release runs, and report the gateway's state, with its API `version`: 2 serves several runs.
 - A pod's gateway also reports, in `/admin/status`, the Node.js it runs on (`node`, such as `v24.22.1`) and the SHA-256 of its own file (`gatewaySha256`), hashed once at its start. They show what the pod's [bootstrap](pods.md#starting) checked. Codeman's jobs do not read them, so gateways without them work as before.
 
+#### The queue
+
+A pod's gateway forwards at most the engine's [parallel requests](../settings/pod-engines.md#parallel-requests) at once, and holds the rest in its own queue ([plan to count a pod's cost by its requests](../plans/2026-12-04-count-a-pods-cost-by-its-requests.md), decision 1). So a request's processing starts when the gateway forwards it, which [the split](pods.md#splitting) charges, and its wait is measured apart.
+
+- **Its width** is the parallel requests the [fit](../glossary.md#fit) served: `num-parallel`, the derived one included, or 1 for the families Ollama serves one request at a time ([Ollama's parallel requests](../settings/ollama.md#parallel-requests)); vLLM's `max-num-seqs`.
+- **One queue per pod**, first come, first served, across its runs and tasks.
+- **Only completions wait.** `GET /v1/models` is forwarded at once.
+- **A streamed request** gets its answer's headers at once, and SSE comments while it waits ([through the provider's proxy](#through-runpods-proxy)).
+- **A request leaves the queue** when its agent stops waiting, or its run stops or ends: it never reaches the engine, and gets its run's answer ([the budget cut-off](#the-budget-cut-off)).
+- **The engine's own waits stay unseen.** vLLM may still hold a request when its K/V cache is full ([preemption](../web/vllm/optimization-and-tuning.md)); that time counts as processing.
+- **Serverless** has no queue in its gateway: Runpod's job queue holds its requests ([Serverless](serverless.md)).
+
+`/admin/status` reports the queue's width and length, as `parallel` and `queued`.
+
 #### Usage
 
-The gateway records each request's input and output tokens, as the engine reports them (cached prompt tokens are input), when its response began, and when it ended. It reports a run's usage like OpenRouter's:
+The gateway records each request's input and output tokens, as the engine reports them (cached prompt tokens are input), when it arrived, when it was forwarded, when its response began, and when it ended. It reports a run's usage like OpenRouter's:
 
 - tokens and requests;
 - the context length: the largest request's input tokens;
-- the mean completion tokens per second over streamed requests, from the first token to the end. A plain response arrives whole, so it says nothing of speed.
+- the mean completion tokens per second over streamed requests, from the first token to the end. A plain response arrives whole, so it says nothing of speed;
+- on a pod, its inference, idle and start costs, which add up to its cost, and how long its requests were processed and waited, each summed over them (`podTime`).
 
 #### The budget cut-off
 
@@ -90,7 +106,7 @@ The gateway stops serving a run, with `402`, once the run's cost reaches its lim
 
 | Provider | The run's cost |
 | --- | --- |
-| Pod | Its share of the pod's time since it started, at the pod's price: each second is split evenly among the runs on the pod. Alone, it is the whole time, so its deadline is known in advance |
+| Pod | Its part of the pod's time since it started, at the pod's price: its inference, idle and start time together ([splitting](pods.md#splitting)). A second costs a run at most the pod's price, so its deadline as if alone is the earliest it can be. On Salad, a run that created the pod or waited for its start starts when Salad began billing the pod ([spend](../budget/spend.md#the-months)) |
 | Serverless | The estimated time a worker was billed for the run ([Serverless](serverless.md)) |
 
 A pod's gateway then stops the run within 15 seconds. It takes no more of the pod's time, whether or not other runs go on ([pods](pods.md)).

@@ -6,7 +6,13 @@ This page lists the changes of Codeman that ask something of an installation, an
 
 The version of Codeman a repository runs is [Codeman's commit](../glossary.md#codemans-commit).
 
-- **Since `7e2a137`** (2026-10-14), it is the `CODEMAN_COMMIT_SHA` variable. A repository's variable overrides the organization's ([gh variable list](../web/github-cli/gh-variable-list.md)):
+- **Since `4bfb317`** (2026-11-30), it is the SHA after the `@` of each `uses: codenergy-dev/codeman/.github/workflows/…` in your `codeman.yml` and `codeman-task.yml`:
+
+  ```sh
+  grep -n "uses: codenergy-dev/codeman/" .github/workflows/codeman.yml .github/workflows/codeman-task.yml
+  ```
+
+- **From `7e2a137`** (2026-10-14) **to then**, it is the `CODEMAN_COMMIT_SHA` variable. A repository's variable overrides the organization's ([gh variable list](../web/github-cli/gh-variable-list.md)):
 
   ```sh
   gh variable list --repo <owner>/<repository> --json name,value
@@ -26,14 +32,17 @@ The second prints `ahead` or `identical` when your commit includes the change, a
 
 ```mermaid
 flowchart TD
-  S["Your .github/workflows/codeman.yml"] --> Q{"Has uses: codenergy-dev/codeman@SHA?"}
+  S["Your .github/workflows/codeman.yml"] --> W1{"Has uses: codenergy-dev/codeman/<br/>.github/workflows/select.yml@SHA?"}
+  W1 -- yes --> N["Your version is that SHA"]
+  W1 -- no --> Q{"Has uses: codenergy-dev/codeman@SHA?"}
   Q -- yes --> O["Your version is that SHA, before 2026-10-14.<br/>You will copy the templates again:<br/>add CODEMAN_KEY_ENCRYPTION_SECRET first"]
   Q -- no --> V["Your version is CODEMAN_COMMIT_SHA"]
-  O --> T["Apply every change after it, oldest first"]
+  N --> T["Apply every change after it, oldest first"]
+  O --> T
   V --> T
   T --> P{"Is the organization in a pool?"}
-  P -- yes --> PA["Change CODEMAN_COMMIT_SHA<br/>in every member together"]
-  P -- no --> R["Change it in the organization<br/>or the repository"]
+  P -- yes --> PA["Pin the new commit<br/>in every member together"]
+  P -- no --> R["Pin it in the repository's files"]
   PA --> W["Run Codeman by hand: select passes"]
   R --> W
 ```
@@ -44,20 +53,20 @@ flowchart TD
 2. **Fix the settings** that an entry names. Old settings stop the [workflow run](../glossary.md#workflow-run) with an error that says what to write.
 3. **Add the secrets and variables** that an entry names, before copying any template that needs them.
 4. **Wait for the [pods](../glossary.md#pod) to end**, when an entry says so. Runpod's console shows none.
-5. **Set `CODEMAN_COMMIT_SHA`** to the new commit, between runs ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)). In a [pool of organizations](../glossary.md#pool-of-organizations), set the same commit in every member together ([pool](pool.md#add-an-organization)).
-6. **Copy both templates again** from the new commit, when an entry says so, or when a job fails with `This workflow's files are template version …, but Codeman at commit … expects version …` ([template version](../glossary.md#template-version)).
+5. **Pin the new commit** in both workflow files, in place of the old SHA after each `@` of Codeman's workflows, between runs ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)). Check it first, as in [choose Codeman's commit](setup.md#choose-codemans-commit). In a [pool of organizations](../glossary.md#pool-of-organizations), pin the same commit in every member together ([pool](pool.md#add-an-organization)). Before [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha), set `CODEMAN_COMMIT_SHA` instead.
+6. **Copy both templates again** from the new commit, and pin it in them, when an entry says so, or when a job fails with `This workflow's files are template version …, but Codeman at commit … expects version …` ([template version](../glossary.md#template-version)).
 7. **Check it.** Run Codeman by hand, as in [check the setup](setup.md#6-check-the-setup): `select` passes.
 
 > [!IMPORTANT]
-> Copying the templates again replaces the steps you added to the `agent` job. Keep them: copy them into the new `codeman-task.yml`.
+> Copying the templates again replaces the jobs you added to the pipeline, `codeman-task.yml`. Keep them: copy them into the new one.
 
 > [!IMPORTANT]
 > Templates copied from `362a8da` on pass only `CODEMAN_KEY_ENCRYPTION_SECRET`. Add it before copying them, or every `open-key` fails ([secret renamed](#secret-renamed)).
 
 ### Roll back
 
-1. Set `CODEMAN_COMMIT_SHA` back to the commit you ran, between runs, in every member of the pool together.
-2. If you copied the templates again and their template version differs from the older commit's, copy the older commit's templates too. The failing job says so.
+1. Pin back the commit you ran, between runs, in every member of the pool together.
+2. If you copied the templates again and their template version differs from the older commit's, copy the older commit's templates too. The failing job says so. Rolling back across [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha) has steps of its own.
 3. Do not roll back across an entry whose [backend](../glossary.md#backend) data moved: [GPU batches across repositories](#gpu-batches-across-repositories). Older versions do not read `pools/`, and older and newer versions do not share pods.
 
 ## Changes
@@ -85,6 +94,23 @@ flowchart TD
 | 2026-10-30 | [Pods start from official images](#pods-start-from-official-images) | `07994f0` to `9e1182e` | Pod profiles, and a `pod-image` input | Check three things | No |
 | 2026-11-05 | [Runner label pinned](#runner-label-pinned) | `f54a771` | Every installation | Change `runs-on` to `ubuntu-24.04`, or copy both templates | No |
 | 2026-11-25 | [Runner label moved to Ubuntu 26.04](#runner-label-moved-to-ubuntu-2604) | `2a7af34` | Every installation | Change `runs-on` to `ubuntu-26.04`, or copy both templates | No |
+| 2026-11-26 | [Attachments reach the agent](#attachments-reach-the-agent) | `6b20bf5` | Every installation | Copy both templates | Yes: template version 4 |
+| 2026-11-26 | [Release assets reach the agent](#release-assets-reach-the-agent) | `50c20d2` | Private repositories whose issues attach files | Give such files through a release | No |
+| 2026-11-27 | [Runs wrap up before their budget runs out](#runs-wrap-up-before-their-budget-runs-out) | `6f8e966` to `2022adc` | Every installation | None, or set `budget-reserve` | No |
+| 2026-11-27 | [A margin on cached fits](#a-margin-on-cached-fits) | `a23660c` to `2f0a695` | Pod profiles whose model the GPU's memory bounds | None, or set `fit-margin` | No: pods start from the cache with a smaller context |
+| 2026-11-27 | [Salad pods count as Salad bills them](#salad-pods-count-as-salad-bills-them) | `7a4a18b` | Salad pod profiles | None | No: Salad runs and pods count less |
+| 2026-11-27 | [Each task starts its next run](#each-task-starts-its-next-run) | `02960fb` | Every installation; a pool together | Ordered steps: copy both templates | Yes: template version 5 |
+| 2026-11-28 | [Pods go to the runs that will use them](#pods-go-to-the-runs-that-will-use-them) | `6e5a22c` | Pod profiles | None beyond version 5's templates; set `warm-pods: in-order` to keep the profiles' strict order | No: tasks may run on a later profile's warm pod |
+| 2026-11-30 | [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha) | `4bfb317` | Every installation; a pool together; every backend | Ordered steps: copy both templates, pin the commit, delete `CODEMAN_COMMIT_SHA`, then tighten the backend's condition | Yes: template version 6 |
+| 2026-11-30 | [The task pipeline](#the-task-pipeline) | `8de1f7c` | Every installation; a pool together; tasks in flight | Copy both templates, pin the commit; replan or relabel tasks in flight | Yes: template version 7, record version 3 |
+| 2026-12-01 | [Several stages per run](#several-stages-per-run) | `4a24cc9` to `c60af04` | Every installation; a pool together | Pin the new commit in both files | No: template version 7 stays |
+| 2026-12-01 | [Stage instructions as Markdown](#stage-instructions-as-markdown) | `94669e3` and after | Every installation; repositories with `.codeman/stages/` | Pin the new commit in both files | No: template version 7 stays |
+| 2026-12-02 | [Checks and hooks](#checks-and-hooks) | `eb60a5c` and after | Every installation | Pin the new commit in both files; add two permissions to `codeman.yml` before a `ci` check | No: template version 7 stays |
+| 2026-12-04 | [Team mode](#team-mode) | `963f66b` and after | Every installation; pipelines with a stage of their own called `merge` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
+| 2026-12-05 | [A pod's cost by its requests](#a-pods-cost-by-its-requests) | `fe146ac` and after | Pod profiles; a pool together | Pin the new commit in both files | No: template version 7 stays; tasks may pay less or more of a shared pod |
+| 2026-12-06 | [The preview stage](#the-preview-stage) | `2dfc5af` | Every installation, which may now use it; pipelines with a stage of their own called `preview` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
+| 2026-12-07 | [The docs stage](#the-docs-stage) | `80e0972` | Every installation, which may now use it; pipelines with a stage of their own called `docs` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
+| 2026-12-07 | [Profiles by team size](#profiles-by-team-size) | `97c3207` | Every installation, which may now use it; organizations whose shared settings would use it | Pin the new commit in every repository before shared settings use `min-stages` or `max-stages` | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -266,6 +292,75 @@ The workflow files need no change. A pool's members on an older version keep for
 
 When the first profile is busy, the next ready task's run log says "Profile `<next>` applies to this run." A task that no profile can serve says why the one it prefers cannot, and "The other settings that could serve it cannot now either."
 
+### Runs wrap up before their budget runs out
+
+- **Since:** 2026-11-27, `6f8e966` to `2022adc` ([plan to wrap up before the budget runs out](../plans/2026-11-27-wrap-up-before-the-budget-runs-out.md)).
+- **Who is affected:** every installation.
+- **Breaking:** no. Settings and workflow files need no change, and the template version stays.
+
+| | Before | Now |
+| --- | --- | --- |
+| A run at the end of its budget | Its provider refused it, and its work was lost when the agent had not written its output | At `100 - budget-reserve` percent of its limit, 90% by default, a routed stage's agent is stopped and [wraps up](../runs/agent.md#wrap-up) |
+| A run at 80% of its time or budget | Nothing | The agent gets a [notice](../runs/agent.md#the-notice), and saves its work |
+| The wrap-up after a timeout | A new session | The agent's own session |
+| Review cut short | Nothing kept | A wrap-up, and the new review status `partial`, whose summary the next review run gets as notes |
+| A run its provider refused for budget | "The agent did not write output.json." | Out of budget: "The run's budget ran out. Its work so far is committed." |
+
+A run now ends sooner than its budget allows: the reserve pays for the wrap-up. A pod's gateway gains `GET /run`, which the agent job reads; pods download their gateway from the commit that creates them, so they have it, and one without it leaves the watch to the time alone.
+
+#### What to do
+
+Nothing. To keep a run going to its limit, set `budget-reserve: 0`, or `wrap-up-minutes: 0` to turn off the wrap-up too ([agent time](../settings/reference.md#agent-time)).
+
+#### How to verify
+
+The log of an `agent` job that reached 80% of its time or budget shows "Notice to the agent".
+
+### A margin on cached fits
+
+- **Since:** 2026-11-27, `a23660c` to `2f0a695` ([plan to leave a margin on cached fits](../plans/2026-11-27-leave-a-margin-on-cached-fits.md)).
+- **Who is affected:** pod profiles that start from the [cache of fits](../settings/pod-engines.md#the-cache-of-fits) with a context the GPU's memory bounded: below the model's own, as with most vLLM pods. A context at the model's own is unchanged.
+- **Breaking:** no. Settings and workflow files need no change, and the template version stays.
+
+| | Before | Now |
+| --- | --- | --- |
+| A pod that starts from the cache | With the cached context | 10% below it, in multiples of 1024 tokens, at least 64000 ([the margin](../settings/pod-engines.md#the-margin)) |
+| A host with a little less free memory | A restart, 2 to 3 minutes on vLLM | Serves at once |
+| A vLLM search that started from the cache | Its record lost the model's own context | Its record keeps it |
+
+Records written before it without the model's own context, such as a vLLM search that started from the cache, count as bounded and get the margin. The pod settings, and so the pods that tasks share, stay the same with the default margin.
+
+#### What to do
+
+Nothing. To start with the cached context as before, set `fit-margin: 0` at the top level or in the profile ([providers](../settings/providers.md)). A pod with a margin other than 10 does not share a pod with one at the default.
+
+#### How to verify
+
+The `open-key` log of a task that creates a pod from the cache shows "The cache of fits gives these settings a context of 131200 tokens; with the margin of 10% (`fit-margin`), the pod starts with 117760."
+
+### Salad pods count as Salad bills them
+
+- **Since:** 2026-11-27, `7a4a18b` ([plan to count Salad pods as Salad bills them](../plans/2026-11-27-count-salad-pods-as-salad-bills-them.md)).
+- **Who is affected:** Salad pod profiles (`provider: salad-pod`). Runpod is unchanged.
+- **Breaking:** no. Settings and workflow files need no change, and the template version stays.
+
+| | Before | Now |
+| --- | --- | --- |
+| An open run's limit, and the spend the agent job [watches](../runs/agent.md#the-watch) | From the group's creation, the allocation and the image's download included | From when Salad began billing the pod, once it serves ([the months](../budget/spend.md#the-months)) |
+| A run that waited for the pod's start | From the group's creation | The same as the run that created the pod |
+| A task's pod, on a run that did not create it | From the group's creation | From when Salad began billing the pod |
+| A pod that ended itself, deleted later | Its life ran to the deletion, often a sweep many minutes later | Its life ends at its instance's stop, when Salad still tells it |
+
+So a Salad run whose pod was slow to start has more of its budget for the agent, and the organization's month counts less untracked time. A run still counts from the group's creation when Salad no longer tells the same start at its close. Pods already running take the new start too: it reaches their gateway as the run's start, which any gateway takes.
+
+#### What to do
+
+Nothing.
+
+#### How to verify
+
+The `open-key` log of a task on a new Salad pod shows "The provider began billing pod … minutes after its creation: the run counts from then." A swept pod that had ended itself logs "It had stopped at" with its instance's stop.
+
 ## Workflow files and secrets
 
 ### Workflow files copied before the backend
@@ -363,6 +458,313 @@ The agent's time is now the `agent-minutes` setting, and the `agent` job's timeo
 #### How to verify
 
 The `agent` step's log says "Running … for up to N minutes", N being your `agent-minutes`.
+
+### Release assets reach the agent
+
+- **Since:** 2026-11-26, in `50c20d2` ([plan for release assets](../plans/2026-11-26-download-attachments-from-releases.md)).
+- **Who is affected:** private repositories whose issues attach files that are not images. GitHub does not let workflows download those.
+- **Breaking:** no. The templates do not change: the `agent` job's `contents: read` reads releases.
+
+Each agent run also downloads the release assets linked in the issue and the maintainers' comments, and every asset of a linked release. When GitHub refuses an issue's attachment, the run comment says why, and points to releases ([give files through a release](../tasks/attachments.md#give-files-through-a-release)).
+
+#### What to do
+
+Nothing. On a private repository, give the agent files that are not images through a published release.
+
+#### How to verify
+
+On a private repository, publish a prerelease with a small CSV file, and link the release in a task's issue. The `agent` job's log lists the file under **Download the attachments**, and the agent finds it in `.codeman/attachments/`.
+
+### Attachments reach the agent
+
+- **Since:** 2026-11-26: template version 4 in `6b20bf5` ([plan for the issue's attachments](../plans/2026-11-26-give-the-agent-the-issue-attachments.md)).
+- **Who is affected:** every installation: the templates are version 4.
+- **Breaking:** yes. Until the templates are copied again, every job fails saying the files are template version 3.
+
+Each agent run downloads the files maintainers attach to the issue, its comments and reviews, into `.codeman/attachments/` ([attachments](../tasks/attachments.md)). The `agent` job's `GITHUB_TOKEN` now also reads issues and pull requests, and `codeman.yml` grants `codeman-task.yml` those two permissions. Five optional settings bound the downloads; their defaults need nothing set ([settings](../settings/reference.md#attachments)).
+
+#### What to do
+
+1. **Copy both templates again**, keeping the steps you added to the `agent` job.
+2. **To turn downloads off**, set `max-attachments: 0` in `.codeman/settings.yml` or the organization's settings.
+
+#### How to verify
+
+Attach a small CSV file to a task's issue, on a public repository; on a private one, attach an image. The `agent` job's log lists it under **Download the attachments**, and the agent finds it in `.codeman/attachments/`.
+
+### Each task starts its next run
+
+- **Since:** 2026-11-27: template version 5 in `02960fb` ([plan to start a task's next run when it finishes](../plans/2026-11-27-start-a-tasks-next-run-when-it-finishes.md)).
+- **Who is affected:** every installation: the templates are version 5. In a [pool of organizations](../glossary.md#pool-of-organizations), every repository of every member moves together, as `CODEMAN_COMMIT_SHA` does.
+- **Breaking:** yes. Until the templates are copied again, every job fails saying the files are template version 4.
+
+A task's next run starts when its own jobs end, not when the slowest task of its workflow run ends. So a task no longer waits for unrelated tasks, and a pod kept for its next stage is still warm when it comes back ([runs at once](../runs/runs-and-jobs.md#runs-at-once)).
+
+| | Before | Now |
+| --- | --- | --- |
+| Runs of a repository | One at a time: `codeman.yml`'s group `codeman` | Several at once: one `select` at a time (`codeman-select`), and each task's jobs in a group of their own (`codeman-task-<number>`) |
+| What keeps two runs off one task | The group | A [claim](../runs/runs-and-jobs.md#claims) in the backend, `organizations/{owner}/claims/`, written by `select` and ended by `release-pod` |
+| A task's next run | `next-run` in `codeman.yml`, once every task of the run ended | `next-run` in `codeman-task.yml`, once the task's own jobs ended |
+| `release-pod` | Only after a run whose task kept a pod | After every task: it ends the claim |
+| A pod the task kept, when the task does not go on | Terminated when no other task held it | Handed over to the pool's ready tasks that a batch on its key takes now, with a pool keep lease, and the task's `next-run` starts the run that forms their batch ([handing a pod over](../runs/batches.md#handing-a-pod-over)). |
+| `codeman-chain-` artifacts | Marked the tasks that moved | Gone: each task's `next-run` reads its `apply`'s output |
+| The tasks a run takes | Its cap | Its cap, less the tasks other runs of the repository claim |
+| Permissions | `codeman.yml` granted `codeman-task.yml` `actions: read` | `actions: write`, which only `next-run` asks for |
+
+The backend needs no change: the claims are a new collection of the same database, which the jobs' service account already reaches.
+
+#### What to do
+
+Upgrade every repository of the pool together, between runs:
+
+1. **Wait until no run is in progress** in any repository of the pool ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)). Older runs claim nothing, so a newer `select` would not know which tasks they work on.
+2. **Set `CODEMAN_COMMIT_SHA`** to the new commit in every member of the pool together ([pool](pool.md#add-an-organization)).
+3. **Copy both templates again** in every repository, keeping the steps you added to the `agent` job. If your copy of `codeman.yml` changed `next-run`, make the same change to `next-run` in `codeman-task.yml`.
+4. **Check it.** Run Codeman by hand, as in [check the setup](setup.md#6-check-the-setup): `select` passes.
+
+#### How to verify
+
+- In the Actions tab, each task of a run ends with `#<number> / Release` and, when it moved, `#<number> / Next run`, which starts the next run while the run's other tasks still work.
+- While a task's jobs run, **Firestore → Data** shows its claim under `organizations/<owner>/claims`; once they end, it is gone.
+- A `select` that runs meanwhile logs "#<number> is claimed by run <ID> until <time>: left to it."
+
+To roll back, set the older commit and copy its templates between runs. Older versions do not read the claims; those left behind stay, unread.
+
+### Pods go to the runs that will use them
+
+- **Since:** 2026-11-28, `6e5a22c` ([plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)).
+- **Who is affected:** pod profiles.
+- **Breaking:** no. It is part of template version 5, released with [each task starts its next run](#each-task-starts-its-next-run): copying the version 5 templates brings both.
+
+| | Before | Now |
+| --- | --- | --- |
+| A kept pod whose task does not go on | Terminated when no other task held it | Handed over to the pool's ready tasks that a batch on its key takes now, under a pool keep lease of 15 minutes ([handing a pod over](../runs/batches.md#handing-a-pod-over)) |
+| `release-pod`'s outputs | `wanted` | Also `handed-over`, on which `next-run` starts the run that forms the takers' batch |
+| A later profile's live pod with a free seat | Used only when the earlier profiles could not serve | Comes before a new pod of an earlier profile ([warm pods first](../settings/profiles.md#warm-pods-first)) |
+| A live pod whose leases all expired | Its seats counted in `select` until a sweep ended it | Left out |
+
+#### What to do
+
+Nothing, beyond the version 5 templates. When the profiles' order means quality rather than price, add `warm-pods: in-order` to the organization's settings (`CODEMAN_SETTINGS`).
+
+#### How to verify
+
+- A `release-pod` that hands a pod over logs "Handed pod <ID> to <owner>/<name>#<number> of profile `<name>`", and the task's `Next run` job runs.
+- A `select` that chooses a warm pod logs "chose the warm pod <ID> of profile `<later>` rather than creating one for profile `<earlier>`."
+
+### Codeman's workflows pinned by SHA
+
+- **Since:** 2026-11-30: template version 6 in `4bfb317` ([plan to run Codeman's jobs from its own workflows](../plans/2026-11-30-run-codemans-jobs-from-its-own-workflows.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md), decisions 1 to 3).
+- **Who is affected:** every installation: the templates are version 6. In a [pool of organizations](../glossary.md#pool-of-organizations), every repository of every member moves together, and so does every repository that uses the same backend.
+- **Breaking:** yes. Files of version 5 keep running the commit in `CODEMAN_COMMIT_SHA`. Pointed at a commit since this change, their jobs fail at once, saying the files are template version 5.
+
+Codeman's jobs move into reusable workflows of Codeman's own repository, which your files call ([runs and jobs](../runs/runs-and-jobs.md)). What tasks do does not change.
+
+| | Before | Now |
+| --- | --- | --- |
+| Codeman's jobs | In your `codeman.yml` and `codeman-task.yml` | In Codeman's `select.yml` and `task.yml`, which your files call |
+| Your files | Every job, its permissions and its secrets | `codeman.yml`: the triggers, the permissions, a call to `select.yml` and the `task` matrix. `codeman-task.yml`, the [pipeline](../glossary.md#pipeline): a call to `task.yml` |
+| [Codeman's commit](../glossary.md#codemans-commit) | The `CODEMAN_COMMIT_SHA` variable | The SHA after the `@` of both calls, the same in both files ([Codeman's commit](../runs/runs-and-jobs.md#codemans-commit)) |
+| The commit check | In your files, on the variable | In Codeman's workflows, on their own commit; also one commit per run, and a warning for a tag or branch |
+| Steps you added to the `agent` job | Ran in it, outside the sandbox | A composite action of the repository's own, named by the pipeline's `setup`, run from the default branch before the jail; Codeman drops the agent's changes to it ([the repository's setup action](../runs/agent.md#the-repositorys-setup-action)) |
+| The runner | Yours to change in `runs-on` | The `agent` job's: the pipeline's `runner`, `ubuntu-26.04` by default, checked first by `check-runner` ([what the runner needs](../runs/agent.md#what-the-runner-needs)). The other jobs' stay on `ubuntu-26.04` |
+| The backend's condition | `workflow_ref` is `codeman.yml` on the default branch | Also: `job_workflow_ref` starts with `codenergy-dev/codeman/.github/workflows/`, so only Codeman's own jobs reach the backend |
+| Job names | `Select tasks`, `#1 / Open key` | `Codeman / Select tasks`, `#1 <title> / Codeman / Open key` |
+
+#### What to do
+
+Upgrade every repository of the pool, and of the backend, together, between runs. The new files work with the old condition, but the new condition refuses the old files' jobs: tighten it last.
+
+1. **Wait until no run is in progress** in any repository that uses the backend ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)).
+2. **Choose and check the commit**, as in [choose Codeman's commit](setup.md#choose-codemans-commit):
+
+   ```sh
+   SHA=<the new commit>
+   gh api "repos/codenergy-dev/codeman/compare/main...$SHA" --jq .status   # identical or behind
+   ```
+
+3. **Copy both templates again** from that commit, in each repository, and **pin it** in both files ([add the workflow files](setup.md#add-the-workflow-files)):
+
+   ```sh
+   sed -i.bak "s/<codeman-commit-sha>/$SHA/" .github/workflows/codeman.yml .github/workflows/codeman-task.yml
+   rm .github/workflows/codeman.yml.bak .github/workflows/codeman-task.yml.bak
+   ```
+
+   Move the steps you added to the `agent` job into a composite action of the repository's own, such as `.github/actions/codeman-setup/action.yml` with `runs: using: composite`, on the default branch, and set `setup:` to its folder in `codeman-task.yml`. If your `agent` job ran on another runner, set `runner:`. Commit both files to the default branch.
+4. **Delete `CODEMAN_COMMIT_SHA`**, in the organization and in any repository that had its own ([gh variable delete](../web/github-cli/gh-variable-delete.md)). Nothing reads it any more.
+
+   ```sh
+   gh variable delete CODEMAN_COMMIT_SHA --org <organization>
+   gh variable delete CODEMAN_COMMIT_SHA --repo <organization>/<repository>   # where one exists
+   ```
+
+5. **Check it.** Run Codeman by hand, as in [check the setup](setup.md#6-check-the-setup): `Codeman / Select tasks` passes.
+6. **Tighten the backend's condition**, once per backend, between runs. Map `job_workflow_ref` and require it, with the names and variables of [backend maintenance](backend-maintenance.md#where-to-run-the-commands), following [change the attribute condition](backend-maintenance.md#change-the-attribute-condition):
+
+   ```sh
+   gcloud iam workload-identity-pools providers describe github --project="$PROJECT_ID" \
+     --location=global --workload-identity-pool=codeman \
+     --format='value(attributeCondition)' > condition-before.txt
+   CONDITION="$(cat condition-before.txt) && assertion.job_workflow_ref.startsWith('codenergy-dev/codeman/.github/workflows/')"
+   gcloud iam workload-identity-pools providers update-oidc github --project="$PROJECT_ID" \
+     --location=global --workload-identity-pool=codeman \
+     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.repository_id=assertion.repository_id,attribute.repository_owner_id=assertion.repository_owner_id,attribute.workflow_ref=assertion.workflow_ref,attribute.job_workflow_ref=assertion.job_workflow_ref" \
+     --attribute-condition="$CONDITION"
+   ```
+
+   Then run Codeman by hand again: `select` passes. If it fails, put `condition-before.txt` back, as in step 6 of that procedure.
+
+#### How to verify
+
+- The Actions tab names the jobs `Codeman / Select tasks` and `#<number> <title> / Codeman / Open key`, and the log of `Check Codeman's commit` shows no warning.
+- The provider's `describe`, with `--format='yaml(attributeMapping)'`, lists `attribute.job_workflow_ref: assertion.job_workflow_ref`, and its condition ends with the `startsWith` clause.
+
+To roll back, between runs: put the old condition back first, which admits the old files' jobs; then copy the older commit's templates, and set `CODEMAN_COMMIT_SHA` to that commit again.
+
+### The task pipeline
+
+- **Since:** 2026-11-30: template version 7 and record version 3 in `8de1f7c` ([plan to run the task pipeline](../plans/2026-11-30-run-the-task-pipeline.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md), decisions 1, 5 and 6).
+- **Who is affected:** every installation: the templates are version 7, and every task in flight. In a [pool of organizations](../glossary.md#pool-of-organizations), every member moves together.
+- **Breaking:** yes. Files of version 6 call `task.yml`, which this commit no longer has: their runs fail at their start. Tasks whose [record](../glossary.md#task-record) is from before this change wait for a maintainer.
+
+`codeman-task.yml` becomes the [pipeline](../tasks/pipeline.md) Codeman runs: one node per stage, each a call to Codeman's `stage.yml`, which `select` reads from the default branch.
+
+| | Before | Now |
+| --- | --- | --- |
+| `codeman-task.yml` | One job, calling `task.yml` | One node per stage, calling `stage.yml`, with the triggers in `entry`; the secrets and permissions once, with YAML anchors |
+| What `select` reads | The settings | Also `codeman.yml` and the pipeline, which it checks ([what Codeman enforces](../tasks/pipeline.md#what-codeman-enforces-and-what-it-teaches)) |
+| Recording answers, accepting workflows | The task's jobs, in the pipeline | `select.yml`'s `settle` job |
+| `setup` and `runner` | Inputs of the pipeline's one job | Inputs of each node: set them on the nodes that need them |
+| Job names | `#1 <title> / Codeman / Open key` | `#1 <title> / code / Open key`, and a `Start` job per node |
+| The task record | Version 2: `stage`, `route`, `handoff`, `runs`, `reviewRounds`, `reports` | Version 3: each node's status, outputs and runs, and the leg's `next` ([stages](../tasks/stages.md#runs-in-a-row)) |
+| `max-runs` | Two counts: a stage's runs in a row, review's rounds | One count per node: review's rounds and its unfinished runs count together |
+| `/codeman continue` on a done task | Ran the code stage | Starts the `decisions` entry: the routing agent |
+
+#### What to do
+
+1. **Wait until no run is in progress**, in every repository of the pool ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)).
+2. **Copy both templates again** from the new commit, and pin it, as in step 3 of [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha). Set `setup:` and `runner:` again, on each node whose agent needs them, such as `code` and `test`. Add the jobs you had added to the pipeline between the nodes they belong to.
+3. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and logs no error about the pipeline.
+4. **Move the tasks in flight.** A task whose record is from before this change says so on its status comment, and waits. For each one, either:
+   - comment `/codeman replan <what to change>`: Codeman plans it again with a new record, on the same branch; its decisions start at 1;
+   - or remove its state label: the next run plans it from the start.
+
+   Tasks that are `new`, or `codeman:done` with their pull request merged, need nothing.
+
+#### How to verify
+
+- The Actions tab shows, for each task of a run, its nodes, `plan` to `review`; all but one are idle, with only their `Start` job.
+- A task's status comment no longer says that its record is from an older version.
+
+To roll back, between runs: copy the older commit's templates, and pin it. Tasks planned since this change hold a version 3 record, which older commits do not read: replan them there.
+
+### Several stages per run
+
+- **Since:** 2026-12-01, from `4a24cc9` ([plan to run several stages per run](../plans/2026-11-30-run-several-stages-per-run.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md), decision 11).
+- **Who is affected:** every installation. In a [pool of organizations](../glossary.md#pool-of-organizations), every member moves together: a claim written by an older commit has no leg, which a node of this one reads as another run's.
+- **Breaking:** no. The templates stay version 7.
+
+A run now goes through the task's [leg](../glossary.md#leg), one node after another, until a node stops the flow ([several stages per run](../tasks/pipeline.md#several-stages-per-run)).
+
+| | Before | Now |
+| --- | --- | --- |
+| A run of a task | One node, the resume point | Every node of the leg, from the resume point, until a gate, `blocked`, `partial`, `changes` or done |
+| A later node's profile | Chosen by the next run's `select` | Chosen by the node's `start`, with `select`'s rules; without a seat, the leg stops there, and the next run resumes it ([admission](../tasks/pipeline.md#admission)) |
+| Each node's `start` | A shell step, no token | A Codeman job: an OIDC token, an App token that reads the task and sets its label, `actions: write` for the next run |
+| Answers and accepts | The task went on in the next run | It goes on in the same run, at the node their outcome resumes it at |
+| The claim | Ended by the working node | Records the leg; ended by its last node |
+| Ledger runs of later nodes | — | `{workflow run}-{attempt}-{stage}-{task}` |
+
+#### What to do
+
+1. **Wait until no run is in progress**, in every repository of the pool ([check that no run is in progress](backend-maintenance.md#check-that-no-run-is-in-progress)).
+2. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both, as in step 3 of [Codeman's workflows pinned by SHA](#codemans-workflows-pinned-by-sha), without copying the templates. Each node's permissions, `&permissions` in the template, already grant `start` its `id-token: write` and `actions: write`; a pipeline that narrowed a node's permissions grants them back.
+3. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and a task that goes on shows several nodes working in one run.
+
+#### How to verify
+
+- A task's run shows, after its first node, `Start` logs such as `#12's code node is admitted, with model …` or the reasons its leg stopped.
+- The panel of a task whose next stage's profile is busy says it waits for that profile, as before.
+
+To roll back, between runs: pin the older commit again.
+
+### Team mode
+
+- **Since:** 2026-12-04, from `963f66b` ([plan for team mode](../plans/2026-12-02-team-mode.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md), decision 7).
+- **Who is affected:** every installation, which may now use teams; a pipeline with a stage of its own called `merge`, which `select` now refuses, since that name is the merge agent's.
+- **Breaking:** no, but for a stage of the repository's own called `merge`. The templates stay version 7, and the default pipeline is unchanged: the team node is shown commented out.
+
+A pipeline can now run several stages at once, each by its own agent, with a merge agent that integrates their commits and a chat between them ([teams](../tasks/teams.md)).
+
+| | Before | Now |
+| --- | --- | --- |
+| `team.yml` | Refused as not available yet | [Team nodes](../tasks/teams.md#declaring-a-team): `team`, `stages` |
+| Stages | Eight | Also [`merge`](../tasks/teams.md#the-merge-agent), the merge agent's, which only teams run |
+| A stage node's outputs | `status`, `result` | Also `stages`: the route's choice, for a [dynamic team](../tasks/teams.md#dynamic-teams) |
+| `concurrency` off pods | Counts the open runs of a profile | Counts the tasks with an open run: the same outside teams, where a task has one run open at a time |
+| The task record | — | A team node's `members`, each member's status; the record stays version 3 |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **To use a team**, uncomment the template's `build` node, remove the nodes of its members, and make the next node need it ([declaring a team](../tasks/teams.md#declaring-a-team)).
+3. **Size the pods**, if a team's profile runs on one: its agents share one pod, and requests beyond its parallel requests wait. Raise `num-parallel` or `max-num-seqs` against `context-length` or `max-model-len` as the team page shows ([calibrating a pod for a team](../tasks/teams.md#calibrating-a-pod-for-a-team)). `concurrency` needs no change: it counts instances, and a team counts once.
+4. **Rename a stage of your own called `merge`**, if you have one: its node's `stage` and its file, `.codeman/stages/merge.md`, which would otherwise become the merge agent's instructions.
+5. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and the team's `Start` logs which agents it admitted.
+
+To roll back, between runs: remove the team nodes, put back the nodes of their members, and pin the older commit again. A task left with a team's label, `codeman:<team>`, goes back to a state of Codeman's by hand.
+
+### Checks and hooks
+
+- **Since:** 2026-12-02, from `eb60a5c` ([plan for checks around the agent](../plans/2026-12-01-checks-around-the-agent.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md)).
+- **Who is affected:** every installation, which may now use them.
+- **Breaking:** no. The templates stay version 7. The default pipeline is unchanged: the new nodes and inputs are shown commented out.
+
+A pipeline can now check a task without an LLM, skip nodes, resolve conflicts with a real merge, and run the repository's commands around an agent ([checks and hooks](../tasks/checks-and-hooks.md)).
+
+| | Before | Now |
+| --- | --- | --- |
+| `check.yml` | Refused as not available yet | [Check nodes](../tasks/checks-and-hooks.md#check-nodes): `merge`, `ci`, `run` |
+| A node's `with` | No `when` | `when`, on every node but one that lists an `entry` |
+| A stage node's `with` | — | `before`, `after`, `after-attempts`, `hook-minutes` |
+| The fix pass | Once, for the output and the changes | Also for failing `after` hooks, up to `after-attempts` passes, and for conflict markers |
+| Stages | Seven | Also [`resolve-conflicts`](../tasks/checks-and-hooks.md#resolve-conflicts), which a pipeline places |
+| `templates/codeman.yml` | — | Grants `checks: read` and `statuses: read`, which a `ci` check's job asks for |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **Before adding a check node**, add `checks: read` and `statuses: read` to the top `permissions` of `codeman.yml`, as the template now has, and give the node's job the permissions the template's commented `merge-check` shows: GitHub refuses a run whose called jobs ask for more than their caller grants.
+3. **To use them**, uncomment the template's `merge-check` and `resolve-conflicts` nodes and make `web` need `resolve-conflicts`, or add a node's `before` and `after` hooks ([checks and hooks](../tasks/checks-and-hooks.md)).
+4. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and a check node's `Start` logs whether it works.
+
+To roll back, between runs: remove the check nodes, `when` and the hooks, and pin the older commit again. A task left with `codeman:resolve-conflicts` goes back to a state of Codeman's by hand.
+
+### Stage instructions as Markdown
+
+- **Since:** 2026-12-01, from `94669e3` ([plan for stage instructions as Markdown](../plans/2026-12-01-stage-instructions-as-markdown.md), [umbrella plan](../plans/2026-11-29-declare-the-task-pipeline.md), decision 4).
+- **Who is affected:** every installation; above all a repository that already has files under `.codeman/stages/` on its default branch, which now override Codeman's stages of the same names.
+- **Breaking:** no. The templates stay version 7, and a pipeline without files of its own runs Codeman's built-in stages, whose texts moved from code to [`stages/`](../../stages/code.md) unchanged.
+
+Each stage's instructions are now a Markdown file with a contract ([stage instructions](../tasks/stage-instructions.md)).
+
+| | Before | Now |
+| --- | --- | --- |
+| A stage's text | Code of Codeman | `stages/<name>.md` of Codeman, or the repository's `.codeman/stages/<name>.md`, or a node's `instructions` |
+| A node's `stage` | One of Codeman's seven | Any stage with instructions; the repository's own stages may come after review |
+| A node's `with` | `task`, `stage`, `entry`, `setup`, `runner` | Also `instructions` and `changes` |
+| The output's shape in a stage's prompt | Every field and status of every stage | The fields and statuses its contract allows, and its declared outputs |
+| A node's `result` | Its report, the route's choice | Also its declared outputs |
+| A profile's `stages` | Codeman's seven names | Any stage's name; `select` warns of one the pipeline has no node for |
+| The log, the panel, each run comment | — | Where the stage's instructions came from, with the file's blob SHA |
+
+#### What to do
+
+1. **Look under `.codeman/stages/`** on the default branch: a file there named after one of Codeman's stages now replaces its text. Remove it, or add `extends: codeman/<name>` to keep Codeman's text and add yours ([stage instructions](../tasks/stage-instructions.md#the-contract)).
+2. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both, without copying the templates.
+3. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and logs one line per node, such as ``The code stage's instructions: Codeman's built-in `stages/code.md` (blob …).``
+
+To roll back, between runs: pin the older commit again, and move any task left in a stage of your own back to a state of Codeman's by hand.
 
 ### Runner label moved to Ubuntu 26.04
 
@@ -602,9 +1004,110 @@ Check three things:
 
 A run on a pod logs `The release policy passes ollama 0.40.10 and node 24.22.1.` in `open-key`, and `[bootstrap] Starting the gateway.` in the pod's log.
 
+### A pod's cost by its requests
+
+- **Since:** 2026-12-05, from `fe146ac` ([plan to count a pod's cost by its requests](../plans/2026-12-04-count-a-pods-cost-by-its-requests.md)).
+- **Who is affected:** pod profiles, above all pods that several tasks or a team's agents share.
+- **Breaking:** no. The templates stay version 7; no setting, secret or variable changes.
+
+A pod's gateway now splits each second by what used it: its requests' processing, its idle time among the tasks that hold it, and the pod's start ([splitting](../inference/pods.md#splitting)). It also holds requests beyond the engine's parallel requests in its own queue, which costs nothing ([the queue](../inference/self-hosted.md#the-queue)).
+
+| | Before | Now |
+| --- | --- | --- |
+| A shared pod's second | Evenly among the runs on it | To the requests processed in it; when none, evenly among the tasks with a run open, then among each task's runs; before the first run, among the runs that waited for the pod |
+| A team's agents on a pod | Each counted as a run, so a team paid a larger part | Each pays its requests; the team pays one task's part of the idle time |
+| Requests beyond the parallel requests | Waited in the engine's queue, and counted | Wait in the gateway's queue, and cost nothing |
+| A closed pod run in the ledger | `cost` | Also `processingCost`, `idleCost` and `startCost`, which add up to it |
+| The spend table and the run comment | — | A note with the inference, idle and start costs and the requests' processing and waiting times; a team's run comment, each agent's |
+| `close-key`'s outputs | — | `pod-time`, which Codeman's workflows pass to `apply` |
+
+A pod runs the gateway of the commit that created it, and pods with different gateways never share ([pods](../inference/pods.md#claiming)). So the pods that run when you pin the new commit keep the old split until they end, and the new commit creates its own.
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both, between runs. In a pool, pin it in every member together, so its tasks keep sharing pods.
+2. **Read the new note** under a task's spend table after its next pod runs: much idle time means agents that run tools while the GPU waits; much waiting time, too few parallel requests for the agents that share the pod ([where a pod's time went](../budget/spend.md#where-a-pods-time-went)).
+
+To roll back, between runs, pin the older commit again. The ledger's new fields stay, and older versions ignore them.
+
+#### How to verify
+
+After a pod run, its `close-key` log has a line "On its pod, this run spent …", and its run comment a note **Pod time**.
+
+### The preview stage
+
+- **Since:** 2026-12-06, from `2dfc5af` ([plan to add a preview stage](../plans/2026-12-06-add-a-preview-stage.md)).
+- **Who is affected:** every installation, which may now use it; above all a pipeline with a stage of its own called `preview`.
+- **Breaking:** no. The templates stay version 7. The default pipeline is unchanged: the new node is shown commented out.
+
+Codeman now publishes a [preview](../tasks/preview.md) stage, which presents each task's finished work after review, in `docs/preview/<the plan's name>/`, and shows its media in the issue.
+
+| | Before | Now |
+| --- | --- | --- |
+| Stages | Seven, `resolve-conflicts` and `merge` | Also `preview`, which a pipeline places after review |
+| A stage's contract | — | `max-bytes`: the most bytes one run commits, all files together |
+| Placeholders | — | `{{preview-path}}`, the task's preview folder |
+| The preview's run comment | Links and images as text | Its links to files of its task's folder, pinned to a commit; images inline |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **Rename a stage of your own called `preview`**, if you have one: its node's `stage` and its file, `.codeman/stages/preview.md`. Otherwise the file narrows Codeman's preview, whose label, folder and size limit it cannot change, and `select` may refuse it.
+3. **To use it**, uncomment the template's `preview` node, after review ([add it to the pipeline](../tasks/preview.md#add-it-to-the-pipeline)).
+4. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and logs that the preview stage's instructions are Codeman's built-in `stages/preview.md`.
+
+To roll back, between runs: remove the preview node and pin the older commit again. A task left with `codeman:preview` goes back to a state of Codeman's by hand, and the folders under `docs/preview/` stay.
+
+### The docs stage
+
+- **Since:** 2026-12-07, from `80e0972` ([plan to add a docs stage](../plans/2026-12-07-add-a-docs-stage.md)).
+- **Who is affected:** every installation, which may now use it; above all a pipeline with a stage of its own called `docs`.
+- **Breaking:** no. The templates stay version 7. The default pipeline is unchanged: the new node is shown commented out.
+
+Codeman now publishes a [docs](../tasks/docs-stage.md) stage, which checks the documentation each task changes or affects before review, and fixes it. It changes documentation only.
+
+| | Before | Now |
+| --- | --- | --- |
+| Stages | Seven, `resolve-conflicts`, `merge` and `preview` | Also `docs`, which a pipeline places before review |
+| A node called `docs` | A stage of the repository's own, anywhere | Codeman's docs stage, before review only, and never a team's member |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **Rename a stage of your own called `docs`**, if you have one: its node's `stage`, its file, `.codeman/stages/docs.md`, and the teams and profiles that name it. Otherwise the file narrows Codeman's docs stage, whose label and paths it cannot widen, and `select` may refuse it.
+3. **To use it**, uncomment the template's `docs` node, and make review need it ([add it to the pipeline](../tasks/docs-stage.md#add-it-to-the-pipeline)).
+4. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and logs that the docs stage's instructions are Codeman's built-in `stages/docs.md`.
+
+To roll back, between runs: remove the docs node, make review need test again, and pin the older commit. A task left with `codeman:docs` goes back to a state of Codeman's by hand.
+
+### Profiles by team size
+
+- **Since:** 2026-12-07, from `97c3207` ([plan for profiles by team size](../plans/2026-12-07-profiles-by-team-size.md)).
+- **Who is affected:** every installation, which may now use it; above all an organization whose `CODEMAN_SETTINGS` serve repositories on several commits.
+- **Breaking:** no. The templates stay version 7, and settings without the new conditions choose the same profiles as before.
+
+A profile's `min-stages` and `max-stages` test how many stages a node runs at once: 1 for a single stage, and for a team its members in the round plus the merge agent ([by team size](../settings/profiles.md#by-team-size)).
+
+| | Before | Now |
+| --- | --- | --- |
+| A team's agents | Each served by its stage's profile alone | Also by the team's count, through `min-stages` and `max-stages` |
+| `min-stages` or `max-stages` in a profile | Stops the run: "unknown setting" | A condition |
+| A team's agent that no settings serve | The leg stops before the team, and the next run tries again | The task is blocked, and its panel names the agent and the count |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **Before shared settings use the conditions**, pin it in every repository that reads them: an older commit stops the run on `min-stages` or `max-stages`.
+3. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and warns of no team size that the settings leave unserved.
+
+To roll back: remove `min-stages` and `max-stages` from the settings, then pin the older commit.
+
 ## Older versions
 
 What Codeman does with what older versions left: tasks, pod images and records. None asks for anything, except where a row says so.
+
+> [!NOTE]
+> Since [the task pipeline](#the-task-pipeline), Codeman reads no task record of version 2 or older: the rows below about records apply only to commits before it.
 
 ### Tasks from older versions
 
@@ -662,7 +1165,7 @@ Nothing. To get shared pods, Ollama settings and the fit, run a version at or af
 
 ### Older ledger records
 
-- **Since:** 2026-10-06 to 2026-10-08.
+- **Since:** 2026-10-06 to 2026-10-08, and 2026-12-05.
 - **Who is affected:** tasks and [ledger runs](../glossary.md#ledger-run) recorded before those commits.
 - **Breaking:** no.
 
@@ -672,6 +1175,7 @@ Nothing. To get shared pods, Ollama settings and the fit, run a version at or af
 | Providers, in the ledger | `27f0ece` (2026-10-08) | Runs picked before providers have the account, `openrouter` or `runpod`, and a `mode`: `openrouter`, `pod` or `serverless`, in place of `provider` ([data layout](../backend/data-layout.md#ledger-runs)) |
 | Providers, in the spend table | `27f0ece` (2026-10-08) | Rows recorded before providers keep the name they had ([spend](../budget/spend.md)) |
 | The spend table kept the provider | `4cdc3cf` (2026-10-06) | Rows recorded before the record kept it show "—" |
+| A pod's cost by its requests | `fe146ac` (2026-12-05) | Pod runs closed before have no `processingCost`, `idleCost` or `startCost`, and their spend rows no pod time: they count their `cost` as before, and the note leaves them out ([spend](../budget/spend.md#where-a-pods-time-went)) |
 
 The organization's older `pods`, `contexts` and `endpoints` are in [GPU batches across repositories](#gpu-batches-across-repositories).
 

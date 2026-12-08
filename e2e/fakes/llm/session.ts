@@ -1,3 +1,4 @@
+import { DEFAULT_FLOW } from "../../../src/pipeline.ts";
 import { GITHUB } from "../../../src/platform/github/conventions.ts";
 import {
   HARNESS_PROMPT,
@@ -7,7 +8,7 @@ import {
   TASK_FILE,
 } from "../../../src/prompt.ts";
 import { DEFAULTS } from "../../../src/settings.ts";
-import type { RoutedStage } from "../../../src/stages.ts";
+import type { Stage } from "../../../src/stages.ts";
 import type { TaskContext } from "../../../src/tasks.ts";
 import type { ChatMessage, ChatRequest, ToolCall } from "../openrouter/chat.ts";
 import { marker } from "./script.ts";
@@ -55,6 +56,8 @@ export function task(scenario: string, issue: string): TaskContext {
     resume: false,
     processed: { commentId: 0, reviewId: 0 },
     problems: [],
+    flow: DEFAULT_FLOW,
+    leg: ["plan"],
     fromState: "new",
     model: "e2e-model",
     settings: { ...DEFAULTS, model: "e2e-model" },
@@ -73,7 +76,7 @@ export function task(scenario: string, issue: string): TaskContext {
 }
 
 /** The task file of a stage, as the agent job writes it: each call has a new nonce. */
-export function taskFile(scenario: string, issue: string, stage: "plan" | "route" | RoutedStage) {
+export function taskFile(scenario: string, issue: string, stage: Stage) {
   const context = task(scenario, issue);
   if (stage === "plan") return planPrompt(context, GITHUB);
   if (stage === "route") return routePrompt({ ...context, action: "route" }, GITHUB);

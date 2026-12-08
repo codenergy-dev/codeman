@@ -94,6 +94,15 @@ export interface JobSpec {
   uses?: string;
   with: Record<string, unknown>;
   secrets?: "inherit" | Record<string, unknown>;
+  /** The job's own group: each leg waits for it, and a called workflow holds it whole. */
+  concurrency?: JobConcurrency;
+}
+
+/** `jobs.<job_id>.concurrency`, with `queue`: `single` (the default) or `max`. */
+export interface JobConcurrency {
+  group: unknown;
+  cancelInProgress: unknown;
+  queue: unknown;
 }
 
 export interface Workflow {
@@ -141,6 +150,7 @@ const JOB_KEYS = [
   "uses",
   "with",
   "secrets",
+  "concurrency",
 ];
 const STEP_KEYS = [
   "id",
@@ -317,6 +327,28 @@ export function loadWorkflow(source: string, file: string): Workflow {
     if (spec.permissions !== undefined) {
       job.permissions = permissions(spec.permissions, `${at}.permissions`, fail);
     }
+    if (spec.concurrency !== undefined) {
+      if (typeof spec.concurrency === "string") {
+        job.concurrency = { group: spec.concurrency, cancelInProgress: false, queue: "single" };
+      } else {
+        const concurrency = mapping(spec.concurrency, `${at}.concurrency`);
+        only(concurrency, ["group", "cancel-in-progress", "queue"], `${at}.concurrency`);
+        if (concurrency.group === undefined) fail(`${at}.concurrency.group`, "is required");
+        if (
+          concurrency.queue !== undefined &&
+          !String(concurrency.queue).includes("${{") &&
+          concurrency.queue !== "single" &&
+          concurrency.queue !== "max"
+        ) {
+          fail(`${at}.concurrency.queue`, "must be single or max");
+        }
+        job.concurrency = {
+          group: concurrency.group,
+          cancelInProgress: concurrency["cancel-in-progress"] ?? false,
+          queue: concurrency.queue ?? "single",
+        };
+      }
+    }
     if (spec.strategy !== undefined) {
       const strategy = mapping(spec.strategy, `${at}.strategy`);
       only(strategy, ["matrix", "fail-fast", "max-parallel"], `${at}.strategy`);
@@ -480,6 +512,8 @@ function kindOf(path: readonly (string | number)[]): KeyKind {
       return "job.strategy";
     case "with":
       return "job.with";
+    case "concurrency":
+      return "job.concurrency";
     case "secrets":
       return "job.secrets";
     case "env":

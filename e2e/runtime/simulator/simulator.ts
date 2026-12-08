@@ -36,10 +36,14 @@ import {
  * `needs`, `if:` and GitHub's implicit `success()` over every ancestor, matrices from `fromJSON`
  * with `include`, `fail-fast` and `max-parallel`, reusable workflows with their inputs, secrets,
  * permissions and outputs (a failed inner job fails the calling job, and the caller's `always()`
- * jobs still run), `run:` steps through a `JobExecutor`, Codeman's action as the e2e bundle, and
+ * jobs still run), of the same repository (`./<path>`) or of another at a ref
+ * (`<owner>/<repo>/.github/workflows/<file>@<ref>`), nested, each job with its workflow's identity
+ * in `job.workflow_*` and its OIDC token's `job_workflow_ref`, `run:` steps through a `JobExecutor`, Codeman's action as the e2e bundle, and
  * the pinned actions emulated against the fake GitHub. Runs queue per concurrency group, one
- * running and one pending, a newer pending run replacing the older. Dispatches the fake records
- * start runs; `schedule` runs on demand.
+ * running and one pending, a newer pending run replacing the older; so do the legs of a job with
+ * its own group (`queue: max` keeps up to 100 pending, in order), and a leg that calls a workflow
+ * holds its group until the called workflow ends. Dispatches the fake records start runs;
+ * `schedule` runs on demand.
  */
 
 export type JobResultName = "success" | "failure" | "cancelled" | "skipped";
@@ -236,9 +240,28 @@ export class SimRun {
   }
 }
 
+/** Where a workflow file comes from: what `job.workflow_*` and `job_workflow_ref` name. */
+interface Origin {
+  /** `owner/repo`. */
+  repository: string;
+  sha: string;
+  /** `<owner>/<repo>/<path>@<ref>`. */
+  ref: string;
+  /** The file's path in its repository, such as `.github/workflows/task.yml`. */
+  path: string;
+}
+
+/** A called workflow that GitHub cannot find, which fails the run at its start. */
+class CallError extends Error {}
+
+const FULL_SHA = /^[0-9a-f]{40}$/;
+/** `uses:` of a workflow in another repository: owner, repository, path and ref. */
+const REMOTE_WORKFLOW = /^([^/@\s]+)\/([^/@\s]+)\/(\.github\/workflows\/[^@\s]+)@([^@\s]+)$/;
+
 interface Instance {
   run: SimRun;
   workflow: Workflow;
+  origin: Origin;
   inputs: Record<string, unknown>;
   secrets: Record<string, string>;
   /** The permissions a called workflow's jobs may not exceed. */
@@ -248,6 +271,12 @@ interface Instance {
   /** Before each job's name: the calling job's, for a called workflow. */
   prefix: string;
   signal: AbortSignal;
+}
+
+/** A leg in a job-level group: `admitted` lets it run, or not; `cancel` cancels it once running. */
+interface Waiter {
+  cancel(): void;
+  admitted(run: boolean): void;
 }
 
 interface Outcome {
@@ -350,6 +379,8 @@ export class Simulator {
   readonly #github: GitHubPort;
   readonly #workdir: string;
   readonly #queues = new Map<string, { running?: SimRun; pending?: SimRun }>();
+  /** Job-level groups, by repository and group, lowercase: the leg that holds it, and those waiting. */
+  readonly #jobQueues = new Map<string, { running?: Waiter; pending: Waiter[] }>();
   readonly #starting = new Set<Promise<unknown>>();
   readonly #oidc = new Map<string, Promise<string>>();
   #actionInputs: Map<string, string | undefined> | undefined;
@@ -530,7 +561,7 @@ export class Simulator {
           ...(request.inputs ? { inputs: request.inputs } : {}),
         }));
     const run = new SimRun(record.id, { ...request, workflows: source, sha, ref }, workflow);
-    run.loaded.set(request.workflow, workflow);
+    run.loaded.set(`${repository.fullName.toLowerCase()}@${sha}:${request.workflow}`, workflow);
     this.runs.push(run);
     const pull = (request.payload?.pull_request ?? {}) as {
       head?: { ref?: string };
@@ -569,7 +600,7 @@ export class Simulator {
     this.#options.events?.runQueued?.(run);
 
     // GitHub checks the called workflows and their permissions before any job starts.
-    const problem = await this.#check(run, workflow, undefined, 0);
+    const problem = await this.#check(run, workflow, this.#rootOrigin(run), undefined, 0);
     if (problem) {
       this.#github.updateRun(run.id, { status: "completed", conclusion: "startup_failure" });
       this.#finish(run, { conclusion: "startup_failure", error: problem, graph: {} });
@@ -666,6 +697,7 @@ export class Simulator {
       const outcomes = await this.#graph({
         run,
         workflow: run.workflow,
+        origin: this.#rootOrigin(run),
         inputs: this.#dispatchInputs(run.workflow, run.request),
         secrets: this.#options.secrets?.(repository) ?? {},
         defaults:
@@ -691,6 +723,16 @@ export class Simulator {
     }
   }
 
+  /** The run's own workflow file: the repository's, at the run's commit. */
+  #rootOrigin(run: SimRun): Origin {
+    return {
+      repository: run.request.repository,
+      sha: run.request.sha ?? "",
+      ref: String(run.github.workflow_ref),
+      path: run.request.workflow,
+    };
+  }
+
   /** `inputs` of the root workflow: a dispatch's declared inputs, typed, with their defaults. */
   #dispatchInputs(workflow: Workflow, request: RunRequest): Record<string, unknown> {
     if (request.event !== "workflow_dispatch") return {};
@@ -706,6 +748,7 @@ export class Simulator {
   async #check(
     run: SimRun,
     workflow: Workflow,
+    origin: Origin,
     cap: Permissions | undefined,
     depth: number,
   ): Promise<string | undefined> {
@@ -721,7 +764,14 @@ export class Simulator {
         }
       }
       if (!job.uses) continue;
-      const called = await this.#load(run, job);
+      let loaded: { workflow: Workflow; origin: Origin };
+      try {
+        loaded = await this.#load(run, job, workflow, origin);
+      } catch (error) {
+        if (error instanceof CallError) return error.message;
+        throw error;
+      }
+      const called = loaded.workflow;
       const call = called.call;
       if (!call)
         return `${called.file}: has no workflow_call trigger, so ${workflow.file} cannot call it`;
@@ -740,29 +790,75 @@ export class Simulator {
             return `${workflow.file}: jobs.${job.id}.secrets: ${name} is not a secret of ${called.file}`;
         }
       }
-      const problem = await this.#check(run, called, permissions, depth + 1);
+      const problem = await this.#check(run, called, loaded.origin, permissions, depth + 1);
       if (problem) return problem;
     }
     return undefined;
   }
 
-  async #load(run: SimRun, job: JobSpec): Promise<Workflow> {
+  /**
+   * The workflow a job calls, and where it comes from: `./<path>` of the caller's repository at
+   * the caller's commit, or `<owner>/<repo>/.github/workflows/<file>@<ref>`, at the commit the ref
+   * names. Throws a `CallError` when GitHub would not find it.
+   */
+  async #load(
+    run: SimRun,
+    job: JobSpec,
+    caller: Workflow,
+    from: Origin,
+  ): Promise<{ workflow: Workflow; origin: Origin }> {
     const uses = job.uses ?? "";
-    if (!uses.startsWith("./") || uses.includes("${{") || uses.includes("@")) {
-      throw new Unsupported(
-        `${run.workflow.file}: jobs.${job.id}.uses: only a workflow of the same repository, as ./<path>, is supported, not ${uses}`,
-      );
+    const at = `${caller.file}: jobs.${job.id}.uses`;
+    if (uses.includes("${{")) {
+      throw new Unsupported(`${at}: an expression in uses is not supported, as on GitHub`);
     }
-    const path = posix.normalize(uses.slice(2));
-    const known = run.loaded.get(path);
-    if (known) return known;
+    let origin: Origin;
+    if (uses.startsWith("./")) {
+      if (uses.includes("@")) throw new CallError(`${at}: a local workflow takes no ref: ${uses}`);
+      const path = posix.normalize(uses.slice(2));
+      const repository = from.repository;
+      origin = {
+        repository,
+        sha: from.sha,
+        ref: `${repository}/${path}@${from.ref.slice(from.ref.lastIndexOf("@") + 1)}`,
+        path,
+      };
+    } else {
+      const remote = REMOTE_WORKFLOW.exec(uses);
+      if (!remote) {
+        throw new CallError(
+          `${at}: ${uses} must be ./<path> or <owner>/<repo>/.github/workflows/<file>@<ref>`,
+        );
+      }
+      const [, owner = "", name = "", path = "", ref = ""] = remote;
+      const repository = `${owner}/${name}`;
+      // A repository the fake lacks resolves no ref either.
+      const sha = FULL_SHA.test(ref)
+        ? ref
+        : await this.#github
+            .resolve(repository, ref.replace(/^refs\/(heads|tags)\//, ""))
+            .catch((error: unknown) => {
+              if (error instanceof HttpError) return undefined;
+              throw error;
+            });
+      if (!sha) {
+        throw new CallError(
+          `${at}: error parsing called workflow "${uses}": failed to fetch workflow: reference to workflow should be either a valid branch, tag, or commit`,
+        );
+      }
+      origin = { repository, sha, ref: uses, path };
+    }
+    const key = `${origin.repository.toLowerCase()}@${origin.sha}:${origin.path}`;
+    const known = run.loaded.get(key);
+    if (known) return { workflow: known, origin };
     const source = run.request.workflows ?? this.#source();
-    const text = await source.read(run.request.repository, run.request.sha ?? "", path);
-    if (text === undefined)
-      throw new Unsupported(`${run.workflow.file}: jobs.${job.id}.uses: no ${path}`);
-    const workflow = loadWorkflow(text, path);
-    run.loaded.set(path, workflow);
-    return workflow;
+    const text = await source.read(origin.repository, origin.sha, origin.path);
+    if (text === undefined) {
+      throw new CallError(`${at}: no ${origin.path} in ${origin.repository} at ${origin.sha}`);
+    }
+    const workflow = loadWorkflow(text, origin.path);
+    run.loaded.set(key, workflow);
+    return { workflow, origin };
   }
 
   /** Runs a workflow's jobs, each when its needs end; returns each job's outcome. */
@@ -922,17 +1018,22 @@ export class Simulator {
             env: {},
             ...(matrix ? { matrix } : {}),
           });
-        } else if (job.uses) {
-          outcome = await this.#call(instance, job, legContexts, name, legsController.signal);
         } else {
-          outcome = await this.#steps(
-            instance,
-            job,
-            legContexts,
-            name,
-            matrix,
-            legsController.signal,
-          );
+          const runLeg = (signal: AbortSignal) =>
+            job.uses
+              ? this.#call(instance, job, legContexts, name, signal)
+              : this.#steps(instance, job, legContexts, name, matrix, signal);
+          outcome = job.concurrency
+            ? await this.#inGroup(
+                instance,
+                job,
+                legContexts,
+                name,
+                matrix,
+                legsController.signal,
+                runLeg,
+              )
+            : await runLeg(legsController.signal);
         }
         results.push({ index, outcome });
         if (failFast && outcome.result === "failure" && legs.length > 1) legsController.abort();
@@ -957,6 +1058,115 @@ export class Simulator {
       }
     }
     return { result, outputs };
+  }
+
+  /**
+   * Runs a leg once its job's group lets it: at once when no leg of the repository holds the
+   * group, otherwise once the holder ends. A newer pending leg cancels the older one, unless the
+   * group queues (`queue: max`); `cancel-in-progress` cancels the holder. A leg cancelled while
+   * pending never runs.
+   */
+  async #inGroup(
+    instance: Instance,
+    job: JobSpec,
+    contexts: Contexts,
+    name: string,
+    matrix: Record<string, unknown> | undefined,
+    signal: AbortSignal,
+    runLeg: (signal: AbortSignal) => Promise<Outcome>,
+  ): Promise<Outcome> {
+    const { run, workflow } = instance;
+    const spec = job.concurrency as NonNullable<JobSpec["concurrency"]>;
+    const at = (key: string) =>
+      scope(workflow.file, `jobs.${job.id}.concurrency.${key}`, "job.concurrency");
+    let group: string;
+    let cancelInProgress: boolean;
+    let queue: string;
+    try {
+      group = interpolate(spec.group, contexts, at("group"));
+      cancelInProgress = truthy(
+        evaluateValue(spec.cancelInProgress, contexts, at("cancel-in-progress")),
+      );
+      queue = String(evaluateValue(spec.queue, contexts, at("queue")));
+    } catch (error) {
+      if (!(error instanceof EvaluationError)) throw error;
+      return this.#cancelledLeg(instance, job, name, matrix, "failure", error.message);
+    }
+    if (group === "") return runLeg(signal);
+    const fullName = `${instance.prefix}${name}`;
+    const key = `${run.request.repository.toLowerCase()}#${group.toLowerCase()}`;
+    const slot = this.#jobQueues.get(key) ?? { pending: [] };
+    this.#jobQueues.set(key, slot);
+    const controller = child(signal);
+    const waiter: Waiter = {
+      cancel: () => controller.abort(),
+      admitted: () => undefined,
+    };
+    const report = (status: "pending" | "in_progress" | undefined) =>
+      this.#github.setJobGroup(run.id, fullName, group, status);
+    if (cancelInProgress) slot.running?.cancel();
+    if (slot.running) {
+      const admitted = new Promise<boolean>((resolve) => {
+        waiter.admitted = resolve;
+        const leave = () => {
+          slot.pending = slot.pending.filter((one) => one !== waiter);
+          resolve(false);
+        };
+        signal.addEventListener("abort", leave, { once: true });
+        if (queue === "max") {
+          if (slot.pending.length >= 100) resolve(false);
+          else slot.pending.push(waiter);
+        } else {
+          for (const older of slot.pending) older.admitted(false);
+          slot.pending = [waiter];
+        }
+      });
+      report("pending");
+      if (!(await admitted)) {
+        report(undefined);
+        return this.#cancelledLeg(instance, job, name, matrix, "cancelled");
+      }
+    } else slot.running = waiter;
+    report("in_progress");
+    try {
+      return await runLeg(controller.signal);
+    } finally {
+      report(undefined);
+      if (slot.running === waiter) {
+        slot.running = undefined;
+        const next = slot.pending.shift();
+        if (next) {
+          slot.running = next;
+          next.admitted(true);
+        }
+      }
+    }
+  }
+
+  /** A leg that never ran, as GitHub shows one its group cancelled. */
+  #cancelledLeg(
+    instance: Instance,
+    job: JobSpec,
+    name: string,
+    matrix: Record<string, unknown> | undefined,
+    result: JobResultName,
+    error?: string,
+  ): Outcome {
+    this.#record(instance.run, {
+      runId: instance.run.id,
+      id: job.id,
+      name: `${instance.prefix}${name}`,
+      workflow: instance.workflow.file,
+      result,
+      outputs: {},
+      steps: [],
+      log: error ?? "",
+      permissions: {},
+      env: {},
+      ...(matrix ? { matrix } : {}),
+      ...(error ? { error } : {}),
+    });
+    return { result, outputs: {} };
   }
 
   #legName(
@@ -987,7 +1197,8 @@ export class Simulator {
   ): Promise<Outcome> {
     const { run, workflow } = instance;
     const file = workflow.file;
-    const called = await this.#load(run, job);
+    const loaded = await this.#load(run, job, workflow, instance.origin);
+    const called = loaded.workflow;
     const call = called.call;
     if (!call) throw new Unsupported(`${called.file} has no workflow_call trigger`);
     const inputs: Record<string, unknown> = {};
@@ -1037,6 +1248,7 @@ export class Simulator {
     const inner = await this.#graph({
       run,
       workflow: called,
+      origin: loaded.origin,
       inputs,
       secrets,
       cap,
@@ -1199,7 +1411,7 @@ export class Simulator {
     };
     if (permissions["id-token"] === "write" && this.#options.oidc) {
       baseEnv.ACTIONS_ID_TOKEN_REQUEST_URL = this.#options.oidc.requestUrl;
-      baseEnv.ACTIONS_ID_TOKEN_REQUEST_TOKEN = await this.#oidcToken(run, workflow.file);
+      baseEnv.ACTIONS_ID_TOKEN_REQUEST_TOKEN = await this.#oidcToken(run, instance.origin);
       masks.add(baseEnv.ACTIONS_ID_TOKEN_REQUEST_TOKEN);
     }
 
@@ -1225,10 +1437,19 @@ export class Simulator {
       status: string;
       container: Record<string, string>;
       services: Record<string, unknown>;
+      workflow_ref: string;
+      workflow_sha: string;
+      workflow_repository: string;
+      workflow_file_path: string;
     } = {
       status: "success",
       container: { id: "", network: "" },
       services: {},
+      // The file that defines the job: a called workflow's own, not the run's.
+      workflow_ref: instance.origin.ref,
+      workflow_sha: instance.origin.sha,
+      workflow_repository: instance.origin.repository,
+      workflow_file_path: instance.origin.path,
     };
     const contexts: Contexts = {
       ...legContexts,
@@ -1441,8 +1662,8 @@ export class Simulator {
   }
 
   /** One request token per run and job workflow: jobs that start at once share it. */
-  #oidcToken(run: SimRun, jobWorkflow: string): Promise<string> {
-    const key = `${run.id}#${jobWorkflow}`;
+  #oidcToken(run: SimRun, origin: Origin): Promise<string> {
+    const key = `${run.id}#${origin.ref}`;
     const known = this.#oidc.get(key);
     if (known) return known;
     const info = this.#github.repository(run.request.repository);
@@ -1456,7 +1677,9 @@ export class Simulator {
         workflowFile: posix.basename(run.request.workflow),
         workflow: String(run.github.workflow),
         ref: String(run.github.ref),
-        jobWorkflowFile: posix.basename(jobWorkflow),
+        jobWorkflowFile: posix.basename(origin.path),
+        jobWorkflowRef: origin.ref,
+        jobWorkflowSha: origin.sha,
         eventName: run.request.event,
       }) ?? "",
     );

@@ -112,7 +112,7 @@ The errors that Ollama's block shares, such as an unknown key, are in [errors co
 
 ## Parallel requests
 
-Without `max-num-seqs`, a pod's vLLM serves as many requests at once as the most tasks its profile serves in a run. The rule, the same as Ollama's `num-parallel`, is in [pod engines](pod-engines.md#parallel-requests). An explicit `max-num-seqs` wins. vLLM batches the requests whatever the model's family, and more requests wait in vLLM's queue, without error.
+Without `max-num-seqs`, a pod's vLLM serves as many requests at once as the most tasks its profile serves in a run. The rule, the same as Ollama's `num-parallel`, is in [pod engines](pod-engines.md#parallel-requests). An explicit `max-num-seqs` wins. vLLM batches the requests whatever the model's family, and more requests wait in the gateway's queue, without error ([the queue](../inference/self-hosted.md#the-queue)).
 
 ## Memory
 
@@ -157,7 +157,7 @@ vLLM starts with it. The pod serves it only when the cache holds `max-num-seqs` 
 
 ### Without `max-model-len`
 
-1. **The first start.** The gateway starts vLLM with the cached context of the same settings ([the cache of fits](pod-engines.md#the-cache-of-fits)). Without one, it uses vLLM's auto-fit (`--max-model-len auto`): the largest context whose cache holds one request, up to the model's own.
+1. **The first start.** The gateway starts vLLM with the cached context of the same settings ([the cache of fits](pod-engines.md#the-cache-of-fits)), less [the margin](pod-engines.md#the-margin) when the GPU's memory bounded it. Without one, it uses vLLM's auto-fit (`--max-model-len auto`): the largest context whose cache holds one request, up to the model's own.
 2. **When the cache holds `max-num-seqs` requests** of that context, the pod serves it.
 3. **Otherwise, the first restart** takes the largest multiple of 4096 tokens that the cache's tokens hold `max-num-seqs` times.
 4. **The second restart**, should a hybrid model's fixed state per request leave it still short, takes its context from the line through both measures.
@@ -176,7 +176,7 @@ Here `n` is `max-num-seqs`, and *holds* is how many requests of a context the ca
 **The cached context.** The gateway starts vLLM with it, without auto-fit:
 
 1. When it starts and its cache holds `max-num-seqs` requests, the pod serves it.
-2. When it starts but its cache holds fewer, the gateway restarts vLLM with smaller contexts, as after auto-fit. The model's own context stays unknown, so the floor is 64000 even for a model whose own is smaller, and `open-key`'s log leaves out "(the model's own is …)".
+2. When it starts but its cache holds fewer, the gateway restarts vLLM with smaller contexts, as after auto-fit. The model's own context stays unknown, so the floor is 64000 even for a model whose own is smaller, and `open-key`'s log leaves out "(the model's own is …)". The cache's record keeps the model's own context it had.
 3. When vLLM refuses it, the gateway fits again from auto-fit.
 
 **Example**, with illustrative figures: 3 parallel requests, a model whose own context is 262144 tokens, and a cache of 500000 tokens.
@@ -202,6 +202,7 @@ Here `n` is `max-num-seqs`, and *holds* is how many requests of a context the ca
 | Where | Example |
 | --- | --- |
 | The gateway, at each start | "vLLM serves `<model>` after 312 s, with a context of 131072 tokens: its K/V cache holds 4.50 requests of it (589824 tokens)." |
+| `open-key`, before creating the pod | "The cache of fits gives these settings a context of 131200 tokens; with the margin of 10% (`fit-margin`), the pod starts with 117760." |
 | `open-key`, the result | "Pod … serves `<model>` with vLLM, 4 parallel request(s) and a context of 131072 tokens (the model's own is 262144), wholly on the GPU: …; found in 2 start(s). Its tool calls work with the parser qwen3_xml." |
 
 The fit report counts vLLM's starts as `loads`, as it counts Ollama's loads. The pod's `context-length`, which the agent is told, is the context served.

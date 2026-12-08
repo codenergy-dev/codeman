@@ -1,6 +1,6 @@
 import type { Messages } from "./messages.ts";
 
-const STAGES = {
+const STAGES: Record<string, string> = {
   plan: "plano",
   route: "roteamento",
   web: "pesquisa",
@@ -20,11 +20,13 @@ const OUTCOMES = {
   decisions: "precisa de decisões",
   changes: "mudanças pedidas",
   "out-of-time": "sem tempo",
+  "out-of-budget": "sem orçamento",
   failed: "falhou",
 };
 
 /** Stage names after "etapa de": "etapa de código", "etapa de revisão". */
-const OF_STAGE = (stage: keyof typeof STAGES) => `etapa de ${STAGES[stage]}`;
+const OF_STAGE = (stage: string) =>
+  STAGES[stage] ? `etapa de ${STAGES[stage]}` : `etapa ${stage}`;
 
 const number = (digits: number) =>
   new Intl.NumberFormat("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -41,7 +43,7 @@ export const ptBR: Messages = {
     `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)} ${iso.slice(11, 16)} UTC`,
   of: (part, whole) => `${part} de ${whole}`,
 
-  stage: (stage) => STAGES[stage],
+  stage: (stage) => STAGES[stage] ?? stage,
   runTitle: ({ action, stage, revised, outcome }) => {
     const ended = outcome ? OUTCOMES[outcome] : "";
     switch (action) {
@@ -65,22 +67,24 @@ export const ptBR: Messages = {
   },
 
   heading: (state) =>
-    ({
-      new: "Aguardando o início",
-      planning: "Escrevendo o plano",
-      "awaiting-decision": "Aguardando as suas decisões",
-      ready: "Pronto para implementar",
-      routing: "Escolhendo as próximas etapas",
-      researching: "Registrando documentação de terceiros",
-      designing: "Desenhando",
-      coding: "Escrevendo o código",
-      testing: "Testando",
-      reviewing: "Revisando",
-      "in-progress": "Implementando",
-      "awaiting-workflow": "Aguardando um workflow",
-      blocked: "Bloqueado",
-      done: "Concluído",
-    })[state],
+    (
+      ({
+        new: "Aguardando o início",
+        planning: "Escrevendo o plano",
+        "awaiting-decision": "Aguardando as suas decisões",
+        ready: "Pronto para implementar",
+        routing: "Escolhendo as próximas etapas",
+        researching: "Registrando documentação de terceiros",
+        designing: "Desenhando",
+        coding: "Escrevendo o código",
+        testing: "Testando",
+        reviewing: "Revisando",
+        "in-progress": "Implementando",
+        "awaiting-workflow": "Aguardando um workflow",
+        blocked: "Bloqueado",
+        done: "Concluído",
+      }) as Record<string, string>
+    )[state] ?? `Trabalhando: ${state}`,
   plan: "Plano",
   pullRequest: "Pull request",
   decisions: "Decisões",
@@ -116,24 +120,35 @@ export const ptBR: Messages = {
 
   nextStepLabel: "Próximo passo",
   nextStep: (state) =>
-    ({
-      new: "o Codeman tenta de novo numa próxima rodada.",
-      planning: "o plano.",
-      "awaiting-decision": "as suas decisões, no comentário de decisões da tarefa.",
-      ready: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
-      routing: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
-      researching: "etapa de pesquisa.",
-      designing: "etapa de design.",
-      coding: "etapa de código.",
-      testing: "etapa de testes.",
-      reviewing: "etapa de revisão.",
-      "in-progress": "a implementação.",
-      "awaiting-workflow": "os workflows: aceite-os ou aguarde as execuções.",
-      blocked: "um mantenedor: veja acima como continuar.",
-      done: "a sua revisão do pull request.",
-    })[state],
+    (
+      ({
+        new: "o Codeman tenta de novo numa próxima rodada.",
+        planning: "o plano.",
+        "awaiting-decision": "as suas decisões, no comentário de decisões da tarefa.",
+        ready: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
+        routing: "o agente de roteamento, que escolhe as etapas que rodam em seguida.",
+        researching: "etapa de pesquisa.",
+        designing: "etapa de design.",
+        coding: "etapa de código.",
+        testing: "etapa de testes.",
+        reviewing: "etapa de revisão.",
+        "in-progress": "a implementação.",
+        "awaiting-workflow": "os workflows: aceite-os ou aguarde as execuções.",
+        blocked: "um mantenedor: veja acima como continuar.",
+        done: "a sua revisão do pull request.",
+      }) as Record<string, string>
+    )[state] ?? `a etapa com o rótulo \`codeman:${state}\`.`,
   report: "Relatório",
   problems: "Problemas",
+  hooksHeading: "Comandos do repositório",
+  hookResult: (phase, outcome, exitCode, seconds) =>
+    `${phase === "before" ? "Antes" : "Depois"} do agente, ${
+      outcome === "passed"
+        ? "passou"
+        : outcome === "timed-out"
+          ? "atingiu o limite de tempo"
+          : `falhou com código de saída ${exitCode ?? "nenhum"}`
+    } em ${seconds} s`,
   costHeading: "Custo",
   runFooter: (model, spent, runUrl) =>
     `<sub>${[model ? `Modelo: \`${model}\`` : "", spent ?? "", `[Rodada](${runUrl})`].filter(Boolean).join(" · ")}</sub>`,
@@ -165,14 +180,23 @@ export const ptBR: Messages = {
       openrouter:
         "**OpenRouter**: o custo de uma rodada é o que a sua chave usou, exato, e as rodadas seguintes da tarefa o atualizam, qualquer que seja o seu provedor.",
       "runpod-pod":
-        "**Runpod (pod)**: o custo de uma rodada é o tempo do seu pod ao preço dele; a tarefa conta também o tempo do pod entre rodadas, atualizado depois pela cobrança da Runpod.",
+        "**Runpod (pod)**: o custo de uma rodada é a sua parte do tempo do seu pod, ao preço dele: o processamento das suas requisições, a parte da sua tarefa do tempo em que o pod não processou nada, e a partida do pod que ela esperou; a tarefa conta também o tempo do pod entre rodadas, atualizado depois pela cobrança da Runpod.",
       "runpod-serverless":
         "**Runpod (Serverless)**: o custo de uma rodada é uma estimativa do tempo que a Runpod cobra pelos seus workers, que conta no mês assim que a rodada termina; o tempo em que um worker atendeu várias rodadas ao mesmo tempo, de qualquer repositório da organização, é dividido entre elas, e as rodadas seguintes o atualizam.",
       "salad-pod":
-        "**Salad (pod)**: o custo de uma rodada é uma estimativa: o tempo do seu pod ao preço que a Salad lista para a sua GPU e prioridade, incluído o download gratuito da sua imagem; a tarefa conta também o tempo do pod entre rodadas. A Salad não tem API de cobrança, então nada o atualiza.",
+        "**Salad (pod)**: o custo de uma rodada é uma estimativa: a sua parte do tempo do seu pod, como na Runpod, ao preço que a Salad lista para a sua GPU e prioridade, desde que a Salad começou a cobrar o pod ou que a rodada entrou nele, senão desde a criação do pod, incluído então o download gratuito da sua imagem; a tarefa conta também o tempo do pod entre rodadas. A Salad não tem API de cobrança, então nada o atualiza.",
     })[provider],
   monthNote:
     "**Mês**: o que as rodadas do repositório contam neste mês no registro do Codeman antes da rodada, uma estimativa: o custo de cada rodada como acima, e o limite inteiro de cada rodada ainda aberta. O orçamento mensal da organização, quando ela tem um, conta as rodadas de todos os repositórios e a cobrança da Runpod por hora; as rodadas da Salad contam as suas estimativas, já que a Salad não tem cobrança a ler.",
+  podTimeNote: (scope, time, duration) => {
+    const usd = (amount: number) => `US$ ${number(3).format(amount)}`;
+    const whose = scope === "task" ? "das rodadas da tarefa em pods" : "desta rodada";
+    return `**Tempo de pod**: ${usd(time.processing)} ${whose} foram para o processamento de requisições, ${usd(time.idle)} para o tempo ocioso, em que o pod tinha rodadas abertas e não processava nenhuma requisição, dividido entre as tarefas que o ocupavam, e ${usd(time.start)} para a partida do pod. As suas requisições foram processadas por ${duration(time.processingMs)} e esperaram ${duration(time.waitingMs)} na fila do gateway, o que não custa nada.`;
+  },
+  teamPodTime: (time, duration) => {
+    const usd = (amount: number) => `US$ ${number(3).format(amount)}`;
+    return `Tempo de pod: ${usd(time.processing)} no processamento das suas requisições, por ${duration(time.processingMs)}; ${usd(time.idle)} ocioso; ${usd(time.start)} de partida. As suas requisições esperaram ${duration(time.waitingMs)} na fila do gateway.`;
+  },
   earlierRuns: (runs) => `Rodadas anteriores (${runs})`,
   totalRow: (runs) => `Total (${runs} ${runs === 1 ? "rodada" : "rodadas"})`,
   runsWithoutRow: "Rodadas sem linha",
@@ -195,13 +219,21 @@ export const ptBR: Messages = {
       ? "O Codeman está revisando o plano, como pedido."
       : "O Codeman está lendo a issue e escrevendo um plano.",
   startStage: (stage) =>
-    ({
-      web: "O Codeman está registrando a documentação de terceiros de que a tarefa depende.",
-      design: "O Codeman está desenhando: fluxos e telas, se a tarefa precisar.",
-      code: "O Codeman está escrevendo o código.",
-      test: "O Codeman está testando o trabalho.",
-      review: "O Codeman está revisando o trabalho.",
-    })[stage],
+    (
+      ({
+        web: "O Codeman está registrando a documentação de terceiros de que a tarefa depende.",
+        design: "O Codeman está desenhando: fluxos e telas, se a tarefa precisar.",
+        code: "O Codeman está escrevendo o código.",
+        test: "O Codeman está testando o trabalho.",
+        review: "O Codeman está revisando o trabalho.",
+      }) as Record<string, string>
+    )[stage] ?? `O Codeman está trabalhando na etapa ${stage}.`,
+  instructionsFrom: (kind, file, base) => {
+    const extending = base ? `, que estende ${base} do Codeman` : "";
+    if (kind === "built-in") return `Instruções: ${file}, do próprio Codeman.`;
+    if (kind === "repository") return `Instruções: ${file}, do repositório${extending}.`;
+    return `Instruções: ${file}, das \`instructions\` do nó${extending}.`;
+  },
   startRoute: "O agente de roteamento do Codeman está escolhendo as etapas que rodam em seguida.",
   startWithWorkflowResults: "O Codeman está continuando com os resultados dos workflows que pediu.",
   startWithChanges: "O Codeman está trabalhando nas mudanças pedidas.",
@@ -219,8 +251,15 @@ export const ptBR: Messages = {
     `Aguardando ${profile === undefined ? "as configurações de nível superior" : `o perfil \`${profile}\``}: ${instances === 1 ? "sua instância está ocupada" : `suas ${instances} instâncias estão ocupadas`}, o máximo que o \`concurrency\` permite.${othersCannot(others)} O Codeman verifica de novo a cada rodada.`,
   waitingForRoom: (profile, until, others = 0) =>
     `Aguardando ${profile === undefined ? "as configurações de nível superior" : `o perfil \`${profile}\``}: seu provedor não tinha espaço para um pod, então o Codeman tenta de novo a partir de ${ptBR.dateTime(until)}.${othersCannot(others)} O Codeman verifica de novo a cada rodada.`,
+  olderRecord:
+    "O registro desta tarefa é de uma versão anterior do Codeman, que esta não lê. Comente `/codeman replan` para planejá-la de novo, ou remova o rótulo de estado para recomeçar.",
+  pipelineInvalid: (errors) =>
+    `O Codeman não consegue executar o pipeline deste repositório, \`codeman-task.yml\`. Corrija-o no branch padrão, e a próxima execução continua:\n\n${errors.map((error) => `- ${error.replace(/\s+/g, " ")}`).join("\n")}`,
+
   noSettingsForStage: (stage) =>
     `Nenhuma configuração se aplica à ${OF_STAGE(stage)}: nenhum perfil a atende com qualquer número de tarefas, e as configurações de nível superior não têm \`model\`. Inclua a etapa num perfil, ou um \`model\` no nível superior, em \`.codeman/settings.yml\` ou nas configurações da organização.`,
+  noSettingsForTeam: (team, stage, count) =>
+    `Nenhuma configuração se aplica ${stage === "merge" ? "ao agente de merge" : `ao membro da ${OF_STAGE(stage)}`} do time \`${team}\`, que roda ${count} etapas ao mesmo tempo com o agente de merge: em nenhum perfil \`stages\`, \`min-stages\` e \`max-stages\` valem para ele, e as configurações de nível superior não têm \`model\`. Inclua um perfil que o atenda, ou um \`model\` no nível superior, em \`.codeman/settings.yml\` ou nas configurações da organização.`,
 
   noKey:
     "O Codeman não conseguiu dar a esta rodada acesso ao modelo (uma chave do OpenRouter, ou uma GPU). Veja o log da rodada.",
@@ -248,23 +287,69 @@ export const ptBR: Messages = {
     const why = {
       "invalid-path": "não é um caminho válido no repositório",
       "codeman-settings": "são as configurações do próprio Codeman",
+      "setup-action": "é a ação de preparação do repositório, que só um mantenedor muda",
       protected: "protegido pelo .codemanignore",
       "not-a-file": "não é um arquivo comum",
       "too-large": `maior que ${reason.kind === "too-large" ? number(0).format(reason.max) : 0} bytes`,
       "workflow-deletion": "apagar um workflow fica a cargo de um mantenedor",
       "web-stage-only": "a etapa de pesquisa só muda docs/web/",
       "web-docs": "só a etapa de pesquisa muda docs/web/",
+      "stage-only": `as instruções da ${"stage" in reason ? OF_STAGE(reason.stage) : "etapa"} não o permitem`,
+      "stage-changes-nothing": `as mudanças da ${"stage" in reason ? OF_STAGE(reason.stage) : "etapa"} são descartadas`,
       "invalid-web-page": reason.kind === "invalid-web-page" ? reason.problem : "",
     }[reason.kind];
     return `Mudança em ${path} descartada: ${why}.`;
   },
+  missingAttachment: (name, url, problem) => {
+    const bytes = (max: number) => `${number(0).format(max)} bytes`;
+    const detail = (text?: string) => (text ? ` (${text})` : "");
+    const why = (() => {
+      switch (problem.kind) {
+        case "too-many":
+          return `não foi baixado: uma rodada baixa no máximo ${problem.max} anexos (\`max-attachments\`)`;
+        case "too-large":
+          return `não foi baixado: é maior que ${bytes(problem.max)} (\`max-attachment-bytes\`)`;
+        case "over-total":
+          return `não foi baixado: os anexos da rodada juntos passariam de ${bytes(problem.max)} (\`max-attachment-total-bytes\`)`;
+        case "refused":
+          return `não foi baixado: a plataforma recusou o download${detail(problem.detail)}`;
+        case "failed":
+          return `não pôde ser baixado${detail(problem.detail)}`;
+        case "timed-out":
+          return "não foi baixado: o tempo para os anexos acabou";
+        case "not-extracted":
+          return problem.reason === "invalid"
+            ? `foi baixado, mas não extraído: ${problem.detail ?? "não é um arquivo compactado válido"}`
+            : `foi baixado, mas não extraído: o conteúdo passaria de \`${problem.reason === "too-large" ? "max-extracted-bytes" : "max-extracted-files"}\``;
+        case "partly-extracted":
+          return `foi extraído, mas ${problem.skipped} das suas entradas foram ignoradas: links, arquivos especiais ou caminhos inseguros`;
+      }
+    })();
+    return `O anexo ${name} (${url}) ${why}.`;
+  },
+  refusedAttachments: (reference, docs) =>
+    `A plataforma não deixa workflows baixarem os arquivos anexados a issues e comentários de um repositório privado, seja qual for o token (veja ${reference}). Para dar um desses arquivos ao agente, envie-o para um release publicado do repositório e coloque na issue o link do asset, ou do release: ${docs}`,
   outOfTime: "O tempo do agente acabou. O trabalho feito até aqui foi commitado.",
   outOfTimeWrappedUp:
     "O tempo do agente acabou. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
+  outOfBudget: "O orçamento da rodada acabou. O trabalho feito até aqui foi commitado.",
+  outOfBudgetWrappedUp:
+    "O orçamento da rodada estava no fim. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
   partial: "O trabalho feito até aqui foi commitado na branch da tarefa.",
+  reviewPartial:
+    "A revisão não terminou. O que ela verificou está abaixo, e a próxima rodada de revisão parte daí.",
   maxRuns: (stage, runs, max) =>
     `A ${OF_STAGE(stage)} rodou ${runs} vezes seguidas sem terminar (\`max-runs\` é ${max}). Comente \`/codeman continue <orientação>\` para permitir mais ${max} rodadas.`,
   stageNeedsMaintainer: (stage) => `A ${OF_STAGE(stage)} precisa de um mantenedor.`,
+  teamMember: (stage) => `O membro ${stage}`,
+  teamMergeAgent: "O agente de integração",
+  teamNoReport: "Sem relatório.",
+  teamNoSeat: "Nenhuma vaga o atendeu nesta execução: uma execução posterior o retoma.",
+  teamNoKey: "Ele não recebeu chave nesta execução: uma execução posterior o retoma.",
+  teamUnintegrated:
+    "Seu commit não pôde ser integrado a tempo: uma execução posterior refaz o trabalho.",
+  teamPartial:
+    "O trabalho até aqui está no branch da tarefa. Uma execução posterior retoma os membros que não terminaram.",
   agentReports: (reason) => `O agente relata: ${reason}`,
   missingWorkflows: (paths) => `O agente aguarda workflows que não estão na branch: ${paths}.`,
   branchMoved:

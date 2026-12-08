@@ -1,9 +1,10 @@
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { Command } from "./commands.ts";
 import type { PodSpend } from "./inference/spend.ts";
+import type { Trigger } from "./pipeline.ts";
 import type { CommandError } from "./problems.ts";
 import type { Spending } from "./spend.ts";
-import type { RoutedStage } from "./stages.ts";
+import type { Stage } from "./stages.ts";
 import type { WebPage } from "./webdocs.ts";
 
 export interface Option {
@@ -27,14 +28,75 @@ export interface Handled {
 /** The stages the routing agent chose to run next, and the ones it left out. */
 export interface Route {
   /** The stages to run, in the routed stages' order, each with the router's brief for its agent. */
-  stages: { stage: RoutedStage; brief: string }[];
+  stages: { stage: Stage; brief: string }[];
   /** The stages left out, each with the router's reason. */
-  skipped: { stage: RoutedStage; reason: string }[];
+  skipped: { stage: Stage; reason: string }[];
   /**
    * The requests the route answers: maintainer comments after `after` and up to `upTo`, and
    * reviews likewise. The router handled them, and its stages read them again.
    */
   requests?: { after: Handled; upTo: Handled } | undefined;
+}
+
+/** How a node's last run ended. */
+export type NodeStatus =
+  | "done"
+  | "skipped"
+  | "partial"
+  | "out-of-time"
+  | "out-of-budget"
+  | "blocked"
+  | "decisions"
+  | "changes"
+  | "awaiting-workflow"
+  | "failed";
+
+/**
+ * What a node recorded: the pipeline's `result` for it. Besides its report and the route's
+ * choice, a stage's declared outputs, by name (docs/tasks/stage-instructions.md).
+ */
+export interface NodeOutputs {
+  /** Its report: the next node's notes, and the pull request's description for code and test. */
+  report?: string | undefined;
+  /** The route's choice, while the nodes it chose work; review passing ends it. */
+  route?: Route | undefined;
+  /**
+   * A team's node: each member's status, report and declared outputs in this run
+   * (docs/tasks/teams.md).
+   */
+  members?: Record<Stage, TeamMemberOutputs> | undefined;
+  [declared: string]:
+    | string
+    | number
+    | boolean
+    | string[]
+    | Route
+    | Record<Stage, TeamMemberOutputs>
+    | undefined;
+}
+
+/** A team member's part of the team's outputs. */
+export interface TeamMemberOutputs {
+  status: NodeStatus | "waiting";
+  report?: string | undefined;
+  [declared: string]: string | number | boolean | string[] | undefined;
+}
+
+/** A node of the pipeline, by its stage, in the task's record. */
+export interface NodeRecord {
+  status?: NodeStatus | undefined;
+  outputs?: NodeOutputs | undefined;
+  /**
+   * Its runs in a row that did not finish it: review's rounds asking for changes count too. A
+   * maintainer's request starts every node's count over.
+   */
+  runs?: number | undefined;
+  /**
+   * A team's node: each member's status in the team's current round (docs/tasks/teams.md), or
+   * `waiting` for a member that found no seat or key. A member `done` or `skipped` does not work
+   * again until the round ends.
+   */
+  members?: Record<Stage, NodeStatus | "waiting"> | undefined;
 }
 
 export interface Decision {
@@ -61,28 +123,23 @@ export interface TaskRecord {
   processedReviewId?: number | undefined;
   /** The task's pull request, once opened. */
   pullRequest?: number | undefined;
-  /** Implementation runs in a row that did not finish the task. */
-  runs?: number | undefined;
   /** What the task has spent so far, in USD, as of its last run. */
   spent?: number | undefined;
   /** `/codeman accept-workflows` commands up to this comment ID have been handled. */
   acceptedCommentId?: number | undefined;
   /** Workflows (paths in the platform's workflow directory) whose runs the agent waits for. */
   awaiting?: string[] | undefined;
-  /** The stage that works on the task next, or is working on it. */
-  stage?: RoutedStage | undefined;
+  /** Each node of the pipeline that worked on the task, by its stage. */
+  nodes?: Record<Stage, NodeRecord> | undefined;
   /**
-   * The routing agent's choice, while its stages run; review always ends it. Without one, as in
-   * records from before routing, stages follow their fixed order. An empty route is from before
-   * review always ran, when the router could block the task.
+   * The nodes that work next, in order: the first is where the task resumes without a trigger,
+   * the node that stopped or the next one to work. Empty when the task waits for a trigger.
    */
-  route?: Route | undefined;
-  /** What the last stage left for the next one: its report, or why it had nothing to do. */
-  handoff?: { stage: RoutedStage; text: string } | undefined;
-  /** Review's rounds in a row asking for changes. */
-  reviewRounds?: number | undefined;
-  /** Each stage's last summary, for the pull request's description. */
-  reports?: Partial<Record<RoutedStage, string>> | undefined;
+  next?: Stage[] | undefined;
+  /** The trigger that started the current leg, which the route reads. */
+  trigger?: Trigger | undefined;
+  /** The node that worked last and left a report: the next node's notes. */
+  last?: Stage | undefined;
   /** The suggested squash commit message, from the code stage. */
   commitMessage?: string | undefined;
   /** What each agent run spent, for the status comment's table. */
@@ -97,7 +154,7 @@ export interface TaskRecord {
    * A stage that needs the runs of workflows still staged: the task goes on to review, and this
    * stage goes on with their results once they are accepted.
    */
-  deferred?: { stage: RoutedStage; workflows: string[] } | undefined;
+  deferred?: { stage: Stage; workflows: string[] } | undefined;
   /** Review passed, and the task waits for its staged workflows to be accepted. */
   reviewed?: boolean | undefined;
   /**
@@ -129,10 +186,9 @@ export interface TaskRecord {
 export const PLAN_RESETS = [
   "decisionsCommentId",
   "reportCommentId",
-  "stage",
-  "route",
-  "handoff",
-  "reviewRounds",
+  "next",
+  "trigger",
+  "last",
   "awaiting",
   "deferred",
   "reviewed",
@@ -150,13 +206,62 @@ export type PlanFields = Pick<
   | "language"
 >;
 
-/** The record of a new plan: the previous record, if any, with the plan's fields and resets. */
+/**
+ * The record of a new plan: the previous record, if any, with the plan's fields and resets. Each
+ * node keeps its report, for the pull request, and starts its runs over; the route's choice goes.
+ */
 export function planRecord(previous: TaskRecord | null | undefined, plan: PlanFields): TaskRecord {
-  const record: TaskRecord = { ...previous, ...plan, runs: 0 };
+  const record: TaskRecord = { ...previous, ...plan };
   for (const field of PLAN_RESETS) {
     if (field !== "decisionsCommentId" || plan.decisions.length > 0) delete record[field];
   }
+  if (record.nodes) record.nodes = restarted(record.nodes, { route: true });
   return record;
+}
+
+/** Every node's runs started over; with `route`, the route's choice dropped too. */
+export function restarted(
+  nodes: NonNullable<TaskRecord["nodes"]>,
+  options: { route?: boolean } = {},
+): NonNullable<TaskRecord["nodes"]> {
+  return Object.fromEntries(
+    Object.entries(nodes).map(([stage, node]) => [
+      stage,
+      {
+        ...node,
+        runs: 0,
+        // A team's round ends: each member works again (docs/tasks/teams.md).
+        ...(node.members ? { members: undefined } : {}),
+        ...(options.route && stage === "route"
+          ? { outputs: { ...node.outputs, route: undefined } }
+          : {}),
+      },
+    ]),
+  );
+}
+
+/** The record with one node's fields changed. */
+export function withNode(record: TaskRecord, stage: Stage, node: NodeRecord): TaskRecord {
+  return { ...record, nodes: { ...record.nodes, [stage]: { ...record.nodes?.[stage], ...node } } };
+}
+
+/** The route's choice, while the nodes it chose work. */
+export function routeOf(record: TaskRecord | null | undefined): Route | undefined {
+  return record?.nodes?.route?.outputs?.route;
+}
+
+/** What the node that worked last left for the next one. */
+export function handoffOf(
+  record: TaskRecord | null | undefined,
+): { stage: Stage; text: string } | undefined {
+  const stage = record?.last;
+  const text = stage ? record?.nodes?.[stage]?.outputs?.report : undefined;
+  return stage && text ? { stage, text } : undefined;
+}
+
+/** A node's report, as the record keeps it. */
+export function reportOf(record: TaskRecord | null | undefined, stage: Stage): string | undefined {
+  return record?.nodes?.[stage]?.outputs?.report;
 }
 
 /**
@@ -270,9 +375,14 @@ const MAX_RECORD_BYTES = 4 * 1024 * 1024;
  * comment shows.
  */
 export function encodeStatus(record: TaskRecord | undefined): string {
-  const json = JSON.stringify({ version: 2, record: record ?? null });
+  const json = JSON.stringify({ version: RECORD_VERSION, record: record ?? null });
   const data = gzipSync(json, { level: 9 }).toString("base64url");
   return `<!-- codeman:status ${data} -->`;
+}
+
+/** The hidden block of a status comment, which carries its record, as it is. */
+export function statusMarker(body: string): string | undefined {
+  return STATUS_MARKER.exec(body)?.[0];
 }
 
 export function isStatusComment(body: string): boolean {
@@ -280,23 +390,52 @@ export function isStatusComment(body: string): boolean {
 }
 
 /**
+ * The record's version: 3 keeps each node of the pipeline. Older records, from before the
+ * pipeline, are not read (decision 6 of the plan to declare the task pipeline): their tasks are
+ * replanned or relabeled by hand.
+ */
+export const RECORD_VERSION = 3;
+
+/**
  * Reads the task record from a status comment. Callers must first check that the comment was
- * written by Codeman's own account, because anyone can post a comment with this marker.
+ * written by Codeman's own account, because anyone can post a comment with this marker. A
+ * record of an older version is undefined: `olderRecord` reads what is left of it.
  */
 export function decodeStatus(body: string): TaskRecord | undefined {
+  const stored = storedRecord(body);
+  return stored?.version === RECORD_VERSION ? stored.record : undefined;
+}
+
+/**
+ * What Codeman still reads of a record of an older version: the comments it had handled, so that
+ * only newer commands count, such as the `/codeman replan` that starts a new record.
+ */
+export function olderRecord(body: string): { processedCommentId: number } | undefined {
+  const stored = storedRecord(body);
+  if (!stored || stored.version === RECORD_VERSION) return undefined;
+  const handled = (stored.record as { processedCommentId?: unknown } | undefined)
+    ?.processedCommentId;
+  return { processedCommentId: typeof handled === "number" ? handled : 0 };
+}
+
+function storedRecord(
+  body: string,
+): { version: number; record: TaskRecord | undefined } | undefined {
   const data = STATUS_MARKER.exec(body)?.[1];
   if (!data) return undefined;
   try {
     const bytes = Buffer.from(data, "base64url");
-    // Version 1 stored the JSON as it is; version 2 compresses it.
+    // Version 1 stored the JSON as it is; versions 2 and 3 compress it.
     const json =
       bytes[0] === 0x1f && bytes[1] === 0x8b
         ? gunzipSync(bytes, { maxOutputLength: MAX_RECORD_BYTES })
         : bytes;
     const parsed: unknown = JSON.parse(json.toString("utf8"));
     if (typeof parsed !== "object" || parsed === null || !("record" in parsed)) return undefined;
+    const version = "version" in parsed && typeof parsed.version === "number" ? parsed.version : 1;
     const record = parsed.record as TaskRecord | null;
-    return record ?? undefined;
+    if (!record) return undefined;
+    return { version, record };
   } catch {
     return undefined;
   }

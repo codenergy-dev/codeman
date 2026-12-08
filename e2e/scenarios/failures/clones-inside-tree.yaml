@@ -11,6 +11,9 @@
 #   (the collect-only-what-the-sandbox-holds plan);
 # - runs after the seal, so the process the agent left writes nothing.
 #
+# Before the seal, the fix pass lists the changes as the agent, never entering the submodule
+# either, and tells the agent which entries apply would drop.
+#
 # apply drops the entries that are not regular files and lists them in the run comment
 # (docs/runs/changes.md, "Change policy"); the one regular file is committed and the task goes on.
 name: Clones, a submodule, a pipe and a link in the tree are listed, not collected, and the run keeps its work
@@ -56,6 +59,9 @@ agent:
           # A named pipe in a tracked path, a symlink out of the sandbox, a process left behind.
           - bash: "rm src/index.ts && mkfifo src/index.ts && ln -s /etc/shadow leak.txt; (sleep 30; echo late > src/late.ts) >/dev/null 2>&1 &"
           - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+        # The fix pass, listing the changes as the agent, names the entries apply drops; the
+        # agent leaves them.
+        fix: []
     review:
       - steps: [{ output: { status: done, summary: The route is right. } }]
 actions:
@@ -81,6 +87,8 @@ actions:
         # as root; OpenCode's, as the agent, did, which shows the probe works.
         npm:
           requests: { where: { path: /submodule-entered-0 }, count: 0 }
+        llm:
+          turns: { where: { stage: code, phase: fix, kind: final }, count: 1 }
       violations: none
   - expect:
       fakes:

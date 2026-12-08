@@ -172,7 +172,7 @@ On 2026-11-06:
 
 - `5097df4`, on `fixes/e2e-hf-refs-main`: its own plan, `docs/plans/2026-11-06-seed-the-e2e-vllm-model-with-refs-main.md`, completed, which the maintainer uses as the pull request's description, and the two `huggingface_hub` sources it relies on.
 - The maintainer created the environment as `E2E`, not `e2e-live`, for the branches `main`, `features/*` and `fixes/*`, with the secret `CODEMAN_RUNPOD_API_KEY`.
-- Step 7: the maintainer approved the rule's text, and asked for it before step 3. `7590efa`, on `main`, adds it to `AGENTS.md`, not yet pushed.
+- Step 7: the maintainer approved the rule's text, and asked for it before step 3. `2360411`, on `main`, adds it to `AGENTS.md`, not yet pushed.
 
 Next: the maintainer merges `fixes/e2e-hf-refs-main` and pushes `main`, then gives the digests of the pod images built from the Node fix, which a commit on `main` pins. Then step 3.
 

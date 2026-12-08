@@ -49,6 +49,7 @@ export const AVAILABILITY = {
   "job.name": ["github", "needs", "strategy", "matrix", "vars", "inputs"],
   "job.strategy": ["github", "needs", "vars", "inputs"],
   "job.with": ["github", "needs", "strategy", "matrix", "inputs", "vars"],
+  "job.concurrency": ["github", "needs", "strategy", "matrix", "inputs", "vars"],
   "job.secrets": ["github", "needs", "strategy", "matrix", "secrets", "inputs", "vars"],
   "job.env": ["github", "needs", "strategy", "matrix", "vars", "secrets", "inputs"],
   "job.outputs": [

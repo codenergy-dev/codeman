@@ -1,3 +1,5 @@
+import { keySeats } from "../batches.ts";
+import { takers } from "../board.ts";
 import {
   type BilledHours,
   costsByWorkflowRun,
@@ -9,7 +11,9 @@ import {
   taskTotal,
   usd,
 } from "../budget.ts";
+import { endClaim, finishNode } from "../claims.ts";
 import { encrypt } from "../crypto.ts";
+import type { PodTime } from "../gateway/usage.ts";
 import {
   choicePool,
   gpuAccount,
@@ -26,9 +30,12 @@ import {
 } from "../inference/provider.ts";
 import { accountOf, isHourlyAccount } from "../inference/providers.ts";
 import { PodRegistry, UNAVAILABLE_MINUTES } from "../inference/registry.ts";
-import { releasePod } from "../inference/selfhosted.ts";
+import { type PodTakers, releasePod } from "../inference/selfhosted.ts";
 import { type Ledger, ledgerRun } from "../ledger.ts";
+import type { Pool } from "../pool.ts";
 import type { Services } from "../services.ts";
+import { repositoryName } from "../store/layout.ts";
+import type { Store } from "../store/store.ts";
 import { oneLine } from "../text.ts";
 import { positiveNumber } from "./common.ts";
 
@@ -139,6 +146,8 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
       recorded: choice.recorded.spent,
       billed,
       concurrency: runsCap,
+      // A team's agent: its part of what remains (docs/tasks/teams.md).
+      share: Number(runtime.input("budget-share")) || undefined,
     },
     lastsMs,
   );
@@ -198,7 +207,14 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
   let opened: OpenedRun;
   try {
     opened = await inference().open(
-      { task, runId: runtime.run.id, limit, reservationMs: lastsMs },
+      {
+        task,
+        runId: runtime.run.id,
+        limit,
+        reservationMs: lastsMs,
+        // A team's agent, which runs at once with its task's others (docs/tasks/teams.md).
+        ...(runtime.input("team-agent") ? { agent: runtime.input("team-agent") } : {}),
+      },
       runtime,
     );
   } catch (error) {
@@ -272,6 +288,13 @@ export async function closeKey(services: Services): Promise<void> {
       `Requests: ${usage.requests}; largest prompt: ${usage.maxInputTokens ?? "unknown"} tokens; mean throughput: ${usage.tokensPerSecond?.toFixed(1) ?? "unknown"} tokens per second.`,
     );
   }
+  if (usage.podTime) {
+    const time = usage.podTime;
+    runtime.output("pod-time", formatPodTime(time));
+    runtime.info(
+      `On its pod, this run spent US$ ${time.processing.toFixed(4)} on its requests' processing, US$ ${time.idle.toFixed(4)} on its task's part of the idle time and US$ ${time.start.toFixed(4)} on the pod's start. Its requests were processed for ${seconds(time.processingMs)} and waited ${seconds(time.waitingMs)} in the gateway's queue.`,
+    );
+  }
   if (usage.pod) runtime.output("pod", usage.pod);
   if (usage.podShared) runtime.output("pod-shared", "true");
   if (usage.keptPod) runtime.output("kept-pod", usage.keptPod);
@@ -293,6 +316,21 @@ export async function closeKey(services: Services): Promise<void> {
   runtime.output("task-total", total.toFixed(4));
   runtime.output("task-costs", JSON.stringify(costsByWorkflowRun(runs)));
   runtime.info(`The task has spent ${usd(total)} in all.`);
+}
+
+/** `close-key`'s `pod-time` output: a pod run's parts in USD and its requests' times in ms. */
+export function formatPodTime(time: PodTime): string {
+  return JSON.stringify({
+    processing: Number(time.processing.toFixed(6)),
+    idle: Number(time.idle.toFixed(6)),
+    start: Number(time.start.toFixed(6)),
+    processingMs: Math.round(time.processingMs),
+    waitingMs: Math.round(time.waitingMs),
+  });
+}
+
+function seconds(ms: number): string {
+  return `${Math.round(ms / 1000)} s`;
 }
 
 /**
@@ -327,28 +365,147 @@ async function openRouterCosts(
 }
 
 /**
- * Releases the task's keep lease on the pod that `closeKey` kept, once `apply` says the task does
- * not go on to another run now, and terminates the pod when no other task uses or keeps it. A
- * kept pod that this job does not reach terminates itself after its idle limit.
+ * Ends the task's jobs: releases the task's keep lease on the pod that `closeKey` kept, unless
+ * `apply` says the task goes on to another run now, and hands the pod over to the pool's ready
+ * tasks that a batch on its key takes now, or terminates it when no other task uses or keeps it;
+ * then ends this run's claim on the task, whatever the pod's release did, so the next run may
+ * pick it. Says whether another run's `select` wanted the task meanwhile (`wanted`), and whether
+ * it handed the pod over (`handed-over`), for the job that starts the next run, whose `select`
+ * forms the takers' batch. A kept pod that this job does not reach terminates itself after its
+ * idle limit; a claim, at its expiry.
  */
 export async function release(services: Services): Promise<void> {
   const { runtime } = services;
+  const task = positiveNumber(runtime, "task");
+  // A node's leg goes on in this run when the task goes on and the node due next has not decided
+  // yet (decision 4 of the plan to run several stages per run): the claim stays, and the pod stays
+  // kept for it; the last node of the leg ends them.
+  const stage = runtime.input("stage");
+  const next = runtime.input("next");
+  if (stage !== "" && runtime.input("continues") === "true") {
+    const repository = repositoryName(runtime.repository);
+    const finished = await finishNode(
+      services.store(),
+      { repository, number: task, workflowRun: runtime.run.id, stage },
+      next || undefined,
+    );
+    if (finished.goesOn) {
+      runtime.info(`#${task}'s leg goes on in this run, at its ${next} node; the claim stays.`);
+      runtime.output("goes-on", "true");
+      runtime.output("handed-over", "false");
+      runtime.output("wanted", "false");
+      return;
+    }
+  }
+  // After `settle`, the task goes on at the node `select` predicted when its outcome lets it: the
+  // claim's leg already names that node.
+  if (runtime.input("expected") !== "" && runtime.input("continues") === "true") {
+    runtime.info(
+      `#${task} goes on in this run, at its ${runtime.input("expected")} node; the claim stays.`,
+    );
+    runtime.output("goes-on", "true");
+    runtime.output("handed-over", "false");
+    runtime.output("wanted", "false");
+    return;
+  }
+  runtime.output("goes-on", "false");
+  let failure: unknown;
+  let handedOver = false;
+  try {
+    handedOver = await releaseKeptPod(services);
+  } catch (error) {
+    failure = error;
+  }
+  runtime.output("handed-over", String(handedOver));
+  if (handedOver) {
+    runtime.info("The next run starts now, and its select forms the batch that takes the pod.");
+  }
+  const ended = await endClaim(services.store(), {
+    repository: repositoryName(runtime.repository),
+    number: task,
+    workflowRun: runtime.run.id,
+  });
+  const wanted = ended.status === "ended" && ended.claim.wanted;
+  runtime.output("wanted", String(wanted));
+  if (ended.status === "ended") runtime.info(`Ended this run's claim on #${task}.`);
+  else if (ended.status === "other") {
+    runtime.info(`#${task} is claimed by run ${ended.claim.workflowRun} now: left to it.`);
+  } else runtime.info(`#${task} had no claim to end.`);
+  if (wanted) {
+    runtime.info(
+      `Another run found new commands for #${task} while this run held it: the next run starts for them.`,
+    );
+  }
+  if (failure !== undefined) throw failure;
+}
+
+/** Releases the kept pod; true when it handed the pod over to the pool's ready tasks. */
+export async function releaseKeptPod(services: Services): Promise<boolean> {
+  const { runtime } = services;
   const choice = parseInferenceChoice(runtime.input("inference"));
   if (!onPod(choice)) {
-    runtime.info("Nothing to release: the run had no pod.");
-    return;
+    runtime.info("No pod to release: the run had none.");
+    return false;
+  }
+  if (runtime.input("kept-pod") === "") {
+    runtime.info("No pod to release: close-key kept none.");
+    return false;
+  }
+  if (runtime.input("continues") === "true") {
+    runtime.info("No pod to release: the task goes on to another run, which the pod is kept for.");
+    return false;
   }
   const account = gpuAccount(runtime, accountOf(choice.provider));
   const gpu = gpuProvider(accountOf(choice.provider), account);
   if (!gpu.pods) throw new Error(`${gpu.name} has no pods.`);
   const handle = runtime.input("handle", { required: true });
   const pool = choicePool(choice, runtime.repository.owner);
-  const registry = new PodRegistry(services.store(), pool.id);
-  const pods = await releasePod(gpu.pods, registry, handle, runtime, {
+  const store = services.store();
+  const registry = new PodRegistry(store, pool.id);
+  const released = await releasePod(gpu.pods, registry, handle, runtime, {
     provider: gpu.name,
     gateway: { accountKey: account.key },
+    takers: (pod) =>
+      podTakers(store, registry, {
+        pool,
+        key: pod.key ?? choice.concurrency?.key,
+        warmFirst: choice.warmPods !== "in-order",
+      }),
   });
   const ledger = services.ledger("release-pod", pool);
-  ledger.release(ledgerRun(runtime), pods);
+  ledger.release(ledgerRun(runtime), released.pods);
   await ledger.flush(runtime);
+  return released.handedOver !== undefined;
+}
+
+/**
+ * The ready tasks of the pool that a batch on a pod's key takes now, read as `select` reads them:
+ * the board, with the seats of the registry's live pods, this one included, and the organization's
+ * `warm-pods` (decision 1 of the plan for keeping pods only for runs that will use them). None for
+ * a pod of no key, from before keys.
+ */
+export async function podTakers(
+  store: Store,
+  registry: PodRegistry,
+  input: { pool: Pool; key: string | undefined; warmFirst: boolean; now?: Date },
+): Promise<PodTakers | undefined> {
+  const { key } = input;
+  if (key === undefined) return undefined;
+  const now = input.now ?? new Date();
+  const { seats, unavailable, warm } = keySeats(await registry.instances(), now, {
+    warmFirst: input.warmFirst,
+  });
+  const batch = await takers(store, {
+    pool: input.pool,
+    key,
+    now,
+    seats,
+    unavailable,
+    ...(warm ? { warm } : {}),
+  });
+  if (!batch) return undefined;
+  return {
+    tasks: batch.tasks.map((task) => `${task.repository}#${task.number}`),
+    profile: batch.profile,
+  };
 }

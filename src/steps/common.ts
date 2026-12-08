@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setupActionPath } from "../policy.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import type { TaskContext } from "../tasks.ts";
 
@@ -24,8 +25,6 @@ export function taskFile(runtime: Runtime, task?: number): string {
 }
 
 export const resultDir = (runtime: Runtime) => join(workdir(runtime), "result");
-/** Where `apply` marks that its task moved, for the workflow to upload as an artifact. */
-export const chainDir = (runtime: Runtime) => join(workdir(runtime), "chain");
 
 /** The context of the job's task: its `task` input, or the only one an older workflow has. */
 export function readTask(runtime: Runtime): TaskContext {
@@ -37,5 +36,6 @@ export function readTask(runtime: Runtime): TaskContext {
   if (number !== undefined && task.number !== number) {
     throw new Error(`The task file of #${number} holds #${task.number}.`);
   }
-  return task;
+  const setupAction = setupActionPath(runtime.input("setup-action"));
+  return setupAction ? { ...task, setupAction } : task;
 }

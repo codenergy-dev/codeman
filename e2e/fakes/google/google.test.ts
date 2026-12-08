@@ -11,11 +11,15 @@ const PROVIDER =
   "projects/123456789/locations/global/workloadIdentityPools/codeman/providers/github";
 const ACCOUNT = "codeman@codeman-e2e.iam.gserviceaccount.com";
 const AUDIENCE = `https://iam.googleapis.com/${PROVIDER}`;
+const CODEMAN_SHA = "c".repeat(40);
 const ACME: RunIdentity = {
   repository: "acme/app",
   repositoryId: "200",
   ownerId: "100",
   runId: "7",
+  // A job of Codeman's own workflow, which the run's codeman.yml called.
+  jobWorkflowRef: `codenergy-dev/codeman/.github/workflows/select.yml@${CODEMAN_SHA}`,
+  jobWorkflowSha: CODEMAN_SHA,
 };
 
 let now = Date.parse("2026-10-20T12:00:00Z");
@@ -90,7 +94,12 @@ function payload(jwt: string): Record<string, unknown> {
 }
 
 test("the issuer signs GitHub's claims for each request token's run, with keys its JWKS publishes", async () => {
-  const jwt = await idToken({ ...ACME, jobWorkflowFile: "codeman-task.yml" });
+  const jwt = await idToken({
+    ...ACME,
+    jobWorkflowRef: undefined,
+    jobWorkflowSha: undefined,
+    jobWorkflowFile: "codeman-task.yml",
+  });
   const claims = payload(jwt);
   assert.equal(claims.iss, "https://token.actions.githubusercontent.com");
   assert.equal(claims.aud, AUDIENCE);
@@ -170,6 +179,25 @@ test("STS refuses a repository the attribute condition does not admit", async ()
   assert.deepEqual(workflow.body, refusal);
   const branch = await exchange(await idToken({ ...ACME, ref: "refs/heads/feature" }));
   assert.deepEqual(branch.body, refusal);
+  // A job of the repository's own, even in codeman.yml on main: only Codeman's workflows get in.
+  const own = await exchange(
+    await idToken({ ...ACME, jobWorkflowRef: undefined, jobWorkflowFile: "codeman-task.yml" }),
+  );
+  assert.deepEqual(own.body, refusal);
+  const lookalike = await exchange(
+    await idToken({
+      ...ACME,
+      jobWorkflowRef: `codenergy-dev/codeman-fork/.github/workflows/task.yml@${CODEMAN_SHA}`,
+    }),
+  );
+  assert.deepEqual(lookalike.body, refusal);
+  const task = await exchange(
+    await idToken({
+      ...ACME,
+      jobWorkflowRef: `codenergy-dev/codeman/.github/workflows/task.yml@${CODEMAN_SHA}`,
+    }),
+  );
+  assert.equal(task.status, 200);
 
   google.setup({
     provider: PROVIDER,
@@ -309,6 +337,7 @@ test("the control API registers runs, sets the provider up and sets faults", asy
     repository: "acme/web",
     repositoryId: "201",
     ownerId: "100",
+    jobWorkflowRef: ACME.jobWorkflowRef,
   });
   assert.equal(registered.status, 201);
   const { token } = (await registered.json()) as { token: string };

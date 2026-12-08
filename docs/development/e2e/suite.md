@@ -4,17 +4,17 @@ This page is for whoever changes Codeman and wants to see a [task](../../glossar
 
 ## What it covers
 
-Codeman's bundles of the [e2e build](../guide.md#the-e2e-build) run the templates' jobs, one container per job, against local fakes of GitHub, OpenRouter, Runpod, Salad, Google, Hugging Face's Hub, OSV.dev and nodejs.org. The bugs it is for showed only on real repositories; the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#context) lists them.
+Codeman's bundles of the [e2e build](../guide.md#the-e2e-build) run the jobs of the templates and of Codeman's workflows, one container per job, against local fakes of GitHub, OpenRouter, Runpod, Salad, Google, Hugging Face's Hub, OSV.dev and nodejs.org. The bugs it is for showed only on real repositories; the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#context) lists them.
 
-- **The workflows:** the job order, `if:` rules, matrices and the reusable workflow, read from `templates/codeman.yml` and `codeman-task.yml`. Real outputs and artifacts cross the jobs.
+- **The workflows:** the job order, `if:` rules, matrices, the reusable workflows and the concurrency groups of runs and of jobs, read from `templates/codeman.yml` and `codeman-task.yml`, pinned to Codeman's repository on the fake, which holds `.github/workflows/select.yml` and `stage.yml` of the working tree. Each job gets its own workflow's identity in `job.workflow_*` and in its OIDC token's `job_workflow_ref`. Real outputs and artifacts cross the jobs. The fake GitHub lists the jobs that hold or wait for a group, as `gh api .../concurrency_groups/<group>` reads them.
 - **The jobs:** in the local runner image, plus `gh`, with the agent's [jail](../../runs/agent.md#the-jail).
 - **The agent:** OpenCode itself, downloaded from a local npm cache and checked against its pinned integrity. A scripted model gives its replies.
-- **GitHub:** every App token's permissions and every user's collaborator role, enforced. A token the fake did not give fails the scenario. The fake lists each token with the template job that asked for it, so a scenario checks that each job's token holds only what the template declares (`security/token-permissions`).
+- **GitHub:** every App token's permissions and every user's collaborator role, enforced. A token the fake did not give fails the scenario. The fake lists each token with the job that asked for it, as `<workflow file>/<job>`, such as `stage.yml/apply`, so a scenario checks that each job's token holds only what its workflow declares (`security/token-permissions`).
 - **Google:** the OIDC, STS and IAM Credentials path, with its signature, audience and [attribute condition](../../glossary.md#attribute-condition). Firestore's emulator runs Codeman's security rules.
 - **Pods:** the engines' official images, Ollama 0.40.10's and vLLM 0.32.0's CPU image, started by Codeman's bootstrap as on a real pod: it downloads Node.js and the e2e [gateway](../../glossary.md#gateway) from the fakes, checks their SHA-256, and runs the gateway, in front of the real engine on the CPU, with the same tiny model on both.
 - **The release policy:** `open-key` checks the pinned releases against the fake OSV.dev before any pod, with the catalog's exceptions; `failures/release-blocked` adds an advisory that blocks.
 
-Each scenario is a YAML file under [`e2e/scenarios/`](../../../e2e/scenarios/happy-path/openrouter-plan-only.yaml), by subject: `happy-path/`, `pods/`, `serverless/`, `parallel/`, `pools/`, `budgets/`, `failures/`, `commands/`, `profiles/` and `security/` today. The catalogue is phase 5 of the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#phase-5-the-scenario-catalogue).
+Each scenario is a YAML file under [`e2e/scenarios/`](../../../e2e/scenarios/happy-path/openrouter-plan-only.yaml), by subject: `happy-path/`, `pods/`, `serverless/`, `parallel/`, `pools/`, `budgets/`, `failures/`, `commands/`, `profiles/`, `security/`, `pipeline/`, `checks/` and `team/` today. The catalogue is phase 5 of the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#phase-5-the-scenario-catalogue).
 
 ## What it does not cover
 
@@ -36,7 +36,7 @@ The suite replaces some parts of the real path. What each replacement hides, no 
 | The [e2e build's](../guide.md#the-e2e-build) redirects | The hosts of OpenRouter, Runpod, Salad, Google's STS, IAM Credentials and Firestore, Hugging Face's Hub, npm and OSV.dev, by the fakes' origins | The real services' TLS, DNS and behavior: the fakes follow `docs/web/`, which does not prove the services agree. The published `dist/` differs from the e2e bundle in its wiring |
 | The fake Hub | Hugging Face's model information, from the `vllm` profile's model volume | Other models, and private, gated or disabled ones: the fake serves only what the volume holds, as public |
 | The fake GitHub | GitHub's API, under `/api/v3` and `/api/graphql` as on GitHub Enterprise Server | github.com's own behavior where it differs from the fake |
-| The simulator's emulated actions | `actions/checkout`, `create-github-app-token`, `upload-artifact` and `download-artifact` | The actions' own code, and GitHub's runner. An input the emulation lacks stops the run |
+| The simulator's emulated actions | `actions/checkout`, `create-github-app-token`, `upload-artifact` and `download-artifact` | The actions' own code, and GitHub's runner. An input the emulation lacks stops the run, such as `sparse-checkout`: no scenario names a [setup action](../../runs/agent.md#the-repositorys-setup-action), whose wiring `src/templates.test.ts` checks |
 | act, for the scenarios [under act](#under-act) | GitHub's runner, with the actions' own code | What [act's limits](#acts-limits) list |
 | The tee, in each pod | The agent's chat to the engine | The engine reads a short fixed prompt, not the agent's: real prefill, real context use and parsing of the agent's tool calls go untested |
 | The tee's `/api/ps` and pull | Ollama's `size_vram`, and its registry pull | A real GPU's memory, and a pull from the registry |
@@ -183,7 +183,7 @@ With `--provider=salad`, the check runs the same four checks on SaladCloud, thro
 - **GPU:** always `auto`. It reads the organization's [GPU classes](../../web/salad/list-the-gpu-classes.md), keeps the NVIDIA ones of 16 to 24 GB with a price at High, and asks [GPU availability](../../web/salad/get-gpu-availability.md) for each: those with nodes available at High have room. Then it keeps, ranks and falls back as on Runpod. The `<check>.gpu` line gives `available_nodes` instead of Runpod's availability.
 - **Hosts:** Salad's are community ones, so `--community=false` is refused, as is an explicit `--gpu`.
 - **A lost node:** a check that fails after Salad moved its pod's instance to another machine prints `<event>.infrastructure`, `result=infrastructure`: the node's failure, not Codeman's. `done` then says `infrastructure` if no other check failed. The exit code is still 1. A node lost with no replacement seen yet stays a plain failure.
-- **Cost:** Salad has no billing API, and bills an instance per second only while it is `running`: not while a node is allocated, the image downloads or the container is created ([billing](../../web/salad/saladcloud-pricing.md#billing)). At each read of a pod's state, the check also reads its group's [instances](../../web/salad/list-container-group-instances.md): the running instance's `update_time` is when it started running, and the first read that no longer shows it running ends it. `<check>.end` and `done` print `cost_usd` for that time at the listed price, with `cost_basis=billed`; when the check could not tell, because Salad gave no time or the pod moved, for the pod's whole life, with `cost_basis=upper_bound` (`mixed` when some pods are known). `<check>.end` adds `estimate_usd`, Codeman's own estimate of the run, which counts from the pod's creation. `done` keeps `pods_cost_usd`, every pod's whole life, which the run's cap counts.
+- **Cost:** Salad has no billing API, and bills an instance per second only while it is `running`: not while a node is allocated, the image downloads or the container is created ([billing](../../web/salad/saladcloud-pricing.md#billing)). At each read of a pod's state, the check also reads its group's [instances](../../web/salad/list-container-group-instances.md): the running instance's `update_time` is when it started running, and the first read that no longer shows it running ends it. `<check>.end` and `done` print `cost_usd` for that time at the listed price, with `cost_basis=billed`; when the check could not tell, because Salad gave no time or the pod moved, for the pod's whole life, with `cost_basis=upper_bound` (`mixed` when some pods are known). `<check>.end` adds `estimate_usd`, Codeman's own estimate of the run, which counts from when Salad began billing the pod when Codeman can tell, else from the pod's creation ([spend](../../budget/spend.md#the-months)). `done` keeps `pods_cost_usd`, every pod's whole life, which the run's cap counts.
 - **`probe`:** a diagnostic, on Salad only, that creates no running pod. It builds the Ollama pod's container group request as the adapter does, on the class `ollama` would take, and finds what in its command Salad refuses (`probeCommand` in [`salad.ts`](../../../e2e/live/salad.ts)): the whole body and the body without a command, then a bare `/bin/sh -c :`, then each item that runs a download tool alone, and the command's last two; the first item refused token by token, or by the shortest run of its tokens; a few single words, such as `curl`; and, when no such item is refused, a binary search over the command's prefixes and sizes. Every request has `autostart_policy: false`, so no instance starts and nothing is billed; each group Salad creates is deleted at once; requests are 300 ms apart, 50 at most, and a 429 stops it. Each `probe.<variant>` line gives the command's size, an item's or token's index and length, or a word by its name, the HTTP status and, for a refusal, the problem's text, the names of its top-level keys, its `type`, its `traceId`, its media type and size. The `probe` line names the cause, and the items, tokens and words refused. It passes when Salad accepts the whole body.
 - **vLLM:** Salad does not document its hosts' CUDA version, which vLLM's image needs at 13.0, and Codeman cannot check it before creating the pod. The `vllm` and `unfit` checks passed on an RTX 3080 Ti Laptop (16 GB) on 2026-11-24; a `vllm` failure for that reason is a finding about Salad, not a defect of the check.
 
@@ -300,7 +300,7 @@ A failing scenario prints what did not hold, the timeline's last 20 events and t
   - i1 lacks the label codeman:done; it has codeman, codeman:blocked.
 
   The timeline's last 20 events:
-     90.1s  job        #1 / Agent (code): failure
+     90.1s  job        #1 Add a health route / code / Agent (code): failure
   ...
   The report: e2e/.out/happy-path/openrouter-to-done/
 ```
@@ -334,7 +334,7 @@ A scenario tagged `known-bug` reproduces a bug of Codeman that is not fixed yet.
 
 ## Under act
 
-act 0.2.89 runs the smoke scenarios on Codeman's real templates, on success paths only: `pods/ollama-keep-and-release.act` and `security/set-env-in-agent-output.act`. They are the act variants of files that name both runners ([writing scenarios](scenarios.md#under-act)). act's audit is in [dependencies](../dependencies.md#act).
+act 0.2.89 runs the smoke scenarios on Codeman's real templates and workflows, on success paths only: `pods/ollama-keep-and-release.act` and `security/set-env-in-agent-output.act`. They are the act variants of files that name both runners ([writing scenarios](scenarios.md#under-act)). act's audit is in [dependencies](../dependencies.md#act).
 
 > [!WARNING]
 > When no `GITHUB_TOKEN` secret is given, act injects the developer's real GitHub token into the jobs, from `gh auth token`. It also clones an action missing from its cache with that secret as the password, from github.com by default. The driver always passes a fake token, and its own env, secret and variable files, from an empty directory, in offline mode, with every pinned action checked in its cache before act starts.
@@ -348,7 +348,7 @@ act 0.2.89 runs the smoke scenarios on Codeman's real templates, on success path
    node e2e/runtime/act/fill-cache.ts
    ```
 
-   It clones the four actions the templates pin into `e2e/.out/act/actions/`, from github.com, anonymously: git runs with no user or system configuration, so no credential helper, and no prompt. `--from actions/checkout=<dir>` takes a local clone instead. Each clone is checked out at its pinned commit, and its `origin` is the fake GitHub's, as act requires of a cached action.
+   It clones the four actions Codeman's workflows pin into `e2e/.out/act/actions/`, from github.com, anonymously: git runs with no user or system configuration, so no credential helper, and no prompt. `--from actions/checkout=<dir>` takes a local clone instead. Each clone is checked out at its pinned commit, and its `origin` is the fake GitHub's, as act requires of a cached action.
 3. Run them:
 
    ```sh
@@ -361,7 +361,7 @@ The runtime refuses, before it starts anything, a scenario under act that faults
 
 ### How the driver runs act
 
-Each event, schedule and dispatch is one `act <event> --eventpath <payload>` invocation ([`e2e/runtime/act/`](../../../e2e/runtime/act/runner.ts)), on the repository's workflow files at the run's commit. The fake GitHub's dispatches, from `next-run` or `gh workflow run`, become the next `act workflow_dispatch`, with their inputs.
+Each event, schedule and dispatch is one `act <event> --eventpath <payload>` invocation ([`e2e/runtime/act/`](../../../e2e/runtime/act/runner.ts)), on the repository's workflow files at the run's commit. The fake GitHub's dispatches, from a task's `next-run` or `gh workflow run`, become the next `act workflow_dispatch`, with their inputs.
 
 | What | How |
 | --- | --- |
@@ -372,10 +372,11 @@ Each event, schedule and dispatch is one `act <event> --eventpath <payload>` inv
 | Artifacts | The fake GitHub's artifact API: `ACTIONS_RESULTS_URL` and the run's runtime token. act's own artifact server never starts (no `--artifact-server-path`), its cache server neither (`--no-cache-server`), and both addresses are `127.0.0.1` |
 | OIDC | `ACTIONS_ID_TOKEN_REQUEST_URL`, and a request token per invocation, with the run's claims |
 | Actions | `--action-cache-path e2e/.out/act/actions/ --action-offline-mode`, every pin checked first; `--no-skip-checkout`, so `actions/checkout` runs against the fake |
-| Codeman's action | The e2e bundle, `action.yml` and the files beside it are Codeman's repository on the fake GitHub, at `CODEMAN_COMMIT_SHA`: the templates' own checkout then `uses: ./.codeman/action` run it. `--local-repository` would not apply: it replaces `uses: <owner>/<repo>@<ref>` actions, and the templates check Codeman out instead |
+| Codeman's workflows | The templates call `codenergy-dev/codeman/.github/workflows/<file>@<sha>`. act reads such a workflow from `<action cache>/<owner>-<repo>@<sha>/`, and clones it only when that directory is missing ([reusable_workflow.go](../../web/nektos/act-pkg-runner-reusable-workflow-go-at-4f41128.md)). The driver writes the files there from the fake, with `job.workflow_*` filled in (below), and removes them after the invocation. `--local-repository` would not help: it also needs the newer action cache, and fills in nothing ([root.go](../../web/nektos/act-cmd-root-go-at-4f41128.md)) |
+| Codeman's action | The e2e bundle, `action.yml` and the files beside it are Codeman's repository on the fake GitHub, at the commit the templates pin: Codeman's workflows check it out, then `uses: ./.codeman/action` runs it |
 | The jobs | `-P ubuntu-26.04=codeman-e2e-runner:local --pull=false --rm`, the jobs network, `--container-daemon-socket -`, and `--container-options` with `--init`, `SYS_ADMIN`, seccomp and AppArmor unconfined, the CA's volume, 3 GiB and the scenario's labels |
 | The CA | act replaces the image's entry point, which installs the CA: `GIT_SSL_CAINFO` for git and `SSL_CERT_DIR` for `gh`; Node has `NODE_EXTRA_CA_CERTS` from the image |
-| `RUNNER_TEMP` | `/tmp`, which `${{ runner.temp }}` is under act whatever `RUNNER_TEMP` says, so the templates' artifact paths and Codeman's agree |
+| `RUNNER_TEMP` | `/tmp`, which `${{ runner.temp }}` is under act whatever `RUNNER_TEMP` says, so the workflows' artifact paths and Codeman's agree |
 | One at a time | Invocations queue, so per repository too: act ignores `concurrency`. Before each, the driver makes a new `act-toolcache` volume, labeled as its own |
 | act's notices | `ACT_DISABLE_VERSION_CHECK=1`, or act asks `api.nektosact.com` at each start |
 
@@ -383,14 +384,16 @@ Each event, schedule and dispatch is one `act <event> --eventpath <payload>` inv
 
 Where act differs from GitHub in a way a scenario cannot avoid. Each is from act's source at 0.2.89, in `docs/web/nektos/`.
 
-| act | On the templates | So |
+| act | On Codeman's workflows | So |
 | --- | --- | --- |
-| A failed job inside a reusable workflow stops the whole run | `next-run` and every `always()` job after a failed task never start | Failure scenarios run on the simulator only |
-| A skipped job's outputs are their unevaluated text, such as `${{ steps.codeman.outputs.handle }}` ([expression.go](../../web/nektos/act-pkg-runner-expression-go-at-4f41128.md)) | A run that skips `open-key`, such as the one that records a decision's answer, runs `close-key` with that text as the handle; it fails, which stops the run | No scenario with decisions to answer runs under act: `happy-path/openrouter-to-done` stays on the simulator |
+| A failed job inside a reusable workflow stops the whole run | `release-pod`, `next-run` and every other `always()` job after a failed job never start | Failure scenarios run on the simulator only |
+| A skipped job's outputs are their unevaluated text, such as `${{ steps.codeman.outputs.handle }}` ([expression.go](../../web/nektos/act-pkg-runner-expression-go-at-4f41128.md)) | A run that skips `open-key` would run `close-key` with that text as the handle; it fails, which stops the run. An idle node skips `open-key` | `close-key` also asks for `start`'s `works`, so an idle node skips it under act too. No scenario with decisions to answer runs under act: `happy-path/openrouter-to-done` stays on the simulator |
 | It evaluates a job's `strategy.matrix` before its `if:` ([runner.go](../../web/nektos/act-pkg-runner-runner-go-at-4f41128.md)) | A run whose `select` is skipped, or picks nothing, leaves `tasks` unset: act stops with exit code 1, "Error while evaluating matrix", as it plans the `task` job | A run in which no job ran counts as skipped, as on GitHub; one where `select` ran then fails. The timeline keeps act's error |
 | It ignores `permissions` | Every job of a run gets the one `GITHUB_TOKEN`, with the union of the jobs' permissions (`actions: write`, `contents: read`), and `GH_ENTERPRISE_TOKEN` in every step | `security/token-permissions` runs on the simulator only |
-| No OIDC of its own | One request token per invocation: a called workflow's jobs have the caller's `job_workflow_ref` | The fake's attribute condition reads `workflow_ref`, the same on both |
-| It ignores `concurrency` and `timeout-minutes` | The `codeman` group never queues or replaces a run | The driver runs one invocation at a time |
+| No OIDC of its own | One request token per invocation, for every job | The driver names the first workflow of Codeman's the run's file calls, `select.yml`, as its `job_workflow_ref`, which the fake's attribute condition requires: every job that reaches the backend is Codeman's |
+| Its `job` context has only `status`, `container` and `services` ([job_context.go](../../web/nektos/act-pkg-model-job-context-go-at-4f41128.md)) | Codeman's workflows read `job.workflow_repository`, `job.workflow_sha` and `job.workflow_ref` to check their commit and check it out | The driver writes their values into the copy of Codeman's workflows act reads |
+| It ignores `concurrency` and `timeout-minutes` | Neither `codeman-select` nor a task's group queues or replaces a job. A task's `next-run` dispatches during the invocation, and the run it starts waits for the invocation's end | The driver runs one invocation at a time. The act scenarios have one task each: a task's next run starting while another task works, and the groups, are the simulator's to show (`parallel/short-task-goes-on`, `parallel/same-repository-twice`) |
+| Its schema knows only `group` and `cancel-in-progress` in `concurrency` ([workflow_schema.json](../../web/nektos/act-pkg-schema-workflow-schema-json-at-4f41128.md)) | `queue: max` would stop every run with "Unknown Property queue" | The workflows keep GitHub's default queue |
 | `${{ runner.temp }}` is `/tmp`, whatever `RUNNER_TEMP` says | The job's temporary files are in `/tmp`, not under the runner's work directory | The jail mounts a new `/tmp` for the agent, so it still sees none of them; the sandbox's own tests were not run under act |
 | The workspace is the working directory's host path | Not `/home/runner/work/<repo>/<repo>` | – |
 | `act-toolcache` is shared by the jobs of a run, and world-writable | What a job writes in `/opt/hostedtoolcache` reaches the run's later jobs; on GitHub each job has its own machine | A new volume per invocation keeps runs apart |
@@ -418,7 +421,7 @@ flowchart LR
 
 1. `npm run test:e2e` ([`e2e/runtime/main.ts`](../../../e2e/runtime/main.ts)) loads and validates the scenarios, refuses an act scenario that faults a job, checks Docker's memory, and runs `npm run build:e2e`.
 2. The session ([`session.ts`](../../../e2e/runtime/session.ts)) builds the images, runs `docker compose up --wait` with the profiles, and opens the pod launcher.
-3. For each scenario, it builds the world on the fakes: users, repositories with the templates, the App, the Google side and the agent's script.
+3. For each scenario, it builds the world on the fakes: users, Codeman's repository with its workflows, repositories with the templates pinned to it, the App, the Google side and the agent's script.
 4. The scenario's actions run in order ([`run.ts`](../../../e2e/runtime/run.ts)). A `run` or an `advance` hands an event to the workflow simulator, or to act's driver ([under act](#under-act)), which runs each job in its own container on the internal jobs network. A cancelled or timed-out step's processes get SIGINT, then SIGTERM after 7.5 seconds, then SIGKILL 2.5 seconds later, as GitHub's runner sends them; the container stays, so the job's `always()` steps run.
 5. A pod the fake Runpod or Salad creates goes to the launcher, which runs the local image its allowlist maps the official image to, with the pod's command, the bootstrap.
 6. `expect`, `wait` and `advance` read the fakes and the store ([`expect.ts`](../../../e2e/runtime/expect.ts)). At the end, any violation fails the scenario, and a failure writes the report ([`report.ts`](../../../e2e/runtime/report.ts)).

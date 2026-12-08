@@ -114,6 +114,13 @@ export interface GitHubPort {
       concurrency?: string;
     },
   ): void;
+  /** A job's place in a job-level concurrency group, which `concurrency_groups` lists. */
+  setJobGroup(
+    runId: number,
+    job: string,
+    group: string,
+    status: "pending" | "in_progress" | undefined,
+  ): void;
   startJob(runId: number, name: string): JobRecord | Promise<JobRecord>;
   finishJob(jobId: number, conclusion: string, log: string): void;
   /** A `GITHUB_TOKEN`, with GitHub's names (`pull_requests`), for the job `job` names. */
@@ -211,6 +218,9 @@ export function fakeGitHub(
     },
     updateRun(id, changes) {
       fake.updateRun(id, changes);
+    },
+    setJobGroup(runId, job, group, status) {
+      fake.setJobGroup(runId, job, group, status);
     },
     startJob(runId, name) {
       const { job, runtimeToken } = fake.startJob(runId, name);

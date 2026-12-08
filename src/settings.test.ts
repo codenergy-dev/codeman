@@ -25,6 +25,7 @@ import {
   settingSources,
   TASK_SETTINGS,
   tasksPerRun,
+  WARM_PODS,
 } from "./settings.ts";
 import { STAGES, type Stage } from "./stages.ts";
 import { exampleSettings } from "./testing/settings-example.ts";
@@ -61,13 +62,14 @@ test("rejects anything outside the flat subset", () => {
     "max-runs: 1.5",
     "max-files: many",
     "model: [a/b]",
-    "model: &anchor a/b",
     "model: !!str a/b",
     "- model: a/b",
     "model: a/b\\c",
     'model: "a/b',
   ].map((text) => parseSettings(text));
   for (const result of errors) assert.equal(result.ok, false, JSON.stringify(result));
+  // Anchors mean the same in YAML: the value they name.
+  assert.deepEqual(parseSettings("model: &anchor a/b"), { ok: true, value: { model: "a/b" } });
   const unknown = parseSettings("model: a/b\nsecret: x");
   assert.ok(!unknown.ok && unknown.error.includes("line 2"));
 });
@@ -214,6 +216,44 @@ test("the agent's times: defaults, bounds, a profile's own, and one job's limit"
   assert.ok(agentJobMinutes(longest) <= MAX_JOB_MINUTES);
 });
 
+test("the budget reserve: a percentage, 10 by default, 0 turns it off, and a profile's own", () => {
+  const top = resolveSettings({ model: "a/b" });
+  assert.ok(top.ok && top.value["budget-reserve"] === 10);
+  assert.deepEqual(parseSetting("budget-reserve", "0"), { ok: true, value: 0 });
+  assert.deepEqual(parseSetting("budget-reserve", "50"), { ok: true, value: 50 });
+  assert.deepEqual(parseSetting("budget-reserve", "51"), {
+    ok: false,
+    error: "`budget-reserve` must be 0, which turns the reserve off, or from 1 to 50.",
+  });
+  for (const text of ["-1", "12.5"]) {
+    assert.deepEqual(parseSetting("budget-reserve", text), {
+      ok: false,
+      error: "`budget-reserve` must be a positive whole number.",
+    });
+  }
+  assert.ok(!TASK_SETTINGS.has("budget-reserve"), "not a command");
+  assert.ok(!INPUT_SETTINGS.includes("budget-reserve"), "not a workflow input");
+
+  const organization = parseSettings("budget-reserve: 20", SHARED_SETTINGS);
+  assert.deepEqual(organization, { ok: true, value: { "budget-reserve": 20 } });
+  const parsed = parseSettings(
+    [
+      "model: a/b",
+      "budget-reserve: 15",
+      "profiles:",
+      "  - name: pod",
+      "    stages: [code]",
+      "    budget-reserve: 0",
+    ].join("\n"),
+  );
+  assert.ok(parsed.ok);
+  if (!parsed.ok) return;
+  const code = resolveRun([{}, {}, parsed.value], { stage: "code", tasks: 1 });
+  assert.ok(code.ok && code.value.settings["budget-reserve"] === 0);
+  const plan = resolveRun([{}, {}, parsed.value], { stage: "plan", tasks: 1 });
+  assert.ok(plan.ok && plan.value.settings["budget-reserve"] === 15);
+});
+
 test("concurrency: 1 by default, from 1 to 10, inherited by profiles, and no task's to change", () => {
   const top = resolveSettings({ model: "a/b" });
   assert.ok(top.ok && top.value.concurrency === 1);
@@ -331,6 +371,54 @@ test("output limits stay within bounds", () => {
   assert.ok(!parsed.ok && parsed.error.includes("from 1 to 4000"));
 });
 
+test("attachment limits: defaults, bounds, 0 where it turns something off, and files only", () => {
+  const top = resolveSettings({ model: "a/b" });
+  assert.ok(top.ok);
+  if (!top.ok) return;
+  assert.equal(top.value["max-attachments"], 50);
+  assert.equal(top.value["max-attachment-bytes"], 25 * 1024 * 1024);
+  assert.equal(top.value["max-attachment-total-bytes"], 100 * 1024 * 1024);
+  assert.equal(top.value["max-extracted-bytes"], 200 * 1024 * 1024);
+  assert.equal(top.value["max-extracted-files"], 1000);
+
+  assert.deepEqual(parseSetting("max-attachments", "0"), { ok: true, value: 0 });
+  assert.deepEqual(parseSetting("max-attachments", "201"), {
+    ok: false,
+    error: "`max-attachments` must be 0, which turns downloads off, or from 1 to 200.",
+  });
+  assert.deepEqual(parseSetting("max-extracted-bytes", "0"), { ok: true, value: 0 });
+  assert.equal(parseSetting("max-extracted-bytes", String(2 * 1024 ** 3 + 1)).ok, false);
+  assert.deepEqual(parseSetting("max-attachment-bytes", "0"), {
+    ok: false,
+    error: "`max-attachment-bytes` must be a positive whole number.",
+  });
+  assert.equal(parseSetting("max-attachment-bytes", String(100 * 1024 ** 2 + 1)).ok, false);
+  assert.equal(parseSetting("max-attachment-total-bytes", String(1024 ** 3 + 1)).ok, false);
+  assert.equal(parseSetting("max-extracted-files", "10001").ok, false);
+  assert.equal(parseSetting("max-extracted-files", "1.5").ok, false);
+
+  const parsed = parseSettings("max-attachments: 5\nmax-extracted-bytes: 0");
+  assert.deepEqual(parsed, {
+    ok: true,
+    value: { "max-attachments": 5, "max-extracted-bytes": 0 },
+  });
+  for (const name of [
+    "max-attachments",
+    "max-attachment-bytes",
+    "max-attachment-total-bytes",
+    "max-extracted-bytes",
+    "max-extracted-files",
+  ] as const) {
+    assert.ok(isSettingName(name), name);
+    assert.ok(!TASK_SETTINGS.has(name), `${name} is no command`);
+    assert.ok(!INPUT_SETTINGS.includes(name), `${name} is no input`);
+  }
+  const profile = parseSettings(
+    ["profiles:", "  - name: p", "    stages: [code]", "    max-attachments: 3"].join("\n"),
+  );
+  assert.ok(!profile.ok && profile.error.includes("a profile cannot set `max-attachments`"));
+});
+
 test("a run takes as many tasks as the profiles' counts allow, and one without them", () => {
   const counts = (...profiles: string[]) => {
     const file = parseSettings(["model: a/b", "profiles:", ...profiles].join("\n"));
@@ -416,6 +504,29 @@ test("conditions sit at the profile's first level, and hold for the run's count"
     STAGES.every((stage) => holds(always, stage, 7)),
     "every stage, any count",
   );
+  // The stages a node runs at once: 1 for a single stage, the default; a team's members and its
+  // merge agent (decisions 1 and 3 of the plan for profiles by team size).
+  const atOnce = (found: ReturnType<typeof profile>, stage: Stage, stageCount?: number) =>
+    applies(found, { stage, tasks: 1, ...(stageCount === undefined ? {} : { stageCount }) });
+  const small = profile("    max-stages: 3");
+  assert.deepEqual(small.conditions, { "max-stages": 3 });
+  assert.deepEqual(
+    [undefined, 1, 3, 4].map((count) => atOnce(small, "code", count)),
+    [true, true, true, false],
+    "a single stage counts 1",
+  );
+  const big = profile("    stages: [merge, code]", "    min-stages: 4", "    max-tasks: 2");
+  assert.deepEqual(
+    [1, 3, 4, 10].map((count) => atOnce(big, "merge", count)),
+    [false, false, true, true],
+  );
+  assert.equal(atOnce(big, "test", 4), false, "another stage");
+  assert.equal(applies(big, { stage: "code", tasks: 3, stageCount: 4 }), false, "both counts");
+  const exactly = profile("    min-stages: 3", "    max-stages: 3");
+  assert.deepEqual(
+    [2, 3, 4].map((count) => atOnce(exactly, "design", count)),
+    [false, true, false],
+  );
 });
 
 test("the counts at which a stage is served, and by what", () => {
@@ -451,6 +562,31 @@ test("the counts at which a stage is served, and by what", () => {
   assert.notEqual(one?.key, four?.key);
   assert.match(one?.key ?? "", /^[0-9a-f]{16}$/);
   assert.deepEqual(servedCounts(pods, "plan"), { ok: true, value: [] }, "nothing serves it");
+  // At a team's count: the profiles whose `min-stages` and `max-stages` hold for it.
+  const sizes = layers([
+    "profiles:",
+    "  - name: small-gpu",
+    "    max-stages: 3",
+    "    model: a/b",
+    "  - name: big-gpu",
+    "    min-stages: 4",
+    "    model: a/b",
+  ]);
+  const by = (count?: number) => {
+    const found = servedCounts(sizes, "code", count);
+    assert.ok(found.ok);
+    return [...new Set(found.ok ? found.value.map((one) => one.profile) : [])];
+  };
+  assert.deepEqual(by(), ["small-gpu"], "a single stage");
+  assert.deepEqual(by(3), ["small-gpu"], "2 members and the merge agent");
+  assert.deepEqual(by(4), ["big-gpu"], "3 members and the merge agent");
+  const smallOnly = layers([
+    "profiles:",
+    "  - name: small-gpu",
+    "    max-stages: 3",
+    "    model: a/b",
+  ]);
+  assert.deepEqual(servedCounts(smallOnly, "merge", 4), { ok: true, value: [] }, "too large");
   // A top level with a model serves every count, after the profiles that do: their fallback.
   const top = layers(["model: e/f", "profiles:", "  - name: four", "    tasks: 4"]);
   const served = servedCounts(top, "plan");
@@ -512,6 +648,78 @@ test("the counts at which a stage is served, and by what", () => {
   // A task's model gives the top level one, for the top level's provider.
   const own = servedCounts([{ model: "g/h" }, {}, pods[2] ?? {}], "plan");
   assert.ok(own.ok && own.value.length === MAX_TASKS);
+});
+
+describe("fit-margin", () => {
+  const pod = "provider: runpod-pod\nmodel: qwen3-coder:30b\ngpu: GPU-A\n";
+  test("a whole percentage, 10 by default on the pod providers, 0 turns it off", () => {
+    for (const provider of ["runpod-pod", "salad-pod"]) {
+      const resolved = resolveSettings({}, {}, { provider, model: "m:1", gpu: "GPU-A" } as never);
+      assert.ok(resolved.ok && resolved.value["fit-margin"] === 10, provider);
+    }
+    assert.deepEqual(parseSetting("fit-margin", "0"), { ok: true, value: 0 });
+    assert.deepEqual(parseSetting("fit-margin", "50"), { ok: true, value: 50 });
+    assert.deepEqual(parseSetting("fit-margin", "51"), {
+      ok: false,
+      error: "`fit-margin` must be 0, which turns the margin off, or from 1 to 50.",
+    });
+    for (const text of ["-1", "12.5", "ten"]) {
+      assert.deepEqual(parseSetting("fit-margin", text), {
+        ok: false,
+        error: "`fit-margin` must be a positive whole number.",
+      });
+    }
+    assert.ok(!TASK_SETTINGS.has("fit-margin"), "not a command");
+    assert.ok(!INPUT_SETTINGS.includes("fit-margin"), "not a workflow input");
+  });
+
+  test("only the pod providers take it, at the top level or in a profile", () => {
+    const top = parseSettings(`${pod}fit-margin: 20`);
+    assert.ok(top.ok);
+    const resolved = resolveSettings({}, {}, top.ok ? top.value : {});
+    assert.ok(resolved.ok && resolved.value["fit-margin"] === 20);
+    const openrouter = resolveSettings({}, {}, { model: "a/b", "fit-margin": 5 });
+    assert.ok(
+      !openrouter.ok && openrouter.error.includes("`openrouter` does not accept `fit-margin`"),
+    );
+    const serverless = resolveSettings(
+      {},
+      {},
+      { provider: "runpod-serverless", model: "a/b", endpoint: "abc", "fit-margin": 5 },
+    );
+    assert.ok(
+      !serverless.ok &&
+        serverless.error.includes("`runpod-serverless` does not accept `fit-margin`"),
+    );
+    const file = parseSettings(
+      `${pod}fit-margin: 20\nprofiles:\n  - name: salad\n    stages: [code]\n    provider: salad-pod\n    model: m:1\n    gpu: GPU-S\n    hosts: [community]\n    fit-margin: 0\n  - name: plan\n    stages: [plan]\n    provider: openrouter\n    model: a/b`,
+    );
+    assert.ok(file.ok, file.ok ? "" : file.error);
+    if (!file.ok) return;
+    const code = resolveRun([{}, {}, file.value], { stage: "code", tasks: 1 });
+    assert.ok(code.ok && code.value.settings["fit-margin"] === 0, JSON.stringify(code));
+    const test = resolveRun([{}, {}, file.value], { stage: "test", tasks: 1 });
+    assert.ok(test.ok && test.value.settings["fit-margin"] === 20);
+    // A profile that names another provider drops it, like `pod-reuse`.
+    const plan = resolveRun([{}, {}, file.value], { stage: "plan", tasks: 1 });
+    assert.ok(plan.ok && plan.value.settings["fit-margin"] === undefined);
+  });
+
+  test("the default leaves a batch key as it was", () => {
+    const resolved = resolveSettings(
+      {},
+      {},
+      { provider: "runpod-pod", model: "m:1", gpu: "GPU-A" },
+    );
+    assert.ok(resolved.ok);
+    if (!resolved.ok) return;
+    const { "fit-margin": _margin, ...before } = resolved.value;
+    assert.equal(batchKey(resolved.value, "p", 2), batchKey(before as Settings, "p", 2));
+    assert.notEqual(
+      batchKey({ ...resolved.value, "fit-margin": 0 }, "p", 2),
+      batchKey(resolved.value, "p", 2),
+    );
+  });
 });
 
 test("OpenRouter is the default provider, and takes only OpenRouter model IDs", () => {
@@ -653,19 +861,26 @@ test("an old name stops the run with an error that gives the new one", () => {
       "model: a/b\nwhen:\n  stages: [plan]",
       "line 2: `when` is gone, and conditions belong to profiles: write them in a profile, under `profiles`, beside its `name`. The top-level settings apply when no profile does.",
     ],
-    ...(["stages: [plan]", "tasks: 2", "min-tasks: 2", "max-tasks: 2"] as const).map(
-      (text): [string, string] => [
-        `model: a/b\n${text}`,
-        `line 2: \`${text.split(":")[0]}\` is a profile's condition: write it in a profile, under \`profiles\`. The top-level settings apply when no profile does.`,
-      ],
-    ),
+    ...(
+      [
+        "stages: [plan]",
+        "tasks: 2",
+        "min-tasks: 2",
+        "max-tasks: 2",
+        "min-stages: 2",
+        "max-stages: 3",
+      ] as const
+    ).map((text): [string, string] => [
+      `model: a/b\n${text}`,
+      `line 2: \`${text.split(":")[0]}\` is a profile's condition: write it in a profile, under \`profiles\`. The top-level settings apply when no profile does.`,
+    ]),
     [
       "model: a/b\nparallel-tasks: 3",
       "line 2: `parallel-tasks` is no longer a setting: a run takes as many tasks as its profiles' `tasks`, `min-tasks` and `max-tasks` allow, and one at a time when none sets them. For up to 3 tasks at once, write `max-tasks: 3` in a profile.",
     ],
     [
       "profiles:\n  - name: a\n    when:\n      stages: [plan]",
-      "line 3: `when` is gone: write the profile's conditions (`stages`, `tasks`, `min-tasks`, `max-tasks`) directly in the profile, beside its `name`.",
+      "line 3: `when` is gone: write the profile's conditions (`stages`, `tasks`, `min-tasks`, `max-tasks`, `min-stages`, `max-stages`) directly in the profile, beside its `name`.",
     ],
     [
       "profiles:\n  - name: a\n    when: plan",
@@ -764,15 +979,15 @@ test("rejects malformed profiles, naming the line", () => {
     ["profiles:\n  - model: a/b", "line 2: a profile needs a `name`."],
     [
       "profiles:\n  - name: a\n    task-budget: 5",
-      "line 3: a profile cannot set `task-budget`; it sets only `provider`, `model`, `engine`, `gpu`, `endpoint`, `pod-reuse`, `hosts`, `priority`, `ollama`, `vllm`, `agent-minutes`, `wrap-up-minutes`, `concurrency`.",
+      "line 3: a profile cannot set `task-budget`; it sets only `provider`, `model`, `engine`, `gpu`, `endpoint`, `pod-reuse`, `hosts`, `priority`, `fit-margin`, `ollama`, `vllm`, `agent-minutes`, `wrap-up-minutes`, `budget-reserve`, `concurrency`.",
     ],
     ["profiles:\n  - name: a\n    secret: x", "line 3: unknown setting `secret`."],
     ["profiles:\n  - name: a\n    provider: spot", "line 3: `provider` must be one of"],
     ["profiles:\n  - name: a\n  - name: a", "line 3: two profiles are named `a`."],
     ["profiles:\n  - name: a b", "line 2: a profile's `name` must be"],
     [
-      "profiles:\n  - name: a\n    stages: [deploy]",
-      "line 3: `stages` must list some of the stages `plan`, `route`, `web`",
+      "profiles:\n  - name: a\n    stages: [Deploy_1]",
+      "line 3: `stages` must list stages by name, Codeman's `plan`, `route`, `web`",
     ],
     ["profiles:\n  - name: a\n    stages: []", "line 3: `stages` must list"],
     ["profiles:\n  - name: a\n    stages: code", "line 3: `stages` must list"],
@@ -791,6 +1006,16 @@ test("rejects malformed profiles, naming the line", () => {
     [
       "profiles:\n  - name: a\n    min-tasks: 4\n    max-tasks: 3",
       "line 2: `min-tasks` must not be more than `max-tasks`.",
+    ],
+    [
+      "profiles:\n  - name: a\n    min-stages: 0",
+      "line 3: `min-stages` must be a whole number from 1 to 10: the stages a node runs at once, 1 for a single stage, or a team's members and its merge agent.",
+    ],
+    ["profiles:\n  - name: a\n    max-stages: 11", "line 3: `max-stages` must be a whole number"],
+    ["profiles:\n  - name: a\n    max-stages: two", "line 3: `max-stages` must be a whole number"],
+    [
+      "profiles:\n  - name: a\n    min-stages: 4\n    max-stages: 3",
+      "line 2: `min-stages` must not be more than `max-stages`.",
     ],
     ["profiles:\n  - name: a\n    labels: [x]", "line 3: unknown setting `labels`."],
     ["profiles: [a, b]", "line 1: `profiles` must be a list of profiles"],
@@ -1514,7 +1739,7 @@ describe("Ollama settings on pods", () => {
       [["ollama:"], "line 1: `ollama` must be a block of Ollama's settings"],
       [
         ["ollama: { num-parallel: 4 }"],
-        "line 1: the value of `ollama` is in braces, which the settings do not read: write each `name: value` on its own line, indented under `ollama:`.",
+        "line 1: the value of `ollama` is in braces, which Codeman does not read: write each `name: value` on its own line, indented under `ollama:`.",
       ],
       [
         ["profiles:", "  - name: a", "    ollama:", "      host: x"],
@@ -1806,6 +2031,34 @@ test("`pool` lists the organizations that batch together, only in the organizati
   assert.ok(settingSources(layers).some((line) => line.includes("pool=[a, b]")));
 });
 
+test("`warm-pods` says whether a warm pod comes first, only in the organization's settings", () => {
+  for (const value of WARM_PODS) {
+    assert.deepEqual(parseSettings(`warm-pods: ${value}`, SHARED_SETTINGS), {
+      ok: true,
+      value: { "warm-pods": value },
+    });
+  }
+  assert.deepEqual(parseSettings("model: a/b\nwarm-pods: in-order"), {
+    ok: false,
+    error:
+      ".codeman/settings.yml, line 2: `warm-pods` can be set only in the organization's settings, the CODEMAN_SETTINGS variable.",
+  });
+  for (const value of ["last", "[first]", "true"]) {
+    const parsed = parseSettings(`warm-pods: ${value}`, SHARED_SETTINGS);
+    assert.ok(
+      !parsed.ok && parsed.error.endsWith("line 1: `warm-pods` must be `first` or `in-order`."),
+      value,
+    );
+  }
+  const profile = parseSettings("profiles:\n  - name: p\n    warm-pods: first", SHARED_SETTINGS);
+  assert.ok(!profile.ok && /unknown setting `warm-pods`/.test(profile.error));
+  // It is not a run's setting: the resolved settings leave it out, and the log names it.
+  const layers = [{}, {}, {}, { model: "a/b", "warm-pods": "in-order" as const }];
+  const resolved = resolveSettings(...layers);
+  assert.ok(resolved.ok && !("warm-pods" in resolved.value));
+  assert.ok(settingSources(layers).some((line) => line.includes("warm-pods=in-order")));
+});
+
 describe("hosts and priority", () => {
   const pod = "provider: runpod-pod\nmodel: qwen3-coder:30b\ngpu: GPU-A\n";
   test("the file lists kinds of host as a list, in either form, or one kind", () => {
@@ -1873,4 +2126,15 @@ describe("hosts and priority", () => {
       batchKey(resolved.value, "p", 2),
     );
   });
+});
+
+test("a profile's stages may name the pipeline's own stages", () => {
+  const parsed = parseSettings(
+    "profiles:\n  - name: cheap\n    stages: [showcase, review]\n    model: a/b",
+  );
+  assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
+  assert.deepEqual(parsed.ok && parsed.value.profiles?.[0]?.conditions.stages, [
+    "showcase",
+    "review",
+  ]);
 });

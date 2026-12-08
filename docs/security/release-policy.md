@@ -92,9 +92,9 @@ The error names the releases, the advisory and how to move on:
 The release policy blocks ollama 0.40.10 and node 24.22.1, so no pod was created, and the run stops
 rather than fall back to another profile: ollama 0.40.10: it has GHSA-… (critical, also CVE-…): <its
 summary>. It is fixed in 0.40.11; pin that release, or add an exception for GHSA-… with its reason.
-Codeman pins these releases (`ENGINE_RELEASES` and `NODE_RELEASE` in src/inference/images.ts): set
-CODEMAN_COMMIT_SHA to a commit of Codeman whose releases pass, or, for Ollama, choose an image with
-the `pod-image` input, which the policy does not check.
+Codeman pins these releases (`ENGINE_RELEASES` and `NODE_RELEASE` in src/inference/images.ts): pin
+a commit of Codeman whose releases pass, or, for Ollama, choose an image with the `pod-image` input,
+which the policy does not check.
 ```
 
 During an outage, it starts "The release policy could not check …, so no pod was created and the run stops:" and says to try again later.
@@ -103,7 +103,7 @@ What to do:
 
 | The error says | Do |
 | --- | --- |
-| "blocks" | Set `CODEMAN_COMMIT_SHA` to a commit whose releases pass ([choose Codeman's commit](../installation/setup.md#choose-codemans-commit)). A newer commit may not exist yet: then choose an Ollama image with `pod-image`, or another provider |
+| "blocks" | Pin a commit of Codeman whose releases pass ([choose Codeman's commit](../installation/setup.md#choose-codemans-commit)). A newer commit may not exist yet: then choose an Ollama image with `pod-image`, or another provider |
 | "could not check" | Wait for OSV.dev, then remove the `codeman:blocked` label to try again |
 
 A passing run logs "The release policy passes ollama 0.40.10 and node 24.22.1." With warnings, it says "passes, with warnings," and logs each.

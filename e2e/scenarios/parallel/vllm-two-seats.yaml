@@ -34,12 +34,14 @@ world:
     tee:
       meet: { issues: 2, timeout: 3m }
 agent:
-  # The same plan for both tasks: a few turns, each a request to the engine, then a decision. Few,
-  # since OpenCode compacts its conversation once it nears the context of 8192 tokens, about 6000:
-  # OpenCode's own prompt is about 4500, and the replies' usage counts the requests' size.
+  # The same plan for both tasks: a few turns, each a request to the engine, then a decision.
+  # OpenCode compacts its conversation once a reply's usage passes the context of 8192 tokens less
+  # its output of 2048, and a compaction matches no step. Its own prompt and the task file take
+  # about 6000 tokens, so the replies report a fixed usage, whatever the prompt's size.
   i1:
     plan: &plan
-      - steps:
+      - usage: { prompt: 4000, completion: 20 }
+        steps:
           - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# A small change\n' > "$plan"
           - read: package.json
           - bash: ls src

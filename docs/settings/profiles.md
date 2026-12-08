@@ -18,9 +18,9 @@ profiles:
 | Key | What it is |
 | --- | --- |
 | `name` | Required. 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or a digit, and unique in the list |
-| `stages`, `tasks`, `min-tasks`, `max-tasks` | Its [conditions](#conditions), all optional |
+| `stages`, `tasks`, `min-tasks`, `max-tasks`, `min-stages`, `max-stages` | Its [conditions](#conditions), all optional |
 | `provider`, `model`, and the provider's settings | Where its runs get their model ([providers](providers.md)) |
-| `agent-minutes`, `wrap-up-minutes` | Its runs' [agent time](reference.md#agent-time), as a slower model may need more |
+| `agent-minutes`, `wrap-up-minutes`, `budget-reserve` | Its runs' [agent time](reference.md#agent-time) and budget reserve, as a slower model may need more |
 | `concurrency` | How many [instances](../glossary.md#instance) of it run at once ([concurrency](#concurrency)) |
 
 A profile changes nothing else: any other setting in a profile stops the run with an error. Budgets and the other limits stay at the top level. The budgets count every agent run in the [ledger](../glossary.md#ledger), whatever profile served it ([budget](../budget/budget.md)).
@@ -31,17 +31,21 @@ A profile's [conditions](../glossary.md#profile-condition) sit at its first leve
 
 | Condition | Holds when | Without it |
 | --- | --- | --- |
-| `stages` | The run's [stage](../tasks/stages.md) is one of the list: `plan` (planning), `route` (routing), `web`, `design`, `code`, `test` or `review` | Every stage |
+| `stages` | The run's [stage](../tasks/stages.md) is one of the list: `plan` (planning), `route` (routing), `web`, `design`, `code`, `test`, `review`, or a [stage of the repository's own](../tasks/stage-instructions.md#new-stages). Each is a [node](../tasks/pipeline.md#nodes) of the pipeline, named by its stage, so a profile serves a node by its stage's name | Every stage |
 | `tasks` | The batch's count is exactly this, from 1 to 10 | Any count |
 | `min-tasks` | The batch's count is at least this, from 1 to 10 | No lower bound |
 | `max-tasks` | The batch's count is at most this, from 1 to 10 | No upper bound |
+| `min-stages` | The node runs at least this many stages at once, from 1 to 10 | No lower bound |
+| `max-stages` | The node runs at most this many stages at once, from 1 to 10 | No upper bound |
 
 - **The [count](../glossary.md#count)** is the size of the run's [batch](../glossary.md#batch): the tasks that run at once with the same resolved settings.
   - On a pod, a batch may take tasks of the [pool's](../glossary.md#pool-of-organizations) other repositories, which share the pod ([batches across repositories](../runs/batches.md)).
   - On OpenRouter and Serverless, it is the tasks of the [workflow run](../glossary.md#workflow-run) that take the profile.
   - Recording answers and accepting workflows are in no batch.
   - So a planning task on OpenRouter and three code tasks on a pod are two batches, of 1 and of 3.
-- **`tasks` goes alone.** `min-tasks` and `max-tasks` go together, as a range, or apart. `tasks` with either, or `min-tasks` above `max-tasks`, stops the run with an error.
+- **The stages at once** are 1 for a single-stage node. For a [team](../tasks/teams.md), they are the members that work in the round plus the merge agent ([by team size](#by-team-size)).
+- **`tasks` goes alone.** `min-tasks` and `max-tasks` go together, as a range, or apart. `tasks` with either, or `min-tasks` above `max-tasks`, stops the run with an error. So does `min-stages` above `max-stages`.
+- **Any stage's name.** `stages` takes any name of lowercase letters, digits and hyphens, since an organization's settings serve repositories with different pipelines. `select` warns when a profile names a stage the repository's pipeline has no node for: it serves nothing there.
 - **Only profiles have conditions.** The top level applies when no profile does, so a condition at the top level stops the run with an error that says to write it in a profile.
 - **Old conditions.** `when` and `parallel-tasks` stop the run with an error that says what to write ([renamed and removed settings](reference.md#renamed-and-removed-settings)).
 
@@ -49,7 +53,7 @@ A profile's [conditions](../glossary.md#profile-condition) sit at its first leve
 
 The list is an order of preference, from top to bottom. For a ready task, `select` tries:
 
-1. Each profile whose `stages` hold for the task's stage, in the list's order.
+1. Each profile whose `stages`, `min-stages` and `max-stages` hold for the task's node, in the list's order.
 2. For each, its counts from the largest down: the batch forms at the first count that enough ready tasks complete, and that has free seats.
 3. Last, the top-level settings, when they have a `model`.
 
@@ -112,12 +116,77 @@ profiles:
 | `salad`'s one pod is busy | `runpod`, without waiting |
 | Salad gives the group no node within 10 minutes | `runpod`, in the next run; `salad` is set aside for 15 minutes |
 | `salad` and `runpod` are both busy | OpenRouter, on the top level's model |
+| `salad` has its seat free but no live pod, and `runpod`'s live pod has a free seat | `runpod`, unless `warm-pods: in-order` ([warm pods first](#warm-pods-first)) |
+
+`select`'s log says why a task's batch skipped each profile before its own ([forming batches](../runs/batches.md#forming-batches)):
+
+```text
+acme/app#4 skipped profile `salad` at 1 task(s): its 1 instance(s) are busy (`concurrency`).
+acme/app#4 skipped profile `runpod` at 1 task(s): its provider had no room for a pod, and is set aside until 2026-11-26T19:40:00.000Z.
+```
+
+### Warm pods first
+
+A [pod](../glossary.md#pod) that is live, with a free seat, saves the start of a new one: minutes that are paid for, and that delay the task. So, by default, a later profile's live pod comes before a new pod of an earlier profile ([decision 2 of the plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)).
+
+| The first profile that can serve the task | A later profile that holds | The task runs on |
+| --- | --- | --- |
+| Has a live pod with a free seat | Any | The first profile |
+| Would need a new pod | Has a live pod with a free seat | The later profile's pod |
+| Would need a new pod | Has none | The first profile, on a new pod |
+| Is not a pod provider, such as OpenRouter | Any | The first profile |
+
+- A smaller count of the same profile is not a later profile: a [batch](../glossary.md#batch) does not shrink to fit a live pod.
+- A pod whose [leases](../inference/pods.md#leases) all expired has no free seat: it is about to end.
+- When the profiles' order means quality rather than price, set `warm-pods: in-order` in the organization's settings, and the order holds.
+
+```yaml
+warm-pods: in-order   # the organization's settings (CODEMAN_SETTINGS) only
+```
+
+`select`'s log says so:
+
+```text
+acme/app#4 skipped profile `salad` at 1 task(s): profile `runpod` has a warm pod with a free seat, which comes before a new pod (`warm-pods`).
+acme/app#4 chose the warm pod abc123 of profile `runpod` rather than creating one for profile `salad`.
+```
 
 What a `medium` priority means for a run on Salad is in [Salad's priority](../installation/salad.md#pods).
 
+## By team size
+
+`min-stages` and `max-stages` choose a profile by how many stages a node runs at once, so a larger [team](../tasks/teams.md) can take a larger GPU:
+
+```yaml
+profiles:
+  - name: small-gpu        # single stages, and up to 2 members with the merge agent
+    max-stages: 3
+    provider: runpod-pod
+    gpu: "NVIDIA RTX A6000"
+    model: qwen3-coder:30b
+  - name: big-gpu          # 3 members or more, with the merge agent
+    min-stages: 4
+    provider: runpod-pod
+    gpu: "NVIDIA RTX PRO 6000 Blackwell Server Edition"
+    model: qwen3-coder:30b
+```
+
+| The node runs | Stages at once | Profile |
+| --- | --- | --- |
+| One stage, such as code | 1 | `small-gpu` |
+| A team whose route chose design and code | 3 | `small-gpu` |
+| A team of design, code and test | 4 | `big-gpu` |
+| The same team, resumed for its one member left | 2 | `small-gpu` |
+
+- **The members that work in the round** count, not every member the team lists: those the route chose, and not those that ended `done` or `skipped` in the round ([teams](../tasks/teams.md#how-a-team-runs)).
+- **The merge agent counts**, and is resolved with the team's count, as each member is. Which profile serves it is still its `stages`: a profile serves it when its `stages` lists `merge`, or when it has none. It counts even when another profile serves it.
+- **A team that no settings serve at its count** does not start. The next run's `select` blocks the task, and its panel names the agent and the count. `select` also warns of a team size that no settings serve, from the pipeline: "Team `build`: no settings serve its merge agent when it runs 4 stages at once …".
+- **The two do not overlap here**, so their order does not matter. A single stage does not fall back to `big-gpu` when `small-gpu` is busy: add a profile without counts after them for that.
+- **The pod's parallel requests** do not follow the count: set them for the team's agents ([calibrating a pod for a team](../tasks/teams.md#calibrating-a-pod-for-a-team)).
+
 ## How many tasks a run takes
 
-The profiles' counts also decide how many tasks a workflow run works on at once, each in its own jobs ([runs](../runs/runs-and-jobs.md#runs)). This is the run's **cap**: the largest number the table below gives for any profile, or 1 when no profile has a count.
+The profiles' counts also decide how many tasks a workflow run works on at once, each in its own jobs ([runs](../runs/runs-and-jobs.md#runs)). This is the run's **cap**: the largest number the table below gives for any profile, or 1 when no profile has a count. The tasks that other runs of the repository still work on take places of it ([claims](../runs/runs-and-jobs.md#claims)), so a repository runs at most its cap of tasks at once.
 
 | A profile has | It allows |
 | --- | --- |
@@ -167,12 +236,12 @@ profiles:
 | Provider | One instance | `concurrency: 2` with `max-tasks: 3` allows | Counted across |
 | --- | --- | --- | --- |
 | `runpod-pod`, `salad-pod` | A pod, which serves up to its [capacity](../glossary.md#capacity) | 2 pods, of 3 runs each | The pool's pods |
-| `openrouter`, `runpod-serverless` | One batch's runs: the profile's most tasks | 6 open runs | The organization's open runs |
+| `openrouter`, `runpod-serverless` | One batch's runs: the profile's most tasks | 6 tasks with an open run | The organization's tasks with an open run |
 
 - **Default:** 1, a whole number from 1 to 10. A profile without it takes the top level's, and each profile counts its own instances.
 - **Where to set it:** the organization's settings and `.codeman/settings.yml`, at the top level or in a profile. Not a manual run's input nor a task's command: a task cannot raise a shared brake.
 - **What counts together:** the instances of the same profile with the same resolved settings, its batch key ([batches](../runs/batches.md#terms)). A task's `/codeman set model` or `gpu` makes other settings, with their own count.
-- **What counts as busy:** a pod being created, serving, or abandoned, which still bills; a run whose [budget reservation](../budget/budget.md#reservations) is open and not expired.
+- **What counts as busy:** a pod being created, serving, or abandoned, which still bills; a task with a run whose [budget reservation](../budget/budget.md#reservations) is open and not expired. A task counts once: a [team's](../tasks/teams.md#seats-keys-and-time) agents share its seat.
 - **A kept pod** has all its seats free, so the next batch takes it ([keeping](../inference/pods.md#keeping)).
 - **Lowering it** terminates nothing: it takes effect as pods end and runs close.
 
@@ -261,4 +330,5 @@ With other settings:
 - The conditions and counts: the [plan for profiles that pick the tasks](../plans/2026-10-08-profiles-pick-the-tasks.md).
 - Counts as batches: the [plan for GPU batches across repositories](../plans/2026-10-13-gpu-batches-across-repositories.md).
 - Concurrency: the [plan for limiting concurrent instances of a profile](../plans/2026-10-29-limit-concurrent-instances-of-a-profile.md).
+- The stages at once: the [plan for profiles by team size](../plans/2026-12-07-profiles-by-team-size.md).
 - The list's order and the fallback: the [plan for falling back to the next profile](../plans/2026-10-29-fall-back-to-the-next-profile.md).

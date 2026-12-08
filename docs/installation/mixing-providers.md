@@ -51,7 +51,7 @@ A [workflow run](../glossary.md#workflow-run) works on one task by default. A pr
 
 - The largest count is how many tasks a run takes. With none, one at a time.
 - A task that only a larger count serves waits for enough tasks ([how many tasks a run takes](../settings/profiles.md#how-many-tasks-a-run-takes)).
-- The run ends when its slowest task does.
+- Each task's next run starts when its own jobs end, not when the run's slowest task does ([the next run](../runs/runs-and-jobs.md#the-next-run)).
 
 What a count means depends on the provider:
 

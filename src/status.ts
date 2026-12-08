@@ -1,9 +1,12 @@
+import { fenced } from "./checks.ts";
+import type { HookResult } from "./hooks.ts";
 import type { Messages } from "./i18n/index.ts";
+import type { InstructionsSource } from "./instructions.ts";
 import type { Conventions, MarkdownDialect } from "./platform/conventions.ts";
 import { type Decision, encodeStatus, pendingDecisions, type TaskRecord } from "./record.ts";
 import { type Spending, type SpendRow, spendNotes, spendTable } from "./spend.ts";
 import type { State } from "./state.ts";
-import { inlineText, safeInline, safeMarkdown } from "./text.ts";
+import { inlineText, type LinkResolver, safeInline, safeMarkdown } from "./text.ts";
 import { OLD_PAGE_DAYS, oldPages } from "./webdocs.ts";
 
 export interface StatusView {
@@ -20,6 +23,8 @@ export interface StatusView {
   pullRequest?: { reference: string; url: string } | undefined;
   /** A note from Codeman itself (trusted text). */
   message?: string | undefined;
+  /** Where the instructions of the stage at work came from. */
+  instructions?: InstructionsSource | undefined;
   /** Workflows the agent wrote that wait for `/codeman accept-workflows`. Untrusted names. */
   staged?: readonly string[] | undefined;
   /** What the task spent, in USD, when known. */
@@ -53,6 +58,7 @@ export function renderStatus(view: StatusView): string {
   const limit = view.conventions.commentLimit;
   const head = [encodeStatus(record), `### Codeman: ${t.heading(view.state)}`, ""];
   if (view.message) head.push(view.message, "");
+  if (view.instructions) head.push(instructionsLine(t, md, view.instructions), "");
   if (record && view.planUrl) head.push(`${t.plan}: [${record.planPath}](${view.planUrl})`, "");
   if (view.pullRequest) {
     head.push(`${t.pullRequest}: [${view.pullRequest.reference}](${view.pullRequest.url})`, "");
@@ -225,10 +231,16 @@ export interface RunView {
   runUrl: string;
   /** A note from Codeman itself (trusted text). */
   message?: string | undefined;
+  /** Where the instructions of the run's stage came from. */
+  instructions?: InstructionsSource | undefined;
   /** The agent's summary. Rendered as untrusted text. */
   report?: string | undefined;
+  /** Codeman's own Markdown for some of the report's links, such as the preview's media. */
+  links?: LinkResolver | undefined;
   /** Problems with commands or the agent's output. Rendered as untrusted text. */
   errors?: readonly string[] | undefined;
+  /** The repository's hooks that ran around the agent, from its manifest. */
+  hooks?: readonly HookResult[] | undefined;
   cost?: Cost | undefined;
   /** The run's row of the spend table, for a run that used the agent. */
   spend?: SpendRow | undefined;
@@ -240,16 +252,26 @@ export function renderRun(view: RunView): string {
   const lines = [RUN_MARKER, `### Codeman · ${view.title}`, ""];
   if (view.message) lines.push(view.message, "");
   const md = view.conventions.markdown;
-  if (view.report) lines.push(`#### ${t.report}`, "", safeMarkdown(view.report, md), "");
+  if (view.instructions) lines.push(instructionsLine(t, md, view.instructions), "");
+  if (view.report) {
+    lines.push(`#### ${t.report}`, "", safeMarkdown(view.report, md, view.links), "");
+  }
   if (view.errors && view.errors.length > 0) {
     lines.push(`#### ${t.problems}`, "");
     for (const error of view.errors) lines.push(`- ${safeInline(error, md)}`);
     lines.push("");
   }
+  if (view.hooks && view.hooks.length > 0) lines.push(...hooksSection(t, md, view.hooks));
   lines.push(`**${t.nextStepLabel}:** ${t.nextStep(view.state)}`, "");
   if (view.spend) {
     const spending = { rows: [view.spend] };
-    lines.push(`#### ${t.costHeading}`, "", ...spendTable(t, spending), "", ...notes(t, spending));
+    lines.push(
+      `#### ${t.costHeading}`,
+      "",
+      ...spendTable(t, spending),
+      "",
+      ...notes(t, spending, "run"),
+    );
   }
   const spent =
     view.cost?.task === undefined
@@ -282,9 +304,50 @@ function oldDocsSection(
   return [...lines, ""];
 }
 
-/** The notes under a spend table, each a paragraph. */
-function notes(t: Messages, spending: Spending | undefined): string[] {
-  return spendNotes(t, spending).flatMap((note) => [note, ""]);
+/** The notes under a spend table, each a paragraph: of the task's runs, or of one run. */
+function notes(
+  t: Messages,
+  spending: Spending | undefined,
+  scope: "task" | "run" = "task",
+): string[] {
+  return spendNotes(t, spending, scope).flatMap((note) => [note, ""]);
+}
+
+/**
+ * The repository's hooks that ran around the agent: each command, made inert, how it ended, and
+ * the end of a failure's output in a code block, which renders it literally.
+ */
+function hooksSection(t: Messages, md: MarkdownDialect, hooks: readonly HookResult[]): string[] {
+  const lines = [`#### ${t.hooksHeading}`, ""];
+  for (const run of hooks) {
+    const outcome = run.timedOut ? "timed-out" : run.exitCode === 0 ? "passed" : "failed";
+    lines.push(
+      `- ${t.hookResult(run.phase, outcome, run.exitCode, Math.round(run.durationMs / 1000))}: ${inlineText(run.command, md)}`,
+    );
+    if (outcome !== "passed" && run.output.trim() !== "") {
+      lines.push(
+        "",
+        ...fenced(run.output)
+          .split("\n")
+          .map((line) => `  ${line}`),
+        "",
+      );
+    }
+  }
+  return [...lines, ""];
+}
+
+/**
+ * Where a stage's instructions came from, with each file's path and blob SHA. A repository's
+ * paths are its maintainers' text: kept inert.
+ */
+function instructionsLine(t: Messages, md: MarkdownDialect, source: InstructionsSource): string {
+  const file = (path: string, sha: string) => `${inlineText(path, md)} (${sha.slice(0, 7)})`;
+  return t.instructionsFrom(
+    source.kind,
+    file(source.path, source.sha),
+    source.extends ? file(source.extends.path, source.extends.sha) : undefined,
+  );
 }
 
 function spentText(t: Messages, cost: Cost): string {

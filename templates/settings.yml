@@ -5,9 +5,11 @@
 # Reference: https://github.com/codenergy-dev/codeman/blob/main/docs/settings/reference.md
 
 # How long an agent run has, in minutes (5 to 300), and the wrap-up after one that ran out of
-# time (0, which turns it off, or 2 to 30). A profile may set its own.
+# time or budget (0, which turns it off, or 2 to 30). The percent of a run's budget held back for
+# its wrap-up (0, which turns it off, or 1 to 50). A profile may set its own.
 # agent-minutes: 50
 # wrap-up-minutes: 10
+# budget-reserve: 10
 
 # How many instances of a profile, or of the top level, run at once (1 to 10): pods on
 # runpod-pod, batches of runs on the other providers. Tasks beyond them wait for a seat. A profile
@@ -38,6 +40,10 @@ provider: openrouter
 # hosts: [secure]
 # The pod's priority: on-demand, the only one Runpod offers.
 # priority: on-demand
+# The percent a pod starts below a context from the cache of fits that the GPU's memory
+# bounded, so that a host with a little less free memory serves at once (0, which turns it
+# off, or 1 to 50).
+# fit-margin: 10
 # The engine: ollama (the default), or vllm, which serves a Hugging Face model ID, such as
 # unsloth/Qwen3.8-27B-NVFP4, and needs the model's tool-call-parser in its block below.
 # engine: ollama
@@ -78,6 +84,8 @@ provider: openrouter
 # The pod's priority: high (the default), medium, low or batch. Below high, other workloads may
 # take the pod's machine, and its tasks fail.
 # priority: high
+# The percent a pod starts below a cached context the GPU's memory bounded, as on runpod-pod.
+# fit-margin: 10
 # The engine: ollama (the default), or vllm, with its block as for runpod-pod.
 # engine: ollama
 # ollama:
@@ -95,6 +103,8 @@ provider: openrouter
 # batch, the tasks that run at once with the same settings: `tasks` (exactly), or `min-tasks` and
 # `max-tasks` (a range). On a pod, a batch may take tasks of the organization's other
 # repositories, and of its pool's (`pool`, in the organization's settings only).
+# `min-stages` and `max-stages` test how many stages the node runs at once: 1 for a single
+# stage; for a team, its members in the round and its merge agent.
 # The counts also say how many tasks a run takes at once: the largest `tasks` or `max-tasks`
 # (10 with `min-tasks` alone), and one when no profile has a count. Above one, the workflow needs
 # codeman-task.yml next to codeman.yml, and tasks on pods with the same settings share one.
@@ -121,6 +131,16 @@ max-runs: 3
 # Limits on what one run may change.
 max-files: 300
 max-file-bytes: 1048576
+
+# Limits on the files maintainers attach to the issue and its comments, which each agent run
+# downloads into .codeman/attachments/. max-attachments: 0 turns downloads off.
+max-attachments: 50
+max-attachment-bytes: 26214400
+max-attachment-total-bytes: 104857600
+# Limits on what is extracted from attached archives (.zip, .tar.gz, .tgz, .gz), all together.
+# max-extracted-bytes: 0 turns extraction off.
+max-extracted-bytes: 209715200
+max-extracted-files: 1000
 
 # Limits on what the agent writes for the maintainers, as it is told them.
 # Texts may be up to twice as long before Codeman cuts them.

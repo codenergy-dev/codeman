@@ -40,10 +40,7 @@ export async function setup(
       CODEMAN_GITHUB_APP_PRIVATE_KEY: world.privateKey,
       TOP_SECRET: "s3cr3t-value",
     }),
-    vars: () => ({
-      CODEMAN_GITHUB_APP_CLIENT_ID: world.codeman.clientId,
-      CODEMAN_COMMIT_SHA: "a".repeat(40),
-    }),
+    vars: () => ({ CODEMAN_GITHUB_APP_CLIENT_ID: world.codeman.clientId }),
     ...options,
   });
   return { fake, world, github, simulator, identities };

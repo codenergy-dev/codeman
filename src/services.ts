@@ -2,7 +2,7 @@ import type { ProviderAccounts } from "./inference/budget.ts";
 import type { InferenceProvider } from "./inference/provider.ts";
 import type { Ledger } from "./ledger.ts";
 import type { Conventions } from "./platform/conventions.ts";
-import type { CiResults, Platform } from "./platform/platform.ts";
+import type { Attachments, CiResults, Platform } from "./platform/platform.ts";
 import type { Pool } from "./pool.ts";
 import type { Runtime } from "./runtime/runtime.ts";
 import type { Store } from "./store/store.ts";
@@ -15,12 +15,19 @@ export interface Services {
   runtime: Runtime;
   conventions: Conventions;
   /**
+   * The commit of Codeman the step runs from, when the action's checkout is one: the commit the
+   * pipeline's nodes must pin. Undefined in a local build, and in tests unless one sets it.
+   */
+  commit: string | undefined;
+  /**
    * The platform's API with the step's credentials. `workflows` asks for credentials that may
    * also write CI configuration, which only accepting staged workflows needs.
    */
   platform(access?: "default" | "workflows"): Platform;
   /** The CI's results, with read-only credentials. */
   ci(): CiResults;
+  /** Files attached to the conversation, with read-only credentials. */
+  attachments(): Attachments;
   /** Where agent runs get their model, with the key jobs' credentials. */
   inference(): InferenceProvider;
   /** The providers' accounts that the budgets read, with the key jobs' credentials. */
@@ -35,4 +42,14 @@ export interface Services {
    * pods and endpoints its runs use (the organization alone when undefined).
    */
   ledger(job: string, pool?: Pool): Ledger;
+  /**
+   * The same services for another runtime, as a team's steps give each agent its own
+   * (`OverlayRuntime`), sharing the store. Without it, only the runtime changes.
+   */
+  withRuntime?(runtime: Runtime): Services;
+}
+
+/** `services` for `runtime`, as `withRuntime` gives them. */
+export function servicesFor(services: Services, runtime: Runtime): Services {
+  return services.withRuntime ? services.withRuntime(runtime) : { ...services, runtime };
 }

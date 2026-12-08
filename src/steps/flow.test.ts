@@ -1,19 +1,35 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { gzipSync } from "node:zlib";
+import { claimsOf, endClaim } from "../claims.ts";
 import type { Change, Manifest } from "../collect.ts";
-import { decodeStatus, encodeStatus, isStatusComment } from "../record.ts";
+import { GITHUB } from "../platform/github/conventions.ts";
+import { stagePolicy } from "../policy.ts";
+import { routePrompt, stagePrompt } from "../prompt.ts";
+import { decodeStatus, encodeStatus, handoffOf, isStatusComment, routeOf } from "../record.ts";
+import { parseSettings, servedCounts } from "../settings.ts";
 import { ROUTED_STAGES, type RoutedStage } from "../stages.ts";
 import { isRunComment } from "../status.ts";
 import { MemoryStore } from "../store/memory.ts";
-import { FakePlatform, fakeServices } from "../testing/fake-platform.ts";
+import {
+  FAKE_CODEMAN_COMMIT,
+  FAKE_CONVENTIONS,
+  FakeCi,
+  FakePlatform,
+  fakeServices,
+  pipelineFiles,
+} from "../testing/fake-platform.ts";
 import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { exampleSettings } from "../testing/settings-example.ts";
-import { apply } from "./apply.ts";
+import { apply, checkMerge } from "./apply.ts";
+import { check, checkStart, checkStop } from "./check.ts";
 import { readTask } from "./common.ts";
-import { select } from "./select.ts";
+import { release } from "./keys.ts";
+import { select, skippedLines } from "./select.ts";
+import { start } from "./start.ts";
 
 /**
  * Runs `select` and `apply` against a fake platform, with the agent's result written by the
@@ -29,13 +45,15 @@ async function selectStep(platform: FakePlatform): Promise<FakeRuntime> {
 }
 
 /**
- * Writes what the agent job uploads: the changed files, the manifest and the output. A null text
- * deletes the file. `run` overrides how the run ended, as after a timeout.
+ * Writes what the agent job uploads: the changed files, the manifest and the output, unless it is
+ * undefined. A null text deletes the file. `run` overrides how the run ended, as after a timeout.
  */
 function agentResult(
   files: Record<string, string | null>,
   output: unknown,
-  run: Pick<Manifest, "timedOut" | "wrappedUp"> = { timedOut: false },
+  run: Pick<Manifest, "timedOut" | "wrappedUp" | "budget" | "attachments" | "hooks" | "merge"> = {
+    timedOut: false,
+  },
 ): void {
   const dir = join(workdir, "result");
   rmSync(dir, { recursive: true, force: true });
@@ -56,7 +74,7 @@ function agentResult(
     changes,
   };
   writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
-  writeFileSync(join(dir, "output.json"), JSON.stringify(output));
+  if (output !== undefined) writeFileSync(join(dir, "output.json"), JSON.stringify(output));
 }
 
 /** What each agent run costs, and what the task spent before the next one, as OpenRouter says. */
@@ -256,7 +274,7 @@ test("plans, records answers, and works through the stages on a platform unlike 
   );
   assert.equal(revised?.spending?.rows.length, 5, "the earlier rows, and the replan's");
   assert.equal(revised?.pullRequest, 1001);
-  assert.equal(revised?.stage, undefined, "the stages start over");
+  assert.equal(revised?.next, undefined, "the stages start over");
   assert.deepEqual(stateLabels(platform, issue), ["codeman:awaiting-decision"]);
   const replanned = platform.botComments(issue).find((body) => body.includes("codeman:status"));
   assert.ok(!replanned?.includes("Runs without a row"), "every run keeps its row");
@@ -335,7 +353,7 @@ test("the routing agent chooses the stages, and review has the last word", async
   assert.equal(platform.changeRequests.get(1001)?.draft, false);
   assert.equal(platform.file(branch, ".codemanignore")?.includes("AGENTS.md"), true);
   assert.equal(platform.changeRequestComments.get(1001)?.length, 1, "review's report");
-  assert.equal(record(platform, issue)?.route, undefined);
+  assert.equal(routeOf(record(platform, issue)), undefined);
 
   // A fix goes to the router, and the stages it chooses read the request.
   platform.say(issue, "alice", "/codeman fix Rename the limiter.");
@@ -381,9 +399,10 @@ test("the routing agent chooses the stages, and review has the last word", async
     /could not use the routing agent's result, so the stages run in their fixed order: code, test, review\./,
   );
   assert.deepEqual(
-    record(platform, issue)?.route?.stages.map((step) => step.stage),
+    routeOf(record(platform, issue))?.stages.map((step) => step.stage),
     ["code", "test", "review"],
   );
+  assert.deepEqual(record(platform, issue)?.next, ["code", "test", "review"]);
 });
 
 test("a route of review alone lets review decide that nothing was needed", async () => {
@@ -404,7 +423,7 @@ test("a route of review alone lets review decide that nothing was needed", async
   assert.match(platform.botComments(issue).at(-1) ?? "", /The limiter already exists\./);
 });
 
-test("a task the router blocked before review always ran routes again on continue", async () => {
+test("a task blocked at its route routes again on continue", async () => {
   const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
   const { issue } = await plannedTask(platform);
   const panel = platform.comments.get(issue)?.find((comment) => isStatusComment(comment.body));
@@ -412,7 +431,11 @@ test("a task the router blocked before review always ran routes again on continu
   assert.ok(panel && before);
   panel.body = panel.body.replace(
     /<!-- codeman:status [A-Za-z0-9_-]* -->/,
-    encodeStatus({ ...before, route: { stages: [], skipped: [] } }),
+    encodeStatus({
+      ...before,
+      next: ["route", "web", "design", "code", "test", "review"],
+      nodes: { ...before.nodes, route: { status: "blocked", runs: 1 } },
+    }),
   );
   await platform.setState(issue, [], "blocked");
 
@@ -465,6 +488,82 @@ test("a fix posted while decisions are pending is reported in the run comment", 
   assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["route", "route"]);
   assert.deepEqual(readTask(runtime).route, { trigger: "decisions", fallback: "design" });
   assert.deepEqual(readTask(runtime).requests, []);
+});
+
+test("the run comment lists the attachments the agent did not get whole", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  platform.maintainers.add("alice");
+  const issue = platform.openIssue("alice", "Chart the data", "Use attachment://data.csv.");
+  const { planPath } = readTask(await selectStep(platform));
+  agentResult(
+    { [planPath]: "# Plan\n" },
+    { summary: "Charts it.", decisions: [] },
+    {
+      timedOut: false,
+      attachments: [
+        {
+          name: "data.csv",
+          url: "attachment://data.csv",
+          problem: { kind: "refused", detail: "HTTP 404" },
+        },
+        {
+          name: "02-logs.zip",
+          url: "attachment://logs.zip",
+          problem: { kind: "partly-extracted", skipped: 2 },
+        },
+        // Not the expected shape: left out.
+        { name: "x", url: "y", problem: { kind: "unknown" } } as never,
+      ],
+    },
+  );
+  await applyStep(platform);
+  const comment = platform.botComments(issue).find((body) => isRunComment(body)) ?? "";
+  assert.match(
+    comment,
+    /The attachment data\.csv \(attachment:\/\/data\.csv\) was not downloaded: the platform refused it \(HTTP 404\)\./,
+  );
+  assert.match(comment, /The attachment 02-logs\.zip .* 2 of its entries were skipped/);
+  assert.doesNotMatch(comment, /The attachment x /);
+  assert.doesNotMatch(comment, /does not let workflows/);
+});
+
+test("the run comment explains the platform's refusal once, and points to releases", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  platform.maintainers.add("alice");
+  const issue = platform.openIssue(
+    "alice",
+    "Chart the data",
+    "attachment://a.csv attachment://b.zip",
+  );
+  const { planPath } = readTask(await selectStep(platform));
+  const refused = (name: string, reference: string) => ({
+    name,
+    url: `attachment://${name}`,
+    problem: { kind: "refused" as const, detail: "HTTP 404", reference },
+  });
+  agentResult(
+    { [planPath]: "# Plan\n" },
+    { summary: "Charts it.", decisions: [] },
+    {
+      timedOut: false,
+      attachments: [
+        refused("a.csv", "https://example.com/why"),
+        refused("b.zip", "https://example.com/why"),
+        // Not an https address: left out.
+        refused("c.txt", "javascript:alert(1)"),
+      ],
+    },
+  );
+  await applyStep(platform);
+  const comment = platform.botComments(issue).find((body) => isRunComment(body)) ?? "";
+  assert.match(comment, /The attachment a\.csv .* refused it \(HTTP 404\)\./);
+  assert.match(comment, /The attachment b\.zip /);
+  assert.doesNotMatch(comment, /c\.txt|javascript/);
+  assert.equal(comment.match(/does not let workflows/g)?.length, 1);
+  assert.match(
+    comment,
+    /\(see https:\/\/example\.com\/why\)\. .*published release.*: https:\/\/github\.com\/codenergy-dev\/codeman\/blob\/main\/docs\/tasks\/attachments\.md#give-files-through-a-release\n/,
+  );
 });
 
 test("a review while decisions are pending waits for them, and then counts", async () => {
@@ -578,6 +677,101 @@ test("after a timeout, a wrap-up's output is out of time whatever it reports, un
   assert.match(platform.botComments(issue).at(-1) ?? "", /The plan's API does not exist\./);
 });
 
+test("a run stopped by its budget says so: wrapped up at the reserve, or refused without output", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+
+  // At the reserve, the wrap-up's output is out of budget whatever it reports.
+  await selectStep(platform);
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    {
+      status: "done",
+      summary: "The limiter is in; its tests are left.",
+      commitMessage: "Add a limiter",
+    },
+    { timedOut: false, wrappedUp: true, budget: "reserve" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
+  let comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /out of budget/);
+  assert.match(
+    comment,
+    /The run's budget ran low\. A wrap-up left its work consistent, and it is committed\./,
+  );
+  assert.match(comment, /The limiter is in; its tests are left\./);
+
+  // Its provider refused it, and no output: the comment says why, not that output.json is missing.
+  await selectStep(platform);
+  agentResult({ "src/limit.test.ts": "test\n" }, undefined, { timedOut: false, budget: "spent" });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
+  comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /The run's budget ran out\. Its work so far is committed\./);
+  assert.doesNotMatch(comment, /did not write output\.json/);
+
+  // A provisional output it wrote before: unfinished, out of budget.
+  await selectStep(platform);
+  agentResult(
+    {},
+    { status: "partial", summary: "Half of the tests." },
+    { timedOut: false, budget: "spent" },
+  );
+  await applyStep(platform);
+  comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /The run's budget ran out\. Its work so far is committed\./);
+  assert.match(comment, /Half of the tests\./);
+});
+
+test("review's partial keeps the task in review, and the next review run gets it as notes", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  await selectStep(platform);
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+
+  // A wrap-up at the budget reserve: review found nothing yet, and reports what it checked.
+  await selectStep(platform);
+  agentResult(
+    { "scratch.txt": "a probe\n" },
+    { status: "partial", summary: "Checked the limiter; its tests are left to check." },
+    { timedOut: false, wrappedUp: true, budget: "reserve" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+  const comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /Review did not finish/);
+  assert.match(comment, /Checked the limiter; its tests are left to check\./);
+  assert.deepEqual(handoffOf(record(platform, issue)), {
+    stage: "review",
+    text: "Checked the limiter; its tests are left to check.",
+  });
+  assert.equal(record(platform, issue)?.nodes?.review?.runs, 1, "an unfinished run of the node");
+
+  const runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "review"]);
+  assert.match(
+    stagePrompt(readTask(runtime), 50, GITHUB),
+    /## Notes from the review stage[\s\S]*its tests are left to check/,
+  );
+
+  // A review's wrap-up that found something sends the work back, as any review's changes.
+  agentResult(
+    {},
+    { status: "changes", summary: "The limit is not tested.", reason: "Test the limit." },
+    { timedOut: true, wrappedUp: true },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
+});
+
 test("max-runs blocks a stage at its max-runs-th unfinished run, and review at its max-runs-th round", async () => {
   const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\nmax-runs: 2\n" });
   const { issue } = await plannedTask(platform);
@@ -613,7 +807,7 @@ test("max-runs blocks a stage at its max-runs-th unfinished run, and review at i
   agentResult({}, { status: "changes", summary: "Report.", reason: "Name the unit." });
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
-  assert.equal(record(platform, issue)?.reviewRounds, 1);
+  assert.equal(record(platform, issue)?.nodes?.review?.runs, 1, "review's rounds are its runs");
 
   // Its second changes in a row blocks the task.
   await routeStep(platform, ["review"]);
@@ -622,7 +816,7 @@ test("max-runs blocks a stage at its max-runs-th unfinished run, and review at i
   agentResult({}, { status: "changes", summary: "Report.", reason: "Name the unit." });
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
-  assert.equal(record(platform, issue)?.reviewRounds, 2);
+  assert.equal(record(platform, issue)?.nodes?.review?.runs, 2);
   assert.match(
     platform.botComments(issue).at(-1) ?? "",
     /Review asked for changes 2 times in a row \(`max-runs` is 2\)/,
@@ -638,7 +832,7 @@ test("continue after review blocks for its rounds gives review a fresh count", a
   assert.ok(panel && before);
   panel.body = panel.body.replace(
     /<!-- codeman:status [A-Za-z0-9_-]* -->/,
-    encodeStatus({ ...before, reviewRounds: 2 }),
+    encodeStatus({ ...before, nodes: { ...before.nodes, review: { status: "changes", runs: 2 } } }),
   );
 
   let runtime = await selectStep(platform);
@@ -654,7 +848,7 @@ test("continue after review blocks for its rounds gives review a fresh count", a
   agentResult({}, { status: "changes", summary: "Report.", reason: "Name the unit." });
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
-  assert.equal(record(platform, issue)?.reviewRounds, 1);
+  assert.equal(record(platform, issue)?.nodes?.review?.runs, 1);
 });
 
 test("the web stage commits only valid pages under docs/web/, and the panel lists old ones", async () => {
@@ -1018,7 +1212,7 @@ test("select resolves a task's commands, a manual run's inputs, the file, then t
   });
   await assert.rejects(select(fakeServices(platform, malformed)), {
     message:
-      "the `settings` input (organization variable CODEMAN_SETTINGS), line 2: the value of `gpu` is not a plain value.",
+      "the `settings` input (organization variable CODEMAN_SETTINGS), line 2: `gpu` must be a GPU type, such as `NVIDIA RTX A6000`.",
   });
 });
 
@@ -1420,18 +1614,7 @@ async function applyLeg(
 
 const opened = { "key-job-result": "success", "key-status": "opened" };
 
-/** The tasks whose apply marked them as moved, for next-run, since the last `clearMarks`. */
-function marks(): string[] {
-  const dir = join(workdir, "chain");
-  return existsSync(dir) ? readdirSync(dir).sort() : [];
-}
-
-function clearMarks(): void {
-  rmSync(join(workdir, "chain"), { recursive: true, force: true });
-}
-
 test("parallel tasks: one run plans two, each in its own jobs, and one that fails leaves the other", async () => {
-  clearMarks();
   const platform = new FakePlatform({
     ".codeman/settings.yml": [
       "model: a/b",
@@ -1450,7 +1633,7 @@ test("parallel tasks: one run plans two, each in its own jobs, and one that fail
   const selected = await selectStep(platform);
   const tasks = JSON.parse(selected.outputs.tasks ?? "") as Record<string, string>[];
   assert.deepEqual(
-    tasks.map((task) => [task.task, task.action, task["needs-agent"], task.stage]),
+    tasks.map((task) => [task.number, task.action, task["needs-agent"], task.stage]),
     [
       ["1", "plan", "true", "plan"],
       ["2", "plan", "true", "plan"],
@@ -1463,7 +1646,7 @@ test("parallel tasks: one run plans two, each in its own jobs, and one that fail
   );
   // The first task's outputs, one each, for workflow files from before parallel tasks.
   assert.deepEqual(
-    [selected.outputs.task, selected.outputs.action, selected.outputs.inference],
+    [selected.outputs.number, selected.outputs.action, selected.outputs.inference],
     ["1", "plan", tasks[0]?.inference],
   );
   // Two agents at once: the profile for two tasks applies to both. The ledger keeps them within
@@ -1494,16 +1677,15 @@ test("parallel tasks: one run plans two, each in its own jobs, and one that fail
   assert.equal(platform.file(context("1").branch, context("1").planPath), undefined);
   assert.ok(!platform.botComments(first).some((body) => body.includes("Caches.")));
 
-  // Both moved, the failed one too, as a single task's run does: next-run starts another.
+  // Both moved, the failed one too, as a single task's run does: each task's next-run starts
+  // another.
   assert.deepEqual([failed.outputs.chain, planned.outputs.chain], ["true", "true"]);
-  assert.deepEqual(marks(), ["1", "2"]);
 
   // The next run picks the third task, and the second goes on to routing.
-  clearMarks();
   const next = await selectStep(platform);
   assert.deepEqual(
     (JSON.parse(next.outputs.tasks ?? "") as Record<string, string>[]).map((task) => [
-      task.task,
+      task.number,
       task.action,
     ]),
     [
@@ -1513,8 +1695,104 @@ test("parallel tasks: one run plans two, each in its own jobs, and one that fail
   );
 });
 
-test("parallel tasks: next-run starts another run only when some task moved", async () => {
-  clearMarks();
+test("claims: two selects of one repository at once pick each task once", async () => {
+  const store = new MemoryStore();
+  const platform = new FakePlatform({
+    ".codeman/settings.yml": "model: a/b\nprofiles:\n  - name: two\n    max-tasks: 2\n",
+  });
+  platform.maintainers.add("alice");
+  platform.openIssue("alice", "Add rate limiting", "Limit requests.");
+  platform.openIssue("alice", "Add a cache", "Cache responses.");
+  const runs = ["10", "11"].map((runId) => new FakeRuntime({ inputs: { workdir }, runId }));
+  await Promise.all(
+    runs.map((runtime) =>
+      select(fakeServices(platform, runtime, undefined, undefined, undefined, store)),
+    ),
+  );
+  const picked = runs.flatMap((runtime) => pickedTasks(runtime).map(([task]) => task));
+  assert.deepEqual(picked.sort(), ["1", "2"], "each task once");
+  const idle = runs.find((runtime) => runtime.outputs.action === "none");
+  assert.ok(idle, "the other select picked nothing");
+  assert.ok(
+    idle
+      .logged("info")
+      .some((line) => /^#1 is claimed by run 1[01] until \S+Z: left to it\.$/.test(line)),
+  );
+});
+
+test("claims: a select that fails after claiming ends its claims", async () => {
+  const store = new MemoryStore();
+  const platform = new (class extends FakePlatform {
+    override async setState(): Promise<void> {
+      throw new Error("GitHub is down.");
+    }
+  })({ ".codeman/settings.yml": "model: a/b\n" });
+  platform.maintainers.add("alice");
+  platform.openIssue("alice", "Add rate limiting", "Limit requests.");
+  const runtime = new FakeRuntime({ inputs: { workdir }, runId: "10" });
+  await assert.rejects(
+    select(fakeServices(platform, runtime, undefined, undefined, undefined, store)),
+    /GitHub is down/,
+  );
+  assert.ok(runtime.logged("info").includes("Ended this run's claim on #1."));
+  assert.deepEqual(await claimsOf(store, "o/r", new Date()), []);
+});
+
+test("claims: a command for a claimed task waits for its run, whose jobs start the next for it", async () => {
+  const store = new MemoryStore();
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  platform.maintainers.add("alice");
+  const issue = platform.openIssue("alice", "Add rate limiting", "Limit requests.");
+  const first = new FakeRuntime({ inputs: { workdir }, runId: "10" });
+  await select(fakeServices(platform, first, undefined, undefined, undefined, store));
+  assert.deepEqual(pickedTasks(first), [["1", "plan", ""]]);
+  agentResult(
+    { [readTask(first).planPath]: "# Plan\n" },
+    {
+      summary: "Adds a limiter.",
+      decisions: [
+        {
+          id: 1,
+          title: "Storage",
+          question: "Where do counters live?",
+          options: [
+            { key: "a", label: "Memory" },
+            { key: "b", label: "Redis" },
+          ],
+          recommendation: "a",
+        },
+      ],
+    },
+  );
+  await applyLeg(platform, "1", { ...opened, "agent-job-result": "success" });
+  // The answer comes before the run's release-pod job ends its claim: the comment's run leaves
+  // the task to it.
+  platform.say(issue, "alice", "/codeman decide 1 b");
+  const comment = new FakeRuntime({ inputs: { workdir }, runId: "11" });
+  await select(fakeServices(platform, comment, undefined, undefined, undefined, store));
+  assert.equal(comment.outputs.action, "none");
+  assert.ok(
+    comment
+      .logged("info")
+      .some((line) =>
+        /^#1 is claimed by run 10 until \S+Z: left to it; that run starts the next once it ends, for its new commands\.$/.test(
+          line,
+        ),
+      ),
+  );
+  const released = new FakeRuntime({ inputs: { task: "1" }, runId: "10" });
+  await release(fakeServices(platform, released, undefined, undefined, undefined, store));
+  assert.equal(released.outputs.wanted, "true", "its next-run starts the run that records it");
+  const next = new FakeRuntime({ inputs: { workdir }, runId: "12" });
+  await select(fakeServices(platform, next, undefined, undefined, undefined, store));
+  // The answer leaves no decision pending: after `settle`, the task goes on at its route node.
+  assert.deepEqual(pickedTasks(next), [
+    ["1", "record", ""],
+    ["1", "route", ""],
+  ]);
+});
+
+test("parallel tasks: a task's next-run starts another run only when the task moved", async () => {
   const platform = new FakePlatform({
     ".codeman/settings.yml": "model: a/b\nprofiles:\n  - name: three\n    max-tasks: 3\n",
   });
@@ -1546,18 +1824,22 @@ test("parallel tasks: next-run starts another run only when some task moved", as
   // An answer to record, which runs no agent, and a new task, which the month refuses.
   platform.say(asked, "alice", "/codeman decide 1 b");
   const refused = platform.openIssue("alice", "Add a cache", "Cache responses.");
-  clearMarks();
   const run = await selectStep(platform);
-  const tasks = JSON.parse(run.outputs.tasks ?? "") as Record<string, string>[];
+  const tasks = allPicked(run);
   assert.deepEqual(
-    tasks.map((task) => [task.task, task.action, task["needs-agent"]]),
+    tasks.map((task) => [task.number, task.action, task["needs-agent"]]),
     [
       ["1", "record", "false"],
+      // Its route node, which its start admits after settle.
+      ["1", "route", "false"],
       ["2", "plan", "true"],
     ],
   );
-  await applyLeg(platform, "1", { "key-job-result": "skipped", "agent-job-result": "skipped" });
-  await applyLeg(platform, "2", {
+  const recorded = await applyLeg(platform, "1", {
+    "key-job-result": "skipped",
+    "agent-job-result": "skipped",
+  });
+  const monthly = await applyLeg(platform, "2", {
     "key-job-result": "success",
     "key-status": "over-budget",
     "key-reason": "The monthly budget is reached.",
@@ -1567,10 +1849,13 @@ test("parallel tasks: next-run starts another run only when some task moved", as
   assert.deepEqual(stateLabels(platform, refused), [], "back to where it was");
   const panel = platform.botComments(refused).find((body) => body.includes("codeman:status"));
   assert.match(panel ?? "", /The monthly budget is reached/);
-  assert.deepEqual(marks(), ["1"], "the answers moved a task");
+  assert.deepEqual(
+    [recorded.outputs.chain, monthly.outputs.chain],
+    ["true", "false"],
+    "the answers moved a task",
+  );
 
-  // A run whose only task the month refuses moved nothing: no mark, so no other run.
-  clearMarks();
+  // A run whose only task the month refuses moved nothing, so no other run.
   const alone = new FakePlatform({
     ".codeman/settings.yml": "model: a/b\nprofiles:\n  - name: two\n    max-tasks: 2\n",
   });
@@ -1583,7 +1868,6 @@ test("parallel tasks: next-run starts another run only when some task moved", as
     "agent-job-result": "skipped",
   });
   assert.equal(over.outputs.chain, "false");
-  assert.deepEqual(marks(), []);
 
   // The organization's month refuses a run the same way, and says so.
   const organization = new FakePlatform({
@@ -1669,11 +1953,21 @@ function readyTasks(platform: FakePlatform, count: number): number[] {
   );
 }
 
+/**
+ * Every task a run picked: those it settles, recording answers or accepting workflows, then
+ * those a node of the pipeline works on.
+ */
+function allPicked(runtime: FakeRuntime): Record<string, string>[] {
+  return [
+    ...(JSON.parse(runtime.outputs.settle ?? "[]") as Record<string, string>[]),
+    ...(JSON.parse(runtime.outputs.tasks ?? "[]") as Record<string, string>[]),
+  ];
+}
+
 /** Each picked task's number, action and profile. */
 function pickedTasks(runtime: FakeRuntime): [string, string, string][] {
-  const tasks = JSON.parse(runtime.outputs.tasks ?? "[]") as Record<string, string>[];
-  return tasks.map((task) => [
-    task.task ?? "",
+  return allPicked(runtime).map((task) => [
+    task.number ?? "",
     task.action ?? "",
     JSON.parse(task.inference ?? "{}").profile ?? "",
   ]);
@@ -1865,6 +2159,14 @@ test("fallback: a busy profile's tasks go to the next one that holds, in the lis
     ["1", "route", "cheap"],
     ["2", "route", "dear"],
   ]);
+  assert.ok(
+    first
+      .logged("info")
+      .includes(
+        "o/r#2 skipped profile `cheap` at 1 task(s): its 1 instance(s) are busy (`concurrency`).",
+      ),
+    "the log says why the fallback served it",
+  );
   const context = readTask(new FakeRuntime({ inputs: { workdir, task: "2" } }));
   assert.deepEqual([context.profile, context.model], ["dear", "e/f"], "the fallback's own");
   const [, , third = 0] = tasks;
@@ -1915,6 +2217,8 @@ test("fallback: a pod profile without room is set aside, and the next run serves
     "agent-job-result": "skipped",
   });
   assert.equal(refused.outputs.chain, "true", "the next run starts at once");
+  // Its release-pod job ends the run's claim, so the next run may pick it.
+  await endClaim(store, { repository: "o/r", number: issue, workflowRun: "1" });
   assert.deepEqual(stateLabels(platform, issue), ["codeman:ready"], "back to where it was");
   const panel = platform.botComments(issue).find((body) => body.includes("codeman:status"));
   assert.match(
@@ -1925,8 +2229,19 @@ test("fallback: a pod profile without room is set aside, and the next run serves
   const second = new FakeRuntime({ inputs: { workdir }, runId: "2" });
   await select(fakeServices(platform, second, undefined, undefined, undefined, store));
   assert.deepEqual(pickedTasks(second), [["1", "route", "router"]]);
+  assert.ok(
+    second
+      .logged("info")
+      .some((line) =>
+        /^o\/r#1 skipped profile `salad` at 1 task\(s\): its provider had no room for a pod, and is set aside until \S+Z\.$/.test(
+          line,
+        ),
+      ),
+    "the log says why the next profile served it",
+  );
 
   // With no fallback, the task waits, and says until when.
+  await endClaim(store, { repository: "o/r", number: issue, workflowRun: "2" });
   const alone = new FakePlatform({
     ".codeman/settings.yml": settings.replace(/ {2}- name: router\n.*\n.*\n?/, ""),
   });
@@ -1938,6 +2253,106 @@ test("fallback: a pod profile without room is set aside, and the next run serves
     alone.botComments(lone)[0] ?? "",
     /Waiting for profile `salad`: its provider had no room for a pod, so Codeman tries it again from .+ UTC\. Codeman checks again at every run\./,
   );
+});
+
+test("fallback: the log gives each skipped profile's reason, with its figures", () => {
+  const lines = skippedLines({
+    size: 1,
+    key: "k",
+    profile: "last",
+    pod: true,
+    tasks: [{ repository: "o/r", number: 4 }],
+    skipped: [
+      { profile: "busy", tasks: 1, reason: "busy", instances: 1, free: 0 },
+      { profile: "few", tasks: 2, reason: "busy", instances: 1, free: 1 },
+      { profile: "aside", tasks: 1, reason: "unavailable", until: new Date("2026-11-26T19:40Z") },
+      { profile: "pair", tasks: 3, reason: "ready", ready: 1 },
+      { profile: "wide", tasks: 2, reason: "places", places: 1 },
+      { tasks: 2, reason: "limit", repository: "o/s", left: 0 },
+    ],
+  });
+  assert.deepEqual(lines, [
+    "o/r#4 skipped profile `busy` at 1 task(s): its 1 instance(s) are busy (`concurrency`).",
+    "o/r#4 skipped profile `few` at 2 task(s): its 1 instance(s) have 1 free seat(s), short of 2 (`concurrency`).",
+    "o/r#4 skipped profile `aside` at 1 task(s): its provider had no room for a pod, and is set aside until 2026-11-26T19:40:00.000Z.",
+    "o/r#4 skipped profile `pair` at 3 task(s): 1 is ready.",
+    "o/r#4 skipped profile `wide` at 2 task(s): this run has 1 place(s) left (`max-tasks`).",
+    "o/r#4 skipped the top-level settings at 2 task(s): o/s may take 0 more task(s) in batches now.",
+  ]);
+});
+
+test("warm pods: a later profile's live pod with a free seat comes before a new pod of an earlier one", async () => {
+  const settings = [
+    "profiles:",
+    "  - name: cold",
+    "    stages: [route]",
+    "    provider: runpod-pod",
+    '    gpu: "GPU A"',
+    "    model: qwen3-coder:30b",
+    "  - name: warm",
+    "    stages: [route]",
+    "    max-tasks: 2",
+    "    provider: runpod-pod",
+    '    gpu: "GPU B"',
+    "    model: qwen3-coder:30b",
+  ].join("\n");
+  const layer = parseSettings(settings);
+  assert.ok(layer.ok);
+  const counts = servedCounts([{}, {}, layer.value, {}], "route");
+  assert.ok(counts.ok);
+  const warmKey = counts.value.find((count) => count.profile === "warm")?.key;
+  // warm's pod serves another task's run, and has one free seat.
+  const pod = (until: Date) => ({
+    op: "set" as const,
+    path: "pools/o/pods/n-warm",
+    fields: {
+      status: "serving",
+      live: true,
+      pod: "p-warm",
+      key: warmKey ?? "",
+      capacity: 2,
+      createdAt: new Date(Date.now() - 600_000),
+      leases: [{ holder: "o/s#9", run: "5", kind: "run", until }],
+      seats: ["o/s#9"],
+    },
+  });
+  const pick = async (store: MemoryStore, shared = "") => {
+    const platform = new FakePlatform({ ".codeman/settings.yml": settings });
+    readyTasks(platform, 1);
+    const runtime = new FakeRuntime({ inputs: { workdir, settings: shared }, runId: "1" });
+    await select(fakeServices(platform, runtime, undefined, undefined, undefined, store));
+    return runtime;
+  };
+
+  const store = new MemoryStore();
+  await store.write([pod(new Date(Date.now() + 3_600_000))]);
+  const warm = await pick(store);
+  assert.deepEqual(pickedTasks(warm), [["1", "route", "warm"]]);
+  const logged = warm.logged("info");
+  assert.ok(
+    logged.includes(
+      "o/r#1 skipped profile `cold` at 1 task(s): profile `warm` has a warm pod with a free seat, which comes before a new pod (`warm-pods`).",
+    ),
+    logged.join("\n"),
+  );
+  assert.ok(
+    logged.includes(
+      "o/r#1 chose the warm pod p-warm of profile `warm` rather than creating one for profile `cold`.",
+    ),
+  );
+
+  // `warm-pods: in-order` keeps the profiles' order.
+  const inOrder = new MemoryStore();
+  await inOrder.write([pod(new Date(Date.now() + 3_600_000))]);
+  const ordered = await pick(inOrder, "warm-pods: in-order");
+  assert.deepEqual(pickedTasks(ordered), [["1", "route", "cold"]]);
+  const choice = JSON.parse(JSON.parse(ordered.outputs.tasks ?? "[]")[0]?.inference ?? "{}");
+  assert.equal(choice.warmPods, "in-order", "release-pod's hand-over follows it too");
+
+  // A pod whose leases all expired has no seat to give: a sweep ends it.
+  const expired = new MemoryStore();
+  await expired.write([pod(new Date(Date.now() - 60_000))]);
+  assert.deepEqual(pickedTasks(await pick(expired)), [["1", "route", "cold"]]);
 });
 
 test("profiles pick the tasks: a stage nothing serves blocks the task, which continue resumes", async () => {
@@ -2023,6 +2438,8 @@ test("profiles pick the tasks: runs without an agent need no model, and go first
   const selected = await selectStep(platform);
   assert.deepEqual(pickedTasks(selected), [
     ["1", "record", ""],
+    // After `settle`, its route node's start admits it, with a profile of its own.
+    ["1", "route", ""],
     ["2", "route", "mig"],
     ["3", "route", "mig"],
     ["4", "route", "mig"],
@@ -2033,4 +2450,1174 @@ test("profiles pick the tasks: runs without an agent need no model, and go first
   const run = platform.botComments(issue).at(-1) ?? "";
   assert.match(run, /### Codeman · Answers recorded/);
   assert.ok(!run.includes("Model:"), "a run without an agent and without a model shows none");
+});
+
+/** The default pipeline's files, with `change` applied to the pipeline. */
+function pipelineWith(change: (text: string) => string): Record<string, string> {
+  const files = pipelineFiles();
+  const path = `${GITHUB_LIKE_DIR}codeman-task.yml`;
+  return { ...files, [path]: change(files[path] ?? "") };
+}
+const GITHUB_LIKE_DIR = ".ci/workflows/";
+
+/** A pipeline without route: answered decisions, fixes and review's changes go to code. */
+const WITHOUT_ROUTE = (text: string) =>
+  text
+    .replace(
+      /\n {2}# Chooses which[\s\S]*?\n {2}# Records the documentation/,
+      "\n  # Records the documentation",
+    )
+    .replace(
+      /\n {2}# Records the documentation[\s\S]*?\n {2}# Implements the plan/,
+      "\n  # Implements the plan",
+    )
+    .replace("    needs: design\n", "    needs: plan\n")
+    .replace("      stage: code\n", "      stage: code\n      entry: decisions fix changes\n");
+
+test("a pipeline without a route sends answered decisions, and review's changes, to code", async () => {
+  const platform = new FakePlatform({
+    ...pipelineWith(WITHOUT_ROUTE),
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue } = await plannedTask(platform);
+
+  let runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "code"]);
+  assert.deepEqual(readTask(runtime).leg, ["code", "test", "review"]);
+  assert.equal(JSON.parse(runtime.outputs.tasks ?? "[]")[0]?.node, "code");
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:testing"]);
+
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "test"]);
+  agentResult({}, { status: "done", summary: "Tested." });
+  await applyStep(platform);
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "review"]);
+  agentResult({}, { status: "changes", summary: "Report.", reason: "Name the unit." });
+  await applyStep(platform);
+  // Back to the node whose entry lists `changes`, with review's notes.
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
+  assert.deepEqual(record(platform, issue)?.next, ["code", "test", "review"]);
+  assert.equal(record(platform, issue)?.trigger, "changes");
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "code"]);
+  assert.match(stagePrompt(readTask(runtime), 50, GITHUB), /## Notes from the review stage/);
+  // Each node's recorded outputs, for its result when it is idle.
+  const results = JSON.parse(runtime.outputs.tasks ?? "[]")[0]?.results ?? {};
+  assert.deepEqual(JSON.parse(results.test ?? "{}"), { report: "Tested." });
+});
+
+test("select refuses a pipeline it cannot run, on the log and the task's panel", async () => {
+  const platform = new FakePlatform({
+    ...pipelineWith((text) =>
+      text.replace(
+        /stage\.yml(@\S+\n {4}permissions: \*permissions\n {4}with:\n {6}task: \S+ \S+ \S+\n {6}stage: test)/,
+        "team.yml$1",
+      ),
+    ),
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  platform.maintainers.add("alice");
+  const issue = platform.openIssue("alice", "Add a limiter", "Limit requests.");
+  const runtime = new FakeRuntime({ inputs: { workdir } });
+  await assert.rejects(
+    select(fakeServices(platform, runtime)),
+    /cannot run this repository's pipeline: 1 problem/,
+  );
+  assert.match(
+    runtime.logged("error").join("\n"),
+    /\.ci\/workflows\/codeman-task\.yml, line \d+: `test` is a team: name it with `with\.team`, and its members with `with\.stages`/,
+  );
+  const panel = platform.botComments(issue).find((body) => isStatusComment(body)) ?? "";
+  assert.match(panel, /Codeman cannot run this repository's pipeline/);
+  assert.match(panel, /`test` is a team: name it with `with\.team`/);
+  assert.deepEqual(stateLabels(platform, issue), [], "nothing started");
+  // The panel is written once.
+  await assert.rejects(select(fakeServices(platform, new FakeRuntime({ inputs: { workdir } }))));
+  assert.equal(platform.botComments(issue).length, 1);
+});
+
+test("select checks the nodes' pin against the commit Codeman runs from, not the checkout", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  platform.maintainers.add("alice");
+  platform.openIssue("alice", "Add a limiter", "Limit requests.");
+  const other = "0123456789abcdef0123456789abcdef01234567";
+  const runtime = new FakeRuntime({ inputs: { workdir } });
+  await assert.rejects(
+    select({ ...fakeServices(platform, runtime), commit: other }),
+    /cannot run this repository's pipeline: 1 problem/,
+  );
+  assert.match(
+    runtime.logged("error").join("\n"),
+    new RegExp(`the nodes pin Codeman at ${FAKE_CODEMAN_COMMIT}, but select runs ${other}`),
+  );
+  const same = new FakeRuntime({ inputs: { workdir } });
+  await select({ ...fakeServices(platform, same), commit: FAKE_CODEMAN_COMMIT });
+  const [task] = JSON.parse(same.outputs.tasks ?? "") as Record<string, string>[];
+  assert.equal(task?.["codeman-commit"], FAKE_CODEMAN_COMMIT);
+});
+
+test("a pipeline in another repository is read at the commit codeman.yml pins", async () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const files = pipelineFiles();
+  const caller = (files[`${GITHUB_LIKE_DIR}codeman.yml`] ?? "").replace(
+    `uses: ./${GITHUB_LIKE_DIR}codeman-task.yml`,
+    `uses: organization-a/repository-a/${GITHUB_LIKE_DIR}pipeline.yml@${sha}`,
+  );
+  const platform = new FakePlatform({
+    [`${GITHUB_LIKE_DIR}codeman.yml`]: caller,
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  platform.maintainers.add("alice");
+  platform.openIssue("alice", "Add a limiter", "Limit requests.");
+  await assert.rejects(selectStep(platform), /cannot run this repository's pipeline/);
+  platform.publicFiles.set(
+    `organization-a/repository-a@${sha}:${GITHUB_LIKE_DIR}pipeline.yml`,
+    WITHOUT_ROUTE(files[`${GITHUB_LIKE_DIR}codeman-task.yml`] ?? ""),
+  );
+  const runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.action, "plan");
+  assert.deepEqual(readTask(runtime).flow.entries.decisions, "code");
+});
+
+test("a record from before the pipeline waits for a replan, which starts a new one", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  const panel = platform.comments.get(issue)?.find((comment) => isStatusComment(comment.body));
+  const before = record(platform, issue);
+  assert.ok(panel && before);
+  const older = gzipSync(
+    JSON.stringify({ version: 2, record: { ...before, stage: "code" } }),
+  ).toString("base64url");
+  panel.body = panel.body.replace(
+    /<!-- codeman:status [A-Za-z0-9_-]* -->/,
+    `<!-- codeman:status ${older} -->`,
+  );
+  await platform.setState(issue, [], "coding");
+
+  let runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.action, "none");
+  assert.match(
+    runtime.logged("warning").join("\n"),
+    /its record is from an older version of Codeman/,
+  );
+  assert.match(panel.body, /This task's record is from an older version of Codeman/);
+  assert.ok(panel.body.includes(older), "the older record's block is kept");
+
+  platform.say(issue, "alice", "/codeman replan Start over.");
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["plan", "plan"]);
+  assert.deepEqual(readTask(runtime).replan, ["Start over."]);
+  assert.equal(readTask(runtime).record, null);
+});
+
+/** A run of several nodes: select, then each node's start, its agent's result, apply and release. */
+class Leg {
+  readonly store: MemoryStore;
+  readonly runId: string;
+  readonly platform: FakePlatform;
+  entry = "";
+
+  /** A run of `runId`; `store` is an earlier run's, for a run that follows it. */
+  constructor(platform: FakePlatform, runId: string, store = new MemoryStore()) {
+    this.platform = platform;
+    this.runId = runId;
+    this.store = store;
+  }
+
+  async select(): Promise<FakeRuntime> {
+    const runtime = new FakeRuntime({ inputs: { workdir }, runId: this.runId });
+    await select(fakeServices(this.platform, runtime, undefined, undefined, undefined, this.store));
+    this.entry = JSON.stringify(JSON.parse(runtime.outputs.tasks ?? "[]")[0] ?? {});
+    return runtime;
+  }
+
+  /** A node's start, with its `when` as GitHub gives it: `true` by default. */
+  async start(stage: string, when = "true"): Promise<FakeRuntime> {
+    const runtime = new FakeRuntime({
+      inputs: { workdir, task: "1", stage, "task-entry": this.entry, when },
+      runId: this.runId,
+    });
+    await start(fakeServices(this.platform, runtime, undefined, undefined, undefined, this.store));
+    return runtime;
+  }
+
+  /** A node that works: its agent's result, then apply and release-pod; release's outputs. */
+  async work(
+    stage: string,
+    files: Record<string, string | null>,
+    output: unknown,
+    run?: Parameters<typeof agentResult>[2],
+  ) {
+    const started = await this.start(stage);
+    assert.equal(started.outputs.works, "true", `${stage} works`);
+    agentResult(files, output, run);
+    // The node's own context, which its start wrote.
+    const applied = new FakeRuntime({
+      inputs: {
+        workdir,
+        task: "1",
+        "key-job-result": "success",
+        "key-status": "opened",
+        "agent-job-result": "success",
+        "run-cost": "0.0100",
+      },
+      runId: this.runId,
+    });
+    await apply(fakeServices(this.platform, applied, undefined, undefined, undefined, this.store));
+    const released = new FakeRuntime({
+      inputs: {
+        task: "1",
+        stage,
+        next: applied.outputs.next ?? "",
+        continues: applied.outputs.continues ?? "",
+      },
+      runId: this.runId,
+    });
+    await release(
+      fakeServices(this.platform, released, undefined, undefined, undefined, this.store),
+    );
+    return { started, applied, released };
+  }
+
+  async idle(stage: string): Promise<void> {
+    assert.equal((await this.start(stage)).outputs.works, "false", `${stage} is idle`);
+  }
+
+  /**
+   * A check node: its start, its check with `inputs`, and its stop when it waits, as check.yml
+   * runs them; the check's outputs, `idle` when it did not work.
+   */
+  async check(
+    kind: string,
+    inputs: Record<string, string> = {},
+    ci: FakeCi = new FakeCi(),
+  ): Promise<{ status: string; result: Record<string, unknown>; stopped?: FakeRuntime }> {
+    const services = (runtime: FakeRuntime) =>
+      fakeServices(this.platform, runtime, ci, undefined, undefined, this.store);
+    const started = new FakeRuntime({
+      inputs: { workdir, task: "1", check: kind, when: inputs.when ?? "true" },
+      runId: this.runId,
+    });
+    await checkStart(services(started));
+    if (started.outputs.works !== "true") return { status: "idle", result: {} };
+    const checked = new FakeRuntime({
+      inputs: {
+        workdir,
+        task: "1",
+        check: kind,
+        branch: started.outputs.branch ?? "",
+        head: started.outputs.head ?? "",
+        "default-head": started.outputs["default-head"] ?? "",
+        "poll-ms": "1",
+        "wait-minutes": "0",
+        ...inputs,
+      },
+      runId: this.runId,
+      // No checkout: git lists no paths.
+      workspace: workdir,
+    });
+    await check(services(checked));
+    const status = checked.outputs.status ?? "";
+    const result = JSON.parse(checked.outputs.result ?? "{}") as Record<string, unknown>;
+    if (status !== "waiting") return { status, result };
+    const stopped = new FakeRuntime({ inputs: { task: "1" }, runId: this.runId });
+    await checkStop(services(stopped));
+    return { status, result, stopped };
+  }
+}
+
+test("several stages per run: route, code and review go one after another in one run", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue, branch } = await plannedTask(platform);
+  const leg = new Leg(platform, "30");
+  await leg.select();
+  await leg.idle("plan");
+
+  const route = await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  assert.equal(route.released.outputs["goes-on"], "true", "the leg goes on at code");
+  assert.equal(route.released.outputs.wanted, "false");
+  await leg.idle("web");
+  await leg.idle("design");
+
+  // Code is admitted on demand, and reads the task as the route left it.
+  const code = await leg.work(
+    "code",
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  assert.match(
+    code.started.logged("info").join("\n"),
+    /#1's code node is admitted, with model a\/b\./,
+  );
+  assert.equal(code.started.outputs["ledger-run"], "30-1-code-1");
+  assert.ok(code.started.outputs["base-sha"]);
+  assert.equal(readTask(new FakeRuntime({ inputs: { workdir, task: "1" } })).stage, "code");
+  assert.equal(code.released.outputs["goes-on"], "true");
+  await leg.idle("test");
+
+  // Review has the last word: the task is done, and its release ends the claim.
+  const review = await leg.work("review", {}, { status: "done", summary: "Looks right." });
+  assert.equal(review.released.outputs["goes-on"], "false");
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+  assert.equal(platform.file(branch, "src/limit.ts"), "export const limit = 10;\n");
+  assert.deepEqual(await claimsOf(leg.store, "o/r", new Date()), []);
+  // Each node's agent run is its own run in the ledger.
+  const runs = await leg.store.query("organizations/o/runs");
+  assert.deepEqual(runs.map((run) => run.fields.stage).sort(), ["code", "review", "route"]);
+});
+
+test("a due node whose `when` is false is skipped: the next node of its leg works", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  const leg = new Leg(platform, "31");
+  await leg.select();
+  await leg.idle("plan");
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Test, code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "test", brief: "Test it." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  await leg.idle("web");
+  // Idle when not due, whatever its `when`.
+  assert.equal((await leg.start("design", "false")).outputs.works, "false");
+  const skipped = await leg.start("code", "false");
+  assert.equal(skipped.outputs.works, "false");
+  assert.match(
+    skipped.logged("info").join("\n"),
+    /#1's code node is skipped: its `when` is false\. Its test node is due next\./,
+  );
+  // Test is admitted on demand, and its leg follows the route's choice past the skipped node.
+  const test = await leg.work(
+    "test",
+    { "test/limit.test.ts": "// limit\n" },
+    { status: "done", summary: "Tested.", commitMessage: "Test the limiter" },
+  );
+  assert.equal(test.applied.outputs.next, "review");
+  // Review, skipped at the end of its leg, ends the claim: the next run finds it due again.
+  const last = await leg.start("review", "");
+  assert.match(last.logged("info").join("\n"), /no node of its leg is due after it/);
+  assert.deepEqual(await claimsOf(leg.store, "o/r", new Date()), []);
+  assert.deepEqual(record(platform, issue)?.next, ["review"]);
+});
+
+test("a ci check waits for the pull request's checks, then a later run passes it", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  const ci = new FakeCi();
+  const leg = new Leg(platform, "32");
+  await leg.select();
+  await leg.idle("plan");
+  // No pull request yet before the route: the check passes.
+  const early = await leg.check("ci", {}, ci);
+  assert.deepEqual([early.status, early.result.pullRequest], ["passed", false]);
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  await leg.idle("web");
+  await leg.idle("design");
+  await leg.work(
+    "code",
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  const record0 = record(platform, issue);
+  const head = platform.branches.get(record0?.branch ?? "") ?? "";
+  ci.checks.set(head, [
+    { name: "build", state: "passed" },
+    { name: "test", state: "pending" },
+  ]);
+  const waiting = await leg.check("ci", {}, ci);
+  assert.equal(waiting.status, "waiting");
+  assert.deepEqual(waiting.result.pending, ["test"]);
+  assert.equal(waiting.stopped?.outputs.chain, "false", "no run starts to poll the checks");
+  // The leg stopped: review is idle, and the claim is gone.
+  await leg.idle("test");
+  await leg.idle("review");
+  assert.deepEqual(await claimsOf(leg.store, "o/r", new Date()), []);
+  assert.deepEqual(record(platform, issue)?.next, ["review"]);
+
+  // A later run resumes the task at review; the check runs again, and passes.
+  ci.checks.set(head, [
+    { name: "build", state: "passed" },
+    { name: "test", state: "passed" },
+  ]);
+  const next = new Leg(platform, "33", leg.store);
+  await next.select();
+  assert.equal((await next.check("ci", {}, ci)).status, "passed");
+  const review = await next.work("review", {}, { status: "done", summary: "Looks right." });
+  assert.equal(review.released.outputs["goes-on"], "false");
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+});
+
+test("the run comment shows an after hook that failed once and passed after the fix pass", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  const leg = new Leg(platform, "34");
+  await leg.select();
+  await leg.idle("plan");
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  await leg.idle("web");
+  await leg.idle("design");
+  const hook = { phase: "after" as const, command: "npm test @alice", timedOut: false };
+  await leg.work(
+    "code",
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+    {
+      timedOut: false,
+      hooks: [
+        { ...hook, exitCode: 1, durationMs: 4000, output: "1 failing\n```\n<img src=x>\n" },
+        { ...hook, exitCode: 0, durationMs: 3000, output: "ok\n" },
+      ],
+    },
+  );
+  const comments = platform.comments.get(issue) ?? [];
+  const run = comments.findLast((comment) => comment.body.includes("Repository commands"))?.body;
+  assert.ok(run, "the code run's comment lists the hooks");
+  assert.match(run, /- After the agent, failed with exit code 1 in 4 s: npm test @\u200balice/);
+  assert.match(run, /- After the agent, passed in 3 s: npm test/);
+  assert.match(run, / {2}````text\n {2}1 failing\n {2}```\n {2}<img src=x>\n {2}````/);
+});
+
+/** The default pipeline with its merge check and resolve-conflicts node uncommented. */
+const WITH_MERGE_CHECK = (text: string) =>
+  text
+    .replace(/\n {2}# merge-check:[\s\S]*?\n {2}# {3}secrets: \*codeman\n/, (block) =>
+      block.replace(/\n {2}# ((?:merge-check|resolve-conflicts):| {2})/g, "\n  $1"),
+    )
+    .replace("  web:\n    needs: route\n", "  web:\n    needs: resolve-conflicts\n");
+
+test("a merge check that finds conflicts sends the task to resolve-conflicts, which commits a merge", async () => {
+  const platform = new FakePlatform({
+    ...pipelineWith(WITH_MERGE_CHECK),
+    ".codeman/settings.yml": "model: a/b\n",
+    "src/limit.ts": "export const limit = 1;\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  const leg = new Leg(platform, "35");
+  const selected = await leg.select();
+  assert.equal(selected.outputs.action, "route", selected.logged("error").join("\n"));
+  await leg.idle("plan");
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Raise the limit." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  // Meanwhile the default branch moved, and the pull request conflicts with it.
+  const main = await platform.commit({
+    branch: "main",
+    baseSha: platform.branches.get("main") ?? "",
+    createBranch: false,
+    changes: [
+      { path: "src/limit.ts", content: Buffer.from("export const limit = 5;\n") },
+      { path: "README.md", content: Buffer.from("# Limits\n") },
+    ],
+    message: "Raise the limit on main",
+  });
+  const pullRequest = await platform.openChangeRequest({
+    head: branch,
+    base: "main",
+    title: "Raise the limit",
+    body: "",
+    draft: true,
+  });
+  platform.mergeability.set(pullRequest, false);
+  const found = await leg.check("merge");
+  assert.equal(found.status, "failed");
+  assert.deepEqual([found.result.conflicts, found.result.source], [true, "pull-request"]);
+
+  // resolve-conflicts works, as its `when` holds: the agent job's manifest records the merge.
+  const head = platform.branches.get(branch) ?? "";
+  const merge = {
+    base: head,
+    parent: main,
+    conflicts: ["src/limit.ts"],
+    merged: ["src/limit.ts", "README.md"],
+    fromDefault: ["README.md"],
+    markers: [],
+  };
+  const resolved = await leg.work(
+    "resolve-conflicts",
+    { "src/limit.ts": "export const limit = 10;\n", "README.md": "# Limits\n" },
+    { status: "done", summary: "Kept the task's limit.", commitMessage: "Merge main" },
+    { timedOut: false, merge },
+  );
+  assert.equal(resolved.released.outputs["goes-on"], "true");
+  const merged = platform.commits.get(platform.branches.get(branch) ?? "");
+  assert.deepEqual([merged?.parent, merged?.mergeParent], [head, main]);
+  assert.equal(platform.file(branch, "README.md"), "# Limits\n");
+  assert.equal(await platform.contains(branch, main), true);
+  await leg.idle("web");
+  await leg.idle("design");
+  assert.equal((await leg.start("code")).outputs.works, "true", "code is due next");
+  assert.ok(issue);
+});
+
+test("a merge that keeps conflict markers, or whose parent is not the default branch's, is refused", async () => {
+  const io = { repo: new FakePlatform(), conventions: FAKE_CONVENTIONS };
+  const base = io.repo.branches.get("main") ?? "";
+  const manifest: Manifest = {
+    version: 1,
+    harness: "test",
+    exitCode: 0,
+    timedOut: false,
+    changes: [{ path: "a.txt", status: "modified", type: "file", mode: "100644" }],
+    merge: {
+      base,
+      parent: base,
+      conflicts: ["a.txt"],
+      merged: ["a.txt"],
+      fromDefault: [],
+      markers: ["a.txt"],
+    },
+  };
+  const policy = stagePolicy(
+    {
+      ignore: null,
+      planPath: "docs/plans/x.md",
+      settings: { "max-files": 100, "max-file-bytes": 1e6 },
+    },
+    "resolve-conflicts",
+    FAKE_CONVENTIONS.workflows,
+  );
+  const task = { baseSha: base, defaultBranch: "main" };
+  const merge = manifest.merge;
+  assert.ok(merge);
+  const markers = await checkMerge(io, task, manifest, policy);
+  assert.match(!markers.ok ? markers.error : "", /Conflict markers remain in `a\.txt`/);
+  const stranger = await checkMerge(
+    io,
+    task,
+    { ...manifest, merge: { ...merge, markers: [], parent: "f".repeat(40) } },
+    policy,
+  );
+  assert.match(!stranger.ok ? stranger.error : "", /is not a commit of the default branch/);
+  const workflow = await checkMerge(
+    io,
+    task,
+    {
+      ...manifest,
+      changes: [
+        {
+          path: `${FAKE_CONVENTIONS.workflows.dir}ci.yml`,
+          status: "added",
+          type: "file",
+          mode: "100644",
+        },
+      ],
+      merge: { ...merge, markers: [] },
+    },
+    policy,
+  );
+  assert.match(
+    !workflow.ok ? workflow.error : "",
+    /needs a permission Codeman's apply job does not hold/,
+  );
+  const ok = await checkMerge(io, task, { ...manifest, merge: { ...merge, markers: [] } }, policy);
+  assert.ok(ok.ok);
+});
+
+test("a leg stops before a node whose profile has no free seat, and the next run resumes there", async () => {
+  const settings = [
+    "profiles:",
+    "  - name: coder",
+    "    stages: [code]",
+    "    max-tasks: 1",
+    "    model: c/d",
+    "    concurrency: 1",
+    "  - name: others",
+    "    stages: [plan, route, web, design, test, review]",
+    "    model: a/b",
+  ].join("\n");
+  const platform = new FakePlatform({ ".codeman/settings.yml": `${settings}\n` });
+  await plannedTask(platform);
+  const leg = new Leg(platform, "40");
+  await leg.select();
+  // Another task holds coder's one instance: an open run of its key in the ledger.
+  const layer = parseSettings(settings);
+  assert.ok(layer.ok);
+  const served = servedCounts([layer.value], "code");
+  assert.ok(served.ok);
+  const key = served.value.find((count) => count.profile === "coder")?.key ?? "";
+  const later = new Date(Date.now() + 3_600_000);
+  await leg.store.write([
+    {
+      op: "set",
+      path: "organizations/o/runs/39-1-9",
+      fields: {
+        repository: "o/r",
+        task: 9,
+        workflowRun: "39",
+        attempt: 1,
+        month: new Date().toISOString().slice(0, 7),
+        status: "open",
+        pickedAt: new Date(),
+        reservedAt: new Date(),
+        expiresAt: later,
+        limit: 1,
+        stage: "code",
+        model: "c/d",
+        provider: "openrouter",
+        profile: "coder",
+        key,
+      },
+    },
+  ]);
+  await leg.work(
+    "route",
+    {},
+    {
+      status: "done",
+      summary: "Code, then review.",
+      route: [
+        { stage: "code", brief: "Add the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "test"].map((stage) => ({ stage, reason: "Not needed." })),
+    },
+  );
+  await leg.idle("web");
+  await leg.idle("design");
+  // Code's admission finds coder busy, and nothing else serves code: the leg stops.
+  const code = await leg.start("code");
+  assert.equal(code.outputs.works, "false");
+  assert.equal(code.outputs.chain, "true", "its start starts the next run");
+  const lines = code.logged("info").join("\n");
+  assert.match(
+    lines,
+    /#1's code node skipped profile `coder` at 1 task\(s\): its 1 instance\(s\) are busy \(`concurrency`\)\./,
+  );
+  assert.match(
+    lines,
+    /#1's leg stops before its code node, which no seat admits now; the next run resumes it there\./,
+  );
+  assert.deepEqual(await claimsOf(leg.store, "o/r", new Date()), []);
+  await leg.idle("test");
+  await leg.idle("review");
+  // The next run resumes the task at code, and makes it wait in view while coder is busy.
+  const next = new FakeRuntime({ inputs: { workdir }, runId: "41" });
+  await select(fakeServices(platform, next, undefined, undefined, undefined, leg.store));
+  assert.equal(next.outputs.action, "none");
+  assert.ok(
+    next
+      .logged("info")
+      .some((line) => /waits for a seat; the 1 instance\(s\) of profile `coder`/.test(line)),
+  );
+});
+
+test("answers that leave no decision pending go on to the route in the same run", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  platform.maintainers.add("alice");
+  const issue = platform.openIssue("alice", "Add a limiter", "Limit requests.");
+  const { planPath } = readTask(await selectStep(platform));
+  agentResult(
+    { [planPath]: "# Plan\n" },
+    {
+      summary: "Adds a limiter.",
+      decisions: [
+        {
+          id: 1,
+          title: "Storage",
+          question: "Where do counters live?",
+          options: [
+            { key: "a", label: "Memory" },
+            { key: "b", label: "Redis" },
+          ],
+          recommendation: "a",
+        },
+      ],
+    },
+  );
+  await applyStep(platform);
+  platform.say(issue, "alice", "/codeman decide 1 b");
+
+  const leg = new Leg(platform, "50");
+  const selected = await leg.select();
+  const [settle] = JSON.parse(selected.outputs.settle ?? "[]") as Record<string, string>[];
+  assert.deepEqual([settle?.action, settle?.node], ["record", "route"]);
+  // settle: apply records the answer, and release-pod keeps the claim for the route.
+  const recorded = new FakeRuntime({
+    inputs: { workdir, task: "1", "key-job-result": "skipped", "agent-job-result": "skipped" },
+    runId: "50",
+  });
+  await apply(fakeServices(platform, recorded, undefined, undefined, undefined, leg.store));
+  const released = new FakeRuntime({
+    inputs: {
+      task: "1",
+      continues: recorded.outputs.continues ?? "",
+      expected: settle?.node ?? "",
+    },
+    runId: "50",
+  });
+  await release(fakeServices(platform, released, undefined, undefined, undefined, leg.store));
+  assert.equal(released.outputs["goes-on"], "true");
+  // The route node is admitted, reads the record settle wrote, and sets its label.
+  const route = await leg.start("route");
+  assert.equal(route.outputs.works, "true");
+  const context = readTask(new FakeRuntime({ inputs: { workdir, task: "1" } }));
+  assert.equal(context.action, "route");
+  assert.deepEqual(context.route, { trigger: "decisions", fallback: "design" });
+  assert.equal(context.record?.decisions[0]?.answer?.option, "b");
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
+  // The state it came from is settle's: a key the month refuses sends it back there, to wait.
+  assert.equal(context.fromState, "ready");
+  const refused = new FakeRuntime({
+    inputs: {
+      workdir,
+      task: "1",
+      "key-job-result": "success",
+      "key-status": "over-budget",
+      "agent-job-result": "skipped",
+    },
+    runId: "50",
+  });
+  await apply(fakeServices(platform, refused, undefined, undefined, undefined, leg.store));
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:ready"]);
+});
+
+/** A node of the repository's own stage, after `needs`, as the default pipeline writes nodes. */
+function customNode(stage: string, needs: string, more = ""): string {
+  return [
+    `  ${stage}:`,
+    `    needs: ${needs}`,
+    "    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<sha>",
+    "    permissions: *permissions",
+    "    with:",
+    `      task: \${{ inputs.task }}`,
+    `      stage: ${stage}${more}`,
+    "    secrets: *codeman",
+    "",
+  ].join("\n");
+}
+
+/** The default pipeline with `node` added at its end, pinned as the others are. */
+function withNode(node: string, change: (text: string) => string = (text) => text) {
+  return pipelineWith((text) => {
+    const sha = /stage\.yml@([0-9a-f]+)/.exec(text)?.[1] ?? "";
+    return `${change(text).trimEnd()}\n\n${node.replace("<sha>", sha)}`;
+  });
+}
+
+const SHOWCASE_STAGE = `---
+changes:
+  - docs/preview/**
+outputs:
+  summary:
+    type: string
+    max: 200
+    required: true
+    description: One line on what the showcase shows.
+---
+Render a showcase of the documentation into \`docs/preview/\`, from \`{{default-branch}}\`.
+`;
+
+test("a stage of the repository's own after review: its own label, changes and declared output", async () => {
+  const platform = new FakePlatform({
+    ...withNode(customNode("showcase", "review")),
+    ".codeman/stages/showcase.md": SHOWCASE_STAGE,
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  let runtime = await selectStep(platform);
+  assert.match(
+    runtime.logged("info").join("\n"),
+    /The showcase stage's instructions: the repository's `\.codeman\/stages\/showcase\.md` \(blob [0-9a-f]{7}\)\./,
+  );
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+
+  // Review passes: its report goes on the pull request, which stays a draft for showcase.
+  runtime = await selectStep(platform);
+  assert.deepEqual(readTask(runtime).leg, ["review", "showcase"]);
+  agentResult({}, { status: "done", summary: "Looks right." });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:showcase"]);
+  assert.equal(platform.changeRequests.get(1001)?.draft, true);
+  assert.equal(platform.changeRequestComments.get(1001)?.length, 1, "review's report");
+
+  // The showcase works from its own instructions, in the frame Codeman adds.
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "showcase"]);
+  const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
+  assert.match(prompt, /# Codeman task: showcase stage of issue #1/);
+  assert.match(
+    prompt,
+    /Render a showcase of the documentation into `docs\/preview\/`, from `main`\./,
+  );
+  assert.match(prompt, /Change only the paths that match `docs\/preview\/\*\*`/);
+  assert.match(prompt, /"outputs": \{\n {4}"summary": "Text of up to 200 characters\."/);
+  assert.match(prompt, /- `summary`: a text of up to 200 characters, required\. One line on what/);
+  assert.match(prompt, /`status` is one of `done`, `skipped`, `partial`, `blocked`\./);
+  assert.match(
+    platform.botComments(issue).find(isStatusComment) ?? "",
+    /Instructions: the repository's/,
+  );
+
+  // A missing declared output is refused; then its changes outside docs/preview/ are dropped.
+  agentResult(
+    { "docs/preview/index.html": "<p>ok</p>\n" },
+    { status: "done", summary: "Rendered." },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
+  assert.match(platform.botComments(issue).at(-1) ?? "", /outputs must hold summary/);
+  platform.say(issue, "alice", "/codeman continue");
+  runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.stage, "showcase");
+  agentResult(
+    { "docs/preview/index.html": "<p>ok</p>\n", "src/limit.ts": "export const limit = 1;\n" },
+    {
+      status: "done",
+      summary: "Rendered the showcase.",
+      commitMessage: "Render the showcase",
+      outputs: { summary: "Two pages." },
+    },
+  );
+  const applied = await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+  assert.equal(platform.file(branch, "docs/preview/index.html"), "<p>ok</p>\n");
+  assert.equal(platform.file(branch, "src/limit.ts"), "export const limit = 10;\n");
+  assert.equal(platform.changeRequests.get(1001)?.draft, false, "ready once showcase ends");
+  assert.equal(platform.changeRequestComments.get(1001)?.length, 1, "review's report, once");
+  const run = platform.botComments(issue).at(-1) ?? "";
+  assert.match(run, /### Codeman · Showcase stage: done/);
+  assert.match(
+    run,
+    /Dropped the change to src\/limit\.ts: the showcase stage's instructions do not allow it\./,
+  );
+  assert.match(
+    run,
+    /Instructions: the repository's `?\.codeman\/stages\/showcase\.md`? \([0-9a-f]{7}\)\./,
+  );
+  assert.deepEqual(JSON.parse(applied.outputs.result ?? "{}"), {
+    report: "Rendered the showcase.",
+    summary: "Two pages.",
+  });
+  assert.equal(record(platform, issue)?.nodes?.showcase?.outputs?.summary, "Two pages.");
+});
+
+test("Codeman's preview after review: its task's folder, its size limit, and its media in the issue", async () => {
+  const platform = new FakePlatform({
+    ...withNode(customNode("preview", "review")),
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  let runtime = await selectStep(platform);
+  assert.match(
+    runtime.logged("info").join("\n"),
+    /The preview stage's instructions: Codeman's built-in `stages\/preview\.md`/,
+  );
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  await selectStep(platform);
+  agentResult({}, { status: "done", summary: "Looks right." });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:preview"]);
+  assert.equal(platform.changeRequests.get(1001)?.draft, true);
+
+  // Its instructions name the task's folder, and the frame its paths and its size limit.
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "preview"]);
+  const task = readTask(runtime);
+  const folder = `docs/preview/${basename(task.planPath, ".md")}`;
+  const prompt = stagePrompt(task, 50, GITHUB);
+  assert.match(prompt, /# Codeman task: preview stage of issue #1/);
+  assert.ok(prompt.includes(`Write everything in \`${folder}/\``), "the folder, filled in");
+  assert.ok(prompt.includes(`(\`docs/preview/**\`) and (\`/${folder}/**\`)`));
+  assert.match(prompt, /may hold at most 4194304 bytes together, besides the plan/);
+  assert.match(prompt, /`status` is one of `done`, `partial`, `blocked`\./);
+
+  // Over its `max-bytes`, nothing is committed and the task is blocked.
+  const large = "x".repeat(900_000);
+  agentResult(
+    Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`${folder}/frame-${n}.webp`, large])),
+    { status: "done", summary: "Five frames.", commitMessage: "Present the limiter" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
+  assert.match(
+    platform.botComments(issue).at(-1) ?? "",
+    /hold 4500000 bytes together; the preview stage commits at most 4194304 per run \(`max-bytes`\)/,
+  );
+  assert.equal(platform.file(branch, `${folder}/frame-1.webp`), undefined);
+
+  // Within it, the files of its folder are committed, and the report shows them from the commit.
+  platform.say(issue, "alice", "/codeman continue");
+  runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.stage, "preview");
+  agentResult(
+    {
+      [`${folder}/README.md`]: "# The limiter\n",
+      [`${folder}/after.webp`]: "webp",
+      [`${folder}/flow.mp4`]: "mp4!",
+      "docs/preview/another-task/after.webp": "webp",
+    },
+    {
+      status: "done",
+      summary: [
+        "The limiter refuses the 11th request.",
+        "",
+        "![The limiter <b>at work</b>](after.webp)",
+        "",
+        "[The flow](flow.mp4), [the presentation](./README.md), ![gone](gone.webp), ![up](../another-task/after.webp) and [a site](https://example.com/a.webp).",
+      ].join("\n"),
+      commitMessage: "Present the limiter",
+    },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+  assert.equal(platform.changeRequests.get(1001)?.draft, false, "ready once preview ends");
+  assert.equal(platform.file(branch, `${folder}/after.webp`), "webp");
+  assert.equal(platform.file(branch, "docs/preview/another-task/after.webp"), undefined);
+  const head = platform.branches.get(branch) ?? "";
+  const raw = (path: string) => `https://forge.test/o/r/raw/${head}/${folder}/${path}`;
+  const page = (path: string) => `https://forge.test/o/r/files/${head}/${folder}/${path}`;
+  const run = platform.botComments(issue).at(-1) ?? "";
+  assert.match(run, /### Codeman · Preview stage: done/);
+  assert.ok(run.includes(`![The limiter \\<b\\>at work\\</b\\>](${raw("after.webp")})`), run);
+  assert.ok(run.includes(`[The flow](${page("flow.mp4")}) (4 B)`));
+  assert.ok(run.includes(`[the presentation](${page("README.md")}) (14 B)`));
+  // Files the folder does not hold, paths out of it and other links stay text.
+  assert.ok(run.includes("gone (gone.webp)"));
+  assert.ok(run.includes("up (../another-task/after.webp)"));
+  assert.ok(run.includes("a site (https://example.com/a.webp)"));
+  assert.match(
+    run,
+    /Dropped the change to docs\/preview\/another-task\/after\.webp: the preview stage's instructions do not allow it\./,
+  );
+});
+
+test("Codeman's docs before review: it commits documentation only, and review reads its report", async () => {
+  const platform = new FakePlatform({
+    ...withNode(customNode("docs", "test"), (text) =>
+      text.replace("  review:\n    needs: test\n", "  review:\n    needs: docs\n"),
+    ),
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  let runtime = await selectStep(platform);
+  assert.match(
+    runtime.logged("info").join("\n"),
+    /The docs stage's instructions: Codeman's built-in `stages\/docs\.md`/,
+  );
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:docs"]);
+
+  // Unrouted, it works although the route chose only code and review.
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "docs"]);
+  const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
+  assert.match(prompt, /# Codeman task: docs stage of issue #1/);
+  assert.match(prompt, /Your stage is \*\*docs\*\*: keep the documentation true/);
+  assert.match(prompt, /`git diff origin\/main\.\.\.HEAD`/);
+  assert.match(prompt, /`status` is one of `done`, `skipped`, `partial`, `blocked`\./);
+
+  // Its documentation is committed; code, other plans and previews are dropped.
+  agentResult(
+    {
+      "docs/limits.md": "# Limits\n\nTen requests a minute.\n",
+      "README.md": "# Limiter\n",
+      "src/limit.ts": "export const limit = 1;\n",
+      "docs/plans/2026-01-01-other.md": "# Other\n",
+      "docs/preview/other/README.md": "# Other\n",
+    },
+    {
+      status: "done",
+      summary:
+        "Documented the limit.\n\n**For review**\n\n- `src/limit.ts:1`: the plan says 10 a minute.",
+      commitMessage: "Document the limiter",
+    },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+  assert.equal(platform.file(branch, "docs/limits.md"), "# Limits\n\nTen requests a minute.\n");
+  assert.equal(platform.file(branch, "README.md"), "# Limiter\n");
+  assert.equal(platform.file(branch, "src/limit.ts"), "export const limit = 10;\n");
+  assert.equal(platform.file(branch, "docs/plans/2026-01-01-other.md"), undefined);
+  assert.equal(platform.file(branch, "docs/preview/other/README.md"), undefined);
+  const run = platform.botComments(issue).at(-1) ?? "";
+  assert.match(run, /### Codeman · Docs stage: done/);
+  for (const path of [
+    "src/limit.ts",
+    "docs/plans/2026-01-01-other.md",
+    "docs/preview/other/README.md",
+  ]) {
+    assert.ok(
+      run.includes(`Dropped the change to ${path}: the docs stage's instructions do not allow it.`),
+      path,
+    );
+  }
+
+  // Review reads what the docs stage left for it.
+  runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.stage, "review");
+  assert.match(
+    stagePrompt(readTask(runtime), 50, GITHUB),
+    /## Notes from the docs stage[\s\S]*`src\/limit\.ts:1`: the plan says 10 a minute\./,
+  );
+});
+
+test("a routed stage of the repository's own is one the route chooses among", async () => {
+  const audit =
+    "---\nrouted: true\ndescription: a security audit of the change.\nchanges: none\n---\nAudit the change.\n";
+  const platform = new FakePlatform({
+    ...withNode(customNode("audit", "test"), (text) =>
+      text.replace("    needs: test\n", "    needs: audit\n"),
+    ),
+    ".codeman/stages/audit.md": audit,
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue } = await plannedTask(platform);
+  let runtime = await selectStep(platform);
+  const task = readTask(runtime);
+  assert.deepEqual(task.leg, ["route", "web", "design", "code", "test", "audit", "review"]);
+  assert.match(routePrompt(task, GITHUB), /- \*\*audit\*\*: a security audit of the change\./);
+  agentResult(
+    {},
+    {
+      summary: "Audit, then review.",
+      route: [
+        { stage: "audit", brief: "Look at the limiter." },
+        { stage: "review", brief: "Check it." },
+      ],
+      skipped: ["web", "design", "code", "test"].map((stage) => ({ stage, reason: "Done." })),
+    },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:audit"]);
+  assert.deepEqual(record(platform, issue)?.next, ["audit", "review"]);
+
+  // A stage that changes nothing keeps its partial summary as its next run's notes.
+  runtime = await selectStep(platform);
+  assert.equal(runtime.outputs.stage, "audit");
+  const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
+  assert.match(prompt, /You change nothing: every file change you make is discarded\./);
+  assert.match(prompt, /<<<BRIEF [0-9a-f]{12}\nLook at the limiter\./);
+  agentResult({ "src/x.ts": "x\n" }, { status: "partial", summary: "Checked the input." });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:audit"]);
+  assert.equal(platform.file(record(platform, issue)?.branch ?? "", "src/x.ts"), undefined);
+  assert.equal(handoffOf(record(platform, issue))?.text, "Checked the input.");
+  agentResult({}, { status: "done", summary: "No finding." });
+  await selectStep(platform);
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+});
+
+test("a repository extends a built-in, narrows it with a node's changes, and an invalid file is refused", async () => {
+  const code = "---\nextends: codeman/code\n---\nAlso run `make lint`.\n";
+  const narrowed = (text: string) =>
+    text.replace("      stage: code\n", "      stage: code\n      changes: src/**\n");
+  const platform = new FakePlatform({
+    ...pipelineWith(narrowed),
+    ".codeman/stages/code.md": code,
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  const runtime = await selectStep(platform);
+  const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
+  assert.match(
+    prompt,
+    /Your stage is \*\*code\*\*: implement the plan[\s\S]*\n\nAlso run `make lint`\./,
+  );
+  assert.match(prompt, /Change only the paths that match `src\/\*\*`/);
+  assert.match(
+    runtime.logged("info").join("\n"),
+    /The code stage's instructions: the repository's `\.codeman\/stages\/code\.md` \(blob [0-9a-f]{7}\), extending Codeman's `stages\/code\.md` \(blob [0-9a-f]{7}\)\./,
+  );
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n", "README.md": "# Limiter\n" },
+    { status: "done", summary: "Added it.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  assert.match(
+    platform.botComments(issue).at(-1) ?? "",
+    /Dropped the change to README\.md: the code stage's instructions do not allow it\./,
+  );
+
+  // A front matter Codeman cannot read stops select, naming the file and the line.
+  await push(platform, platform.defaultBranchName, {
+    ".codeman/stages/code.md": "---\nlabel: codeman:building\n---\nx\n",
+  });
+  const refused = new FakeRuntime({ inputs: { workdir } });
+  await assert.rejects(
+    select(fakeServices(platform, refused)),
+    /cannot run this repository's pipeline/,
+  );
+  assert.match(
+    refused.logged("error").join("\n"),
+    /\.codeman\/stages\/code\.md, line 2: the code stage's label is `codeman:coding`/,
+  );
 });

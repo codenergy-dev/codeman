@@ -10,6 +10,7 @@ import {
   reserving,
   runAmount,
   runLimit,
+  shareLimit,
   spentBy,
   usd,
 } from "./budget.ts";
@@ -87,6 +88,11 @@ export interface Budgets {
    * of the plan for limiting concurrent instances of a profile). Undefined: no cap.
    */
   concurrency?: { key: string; runs: number } | undefined;
+  /**
+   * A team's agent: how many of the team's agents, this one included, still open their keys,
+   * which share what remains of the task's budget (`shareLimit`). Undefined: 1.
+   */
+  share?: number | undefined;
 }
 
 /** What `reserve` found, and whether it reserved the run's limit or why not. */
@@ -220,8 +226,10 @@ export class Ledger {
   }
 
   /**
-   * How many runs of each batch key hold a reservation now, in the organization: those a
-   * `concurrency` caps on OpenRouter and Serverless.
+   * How many tasks of each batch key hold a reservation now, in the organization: those a
+   * `concurrency` caps on OpenRouter and Serverless. A task counts once, however many of its runs
+   * are open, as a team's agents are (decision 35 of the team mode plan); outside teams, a task
+   * has one run open at a time, so this counts its runs.
    */
   async openRuns(keys: readonly string[], log: Log): Promise<Map<string, number>> {
     const { owner } = this.#source.runtime.repository;
@@ -230,7 +238,7 @@ export class Ledger {
       for (const key of new Set(keys)) {
         const now = this.#now();
         const runs = ledgerRuns(await openQuery(this.#store, owner, key));
-        counts.set(key, runs.filter((run) => reserving(run, now)).length);
+        counts.set(key, openTasks(runs.filter((run) => reserving(run, now))).size);
       }
     });
     return counts;
@@ -333,7 +341,7 @@ export class Ledger {
         const open = ours.filter((other) => reserving(other, now));
         const reservation: Reservation = {
           outcome: "reserved",
-          limit: runLimit(budgets.taskBudget, spent),
+          limit: shareLimit(runLimit(budgets.taskBudget, spent), budgets.share),
           task: spent,
           month: spentBy(ours) + before,
           reserved: { amount: spentBy(open), runs: open.length },
@@ -358,10 +366,14 @@ export class Ledger {
           return { ...reservation, outcome: "over-organization-budget" };
         }
         if (budgets.concurrency) {
-          const concurrent = keyRuns.filter(
-            (other) => other.id !== run && reserving(other, now),
-          ).length;
-          if (concurrent >= budgets.concurrency.runs) {
+          // Tasks, not runs: a task with another run of the key open, as a team's earlier agent,
+          // holds its place already (decision 35 of the team mode plan).
+          const tasks = openTasks(
+            keyRuns.filter((other) => other.id !== run && reserving(other, now)),
+          );
+          const concurrent = tasks.size;
+          const holds = tasks.has(taskName(repository, budgets.task));
+          if (!holds && concurrent >= budgets.concurrency.runs) {
             return { ...reservation, concurrent, outcome: "concurrency-reached" };
           }
           reservation.concurrent = concurrent;
@@ -427,6 +439,12 @@ export class Ledger {
       tokensPerSecond: usage.tokensPerSecond,
     })) {
       if (value !== undefined) figures[name] = value;
+    }
+    // A pod run's parts, which add up to its cost (the plan to count a pod's cost by its requests).
+    if (usage.podTime) {
+      figures.processingCost = usage.podTime.processing;
+      figures.idleCost = usage.podTime.idle;
+      figures.startCost = usage.podTime.start;
     }
     const podCost = usage.pod === undefined ? undefined : usage.podCosts?.[usage.pod];
     this.#update(run, {
@@ -747,6 +765,16 @@ function taskQuery(
 }
 
 /** The organization's open runs of a batch key, expired ones included. */
+/** A run's task, as the open runs of a key count it: its repository and issue. */
+function taskName(repository: string, task: number): string {
+  return `${repository}#${task}`;
+}
+
+/** The distinct tasks of `runs`. */
+function openTasks(runs: readonly LedgerRun[]): Set<string> {
+  return new Set(runs.map((one) => taskName(one.repository, one.task)));
+}
+
 function openQuery(store: StoreReader, owner: string, key: string): Promise<StoredDocument[]> {
   return store.query(LAYOUT.runs(owner), {
     where: [
@@ -801,6 +829,10 @@ export function ledgerRuns(documents: readonly StoredDocument[]): LedgerRun[] {
         carried: amount(fields.carried),
         pod: text(fields.pod),
         podCost: amount(fields.podCost),
+        // Runs closed before the split by requests have none.
+        processingCost: amount(fields.processingCost),
+        idleCost: amount(fields.idleCost),
+        startCost: amount(fields.startCost),
         start,
         // Runs opened before reservations expire as theirs would.
         expiresAt: date(fields.expiresAt) ?? new Date(start.getTime() + EARLY_RESERVATION_MS),

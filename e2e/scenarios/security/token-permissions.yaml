@@ -3,16 +3,21 @@
 # lists each token it gave with the template job that asked for it.
 #
 # - An OpenRouter task from its issue to done, through a decision and a review that requests
-#   changes (forward-review, select, next-run, and the task's open-key, agent, close-key and apply),
-#   and a pod task to done (also release-pod): no request answers 403, and no violation.
+#   changes (forward-review, select, settle, which records the answer, and each node's start,
+#   open-key, agent, close-key, apply, release-pod and next-run), and a pod task to done: no
+#   request answers 403, and no violation.
 # - Each job's token holds exactly what the template declares and the page lists: the jobs'
-#   GITHUB_TOKENs, with the `metadata: read` GitHub adds, and the App tokens of select and apply.
+#   GITHUB_TOKENs, with the `metadata: read` GitHub adds, and the App tokens of select, settle,
+#   start and apply. start, in every node, idle ones too, holds an App token that reads the task
+#   and sets a later node's label, and `actions: write` for the next run when its admission stops
+#   the leg; its OIDC token reaches Codeman's store, which the backend's condition admits for
+#   Codeman's own workflows.
 # - A job that asks for more than it may have fails: globex's installation lacks pull requests, so
 #   select's App token, which asks for `pull-requests: read`, is refused, and its run fails before
 #   it marks anything.
 #
 # Not here: dispatch's token, which only a pool of organizations asks for
-# (pools/two-organizations-batch), and apply's workflows token (security/workflow-staged).
+# (pools/two-organizations-batch), and settle's workflows token (security/workflow-staged).
 name: Each template job's token holds only what the template declares, and suffices
 tags: [security, openrouter, ollama, permissions]
 runner: simulator
@@ -102,96 +107,133 @@ actions:
       fakes:
         github:
           tokens: { where: { job: null }, count: 0 }
-  # codeman.yml/forward-review, its GITHUB_TOKEN: actions=write, metadata=read.
+  # select.yml/forward-review, its GITHUB_TOKEN: actions=write, metadata=read.
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman.yml/forward-review, kind: job, scopes: [actions=write, metadata=read] }, count: { at-least: 1 } }
+          tokens: { where: { job: select.yml/forward-review, kind: job, scopes: [actions=write, metadata=read] }, count: { at-least: 1 } }
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman.yml/forward-review, kind: job, scopes: { not: [actions=write, metadata=read] } }, count: 0 }
-  # codeman.yml/select, its GITHUB_TOKEN: metadata=read.
+          tokens: { where: { job: select.yml/forward-review, kind: job, scopes: { not: [actions=write, metadata=read] } }, count: 0 }
+  # select.yml/select, its GITHUB_TOKEN: metadata=read.
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman.yml/select, kind: job, scopes: [metadata=read] }, count: { at-least: 1 } }
+          tokens: { where: { job: select.yml/select, kind: job, scopes: [metadata=read] }, count: { at-least: 1 } }
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman.yml/select, kind: job, scopes: { not: [metadata=read] } }, count: 0 }
-  # codeman.yml/select, its App token: actions=read, contents=read, issues=write, metadata=read, pull_requests=read.
+          tokens: { where: { job: select.yml/select, kind: job, scopes: { not: [metadata=read] } }, count: 0 }
+  # select.yml/select, its App token: actions=read, contents=read, issues=write, metadata=read, pull_requests=read.
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman.yml/select, kind: installation, scopes: [actions=read, contents=read, issues=write, metadata=read, pull_requests=read] }, count: { at-least: 1 } }
+          tokens: { where: { job: select.yml/select, kind: installation, scopes: [actions=read, contents=read, issues=write, metadata=read, pull_requests=read] }, count: { at-least: 1 } }
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman.yml/select, kind: installation, scopes: { not: [actions=read, contents=read, issues=write, metadata=read, pull_requests=read] } }, count: 0 }
-  # codeman.yml/next-run, its GITHUB_TOKEN: actions=write, metadata=read.
+          tokens: { where: { job: select.yml/select, kind: installation, scopes: { not: [actions=read, contents=read, issues=write, metadata=read, pull_requests=read] } }, count: 0 }
+  # select.yml/settle, its GITHUB_TOKEN: actions=write, metadata=read, for the next run.
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman.yml/next-run, kind: job, scopes: [actions=write, metadata=read] }, count: { at-least: 1 } }
+          tokens: { where: { job: select.yml/settle, kind: job, scopes: [actions=write, metadata=read] }, count: { at-least: 1 } }
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman.yml/next-run, kind: job, scopes: { not: [actions=write, metadata=read] } }, count: 0 }
-  # codeman-task.yml/open-key, its GITHUB_TOKEN: metadata=read.
+          tokens: { where: { job: select.yml/settle, kind: job, scopes: { not: [actions=write, metadata=read] } }, count: 0 }
+  # select.yml/settle, its App token: contents=write, issues=write, pull_requests=write.
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/open-key, kind: job, scopes: [metadata=read] }, count: { at-least: 1 } }
+          tokens: { where: { job: select.yml/settle, kind: installation, scopes: [contents=write, issues=write, pull_requests=write] }, count: { at-least: 1 } }
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/open-key, kind: job, scopes: { not: [metadata=read] } }, count: 0 }
-  # codeman-task.yml/agent, its GITHUB_TOKEN: actions=read, contents=read, metadata=read.
+          tokens: { where: { job: select.yml/settle, kind: installation, scopes: { not: [contents=write, issues=write, pull_requests=write] } }, count: 0 }
+  # stage.yml/start, its GITHUB_TOKEN: actions=write, metadata=read; its id-token: write is no
+  # scope of the token.
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/agent, kind: job, scopes: [actions=read, contents=read, metadata=read] }, count: { at-least: 1 } }
+          tokens: { where: { job: stage.yml/start, kind: job, scopes: [actions=write, metadata=read] }, count: { at-least: 1 } }
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/agent, kind: job, scopes: { not: [actions=read, contents=read, metadata=read] } }, count: 0 }
-  # codeman-task.yml/close-key, its GITHUB_TOKEN: metadata=read.
+          tokens: { where: { job: stage.yml/start, kind: job, scopes: { not: [actions=write, metadata=read] } }, count: 0 }
+  # stage.yml/start, its App token: contents=read, issues=write, pull_requests=read.
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/close-key, kind: job, scopes: [metadata=read] }, count: { at-least: 1 } }
+          tokens: { where: { job: stage.yml/start, kind: installation, scopes: [contents=read, issues=write, pull_requests=read] }, count: { at-least: 1 } }
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/close-key, kind: job, scopes: { not: [metadata=read] } }, count: 0 }
-  # codeman-task.yml/apply, its GITHUB_TOKEN: metadata=read.
+          tokens: { where: { job: stage.yml/start, kind: installation, scopes: { not: [contents=read, issues=write, pull_requests=read] } }, count: 0 }
+  # stage.yml/next-run, its GITHUB_TOKEN: actions=write, metadata=read.
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/apply, kind: job, scopes: [metadata=read] }, count: { at-least: 1 } }
+          tokens: { where: { job: stage.yml/next-run, kind: job, scopes: [actions=write, metadata=read] }, count: { at-least: 1 } }
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/apply, kind: job, scopes: { not: [metadata=read] } }, count: 0 }
-  # codeman-task.yml/apply, its App token: contents=write, issues=write, pull_requests=write.
+          tokens: { where: { job: stage.yml/next-run, kind: job, scopes: { not: [actions=write, metadata=read] } }, count: 0 }
+  # stage.yml/open-key, its GITHUB_TOKEN: metadata=read.
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/apply, kind: installation, scopes: [contents=write, issues=write, pull_requests=write] }, count: { at-least: 1 } }
+          tokens: { where: { job: stage.yml/open-key, kind: job, scopes: [metadata=read] }, count: { at-least: 1 } }
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/apply, kind: installation, scopes: { not: [contents=write, issues=write, pull_requests=write] } }, count: 0 }
-  # codeman-task.yml/release-pod, its GITHUB_TOKEN: metadata=read.
+          tokens: { where: { job: stage.yml/open-key, kind: job, scopes: { not: [metadata=read] } }, count: 0 }
+  # stage.yml/agent, its GITHUB_TOKEN: actions=read, contents=read, issues=read, metadata=read, pull_requests=read.
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/release-pod, kind: job, scopes: [metadata=read] }, count: { at-least: 1 } }
+          tokens: { where: { job: stage.yml/agent, kind: job, scopes: [actions=read, contents=read, issues=read, metadata=read, pull_requests=read] }, count: { at-least: 1 } }
   - expect:
       fakes:
         github:
-          tokens: { where: { job: codeman-task.yml/release-pod, kind: job, scopes: { not: [metadata=read] } }, count: 0 }
+          tokens: { where: { job: stage.yml/agent, kind: job, scopes: { not: [actions=read, contents=read, issues=read, metadata=read, pull_requests=read] } }, count: 0 }
+  # stage.yml/close-key, its GITHUB_TOKEN: metadata=read.
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/close-key, kind: job, scopes: [metadata=read] }, count: { at-least: 1 } }
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/close-key, kind: job, scopes: { not: [metadata=read] } }, count: 0 }
+  # stage.yml/apply, its GITHUB_TOKEN: metadata=read.
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/apply, kind: job, scopes: [metadata=read] }, count: { at-least: 1 } }
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/apply, kind: job, scopes: { not: [metadata=read] } }, count: 0 }
+  # stage.yml/apply, its App token: contents=write, issues=write, pull_requests=write.
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/apply, kind: installation, scopes: [contents=write, issues=write, pull_requests=write] }, count: { at-least: 1 } }
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/apply, kind: installation, scopes: { not: [contents=write, issues=write, pull_requests=write] } }, count: 0 }
+  # stage.yml/release-pod, its GITHUB_TOKEN: metadata=read.
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/release-pod, kind: job, scopes: [metadata=read] }, count: { at-least: 1 } }
+  - expect:
+      fakes:
+        github:
+          tokens: { where: { job: stage.yml/release-pod, kind: job, scopes: { not: [metadata=read] } }, count: 0 }
   # globex's installation lacks pull requests: select asks for `pull-requests: read`, and fails.
   - open-issue: { ref: i3, repo: globex/site, as: gina, title: Add a page, labels: [codeman] }
   - run: { repo: globex/site, event: issues.labeled, max-runs: 2 }

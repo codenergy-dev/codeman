@@ -1,4 +1,5 @@
 import { type Command, parseCommands } from "./commands.ts";
+import type { Flow, Trigger } from "./pipeline.ts";
 import type {
   CiRun,
   Comment,
@@ -7,17 +8,19 @@ import type {
   ReviewComment,
   ReviewVerdict,
 } from "./platform/types.ts";
+import type { Pool } from "./pool.ts";
 import type { CommandError } from "./problems.ts";
 import {
   type CommandSource,
   type Decision,
   decodeStatus,
   isStatusComment,
+  olderRecord,
   type TaskRecord,
 } from "./record.ts";
-import type { PartialSettings, Settings } from "./settings.ts";
-import { type RoutedStage, routedStageOfState } from "./stages.ts";
-import type { State } from "./state.ts";
+import type { PartialSettings, Settings, SettingsLayer, WarmPods } from "./settings.ts";
+import { routedStageOfState, type Stage } from "./stages.ts";
+import { isStageState, type State } from "./state.ts";
 import { isRunComment, runCommentText } from "./status.ts";
 
 export interface Task {
@@ -81,7 +84,8 @@ export interface TaskReview {
   author: string;
   verdict: ReviewVerdict;
   body: string;
-  comments: { path: string; line: number | null; body: string }[];
+  /** Its line comments; `id` where the platform gives one, to read a comment again. */
+  comments: { id?: number; path: string; line: number | null; body: string }[];
 }
 
 /** Human commenters, whose permission on the repository decides whether their comments count. */
@@ -141,7 +145,12 @@ export function authorizedReviews(
       body: review.body,
       comments: comments
         .filter((comment) => comment.reviewId === review.id)
-        .map(({ path, line, body }) => ({ path, line, body })),
+        .map(({ id, path, line, body }) => ({
+          ...(id !== undefined ? { id } : {}),
+          path,
+          line,
+          body,
+        })),
     }));
 }
 
@@ -320,7 +329,9 @@ export function chooseTask(
     sorted.find(
       (task) =>
         (task.pending === "resume" && task.planned) ||
-        ((routedStageOfState(task.state) !== undefined || task.state === "routing") &&
+        ((routedStageOfState(task.state) !== undefined ||
+          task.state === "routing" ||
+          isStageState(task.state)) &&
           !task.pending) ||
         (task.state === "awaiting-workflow" && task.workflowsDone && !task.pending),
     ) ?? sorted.find((task) => task.state === "ready" && !task.pending);
@@ -370,17 +381,40 @@ export interface TaskContext {
   processed: { commentId: number; reviewId: number };
   /** Problems with the new commands, for the run comment. */
   problems: CommandError[];
-  /** For `implement`: the stage this run works on. */
-  stage?: RoutedStage | undefined;
+  /** For `implement`: the stage this run works on, a routed built-in or the repository's own. */
+  stage?: Stage | undefined;
+  /** The pipeline, as `select` read it from the default branch. */
+  flow: Flow;
+  /** The node this run works on and the nodes after it in its leg: what the task does next. */
+  leg: Stage[];
+  /** The trigger that started this leg in this run, if one did. */
+  trigger?: Trigger | undefined;
+  /**
+   * What a later node of the run admits itself with, as `select` read it: the task's own settings,
+   * the layers under them, the pool and its `warm-pods`.
+   */
+  admission?:
+    | { own: PartialSettings; inherited: SettingsLayer[]; pool: Pool; warmPods: WarmPods }
+    | undefined;
   /**
    * For `route`: what made the router run, and the first stage of the fixed order that runs
    * when its result cannot be used.
    */
-  route?: { trigger: RouteTrigger; fallback: RoutedStage } | undefined;
+  route?: { trigger: RouteTrigger; fallback: Stage } | undefined;
   /** For `accept`: the comment that accepted the staged workflows. */
   accept?: TaskComment | undefined;
   /** Finished runs of the workflows the agent waited for, whose results it gets. */
   workflowRuns?: CiRun[] | undefined;
+  /**
+   * Set by the agent job, never by `select`: the attachments it downloaded into
+   * `ATTACHMENTS_DIR` (`src/attachments.ts`), which the prompt tells the agent of.
+   */
+  attachments?: { files: number; missing: number } | undefined;
+  /**
+   * The repository's setup action, from the `setup-action` input of the agent and apply steps:
+   * a folder the agent's changes never reach.
+   */
+  setupAction?: string | undefined;
   /** For `implement`: Codeman's earlier run comments on the task, oldest first. */
   history?: TaskComment[] | undefined;
   fromState: State | "new";
@@ -438,10 +472,20 @@ export function runHistory(
 export function findStatus(
   comments: readonly Comment[],
   bot: string,
-): { id: number; record: TaskRecord | undefined; body: string } | undefined {
+):
+  | {
+      id: number;
+      record: TaskRecord | undefined;
+      body: string;
+      /** A record of an older version, which is not read: what is left of it. */
+      older?: { processedCommentId: number } | undefined;
+    }
+  | undefined {
   const comment = comments.find(
     (candidate) => candidate.author?.login === bot && isStatusComment(candidate.body),
   );
   const body = comment?.body ?? "";
-  return comment ? { id: comment.id, record: decodeStatus(body), body } : undefined;
+  if (!comment) return undefined;
+  const older = olderRecord(body);
+  return { id: comment.id, record: decodeStatus(body), body, ...(older ? { older } : {}) };
 }

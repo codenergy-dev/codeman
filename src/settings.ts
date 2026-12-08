@@ -14,7 +14,6 @@ import {
   PROVIDERS,
   type ProviderBlockName,
   type ProviderName,
-  type ProviderSettingName,
   providerProblem,
   settingValues,
   withProviderDefaults,
@@ -22,7 +21,7 @@ import {
 import { type VllmSettings, vllmSetting } from "./inference/vllm.ts";
 import type { Parsed } from "./output.ts";
 import { poolSetting } from "./pool.ts";
-import { isStage, STAGES, type Stage } from "./stages.ts";
+import { STAGE_NAME, STAGES, type Stage } from "./stages.ts";
 import { parseYaml, type YamlEntry, type YamlNode } from "./yaml.ts";
 
 export const SETTINGS_FILE = ".codeman/settings.yml";
@@ -68,6 +67,16 @@ export interface Settings {
   "max-question-chars": number;
   "max-label-chars": number;
   "max-summary-chars": number;
+  /**
+   * Limits on the attachments the agent job downloads and extracts for the agent; see
+   * `src/attachments.ts`. `max-attachments: 0` turns downloads off, `max-extracted-bytes: 0`
+   * extraction.
+   */
+  "max-attachments": number;
+  "max-attachment-bytes": number;
+  "max-attachment-total-bytes": number;
+  "max-extracted-bytes": number;
+  "max-extracted-files": number;
   /** How long an agent run has, in minutes, before Codeman stops it. */
   "agent-minutes": number;
   /**
@@ -75,6 +84,12 @@ export interface Settings {
    * docs/runs/agent.md#wrap-up.
    */
   "wrap-up-minutes": number;
+  /**
+   * The whole percentage of a run's limit held back for its wrap-up: at `100 - budget-reserve`
+   * percent spent, Codeman stops the agent and wraps up; 0 turns it off. See
+   * docs/runs/agent.md#wrap-up.
+   */
+  "budget-reserve": number;
   /**
    * How many instances of the run's profile, or of the top level, run at once: pods on the pod
    * providers, batches of runs on other providers. See docs/settings/profiles.md#concurrency.
@@ -103,6 +118,11 @@ export interface Settings {
   /** A pod's priority, as its provider names it, such as `on-demand` on Runpod. */
   priority?: string | undefined;
   /**
+   * The whole percentage a pod starts below a cached context that the GPU's memory bounded; 0
+   * turns it off. See docs/settings/pod-engines.md#the-margin.
+   */
+  "fit-margin"?: number | undefined;
+  /**
    * The pod's Ollama settings, by key, such as `{ "num-parallel": "4" }`: each becomes a variable
    * of its Ollama server (`OLLAMA_SETTINGS` in `src/inference/ollama.ts`).
    */
@@ -130,8 +150,14 @@ export const DEFAULTS: Omit<Settings, "model"> = {
   "max-question-chars": 600,
   "max-label-chars": 150,
   "max-summary-chars": 2000,
+  "max-attachments": 50,
+  "max-attachment-bytes": 25 * 1024 * 1024,
+  "max-attachment-total-bytes": 100 * 1024 * 1024,
+  "max-extracted-bytes": 200 * 1024 * 1024,
+  "max-extracted-files": 1000,
   "agent-minutes": 50,
   "wrap-up-minutes": 10,
+  "budget-reserve": 10,
   concurrency: 1,
   language: "auto",
   provider: "openrouter",
@@ -144,6 +170,13 @@ export const DEFAULTS: Omit<Settings, "model"> = {
 export const MAX_TASKS = 10;
 
 /**
+ * The most a profile's `min-stages` and `max-stages` name: the stages a node runs at once, 1 for a
+ * single stage, a team's members and its merge agent (decision 1 of the plan for profiles by team
+ * size).
+ */
+export const MAX_STAGES = 10;
+
+/**
  * Bounds of some settings. The output limits keep what the agent writes within a comment of
  * 65,536 characters, GitHub's limit.
  */
@@ -154,8 +187,15 @@ export const LIMIT_BOUNDS: Readonly<Partial<Record<SettingName, { min: number; m
   "max-question-chars": { min: 1, max: 1500 },
   "max-label-chars": { min: 1, max: 300 },
   "max-summary-chars": { min: 1, max: 4000 },
+  "max-attachments": { min: 1, max: 200 },
+  "max-attachment-bytes": { min: 1, max: 100 * 1024 * 1024 },
+  "max-attachment-total-bytes": { min: 1, max: 1024 * 1024 * 1024 },
+  "max-extracted-bytes": { min: 1, max: 2 * 1024 * 1024 * 1024 },
+  "max-extracted-files": { min: 1, max: 10_000 },
   "agent-minutes": { min: 5, max: 300 },
   "wrap-up-minutes": { min: 2, max: 30 },
+  "budget-reserve": { min: 1, max: 50 },
+  "fit-margin": { min: 1, max: 50 },
   concurrency: { min: 1, max: MAX_TASKS },
 };
 
@@ -229,8 +269,14 @@ const NAMES: readonly SettingName[] = [
   "max-question-chars",
   "max-label-chars",
   "max-summary-chars",
+  "max-attachments",
+  "max-attachment-bytes",
+  "max-attachment-total-bytes",
+  "max-extracted-bytes",
+  "max-extracted-files",
   "agent-minutes",
   "wrap-up-minutes",
+  "budget-reserve",
   "concurrency",
   "language",
   "provider",
@@ -320,7 +366,8 @@ export function parseSetting(name: SettingName, text: string): Parsed<string | n
   }
   const value = Number(text);
   const integer = settingKind(name) === "integer";
-  if (name === "wrap-up-minutes" && text !== "" && value === 0) return { ok: true, value };
+  const zero = ZERO_MEANS[name];
+  if (zero && text !== "" && value === 0) return { ok: true, value };
   if (
     text === "" ||
     !Number.isFinite(value) ||
@@ -334,11 +381,20 @@ export function parseSetting(name: SettingName, text: string): Parsed<string | n
   }
   const bounds = LIMIT_BOUNDS[name];
   if (bounds && (value < bounds.min || value > bounds.max)) {
-    const off = name === "wrap-up-minutes" ? "0, which turns the wrap-up off, or " : "";
+    const off = zero ? `0, which ${zero}, or ` : "";
     return { ok: false, error: `\`${name}\` must be ${off}from ${bounds.min} to ${bounds.max}.` };
   }
   return { ok: true, value };
 }
+
+/** Settings that take 0 besides their bounds, and what 0 means. */
+const ZERO_MEANS: Readonly<Partial<Record<SettingName, string>>> = {
+  "wrap-up-minutes": "turns the wrap-up off",
+  "budget-reserve": "turns the reserve off",
+  "fit-margin": "turns the margin off",
+  "max-attachments": "turns downloads off",
+  "max-extracted-bytes": "turns extraction off",
+};
 
 /** Settings a profile may change: where the model is served, and which model. */
 export const PROFILE_SETTINGS: readonly SettingName[] = [
@@ -349,12 +405,13 @@ export const PROFILE_SETTINGS: readonly SettingName[] = [
 ];
 
 /**
- * Settings a profile may change besides where its model is served: the agent's times, and how
- * many instances of it run at once.
+ * Settings a profile may change besides where its model is served: the agent's times, its budget
+ * reserve, and how many instances of it run at once.
  */
 export const PROFILE_RUNS: readonly SettingName[] = [
   "agent-minutes",
   "wrap-up-minutes",
+  "budget-reserve",
   "concurrency",
 ];
 
@@ -424,7 +481,14 @@ export function renamedSetting(name: string, value?: string): string | undefined
 }
 
 /** A profile's conditions, written at its first level beside its `name`. */
-export const CONDITION_NAMES = ["stages", "tasks", "min-tasks", "max-tasks"] as const;
+export const CONDITION_NAMES = [
+  "stages",
+  "tasks",
+  "min-tasks",
+  "max-tasks",
+  "min-stages",
+  "max-stages",
+] as const;
 
 export type ConditionName = (typeof CONDITION_NAMES)[number];
 
@@ -434,7 +498,7 @@ function isConditionName(name: string): name is ConditionName {
 
 /** What a profile's conditions require; an absent one holds for every run. */
 export interface Conditions {
-  /** The stages it applies to, any of `STAGES`. */
+  /** The stages it applies to: Codeman's, or the pipeline's own, by name. */
   stages?: Stage[] | undefined;
   /** The run's batch has exactly this many tasks. */
   tasks?: number | undefined;
@@ -442,6 +506,10 @@ export interface Conditions {
   "min-tasks"?: number | undefined;
   /** The run's batch has at most this many tasks. */
   "max-tasks"?: number | undefined;
+  /** The run's node runs at least this many stages at once: a team's members and merge agent. */
+  "min-stages"?: number | undefined;
+  /** The run's node runs at most this many stages at once. */
+  "max-stages"?: number | undefined;
 }
 
 /**
@@ -464,7 +532,17 @@ export type SettingsLayer = PartialSettings & {
    * organization's settings set it (decision 8 of the plan for GPU batches across repositories).
    */
   pool?: readonly string[] | undefined;
+  /**
+   * Whether a later profile's warm pod comes before a new pod of an earlier profile (`first`, the
+   * default) or the profiles' order holds (`in-order`); only the organization's settings set it
+   * (decision 2 of the plan for keeping pods only for runs that will use them).
+   */
+  "warm-pods"?: WarmPods | undefined;
 };
+
+/** The values of `warm-pods`, its default first. */
+export const WARM_PODS = ["first", "in-order"] as const;
+export type WarmPods = (typeof WARM_PODS)[number];
 
 const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
@@ -484,13 +562,17 @@ export function parseSettings(text: string, source = SETTINGS_FILE): Parsed<Sett
         ? profiles(entry.value)
         : entry.key === "pool"
           ? pool(entry)
-          : isBlockName(entry.key)
-            ? block(entry, entry.key)
-            : setting(entry, "setting");
+          : entry.key === "warm-pods"
+            ? warmPods(entry)
+            : isBlockName(entry.key)
+              ? block(entry, entry.key)
+              : setting(entry, "setting");
     if (!parsed.ok) return { ok: false, error: `${source}, line ${parsed.line}: ${parsed.error}` };
     if (
       source !== SHARED_SETTINGS &&
-      (entry.key === "pool" || (isSettingName(entry.key) && ORGANIZATION_SETTINGS.has(entry.key)))
+      (entry.key === "pool" ||
+        entry.key === "warm-pods" ||
+        (isSettingName(entry.key) && ORGANIZATION_SETTINGS.has(entry.key)))
     ) {
       return {
         ok: false,
@@ -509,6 +591,16 @@ function pool(entry: YamlEntry): Read<string[]> {
   const texts = items?.flatMap((item) => (item.kind === "scalar" ? [item.text] : []));
   const parsed = poolSetting(texts && texts.length === items?.length ? texts : undefined);
   return parsed.ok ? parsed : { ok: false, line, error: parsed.error };
+}
+
+/** `warm-pods`: `first` or `in-order`. */
+function warmPods(entry: YamlEntry): Read<WarmPods> {
+  const { line, value } = entry;
+  const text = value.kind === "scalar" ? value.text : "";
+  const found = WARM_PODS.find((one) => one === text);
+  return found
+    ? { ok: true, value: found }
+    : { ok: false, line, error: "`warm-pods` must be `first` or `in-order`." };
 }
 
 /** A parse result whose error names the line it is on. */
@@ -582,7 +674,7 @@ function misplacedCondition(
   const count = value !== undefined && /^[1-9][0-9]*$/.test(value) ? value : "N";
   if (name === "when") {
     return what === "profile"
-      ? "`when` is gone: write the profile's conditions (`stages`, `tasks`, `min-tasks`, `max-tasks`) directly in the profile, beside its `name`."
+      ? "`when` is gone: write the profile's conditions (`stages`, `tasks`, `min-tasks`, `max-tasks`, `min-stages`, `max-stages`) directly in the profile, beside its `name`."
       : "`when` is gone, and conditions belong to profiles: write them in a profile, under `profiles`, beside its `name`. The top-level settings apply when no profile does.";
   }
   if (name === "parallel-tasks") {
@@ -667,6 +759,14 @@ function profile(node: YamlNode): Read<Profile> {
       error: "`min-tasks` must not be more than `max-tasks`.",
     };
   }
+  const { "min-stages": fewest, "max-stages": most } = result.conditions;
+  if (fewest !== undefined && most !== undefined && fewest > most) {
+    return {
+      ok: false,
+      line: node.line,
+      error: "`min-stages` must not be more than `max-stages`.",
+    };
+  }
   return { ok: true, value: result };
 }
 
@@ -675,17 +775,28 @@ function condition(entry: YamlEntry, name: ConditionName): Read<Stage[] | number
   if (name === "stages") {
     const names = value.kind === "list" ? value.items : [];
     const stages = names.flatMap((item) => (item.kind === "scalar" ? [item.text] : []));
-    const valid = stages.length === names.length && stages.every(isStage);
+    // Any stage's name: Codeman's own, or one a pipeline declares, which `select` checks.
+    const valid = stages.length === names.length && stages.every((stage) => STAGE_NAME.test(stage));
     if (names.length === 0 || !valid) {
       return {
         ok: false,
         line,
-        error: `\`stages\` must list some of the stages ${STAGES.map((stage) => `\`${stage}\``).join(", ")}, such as \`[plan, route]\`.`,
+        error: `\`stages\` must list stages by name, Codeman's ${STAGES.map((stage) => `\`${stage}\``).join(", ")} or the pipeline's own, such as \`[plan, route]\`.`,
       };
     }
     return { ok: true, value: stages as Stage[] };
   }
   const count = value.kind === "scalar" && value.text !== "" ? Number(value.text) : Number.NaN;
+  if (name === "min-stages" || name === "max-stages") {
+    if (!Number.isInteger(count) || count < 1 || count > MAX_STAGES) {
+      return {
+        ok: false,
+        line,
+        error: `\`${name}\` must be a whole number from 1 to ${MAX_STAGES}: the stages a node runs at once, 1 for a single stage, or a team's members and its merge agent.`,
+      };
+    }
+    return { ok: true, value: count };
+  }
   if (!Number.isInteger(count) || count < 1 || count > MAX_TASKS) {
     return {
       ok: false,
@@ -696,7 +807,10 @@ function condition(entry: YamlEntry, name: ConditionName): Read<Stage[] | number
   return { ok: true, value: count };
 }
 
-/** What a run's profile depends on: its stage, and how many tasks its batch has. */
+/**
+ * What a run's profile depends on: its stage, how many tasks its batch has, and how many stages its
+ * node runs at once.
+ */
 export interface RunConditions {
   stage: Stage;
   /**
@@ -705,6 +819,12 @@ export interface RunConditions {
    * plan for GPU batches across repositories).
    */
   tasks: number;
+  /**
+   * The stages its node runs at once: 1 for a single stage, the default; for a team, the members
+   * that work in the round and the merge agent, the same for each of its agents (decisions 1 and 3
+   * of the plan for profiles by team size).
+   */
+  stageCount?: number | undefined;
 }
 
 /** The settings of one run, and where its model is served. */
@@ -746,7 +866,7 @@ interface Resolved {
  */
 function resolveLayers(layers: readonly SettingsLayer[]): Parsed<Resolved> {
   const [own = {}] = layers;
-  const { profiles: list = [], pool: _pool, ...values } = merge(layers);
+  const { profiles: list = [], pool: _pool, "warm-pods": _warm, ...values } = merge(layers);
   // The top level, as the layers the task's commands inherit set it; a task's model fills it only
   // when none of them sets one.
   const inherited = serving(
@@ -861,11 +981,13 @@ export function resolveRun(
     const what = chosen
       ? `${chosen.profile === undefined ? "The top-level settings do" : `Profile \`${chosen.profile}\` does`} not apply`
       : "No settings apply";
+    const count = run?.stageCount ?? 1;
+    const at = `with ${run?.tasks} task(s)${count > 1 ? `, among ${count} stages at once` : ""}`;
     return {
       ok: false,
       error: chosen
-        ? `${what} to the \`${run?.stage}\` stage with ${run?.tasks} task(s).`
-        : `${what} to the \`${run?.stage}\` stage with ${run?.tasks} task(s): no profile does, and the top-level settings have no \`model\`.`,
+        ? `${what} to the \`${run?.stage}\` stage ${at}.`
+        : `${what} to the \`${run?.stage}\` stage ${at}: no profile does, and the top-level settings have no \`model\`.`,
     };
   }
   const base = served.settings;
@@ -902,11 +1024,15 @@ export function resolveSettings(...layers: SettingsLayer[]): Parsed<Settings> {
 /** Whether all of a profile's conditions hold for a run. */
 export function applies(profile: Profile, run: RunConditions): boolean {
   const { stages, tasks, "min-tasks": min, "max-tasks": max } = profile.conditions;
+  const { "min-stages": fewest, "max-stages": most } = profile.conditions;
+  const count = run.stageCount ?? 1;
   return (
     (!stages || stages.includes(run.stage)) &&
     (tasks === undefined || run.tasks === tasks) &&
     (min === undefined || run.tasks >= min) &&
-    (max === undefined || run.tasks <= max)
+    (max === undefined || run.tasks <= max) &&
+    (fewest === undefined || count >= fewest) &&
+    (most === undefined || count <= most)
   );
 }
 
@@ -977,19 +1103,25 @@ export interface Instances {
 /**
  * The counts of a batch's tasks, from 1 to `MAX_TASKS`, at which some profile or the top level
  * serves a stage: at each count, each profile that may serve it, then the top level, with what
- * serves it there. Empty when nothing does at any count.
+ * serves it there. Empty when nothing does at any count. `stageCount` is how many stages the node
+ * runs at once: 1 for a single stage, more for a team.
  */
 export function servedCounts(
   layers: readonly SettingsLayer[],
   stage: Stage,
+  stageCount = 1,
 ): Parsed<ServedCount[]> {
   const resolved = resolveLayers(layers);
   if (!resolved.ok) return resolved;
   const places = new Map(resolved.value.profiled.map(({ profile }, index) => [profile, index]));
   const counts: ServedCount[] = [];
   for (let tasks = 1; tasks <= MAX_TASKS; tasks++) {
-    for (const served of servingRuns(resolved.value, { stage, tasks })) {
-      const run = resolveRun(layers, { stage, tasks }, { profile: served.profile?.name });
+    for (const served of servingRuns(resolved.value, { stage, tasks, stageCount })) {
+      const run = resolveRun(
+        layers,
+        { stage, tasks, stageCount },
+        { profile: served.profile?.name },
+      );
       if (!run.ok) return run;
       const { settings, profile } = run.value;
       const most = mostTasks(layers, profile);
@@ -1036,12 +1168,16 @@ export function batchKey(
     // Only when they are not their provider's defaults, so that batch keys from before them stay.
     ...nonDefault(settings, "hosts"),
     ...nonDefault(settings, "priority"),
+    ...nonDefault(settings, "fit-margin"),
   };
   return createHash("sha256").update(JSON.stringify(serving)).digest("hex").slice(0, 16);
 }
 
 /** `{ [name]: value }` when the setting is not its provider's default; `{}` otherwise. */
-function nonDefault(settings: Settings, name: "hosts" | "priority"): Partial<Settings> {
+function nonDefault(
+  settings: Settings,
+  name: "hosts" | "priority" | "fit-margin",
+): Partial<Settings> {
   const value = settings[name];
   const spec = PROVIDERS[settings.provider]?.settings[name];
   return value === undefined || value === spec?.default ? {} : { [name]: value };
@@ -1102,7 +1238,8 @@ function serving(
 /** The engine settings name, or their provider's default one. */
 function engineOf(settings: PartialSettings): string | undefined {
   const provider = settings.provider ?? DEFAULTS.provider;
-  return settings.engine ?? PROVIDERS[provider]?.settings.engine?.default;
+  const engine = PROVIDERS[provider]?.settings.engine?.default;
+  return settings.engine ?? (typeof engine === "string" ? engine : undefined);
 }
 
 /** How errors name the layer at `index` of `resolveSettings`: where it comes from, capitalized. */
@@ -1166,7 +1303,7 @@ export function settingSources(layers: readonly SettingsLayer[]): string[] {
  * plan for profiles that pick the tasks).
  */
 function settingsProblem(settings: PartialSettings): string | undefined {
-  const values = pick(settings, PROVIDER_SETTINGS) as Partial<Record<ProviderSettingName, string>>;
+  const values = pick(settings, PROVIDER_SETTINGS);
   const model = settings.model ?? "";
   return providerProblem(
     {

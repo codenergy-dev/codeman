@@ -7,9 +7,9 @@
 | Provider | Serves the model with | Settings besides `model` | Model ID | Account |
 | --- | --- | --- | --- | --- |
 | `openrouter` (the default) | OpenRouter | None | OpenRouter's | `openrouter` |
-| `runpod-pod` | A [pod](../glossary.md#pod) Codeman creates on Runpod, running Ollama or vLLM | `gpu` (required), `pod-reuse`, `hosts`, `priority`, `engine`, `ollama`, `vllm` | Ollama's, or a Hugging Face ID with vLLM | `runpod` |
+| `runpod-pod` | A [pod](../glossary.md#pod) Codeman creates on Runpod, running Ollama or vLLM | `gpu` (required), `pod-reuse`, `hosts`, `priority`, `fit-margin`, `engine`, `ollama`, `vllm` | Ollama's, or a Hugging Face ID with vLLM | `runpod` |
 | `runpod-serverless` | A Serverless endpoint a maintainer created, running Runpod's vLLM worker | `endpoint` (required), `engine` | A Hugging Face ID | `runpod` |
-| `salad-pod` | A pod Codeman creates on Salad, a one-replica container group, running Ollama or vLLM | `gpu` (required), `pod-reuse`, `hosts`, `priority`, `engine`, `ollama`, `vllm` | Ollama's, or a Hugging Face ID with vLLM | `salad` |
+| `salad-pod` | A pod Codeman creates on Salad, a one-replica container group, running Ollama or vLLM | `gpu` (required), `pod-reuse`, `hosts`, `priority`, `fit-margin`, `engine`, `ollama`, `vllm` | Ollama's, or a Hugging Face ID with vLLM | `salad` |
 
 ## How settings are checked
 
@@ -46,6 +46,7 @@ A pod Codeman creates on Runpod, on Secure Cloud unless `hosts` allows Community
 | `pod-reuse` | `task` | `task`, `run` | `task`: a pod is kept after a run for the next run on its settings, of any task. `run`: a pod ends with its runs |
 | `hosts` | `secure` | A list of `secure` and `community`, each once, such as `[community, secure]` | The [kinds of host](#hosts) the pod may run on, by preference: `secure` is Secure Cloud, `community` Community Cloud. Set only in the settings files |
 | `priority` | `on-demand` | `on-demand` | The pod's priority. Runpod's API offers no interruptible pods, so `on-demand` is the only one |
+| `fit-margin` | `10` | `0`, or 1 to 50 | The percent a pod starts below a context from the [cache of fits](pod-engines.md#the-margin) that the GPU's memory bounded, so that a host with a little less free memory serves at once. `0` turns it off |
 | `engine` | `ollama` | `ollama`, `vllm` | What serves the model. `vllm` batches requests whatever the model ([vLLM settings](vllm.md)). Naming another engine than the one inherited drops that engine's block ([the rule](provider-settings-across-layers.md#the-rule)) |
 | `ollama` | none | The keys of [Ollama settings](ollama.md) | With `engine: ollama`, the pod's Ollama settings: a block of keys, each one of the server's variables, such as `num-parallel: 4` for `OLLAMA_NUM_PARALLEL=4` |
 | `vllm` | none | The keys of [vLLM settings](vllm.md); `tool-call-parser` is required | With `engine: vllm`, the pod's vLLM settings: a block of keys, each one of `vllm serve`'s arguments, such as `max-num-seqs: 4` for `--max-num-seqs 4` |
@@ -86,6 +87,7 @@ A pod Codeman creates on Salad: a container group of one replica, shared by the 
 | `pod-reuse` | `task` | `task`, `run` | As on `runpod-pod` |
 | `hosts` | `secure` | A list of `secure` and `community`, each once | The [kinds of host](#hosts) the pod may run on. A GPU class of a kind the list lacks is refused before any group is created. Set only in the settings files |
 | `priority` | `high` | `high`, `medium`, `low`, `batch` | The container group's [priority](#priority), which sets its price |
+| `fit-margin` | `10` | `0`, or 1 to 50 | As on `runpod-pod`. Salad's hosts reserve a varying part of the GPU's memory |
 | `engine` | `ollama` | `ollama`, `vllm` | What serves the model, as on `runpod-pod`. Salad cannot pick hosts by CUDA version, so a vLLM pod checks its host's driver when it starts ([CUDA](vllm.md#cuda)) |
 | `ollama` | none | The keys of [Ollama settings](ollama.md) | As on `runpod-pod` |
 | `vllm` | none | The keys of [vLLM settings](vllm.md); `tool-call-parser` is required | As on `runpod-pod` |

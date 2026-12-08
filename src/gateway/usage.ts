@@ -1,6 +1,12 @@
 /** One request the gateway forwarded, with times in milliseconds since the epoch. */
 export interface RequestRecord {
+  /** When it reached the gateway. */
   start: number;
+  /**
+   * When the gateway forwarded it to the engine: at once, or once a place in its queue was free.
+   * None while it waits, and for a request cancelled while waiting.
+   */
+  forwarded?: number | undefined;
   /** Whether the response was streamed, token by token. */
   streamed?: boolean | undefined;
   /** When the engine's response body began: its first token, when streamed. */
@@ -42,6 +48,8 @@ export interface GatewayUsage {
    * length at the meter's price.
    */
   busy?: Span[] | undefined;
+  /** On a pod: the run's processing, idle and start costs, and its requests' times. */
+  podTime?: PodTime | undefined;
 }
 
 /**
@@ -137,14 +145,6 @@ export function meterCost(
   return (ms / 1000) * meter.pricePerSecond;
 }
 
-/** A run's time on a pod, in milliseconds since the epoch; no end while it goes on. */
-export interface PodRunSpan {
-  id: number;
-  start: number;
-  end?: number | undefined;
-  pricePerSecond: number;
-}
-
 /** A task that keeps the pod between its runs, from `from` until `to` (or now). */
 export interface KeptSpan {
   task: string;
@@ -152,43 +152,200 @@ export interface KeptSpan {
   to?: number | undefined;
 }
 
+/** A run on a pod, for `podSplit`, with times in milliseconds since the epoch. */
+export interface PodRun {
+  id: number;
+  /** Its task: the runs of one task share the task's part of an idle second. */
+  task: string;
+  /** When its cost starts: the pod's creation, for a run that waited for the pod's start. */
+  start: number;
+  /** When it started on the gateway; from `start` until then it waited for the pod. */
+  opened: number;
+  /** When it ended or was stopped; none while it goes on. */
+  end?: number | undefined;
+  pricePerSecond: number;
+  /** Its requests' processing: from when the gateway forwarded each to its end, or still going. */
+  requests: readonly ProcessingSpan[];
+}
+
+/** A request's processing, from its forward to the engine to its end; no end while it goes on. */
+export interface ProcessingSpan {
+  from: number;
+  to?: number | undefined;
+}
+
+/** What a run owes for a pod, in USD, by kind of second. Their sum is its cost. */
+export interface RunParts {
+  /** Its part of the seconds the pod processed requests: its requests' share of each. */
+  processing: number;
+  /** Its part of the seconds the pod had runs open and processed no request. */
+  idle: number;
+  /** Its part of the seconds before any run was open, while it waited for the pod's start. */
+  start: number;
+}
+
+/** A run's parts of the pod, and its requests' times, as the gateway reports them on a pod. */
+export interface PodTime extends RunParts {
+  /** Milliseconds its requests were processed, summed over them. */
+  processingMs: number;
+  /** Milliseconds its requests waited in the gateway's queue before their forward, summed. */
+  waitingMs: number;
+}
+
+/** What `podSplit` gives each run and each keeping task. */
+export interface PodSplit {
+  runs: Map<number, RunParts>;
+  kept: Map<string, number>;
+}
+
+/** A run's cost: its parts together. */
+export function partsCost(parts: RunParts | undefined): number {
+  return parts ? parts.processing + parts.idle + parts.start : 0;
+}
+
 /**
- * What each run and each keeping task owes for a pod up to `now`, in USD (decision 3 of the
- * parallel tasks plan): each second is split evenly among the runs on the pod in that second,
- * and a second without a run among the tasks that keep the pod then, at `pricePerSecond`. A
- * second that nobody uses or keeps goes to no one.
+ * What each run and each keeping task owes for a pod up to `now`, in USD (the plan to count a
+ * pod's cost by its requests). Each second goes to one kind, at the run's price:
+ *
+ * - **processing**, when requests of open runs are processed: evenly among those requests, each
+ *   one's part to its run (decisions 1 and 2);
+ * - **idle**, when runs are open and none of their requests is processed: evenly among the tasks
+ *   with a run open, then each task's part evenly among its open runs (decision 3);
+ * - **start**, when no run is open and runs wait for their start on the gateway, as for the pod's
+ *   start: evenly among them (decision 4);
+ * - **kept**, when no run is open or waits: evenly among the tasks that keep the pod, at
+ *   `pricePerSecond`.
+ *
+ * A second that nobody uses or keeps goes to no one. A request counts only while its run is open.
+ * Every second some run's time covers is split whole, so the parts add up to the pod's price over
+ * that time, as with the earlier split by runs.
  */
-export function podShares(
-  runs: readonly PodRunSpan[],
+export function podSplit(
+  runs: readonly PodRun[],
   kept: readonly KeptSpan[],
   now: number,
   pricePerSecond: number,
-): { runs: Map<number, number>; kept: Map<string, number> } {
-  const until = (end: number | undefined) => Math.min(end ?? now, now);
-  const points = new Set<number>();
-  for (const run of runs) points.add(Math.min(run.start, now)).add(until(run.end));
-  for (const span of kept) points.add(Math.min(span.from, now)).add(until(span.to));
-  const times = [...points].sort((a, b) => a - b);
-  const shares = { runs: new Map<number, number>(), kept: new Map<string, number>() };
-  for (let i = 1; i < times.length; i++) {
-    const from = times[i - 1] as number;
-    const to = times[i] as number;
-    const seconds = (to - from) / 1000;
-    const on = runs.filter((run) => run.start <= from && until(run.end) >= to);
-    for (const run of on) {
-      const share = (seconds * run.pricePerSecond) / on.length;
-      shares.runs.set(run.id, (shares.runs.get(run.id) ?? 0) + share);
-    }
-    if (on.length > 0) continue;
-    const keepers = new Set(
-      kept.filter((span) => span.from <= from && until(span.to) >= to).map((span) => span.task),
+): PodSplit {
+  const changes: { at: number; apply: () => void }[] = [];
+  /** Adds a span's entry and exit, clamped to `now`; nothing for an empty span. */
+  const span = (from: number, to: number | undefined, enter: () => void, leave: () => void) => {
+    const end = Math.min(to ?? now, now);
+    if (end <= from) return;
+    changes.push({ at: from, apply: enter }, { at: end, apply: leave });
+  };
+  const waiting = new Set<PodRun>();
+  const open = new Set<PodRun>();
+  const openByTask = new Map<string, number>();
+  const processing = new Map<PodRun, number>();
+  let inProcess = 0;
+  const keepers = new Map<string, number>();
+  const count = <K>(map: Map<K, number>, key: K, delta: number) => {
+    const value = (map.get(key) ?? 0) + delta;
+    if (value > 0) map.set(key, value);
+    else map.delete(key);
+  };
+  for (const run of runs) {
+    const opened = Math.max(run.opened, run.start);
+    const end = run.end === undefined ? undefined : Math.max(run.end, opened);
+    span(
+      run.start,
+      opened,
+      () => waiting.add(run),
+      () => waiting.delete(run),
     );
-    for (const task of keepers) {
-      const share = (seconds * pricePerSecond) / keepers.size;
-      shares.kept.set(task, (shares.kept.get(task) ?? 0) + share);
+    span(
+      opened,
+      end,
+      () => {
+        open.add(run);
+        count(openByTask, run.task, 1);
+      },
+      () => {
+        open.delete(run);
+        count(openByTask, run.task, -1);
+      },
+    );
+    const until = Math.min(end ?? now, now);
+    for (const request of run.requests) {
+      span(
+        Math.max(request.from, opened),
+        Math.min(request.to ?? until, until),
+        () => {
+          count(processing, run, 1);
+          inProcess++;
+        },
+        () => {
+          count(processing, run, -1);
+          inProcess--;
+        },
+      );
     }
   }
-  return shares;
+  for (const keep of kept) {
+    span(
+      keep.from,
+      keep.to,
+      () => count(keepers, keep.task, 1),
+      () => count(keepers, keep.task, -1),
+    );
+  }
+  changes.sort((a, b) => a.at - b.at);
+
+  const split: PodSplit = { runs: new Map(), kept: new Map() };
+  for (const run of runs) split.runs.set(run.id, { processing: 0, idle: 0, start: 0 });
+  const add = (run: PodRun, kind: keyof RunParts, amount: number) => {
+    const parts = split.runs.get(run.id) as RunParts;
+    parts[kind] += amount;
+  };
+  for (let i = 0; i < changes.length; ) {
+    const at = (changes[i] as (typeof changes)[number]).at;
+    while (i < changes.length && (changes[i] as (typeof changes)[number]).at === at) {
+      (changes[i] as (typeof changes)[number]).apply();
+      i++;
+    }
+    const next = changes[i]?.at;
+    if (next === undefined) break;
+    const seconds = (next - at) / 1000;
+    if (inProcess > 0) {
+      for (const [run, requests] of processing) {
+        add(run, "processing", (seconds * run.pricePerSecond * requests) / inProcess);
+      }
+    } else if (open.size > 0) {
+      for (const run of open) {
+        const runsOfTask = openByTask.get(run.task) ?? 1;
+        add(run, "idle", (seconds * run.pricePerSecond) / (openByTask.size * runsOfTask));
+      }
+    } else if (waiting.size > 0) {
+      for (const run of waiting) add(run, "start", (seconds * run.pricePerSecond) / waiting.size);
+    } else {
+      for (const task of keepers.keys()) {
+        split.kept.set(
+          task,
+          (split.kept.get(task) ?? 0) + (seconds * pricePerSecond) / keepers.size,
+        );
+      }
+    }
+  }
+  return split;
+}
+
+/**
+ * A run's requests' times up to `now`, in milliseconds: how long they were processed, from their
+ * forward to their end, and how long they waited in the gateway's queue before it, or until their
+ * end when they were never forwarded, as when cancelled while waiting.
+ */
+export function requestTimes(
+  records: readonly RequestRecord[],
+  now: number,
+): { processingMs: number; waitingMs: number } {
+  let processingMs = 0;
+  let waitingMs = 0;
+  for (const record of records) {
+    const end = Math.min(record.end ?? now, now);
+    if (record.forwarded !== undefined) processingMs += Math.max(0, end - record.forwarded);
+    waitingMs += Math.max(0, Math.min(record.forwarded ?? end, end) - record.start);
+  }
+  return { processingMs, waitingMs };
 }
 
 /** A run's billed times on a Serverless worker, and its price, for `busyShares`. */

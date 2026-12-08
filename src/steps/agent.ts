@@ -2,21 +2,60 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from "node:path";
 import { actionPathIn } from "../action.ts";
 import {
+  ATTACHMENT_MINUTES,
+  ATTACHMENTS_DIR,
+  type AttachmentEntry,
+  attachmentTexts,
+  describeProblem,
+  gatherAttachments,
+  missingAttachments,
+  RELEASES_DOCS_URL,
+  refusedReference,
+} from "../attachments.ts";
+import {
+  BASELINE_DIR,
+  type Change,
   collectChanges,
   copyLiveAgentFile,
   copySealedAgentFile,
+  listChangesAsAgent,
   type Manifest,
+  removeBaseline,
+  writeBaseline,
 } from "../collect.ts";
 import { decrypt } from "../crypto.ts";
 import { harnesses } from "../harness/index.ts";
+import {
+  beforeHooksSection,
+  type HookPhase,
+  type HookResult,
+  hookPassed,
+  hookResult,
+  parseHooks,
+} from "../hooks.ts";
 import { type AgentAccess, agentAccess } from "../inference/access.ts";
 import { ENGINES } from "../inference/engines.ts";
 import { inferenceChoice } from "../inference/index.ts";
 import { usageReport } from "../inference/selfhosted.ts";
-import { outputLimits, outputProblems } from "../output.ts";
+import { commits, instructionsOf } from "../instructions.ts";
 import {
+  abortMerge,
+  hasConflictMarker,
+  mergeRecord,
+  mergeSection,
+  startMerge,
+  treeEntries,
+} from "../merge.ts";
+import { outputLimits, outputProblems } from "../output.ts";
+import { routeChoices } from "../pipeline.ts";
+import type { Conventions } from "../platform/conventions.ts";
+import { checkChanges, stagePolicy } from "../policy.ts";
+import {
+  type DroppedChanges,
+  dropReasonText,
   fixPrompt,
   HARNESS_PROMPT,
+  noticePrompt,
   OUTPUT_DIR,
   OUTPUT_FILE,
   planPrompt,
@@ -32,22 +71,51 @@ import { downloadResults, RESULTS_DIR } from "../results.ts";
 import { agentRules, readRules } from "../rules.ts";
 import {
   AGENT_HOME,
+  type AgentRun,
+  type CommandRun,
   copyToAgent,
   createAgentUser,
   installForAgent,
   runAsAgent,
+  runCommandAsAgent,
   sealAgentSandbox,
   writeAsAgent,
 } from "../sandbox.ts";
 import type { Services } from "../services.ts";
+import { MERGE_STAGE } from "../stages.ts";
 import type { TaskContext } from "../tasks.ts";
 import { oneLine } from "../text.ts";
+import { Watch } from "../watch.ts";
 import { GENERIC_TOOL } from "../webdocs.ts";
 import { readTask, resultDir, workdir } from "./common.ts";
+import { FIX_MS, type Supervised, superviseAgent } from "./supervise.ts";
 
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
-/** Time the agent needs at least to fix its output in the same run. */
-const FIX_MS = 2 * 60_000;
+
+/** A hook needs at least this much of the agent's time left to start. */
+const MIN_HOOK_MS = 30_000;
+
+/** The node's hooks, from the agent step's inputs (docs/tasks/checks-and-hooks.md). */
+export function hookSettings(runtime: Services["runtime"]): {
+  before: string[];
+  after: string[];
+  afterAttempts: number;
+  ms: number;
+} {
+  const number = (name: string, fallback: number, most: number) => {
+    const value = Number(runtime.input(name) || fallback);
+    if (!Number.isInteger(value) || value < 0 || value > most) {
+      throw new Error(`Input ${name} must be a whole number from 0 to ${most}.`);
+    }
+    return value;
+  };
+  return {
+    before: parseHooks(runtime.input("before")),
+    after: parseHooks(runtime.input("after")),
+    afterAttempts: number("after-attempts", 2, 5),
+    ms: Math.max(1, number("hook-minutes", 10, 60)) * 60_000,
+  };
+}
 
 /**
  * Runs the harness on a copy of the checkout, as an unprivileged user, and collects what it
@@ -96,7 +164,24 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   // agent neither reads it as such nor changes it, and it is never collected.
   const action = actionPathIn(workspace);
   const excluded = action ? [action] : [];
+  // The resolve-conflicts stage: Codeman starts the merge in the trusted checkout, copies it to
+  // the agent, and puts the checkout back, so it knows the commit merged and lists the changes
+  // against the task branch's head.
+  const merge =
+    task.action === "implement" && task.stage === MERGE_STAGE
+      ? startMerge(workspace, task.defaultBranch)
+      : undefined;
   copyToAgent(workspace, worktree, excluded);
+  if (merge && !merge.nothing) abortMerge(workspace);
+  if (merge) {
+    runtime.info(
+      merge.nothing
+        ? `Nothing to merge: ${merge.parent} is already in the task branch.`
+        : `Merging ${merge.parent} into ${merge.base}: ${merge.conflicts.length} path(s) conflict.`,
+    );
+  }
+  // What lets the fix pass list the agent's changes as the agent, while the sandbox is live.
+  const baseline = checksChanges(task) && prepareBaseline(runtime, join(workspace, ".git"));
   if (task.workflowRuns?.length) {
     runtime.startGroup("Download the results of the workflows the agent asked for");
     const results = join(workdir(runtime), "workflow-results");
@@ -104,12 +189,61 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
     copyToAgent(results, `${worktree}/${RESULTS_DIR}`);
     runtime.endGroup();
   }
-  const prompt =
-    task.action === "implement"
-      ? stagePrompt(task, minutes, conventions)
-      : task.action === "route"
-        ? routePrompt(task, conventions)
-        : planPrompt(task, conventions);
+  const attachments = await downloadAttachments(services, task);
+  const missing = missingAttachments(attachments);
+  if (attachments.length > 0) {
+    copyToAgent(join(workdir(runtime), "attachments"), `${worktree}/${ATTACHMENTS_DIR}`);
+  }
+  const told: TaskContext =
+    attachments.length > 0
+      ? {
+          ...task,
+          attachments: {
+            files: attachments.filter((entry) => entry.file).length,
+            missing: missing.length,
+          },
+        }
+      : task;
+  // The agent's time ends here, which its prompt gives in UTC: the harness starts moments later.
+  // The repository's hooks run within it, so the job keeps its timeout.
+  const deadline = Date.now() + minutes * 60_000;
+  const clock = { minutes, deadline: new Date(deadline) };
+  const hooks = hookSettings(runtime);
+  const hookResults: HookResult[] = [];
+  const runHooks = async (phase: HookPhase, commands: readonly string[]) => {
+    const runs: CommandRun[] = [];
+    for (const command of commands) {
+      const limit = Math.min(hooks.ms, deadline - Date.now() - FIX_MS);
+      if (limit < MIN_HOOK_MS) {
+        runtime.warning(`No time is left for the ${phase} hook \`${oneLine(command)}\`.`);
+        break;
+      }
+      runtime.startGroup(`Run the ${phase} hook, as the agent, in its jail: ${oneLine(command)}`);
+      try {
+        const run = await runCommandAsAgent(command, worktree, limit, runtime);
+        runs.push(run);
+        hookResults.push(hookResult(phase, run));
+        runtime.info(
+          `The ${phase} hook ${hookPassed(run) ? "passed" : run.timedOut ? "reached its time limit" : `exited with code ${run.exitCode}`}.`,
+        );
+      } finally {
+        runtime.endGroup();
+      }
+    }
+    return runs;
+  };
+  const before = await runHooks("before", hooks.before);
+  const framed =
+    told.action === "implement"
+      ? stagePrompt(told, minutes, conventions, clock.deadline)
+      : told.action === "route"
+        ? routePrompt(told, conventions, clock)
+        : planPrompt(told, conventions, clock);
+  const sections = [
+    ...(merge ? [mergeSection(merge)] : []),
+    ...(before.length > 0 ? [beforeHooksSection(before)] : []),
+  ];
+  const prompt = sections.length > 0 ? `${framed}\n\n${sections.join("\n\n")}\n` : framed;
   writeAsAgent(`${worktree}/${TASK_FILE}`, prompt);
   if (task.action === "implement" && task.stage === "web") {
     writeAsAgent(`${worktree}/${WEB_TOOL_PATH}`, readFileSync(GENERIC_TOOL, "utf8"));
@@ -122,9 +256,10 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
 
   const access = await modelAccess(runtime, task, apiKey);
   reached();
-  let run: Awaited<ReturnType<typeof runAsAgent>>;
+  let run: AgentRun;
   let durationMs: number;
   let wrappedUp = false;
+  let budget: Supervised["budget"];
   try {
     runtime.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
@@ -138,64 +273,111 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
       prompt: HARNESS_PROMPT,
       instructions: `${worktree}/${RULES_PATH}`,
     };
-    run = await runAsAgent(
-      harness.command(options),
-      worktree,
-      minutes * 60_000,
-      runtime,
-      access.stopped,
-    );
-
-    // Once, while time is left: an output Codeman would reject or cut goes back to the agent.
-    const left = started + minutes * 60_000 - Date.now();
-    if (!run.timedOut && !access.stopped?.aborted && left >= FIX_MS) {
-      const stage =
-        task.action === "implement"
-          ? (task.stage ?? "code")
-          : task.action === "route"
-            ? "route"
-            : undefined;
-      const problems = outputProblems(
-        readAgentOutput(runtime, `${worktree}/${OUTPUT_FILE}`),
-        stage,
-        outputLimits(task.settings),
-        conventions.workflows,
-        nextDecisionId(task.record),
-      );
-      if (problems.length > 0) {
-        runtime.info(`Asking the agent to fix ${OUTPUT_FILE}:`);
-        for (const problem of problems) runtime.info(`  ${oneLine(problem)}`);
-        const fix = await runAsAgent(
-          harness.command({ ...options, prompt: fixPrompt(problems), resume: true }),
+    const wrapUpMinutes = wrapUpMinutesOf(task);
+    // The reserve holds only for a run that wraps up: the others spend their whole limit.
+    const reserve = wrapUpMinutes > 0 ? task.settings["budget-reserve"] : 0;
+    const watch = new Watch({
+      deadline,
+      agentMs: minutes * 60_000,
+      spend: access.spend,
+      notice: harness.resumes,
+      reserve,
+      log: (message) => runtime.info(oneLine(message)),
+    });
+    const supervised = await superviseAgent({
+      run: (prompt, resume, timeoutMs, interrupt) =>
+        runAsAgent(
+          harness.command({ ...options, prompt, resume }),
           worktree,
-          left,
+          timeoutMs,
           runtime,
           access.stopped,
+          interrupt,
+        ),
+      watch,
+      resumes: harness.resumes,
+      deadline,
+      minutes,
+      wrapUpMinutes,
+      stopped: access.stopped,
+      fixPrompt: async (pass) => {
+        // The after hooks run after each session with time left; their failures go back to the
+        // agent up to `after-attempts` times. The output and the changes get one pass, the first.
+        const after = hooks.after.length > 0 ? await runHooks("after", hooks.after) : [];
+        const failed = pass < hooks.afterAttempts ? after.filter((run) => !hookPassed(run)) : [];
+        if (pass > 0) {
+          if (failed.length === 0) return undefined;
+          runtime.info(`Asking the agent to fix what the after hooks found (pass ${pass + 1}).`);
+          return fixPrompt([], { dropped: [] }, failed);
+        }
+        const name =
+          task.action === "implement"
+            ? (task.stage ?? "code")
+            : task.action === "route"
+              ? "route"
+              : undefined;
+        const stage = name
+          ? {
+              name,
+              contract: instructionsOf(task.flow, name).contract,
+              choices: routeChoices(task.flow, task.leg),
+            }
+          : undefined;
+        const problems = outputProblems(
+          readAgentOutput(runtime, `${worktree}/${OUTPUT_FILE}`),
+          stage,
+          outputLimits(task.settings),
+          conventions.workflows,
+          nextDecisionId(task.record),
         );
-        // A fix can only help: one that fails leaves the first outcome, and apply validates both.
-        if (fix.exitCode === 0 && !fix.timedOut) run = fix;
-        else runtime.warning(`The agent did not finish fixing ${OUTPUT_FILE}.`);
-      }
-    }
-
-    // Out of time: a new session leaves the work consistent before Codeman commits it.
-    const wrapUpMinutes = wrapUpMinutesOf(task);
-    if (run.timedOut && !access.stopped?.aborted && wrapUpMinutes > 0) {
-      runtime.info(
-        `The agent ran out of time: a wrap-up of up to ${wrapUpMinutes} minutes leaves its work consistent.`,
-      );
-      const wrapUp = await runAsAgent(
-        harness.command({ ...options, prompt: wrapUpPrompt(task, minutes, wrapUpMinutes) }),
-        worktree,
-        wrapUpMinutes * 60_000,
-        runtime,
-        access.stopped,
-      );
-      // One that fails leaves the tree as it left it, and apply reads it as out of time.
-      wrappedUp = wrapUp.exitCode === 0 && !wrapUp.timedOut;
-      if (!wrappedUp) runtime.warning("The wrap-up did not finish.");
-    }
+        const live: DroppedChanges = baseline
+          ? liveDroppedChanges(runtime, task, conventions, worktree, excluded)
+          : { dropped: [] };
+        // The merge's own paths come from the default branch: apply checks them itself.
+        const changes: DroppedChanges = merge
+          ? { ...live, dropped: live.dropped.filter(({ path }) => !merge.merged.includes(path)) }
+          : live;
+        const markers = merge ? liveMarkers(runtime, worktree, merge.conflicts) : [];
+        if (
+          problems.length === 0 &&
+          changes.dropped.length === 0 &&
+          !changes.error &&
+          failed.length === 0 &&
+          markers.length === 0
+        ) {
+          return undefined;
+        }
+        runtime.info("Asking the agent to fix its work:");
+        for (const problem of problems) runtime.info(`  ${OUTPUT_FILE}: ${oneLine(problem)}`);
+        if (changes.error) runtime.info(`  ${changes.error}`);
+        for (const { path, reason } of changes.dropped) {
+          runtime.info(`  Dropped ${oneLine(path)}: ${dropReasonText(reason)}.`);
+        }
+        for (const run of failed) runtime.info(`  The after hook failed: ${oneLine(run.command)}`);
+        for (const path of markers) runtime.info(`  Conflict markers remain in ${oneLine(path)}.`);
+        return fixPrompt(problems, changes, failed, markers);
+      },
+      prompts: {
+        notice: (alarm) =>
+          noticePrompt(task, {
+            reason: alarm.reason,
+            used:
+              alarm.reason === "budget" && alarm.spent
+                ? alarm.spent.spent / alarm.spent.limit
+                : 1 - (deadline - Date.now()) / (minutes * 60_000),
+            deadline: new Date(deadline),
+            wrapUpAt: watch.wrapUpAt,
+          }),
+        wrapUp: (wrapUp) => wrapUpPrompt(task, wrapUp),
+      },
+      now: Date.now,
+      log: runtime,
+    });
+    run = supervised.run;
+    wrappedUp = supervised.wrappedUp;
+    budget = supervised.budget;
     durationMs = Date.now() - started;
+    if (baseline) removeBaseline();
     // Stop everything the agent could still run and take its paths away, before root collects.
     sealAgentSandbox(worktree);
   } finally {
@@ -228,8 +410,21 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
     exitCode: run.exitCode,
     timedOut: run.timedOut,
     ...(wrappedUp ? { wrappedUp } : {}),
+    ...(budget ? { budget } : {}),
     durationMs,
     changes,
+    ...(missing.length > 0 ? { attachments: missing } : {}),
+    ...(hookResults.length > 0 ? { hooks: hookResults } : {}),
+    ...(merge
+      ? {
+          merge: mergeRecord(
+            merge,
+            changes,
+            join(out, "tree"),
+            merge.nothing ? new Map() : treeEntries(workspace, merge.parent),
+          ),
+        }
+      : {}),
   };
   writeFileSync(join(out, "manifest.json"), JSON.stringify(manifest, null, 2));
 
@@ -243,16 +438,138 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   // The result is kept either way: apply commits unfinished work so the next run continues.
   if (access.stopped?.aborted) runtime.fail(`The run stopped: ${stopReason(access.stopped)}`);
   else if (run.timedOut) runtime.fail(`The agent did not finish within ${minutes} minutes.`);
-  else if (run.exitCode !== 0) runtime.fail(`The agent exited with code ${run.exitCode}.`);
+  else if (budget === "spent") runtime.fail("The run's budget is spent.");
+  else if (budget === "reserve") {
+    runtime.fail(`The run reached its budget reserve of ${task.settings["budget-reserve"]}%.`);
+  } else if (run.exitCode !== 0) runtime.fail(`The agent exited with code ${run.exitCode}.`);
 }
 
 /**
- * The minutes of the wrap-up after a run that ran out of time: `wrap-up-minutes` for a routed
- * stage whose unfinished work is committed (web, design, code, test); 0, none, for review,
- * which commits nothing, and for planning and routing, whose runs out of time commit nothing.
+ * Whether the fix pass checks the agent's changes: only for the routed stages that commit them.
+ * Review's changes are all discarded, and planning and routing are told so.
+ */
+export function checksChanges(
+  task: Pick<TaskContext, "action" | "stage"> & { flow?: TaskContext["flow"] | undefined },
+): boolean {
+  return (
+    task.action === "implement" &&
+    task.stage !== "review" &&
+    commits(instructionsOf(task.flow, task.stage ?? "code").contract)
+  );
+}
+
+/**
+ * Writes the baseline of the checkout that the fix pass lists the changes against; false, with a
+ * warning, if it cannot, and the fix pass then checks the output alone.
+ */
+function prepareBaseline(runtime: Services["runtime"], gitDir: string): boolean {
+  try {
+    writeBaseline(gitDir);
+    return true;
+  } catch (error) {
+    runtime.warning(
+      `Codeman cannot tell the agent which changes it would drop: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return false;
+  }
+}
+
+/**
+ * The changes `apply` would drop, from the agent's changes while its sandbox is live; none, with a
+ * warning, if they cannot be listed or checked: the fix pass then checks the output alone.
+ */
+function liveDroppedChanges(
+  runtime: Services["runtime"],
+  task: TaskContext,
+  conventions: Conventions,
+  worktree: string,
+  excluded: readonly string[],
+): DroppedChanges {
+  try {
+    const changes = listChangesAsAgent({
+      gitDir: BASELINE_DIR,
+      worktree,
+      exclude: [OUTPUT_DIR, ...excluded],
+    });
+    return droppedChanges(task, conventions, changes);
+  } catch (error) {
+    runtime.warning(
+      `Could not check the agent's changes for its fix pass: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return { dropped: [] };
+  }
+}
+
+/**
+ * The changes `apply` would drop, with its rules for the task's stage, or why it would commit
+ * none. `apply` decides again from what is collected after the seal: this only informs the agent.
+ */
+export function droppedChanges(
+  task: Pick<TaskContext, "stage" | "ignore" | "planPath" | "settings"> & {
+    flow?: TaskContext["flow"] | undefined;
+  },
+  conventions: Conventions,
+  changes: Change[],
+): DroppedChanges {
+  const stage = task.stage ?? "code";
+  const { contract } = instructionsOf(task.flow, stage);
+  const checked = checkChanges(
+    { version: 1, harness: "", exitCode: 0, timedOut: false, changes },
+    stagePolicy(task, stage, conventions.workflows, contract.changes, contract.maxBytes),
+  );
+  return checked.ok ? { dropped: checked.value.dropped } : { dropped: [], error: checked.error };
+}
+
+/**
+ * Downloads the conversation's attachments into the job's own directory, within
+ * ATTACHMENT_MINUTES, and logs each one. A failure costs the run its attachments, never the run.
+ */
+async function downloadAttachments(
+  services: Services,
+  task: TaskContext,
+): Promise<AttachmentEntry[]> {
+  const { runtime } = services;
+  runtime.startGroup("Download the attachments");
+  try {
+    const entries = await gatherAttachments(
+      services.attachments(),
+      attachmentTexts(task),
+      join(workdir(runtime), "attachments"),
+      task.settings,
+      AbortSignal.timeout(ATTACHMENT_MINUTES * 60_000),
+    );
+    if (entries.length === 0) runtime.info("No attachments to download.");
+    for (const entry of entries) {
+      const name = oneLine(entry.file ?? entry.url);
+      if (entry.problem) runtime.warning(`Attachment ${name}: ${describeProblem(entry.problem)}.`);
+      else if (entry.empty) runtime.info(`Release ${name}: no assets.`);
+      else runtime.info(`Attachment ${name}: ${entry.bytes} bytes.`);
+    }
+    const reference = refusedReference(entries.flatMap(({ problem }) => problem ?? []));
+    if (reference) {
+      runtime.warning(
+        `The platform does not let workflows download the files attached to a private repository's issues and comments (${reference}). Upload them to a published release of the repository, and link the assets or the release instead: ${RELEASES_DOCS_URL}`,
+      );
+    }
+    return entries;
+  } catch (error) {
+    runtime.warning(
+      `Could not download the attachments: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return [];
+  } finally {
+    runtime.endGroup();
+  }
+}
+
+/**
+ * The minutes of the wrap-up of a run that ran out of time or reached its budget reserve:
+ * `wrap-up-minutes` for a routed stage, whose unfinished work is committed, or, for review, whose
+ * findings so far are reported; 0, none, for planning and routing, whose unfinished runs commit
+ * nothing.
  */
 export function wrapUpMinutesOf(task: Pick<TaskContext, "action" | "stage" | "settings">): number {
-  if (task.action !== "implement" || task.stage === "review") return 0;
+  if (task.action !== "implement") return 0;
   return task.settings["wrap-up-minutes"];
 }
 
@@ -260,7 +577,7 @@ export function wrapUpMinutesOf(task: Pick<TaskContext, "action" | "stage" | "se
  * The agent's access to its model, for the task's inference. A Serverless endpoint's key is an
  * input of this step only: the gateway that holds it runs here, outside the sandbox.
  */
-async function modelAccess(
+export async function modelAccess(
   runtime: Services["runtime"],
   task: ReturnType<typeof readTask>,
   credential: string,
@@ -281,9 +598,33 @@ async function modelAccess(
   });
 }
 
-function stopReason(signal: AbortSignal): string {
+export function stopReason(signal: AbortSignal): string {
   const reason: unknown = signal.reason;
   return reason instanceof Error ? reason.message : String(reason);
+}
+
+/**
+ * The conflicted paths that still hold a conflict marker, read as the agent while its sandbox is
+ * live. A path that cannot be read counts as resolved: apply checks again after the seal.
+ */
+function liveMarkers(
+  runtime: Services["runtime"],
+  worktree: string,
+  conflicts: readonly string[],
+): string[] {
+  const copy = join(workdir(runtime), "marker-check");
+  return conflicts.filter((path) => {
+    try {
+      return (
+        copyLiveAgentFile(`${worktree}/${path}`, copy, MAX_OUTPUT_BYTES) &&
+        hasConflictMarker(readFileSync(copy, "utf8"))
+      );
+    } catch {
+      return false;
+    } finally {
+      rmSync(copy, { force: true });
+    }
+  });
 }
 
 /**
@@ -302,7 +643,7 @@ function readAgentOutput(runtime: Services["runtime"], source: string): string |
 }
 
 /** The repository's own instructions, as the harness finds them: `AGENTS.md`, else `CLAUDE.md`. */
-function repositoryRules(workspace: string): string | undefined {
+export function repositoryRules(workspace: string): string | undefined {
   for (const name of ["AGENTS.md", "CLAUDE.md"]) {
     const file = join(workspace, name);
     if (existsSync(file) && lstatSync(file).isFile()) return readFileSync(file, "utf8");

@@ -27,8 +27,8 @@ flowchart TD
 | # | Layer | Where it comes from | What it can set |
 | --- | --- | --- | --- |
 | 1 | Codeman's defaults | The Default column of the tables under [settings](#settings) | – |
-| 2 | The [organization's settings](../glossary.md#organizations-settings) | The `settings` input of the `select` step. The template fills it from the `CODEMAN_SETTINGS` variable, in the file's format | Any setting. Only this layer sets `organization-monthly-budget` and `pool` |
-| 3 | The repository's file | `.codeman/settings.yml` on the default branch | Any setting but those two |
+| 2 | The [organization's settings](../glossary.md#organizations-settings) | The `settings` input of the `select` step. The template fills it from the `CODEMAN_SETTINGS` variable, in the file's format | Any setting. Only this layer sets `organization-monthly-budget`, `pool` and `warm-pods` |
+| 3 | The repository's file | `.codeman/settings.yml` on the default branch | Any setting but those three |
 | 4 | A manual run's inputs | The workflow's inputs, in a manual run only | Only `model`, `task-budget`, `monthly-budget` and `max-runs` |
 | 5 | The [profile](../glossary.md#profile) | The [profile](profiles.md) that applies to the [agent run](../glossary.md#agent-run), if any | Only `provider`, `model` and the provider's settings |
 | 6 | The task's commands | A `/codeman set` on the [task](../glossary.md#task), in the issue's description or in a comment | Only `model`, `task-budget`, `max-runs`, `language` and `gpu` |
@@ -39,7 +39,7 @@ Notes on the layers:
 
 - **The organization's settings (2)** are defaults that several repositories share. An empty input, or one that an older workflow file does not pass, means none. See [shared settings](../installation/shared-settings.md).
 - **A repository variable named `CODEMAN_SETTINGS`** replaces the organization's whole, not value by value, since GitHub gives it precedence.
-- **Organization-only settings.** A repository's file or a profile that sets `organization-monthly-budget` or `pool` stops the run with an error. Neither a manual run's inputs nor a task's commands take them.
+- **Organization-only settings.** A repository's file or a profile that sets `organization-monthly-budget`, `pool` or `warm-pods` stops the run with an error. Neither a manual run's inputs nor a task's commands take them.
 - **The profile (5).** Profiles also have conditions, which decide when each one applies and how many tasks a [workflow run](../glossary.md#workflow-run) takes.
 - **Files-only settings.** `hosts` decides whose machines get the repository's code, so only the settings files set it, at the top level or in a profile. A manual run has no input for it, and `/codeman set hosts` is refused ([hosts](providers.md#hosts)).
 - **The task's commands (6).** The description is read first, then the comments, and the last command for a setting wins ([commands](../tasks/commands.md)). What their `model` and `gpu` apply to, and what happens when one does not fit, is in [the model](provider-settings-across-layers.md#the-model).
@@ -88,7 +88,7 @@ Settings from .codeman/settings.yml: model=deepseek/deepseek-v4.1-flash, monthly
 Settings from the `settings` input (organization variable CODEMAN_SETTINGS): language=pt-BR.
 ```
 
-When a profile applies, another line names it, such as "Profile `planner` applies to this run." The values that no line names come from that profile, from the provider's defaults (`engine`, `pod-reuse`, `hosts`, `priority`) or from Codeman's defaults.
+When a profile applies, another line names it, such as "Profile `planner` applies to this run." The values that no line names come from that profile, from the provider's defaults (`engine`, `pod-reuse`, `hosts`, `priority`, `fit-margin`) or from Codeman's defaults.
 
 > [!NOTE]
 > These lines show what each layer sets, not what the run uses. A provider setting that a change of provider drops is still listed under the layer that set it, such as the organization's `gpu` when a repository's file names `openrouter`.
@@ -106,8 +106,10 @@ No setting is required. A provider may require some of its own settings ([provid
 | `engine`, `gpu`, `endpoint`, `pod-reuse`, `ollama`, `vllm` | By provider | The provider's | The provider's | The provider's settings, accepted only by some providers. See [providers](providers.md), [Ollama settings](ollama.md) and [vLLM settings](vllm.md) |
 | `hosts` | List of kinds | `[secure]` | `secure`, `community`, each once, by preference | The [kinds of host](providers.md#hosts) a pod may run on, on `runpod-pod` and `salad-pod`. Only the settings files set it |
 | `priority` | Choice | The provider's highest | The provider's: `on-demand` on Runpod; `high`, `medium`, `low`, `batch` on Salad | A pod's [priority](providers.md#priority), on `runpod-pod` and `salad-pod` |
+| `fit-margin` | Whole number, percent | `10` | `0`, or 1 to 50 | How far below a context from the cache of fits that the GPU's memory bounded a pod starts, on `runpod-pod` and `salad-pod`. `0` turns it off. See [the margin](pod-engines.md#the-margin) |
 | `profiles` | List of profiles | None | See [profiles](profiles.md) | A provider, a model and that provider's settings for some agent runs, with conditions: the [stages](../glossary.md#stage) and the [batch's](../glossary.md#batch) [count](../glossary.md#count) of tasks. The counts also decide how many tasks a workflow run takes, one without them |
 | `pool` | List of logins | None: the organization alone | 1 to 10 logins, each once in any case, this organization included | The organizations whose repositories batch tasks on shared pods, such as `[organization-a, organization-b]`. Only the organization's settings set it. See [pools](../runs/batches.md#pools) |
+| `warm-pods` | Choice | `first` | `first`, `in-order` | `first`: a later profile's live pod with a free seat serves a task before a new pod of an earlier profile. `in-order`: the profiles' order holds. Only the organization's settings set it. See [fallback](profiles.md#warm-pods-first) |
 
 ### Budgets
 
@@ -121,25 +123,37 @@ No setting is required. A provider may require some of its own settings ([provid
 
 | Setting | Type | Default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
-| `max-runs` | Whole number | `3` | 1 or more | Two limits before a task is blocked, below |
+| `max-runs` | Whole number | `3` | 1 or more | The runs in a row of one node that do not finish it, before the task is blocked, below |
 | `max-files` | Whole number | `300` | 1 or more | Files one agent run may change |
 | `max-file-bytes` | Whole number, bytes | `1048576` (1 MiB) | 1 or more | Size limit of each changed file |
 
-`max-runs` bounds two counts, and each blocks the task when it reaches `max-runs`: by default, at the 3rd.
+`max-runs` bounds each [node's](../glossary.md#node) count of [runs in a row](../tasks/stages.md#runs-in-a-row), and blocks the task when one reaches it: by default, at the 3rd.
 
 | It counts | A new count starts with |
 | --- | --- |
-| A [routed stage's](../glossary.md#routed-stage) agent runs in a row that end without finishing it: partial, or out of time | `/codeman fix` or `/codeman continue` |
-| Review's rounds in a row asking for changes | `/codeman fix`, `/codeman continue`, or a review that passes |
+| A node's agent runs in a row that end without finishing it: partial, or out of time; and review's rounds asking for changes | The node finishing, `/codeman fix`, `/codeman continue`, or a review that passes |
+
+### Attachments
+
+| Setting | Type | Default | Allowed values | Meaning |
+| --- | --- | --- | --- | --- |
+| `max-attachments` | Whole number | `50` | `0`, or 1 to 200 | Attachments and release assets one agent run downloads. `0` turns downloads off |
+| `max-attachment-bytes` | Whole number, bytes | `26214400` (25 MiB) | 1 to 104857600 (100 MiB) | Size limit of each attachment |
+| `max-attachment-total-bytes` | Whole number, bytes | `104857600` (100 MiB) | 1 to 1073741824 (1 GiB) | Size limit of one run's attachments together |
+| `max-extracted-bytes` | Whole number, bytes | `209715200` (200 MiB) | `0`, or 1 to 2147483648 (2 GiB) | Size limit of everything extracted from one run's archives. `0` turns extraction off |
+| `max-extracted-files` | Whole number | `1000` | 1 to 10000 | Files extracted from one run's archives |
+
+See [attachments](../tasks/attachments.md).
 
 ### Agent time
 
 | Setting | Type | Default | Allowed values | Meaning |
 | --- | --- | --- | --- | --- |
 | `agent-minutes` | Whole number, minutes | `50` | 5 to 300 | How long an agent run has before Codeman stops it |
-| `wrap-up-minutes` | Whole number, minutes | `10` | `0`, or 2 to 30 | How long the wrap-up after a run that ran out of time has. `0` turns it off |
+| `wrap-up-minutes` | Whole number, minutes | `10` | `0`, or 2 to 30 | How long the [wrap-up](../runs/agent.md#wrap-up) of a run that ran out of time or budget has. `0` turns it off |
+| `budget-reserve` | Whole number, percent | `10` | `0`, or 1 to 50 | The part of the run's limit held back for its wrap-up: at `100 - budget-reserve` percent spent, Codeman stops the agent and wraps up. `0` turns it off |
 
-- Both may be set at the top level and in a [profile](profiles.md), so a slower model gets more time.
+- All three may be set at the top level and in a [profile](profiles.md), so a slower model gets more time.
 - The `agent` job's timeout is their sum plus 10 minutes, 340 at most, within GitHub's 360. The run's [budget reservation](../budget/budget.md#reservations) lasts an hour more.
 - See [time limit](../runs/agent.md#time-limit).
 
@@ -163,7 +177,7 @@ No setting is required. A provider may require some of its own settings ([provid
 | `max-label-chars` | Whole number | `150` | 1 to 300 | Characters of an option's label |
 | `max-summary-chars` | Whole number | `2000` | 1 to 4,000 | Characters of the agent's summary and reason |
 
-These limits are what the agent is told. See [agent output](../runs/agent.md#agent-output) for the margin.
+These limits are what the agent is told: the characters as targets, the decisions and options as hard limits. See [agent output](../runs/agent.md#agent-output) for the margin.
 
 ### Conversation
 
@@ -176,16 +190,16 @@ These limits are what the agent is told. See [agent output](../runs/agent.md#age
 | Setting | Organization's settings | `.codeman/settings.yml` | Profile | Manual run's input | `/codeman set` |
 | --- | --- | --- | --- | --- | --- |
 | `model` | Yes | Yes | Yes | Yes | Yes, for the top level's provider |
-| `provider`, `engine`, `endpoint`, `pod-reuse`, `priority`, `ollama`, `vllm` | Yes | Yes | Yes | No | No |
+| `provider`, `engine`, `endpoint`, `pod-reuse`, `priority`, `fit-margin`, `ollama`, `vllm` | Yes | Yes | Yes | No | No |
 | `hosts` | Yes | Yes | Yes | No | No: refused, since it decides whose machines get the code |
 | `gpu` | Yes | Yes | Yes | No | Yes, for the runs whose provider accepts it |
 | `profiles` | Yes, the whole list | Yes, the whole list | Error | No | No |
 | `task-budget`, `max-runs` | Yes | Yes | Error | Yes | Yes |
 | `monthly-budget` | Yes | Yes | Error | Yes | No |
-| `organization-monthly-budget`, `pool` | Yes | Error | Error | No | No |
+| `organization-monthly-budget`, `pool`, `warm-pods` | Yes | Error | Error | No | No |
 | `language` | Yes | Yes | Error | No | Yes |
-| `agent-minutes`, `wrap-up-minutes`, `concurrency` | Yes | Yes | Yes | No | No |
-| `max-files`, `max-file-bytes`, the agent output limits | Yes | Yes | Error | No | No |
+| `agent-minutes`, `wrap-up-minutes`, `budget-reserve`, `concurrency` | Yes | Yes | Yes | No | No |
+| `max-files`, `max-file-bytes`, the attachment limits, the agent output limits | Yes | Yes | Error | No | No |
 
 - **Error:** setting it there stops the run with an error.
 - **No:** the workflow has no such input, or `/codeman set` reports it as an invalid command.

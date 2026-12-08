@@ -82,7 +82,7 @@ interface RunpodEndpoint {
  */
 export class Runpod implements GpuProvider {
   readonly name = "runpod";
-  readonly pods: Required<Omit<PodHost, "unservedImages" | "billedSince">>;
+  readonly pods: Required<Omit<PodHost, "unservedImages" | "billedSince" | "billedUntil">>;
   readonly serverless: ServerlessHost;
   readonly #apiKey: string;
   readonly #fetch: Fetch;

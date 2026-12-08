@@ -745,3 +745,102 @@ test("on OpenRouter and Serverless, a key's open runs in the organization stop a
   const later = ledger(store, "open-key", { at: "2026-10-07T15:00:00Z" });
   assert.deepEqual(await later.ledger.openRuns(["k1"], later.runtime), new Map([["k1", 0]]));
 });
+
+test("a key's open runs count each task once: a team's agents take one place of its cap", async () => {
+  const store = new MemoryStore();
+  const pick = ledger(store, "select");
+  const openRouter: PickedRun = { ...picked, provider: "openrouter", model: "a/b", key: "k1" };
+  for (const run of ["300-1-build-7", "300-1-code-7", "300-1-test-7", "300-1-8"]) {
+    pick.ledger.pick(run, openRouter);
+  }
+  await pick.ledger.flush(pick.runtime);
+  const open = ledger(store, "open-key", { at: "2026-10-07T12:01:00Z" });
+  const reserve = (run: string, task: number, share?: number) =>
+    open.ledger.reserve(
+      run,
+      {
+        task,
+        taskBudget: 1,
+        monthlyBudget: 20,
+        recorded: 0,
+        billed: new Map(),
+        concurrency: { key: "k1", runs: 1 },
+        share,
+      },
+      2 * 3_600_000,
+    );
+  // The team's merge agent takes the key's one place; its members join it, as the same task.
+  assert.equal((await reserve("300-1-build-7", 7, 3)).outcome, "reserved");
+  const member = await reserve("300-1-code-7", 7, 2);
+  assert.deepEqual([member.outcome, member.concurrent], ["reserved", 1]);
+  assert.equal((await reserve("300-1-test-7", 7, 1)).outcome, "reserved");
+  assert.deepEqual(await open.ledger.openRuns(["k1"], open.runtime), new Map([["k1", 1]]));
+  // Another task finds the place taken.
+  assert.equal((await reserve("300-1-8", 8)).outcome, "concurrency-reached");
+});
+
+test("a team's agents share what remains of the task's budget, each reserving its part", async () => {
+  const store = new MemoryStore();
+  const pick = ledger(store, "start");
+  for (const id of ["300-1-team-7", "300-1-code-7", "300-1-test-7"]) pick.ledger.pick(id, picked);
+  await pick.ledger.flush(pick.runtime);
+  const budgets = { task: 7, taskBudget: 3, monthlyBudget: 20, recorded: 0, billed: new Map() };
+  const limits: (number | undefined)[] = [];
+  for (const [at, id] of ["300-1-team-7", "300-1-code-7", "300-1-test-7"].entries()) {
+    const open = ledger(store, "open-key");
+    const reserved = await open.ledger.reserve(id, { ...budgets, share: 3 - at }, 3_600_000);
+    limits.push(reserved.limit);
+    if (reserved.limit !== undefined) open.ledger.open(id, reserved.limit, undefined);
+    await open.ledger.flush(open.runtime);
+  }
+  assert.deepEqual(limits, [1, 1, 1]);
+});
+
+test("a pod run keeps its processing, idle and start costs; runs closed before have none", async () => {
+  const store = new MemoryStore();
+  const pick = ledger(store, "select");
+  pick.ledger.pick("300-1-7", picked);
+  await pick.ledger.flush(pick.runtime);
+  const close = ledger(store, "close-key", { at: "2026-10-07T12:31:00Z" });
+  close.ledger.close(
+    "300-1-7",
+    {
+      cost: 0.36,
+      pod: "pod1",
+      podTime: { processing: 0.2, idle: 0.1, start: 0.06, processingMs: 1_000_000, waitingMs: 5 },
+    },
+    "success",
+  );
+  await close.ledger.flush(close.runtime);
+  const fields = (await documents(store))["organizations/codenergy/runs/300-1-7"];
+  assert.equal(fields?.processingCost, 0.2);
+  assert.equal(fields?.idleCost, 0.1);
+  assert.equal(fields?.startCost, 0.06);
+  assert.equal(fields?.processingMs, undefined, "times stay in the spend table");
+
+  const document = (id: string, extra: Fields) => ({
+    path: `organizations/o/runs/${id}`,
+    version: "1",
+    fields: {
+      repository: "o/r",
+      task: 7,
+      provider: "runpod-pod",
+      status: "closed",
+      pickedAt: new Date("2026-10-07T12:00:00Z"),
+      cost: 0.36,
+      ...extra,
+    },
+  });
+  const [older, newer] = ledgerRuns([
+    document("100-1-7", {}),
+    document("101-1-7", { processingCost: 0.2, idleCost: 0.1, startCost: 0.06 }),
+  ]);
+  assert.deepEqual(
+    [older?.processingCost, older?.idleCost, older?.startCost, older?.cost],
+    [undefined, undefined, undefined, 0.36],
+  );
+  assert.deepEqual(
+    [newer?.processingCost, newer?.idleCost, newer?.startCost, newer?.cost],
+    [0.2, 0.1, 0.06, 0.36],
+  );
+});

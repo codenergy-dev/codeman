@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -300,6 +300,7 @@ export class Session {
               dir: BUILD,
               rules: join(ROOT, "AGENTS.md"),
               tools: join(ROOT, "docs", "web", "tools"),
+              stages: join(ROOT, "stages"),
             },
             env: jobEnv,
             labels,
@@ -652,7 +653,7 @@ export function bundleBuilt(): boolean {
 }
 
 /**
- * The gateway in Codeman's repository at `CODEMAN_COMMIT_SHA`: the e2e bundle's, which a pod's
+ * The gateway in Codeman's repository at the commit the templates pin: the e2e bundle's, which a pod's
  * bootstrap downloads from the fake's raw.githubusercontent.com, and whose SHA-256 Codeman takes
  * from its own checkout's copy of the same file (src/action.ts, `gatewayArtifact`).
  */
@@ -661,7 +662,7 @@ function codemanGateway(): Record<string, string> {
 }
 
 /**
- * Codeman's repository as act checks it out at `CODEMAN_COMMIT_SHA` (`uses: ./.codeman/action`):
+ * Codeman's repository as act checks it out at its workflows' commit (`uses: ./.codeman/action`):
  * `action.yml`, the e2e bundles as `dist/index.js` and `dist/gateway.js`, and the files the bundle
  * reads beside them, as the simulator's executor copies them into its checkout.
  */
@@ -673,6 +674,12 @@ function codemanAction(): Record<string, string> {
     "dist/index.js": read(BUILD, "index.js"),
     "AGENTS.md": read(ROOT, "AGENTS.md"),
     "docs/web/tools/fetch-markdown.md": read(ROOT, "docs", "web", "tools", "fetch-markdown.md"),
+    // The built-in stages, which select reads beside dist/.
+    ...Object.fromEntries(
+      readdirSync(join(ROOT, "stages"))
+        .filter((name) => name.endsWith(".md"))
+        .map((name) => [`stages/${name}`, read(ROOT, "stages", name)]),
+    ),
   };
 }
 

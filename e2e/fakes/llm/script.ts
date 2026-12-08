@@ -1,4 +1,4 @@
-import { STAGES, type Stage } from "../../../src/stages.ts";
+import { STAGE_NAME, type Stage } from "../../../src/stages.ts";
 import { HttpError } from "../http.ts";
 
 /**
@@ -19,9 +19,14 @@ import { HttpError } from "../http.ts";
  *         - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
  *       fix:
  *         - output: { status: done, summary: Shorter. }
+ *       notice:
+ *         - output: { status: partial, summary: Saved. }
  *       wrap-up:
  *         - bash: rm -f scratch.txt
  *         - output: { status: partial, summary: Half done. }
+ *   merge:
+ *     - steps:
+ *         - mcp: { tool: team_post, input: { text: Keep the route's name. } }
  * ```
  */
 
@@ -39,6 +44,8 @@ export type Action =
   | { kind: "edit"; path: string; old: string; new: string; all?: boolean }
   | { kind: "bash"; command: string; timeout?: number; workdir?: string }
   | { kind: "read"; path: string; offset?: number; limit?: number }
+  /** A tool of an MCP server OpenCode started, by the name it offers: `<server>_<tool>`. */
+  | { kind: "mcp"; tool: string; input: Record<string, unknown> }
   /** `.codeman/output.json`, written as JSON: the stage's output, in the shape Codeman parses. */
   | { kind: "output"; value: unknown }
   /** `.codeman/output.json`, written as this text: an invalid output. */
@@ -59,7 +66,12 @@ export interface Round {
   steps: Turn[];
   /** The turns of the fix pass, when Codeman resumes the session with its output's problems. */
   fix: Turn[] | undefined;
-  /** The turns of the wrap-up, the new session after the round ran out of time. */
+  /**
+   * The turns after Codeman's notice; without them, the round's own steps go on where the notice
+   * interrupted them.
+   */
+  notice: Turn[] | undefined;
+  /** The turns of the wrap-up, after the round ran out of time or reached its budget reserve. */
   wrapUp: Turn[] | undefined;
   /** What each reply of the round reports, unless a `usage` step says otherwise. */
   usage: Usage | undefined;
@@ -70,6 +82,8 @@ export interface Round {
   finalUsage: Usage | undefined;
   fixFinalDelayMs: number;
   fixFinalUsage: Usage | undefined;
+  noticeFinalDelayMs: number;
+  noticeFinalUsage: Usage | undefined;
   wrapUpFinalDelayMs: number;
   wrapUpFinalUsage: Usage | undefined;
 }
@@ -112,8 +126,8 @@ export function scriptOf(value: unknown): Script {
     const byStage: Partial<Record<Stage, Round[]>> = {};
     for (const [stage, rounds] of entries(stages, `$.${issue}`)) {
       const path = `$.${issue}.${stage}`;
-      if (!(STAGES as readonly string[]).includes(stage)) {
-        fail(path, `a stage: ${STAGES.join(", ")}`);
+      if (!STAGE_NAME.test(stage)) {
+        fail(path, "a stage's name: Codeman's, or the pipeline's own");
       }
       if (!Array.isArray(rounds)) fail(path, "a list of rounds");
       byStage[stage as Stage] = rounds.map((round, index) => roundOf(round, `${path}[${index}]`));
@@ -126,16 +140,18 @@ export function scriptOf(value: unknown): Script {
 function roundOf(value: unknown, path: string): Round {
   const fields = record(value, path);
   for (const name of Object.keys(fields)) {
-    if (!["steps", "fix", "wrap-up", "usage", "final"].includes(name)) {
+    if (!["steps", "fix", "notice", "wrap-up", "usage", "final"].includes(name)) {
       fail(
         `${path}.${name}`,
-        "absent: a round has steps, and may have fix, wrap-up, usage and final",
+        "absent: a round has steps, and may have fix, notice, wrap-up, usage and final",
       );
     }
   }
   if (!Array.isArray(fields.steps)) fail(`${path}.steps`, "a list of steps");
   if (fields.fix !== undefined && !Array.isArray(fields.fix))
     fail(`${path}.fix`, "a list of steps");
+  if (fields.notice !== undefined && !Array.isArray(fields.notice))
+    fail(`${path}.notice`, "a list of steps");
   if (fields["wrap-up"] !== undefined && !Array.isArray(fields["wrap-up"]))
     fail(`${path}.wrap-up`, "a list of steps");
   if (fields.final !== undefined && typeof fields.final !== "string") {
@@ -143,6 +159,7 @@ function roundOf(value: unknown, path: string): Round {
   }
   const steps = turnsOf(fields.steps, `${path}.steps`);
   const fix = fields.fix === undefined ? undefined : turnsOf(fields.fix, `${path}.fix`);
+  const notice = fields.notice === undefined ? undefined : turnsOf(fields.notice, `${path}.notice`);
   const wrapUp =
     fields["wrap-up"] === undefined ? undefined : turnsOf(fields["wrap-up"], `${path}.wrap-up`);
   return {
@@ -154,6 +171,9 @@ function roundOf(value: unknown, path: string): Round {
     finalUsage: steps.usage,
     fixFinalDelayMs: fix?.delayMs ?? 0,
     fixFinalUsage: fix?.usage,
+    notice: notice?.turns,
+    noticeFinalDelayMs: notice?.delayMs ?? 0,
+    noticeFinalUsage: notice?.usage,
     wrapUp: wrapUp?.turns,
     wrapUpFinalDelayMs: wrapUp?.delayMs ?? 0,
     wrapUpFinalUsage: wrapUp?.usage,
@@ -189,7 +209,19 @@ function turnsOf(
   return { turns, delayMs, usage };
 }
 
-const KINDS = ["write", "edit", "bash", "read", "output", "raw", "hang", "exit", "delay", "usage"];
+const KINDS = [
+  "write",
+  "edit",
+  "bash",
+  "read",
+  "mcp",
+  "output",
+  "raw",
+  "hang",
+  "exit",
+  "delay",
+  "usage",
+];
 
 /** A step's kind and body: `{ kind: body }`, or a bare `hang` or `exit`. */
 function stepKind(step: unknown, path: string): [string, unknown] {
@@ -250,6 +282,16 @@ function actionOf(kind: string, body: unknown, path: string): Action {
           ? {}
           : { offset: positive(fields.offset, `${path}.offset`) }),
         ...(fields.limit === undefined ? {} : { limit: positive(fields.limit, `${path}.limit`) }),
+      };
+    }
+    case "mcp": {
+      const fields = record(body, path, ["tool", "input"]);
+      const tool = string(fields.tool, `${path}.tool`);
+      if (!/^[A-Za-z0-9_-]+$/.test(tool)) fail(`${path}.tool`, "a tool's name: `<server>_<tool>`");
+      return {
+        kind,
+        tool,
+        input: fields.input === undefined ? {} : record(fields.input, `${path}.input`),
       };
     }
     case "output":
