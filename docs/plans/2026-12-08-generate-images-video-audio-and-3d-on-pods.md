@@ -1,7 +1,7 @@
 ---
-status: pending
+status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-08T20:29:39-03:00
+updated_at: 2026-12-08T20:50:54-03:00
 commit: ef8a9e6
 ---
 
@@ -36,7 +36,7 @@ On 2026-11-25 and 2026-12-08:
 6. **Every modality now:** image, video, audio and 3D, on one branch. Models on pods are recent, high-quality, and licensed MIT or Apache-2.0.
 7. **How the work is done:** subagents take the steps in order on `features/multi-service-supervisor`. Docker on the maintainer's machine serves spot tests. At the end, the maintainer gets the parameters of the E2E workflow to run on GitHub, then opens the pull request.
 8. **OpenRouter's generators are in this plan,** with the run's one task key for the agent and its tools.
-9. **Decisions 1 to 11 below:** each recommendation accepted, on 2026-12-08.
+9. **Decisions 1 to 15 below:** each recommendation accepted, on 2026-12-08.
 
 ### What the code has today
 
@@ -86,11 +86,11 @@ From the pages recorded at `ef8a9e6`:
 
 - A model's record, `GET /api/v1/model/{author}/{slug}`, gives its `architecture.output_modalities` and the API paths that serve it, `endpoints` ([Get a model by its slug](../web/openrouter/get-a-model-by-its-slug.md)).
 - Generated media stays in OpenRouter's storage up to 24 hours. Video is not eligible for zero data retention, and image and speech jobs never route to such endpoints ([Video Generation](../web/openrouter/video-generation.md), [image job](../web/openrouter/create-an-image-generation-job.md)).
-- The recorded [Limits](../web/openrouter/limits.md) page says a spent key limit answers `402`; OpenRouter's current pages say `403`. The tool takes both. Refreshing that page waits for the maintainer.
+- The recorded [Limits](../web/openrouter/limits.md) page says a spent key limit answers `402`; OpenRouter's current pages say `403`. The tool takes both.
 
 ## Decisions
 
-Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group` for `pod` and OpenRouter included. Decisions 12 to 15 came from OpenRouter's pages and are open.
+Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group` for `pod` and OpenRouter included. Decisions 12 to 15 came from OpenRouter's pages and were answered the same day: each recommendation.
 
 1. **The models on pods.** A dependency decision.
    - **Options:**
@@ -215,28 +215,32 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
       - (b) A fake generator for every kind.
     - **Recommendation:** (a). The real server, its downloads and its checks then run in every suite.
     - **Answer (2026-12-08):** (a). The same group runs the OpenRouter scenarios against the extended fake (step 15).
-12. **An OpenRouter generator profile outside its agent's group.** Open. Grouping on OpenRouter means one task key per run; a generator profile on `openrouter` without its agent's group has no rule yet.
+12. **An OpenRouter generator profile outside its agent's group.** Grouping on OpenRouter means one task key per run; a generator profile on `openrouter` without its agent's group has no rule yet.
     - **Options:**
       - (a) It is an instance of its own: a second task key in the run, with its own share of the run's budget reservation.
       - (b) It must share its stage's agent's group, which is then on `openrouter` too; anything else is a settings error. Pods keep a generator pod of its own.
       - (c) Every generator profile must share its agent's group, on every provider.
     - **Recommendation:** (b). One OpenRouter key per run keeps the budget, the watch and `close-key` as they are.
-13. **Music on OpenRouter.** Open. OpenRouter documents no music API: chat models with `audio` output stream PCM16 through chat completions, and the speech endpoint's Seed Audio takes prompts for effects and ambience ([Audio](../web/openrouter/audio.md), [Text-to-Speech](../web/openrouter/text-to-speech.md)).
+    - **Answer (2026-12-08):** (b).
+13. **Music on OpenRouter.** OpenRouter documents no music API: chat models with `audio` output stream PCM16 through chat completions, and the speech endpoint's Seed Audio takes prompts for effects and ambience ([Audio](../web/openrouter/audio.md), [Text-to-Speech](../web/openrouter/text-to-speech.md)).
     - **Options:**
       - (a) No music on OpenRouter: a model whose only generator output is `audio` is refused as a generator, and music runs on pods.
       - (b) A `generate_music` client over chat completions' streamed PCM16, written as WAV, for profiles that declare `kind: music`.
     - **Recommendation:** (a). (b) relies on behavior OpenRouter does not document for music, and WAV breaks decision 9's formats.
-14. **Output formats on OpenRouter.** Open; a public interface. Decision 9 fixes WebP, MP4 (H.264), Opus or MP3, and GLB. On OpenRouter, the format depends on the model: images default to the provider's, video is "usually" MP4 with no codec stated, and some speech models refuse MP3 ([Image Generation](../web/openrouter/image-generation.md), [Video Generation API](../web/openrouter/video-generation-api.md), [Text-to-Speech](../web/openrouter/text-to-speech.md)).
+    - **Answer (2026-12-08):** (a).
+14. **Output formats on OpenRouter.** A public interface. Decision 9 fixes WebP, MP4 (H.264), Opus or MP3, and GLB. On OpenRouter, the format depends on the model: images default to the provider's, video is "usually" MP4 with no codec stated, and some speech models refuse MP3 ([Image Generation](../web/openrouter/image-generation.md), [Video Generation API](../web/openrouter/video-generation-api.md), [Text-to-Speech](../web/openrouter/text-to-speech.md)).
     - **Options:**
       - (a) Ask for decision 9's format where the model takes it, else keep what OpenRouter returns when its media type is on an allowlist (PNG, JPEG, WebP; MP4; MP3, WAV). No transcoding.
       - (b) Transcode in the agent job with `ffmpeg`: a new dependency on the runner.
       - (c) Only models that return decision 9's formats.
     - **Recommendation:** (a). The tool stays dependency-free, and the contract's `max-file-bytes` still caps each file.
-15. **A live OpenRouter check.** Open; a CI change, and money.
+    - **Answer (2026-12-08):** (a).
+15. **A live OpenRouter check.** A CI change, and money.
     - **Options:**
       - (a) `e2e/live` gains an OpenRouter `generate` check for image, video and speech, each with the model's cheapest settings, under the US$ 1 cap, run only when the maintainer dispatches it. It also confirms what the pages leave unsaid: that speech counts against the key's limit, and the video's codec.
       - (b) The fake only.
     - **Recommendation:** (a). The fake follows the pages; only a real call shows where they are wrong.
+    - **Answer (2026-12-08):** (a).
 
 ### Changes that need approval
 
@@ -251,16 +255,16 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | OpenRouter's generation and models APIs, called with the task key | External service already in use, new APIs | 4, 8 | Approved 2026-12-08 |
 | The `generators` profile and matrix group | CI | 11 | Approved 2026-12-08 |
 | The `generate` pod check, and its cost | CI, money | 10 | Approved 2026-12-08 |
-| OpenRouter generator profiles outside a group | Public interface | 12 | Open |
-| OpenRouter's output formats | Public interface | 14 | Open |
-| The OpenRouter `generate` check, and its cost | CI, money | 15 | Open |
+| OpenRouter generator profiles outside a group | Public interface | 12 | Approved 2026-12-08 |
+| OpenRouter's output formats | Public interface | 14 | Approved 2026-12-08 |
+| The OpenRouter `generate` check, and its cost | CI, money | 15 | Approved 2026-12-08 |
 
 ## Steps
 
-Steps start once decisions 12 to 15 are answered; decision 6's vLLM mode is answered at step 13. Each step is committed on `features/multi-service-supervisor`, with lint, types and unit tests passing, and `dist/` rebuilt when `src/` changes. The e2e suite and the live checks run only when the maintainer decides.
+The steps run through to the end without stopping between them, as the maintainer asked on 2026-12-08; decision 6's vLLM mode is answered at step 13. Each step is committed on `features/multi-service-supervisor`, with lint, types and unit tests passing, and `dist/` rebuilt when `src/` changes. The e2e suite and the live checks run only when the maintainer decides.
 
 1. **The remaining sources** in `docs/web/`: BiRefNet, `scikit-image`'s marching cubes, `trimesh`'s GLB export, PyTorch's wheel index, `python-build-standalone`'s latest release, and diffusers' Wan image-to-video. OpenRouter's pages are recorded (`ef8a9e6`). Done when the web documentation's tests pass.
-2. **The audit:** one row per dependency in [dependencies](../development/dependencies.md#audit-log), with version, license, maintainers, install scripts and transitive tree; the 3D patches listed. Done when the maintainer has read it.
+2. **The audit:** one row per dependency in [dependencies](../development/dependencies.md#audit-log), with version, license, maintainers, install scripts and transitive tree; the 3D patches listed. Done when the audit is written; the maintainer reads it at the handover (step 18). A finding that contradicts decision 1 or 2 (a non-permissive license, an unfixed advisory, an install script that cannot be avoided) stops the work and goes to the maintainer.
 3. **Settings and groups** (decisions 4 and 12):
    - `group` and `kind` keys;
    - a group's checks per provider: the same provider and account; on pods, the same `gpu`, `hosts`, `priority`, `pod-reuse` and `fit-margin`; on `runpod-serverless`, one model and no generator; on `openrouter`, decision 12's rule;
@@ -292,7 +296,7 @@ Steps start once decisions 12 to 15 are answered; decision 6's vLLM mode is answ
     - the tools offered to preview and design when served.
 
     Done when tests cover the contracts, the limits and the links.
-13. **The live checks** (decisions 10 and 15): the pod's `generate` check per kind and the swap measurements, and the OpenRouter check if decision 15 is (a). Done when unit tests cover them with the fake providers. The maintainer's dispatch records the measurements here, answers decision 6's vLLM mode, and fills the table of generators' peaks.
+13. **The live checks** (decisions 10 and 15): the pod's `generate` check per kind and the swap measurements, and the OpenRouter check for image, video and speech. Done when unit tests cover them with the fake providers. The maintainer's dispatch records the measurements here, answers decision 6's vLLM mode, and fills the table of generators' peaks.
 14. **The fake OpenRouter's generators** in `e2e/fakes/openrouter/`:
     - the model record, `GET /api/v1/model/{author}/{slug}`, and the catalogs the tool reads;
     - image and speech jobs, videos with their content route, each billed to its key, a video's hold counted against the key's limit while it runs;
@@ -324,9 +328,8 @@ Steps start once decisions 12 to 15 are answered; decision 6's vLLM mode is answ
 ## Out of scope
 
 - Generators on Serverless.
-- 3D on OpenRouter, which has no 3D output; music on OpenRouter, unless decision 13 says otherwise.
+- 3D on OpenRouter, which has no 3D output; music on OpenRouter, by decision 13.
 - OpenRouter's webhooks, video editing, extension and upscaling, voice cloning, and choosing a provider per generator.
-- Refreshing [Limits](../web/openrouter/limits.md), unless the maintainer asks.
 - Textures for 3D meshes.
 - Models on pods outside decision 1's answer; settings that choose a generator's version.
 - Several GPUs per pod.
