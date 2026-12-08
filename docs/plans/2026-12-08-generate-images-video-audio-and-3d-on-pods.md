@@ -1,15 +1,15 @@
 ---
 status: pending
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-08T10:00:00-03:00
-commit: b9a090c
+updated_at: 2026-12-08T20:29:39-03:00
+commit: ef8a9e6
 ---
 
-# Generate images, video, audio and 3D on pods
+# Generate images, video, audio and 3D on pods and OpenRouter
 
 ## Goal
 
-The agent of a stage can generate images, video, speech, music and 3D meshes with generator models that run on the same pod as its language model. The agent refines the prompts and calls each generator as a tool; the results land in its work tree as files. Codeman publishes a stage for each modality, and any other stage gets the same tools when the settings serve it a generator.
+The agent of a stage can generate images, video, speech, music and 3D meshes with generator models: on the same pod as its language model, or on OpenRouter under the run's own task key. The agent refines the prompts and calls each generator as a tool; the results land in its work tree as files. Codeman publishes a stage for each modality, and any other stage gets the same tools when the settings serve it a generator.
 
 ## Context
 
@@ -22,7 +22,7 @@ The agent of a stage can generate images, video, speech, music and 3D meshes wit
   - the [team chat](../tasks/teams.md#the-chat): a dependency-free MCP server outside the jail, reached through a bind-mounted Unix socket;
   - the [split of a pod's cost by its requests](2026-12-04-count-a-pods-cost-by-its-requests.md), with the gateway's [queue](../inference/self-hosted.md#the-queue);
   - the [preview](../tasks/preview.md) and [design](../tasks/stages.md) stages, which draw images with HTML, SVG and the browser today.
-- The previous draft of this plan, "Serve several models in one pod", left generators to a later part. The maintainer made them the goal on 2026-12-08.
+- The previous draft of this plan, "Serve several models in one pod", left generators to a later part. The maintainer made them the goal on 2026-12-08, then added OpenRouter's generators to this plan and renamed the settings key `pod` to `group`.
 
 ### Answered by the maintainer
 
@@ -30,11 +30,13 @@ On 2026-11-25 and 2026-12-08:
 
 1. **Generators are tools, not agents.** The language agent of a stage writes and refines the prompts, calls the generator, and judges the result.
 2. **Profiles have roles.** A profile whose model is a language model serves a stage's agent. A profile whose model is a generator serves that stage's tool of the model's kind. Both use the same conditions (`stages`, `min-stages`, …).
-3. **`pod: <name>` groups profiles on one pod.** Profiles with the same name share one pod; they agree on provider, `gpu` and `hosts`, and the first in the list's order is the primary engine.
+3. **`group: <name>` puts profiles on one [instance](../glossary.md#instance).** Decision 4 gives the rules. "key" was rejected as the name: it means credentials across Codeman.
 4. **A model's kind is inferred,** and declared only when it cannot be.
 5. **Codeman publishes a stage per modality.** Other stages (preview, design, a repository's own) get the tools by the same rule.
-6. **Every modality now:** image, video, audio and 3D, on one branch, with recent, high-quality models licensed MIT or Apache-2.0.
+6. **Every modality now:** image, video, audio and 3D, on one branch. Models on pods are recent, high-quality, and licensed MIT or Apache-2.0.
 7. **How the work is done:** subagents take the steps in order on `features/multi-service-supervisor`. Docker on the maintainer's machine serves spot tests. At the end, the maintainer gets the parameters of the E2E workflow to run on GitHub, then opens the pull request.
+8. **OpenRouter's generators are in this plan,** with the run's one task key for the agent and its tools.
+9. **Decisions 1 to 11 below:** each recommendation accepted, on 2026-12-08.
 
 ### What the code has today
 
@@ -42,17 +44,19 @@ From a read of `main` at `2907f72`:
 
 | Area | Today | Gap |
 | --- | --- | --- |
-| Settings | Profiles set `provider`, `model`, the provider's settings and conditions (`src/settings.ts`) | No `pod` key, no kind |
+| Settings | Profiles set `provider`, `model`, the provider's settings and conditions (`src/settings.ts`) | No `group` key, no kind |
 | Engines | `ollama` and `vllm` (`src/inference/engines.ts`) | No generator engine |
 | Registry | A pod matches by equality of `podSettingsKey`, one model (`src/inference/registry.ts`, `src/inference/selfhosted.ts`) | One model per pod |
 | Gateway | Chat, completions and models routes, one queue, one engine; may import only `node:` modules (`src/gateway/`) | No generator routes; Runpod's proxy cuts a request at 100 seconds |
+| OpenRouter | The key jobs call the management API (`src/inference/openrouter.ts`); OpenCode calls chat completions with the task key, which it reads from its environment in the jail (`src/harness/opencode.ts`) | No generation API, no models API |
 | Agent's tools | One MCP server, the team chat, only in team jobs (`HarnessOptions.chat`) | No tool for single agents |
 | Stages | Names match `^[a-z][a-z0-9-]{0,39}$` | `3d` is refused, as it is as a GitHub Actions job ID |
 | Changes | `max-file-bytes` defaults to 1 MiB; a contract's `max-bytes` caps a run at 64 MiB | Video and meshes exceed 1 MiB |
 | Salad | Each environment value holds at most 1,000 characters | A pod's manifest cannot travel as one variable |
 | Python | Not used in production; `release-policy.ts` already checks PyPI on OSV | Everything for a Python engine |
+| E2E fake OpenRouter | Keys, the current key, credits, analytics and chat completions (`e2e/fakes/openrouter/`) | No model record, no generation route |
 
-### The models found
+### The models found for pods
 
 From the research recorded in `docs/web/` (`b9a090c`), each license read from the model's own repository at a pinned commit:
 
@@ -68,17 +72,35 @@ Rejected for their licenses, each with its page: [Qwen-Image 2.1](../web/hugging
 
 TripoSG's own code imports [`diso`](../web/sarahweiii/diso-license-at-9792ad9.md) (CC BY-NC) when it loads, downloads RMBG-1.4 (non-commercial) to remove backgrounds, and uses `pymeshlab` (GPL-3) ([inference utilities](../web/vast-ai-research/triposg-triposg-inference-utils-py-at-fc5c409.md)). Decision 1 says how to avoid all three.
 
+### What OpenRouter offers
+
+From the pages recorded at `ef8a9e6`:
+
+| Kind | API | Billing | Pages |
+| --- | --- | --- | --- |
+| Image and edit | `POST /api/v1/images/jobs`, submitted then polled; edits take source images in `input_references`; outputs are signed URLs; cancelled at 15 minutes | All or nothing; counted in the key's limit, which answers `403` `openrouter_key_limit` when spent | [Image Generation](../web/openrouter/image-generation.md), [image job](../web/openrouter/create-an-image-generation-job.md) |
+| Video | `POST /api/v1/videos`, submitted then polled; text or a first frame; downloaded from `unsigned_urls` with the key; usually MP4 | Per second for most models; a hold at submit counts against the key's limit while the job runs | [Video Generation](../web/openrouter/video-generation.md), [Video Generation API](../web/openrouter/video-generation-api.md) |
+| Speech | `POST /api/v1/audio/speech/jobs`, submitted then polled; MP3 for most models | Per character or per second; the pages name only the balance check | [Text-to-Speech](../web/openrouter/text-to-speech.md), [speech job](../web/openrouter/create-a-speech-generation-job.md) |
+| Music | No API documented. Chat models with `audio` output, a Lyria model among the examples, stream PCM16 through chat completions | Audio output tokens | [Audio](../web/openrouter/audio.md), [Models API](../web/openrouter/models-api.md) |
+| 3D | None: no 3D output modality | — | [models list](../web/openrouter/list-all-models-and-their-properties.md) |
+
+- A model's record, `GET /api/v1/model/{author}/{slug}`, gives its `architecture.output_modalities` and the API paths that serve it, `endpoints` ([Get a model by its slug](../web/openrouter/get-a-model-by-its-slug.md)).
+- Generated media stays in OpenRouter's storage up to 24 hours. Video is not eligible for zero data retention, and image and speech jobs never route to such endpoints ([Video Generation](../web/openrouter/video-generation.md), [image job](../web/openrouter/create-an-image-generation-job.md)).
+- The recorded [Limits](../web/openrouter/limits.md) page says a spent key limit answers `402`; OpenRouter's current pages say `403`. The tool takes both. Refreshing that page waits for the maintainer.
+
 ## Decisions
 
-Answers to these are needed before step 2. Each recommendation is the one this plan's steps assume.
+Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group` for `pod` and OpenRouter included. Decisions 12 to 15 came from OpenRouter's pages and are open.
 
-1. **The models.** A dependency decision.
+1. **The models on pods.** A dependency decision.
    - **Options:**
      - (a) The recommended column above. TripoSG runs with Codeman's own patches: marching cubes from `scikit-image` (BSD) instead of `diso`, backgrounds removed with BiRefNet (MIT) or images required to have an alpha channel, no `pymeshlab`, and GLB written with `trimesh` (MIT). Its meshes have no texture.
      - (b) (a) without 3D: the `model-3d` stage waits for a permissive model with textures.
      - (c) The alternatives column, where a modality has one.
    - **Recommendation:** (a). Each model fits a 24 GB GPU alone, and the 3D patches touch only the loading and export paths.
-2. **The engines.** A dependency decision.
+   - **Answer (2026-12-08):** (a).
+   - **OpenRouter's models** fall outside this rule, which covers the weights Codeman downloads and runs. What they generate is subject to OpenRouter's and the model provider's terms; the docs tell users so (step 17).
+2. **The engines on pods.** A dependency decision.
    - **Options:**
      - (a) **Codeman's own generator server**, a small Python program on the standard library's HTTP server, one process per family:
        - diffusers 0.43.0 for image, video and music ([PyPI](../web/pypi/diffusers-0-43-0.md));
@@ -90,22 +112,30 @@ Answers to these are needed before step 2. Each recommendation is the one this p
      - (c) **SGLang's diffusion serving** ([README](../web/sglang/sglang-python-sglang-multimodal-gen-readme-md-at-168f85b.md)): a very large pinned tree, no speech, and only Hunyuan3D for 3D.
    - **Recommendation:** (a). It keeps the pod's image as today's, runs on CPU for the e2e suite, and covers 3D.
    - **Cost:** a pod downloads Python, torch and the weights at start. About 10 to 20 minutes and 60 GB of disk for every modality on one pod; a group downloads only the generators it serves.
+   - **Answer (2026-12-08):** (a).
 3. **How a model's kind is known.** Kinds: `text`, `image`, `video`, `speech`, `music`, `3d`.
    - **Options:**
-     - (a) **Inferred, in this order:**
+     - (a) **Inferred.** On `openrouter`, from the model's record: `/api/v1/images` in its `endpoints` is `image`, `/api/v1/videos` is `video`, `/api/v1/audio/speech` is `speech`, and `/api/v1/chat/completions` with `text` output is `text`. On pods, in this order:
        1. Ollama's `/api/show` `capabilities` ([capabilities](../web/ollama/types-model-capability-go-at-v0-40-10.md));
        2. the Hub's `diffusers:<Class>` tag, mapped by a table of Codeman's;
        3. `pipeline_tag` ([the Hub's tasks](../web/hugging-face/huggingface-js-packages-tasks-src-pipelines-ts-at-9e6a8fa.md));
        4. `config.json`'s `architectures`.
 
-       When none says, a `kind` key in the profile is required, and the run stops with an error that says so.
+       When none says, or a model has more than one kind, a `kind` key in the profile is required, and the run stops with an error that says so.
      - (b) `kind` is always declared.
    - **Recommendation:** (a). `pipeline_tag` is sometimes misleading (FLUX.2 klein says `image-to-image`), so the class table comes before it.
+   - **Answer (2026-12-08):** (a), with OpenRouter's record on `openrouter`.
 4. **The settings' shape.** A public interface change.
-   - **Options:**
-     - (a) A profile key `pod: <name>`. A generator profile in a group inherits the group's provider, `gpu` and `hosts`. A generator profile outside any group is a pod of its own. Generators run only on pods.
-     - (b) (a), plus generators on OpenRouter and Serverless.
-   - **Recommendation:** (a). OpenRouter's image models differ in API and billing, and can come in a later plan.
+   - A profile key `group: <name>`. Profiles with the same name share one [instance](../glossary.md#instance), and must have the same provider and account; on pods, also the same `gpu`, `hosts`, `priority`, `pod-reuse` and `fit-margin`. Model, engine and conditions may differ.
+
+     | Provider | A group |
+     | --- | --- |
+     | `runpod-pod`, `salad-pod` | One pod serves every model of the group; the first profile in the list's order is the primary engine |
+     | `openrouter` | One [task key](../glossary.md#task-key) per run covers the agent and its tools, under one budget limit |
+     | `runpod-serverless` | More than one model is a settings error; it serves no generator |
+
+   - A generator profile on a pod outside any group is a pod of its own. Decision 12 covers OpenRouter.
+   - **Answer (2026-12-08):** this shape, with OpenRouter and without Serverless.
    - **Example:**
 
      ```yaml
@@ -115,47 +145,65 @@ Answers to these are needed before step 2. Each recommendation is the one this p
          provider: runpod-pod
          gpu: NVIDIA RTX 4090
          model: qwen3-coder:30b
-         pod: studio
-       - name: painter           # their image tool
+         group: studio
+       - name: painter           # their image tool, on the same pod
          stages: [image, preview]
          model: black-forest-labs/FLUX.2-klein-4B
-         pod: studio
+         group: studio
+       - name: writer            # on OpenRouter, the design stage's agent
+         stages: [design]
+         model: deepseek/deepseek-v4.1-flash
+         group: atelier
+       - name: illustrator       # its image tool, under the writer's task key
+         stages: [design]
+         model: bytedance-seed/seedream-4.5
+         group: atelier
      ```
 5. **How a pod matches tasks.**
    - **Options:**
      - (a) One settings hash for the whole group's manifest: a pod matches only the same group.
      - (b) Superset matching, as the investigation decided.
    - **Recommendation:** (a). A group always starts the same pod, so a superset never arises, and the registry's query stays an equality. The pod's capacity is its agent seats, as today. A pod whose services must swap takes one task.
-6. **Coexist or swap.**
-   - Services coexist when the primary at its floor context and each generator's peak fit the GPU together. Each generator's peak comes from a table, filled by step 11's measurements.
+   - **Answer (2026-12-08):** (a). The group hash applies to pods; on OpenRouter, a group has no pod and means one task key per run.
+6. **Coexist or swap, on a pod.**
+   - Services coexist when the primary at its floor context and each generator's peak fit the GPU together. Each generator's peak comes from a table, filled by step 13's measurements.
    - Otherwise they swap: the primary unloads while a generator runs, and the generator unloads after its job.
      - Ollama unloads with `keep_alive: 0`.
      - vLLM uses sleep mode level 1, or stops and restarts, decided by the measurements ([sleep mode](../web/vllm/sleep-mode.md)).
    - If a generator does not fit even alone, `open-key` refuses the run before the pod is created.
    - **Recommendation:** this rule.
+   - **Answer (2026-12-08):** this rule; vLLM's mode at step 13.
 7. **Stage names.** A stage's name is also a job ID in the pipeline, which must start with a letter.
    - **Options:**
      - (a) `image`, `video`, `audio` and `model-3d`; the kind stays `3d`.
      - (b) `mesh` for 3D.
    - **Recommendation:** (a).
+   - **Answer (2026-12-08):** (a).
 8. **The tool.**
    - An MCP server outside the jail, one per agent job, modeled on [the chat](../tasks/teams.md#the-chat). `HarnessOptions.chat` becomes a list, so a team agent has both.
-   - It holds the run token, which never enters the jail.
-   - It submits a job to a new gateway route, authorized by the run token, and polls it, since Runpod's proxy cuts a request at 100 seconds.
-   - Each job is a request of the gateway, so the [split by requests](../inference/pods.md#splitting) prices it as today.
-   - It writes the result into the work tree as the agent, only under the stage's `changes`, and returns the path and the file's metadata, never the media.
+   - It writes the result into the work tree as the agent, only under the stage's `changes`, and returns the path and the file's metadata, never the media or a URL.
    - Its tools are `generate_image`, `edit_image`, `generate_video` (from text or an image), `generate_speech`, `generate_music` and `generate_3d`.
-   - Each tool caps its call: resolution, seconds, steps.
+   - Each tool caps its call: resolution, seconds, steps, and how long it waits.
+   - **On a pod:** it holds the run token, which never enters the jail. It submits a job to a new gateway route, authorized by the run token, and polls it, since Runpod's proxy cuts a request at 100 seconds. Each job is a request of the gateway, so the [split by requests](../inference/pods.md#splitting) prices it as today.
+   - **On OpenRouter:** it calls OpenRouter's generation APIs with the run's task key. The agent already holds that key in the jail for its model ([the run's task key](../security/secrets.md#the-runs-task-key-or-run-token)), so the tool exposes nothing new.
+     - Image and edit go to image jobs, video to the Videos API, speech to speech jobs ([What OpenRouter offers](#what-openrouter-offers)). An edit's or a video's source image goes as a data URL read from the work tree.
+     - Each call checks its parameters against the model's catalog entry, submits, then polls every 10 to 30 seconds until a terminal status or its cap. It never resubmits after a `5xx`, since the job may have started and bill ([Video Generation API](../web/openrouter/video-generation-api.md)).
+     - The key goes only to OpenRouter's origin: polling and download URLs are checked against it first. Signed URLs open the media without a key, so they never reach the agent or a log.
+     - A spent key (`402` or `403` with `openrouter_key_limit`) ends the call with "budget spent", as the gateway's `402` does.
+     - The cost is the key's, exact, as today; a running video's hold counts against the key's limit.
    - **Recommendation:** this design. A tool appears only when a generator profile of its kind serves the stage.
+   - **Answer (2026-12-08):** this design, with OpenRouter.
 9. **File sizes.**
    - **Options:**
      - (a) A new contract field, `max-file-bytes`, up to 64 MiB, which the media stages set. Outputs use compressed formats: WebP, MP4 (H.264), Opus or MP3, and GLB. The issue's preview links gain video, audio and 3D kinds.
      - (b) Each repository raises its own `max-file-bytes` setting.
    - **Recommendation:** (a). The limit then belongs to the stage that needs it.
+   - **Answer (2026-12-08):** (a). Decision 14 covers OpenRouter's formats.
 10. **Measurements and the pod check.** A CI change, and money.
     - `e2e/live` gains a `generate` check per kind (image, video, speech, music, 3D), and measures swaps: wake and load times, and the peak memory of each generator.
     - A video check takes about 10 to 15 minutes on a 24 GB GPU, plus a 35 GB download.
     - **Recommendation:** keep the US$ 1 cap per dispatch, and raise it only if a check cannot fit, with the maintainer's approval. Checks run only when the maintainer dispatches them.
+    - **Answer (2026-12-08):** this recommendation. Decision 15 covers OpenRouter.
 11. **The CPU e2e suite.** A CI change.
     - **Options:**
       - (a) A new Docker profile `generators`, and a group of the same name in the workflow's matrix. The real generator server runs on CPU with tiny checkpoints:
@@ -166,80 +214,121 @@ Answers to these are needed before step 2. Each recommendation is the one this p
         A fake generator stands for music and 3D, which have no tiny checkpoint or no CPU path.
       - (b) A fake generator for every kind.
     - **Recommendation:** (a). The real server, its downloads and its checks then run in every suite.
+    - **Answer (2026-12-08):** (a). The same group runs the OpenRouter scenarios against the extended fake (step 15).
+12. **An OpenRouter generator profile outside its agent's group.** Open. Grouping on OpenRouter means one task key per run; a generator profile on `openrouter` without its agent's group has no rule yet.
+    - **Options:**
+      - (a) It is an instance of its own: a second task key in the run, with its own share of the run's budget reservation.
+      - (b) It must share its stage's agent's group, which is then on `openrouter` too; anything else is a settings error. Pods keep a generator pod of its own.
+      - (c) Every generator profile must share its agent's group, on every provider.
+    - **Recommendation:** (b). One OpenRouter key per run keeps the budget, the watch and `close-key` as they are.
+13. **Music on OpenRouter.** Open. OpenRouter documents no music API: chat models with `audio` output stream PCM16 through chat completions, and the speech endpoint's Seed Audio takes prompts for effects and ambience ([Audio](../web/openrouter/audio.md), [Text-to-Speech](../web/openrouter/text-to-speech.md)).
+    - **Options:**
+      - (a) No music on OpenRouter: a model whose only generator output is `audio` is refused as a generator, and music runs on pods.
+      - (b) A `generate_music` client over chat completions' streamed PCM16, written as WAV, for profiles that declare `kind: music`.
+    - **Recommendation:** (a). (b) relies on behavior OpenRouter does not document for music, and WAV breaks decision 9's formats.
+14. **Output formats on OpenRouter.** Open; a public interface. Decision 9 fixes WebP, MP4 (H.264), Opus or MP3, and GLB. On OpenRouter, the format depends on the model: images default to the provider's, video is "usually" MP4 with no codec stated, and some speech models refuse MP3 ([Image Generation](../web/openrouter/image-generation.md), [Video Generation API](../web/openrouter/video-generation-api.md), [Text-to-Speech](../web/openrouter/text-to-speech.md)).
+    - **Options:**
+      - (a) Ask for decision 9's format where the model takes it, else keep what OpenRouter returns when its media type is on an allowlist (PNG, JPEG, WebP; MP4; MP3, WAV). No transcoding.
+      - (b) Transcode in the agent job with `ffmpeg`: a new dependency on the runner.
+      - (c) Only models that return decision 9's formats.
+    - **Recommendation:** (a). The tool stays dependency-free, and the contract's `max-file-bytes` still caps each file.
+15. **A live OpenRouter check.** Open; a CI change, and money.
+    - **Options:**
+      - (a) `e2e/live` gains an OpenRouter `generate` check for image, video and speech, each with the model's cheapest settings, under the US$ 1 cap, run only when the maintainer dispatches it. It also confirms what the pages leave unsaid: that speech counts against the key's limit, and the video's codec.
+      - (b) The fake only.
+    - **Recommendation:** (a). The fake follows the pages; only a real call shows where they are wrong.
 
 ### Changes that need approval
 
-| Change | Kind | Decision |
-| --- | --- | --- |
-| `pod`, `kind` and generator profiles in the settings | Public interface | 3, 4 |
-| A pod's manifest in the registry, and the generators' resolution | Storage schema, additive | 2, 5 |
-| `max-file-bytes` in a stage's contract | Public interface | 9 |
-| New stages `image`, `video`, `audio`, `model-3d` and their labels | Public interface | 7 |
-| diffusers, torch, transformers, `qwen-tts`, TripoSG's code, `scikit-image`, `trimesh`, BiRefNet, `python-build-standalone` | Dependencies, on pods | 1, 2 |
-| `download.pytorch.org` | New external service | 2 |
-| The `generators` profile and matrix group | CI | 11 |
-| The `generate` pod check, and its cost | CI, money | 10 |
+| Change | Kind | Decision | Status |
+| --- | --- | --- | --- |
+| `group`, `kind` and generator profiles in the settings | Public interface | 3, 4 | Approved 2026-12-08 |
+| A pod's manifest in the registry, and the generators' resolution | Storage schema, additive | 2, 5 | Approved 2026-12-08 |
+| `max-file-bytes` in a stage's contract | Public interface | 9 | Approved 2026-12-08 |
+| New stages `image`, `video`, `audio`, `model-3d` and their labels | Public interface | 7 | Approved 2026-12-08 |
+| diffusers, torch, transformers, `qwen-tts`, TripoSG's code, `scikit-image`, `trimesh`, BiRefNet, `python-build-standalone` | Dependencies, on pods | 1, 2 | Approved 2026-12-08, after step 2's audit |
+| `download.pytorch.org` | New external service | 2 | Approved 2026-12-08 |
+| OpenRouter's generation and models APIs, called with the task key | External service already in use, new APIs | 4, 8 | Approved 2026-12-08 |
+| The `generators` profile and matrix group | CI | 11 | Approved 2026-12-08 |
+| The `generate` pod check, and its cost | CI, money | 10 | Approved 2026-12-08 |
+| OpenRouter generator profiles outside a group | Public interface | 12 | Open |
+| OpenRouter's output formats | Public interface | 14 | Open |
+| The OpenRouter `generate` check, and its cost | CI, money | 15 | Open |
 
 ## Steps
 
-Steps start once decisions 1 to 5 and 7 to 11 are answered; decision 6's vLLM mode is answered at step 11. Each step is committed on `features/multi-service-supervisor`, with lint, types and unit tests passing, and `dist/` rebuilt when `src/` changes. The e2e suite and the pod check run only when the maintainer decides.
+Steps start once decisions 12 to 15 are answered; decision 6's vLLM mode is answered at step 13. Each step is committed on `features/multi-service-supervisor`, with lint, types and unit tests passing, and `dist/` rebuilt when `src/` changes. The e2e suite and the live checks run only when the maintainer decides.
 
-1. **The remaining sources** in `docs/web/`: BiRefNet, `scikit-image`'s marching cubes, `trimesh`'s GLB export, PyTorch's wheel index, `python-build-standalone`'s latest release, and diffusers' Wan image-to-video. Done when the web documentation's tests pass.
+1. **The remaining sources** in `docs/web/`: BiRefNet, `scikit-image`'s marching cubes, `trimesh`'s GLB export, PyTorch's wheel index, `python-build-standalone`'s latest release, and diffusers' Wan image-to-video. OpenRouter's pages are recorded (`ef8a9e6`). Done when the web documentation's tests pass.
 2. **The audit:** one row per dependency in [dependencies](../development/dependencies.md#audit-log), with version, license, maintainers, install scripts and transitive tree; the 3D patches listed. Done when the maintainer has read it.
-3. **Settings and kinds** (decisions 3 and 4):
-   - `pod` and `kind` keys, the group's checks and errors;
-   - the inference of kinds, with its class table;
+3. **Settings and groups** (decisions 4 and 12):
+   - `group` and `kind` keys;
+   - a group's checks per provider: the same provider and account; on pods, the same `gpu`, `hosts`, `priority`, `pod-reuse` and `fit-margin`; on `runpod-serverless`, one model and no generator; on `openrouter`, decision 12's rule;
    - resolving, for a stage, its agent profile and its tool profiles.
 
-   Done when unit tests cover each error, each inference path and a group's resolution.
-4. **The group's pod** (decision 5): the manifest of services, one settings hash for the group, and the swap rule's capacity of one task. Done when registry and pod tests cover a group, its hash and a swapping pod.
-5. **The generators' resolution** in `open-key`:
+   Done when unit tests cover each error, per provider, and a group's resolution on a pod and on OpenRouter.
+4. **Kinds** (decision 3): the inference with its class table on pods, and from OpenRouter's model record on `openrouter`. Done when unit tests cover each inference path, a model with two kinds, an `audio`-only model by decision 13, and an unknown model.
+5. **The group's pod** (decision 5): the manifest of services, one settings hash for the group, and the swap rule's capacity of one task. Done when registry and pod tests cover a group, its hash and a swapping pod.
+6. **The generators' resolution** in `open-key`:
    - Python, the wheel lock of each family and the weights, by URL and SHA-256;
    - the release policy over the whole tree: minimum age, and OSV for PyPI.
 
    The manifest goes to the pod as a URL and a digest, within Salad's 1,000 characters per variable. Done when tests cover a lock that passes, one too young, one with an advisory, and a tampered digest.
-6. **The pod's third stage:** the gateway downloads and checks Python, the wheels and the weights in the background, and serves the primary meanwhile. Done when gateway tests refuse a tampered file, and the pod still serves its primary.
-7. **The generator server,** in Python, with an adapter per family: diffusers (image, edit, video, music), Qwen3-TTS, and TripoSG with its patches. Jobs are submitted and polled, and outputs are encoded in the formats of decision 9. Done when it generates on CPU with the tiny checkpoints in Docker, and its tests pass.
-8. **The supervisor** in the gateway:
+7. **The pod's third stage:** the gateway downloads and checks Python, the wheels and the weights in the background, and serves the primary meanwhile. Done when gateway tests refuse a tampered file, and the pod still serves its primary.
+8. **The generator server,** in Python, with an adapter per family: diffusers (image, edit, video, music), Qwen3-TTS, and TripoSG with its patches. Jobs are submitted and polled, and outputs are encoded in the formats of decision 9. Done when it generates on CPU with the tiny checkpoints in Docker, and its tests pass.
+9. **The supervisor** in the gateway:
    - routes for jobs, under the run token;
    - a queue per service;
    - loading on demand, and coexisting or swapping by decision 6;
    - each job a request in the cost split.
 
    Done when gateway tests cover a job, a swap, a refused token and the split.
-9. **The tool:** the MCP server and its bridge, `HarnessOptions` with several MCP servers, and files written as the agent under the stage's `changes`. Done when tests cover each tool, a path outside `changes`, a team agent with both servers, and a token that never reaches the jail.
-10. **The stages:**
+10. **The tool:** the MCP server and its bridge, `HarnessOptions` with several MCP servers, the pod client, and files written as the agent under the stage's `changes`. Done when tests cover each tool, a path outside `changes`, a team agent with both servers, and a run token that never reaches the jail.
+11. **The tool's OpenRouter client** (decisions 8 and 14): image and speech jobs, videos, the catalog checks, polling with its caps, downloads, the origin check, the formats, and the errors. Done when unit tests, on the shapes of `docs/web/openrouter/`, cover each kind, a failed and an expired job, a `5xx` at submit that is not resubmitted, a spent key (`402` and `403`), a URL off OpenRouter's origin, and that no signed URL reaches the agent.
+12. **The stages:**
     - `stages/image.md`, `video.md`, `audio.md` and `model-3d.md`;
     - `max-file-bytes` in the contract;
     - the preview's link kinds;
     - the tools offered to preview and design when served.
 
     Done when tests cover the contracts, the limits and the links.
-11. **The pod check** (decision 10): the `generate` check per kind, and the swap measurements. Done when unit tests cover it with the fake provider. The maintainer's dispatch records the measurements here, answers decision 6's vLLM mode, and fills the table of generators' peaks.
-12. **The CPU e2e suite** (decision 11): the `generators` profile, its seed, its pod image and allowlist, and the workflow's matrix. Scenarios:
+13. **The live checks** (decisions 10 and 15): the pod's `generate` check per kind and the swap measurements, and the OpenRouter check if decision 15 is (a). Done when unit tests cover them with the fake providers. The maintainer's dispatch records the measurements here, answers decision 6's vLLM mode, and fills the table of generators' peaks.
+14. **The fake OpenRouter's generators** in `e2e/fakes/openrouter/`:
+    - the model record, `GET /api/v1/model/{author}/{slug}`, and the catalogs the tool reads;
+    - image and speech jobs, videos with their content route, each billed to its key, a video's hold counted against the key's limit while it runs;
+    - a spent key's `403`, and a control API for each job's outcome and price.
+
+    Done when the fake's tests cover each route, a failed job, a hold that reaches the limit, and the control API, and [fakes](../development/e2e/fakes.md) lists them.
+15. **The CPU e2e suite** (decision 11): the `generators` profile, its seed, its pod image and allowlist, and the workflow's matrix. Scenarios:
     - an image stage that generates and edits;
     - a video from an image;
     - speech and music;
     - a mesh;
-    - a group that swaps.
+    - a group that swaps;
+    - an OpenRouter group whose agent generates and edits an image, a video and speech on its one task key;
+    - an OpenRouter run whose key is spent during a video.
 
     Done when the scenarios pass locally, when the maintainer has them run.
-13. **The docs:**
+16. **Security:** [secrets](../security/secrets.md) and [risks](../security/risks.md) say that the tool holds the task key outside the jail, sends it only to OpenRouter's origin, and keeps signed URLs from the agent. Done when the docs tests pass.
+17. **The docs:**
     - [profiles](../settings/profiles.md), [providers](../settings/providers.md), [pod engines](../settings/pod-engines.md) and [reference](../settings/reference.md);
-    - [pods](../inference/pods.md) and [self-hosted](../inference/self-hosted.md);
+    - [pods](../inference/pods.md), [self-hosted](../inference/self-hosted.md) and [OpenRouter](../inference/openrouter.md): its generators, their cost on the task key, and that their output is subject to OpenRouter's and the model provider's terms, and kept in OpenRouter's storage up to 24 hours;
     - [stages](../tasks/stages.md), [stage instructions](../tasks/stage-instructions.md), [preview](../tasks/preview.md) and [teams](../tasks/teams.md);
     - a page per new stage;
-    - [changes](../runs/changes.md), the [release policy](../security/release-policy.md), the [security overview](../security/overview.md), the [data layout](../backend/data-layout.md), the [glossary](../glossary.md) and [upgrading](../installation/upgrading.md);
+    - [changes](../runs/changes.md), the [release policy](../security/release-policy.md), the [security overview](../security/overview.md), the [data layout](../backend/data-layout.md), the [glossary](../glossary.md) (group, kind, generator) and [upgrading](../installation/upgrading.md);
     - the e2e pages, and [docs/README.md](../README.md).
 
     Done when the docs tests pass.
-14. **Checks and handover:** `npm run check` passes and `dist/` is current. This plan lists the E2E workflow's parameters for the suite and the pod check, and the live test. Done when both are written here.
+18. **Checks and handover:** `npm run check` passes and `dist/` is current. This plan lists the E2E workflow's parameters for the suite and the live checks. Done when both are written here.
 
 ## Out of scope
 
-- Generators on OpenRouter or Serverless.
+- Generators on Serverless.
+- 3D on OpenRouter, which has no 3D output; music on OpenRouter, unless decision 13 says otherwise.
+- OpenRouter's webhooks, video editing, extension and upscaling, voice cloning, and choosing a provider per generator.
+- Refreshing [Limits](../web/openrouter/limits.md), unless the maintainer asks.
 - Textures for 3D meshes.
-- Models outside decision 1's answer; settings that choose a generator's version.
+- Models on pods outside decision 1's answer; settings that choose a generator's version.
 - Several GPUs per pod.
 - Splitting a pod's cost other than by requests.
 - Sound effects, and audio kinds besides speech and music.
