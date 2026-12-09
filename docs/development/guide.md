@@ -57,6 +57,8 @@ Tests sit next to the code they test, as `*.test.ts`. Most run everywhere. These
 | [`src/store/emulator.test.ts`](../../src/store/emulator.test.ts), the [store](../glossary.md#store) on Firestore's emulator | An emulator is running, or one is in Firebase's cache; see [Firestore's emulator](#firestores-emulator) | Neither is there, as on CI |
 | [`e2e/fakes/google/emulator.test.ts`](../../e2e/fakes/google/emulator.test.ts), the fake Google's token on Firestore's emulator, past the security rules | The emulator is in Firebase's cache, with Java | It is not, as on CI |
 | `e2e/scenarios/`, the [end-to-end suite](e2e/suite.md) | Only with `npm run test:e2e`, which needs Docker, the downloads and the memory of [before you run it](e2e/suite.md#before-you-run-it) | Always by `npm test` and CI, which only check that each scenario parses |
+| [`src/inference/generator-server.test.ts`](../../src/inference/generator-server.test.ts), the [generator server's](../inference/generator-server.md) Python unit tests | `python3` is installed, as on GitHub's runner; they use the standard library only | Without `python3`, except on CI (`CI` set), where they fail |
+| The generator server's spot tests, its real models on CPU | Only by hand, with Docker; see [the generator server's tests](generator-server.md) | Always by `npm test` and CI |
 | [`src/docs.test.ts`](../../src/docs.test.ts), the links | Always | Never |
 | [`src/webdocs.test.ts`](../../src/webdocs.test.ts), the format of `docs/web/` | Always | Never |
 
@@ -175,6 +177,7 @@ The gateway has its own entry point, [`src/gateway/main.ts`](../../src/gateway/m
 | `firebase/firestore.rules` | The backend's security rules, which deny every client. [Installation](../installation/setup.md#4-set-up-the-backend) publishes them |
 | `scripts/scan-image.sh` | Scans an image with Trivy before it is pinned; see [pin a new engine version](../security/release-policy.md#pin-a-new-engine-version) |
 | `docker/runner/`, `scripts/runner.sh` | A local stand-in for GitHub's `ubuntu-26.04` runner, and the script that runs a command in it; see [running Actions locally](local-actions.md) |
+| `generators/` | The generators' manifest and locks ([re-lock the generators](dependencies.md#re-lock-the-generators)), and in `generators/server/` the [generator server](../inference/generator-server.md), in Python, with its tests |
 | `e2e/` | The [end-to-end suite](e2e/suite.md): its fakes, runtime, infrastructure, fixtures and scenarios. `e2e/.build/` and `e2e/.out/` are ignored |
 | `docs/web/` | The documentation of the third-party services Codeman uses |
 

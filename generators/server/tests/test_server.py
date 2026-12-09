@@ -1,0 +1,246 @@
+import base64
+import hashlib
+import http.client
+import json
+import os
+import socket
+import stat
+import tempfile
+import threading
+import time
+import unittest
+import unittest.mock
+
+from codeman_generators import server as generators
+from codeman_generators.jobs import MAX_QUEUED
+from codeman_generators.server import Models, Runtime, build, check_code, listen
+
+from .helpers import FakeImage
+
+
+class UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost", timeout=10)
+        self.unix = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(10)
+        self.sock.connect(self.unix)
+
+
+class Server(unittest.TestCase):
+    unix = True
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.gate = threading.Event()
+        self.gate.set()
+        runtime = Runtime("diffusers", self.folder, device="cpu")
+        self.models = Models(runtime, [])
+        self.adapter = FakeImage("org/painter", gate=self.gate)
+        self.models.adapters["org/painter"] = self.adapter
+        self.models.states["org/painter"] = "unloaded"
+        self.outputs = tempfile.mkdtemp(dir=self.folder)
+        if self.unix:
+            self.address = os.path.join(self.folder, "g.sock")
+            self.server = listen(f"unix:{self.address}")
+        else:
+            self.server = listen("127.0.0.1:0")
+        build(self.server, runtime, self.models, self.outputs)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        self.gate.set()
+        self.server.shutdown()
+        self.server.jobs.stop()
+        self.server.server_close()
+
+    def request(self, method, path, body=None, headers=None, raw=None):
+        if self.unix:
+            connection = UnixConnection(self.address)
+        else:
+            connection = http.client.HTTPConnection(*self.server.server_address[:2], timeout=10)
+        data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
+        all_headers = {"Content-Type": "application/json"} if data is not None else {}
+        all_headers.update(headers or {})
+        connection.request(method, path, body=data, headers=all_headers)
+        response = connection.getresponse()
+        payload = response.read()
+        connection.close()
+        kind = response.getheader("Content-Type")
+        return response.status, (json.loads(payload) if kind == "application/json" else payload), response
+
+    def wait(self, job_id):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            status, job, _ = self.request("GET", f"/jobs/{job_id}")
+            if job["state"] in ("succeeded", "failed", "cancelled"):
+                return job
+            time.sleep(0.02)
+        raise AssertionError("the job did not finish")
+
+    def test_a_job_is_submitted_polled_fetched_and_deleted(self):
+        status, health, _ = self.request("GET", "/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(health["models"], {"org/painter": {"kind": "image", "state": "unloaded"}})
+        status, job, response = self.request("POST", "/jobs", {"model": "org/painter", "task": "image", "prompt": "a red fox", "steps": 2})
+        self.assertEqual(status, 202)
+        self.assertEqual(response.getheader("Location"), f"/jobs/{job['id']}")
+        done = self.wait(job["id"])
+        self.assertEqual(done["state"], "succeeded")
+        self.assertEqual(done["output"]["sha256"], hashlib.sha256(b"a red fox").hexdigest())
+        status, data, response = self.request("GET", f"/jobs/{job['id']}/output")
+        self.assertEqual((status, data, response.getheader("Content-Type")), (200, b"a red fox", "image/webp"))
+        self.assertEqual(self.request("GET", "/health")[1]["models"]["org/painter"]["state"], "loaded")
+        self.assertEqual(self.request("DELETE", f"/jobs/{job['id']}")[0], 200)
+        self.assertEqual(self.request("GET", f"/jobs/{job['id']}")[0], 404)
+        self.assertEqual(self.request("GET", f"/jobs/{job['id']}/output")[0], 404)
+        self.assertEqual(os.listdir(self.outputs), [])
+
+    def test_requests_it_refuses(self):
+        for body, status, message in [
+            ({"model": "org/other", "task": "image", "prompt": "a"}, 404, "not served here"),
+            ({"task": "image", "prompt": "a"}, 404, "not served here"),
+            ({"model": "org/painter", "task": "video", "prompt": "a"}, 400, "image or edit"),
+            ({"model": "org/painter", "task": "image", "prompt": "a", "width": 8192}, 400, "between 64 and 2048"),
+            ({"model": "org/painter", "task": "image", "prompt": "a", "output": "/tmp/x"}, 400, "Unknown parameters"),
+            ([1, 2], 400, "JSON object"),
+        ]:
+            with self.subTest(body=body):
+                got, answer, _ = self.request("POST", "/jobs", body)
+                self.assertEqual(got, status)
+                self.assertIn(message, answer["error"])
+        self.assertEqual(self.request("POST", "/jobs", raw=b"{not json")[0], 400)
+        self.assertEqual(self.request("POST", "/jobs", raw=b"{}", headers={"Content-Type": "text/plain"})[0], 415)
+        too_large = {"Content-Length": str(30 * 1024 * 1024)}
+        self.assertEqual(self.request("POST", "/jobs", raw=b"", headers=too_large)[0], 413)
+
+    def test_routes_take_no_paths(self):
+        for method, path, status in [
+            ("GET", "/", 404),
+            ("GET", "/jobs/../health", 404),
+            ("GET", "/jobs/%2e%2e/output", 404),
+            ("GET", "/jobs/" + "0" * 32, 404),
+            ("GET", "/jobs/" + "A" * 32, 404),
+            ("GET", "/jobs/../../etc/passwd/output", 404),
+            ("PUT", "/jobs", 501),
+            ("GET", "/jobs", 405),
+            ("DELETE", "/health", 405),
+        ]:
+            with self.subTest(method=method, path=path):
+                self.assertEqual(self.request(method, path)[0], status)
+
+    def test_unload_waits_for_no_job(self):
+        status, job, _ = self.request("POST", "/jobs", {"model": "org/painter", "task": "image", "prompt": "a"})
+        self.wait(job["id"])
+        self.assertEqual(self.request("POST", "/unload", {}), (200, {"unloaded": ["org/painter"]}, unittest.mock.ANY))
+        self.assertFalse(self.adapter.loaded)
+        self.gate.clear()
+        self.request("POST", "/jobs", {"model": "org/painter", "task": "image", "prompt": "b"})
+        self.adapter.started.wait(5)
+        while not self.server.jobs.running.locked():
+            time.sleep(0.01)
+        self.assertEqual(self.request("POST", "/unload", {})[0], 409)
+        self.gate.set()
+
+    def test_a_body_a_route_does_not_take_keeps_the_connection_in_step(self):
+        if self.unix:
+            connection = UnixConnection(self.address)
+        else:
+            connection = http.client.HTTPConnection(*self.server.server_address[:2], timeout=10)
+        connection.request("POST", "/unload", body=b'{"x": 1}', headers={"Content-Type": "application/json"})
+        self.assertEqual(connection.getresponse().read(), b'{"unloaded": []}')
+        connection.request("GET", "/health")
+        self.assertEqual(json.loads(connection.getresponse().read())["status"], "ok")
+        connection.close()
+
+    def test_an_output_not_ready_is_a_conflict(self):
+        self.gate.clear()
+        status, job, _ = self.request("POST", "/jobs", {"model": "org/painter", "task": "image", "prompt": "a"})
+        status, answer, _ = self.request("GET", f"/jobs/{job['id']}/output")
+        self.assertEqual(status, 409)
+        self.gate.set()
+
+    def test_a_full_queue_answers_429(self):
+        self.gate.clear()
+        body = {"model": "org/painter", "task": "image", "prompt": "a"}
+        statuses = [self.request("POST", "/jobs", body)[0] for _ in range(MAX_QUEUED + 2)]
+        self.assertEqual(statuses[-1], 429)
+        self.gate.set()
+
+
+class ServerOnTcp(Server):
+    unix = False
+
+
+class Listen(unittest.TestCase):
+    def test_only_localhost_or_a_unix_socket(self):
+        for address in ["0.0.0.0:8000", "localhost:8000", "10.0.0.1:80", "127.0.0.1", "unix:relative.sock", "[::]:80", "127.0.0.1:99999"]:
+            with self.subTest(address=address), self.assertRaises(SystemExit):
+                listen(address)
+
+    def test_the_unix_socket_is_the_owners_only(self):
+        path = os.path.join(tempfile.mkdtemp(), "g.sock")
+        server = listen(f"unix:{path}")
+        try:
+            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode) & 0o077, 0)
+            with self.assertRaises(SystemExit):
+                listen(f"unix:{path}")
+        finally:
+            server.server_close()
+
+
+class Arguments(unittest.TestCase):
+    def test_serve_and_families(self):
+        arguments = generators.parse(["--family", "diffusers", "--models", "/m", "--listen", "unix:/s", "--serve", "image:org/painter", "--serve", "music:org/band", "--fake", "music"])
+        self.assertEqual(arguments.served, [("image", "org/painter"), ("music", "org/band")])
+        with self.assertRaises(SystemExit):
+            generators.parse(["--family", "diffusers", "--models", "/m", "--listen", "unix:/s", "--serve", "image:../../etc"])
+        with self.assertRaisesRegex(ValueError, "serves 3d, not image"):
+            Models(Runtime("triposr", "/m"), [("image", "org/painter")])
+
+    def test_model_directories_stay_inside(self):
+        runtime = Runtime("diffusers", "/models")
+        self.assertEqual(runtime.model_directory("org/painter"), os.path.realpath("/models") + "/org/painter")
+        for model in ["../x", "org/..", "/etc/passwd", "org/a/b", "org/.."]:
+            with self.subTest(model=model), self.assertRaises(ValueError):
+                runtime.model_directory(model)
+
+    def test_offline_environment(self):
+        self.assertEqual(generators.OFFLINE["HF_HUB_OFFLINE"], "1")
+        self.assertEqual(generators.OFFLINE["TRANSFORMERS_OFFLINE"], "1")
+
+
+class CheckCode(unittest.TestCase):
+    def test_the_code_a_family_imports_must_match_the_manifest(self):
+        root = tempfile.mkdtemp()
+        code, models = os.path.join(root, "code"), os.path.join(root, "models")
+        files = {
+            os.path.join(code, "triposr", "tsr", "system.py"): b"tsr",
+            os.path.join(models, "ZhengPeng7", "BiRefNet", "birefnet.py"): b"net",
+            os.path.join(models, "ZhengPeng7", "BiRefNet", "BiRefNet_config.py"): b"config",
+        }
+        for path, data in files.items():
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as file:
+                file.write(data)
+        digest = lambda data: hashlib.sha256(data).hexdigest()  # noqa: E731
+        manifest = {
+            "families": {"triposr": {"sources": [{"path": "tsr/system.py", "sha256": digest(b"tsr")}]}},
+            "models": {"ZhengPeng7/BiRefNet": {"files": [{"path": "birefnet.py", "sha256": digest(b"net")}, {"path": "BiRefNet_config.py", "sha256": digest(b"config")}]}},
+        }
+        path = os.path.join(root, "manifest.json")
+        with open(path, "w", encoding="utf-8") as file:
+            json.dump(manifest, file)
+        runtime = Runtime("triposr", models, code)
+        self.assertEqual(check_code(runtime, path), 3)
+        with open(os.path.join(models, "ZhengPeng7", "BiRefNet", "birefnet.py"), "ab") as file:
+            file.write(b"# changed")
+        with self.assertRaisesRegex(SystemExit, "birefnet.py does not match"):
+            check_code(runtime, path)
+
+
+if __name__ == "__main__":
+    unittest.main()

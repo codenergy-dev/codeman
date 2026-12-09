@@ -79,6 +79,7 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [OpenRouter](inference/openrouter.md) | See how each agent run gets its own capped key |
 | [Self-hosted inference](inference/self-hosted.md) | Compare pods and Serverless, and meet the gateway |
 | [Pods](inference/pods.md) | See how pods are shared, held and ended |
+| [The generator server](inference/generator-server.md) | Know how a pod serves its generators: the server's families, routes, jobs and limits |
 | [Serverless](inference/serverless.md) | Check an endpoint, and see how runs split its cost |
 | [Backend](backend/backend.md) | Know what Firestore holds, and how jobs reach it |
 | [Data layout](backend/data-layout.md) | Find each collection, its writers, readers and fields |
@@ -91,6 +92,7 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [Writing the docs](development/documentation.md) | Shape a page, and keep its links and anchors |
 | [Platforms](development/platforms.md) | Add a platform or runtime behind Codeman's interfaces |
 | [Dependencies](development/dependencies.md) | See what Codeman depends on, why, and the audits |
+| [The generator server's tests](development/generator-server.md) | Run the generator server's unit tests, and its spot tests on CPU in Docker |
 | [Running Actions locally](development/local-actions.md) | Run the tests that need GitHub's runner, on your machine |
 | [The end-to-end suite](development/e2e/suite.md) | Run a task from a labeled issue to its end against local fakes, and read a failure |
 | [Writing e2e scenarios](development/e2e/scenarios.md) | Write a scenario: its world, the agent's script, actions and checks |

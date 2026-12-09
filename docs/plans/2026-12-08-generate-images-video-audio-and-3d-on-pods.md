@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-09T10:16:07-03:00
+updated_at: 2026-12-09T10:42:11-03:00
 commit: ef8a9e6
 ---
 
@@ -331,7 +331,13 @@ The steps run through to the end without stopping between them, as the maintaine
    - `open-key` reads each wheel's upload time and SHA-256 from PyPI's JSON API or PyTorch's index (`data-upload-time`), for both variants: the pod picks `cu132` or `cpu` (step 7). A SHA-256 its index does not serve, an index that does not answer, or another host blocks before OSV.dev. torch's builds go to OSV.dev as their release.
    - A family's helper model comes with it (BiRefNet with TripoSR). The weights and TripoSR's code are pinned by revision and SHA-256, not dated. `GENERATOR_EXCEPTIONS` is empty.
 7. **The pod's third stage:** the gateway downloads and checks Python, the wheels and the weights in the background, and serves the primary meanwhile. Done when gateway tests refuse a tampered file, and the pod still serves its primary.
-8. **The generator server,** in Python, with an adapter per family: diffusers (image, edit, video, music) with VoxCPM2 (speech) in its environment, and TripoSR with [its patches](../development/dependencies.md#triposrs-patches). Jobs are submitted and polled, and outputs are encoded in the formats of decision 9, video and compressed audio with imageio-ffmpeg's FFmpeg as a separate process (decision 17). Its first test, decision 18's with Qwen3-TTS, failed on 2026-12-08; VoxCPM2 replaced it (decision 18, revised). Done when it generates on CPU with the tiny checkpoints, a tiny random VoxCPM2 and TripoSR in Docker, and its tests pass.
+8. **The generator server,** in Python, with an adapter per family: diffusers (image, edit, video, music) with VoxCPM2 (speech) in its environment, and TripoSR with [its patches](../development/dependencies.md#triposrs-patches). Jobs are submitted and polled, and outputs are encoded in the formats of decision 9, video and compressed audio with imageio-ffmpeg's FFmpeg as a separate process (decision 17). Its first test, decision 18's with Qwen3-TTS, failed on 2026-12-08; VoxCPM2 replaced it (decision 18, revised). Done when it generates on CPU with the tiny checkpoints, a tiny random VoxCPM2 and TripoSR in Docker, and its tests pass. **Done** (this commit): [the generator server](../inference/generator-server.md), its interface for steps 7 and 9, and [its tests](../development/generator-server.md).
+   - **One environment for diffusers and VoxCPM2** (decision 18, revised): `voxcpm`'s list resolved to the same versions as diffusers' where they meet, so the `diffusers` lock holds both (`94da920`), and one process serves image, video, music and speech.
+   - **The process:** one per family, started by the gateway with the family's Python; it listens on a Unix socket or the loopback address only, and has no authentication of its own, since the gateway authorizes each job with the run token. Jobs run one at a time, are polled, fetched by ID and deleted; decision 8's caps hold on the server too. Models load at their first job, or with `--preload`; `POST /unload` or stopping the process frees them, for decision 6's swap.
+   - **BiRefNet without `trust_remote_code`:** the server imports the pinned `birefnet.py` as a module of its own and reads its safetensors; it ran on CPU, so the tool need not require an alpha channel.
+   - **TripoSR's patches** apply at run time, around the downloaded files, which keep their SHA-256; the server checks them against the manifest before it imports them. The marching cubes' stand-in reverses scikit-image's face winding, which the spot test showed inward otherwise.
+   - **The e2e suite's speech:** `generators/server/tiny_voxcpm2.py` generates the tiny random VoxCPM2 from the pinned `config.json`, the same SHA-256 on every run with a seed; how the e2e manifest names it is step 15's. Music is the server's `--fake music`.
+   - **Not verified:** the GPU path (bfloat16, CPU offload, the Wan pipelines' offload switching between text and image), the real FLUX.2 klein, Wan2.2 TI2V-5B, ACE-Step and VoxCPM2 weights in the server; step 13's live checks run them.
 9. **The supervisor** in the gateway:
    - routes for jobs, under the run token;
    - a queue per service;

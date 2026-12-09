@@ -40,6 +40,7 @@ A profile of a [group](../settings/profiles.md#groups) on a pod gets the group's
   | A generator's peak alone exceeds the GPU's memory | No pod: `open-key` refuses the run | — |
 
 - **What it downloads**, resolved by `open-key` before any pod: Codeman's [generators manifest](../development/dependencies.md#re-lock-the-generators), `generators/manifest.json`, names Python, each family's wheel locks for `cpu` and `cu132`, and each model's files at a pinned revision, all by URL and SHA-256. The [release policy](../security/release-policy.md#a-groups-generators) checks the families' whole tree. The pod gets the manifest's URL at Codeman's commit and its SHA-256, and the models it serves, in `CODEMAN_GENERATORS`, within Salad's 1,000 characters per variable; the gateway downloads and checks the rest (step 7). The manifest's SHA-256 is part of the pod settings.
+- **What serves them:** Codeman's [generator server](generator-server.md), one process per family, which the gateway starts and alone reaches.
 
 > [!NOTE]
 > The generators' peaks are measured by the live checks of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) (step 13). Until then, every group's pod swaps.
