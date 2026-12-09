@@ -480,6 +480,31 @@ export function renamedSetting(name: string, value?: string): string | undefined
   }
 }
 
+/**
+ * The kinds of model (decision 3 of the plan for generators): a `text` model serves a stage's
+ * agent; each other kind, a generator, serves that stage's tool of its kind.
+ */
+export const KINDS = ["text", "image", "video", "speech", "music", "3d"] as const;
+export type Kind = (typeof KINDS)[number];
+export type GeneratorKind = Exclude<Kind, "text">;
+
+export function isKind(text: string): text is Kind {
+  return (KINDS as readonly string[]).includes(text);
+}
+
+/** The kinds OpenRouter generates through its APIs: no music (decision 13), and no 3D. */
+export const OPENROUTER_KINDS: readonly Kind[] = ["text", "image", "video", "speech"];
+
+/**
+ * Keys only a profile takes, beside its settings and conditions: its `group`, the instance it
+ * shares, and its model's `kind`, when it cannot be inferred (decisions 3 and 4 of the plan for
+ * generators).
+ */
+const PROFILE_KEYS = ["group", "kind"] as const;
+
+/** The settings the profiles of a group share on a pod, beside the provider (decision 4). */
+const POD_GROUP_SETTINGS = ["gpu", "hosts", "priority", "pod-reuse", "fit-margin"] as const;
+
 /** A profile's conditions, written at its first level beside its `name`. */
 export const CONDITION_NAMES = [
   "stages",
@@ -522,6 +547,18 @@ export interface Profile {
   conditions: Conditions;
   /** The settings it changes, of `PROFILE_SETTINGS` and `PROFILE_RUNS`. */
   settings: PartialSettings;
+  /**
+   * The group whose profiles share one instance: one pod, or one task key per run on OpenRouter.
+   * A profile of a group takes the provider of the group's first profile, and on a pod its
+   * `POD_GROUP_SETTINGS`, unless it sets them, and must not set others.
+   */
+  group?: string | undefined;
+  /**
+   * Its model's kind: `text` serves the agent, any other kind the stage's tool of that kind.
+   * Declared in the settings, or filled in from the model once inferred; a profile without one
+   * serves the agent.
+   */
+  kind?: Kind | undefined;
 }
 
 /** What one layer of settings sets: values, and the whole list of profiles. */
@@ -682,6 +719,9 @@ function misplacedCondition(
       ? `\`parallel-tasks\` is no longer a condition: write \`min-tasks: ${count}\` for at least ${count} tasks in the run, or \`tasks: ${count}\` for exactly ${count}.`
       : `\`parallel-tasks\` is no longer a setting: a run takes as many tasks as its profiles' \`tasks\`, \`min-tasks\` and \`max-tasks\` allow, and one at a time when none sets them. For up to ${count} tasks at once, write \`max-tasks: ${count}\` in a profile.`;
   }
+  if (what === "setting" && (PROFILE_KEYS as readonly string[]).includes(name)) {
+    return `\`${name}\` is a profile's key: write it in a profile, under \`profiles\`, beside its \`name\`.`;
+  }
   if (what === "setting" && isConditionName(name)) {
     return `\`${name}\` is a profile's condition: write it in a profile, under \`profiles\`. The top-level settings apply when no profile does.`;
   }
@@ -728,6 +768,25 @@ function profile(node: YamlNode): Read<Profile> {
         };
       }
       result.name = value.text;
+    } else if (key === "group") {
+      if (value.kind !== "scalar" || !PROFILE_NAME.test(value.text)) {
+        return {
+          ok: false,
+          line,
+          error:
+            "a profile's `group` must be letters, digits, `.`, `_` or `-`, such as `studio`: the profiles that name it share one instance.",
+        };
+      }
+      result.group = value.text;
+    } else if (key === "kind") {
+      if (value.kind !== "scalar" || !isKind(value.text)) {
+        return {
+          ok: false,
+          line,
+          error: `a profile's \`kind\` must be one of ${KINDS.map((kind) => `\`${kind}\``).join(", ")}: the kind of its model, when Codeman cannot infer it.`,
+        };
+      }
+      result.kind = value.text;
     } else if (isConditionName(key)) {
       const parsed = condition(entry, key);
       if (!parsed.ok) return parsed;
@@ -837,6 +896,24 @@ export interface RunSettings {
    * against the monthly budget: `openrouter` or `runpod`.
    */
   accounts: string[];
+  /**
+   * The agent's tools: for each generator kind, the first profile of that kind whose conditions
+   * hold for the run (decision 2 of the plan for generators). On OpenRouter, only the agent's own
+   * group's (decision 12).
+   */
+  tools: ToolSettings[];
+}
+
+/** A tool of a run's agent: a generator profile, and its settings for the run. */
+export interface ToolSettings {
+  kind: GeneratorKind;
+  profile: string;
+  settings: Settings;
+}
+
+/** The kind of a profile's model; one not declared nor inferred serves the agent. */
+export function kindOf(profile: Pick<Profile, "kind">): Kind {
+  return profile.kind ?? "text";
 }
 
 /** The top level and the profiles, each resolved and checked, with what the task sets. */
@@ -887,9 +964,15 @@ function resolveLayers(layers: readonly SettingsLayer[]): Parsed<Resolved> {
   const topError = settingsProblem(top);
   if (topError) return { ok: false, error: topError };
   const profiled: Resolved["profiled"] = [];
+  // The first profile of each group, whose provider and pod settings the others take.
+  const leads = new Map<string, Resolved["profiled"][number]>();
   for (const profile of list) {
     const name = `Profile \`${profile.name}\``;
-    const served = serving([{ name, source: name, settings: profile.settings }], {
+    const lead = profile.group === undefined ? undefined : leads.get(profile.group);
+    const own = lead
+      ? { ...shared(lead.settings, profile.settings), ...profile.settings }
+      : profile.settings;
+    const served = serving([{ name, source: name, settings: own }], {
       source: "the top level",
       settings: top,
     });
@@ -907,8 +990,16 @@ function resolveLayers(layers: readonly SettingsLayer[]): Parsed<Resolved> {
     }
     const error = settingsProblem(settings);
     if (error) return { ok: false, error: `${name}: ${error}` };
+    if (lead) {
+      const different = groupProblem(lead, { profile, settings });
+      if (different) return { ok: false, error: different };
+    } else if (profile.group !== undefined) {
+      leads.set(profile.group, { profile, settings });
+    }
     profiled.push({ profile, settings });
   }
+  const kinds = kindProblem(profiled);
+  if (kinds) return { ok: false, error: kinds };
 
   const forTask = pick(own, PROFILE_SETTINGS);
   // A task's model is for the top level's provider: a profile on another one keeps its own.
@@ -944,7 +1035,9 @@ function servingRuns(
   resolved: Resolved,
   run: RunConditions,
 ): { profile?: Profile; settings: PartialSettings }[] {
-  const chosen = resolved.profiled.filter(({ profile }) => applies(profile, run));
+  const chosen = resolved.profiled.filter(
+    ({ profile }) => kindOf(profile) === "text" && applies(profile, run),
+  );
   return resolved.top.model === undefined ? chosen : [...chosen, { settings: resolved.top }];
 }
 
@@ -990,14 +1083,18 @@ export function resolveRun(
         : `${what} to the \`${run?.stage}\` stage ${at}: no profile does, and the top-level settings have no \`model\`.`,
     };
   }
-  const base = served.settings;
-  const accepted = PROVIDERS[base.provider ?? DEFAULTS.provider].settings;
-  const taskServing = Object.fromEntries(
-    Object.entries(forTask).filter(([name]) =>
-      name === "model" ? base.provider === top.provider : name in accepted,
-    ),
-  );
-  const settings = withProviderDefaults({ model: "", ...base, ...taskServing } as Settings);
+  // A task's own provider settings apply to what serves the run, and its model to the agent on
+  // the top level's provider.
+  const forRun = (base: PartialSettings, agent: boolean): Settings => {
+    const accepted = PROVIDERS[base.provider ?? DEFAULTS.provider].settings;
+    const taskServing = Object.fromEntries(
+      Object.entries(forTask).filter(([name]) =>
+        name === "model" ? agent && base.provider === top.provider : name in accepted,
+      ),
+    );
+    return withProviderDefaults({ model: "", ...base, ...taskServing } as Settings);
+  };
+  const settings = forRun(served.settings, true);
   const error = settingsProblem(settings);
   if (error) {
     return {
@@ -1005,12 +1102,30 @@ export function resolveRun(
       error: served.profile ? `Profile \`${served.profile.name}\`: ${error}` : error,
     };
   }
+  const tools: ToolSettings[] = [];
+  for (const { profile, settings: base } of run ? resolved.value.profiled : []) {
+    const kind = kindOf(profile);
+    if (kind === "text" || !run || !applies(profile, run)) continue;
+    if (tools.some((tool) => tool.kind === kind)) continue;
+    // On OpenRouter, a tool runs on its agent's task key: only its group's (decision 12).
+    if (
+      base.provider === "openrouter" &&
+      (profile.group === undefined || profile.group !== served.profile?.group)
+    ) {
+      continue;
+    }
+    const toolSettings = forRun(base, false);
+    const toolError = settingsProblem(toolSettings);
+    if (toolError) return { ok: false, error: `Profile \`${profile.name}\`: ${toolError}` };
+    tools.push({ kind, profile: profile.name, settings: toolSettings });
+  }
   return {
     ok: true,
     value: {
       settings,
       profile: served.profile?.name,
       accounts: [...new Set(providers.map(accountOf))],
+      tools,
     },
   };
 }
@@ -1044,7 +1159,8 @@ export function applies(profile: Profile, run: RunConditions): boolean {
 export function tasksPerRun(layers: readonly SettingsLayer[]): number {
   const list = layers.find((layer) => layer.profiles !== undefined)?.profiles ?? [];
   let most = 1;
-  for (const { conditions } of list) {
+  // A generator's counts say when its tool serves, not how many tasks a run takes.
+  for (const { conditions } of list.filter((profile) => kindOf(profile) === "text")) {
     const { tasks, "min-tasks": min, "max-tasks": max } = conditions;
     const named = tasks ?? max ?? (min === undefined ? undefined : MAX_TASKS);
     if (named !== undefined) most = Math.max(most, named);
@@ -1181,6 +1297,97 @@ function nonDefault(
   const value = settings[name];
   const spec = PROVIDERS[settings.provider]?.settings[name];
   return value === undefined || value === spec?.default ? {} : { [name]: value };
+}
+
+/**
+ * What a profile of a group takes from the group's first profile, `lead`, when it does not set
+ * it: the provider, and on a pod `POD_GROUP_SETTINGS`. Nothing when it names another provider,
+ * which `groupProblem` refuses.
+ */
+function shared(lead: PartialSettings, own: PartialSettings): PartialSettings {
+  const provider = lead.provider ?? DEFAULTS.provider;
+  if (own.provider !== undefined && own.provider !== provider) return {};
+  const names = isPodProvider(provider) ? POD_GROUP_SETTINGS : [];
+  return { provider, ...omit(pick(lead, names), Object.keys(pick(own, names))) };
+}
+
+/**
+ * Why a profile cannot share its group's instance with the group's first profile: another
+ * provider, or account; on a pod, another value of one of `POD_GROUP_SETTINGS`. Undefined when it
+ * can (decision 4 of the plan for generators).
+ */
+function groupProblem(
+  lead: { profile: Profile; settings: PartialSettings },
+  member: { profile: Profile; settings: PartialSettings },
+): string | undefined {
+  const [first, second] = [lead, member].map(({ settings }) =>
+    withProviderDefaults({
+      model: "",
+      ...settings,
+      provider: settings.provider ?? DEFAULTS.provider,
+    } as Settings),
+  ) as [Settings, Settings];
+  const names = `Profiles \`${lead.profile.name}\` and \`${member.profile.name}\` share the group \`${member.profile.group}\`, one instance`;
+  if (first.provider !== second.provider) {
+    return `${names}, so they need the same provider and account, not \`${first.provider}\` and \`${second.provider}\`.`;
+  }
+  if (!isPodProvider(first.provider)) return undefined;
+  for (const name of POD_GROUP_SETTINGS) {
+    const [a, b] = [first[name], second[name]].map((value) =>
+      value === undefined ? "none" : `\`${value}\``,
+    );
+    if (a !== b) return `${names}, a pod, so they need the same \`${name}\`, not ${a} and ${b}.`;
+  }
+  return undefined;
+}
+
+/**
+ * Why the profiles' kinds do not fit their providers and groups, by decisions 4, 12 and 13 of the
+ * plan for generators; undefined when they do. A profile whose kind is not known yet counts as
+ * `text`.
+ */
+function kindProblem(profiled: Resolved["profiled"]): string | undefined {
+  const groups = new Map<string, Resolved["profiled"]>();
+  for (const one of profiled) {
+    if (one.profile.group !== undefined) {
+      groups.set(one.profile.group, [...(groups.get(one.profile.group) ?? []), one]);
+    }
+  }
+  for (const { profile, settings } of profiled) {
+    const kind = kindOf(profile);
+    const provider = settings.provider ?? DEFAULTS.provider;
+    const name = `Profile \`${profile.name}\``;
+    if (kind === "text") continue;
+    if (!isPodProvider(provider) && provider !== "openrouter") {
+      return `${name} is ${generator(kind)}, which \`${provider}\` does not serve: put it on a pod or on OpenRouter.`;
+    }
+    if (provider !== "openrouter") continue;
+    if (!OPENROUTER_KINDS.includes(kind)) {
+      return `${name} is ${generator(kind)}, which OpenRouter does not serve: put it on a pod.`;
+    }
+    const members = profile.group === undefined ? [] : (groups.get(profile.group) ?? []);
+    if (!members.some((member) => kindOf(member.profile) === "text")) {
+      return `${name} is ${generator(kind)} on OpenRouter, so it needs the \`group\` of the agent profiles of its stages, on OpenRouter too: the run's one task key pays for both.`;
+    }
+  }
+  for (const [group, members] of groups) {
+    const [lead] = members;
+    const provider = lead?.settings.provider ?? DEFAULTS.provider;
+    const models = [...new Set(members.map(({ settings }) => settings.model))];
+    if (provider === "runpod-serverless" && models.length > 1) {
+      return `Group \`${group}\` is on \`runpod-serverless\`, whose endpoint serves one model, not ${models.map((model) => `\`${model}\``).join(" and ")}.`;
+    }
+    const agent = members.find(({ profile }) => kindOf(profile) === "text");
+    if (isPodProvider(provider) && lead && agent && agent !== lead) {
+      return `Group \`${group}\`'s first profile is its pod's primary engine, so it must be a language model's: list \`${agent.profile.name}\` before \`${lead.profile.name}\`.`;
+    }
+  }
+  return undefined;
+}
+
+/** "an `image` generator", for errors. */
+function generator(kind: Kind): string {
+  return `${kind === "image" ? "an" : "a"} \`${kind}\` generator`;
 }
 
 /** A layer of `serving`, and how its errors name it. */

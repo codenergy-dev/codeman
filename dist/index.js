@@ -19272,7 +19272,7 @@ var require_lib = __commonJS({
         return result3;
       };
     })();
-    var __awaiter7 = exports && exports.__awaiter || function(thisArg, _arguments, P, generator) {
+    var __awaiter7 = exports && exports.__awaiter || function(thisArg, _arguments, P, generator2) {
       function adopt(value) {
         return value instanceof P ? value : new P(function(resolve2) {
           resolve2(value);
@@ -19281,14 +19281,14 @@ var require_lib = __commonJS({
       return new (P || (P = Promise))(function(resolve2, reject) {
         function fulfilled(value) {
           try {
-            step(generator.next(value));
+            step(generator2.next(value));
           } catch (e) {
             reject(e);
           }
         }
         function rejected(value) {
           try {
-            step(generator["throw"](value));
+            step(generator2["throw"](value));
           } catch (e) {
             reject(e);
           }
@@ -19296,7 +19296,7 @@ var require_lib = __commonJS({
         function step(result3) {
           result3.done ? resolve2(result3.value) : adopt(result3.value).then(fulfilled, rejected);
         }
-        step((generator = generator.apply(thisArg, _arguments || [])).next());
+        step((generator2 = generator2.apply(thisArg, _arguments || [])).next());
       });
     };
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -22485,6 +22485,13 @@ function renamedSetting(name2, value) {
       return void 0;
   }
 }
+var KINDS = ["text", "image", "video", "speech", "music", "3d"];
+function isKind(text2) {
+  return KINDS.includes(text2);
+}
+var OPENROUTER_KINDS = ["text", "image", "video", "speech"];
+var PROFILE_KEYS = ["group", "kind"];
+var POD_GROUP_SETTINGS = ["gpu", "hosts", "priority", "pod-reuse", "fit-margin"];
 var CONDITION_NAMES = [
   "stages",
   "tasks",
@@ -22583,6 +22590,9 @@ function misplacedCondition(name2, what, value) {
   if (name2 === "parallel-tasks") {
     return what === "profile" ? `\`parallel-tasks\` is no longer a condition: write \`min-tasks: ${count3}\` for at least ${count3} tasks in the run, or \`tasks: ${count3}\` for exactly ${count3}.` : `\`parallel-tasks\` is no longer a setting: a run takes as many tasks as its profiles' \`tasks\`, \`min-tasks\` and \`max-tasks\` allow, and one at a time when none sets them. For up to ${count3} tasks at once, write \`max-tasks: ${count3}\` in a profile.`;
   }
+  if (what === "setting" && PROFILE_KEYS.includes(name2)) {
+    return `\`${name2}\` is a profile's key: write it in a profile, under \`profiles\`, beside its \`name\`.`;
+  }
   if (what === "setting" && isConditionName(name2)) {
     return `\`${name2}\` is a profile's condition: write it in a profile, under \`profiles\`. The top-level settings apply when no profile does.`;
   }
@@ -22625,6 +22635,24 @@ function profile(node) {
         };
       }
       result3.name = value.text;
+    } else if (key === "group") {
+      if (value.kind !== "scalar" || !PROFILE_NAME.test(value.text)) {
+        return {
+          ok: false,
+          line,
+          error: "a profile's `group` must be letters, digits, `.`, `_` or `-`, such as `studio`: the profiles that name it share one instance."
+        };
+      }
+      result3.group = value.text;
+    } else if (key === "kind") {
+      if (value.kind !== "scalar" || !isKind(value.text)) {
+        return {
+          ok: false,
+          line,
+          error: `a profile's \`kind\` must be one of ${KINDS.map((kind) => `\`${kind}\``).join(", ")}: the kind of its model, when Codeman cannot infer it.`
+        };
+      }
+      result3.kind = value.text;
     } else if (isConditionName(key)) {
       const parsed = condition(entry2, key);
       if (!parsed.ok) return parsed;
@@ -22700,6 +22728,9 @@ function condition(entry2, name2) {
   }
   return { ok: true, value: count3 };
 }
+function kindOf(profile2) {
+  return profile2.kind ?? "text";
+}
 function resolveLayers(layers) {
   const [own = {}] = layers;
   const { profiles: list4 = [], pool: _pool, "warm-pods": _warm, ...values } = merge(layers);
@@ -22721,9 +22752,12 @@ function resolveLayers(layers) {
   const topError = settingsProblem(top);
   if (topError) return { ok: false, error: topError };
   const profiled = [];
+  const leads = /* @__PURE__ */ new Map();
   for (const profile2 of list4) {
     const name2 = `Profile \`${profile2.name}\``;
-    const served = serving([{ name: name2, source: name2, settings: profile2.settings }], {
+    const lead = profile2.group === void 0 ? void 0 : leads.get(profile2.group);
+    const own2 = lead ? { ...shared(lead.settings, profile2.settings), ...profile2.settings } : profile2.settings;
+    const served = serving([{ name: name2, source: name2, settings: own2 }], {
       source: "the top level",
       settings: top
     });
@@ -22741,8 +22775,16 @@ function resolveLayers(layers) {
     }
     const error4 = settingsProblem(settings);
     if (error4) return { ok: false, error: `${name2}: ${error4}` };
+    if (lead) {
+      const different = groupProblem(lead, { profile: profile2, settings });
+      if (different) return { ok: false, error: different };
+    } else if (profile2.group !== void 0) {
+      leads.set(profile2.group, { profile: profile2, settings });
+    }
     profiled.push({ profile: profile2, settings });
   }
+  const kinds = kindProblem(profiled);
+  if (kinds) return { ok: false, error: kinds };
   const forTask = pick(own, PROFILE_SETTINGS);
   if (forTask.model !== void 0) {
     const error4 = settingsProblem({ ...top, model: forTask.model });
@@ -22767,7 +22809,9 @@ function resolveLayers(layers) {
   return { ok: true, value: { top, profiled, forTask, providers } };
 }
 function servingRuns(resolved, run3) {
-  const chosen = resolved.profiled.filter(({ profile: profile2 }) => applies(profile2, run3));
+  const chosen = resolved.profiled.filter(
+    ({ profile: profile2 }) => kindOf(profile2) === "text" && applies(profile2, run3)
+  );
   return resolved.top.model === void 0 ? chosen : [...chosen, { settings: resolved.top }];
 }
 function resolveRun(layers, run3, chosen) {
@@ -22785,14 +22829,16 @@ function resolveRun(layers, run3, chosen) {
       error: chosen ? `${what} to the \`${run3?.stage}\` stage ${at}.` : `${what} to the \`${run3?.stage}\` stage ${at}: no profile does, and the top-level settings have no \`model\`.`
     };
   }
-  const base = served.settings;
-  const accepted = PROVIDERS[base.provider ?? DEFAULTS.provider].settings;
-  const taskServing = Object.fromEntries(
-    Object.entries(forTask).filter(
-      ([name2]) => name2 === "model" ? base.provider === top.provider : name2 in accepted
-    )
-  );
-  const settings = withProviderDefaults({ model: "", ...base, ...taskServing });
+  const forRun = (base, agent2) => {
+    const accepted = PROVIDERS[base.provider ?? DEFAULTS.provider].settings;
+    const taskServing = Object.fromEntries(
+      Object.entries(forTask).filter(
+        ([name2]) => name2 === "model" ? agent2 && base.provider === top.provider : name2 in accepted
+      )
+    );
+    return withProviderDefaults({ model: "", ...base, ...taskServing });
+  };
+  const settings = forRun(served.settings, true);
   const error4 = settingsProblem(settings);
   if (error4) {
     return {
@@ -22800,12 +22846,26 @@ function resolveRun(layers, run3, chosen) {
       error: served.profile ? `Profile \`${served.profile.name}\`: ${error4}` : error4
     };
   }
+  const tools = [];
+  for (const { profile: profile2, settings: base } of run3 ? resolved.value.profiled : []) {
+    const kind = kindOf(profile2);
+    if (kind === "text" || !run3 || !applies(profile2, run3)) continue;
+    if (tools.some((tool) => tool.kind === kind)) continue;
+    if (base.provider === "openrouter" && (profile2.group === void 0 || profile2.group !== served.profile?.group)) {
+      continue;
+    }
+    const toolSettings = forRun(base, false);
+    const toolError = settingsProblem(toolSettings);
+    if (toolError) return { ok: false, error: `Profile \`${profile2.name}\`: ${toolError}` };
+    tools.push({ kind, profile: profile2.name, settings: toolSettings });
+  }
   return {
     ok: true,
     value: {
       settings,
       profile: served.profile?.name,
-      accounts: [...new Set(providers.map(accountOf))]
+      accounts: [...new Set(providers.map(accountOf))],
+      tools
     }
   };
 }
@@ -22818,7 +22878,7 @@ function applies(profile2, run3) {
 function tasksPerRun(layers) {
   const list4 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
   let most = 1;
-  for (const { conditions } of list4) {
+  for (const { conditions } of list4.filter((profile2) => kindOf(profile2) === "text")) {
     const { tasks, "min-tasks": min, "max-tasks": max } = conditions;
     const named2 = tasks ?? max ?? (min === void 0 ? void 0 : MAX_TASKS);
     if (named2 !== void 0) most = Math.max(most, named2);
@@ -22884,6 +22944,74 @@ function nonDefault(settings, name2) {
   const value = settings[name2];
   const spec = PROVIDERS[settings.provider]?.settings[name2];
   return value === void 0 || value === spec?.default ? {} : { [name2]: value };
+}
+function shared(lead, own) {
+  const provider = lead.provider ?? DEFAULTS.provider;
+  if (own.provider !== void 0 && own.provider !== provider) return {};
+  const names = isPodProvider(provider) ? POD_GROUP_SETTINGS : [];
+  return { provider, ...omit(pick(lead, names), Object.keys(pick(own, names))) };
+}
+function groupProblem(lead, member) {
+  const [first, second] = [lead, member].map(
+    ({ settings }) => withProviderDefaults({
+      model: "",
+      ...settings,
+      provider: settings.provider ?? DEFAULTS.provider
+    })
+  );
+  const names = `Profiles \`${lead.profile.name}\` and \`${member.profile.name}\` share the group \`${member.profile.group}\`, one instance`;
+  if (first.provider !== second.provider) {
+    return `${names}, so they need the same provider and account, not \`${first.provider}\` and \`${second.provider}\`.`;
+  }
+  if (!isPodProvider(first.provider)) return void 0;
+  for (const name2 of POD_GROUP_SETTINGS) {
+    const [a, b] = [first[name2], second[name2]].map(
+      (value) => value === void 0 ? "none" : `\`${value}\``
+    );
+    if (a !== b) return `${names}, a pod, so they need the same \`${name2}\`, not ${a} and ${b}.`;
+  }
+  return void 0;
+}
+function kindProblem(profiled) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const one of profiled) {
+    if (one.profile.group !== void 0) {
+      groups.set(one.profile.group, [...groups.get(one.profile.group) ?? [], one]);
+    }
+  }
+  for (const { profile: profile2, settings } of profiled) {
+    const kind = kindOf(profile2);
+    const provider = settings.provider ?? DEFAULTS.provider;
+    const name2 = `Profile \`${profile2.name}\``;
+    if (kind === "text") continue;
+    if (!isPodProvider(provider) && provider !== "openrouter") {
+      return `${name2} is ${generator(kind)}, which \`${provider}\` does not serve: put it on a pod or on OpenRouter.`;
+    }
+    if (provider !== "openrouter") continue;
+    if (!OPENROUTER_KINDS.includes(kind)) {
+      return `${name2} is ${generator(kind)}, which OpenRouter does not serve: put it on a pod.`;
+    }
+    const members = profile2.group === void 0 ? [] : groups.get(profile2.group) ?? [];
+    if (!members.some((member) => kindOf(member.profile) === "text")) {
+      return `${name2} is ${generator(kind)} on OpenRouter, so it needs the \`group\` of the agent profiles of its stages, on OpenRouter too: the run's one task key pays for both.`;
+    }
+  }
+  for (const [group2, members] of groups) {
+    const [lead] = members;
+    const provider = lead?.settings.provider ?? DEFAULTS.provider;
+    const models = [...new Set(members.map(({ settings }) => settings.model))];
+    if (provider === "runpod-serverless" && models.length > 1) {
+      return `Group \`${group2}\` is on \`runpod-serverless\`, whose endpoint serves one model, not ${models.map((model) => `\`${model}\``).join(" and ")}.`;
+    }
+    const agent2 = members.find(({ profile: profile2 }) => kindOf(profile2) === "text");
+    if (isPodProvider(provider) && lead && agent2 && agent2 !== lead) {
+      return `Group \`${group2}\`'s first profile is its pod's primary engine, so it must be a language model's: list \`${agent2.profile.name}\` before \`${lead.profile.name}\`.`;
+    }
+  }
+  return void 0;
+}
+function generator(kind) {
+  return `${kind === "image" ? "an" : "a"} \`${kind}\` generator`;
 }
 function serving(layers, base) {
   let result3 = pick(base.settings, PROFILE_SETTINGS);
@@ -28246,7 +28374,7 @@ var PodInference = class {
   async close(text2, log) {
     const handle = parseHandle(text2);
     if (handle.mode !== "pod") throw new Error("The handle is not a pod run's.");
-    const { shared } = handle;
+    const { shared: shared2 } = handle;
     const ended3 = await this.#endRun(handle, log);
     const keep = handle.reuse === "task" && ended3 !== void 0;
     const billedStart = await billedFromHandle(this.#host, handle, this.#now());
@@ -28259,7 +28387,7 @@ var PodInference = class {
         `The provider no longer tells when it began billing pod ${handle.podId} as it did when the run opened: the run counts from the pod's creation, ${usd(credit)} more at most.`
       );
     }
-    if (shared) {
+    if (shared2) {
       const share = ended3?.share;
       const billed2 = await this.#billing(this.#settings.pods, now, log);
       const podCosts2 = { ...billed2 };
@@ -28297,8 +28425,8 @@ var PodInference = class {
    * or does not know the run, as after its restart.
    */
   async #endRun(handle, log) {
-    const { shared } = handle;
-    const body = shared ? { tokenSha256: shared.tokenSha256, keep: handle.reuse === "task" } : void 0;
+    const { shared: shared2 } = handle;
+    const body = shared2 ? { tokenSha256: shared2.tokenSha256, keep: handle.reuse === "task" } : void 0;
     for (let attempt = 1; ; attempt++) {
       try {
         const ended3 = await this.#admin(handle, "POST", "/admin/end", body);
@@ -28636,7 +28764,7 @@ var PodInference = class {
     if (running.cudaVersion && (own || onVllm(this.#settings))) {
       log.info(`Pod ${podId} runs on a host with CUDA ${running.cudaVersion}.`);
     }
-    const shared = !servesOneRun(image);
+    const shared2 = !servesOneRun(image);
     const ollama2 = this.#settings.ollama ?? {};
     const vllm2 = onVllm(this.#settings);
     const configured = Object.keys(ollama2).length > 0;
@@ -28654,9 +28782,9 @@ var PodInference = class {
         );
       }
       await this.#reportVllm(status2.fit, podId, own, log);
-    } else if (shared || configured || fits) {
+    } else if (shared2 || configured || fits) {
       const status2 = await this.#admin(target, "GET", "/admin/status");
-      if (shared && (status2.version ?? 1) < GATEWAY_VERSION) {
+      if (shared2 && (status2.version ?? 1) < GATEWAY_VERSION) {
         throw new Error(
           `Pod ${podId}'s gateway serves one run at a time: list its image in SINGLE_RUN_IMAGES (src/inference/ollama.ts) to give each task a pod of its own on it.`
         );
@@ -28694,7 +28822,7 @@ var PodInference = class {
       reuse: this.#settings.reuse,
       holder,
       ...run3.agent === void 0 ? {} : { agent: run3.agent },
-      ...shared ? { shared: { task: String(seat), tokenSha256: sha256(token) } } : {}
+      ...shared2 ? { shared: { task: String(seat), tokenSha256: sha256(token) } } : {}
     };
     await this.#admin(handle, "POST", "/admin/run", {
       tokenSha256: sha256(token),
@@ -28704,8 +28832,8 @@ var PodInference = class {
       ...handle.shared ? { task: handle.shared.task } : {},
       ...handle.shared && handle.agent ? { agent: handle.agent } : {}
     });
-    const how = own ? `Pod ${podId} serves ${model} after ${((this.#now().getTime() - handle.start) / 6e4).toFixed(1)} minutes` : !shared ? `Reusing pod ${podId}, kept from the task's last run` : startedBefore ? `Sharing pod ${podId}, already serving ${model}` : `Sharing pod ${podId}, from its start`;
-    const among = shared ? ", with the organization's tasks on the same settings" : "";
+    const how = own ? `Pod ${podId} serves ${model} after ${((this.#now().getTime() - handle.start) / 6e4).toFixed(1)} minutes` : !shared2 ? `Reusing pod ${podId}, kept from the task's last run` : startedBefore ? `Sharing pod ${podId}, already serving ${model}` : `Sharing pod ${podId}, from its start`;
+    const among = shared2 ? ", with the organization's tasks on the same settings" : "";
     log.info(`${how}${among}, for up to ${usd(run3.limit)}.`);
     if (handle.billedFrom !== void 0 && handle.billedFrom > handle.start) {
       const minutes = ((handle.billedFrom - handle.start) / 6e4).toFixed(1);
@@ -30801,7 +30929,7 @@ var Context = class {
 // node_modules/@actions/github/lib/internal/utils.js
 var httpClient = __toESM(require_lib(), 1);
 var import_undici = __toESM(require_undici(), 1);
-var __awaiter = function(thisArg, _arguments, P, generator) {
+var __awaiter = function(thisArg, _arguments, P, generator2) {
   function adopt(value) {
     return value instanceof P ? value : new P(function(resolve2) {
       resolve2(value);
@@ -30810,14 +30938,14 @@ var __awaiter = function(thisArg, _arguments, P, generator) {
   return new (P || (P = Promise))(function(resolve2, reject) {
     function fulfilled(value) {
       try {
-        step(generator.next(value));
+        step(generator2.next(value));
       } catch (e) {
         reject(e);
       }
     }
     function rejected(value) {
       try {
-        step(generator["throw"](value));
+        step(generator2["throw"](value));
       } catch (e) {
         reject(e);
       }
@@ -30825,7 +30953,7 @@ var __awaiter = function(thisArg, _arguments, P, generator) {
     function step(result3) {
       result3.done ? resolve2(result3.value) : adopt(result3.value).then(fulfilled, rejected);
     }
-    step((generator = generator.apply(thisArg, _arguments || [])).next());
+    step((generator2 = generator2.apply(thisArg, _arguments || [])).next());
   });
 };
 function getAuthString(token, options) {
@@ -42099,9 +42227,9 @@ async function selectTasks(services, written) {
   const ci = services.ci();
   const bot = repo.self();
   const inputs = inputSettings(runtime2);
-  const shared = parseSettings(runtime2.input("settings"), SHARED_SETTINGS);
-  if (!shared.ok) throw new Error(shared.error);
-  const declared = declaredPool(repo.repository.owner, shared.value.pool);
+  const shared2 = parseSettings(runtime2.input("settings"), SHARED_SETTINGS);
+  if (!shared2.ok) throw new Error(shared2.error);
+  const declared = declaredPool(repo.repository.owner, shared2.value.pool);
   if (!declared.ok) throw new Error(`${SHARED_SETTINGS}: ${declared.error}`);
   const batchInput = runtime2.input("batch");
   if (batchInput !== "") {
@@ -42123,13 +42251,13 @@ async function selectTasks(services, written) {
       runtime2.info(`The ${stage} stage's instructions: ${sourceText(instructions.source)}.`);
     }
     for (const warning2 of profileStageWarnings(
-      [inputs, fileSettings.value, shared.value],
+      [inputs, fileSettings.value, shared2.value],
       pipeline.value
     )) {
       runtime2.warning(warning2);
     }
     for (const warning2 of teamSizeWarnings(
-      [inputs, fileSettings.value, shared.value],
+      [inputs, fileSettings.value, shared2.value],
       pipeline.value
     )) {
       runtime2.warning(warning2);
@@ -42176,7 +42304,7 @@ async function selectTasks(services, written) {
   const refuse = async (task) => {
     const talk = await conversation(task.number);
     const record = talk.status?.record;
-    const language = taskSettings(authorizedComments(talk.comments, talk.maintainers)).language ?? fileSettings.value.language ?? shared.value.language ?? "auto";
+    const language = taskSettings(authorizedComments(talk.comments, talk.maintainers)).language ?? fileSettings.value.language ?? shared2.value.language ?? "auto";
     const body = renderRefused(messages(taskLanguage(language, record?.language)), record);
     if (talk.status?.body !== body) {
       await repo.upsertComment(task.number, talk.status?.id ?? null, body);
@@ -42198,7 +42326,7 @@ async function selectTasks(services, written) {
     const kept = body.replace(statusMarker(body) ?? "", marker);
     await repo.upsertComment(task.number, talk.status.id, kept);
   };
-  const languageOf = (talk) => taskSettings(authorizedComments(talk.comments, talk.maintainers)).language ?? fileSettings.value.language ?? shared.value.language ?? "auto";
+  const languageOf = (talk) => taskSettings(authorizedComments(talk.comments, talk.maintainers)).language ?? fileSettings.value.language ?? shared2.value.language ?? "auto";
   const workflowRuns = /* @__PURE__ */ new Map();
   const candidates = [];
   for (const task of tasks) {
@@ -42252,7 +42380,7 @@ async function selectTasks(services, written) {
     candidates.push(candidate);
     runtime2.info(`${line} [${result3.state}]${candidate.pending ? ` (${candidate.pending})` : ""}`);
   }
-  const inherited = [inputs, fileSettings.value, shared.value];
+  const inherited = [inputs, fileSettings.value, shared2.value];
   const cap = tasksPerRun(inherited);
   const resolveOwn = (own2, run3, chosen) => {
     const resolved = resolveRun([own2, ...inherited], run3, chosen);
@@ -42388,7 +42516,7 @@ async function selectTasks(services, written) {
     updatedAt: work.task.updatedAt,
     offers: work.counts.filter((count3) => count3.tasks <= cap)
   }));
-  const warmPods2 = shared.value["warm-pods"] ?? "first";
+  const warmPods2 = shared2.value["warm-pods"] ?? "first";
   const { pods, seats, unavailable, warm } = await readSeats(store, ledger, {
     pool: pool2,
     offers: own.flatMap((task) => task.offers),
@@ -45501,8 +45629,8 @@ async function finish(io, task, state, view) {
 function runCosts(io, task) {
   const { taskSpent: before, runCost: runCost2, taskCosts: costs, taskTotal: taskTotal2 } = io.jobs;
   const id = io.runtime.runIdOf(task.runUrl);
-  const shared = task.record?.spending?.rows.some((row) => row.runUrl === task.runUrl);
-  const run3 = (id === void 0 || shared ? void 0 : costs?.[id]) ?? runCost2;
+  const shared2 = task.record?.spending?.rows.some((row) => row.runUrl === task.runUrl);
+  const run3 = (id === void 0 || shared2 ? void 0 : costs?.[id]) ?? runCost2;
   if (taskTotal2 !== void 0) return { run: run3, task: taskTotal2 };
   if (before === void 0) return { run: run3, task: task.record?.spent };
   return { run: run3, task: before + (run3 ?? 0) };
@@ -46507,11 +46635,11 @@ var STEPS = {
   "team-apply": teamApply,
   "team-release": teamRelease
 };
-function gitHubServices(runtime2, shared) {
+function gitHubServices(runtime2, shared2) {
   const client = (input) => octokit(runtime2.input(input, { required: true }));
   let provider;
   let store;
-  const theStore = shared?.store ?? (() => {
+  const theStore = shared2?.store ?? (() => {
     store ??= backendStore(runtime2, E2E?.fetch);
     return store;
   });
@@ -46735,7 +46863,7 @@ var DecodedURL = class extends URL {
 // node_modules/@actions/http-client/lib/index.js
 var tunnel = __toESM(require_tunnel2(), 1);
 var import_undici2 = __toESM(require_undici(), 1);
-var __awaiter2 = function(thisArg, _arguments, P, generator) {
+var __awaiter2 = function(thisArg, _arguments, P, generator2) {
   function adopt(value) {
     return value instanceof P ? value : new P(function(resolve2) {
       resolve2(value);
@@ -46744,14 +46872,14 @@ var __awaiter2 = function(thisArg, _arguments, P, generator) {
   return new (P || (P = Promise))(function(resolve2, reject) {
     function fulfilled(value) {
       try {
-        step(generator.next(value));
+        step(generator2.next(value));
       } catch (e) {
         reject(e);
       }
     }
     function rejected(value) {
       try {
-        step(generator["throw"](value));
+        step(generator2["throw"](value));
       } catch (e) {
         reject(e);
       }
@@ -46759,7 +46887,7 @@ var __awaiter2 = function(thisArg, _arguments, P, generator) {
     function step(result3) {
       result3.done ? resolve2(result3.value) : adopt(result3.value).then(fulfilled, rejected);
     }
-    step((generator = generator.apply(thisArg, _arguments || [])).next());
+    step((generator2 = generator2.apply(thisArg, _arguments || [])).next());
   });
 };
 var HttpCodes;
@@ -47364,7 +47492,7 @@ var HttpClient2 = class {
 var lowercaseKeys2 = (obj) => Object.keys(obj).reduce((c, k) => (c[k.toLowerCase()] = obj[k], c), {});
 
 // node_modules/@actions/http-client/lib/auth.js
-var __awaiter3 = function(thisArg, _arguments, P, generator) {
+var __awaiter3 = function(thisArg, _arguments, P, generator2) {
   function adopt(value) {
     return value instanceof P ? value : new P(function(resolve2) {
       resolve2(value);
@@ -47373,14 +47501,14 @@ var __awaiter3 = function(thisArg, _arguments, P, generator) {
   return new (P || (P = Promise))(function(resolve2, reject) {
     function fulfilled(value) {
       try {
-        step(generator.next(value));
+        step(generator2.next(value));
       } catch (e) {
         reject(e);
       }
     }
     function rejected(value) {
       try {
-        step(generator["throw"](value));
+        step(generator2["throw"](value));
       } catch (e) {
         reject(e);
       }
@@ -47388,7 +47516,7 @@ var __awaiter3 = function(thisArg, _arguments, P, generator) {
     function step(result3) {
       result3.done ? resolve2(result3.value) : adopt(result3.value).then(fulfilled, rejected);
     }
-    step((generator = generator.apply(thisArg, _arguments || [])).next());
+    step((generator2 = generator2.apply(thisArg, _arguments || [])).next());
   });
 };
 var BearerCredentialHandler = class {
@@ -47415,7 +47543,7 @@ var BearerCredentialHandler = class {
 };
 
 // node_modules/@actions/core/lib/oidc-utils.js
-var __awaiter4 = function(thisArg, _arguments, P, generator) {
+var __awaiter4 = function(thisArg, _arguments, P, generator2) {
   function adopt(value) {
     return value instanceof P ? value : new P(function(resolve2) {
       resolve2(value);
@@ -47424,14 +47552,14 @@ var __awaiter4 = function(thisArg, _arguments, P, generator) {
   return new (P || (P = Promise))(function(resolve2, reject) {
     function fulfilled(value) {
       try {
-        step(generator.next(value));
+        step(generator2.next(value));
       } catch (e) {
         reject(e);
       }
     }
     function rejected(value) {
       try {
-        step(generator["throw"](value));
+        step(generator2["throw"](value));
       } catch (e) {
         reject(e);
       }
@@ -47439,7 +47567,7 @@ var __awaiter4 = function(thisArg, _arguments, P, generator) {
     function step(result3) {
       result3.done ? resolve2(result3.value) : adopt(result3.value).then(fulfilled, rejected);
     }
-    step((generator = generator.apply(thisArg, _arguments || [])).next());
+    step((generator2 = generator2.apply(thisArg, _arguments || [])).next());
   });
 };
 var OidcClient = class _OidcClient {
@@ -47504,7 +47632,7 @@ var OidcClient = class _OidcClient {
 // node_modules/@actions/core/lib/summary.js
 import { EOL as EOL4 } from "os";
 import { constants, promises } from "fs";
-var __awaiter5 = function(thisArg, _arguments, P, generator) {
+var __awaiter5 = function(thisArg, _arguments, P, generator2) {
   function adopt(value) {
     return value instanceof P ? value : new P(function(resolve2) {
       resolve2(value);
@@ -47513,14 +47641,14 @@ var __awaiter5 = function(thisArg, _arguments, P, generator) {
   return new (P || (P = Promise))(function(resolve2, reject) {
     function fulfilled(value) {
       try {
-        step(generator.next(value));
+        step(generator2.next(value));
       } catch (e) {
         reject(e);
       }
     }
     function rejected(value) {
       try {
-        step(generator["throw"](value));
+        step(generator2["throw"](value));
       } catch (e) {
         reject(e);
       }
@@ -47528,7 +47656,7 @@ var __awaiter5 = function(thisArg, _arguments, P, generator) {
     function step(result3) {
       result3.done ? resolve2(result3.value) : adopt(result3.value).then(fulfilled, rejected);
     }
-    step((generator = generator.apply(thisArg, _arguments || [])).next());
+    step((generator2 = generator2.apply(thisArg, _arguments || [])).next());
   });
 };
 var { access, appendFile, writeFile } = promises;
@@ -47803,7 +47931,7 @@ var platform = os3.platform();
 var arch = os3.arch();
 
 // node_modules/@actions/core/lib/core.js
-var __awaiter6 = function(thisArg, _arguments, P, generator) {
+var __awaiter6 = function(thisArg, _arguments, P, generator2) {
   function adopt(value) {
     return value instanceof P ? value : new P(function(resolve2) {
       resolve2(value);
@@ -47812,14 +47940,14 @@ var __awaiter6 = function(thisArg, _arguments, P, generator) {
   return new (P || (P = Promise))(function(resolve2, reject) {
     function fulfilled(value) {
       try {
-        step(generator.next(value));
+        step(generator2.next(value));
       } catch (e) {
         reject(e);
       }
     }
     function rejected(value) {
       try {
-        step(generator["throw"](value));
+        step(generator2["throw"](value));
       } catch (e) {
         reject(e);
       }
@@ -47827,7 +47955,7 @@ var __awaiter6 = function(thisArg, _arguments, P, generator) {
     function step(result3) {
       result3.done ? resolve2(result3.value) : adopt(result3.value).then(fulfilled, rejected);
     }
-    step((generator = generator.apply(thisArg, _arguments || [])).next());
+    step((generator2 = generator2.apply(thisArg, _arguments || [])).next());
   });
 };
 var ExitCode;

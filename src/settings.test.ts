@@ -20,6 +20,7 @@ import {
   resolveRun,
   resolveSettings,
   type Settings,
+  type SettingsLayer,
   SHARED_SETTINGS,
   servedCounts,
   settingSources,
@@ -2137,4 +2138,388 @@ test("a profile's stages may name the pipeline's own stages", () => {
     "showcase",
     "review",
   ]);
+});
+
+describe("groups and kinds", () => {
+  const parse = (lines: string[]) => {
+    const parsed = parseSettings(lines.join("\n"));
+    assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
+    return parsed.ok ? parsed.value : {};
+  };
+  /** The plan's example: a pod group and an OpenRouter group, the generators' kinds declared. */
+  const example = [
+    "profiles:",
+    "  - name: director",
+    "    stages: [image, video, audio, model-3d, preview]",
+    "    provider: runpod-pod",
+    "    gpu: NVIDIA RTX 4090",
+    "    model: qwen3-coder:30b",
+    "    group: studio",
+    "  - name: painter",
+    "    stages: [image, preview]",
+    "    model: black-forest-labs/FLUX.2-klein-4B",
+    "    kind: image",
+    "    group: studio",
+    "  - name: writer",
+    "    stages: [design]",
+    "    model: deepseek/deepseek-v4.1-flash",
+    "    group: atelier",
+    "  - name: illustrator",
+    "    stages: [design]",
+    "    model: bytedance-seed/seedream-4.5",
+    "    kind: image",
+    "    group: atelier",
+  ];
+  const run = (layers: SettingsLayer[], stage: Stage, tasks = 1) => {
+    const resolved = resolveRun(layers, { stage, tasks });
+    assert.ok(resolved.ok, resolved.ok ? "" : resolved.error);
+    return resolved.ok ? resolved.value : undefined;
+  };
+  const error = (lines: string[], stage: Stage = "image") => {
+    const resolved = resolveRun([{}, {}, parse(lines)], { stage, tasks: 1 });
+    assert.ok(!resolved.ok, `expected an error for:\n${lines.join("\n")}`);
+    return resolved.ok ? "" : resolved.error;
+  };
+
+  test("reads `group` and `kind` in profiles only", () => {
+    const file = parse(example);
+    assert.deepEqual(
+      file.profiles?.map(({ name, group, kind }) => [name, group, kind]),
+      [
+        ["director", "studio", undefined],
+        ["painter", "studio", "image"],
+        ["writer", "atelier", undefined],
+        ["illustrator", "atelier", "image"],
+      ],
+    );
+    const errors: [string, RegExp][] = [
+      ["group: studio", /`group` is a profile's key: write it in a profile/],
+      ["kind: image", /`kind` is a profile's key/],
+      [
+        "profiles:\n  - name: a\n    model: a/b\n    group: two words",
+        /line 4: a profile's `group` must be letters/,
+      ],
+      [
+        "profiles:\n  - name: a\n    model: a/b\n    kind: mesh",
+        /line 4: a profile's `kind` must be one of `text`, `image`, `video`, `speech`, `music`, `3d`/,
+      ],
+      ["profiles:\n  - name: a\n    model: a/b\n    kind: [image]", /`kind` must be one of/],
+    ];
+    for (const [text, expected] of errors) {
+      const parsed = parseSettings(text);
+      assert.ok(!parsed.ok && expected.test(parsed.error), parsed.ok ? text : parsed.error);
+    }
+  });
+
+  test("a group on a pod: its profiles take the first one's provider and pod settings", () => {
+    const layers = [{}, {}, parse(example)];
+    const image = run(layers, "image");
+    assert.equal(image?.profile, "director", "a generator never serves the agent");
+    assert.deepEqual(
+      image?.tools.map(({ kind, profile, settings }) => [
+        kind,
+        profile,
+        settings.provider,
+        settings.gpu,
+        settings.model,
+        settings.hosts,
+        settings["pod-reuse"],
+      ]),
+      [
+        [
+          "image",
+          "painter",
+          "runpod-pod",
+          "NVIDIA RTX 4090",
+          "black-forest-labs/FLUX.2-klein-4B",
+          "secure",
+          "task",
+        ],
+      ],
+    );
+    assert.deepEqual(run(layers, "video")?.tools, [], "painter does not serve `video`");
+    assert.equal(run(layers, "preview")?.tools[0]?.profile, "painter");
+    // A task's GPU follows the group: the agent's and its tools' alike.
+    const moved = run([{ gpu: "NVIDIA A40" }, {}, parse(example)], "image");
+    assert.deepEqual(
+      [moved?.settings.gpu, moved?.tools[0]?.settings.gpu],
+      ["NVIDIA A40", "NVIDIA A40"],
+    );
+  });
+
+  test("a group on OpenRouter: its generators are tools of its agents only", () => {
+    const layers = [{}, {}, parse(["model: openai/gpt-5", ...example])];
+    const design = run(layers, "design");
+    assert.equal(design?.profile, "writer");
+    assert.deepEqual(
+      design?.tools.map(({ kind, profile, settings }) => [kind, profile, settings.provider]),
+      [["image", "illustrator", "openrouter"]],
+    );
+    // When the top level serves the stage, OpenRouter's generator has no task key to run on.
+    const busy = resolveRun(layers, { stage: "design", tasks: 1 }, { profile: undefined });
+    assert.ok(busy.ok, busy.ok ? "" : busy.error);
+    assert.deepEqual(busy.ok && [busy.value.profile, busy.value.tools], [undefined, []]);
+  });
+
+  test("a generator on a pod outside any group is a tool of whatever agent serves the stage", () => {
+    const voice = [
+      "  - name: voice",
+      "    stages: [audio]",
+      "    provider: salad-pod",
+      "    gpu: RTX 4090 (24 GB)",
+      "    model: Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+      "    kind: speech",
+    ];
+    const layers = [
+      {},
+      {},
+      parse([
+        "model: openai/gpt-5",
+        "profiles:",
+        ...voice,
+        "  - name: composer",
+        "    stages: [audio]",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: ACE-Step/acestep-v15-xl-turbo-diffusers",
+        "    kind: music",
+        "    max-tasks: 4",
+        "  - name: second-voice",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: openbmb/VoxCPM2",
+        "    kind: speech",
+      ]),
+    ];
+    const audio = run(layers, "audio");
+    assert.equal(audio?.profile, undefined, "the top level serves the agent");
+    assert.deepEqual(
+      audio?.tools.map(({ kind, profile }) => [kind, profile]),
+      [
+        ["speech", "voice"],
+        ["music", "composer"],
+      ],
+      "the first profile of each kind, in the list's order",
+    );
+    assert.deepEqual(
+      run(layers, "audio", 5)?.tools.map(({ profile }) => profile),
+      ["voice"],
+      "a tool's conditions hold for the run",
+    );
+    assert.deepEqual(
+      run(layers, "code")?.tools.map(({ profile }) => profile),
+      ["second-voice"],
+    );
+    // A generator's counts do not make a run take more tasks.
+    assert.equal(tasksPerRun(layers), 1);
+    // Nor does a generator serve a stage that no agent serves.
+    const alone = servedCounts([{}, {}, parse(["profiles:", ...voice])], "audio");
+    assert.deepEqual(alone, { ok: true, value: [] });
+  });
+
+  test("the profiles of a group need the same provider and account", () => {
+    assert.equal(
+      error([
+        "profiles:",
+        "  - name: director",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: qwen3-coder:30b",
+        "    group: studio",
+        "  - name: painter",
+        "    provider: salad-pod",
+        "    gpu: RTX 4090 (24 GB)",
+        "    model: black-forest-labs/FLUX.2-klein-4B",
+        "    kind: image",
+        "    group: studio",
+      ]),
+      "Profiles `director` and `painter` share the group `studio`, one instance, so they need the same provider and account, not `runpod-pod` and `salad-pod`.",
+    );
+    assert.match(
+      error([
+        "profiles:",
+        "  - name: writer",
+        "    model: deepseek/deepseek-v4.1-flash",
+        "    group: atelier",
+        "  - name: painter",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: black-forest-labs/FLUX.2-klein-4B",
+        "    group: atelier",
+      ]),
+      /not `openrouter` and `runpod-pod`/,
+    );
+  });
+
+  test("on a pod, the profiles of a group need the same GPU, hosts, priority, reuse and margin", () => {
+    const cases: [string, string, string][] = [
+      ["gpu", "NVIDIA A40", "not `NVIDIA RTX 4090` and `NVIDIA A40`"],
+      ["hosts", "[secure, community]", "not `secure` and `secure,community`"],
+      ["pod-reuse", "run", "not `task` and `run`"],
+      ["fit-margin", "20", "not `10` and `20`"],
+    ];
+    for (const [name, value, expected] of cases) {
+      assert.equal(
+        error([
+          "profiles:",
+          "  - name: director",
+          "    provider: runpod-pod",
+          "    gpu: NVIDIA RTX 4090",
+          "    model: qwen3-coder:30b",
+          "    group: studio",
+          "  - name: painter",
+          "    model: black-forest-labs/FLUX.2-klein-4B",
+          "    kind: image",
+          "    group: studio",
+          `    ${name}: ${value}`,
+        ]),
+        `Profiles \`director\` and \`painter\` share the group \`studio\`, one instance, a pod, so they need the same \`${name}\`, ${expected}.`,
+      );
+    }
+    assert.match(
+      error([
+        "provider: salad-pod",
+        "gpu: RTX 4090 (24 GB)",
+        "hosts: [community]",
+        "profiles:",
+        "  - name: director",
+        "    model: qwen3-coder:30b",
+        "    priority: low",
+        "    group: studio",
+        "  - name: painter",
+        "    model: black-forest-labs/FLUX.2-klein-4B",
+        "    kind: image",
+        "    group: studio",
+        "    priority: high",
+      ]),
+      /a pod, so they need the same `priority`, not `low` and `high`/,
+    );
+    assert.match(
+      error([
+        "profiles:",
+        "  - name: painter",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: black-forest-labs/FLUX.2-klein-4B",
+        "    kind: image",
+        "    group: studio",
+        "  - name: director",
+        "    model: qwen3-coder:30b",
+        "    group: studio",
+      ]),
+      /^Group `studio`'s first profile is its pod's primary engine, so it must be a language model's: list `director` before `painter`\.$/,
+    );
+    // A group of generators only has no agent to list first.
+    const generators = parse([
+      "model: openai/gpt-5",
+      "profiles:",
+      "  - name: painter",
+      "    provider: runpod-pod",
+      "    gpu: NVIDIA RTX 4090",
+      "    model: black-forest-labs/FLUX.2-klein-4B",
+      "    kind: image",
+      "    group: media",
+      "  - name: sculptor",
+      "    model: stabilityai/TripoSR",
+      "    kind: 3d",
+      "    group: media",
+    ]);
+    assert.deepEqual(
+      run([{}, {}, generators], "model-3d")?.tools.map(({ profile, settings }) => [
+        profile,
+        settings.gpu,
+      ]),
+      [
+        ["painter", "NVIDIA RTX 4090"],
+        ["sculptor", "NVIDIA RTX 4090"],
+      ],
+    );
+  });
+
+  test("Serverless serves one model per group, and no generator", () => {
+    const endpoint = ["provider: runpod-serverless", "endpoint: abc123"];
+    assert.equal(
+      error([
+        ...endpoint,
+        "profiles:",
+        "  - name: coder",
+        "    model: Qwen/Qwen3-Coder-30B-A3B-Instruct",
+        "    group: one",
+        "  - name: planner",
+        "    model: Qwen/Qwen3-8B",
+        "    group: one",
+      ]),
+      "Group `one` is on `runpod-serverless`, whose endpoint serves one model, not `Qwen/Qwen3-Coder-30B-A3B-Instruct` and `Qwen/Qwen3-8B`.",
+    );
+    assert.equal(
+      error([
+        ...endpoint,
+        "model: Qwen/Qwen3-8B",
+        "profiles:",
+        "  - name: painter",
+        "    model: black-forest-labs/FLUX.2-klein-4B",
+        "    kind: image",
+      ]),
+      "Profile `painter` is an `image` generator, which `runpod-serverless` does not serve: put it on a pod or on OpenRouter.",
+    );
+    const same = resolveRun(
+      [
+        {},
+        {},
+        parse([
+          ...endpoint,
+          "profiles:",
+          "  - name: coder",
+          "    stages: [code]",
+          "    model: Qwen/Qwen3-8B",
+          "    group: one",
+          "  - name: reviewer",
+          "    stages: [review]",
+          "    model: Qwen/Qwen3-8B",
+          "    group: one",
+        ]),
+      ],
+      { stage: "review", tasks: 1 },
+    );
+    assert.ok(same.ok && same.value.profile === "reviewer", same.ok ? "" : same.error);
+  });
+
+  test("on OpenRouter, a generator shares its agent's group, and makes no music nor 3D", () => {
+    assert.equal(
+      error([
+        "model: openai/gpt-5",
+        "profiles:",
+        "  - name: illustrator",
+        "    model: bytedance-seed/seedream-4.5",
+        "    kind: image",
+      ]),
+      "Profile `illustrator` is an `image` generator on OpenRouter, so it needs the `group` of the agent profiles of its stages, on OpenRouter too: the run's one task key pays for both.",
+    );
+    assert.match(
+      error([
+        "model: openai/gpt-5",
+        "profiles:",
+        "  - name: illustrator",
+        "    model: bytedance-seed/seedream-4.5",
+        "    kind: image",
+        "    group: atelier",
+      ]),
+      /`illustrator` is an `image` generator on OpenRouter, so it needs the `group`/,
+    );
+    for (const kind of ["music", "3d"]) {
+      assert.equal(
+        error([
+          "profiles:",
+          "  - name: writer",
+          "    model: deepseek/deepseek-v4.1-flash",
+          "    group: atelier",
+          "  - name: maker",
+          "    model: google/lyria-3-clip-preview",
+          `    kind: ${kind}`,
+          "    group: atelier",
+        ]),
+        `Profile \`maker\` is a \`${kind}\` generator, which OpenRouter does not serve: put it on a pod.`,
+      );
+    }
+  });
 });

@@ -22,8 +22,10 @@ profiles:
 | `provider`, `model`, and the provider's settings | Where its runs get their model ([providers](providers.md)) |
 | `agent-minutes`, `wrap-up-minutes`, `budget-reserve` | Its runs' [agent time](reference.md#agent-time) and budget reserve, as a slower model may need more |
 | `concurrency` | How many [instances](../glossary.md#instance) of it run at once ([concurrency](#concurrency)) |
+| `group` | The [group](#groups) whose profiles share one instance. 1 to 64 letters, digits, `.`, `_` or `-` |
+| `kind` | Its model's kind, `text`, `image`, `video`, `speech`, `music` or `3d`, when Codeman cannot infer it ([groups](#groups)) |
 
-A profile changes nothing else: any other setting in a profile stops the run with an error. Budgets and the other limits stay at the top level. The budgets count every agent run in the [ledger](../glossary.md#ledger), whatever profile served it ([budget](../budget/budget.md)).
+A profile changes nothing else: any other setting in a profile stops the run with an error, and so do `group` and `kind` outside a profile. Budgets and the other limits stay at the top level. The budgets count every agent run in the [ledger](../glossary.md#ledger), whatever profile served it ([budget](../budget/budget.md)).
 
 ## Conditions
 
@@ -216,6 +218,48 @@ To unblock a task, fix the settings, then comment `/codeman continue`. For a tas
 `select`'s log says what it picked, of how many, which tasks wait and which are blocked.
 
 On a pod, these counts also set the engine's [parallel requests](../glossary.md#parallel-requests), unless its settings give them ([Ollama](ollama.md#parallel-requests), [vLLM](vllm.md#parallel-requests)).
+
+## Groups
+
+> [!NOTE]
+> Generators are being built by the [plan to generate images, video, audio and 3D](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md). The settings below are read and checked; no run serves a generator yet.
+
+A profile's role comes from its model's kind:
+
+| Kind | The profile serves |
+| --- | --- |
+| `text`, a language model | The agent of the stages its conditions hold for, as above |
+| `image`, `video`, `speech`, `music`, `3d`, a generator | The agent's tool of that kind, in the same stages |
+
+- **A generator never serves the agent.** Its counts do not change how many tasks a run takes.
+- **One tool per kind:** the first generator profile of that kind, in the list's order, whose conditions hold for the run.
+- **`kind`** is needed only when Codeman cannot infer it from the model.
+
+`group: <name>` puts profiles on one [instance](../glossary.md#instance):
+
+| Provider | A group |
+| --- | --- |
+| `runpod-pod`, `salad-pod` | One pod serves every model of the group. Its first profile, in the list's order, is the pod's primary engine: a language model's, when the group has one |
+| `openrouter` | One task key per run pays for the agent and its tools. A generator on OpenRouter must share a group with agent profiles, and serves only their runs. No `music` nor `3d` |
+| `runpod-serverless` | One model, and no generator |
+
+- **A group's profiles share its first profile's provider**, and on a pod its `gpu`, `hosts`, `priority`, `pod-reuse` and `fit-margin`: a profile of the group takes them when it does not set them, and another value stops the run with an error.
+- **Model, engine and conditions** may differ within a group.
+- **A generator on a pod outside any group** gets a pod of its own.
+
+```yaml
+profiles:
+  - name: director          # the agent, on the group's pod
+    stages: [image, preview]
+    provider: runpod-pod
+    gpu: NVIDIA RTX 4090
+    model: qwen3-coder:30b
+    group: studio
+  - name: painter           # its image tool, on the same pod
+    stages: [image, preview]
+    model: black-forest-labs/FLUX.2-klein-4B
+    group: studio
+```
 
 ## Concurrency
 
