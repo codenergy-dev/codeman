@@ -12,7 +12,7 @@ import { decrypt } from "../crypto.ts";
 import type { HarnessOptions } from "../harness/harness.ts";
 import { harnesses } from "../harness/index.ts";
 import { usageReport } from "../inference/selfhosted.ts";
-import { instructionsOf } from "../instructions.ts";
+import { fileBytesLimit, instructionsOf } from "../instructions.ts";
 import { Integration, type IntegrationCommit, messageProblem } from "../integration.ts";
 import { BRIDGE, MCP_BRIDGE } from "../mcp.ts";
 import { outputLimits, outputProblems, parseStageOutput } from "../output.ts";
@@ -289,7 +289,10 @@ export async function teamAgent(services: Services): Promise<void> {
       user,
       scratch: workdir(runtime),
       refused: refusedPath(context, services.conventions),
-      maxFileBytes: context.settings["max-file-bytes"],
+      maxFileBytes: fileBytesLimit(
+        instructionsOf(context.flow, agent.stage).contract,
+        context.settings,
+      ),
       log: overlay,
     });
     const mounts: JailMounts = {

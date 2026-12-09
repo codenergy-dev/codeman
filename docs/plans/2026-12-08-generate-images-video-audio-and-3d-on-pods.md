@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-09T11:42:45-03:00
+updated_at: 2026-12-09T15:30:43-03:00
 commit: ef8a9e6
 ---
 
@@ -366,7 +366,8 @@ The steps run through to the end without stopping between them, as the maintaine
     - **Which tools:** `resolveRun`'s `tools` travel in the task's context and a team agent's plan, each with `shared`, whether the agent's own instance serves it. Only an `implement` run gets tools.
     - **Files:** a path is checked with `apply`'s rules for the stage before the job and with its size after; the format is read from the bytes, and a path naming another gets the file's extension. Codeman writes with `dd` as the agent **in a jail of its own** (`writeAsAgentInJail`), not `writeAsAgent`, whose `tee` runs outside the jail and would follow a link the agent planted to a world-writable program. Sources are read with `copyLiveAgentFile`.
     - **Caps:** the generator server's ranges; 4 calls at once; a wait of 20 minutes, 30 for music and 60 for video, after which the job is deleted.
-    - **Not done, for the maintainer:** step 5 said this step's pod client opens a generator's pod of its own. Only `open-key` holds the GPU account's key, so the agent job cannot: such a tool is left out, with a warning. Options: (a) `open-key` opens a run on each such pod, passed encrypted as the agent's; (b) a settings error until then, which changes decision 4; (c) keep the warning. Recommendation: (c) now, (a) as a plan of its own.
+    - **A tool that cannot start** (its server, or its backend) is left out with a warning, and the stage goes on: only for stages whose tools are optional, such as preview and design. A media stage's agent job fails before the agent starts instead (step 12).
+    - **Not done, for the maintainer:** step 5 said this step's pod client opens a generator's pod of its own. Only `open-key` holds the GPU account's key, so the agent job cannot: such a tool is left out, with a warning, and the stage goes on without it, unless it is a media stage (step 12). Options: (a) `open-key` opens a run on each such pod, passed encrypted as the agent's; (b) a settings error until then, which changes decision 4; (c) keep the warning. Recommendation: (c) now, (a) as a plan of its own.
 11. **The tool's OpenRouter client** (decisions 8 and 14): image and speech jobs, videos, the catalog checks, polling with its caps, downloads, the origin check, the formats, and the errors. Done when unit tests, on the shapes of `docs/web/openrouter/`, cover each kind, a failed and an expired job, a `5xx` at submit that is not resubmitted, a spent key (`402` and `403`), a URL off OpenRouter's origin, and that no signed URL reaches the agent. **Done** (this commit): `src/tools/openrouter.ts`, [generator tools](../tasks/generator-tools.md#how-a-tool-reaches-its-generator).
     - **Catalogs:** each tool is built, when the agent starts, from the model's entry in its kind's public catalog (`/api/v1/images/models`, `/videos/models`, `/audio/speech/models`), fetched without the key. The descriptors' shapes (`{ type: "enum", values }`, `{ type: "range", min, max }`; speech's under `output_modalities[].supported_parameters`) were read once from the public catalogs, as the pages describe them only in words. A model none of whose outputs is on decision 14's list (SVG only, raw PCM only), or that makes no video within the caps, serves no tool, with a warning.
     - **Caps:** a video at most 20 seconds and 1080p, the shortest duration and `720p` by default; an image at most the `2K` tier; waits of 20 minutes, 30 for video, without a cancel, which OpenRouter's pages do not offer.
@@ -378,7 +379,12 @@ The steps run through to the end without stopping between them, as the maintaine
     - the preview's link kinds;
     - the tools offered to preview and design when served.
 
-    Done when tests cover the contracts, the limits and the links.
+    Done when tests cover the contracts, the limits and the links. **Done** (this commit): [media stages](../tasks/media-stages.md).
+    - **Packaged stages:** each is unrouted, labelled `codeman:<stage>`, reports `done`, `skipped`, `partial` or `blocked`, and changes only its media by extension, at any depth (`*.webp`, …): a node's `changes` narrows them to a folder. Video and 3D also change images, for first frames and meshes' sources. `max-file-bytes` and `max-bytes`: 16 and 64 MiB for image and audio, 64 and 64 MiB for video and 3D.
+    - **`max-file-bytes`** replaces the `max-file-bytes` setting for the stage, up to 64 MiB and at most the contract's `max-bytes`; a file of a built-in may lower it, as `max-bytes`. `apply`, the prompt, the fix pass and the tools all read it.
+    - **No tool, no agent:** a media stage whose kinds (`audio`: speech or music) no shared tool profile serves fails its agent job before the harness is installed; one whose tools' server or backends offer none fails it once they start, before the agent runs. Other stages keep step 10's warning.
+    - **Links:** the issue names a link's kind beside its size, `(video, 3.1 MB)`, for video, audio and 3D files; a media stage's report gets the preview's links, for the branch's files its paths allow, by their paths from the repository's root.
+    - **Preview and design** get the tools by the profiles' rule already (step 3); their instructions now say when to use them: preview only for images that explain an idea, never for what can be photographed.
 13. **The live checks** (decisions 10 and 15): the pod's `generate` check per kind and the swap measurements, and the OpenRouter check for image, video and speech. Done when unit tests cover them with the fake providers. The maintainer's dispatch records the measurements here, answers decision 6's vLLM mode, and fills the table of generators' peaks.
 14. **The fake OpenRouter's generators** in `e2e/fakes/openrouter/`:
     - the model record, `GET /api/v1/model/{author}/{slug}`, and the catalogs the tool reads;
@@ -401,7 +407,7 @@ The steps run through to the end without stopping between them, as the maintaine
     - [profiles](../settings/profiles.md), [providers](../settings/providers.md), [pod engines](../settings/pod-engines.md) and [reference](../settings/reference.md);
     - [pods](../inference/pods.md), [self-hosted](../inference/self-hosted.md) and [OpenRouter](../inference/openrouter.md): its generators, their cost on the task key, and that their output is subject to OpenRouter's and the model provider's terms, and kept in OpenRouter's storage up to 24 hours;
     - [stages](../tasks/stages.md), [stage instructions](../tasks/stage-instructions.md), [preview](../tasks/preview.md) and [teams](../tasks/teams.md);
-    - a page per new stage;
+    - a page for the media stages, written at step 12;
     - [changes](../runs/changes.md), the [release policy](../security/release-policy.md), the [security overview](../security/overview.md), the [data layout](../backend/data-layout.md), the [glossary](../glossary.md) (group, kind, generator) and [upgrading](../installation/upgrading.md);
     - the e2e pages, and [docs/README.md](../README.md).
 

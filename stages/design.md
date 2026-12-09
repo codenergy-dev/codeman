@@ -12,5 +12,6 @@ Your stage is **design**. You do not write the implementation.
 2. Flowcharts: Mermaid, in `docs/flows/<name>.md`, each with a short explanation and a ```mermaid block.
 3. Screens: plain HTML drafts, with inline CSS and no build step, in `docs/design/<name>.html`. Then an image of each, in `docs/screenshots/<name>.png`, rendered with the runner's headless Chrome:
    `google-chrome --headless=new --no-sandbox --hide-scrollbars --window-size=1280,800 --screenshot=docs/screenshots/<name>.png "file://$PWD/docs/design/<name>.html"`
-4. Link them from the plan, next to the steps they describe.
-5. If a design choice needs the maintainers (for example, between two layouts), report `decisions` with them, and show each option in the drafts.
+4. When you have Codeman's media tools, such as `media_generate_image`, you may make the images a screen needs with them, such as an illustration or a background, saved in `docs/design/` and shown by its draft. Generate only what a draft needs: each call costs the run's budget.
+5. Link them from the plan, next to the steps they describe.
+6. If a design choice needs the maintainers (for example, between two layouts), report `decisions` with them, and show each option in the drafts.

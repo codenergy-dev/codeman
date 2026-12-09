@@ -21892,7 +21892,25 @@ function isKind(text2) {
 // src/stages.ts
 var ROUTED_STAGES = ["web", "design", "code", "test", "review"];
 var STAGES = ["plan", "route", ...ROUTED_STAGES];
-var PACKAGED_STAGES = ["resolve-conflicts", "merge", "docs", "preview"];
+var PACKAGED_STAGES = [
+  "resolve-conflicts",
+  "merge",
+  "docs",
+  "preview",
+  "image",
+  "video",
+  "audio",
+  "model-3d"
+];
+var MEDIA_STAGES = {
+  image: ["image"],
+  video: ["video"],
+  audio: ["speech", "music"],
+  "model-3d": ["3d"]
+};
+function isMediaStage(stage) {
+  return typeof stage === "string" && Object.hasOwn(MEDIA_STAGES, stage);
+}
 var MERGE_STAGE = "resolve-conflicts";
 var MERGE_AGENT_STAGE = "merge";
 var DOCS_STAGE = "docs";
@@ -23241,7 +23259,8 @@ var FRONT_KEYS = [
   "changes",
   "statuses",
   "outputs",
-  "max-bytes"
+  "max-bytes",
+  "max-file-bytes"
 ];
 var MAX_MAX_BYTES = 64 * 1024 * 1024;
 function blobSha(text2) {
@@ -23322,13 +23341,16 @@ function parseStageFile(text2, file, builtIn = false) {
         else front.outputs = { value: outputs.value, line: entry2.line + 1 };
         break;
       }
-      case "max-bytes": {
+      case "max-bytes":
+      case "max-file-bytes": {
         const bytes = /^[1-9][0-9]*$/.test(text3 ?? "") ? Number(text3) : Number.NaN;
         if (!(bytes <= MAX_MAX_BYTES)) {
           errors.push(
-            `${where}: \`max-bytes\` is a whole number of bytes, from 1 to ${MAX_MAX_BYTES}.`
+            `${where}: \`${entry2.key}\` is a whole number of bytes, from 1 to ${MAX_MAX_BYTES}.`
           );
-        } else front.maxBytes = { value: bytes, line: entry2.line + 1 };
+        } else if (entry2.key === "max-bytes")
+          front.maxBytes = { value: bytes, line: entry2.line + 1 };
+        else front.maxFileBytes = { value: bytes, line: entry2.line + 1 };
         break;
       }
     }
@@ -23492,9 +23514,10 @@ function builtInStage(name2) {
     changes: front.changes?.value ?? { kind: "all" },
     statuses: front.statuses?.value ?? [],
     outputs: front.outputs?.value ?? {},
-    ...front.maxBytes ? { maxBytes: front.maxBytes.value } : {}
+    ...front.maxBytes ? { maxBytes: front.maxBytes.value } : {},
+    ...front.maxFileBytes ? { maxFileBytes: front.maxFileBytes.value } : {}
   };
-  const wiring = wiringProblem(name2, contract);
+  const wiring = wiringProblem(name2, contract) ?? limitsProblem(contract);
   if (wiring || body === "") throw new Error(`${path}: ${wiring ?? "it has no instructions."}`);
   const stage = { contract, body, source: { kind: "built-in", path, sha: blobSha(text2) } };
   builtIns.set(name2, stage);
@@ -23619,6 +23642,17 @@ ${body}`.trim();
         );
       } else contract.maxBytes = front.maxBytes.value;
     }
+    if (front.maxFileBytes) {
+      if (!commits(base.contract)) {
+        errors.push(
+          `${at(front.maxFileBytes.line)}: the ${name2} stage commits nothing, so \`max-file-bytes\` does not apply.`
+        );
+      } else if (base.contract.maxFileBytes !== void 0 && front.maxFileBytes.value > base.contract.maxFileBytes) {
+        errors.push(
+          `${at(front.maxFileBytes.line)}: the ${name2} stage commits files of at most ${base.contract.maxFileBytes} bytes; a file may lower \`max-file-bytes\`, not raise it.`
+        );
+      } else contract.maxFileBytes = front.maxFileBytes.value;
+    }
     if (front.outputs) {
       if (base.contract.kind !== "work") {
         errors.push(
@@ -23653,12 +23687,18 @@ ${body}`.trim();
       changes: front.changes?.value ?? { kind: "all" },
       statuses: WORK_STATUSES.filter((status2) => statuses.includes(status2)),
       outputs: front.outputs?.value ?? {},
-      ...front.maxBytes ? { maxBytes: front.maxBytes.value } : {}
+      ...front.maxBytes ? { maxBytes: front.maxBytes.value } : {},
+      ...front.maxFileBytes ? { maxFileBytes: front.maxFileBytes.value } : {}
     };
-    if (front.maxBytes && contract.changes.kind === "none") {
-      errors.push(
-        `${at(front.maxBytes.line)}: the stage commits nothing (\`changes: none\`), so \`max-bytes\` does not apply.`
-      );
+    for (const [field, limit] of [
+      ["max-bytes", front.maxBytes],
+      ["max-file-bytes", front.maxFileBytes]
+    ]) {
+      if (limit && contract.changes.kind === "none") {
+        errors.push(
+          `${at(limit.line)}: the stage commits nothing (\`changes: none\`), so \`${field}\` does not apply.`
+        );
+      }
     }
     if (!LABEL.test(contract.label)) {
       errors.push(
@@ -23666,6 +23706,8 @@ ${body}`.trim();
       );
     }
   }
+  const limits = limitsProblem(contract);
+  if (limits) errors.push(`${at(front.maxFileBytes?.line ?? front.maxBytes?.line)}: ${limits}`);
   if (text2 === "") {
     errors.push(`${at(1)}: it has no instructions: write the stage's work below the front matter.`);
   }
@@ -23741,6 +23783,13 @@ function sourceText(source) {
     case "explicit":
       return `the node's \`instructions\`, ${file}${base}`;
   }
+}
+function limitsProblem(contract) {
+  const { maxBytes, maxFileBytes } = contract;
+  return maxBytes !== void 0 && maxFileBytes !== void 0 && maxFileBytes > maxBytes ? `\`max-file-bytes\` (${maxFileBytes}) is more than the ${maxBytes} bytes a run commits at most (\`max-bytes\`).` : void 0;
+}
+function fileBytesLimit(contract, settings) {
+  return contract.maxFileBytes ?? settings["max-file-bytes"];
 }
 function commits(contract) {
   return contract.changes.kind !== "none";
@@ -23832,6 +23881,21 @@ async function resolveStages(nodes, readers) {
 // src/preview.ts
 var PREVIEW_ROOT = "docs/preview";
 var IMAGES = /* @__PURE__ */ new Set([".webp", ".png", ".jpg", ".jpeg", ".gif", ".avif"]);
+var LINK_KINDS = {
+  ".mp4": "video",
+  ".webm": "video",
+  ".mov": "video",
+  ".opus": "audio",
+  ".ogg": "audio",
+  ".mp3": "audio",
+  ".wav": "audio",
+  ".m4a": "audio",
+  ".flac": "audio",
+  ".glb": "3D model",
+  ".gltf": "3D model",
+  ".stl": "3D model",
+  ".obj": "3D model"
+};
 function previewPath(planPath) {
   return `${PREVIEW_ROOT}/${posix.basename(planPath, ".md")}`;
 }
@@ -23847,8 +23911,11 @@ function previewLink(files, link, inert) {
   if (IMAGES.has(posix.extname(path).toLowerCase()) && link.image) {
     return `![${label2}](${file.raw})`;
   }
-  const size = file.size === void 0 ? "" : ` (${sizeText(file.size)})`;
-  return `[${label2}](${file.url})${size}`;
+  const about = [
+    LINK_KINDS[posix.extname(path).toLowerCase()],
+    file.size === void 0 ? void 0 : sizeText(file.size)
+  ].filter((part) => part !== void 0);
+  return `[${label2}](${file.url})${about.length > 0 ? ` (${about.join(", ")})` : ""}`;
 }
 function relativePath(target) {
   const text2 = target.trim().replace(/^\.\//, "");
@@ -24205,13 +24272,13 @@ function unprotected(rules, workflows) {
   const ignored = ignoredPaths(rules, probes);
   return probes.filter((probe) => !ignored.has(probe));
 }
-function stagePolicy(task, stage, workflows, scope = { kind: "all" }, maxBytes) {
+function stagePolicy(task, stage, workflows, scope = { kind: "all" }, maxBytes, maxFileBytes) {
   const changes = stageChanges(stage, scope, task.planPath);
   return {
     ignore: task.ignore,
     workflows,
     maxFiles: task.settings["max-files"],
-    maxFileBytes: task.settings["max-file-bytes"],
+    maxFileBytes: maxFileBytes ?? task.settings["max-file-bytes"],
     planPath: task.planPath,
     webDocs: stage === "web" ? "only" : "never",
     setupAction: task.setupAction,
@@ -24271,6 +24338,19 @@ function checkChanges(manifest, policy) {
     }
   }
   return { ok: true, value: { accepted, staged, dropped } };
+}
+function allowedPaths(policy, paths) {
+  const checked3 = checkChanges(
+    {
+      version: 1,
+      harness: "",
+      exitCode: 0,
+      timedOut: false,
+      changes: paths.map((path) => ({ path, status: "added", type: "file", size: 0 }))
+    },
+    { ...policy, maxFiles: Number.POSITIVE_INFINITY, maxBytes: void 0 }
+  );
+  return new Set(checked3.ok ? checked3.value.accepted.map((change) => change.path) : []);
 }
 
 // src/steps/common.ts
@@ -40660,7 +40740,7 @@ ${RULES_RULE}
 ${untrustedRule(conventions)}
 - Leave your changes in the working tree. Do not commit, push, or change git's configuration. Codeman commits what you leave.
 - Keep scratch work out of the working tree: clones of other repositories, copies of this one, test output, probe scripts and backups go in a temporary directory, such as one \`mktemp -d\` creates under \`/tmp\`. Leave in the working tree only what belongs in the commit. ${OUTSIDE_TREE}.
-- Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), ${task.setupAction ? `under the repository's setup action \`${task.setupAction}/\`, ` : ""}symbolic links, files over ${task.settings["max-file-bytes"]} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.${changesRule(stage, contract, task.planPath)}
+- Changes to the paths below are discarded, as are changes under \`.codeman/\` (except \`${OUTPUT_FILE}\`), ${task.setupAction ? `under the repository's setup action \`${task.setupAction}/\`, ` : ""}symbolic links, files over ${fileBytesLimit(contract, task.settings)} bytes, and \`.codemanignore\`. A run may change at most ${task.settings["max-files"]} files, or nothing is committed.${changesRule(stage, contract, task.planPath)}
 - Never write secrets or environment variable values into any file.
 ${conventions.workflows.agentRules(task.branch, staged)}
 - You have about ${minutes} minutes${untilText(deadline)}. Well before that, ${stage === "review" ? `write \`${OUTPUT_FILE}\` with what you checked and your verdict: review commits nothing, so only your output is kept` : !commitsWork ? `write \`${OUTPUT_FILE}\` with what you did and found: the ${stage} stage commits nothing, so only your output is kept` : `leave the work in a consistent state, update the plan's progress notes and write \`${OUTPUT_FILE}\`. Unfinished work is committed and the next run of this stage continues it`}.
@@ -42197,6 +42277,22 @@ function agentFiles(worktree, user, scratch) {
     }
   };
 }
+function mediaToolsProblem(stage, tools, started) {
+  if (!isMediaStage(stage)) return void 0;
+  const needed = MEDIA_STAGES[stage];
+  const kinds = needed.map((kind) => `\`${kind}\``).join(" or ");
+  const profiles2 = tools.filter((tool) => needed.includes(tool.kind));
+  if (profiles2.length === 0) {
+    return `The ${stage} stage makes its files with a generator's tool, and no generator profile of kind ${kinds} serves it: add one whose \`stages\` names ${stage}, in the agent's group.`;
+  }
+  if (!profiles2.some((tool) => tool.shared)) {
+    return `The ${stage} stage makes its files with a generator's tool, and its profile${profiles2.length > 1 ? "s" : ""} ${profiles2.map((tool) => `\`${tool.profile}\``).join(", ")} run${profiles2.length > 1 ? "" : "s"} on an instance of ${profiles2.length > 1 ? "their" : "its"} own, which Codeman does not open in a run yet: put ${profiles2.length > 1 ? "one" : "it"} in the agent's group.`;
+  }
+  if (started && !needed.some((kind) => started.includes(kind))) {
+    return `The ${stage} stage makes its files with a generator's tool, and no tool of kind ${kinds} could start: see the warnings above. The agent did not run.`;
+  }
+  return void 0;
+}
 async function startGeneratorTools(inputs) {
   if (inputs.backends.length === 0) return void 0;
   const generators = new Generators({
@@ -42235,6 +42331,11 @@ async function startGeneratorTools(inputs) {
   return {
     server: mediaServer(generators.longestWaitMs),
     mounts: mediaMounts(inputs.user),
+    kinds: [
+      ...new Set(
+        generators.tools().map((tool) => TOOL_KINDS[tool.name])
+      )
+    ],
     close: () => {
       closed ??= generators.close();
       return closed;
@@ -42390,6 +42491,10 @@ async function agentJob(services, reached) {
   const harnessName = runtime2.input("harness") || "opencode";
   const harness = harnesses[harnessName];
   if (!harness) throw new Error(`Unknown harness "${harnessName}".`);
+  const toolSettings = task.action === "implement" ? task.tools ?? [] : [];
+  const stage = task.action === "implement" ? task.stage ?? "code" : void 0;
+  const noTools = mediaToolsProblem(stage, toolSettings);
+  if (noTools) throw new Error(noTools);
   const minutes = task.settings["agent-minutes"];
   const workspace = runtime2.workspace();
   runtime2.startGroup(`Install ${harness.name}`);
@@ -42484,19 +42589,19 @@ ${sections.join("\n\n")}
   let tools;
   try {
     tools = await startGeneratorTools({
-      backends: await generatorBackends({
-        // Only a routed stage's agent makes files: planning and routing commit none.
-        tools: task.action === "implement" ? task.tools ?? [] : [],
-        access: access2,
-        log: runtime2
-      }),
+      backends: await generatorBackends({ tools: toolSettings, access: access2, log: runtime2 }),
       worktree,
       user: DEFAULT_AGENT,
       scratch: workdir(runtime2),
       refused: refusedPath(task, conventions),
-      maxFileBytes: task.settings["max-file-bytes"],
+      maxFileBytes: fileBytesLimit(
+        instructionsOf(task.flow, task.stage ?? "code").contract,
+        task.settings
+      ),
       log: runtime2
     });
+    const missing2 = mediaToolsProblem(stage, toolSettings, tools?.kinds ?? []);
+    if (missing2) throw new Error(missing2);
     runtime2.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
     const options = {
@@ -42544,14 +42649,14 @@ ${sections.join("\n\n")}
           return fixPrompt([], { dropped: [] }, failed4);
         }
         const name2 = task.action === "implement" ? task.stage ?? "code" : task.action === "route" ? "route" : void 0;
-        const stage = name2 ? {
+        const stage2 = name2 ? {
           name: name2,
           contract: instructionsOf(task.flow, name2).contract,
           choices: routeChoices(task.flow, task.leg)
         } : void 0;
         const problems = outputProblems(
           readAgentOutput(runtime2, `${worktree}/${OUTPUT_FILE}`),
-          stage,
+          stage2,
           outputLimits(task.settings),
           conventions.workflows,
           nextDecisionId(task.record)
@@ -42682,7 +42787,14 @@ function droppedChanges(task, conventions, changes) {
   const { contract } = instructionsOf(task.flow, stage);
   const checked3 = checkChanges(
     { version: 1, harness: "", exitCode: 0, timedOut: false, changes },
-    stagePolicy(task, stage, conventions.workflows, contract.changes, contract.maxBytes)
+    stagePolicy(
+      task,
+      stage,
+      conventions.workflows,
+      contract.changes,
+      contract.maxBytes,
+      contract.maxFileBytes
+    )
   );
   return checked3.ok ? { dropped: checked3.value.dropped } : { dropped: [], error: checked3.error };
 }
@@ -46548,7 +46660,10 @@ ${teamSection(context3, plan, agent2)}
       user,
       scratch: workdir(runtime2),
       refused: refusedPath(context3, services.conventions),
-      maxFileBytes: context3.settings["max-file-bytes"],
+      maxFileBytes: fileBytesLimit(
+        instructionsOf(context3.flow, agent2.stage).contract,
+        context3.settings
+      ),
       log: overlay
     });
     const mounts = {
@@ -46980,7 +47095,8 @@ async function applyStage(task, io) {
     stage,
     io.conventions.workflows,
     contract.changes,
-    contract.maxBytes
+    contract.maxBytes,
+    contract.maxFileBytes
   );
   const merge4 = commitsWork && stage === MERGE_STAGE && manifest.merge && !manifest.merge.nothing ? await checkMerge(io, task, manifest, policy) : void 0;
   if (merge4 && !merge4.ok) return blocked(io, task, merge4.error);
@@ -47026,8 +47142,8 @@ async function applyStage(task, io) {
   });
   const tree = join14(dir, "tree");
   const changes = [
-    ...readChanges(tree, checked3.value.accepted, task.settings),
-    ...readChanges(tree, checked3.value.staged, task.settings).map((change) => ({
+    ...readChanges(tree, checked3.value.accepted, policy.maxFileBytes),
+    ...readChanges(tree, checked3.value.staged, policy.maxFileBytes).map((change) => ({
       ...change,
       path: stagedPath(change.path, io.conventions.workflows)
     }))
@@ -47674,12 +47790,12 @@ async function currentWebPages(io, task, known) {
   io.runtime.warning(`Could not read the pages under ${WEB_DIR}.`);
   return known;
 }
-function readChanges(tree, accepted, settings) {
+function readChanges(tree, accepted, maxFileBytes) {
   return accepted.map((change) => {
     if (change.status === "deleted") return { path: change.path, content: null };
     const file = join14(tree, change.path);
     const stats = lstatSync6(file);
-    if (!stats.isFile() || stats.size > settings["max-file-bytes"]) {
+    if (!stats.isFile() || stats.size > maxFileBytes) {
       throw new Error(`${oneLine(change.path)} changed after it was checked.`);
     }
     return {
@@ -47718,13 +47834,27 @@ async function recordAnswers(task, io) {
   });
 }
 async function previewLinks(io, task) {
-  if (task.action !== "implement" || task.stage !== PREVIEW_STAGE) return void 0;
+  const stage = task.stage;
+  if (task.action !== "implement" || stage !== PREVIEW_STAGE && !isMediaStage(stage)) {
+    return void 0;
+  }
   try {
     const head = await io.repo.branchSha(task.branch);
     if (!head) return void 0;
-    const folder = `${previewPath(task.planPath)}/`;
+    const folder = stage === PREVIEW_STAGE ? `${previewPath(task.planPath)}/` : "";
+    const found = await io.repo.filesUnder(head, folder);
+    const allowed = stage === PREVIEW_STAGE ? void 0 : allowedPaths(
+      stagePolicy(
+        task,
+        stage,
+        io.conventions.workflows,
+        instructionsOf(task.flow, stage).contract.changes
+      ),
+      [...found.keys()].filter((path) => path !== task.planPath)
+    );
     const files = /* @__PURE__ */ new Map();
-    for (const [path, file] of await io.repo.filesUnder(head, folder)) {
+    for (const [path, file] of found) {
+      if (allowed && !allowed.has(path)) continue;
       files.set(path.slice(folder.length), {
         url: io.repo.fileUrl(head, path),
         raw: io.repo.rawFileUrl(head, path),
@@ -48073,7 +48203,8 @@ async function applyTeam(task, plan, io) {
           stage,
           io.conventions.workflows,
           contract.changes,
-          contract.maxBytes
+          contract.maxBytes,
+          contract.maxFileBytes
         );
       },
       workflows: io.conventions.workflows,

@@ -14,6 +14,26 @@ export const PREVIEW_ROOT = "docs/preview";
 /** Files the issue shows inline: images, animated ones included. */
 const IMAGES = new Set([".webp", ".png", ".jpg", ".jpeg", ".gif", ".avif"]);
 
+/**
+ * The kinds of media the issue shows as a link, named beside its size: the platform plays none
+ * from the repository inline (decision 9 of the plan for generators).
+ */
+const LINK_KINDS: Readonly<Record<string, string>> = {
+  ".mp4": "video",
+  ".webm": "video",
+  ".mov": "video",
+  ".opus": "audio",
+  ".ogg": "audio",
+  ".mp3": "audio",
+  ".wav": "audio",
+  ".m4a": "audio",
+  ".flac": "audio",
+  ".glb": "3D model",
+  ".gltf": "3D model",
+  ".stl": "3D model",
+  ".obj": "3D model",
+};
+
 /** A task's folder: named after its plan, such as `docs/preview/2026-12-06-add-rate-limiting`. */
 export function previewPath(planPath: string): string {
   return `${PREVIEW_ROOT}/${posix.basename(planPath, ".md")}`;
@@ -43,9 +63,9 @@ export type PreviewFiles = ReadonlyMap<string, PreviewFile>;
 
 /**
  * The Markdown that stands for one link of the report, when it names a file of the task's folder:
- * an image inline, any other link as a link to the file's page, with its size. The text is the
- * agent's, made inert by `inert`; the URL is Codeman's own. Undefined leaves the link to the safe
- * renderer.
+ * an image inline, any other link as a link to the file's page, with its kind of media, for a
+ * video, an audio file or a 3D model, and its size. The text is the agent's, made inert by
+ * `inert`; the URL is Codeman's own. Undefined leaves the link to the safe renderer.
  */
 export function previewLink(
   files: PreviewFiles,
@@ -59,8 +79,11 @@ export function previewLink(
   if (IMAGES.has(posix.extname(path).toLowerCase()) && link.image) {
     return `![${label}](${file.raw})`;
   }
-  const size = file.size === undefined ? "" : ` (${sizeText(file.size)})`;
-  return `[${label}](${file.url})${size}`;
+  const about = [
+    LINK_KINDS[posix.extname(path).toLowerCase()],
+    file.size === undefined ? undefined : sizeText(file.size),
+  ].filter((part) => part !== undefined);
+  return `[${label}](${file.url})${about.length > 0 ? ` (${about.join(", ")})` : ""}`;
 }
 
 /**

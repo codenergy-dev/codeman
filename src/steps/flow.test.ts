@@ -6,6 +6,7 @@ import { after, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { claimsOf, endClaim } from "../claims.ts";
 import type { Change, Manifest } from "../collect.ts";
+import { encrypt } from "../crypto.ts";
 import { GITHUB } from "../platform/github/conventions.ts";
 import { stagePolicy } from "../policy.ts";
 import { routePrompt, stagePrompt } from "../prompt.ts";
@@ -25,6 +26,7 @@ import {
 } from "../testing/fake-platform.ts";
 import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { exampleSettings } from "../testing/settings-example.ts";
+import { agent } from "./agent.ts";
 import { apply, checkMerge } from "./apply.ts";
 import { check, checkStart, checkStop } from "./check.ts";
 import { readTask } from "./common.ts";
@@ -3487,7 +3489,7 @@ test("Codeman's preview after review: its task's folder, its size limit, and its
   const run = platform.botComments(issue).at(-1) ?? "";
   assert.match(run, /### Codeman · Preview stage: done/);
   assert.ok(run.includes(`![The limiter \\<b\\>at work\\</b\\>](${raw("after.webp")})`), run);
-  assert.ok(run.includes(`[The flow](${page("flow.mp4")}) (4 B)`));
+  assert.ok(run.includes(`[The flow](${page("flow.mp4")}) (video, 4 B)`));
   assert.ok(run.includes(`[the presentation](${page("README.md")}) (14 B)`));
   // Files the folder does not hold, paths out of it and other links stay text.
   assert.ok(run.includes("gone (gone.webp)"));
@@ -3666,4 +3668,81 @@ test("a repository extends a built-in, narrows it with a node's changes, and an 
     refused.logged("error").join("\n"),
     /\.codeman\/stages\/code\.md, line 2: the code stage's label is `codeman:coding`/,
   );
+});
+
+test("Codeman's image stage: image files only, its own file limit, and its images in the issue", async () => {
+  const platform = new FakePlatform({
+    ...withNode(customNode("image", "review")),
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  await selectStep(platform);
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  await selectStep(platform);
+  agentResult({}, { status: "done", summary: "Looks right." });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:image"]);
+
+  // Its contract's `max-file-bytes` replaces the setting's 1 MiB, and the frame says so.
+  const runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "image"]);
+  const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
+  assert.match(prompt, /files over 16777216 bytes/);
+  assert.match(prompt, /`media_generate_image`/);
+  // No image profile serves the stage: its agent job fails before anything is installed.
+  const SECRET = "a-secret-of-at-least-32-characters!";
+  const job = new FakeRuntime({
+    inputs: {
+      workdir,
+      "encrypted-key": encrypt("key", SECRET),
+      "encryption-secret": SECRET,
+    },
+  });
+  await assert.rejects(
+    agent(fakeServices(platform, job)),
+    /The image stage makes its files with a generator's tool, and no generator profile of kind `image` serves it/,
+  );
+  assert.equal(JSON.parse(job.outputs["gateway-usage"] ?? "{}").requests, 0);
+  assert.match(
+    prompt,
+    /Change only the paths that match `\*\.webp`, `\*\.png`, `\*\.jpg`, `\*\.jpeg`/,
+  );
+
+  const large = "x".repeat(2 * 1024 * 1024);
+  agentResult(
+    {
+      "assets/hero.webp": large,
+      "assets/icon.png": "png!",
+      "assets/notes.md": "# Prompts\n",
+      "src/limit.ts": "export const limit = 11;\n",
+    },
+    {
+      status: "done",
+      summary: [
+        "![The hero](assets/hero.webp), ![The icon](./assets/icon.png),",
+        "[the source](src/limit.ts) and ![gone](assets/gone.webp).",
+      ].join("\n"),
+      commitMessage: "Draw the limiter's images",
+    },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+  assert.equal(platform.file(branch, "assets/hero.webp")?.length, large.length);
+  assert.equal(platform.file(branch, "assets/icon.png"), "png!");
+  assert.equal(platform.file(branch, "assets/notes.md"), undefined);
+  assert.equal(platform.file(branch, "src/limit.ts"), "export const limit = 10;\n");
+  const head = platform.branches.get(branch) ?? "";
+  const raw = (path: string) => `https://forge.test/o/r/raw/${head}/${path}`;
+  const run = platform.botComments(issue).at(-1) ?? "";
+  assert.match(run, /### Codeman · Image stage: done/);
+  assert.ok(run.includes(`![The hero](${raw("assets/hero.webp")})`), run);
+  assert.ok(run.includes(`![The icon](${raw("assets/icon.png")})`), run);
+  // A file the stage may not change, and one the branch does not hold, stay text.
+  assert.ok(run.includes("the source (src/limit.ts)"), run);
+  assert.ok(run.includes("gone (assets/gone.webp)"), run);
 });

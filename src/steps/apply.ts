@@ -29,6 +29,7 @@ import type { Conventions } from "../platform/conventions.ts";
 import type { Platform } from "../platform/platform.ts";
 import type { FileChange, TreeFile } from "../platform/types.ts";
 import {
+  allowedPaths,
   type CheckedChanges,
   checkChanges,
   defaultIgnore,
@@ -68,6 +69,7 @@ import {
 } from "../spend.ts";
 import {
   customStates,
+  isMediaStage,
   isWorkStage,
   MERGE_STAGE,
   PREVIEW_STAGE,
@@ -384,6 +386,7 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
     io.conventions.workflows,
     contract.changes,
     contract.maxBytes,
+    contract.maxFileBytes,
   );
   // The resolve-conflicts stage's merge, committed with two parents once it is checked.
   const merge =
@@ -460,8 +463,8 @@ async function applyStage(task: TaskContext, io: Io): Promise<void> {
 
   const tree = join(dir, "tree");
   const changes = [
-    ...readChanges(tree, checked.value.accepted, task.settings),
-    ...readChanges(tree, checked.value.staged, task.settings).map((change) => ({
+    ...readChanges(tree, checked.value.accepted, policy.maxFileBytes),
+    ...readChanges(tree, checked.value.staged, policy.maxFileBytes).map((change) => ({
       ...change,
       path: stagedPath(change.path, io.conventions.workflows),
     })),
@@ -1320,13 +1323,13 @@ async function currentWebPages(
 function readChanges(
   tree: string,
   accepted: readonly Change[],
-  settings: TaskContext["settings"],
+  maxFileBytes: number,
 ): FileChange[] {
   return accepted.map((change) => {
     if (change.status === "deleted") return { path: change.path, content: null };
     const file = join(tree, change.path);
     const stats = lstatSync(file);
-    if (!stats.isFile() || stats.size > settings["max-file-bytes"]) {
+    if (!stats.isFile() || stats.size > maxFileBytes) {
       throw new Error(`${oneLine(change.path)} changed after it was checked.`);
     }
     return {
@@ -1370,17 +1373,36 @@ async function recordAnswers(task: TaskContext, io: Io): Promise<void> {
 
 /**
  * For a preview run, the report's links to files of the task's preview folder, as the branch holds
- * them now: images inline, other files as links, each pinned to the branch's head commit. Without
- * them, as when the folder cannot be read, the report's links show as text.
+ * them now: images inline, other files as links, each pinned to the branch's head commit. For a
+ * media stage's run, the same for the files of the branch its contract lets it change, by their
+ * paths from the repository's root. Without them, as when the files cannot be read, the report's
+ * links show as text.
  */
 async function previewLinks(io: Io, task: TaskContext): Promise<LinkResolver | undefined> {
-  if (task.action !== "implement" || task.stage !== PREVIEW_STAGE) return undefined;
+  const stage = task.stage;
+  if (task.action !== "implement" || (stage !== PREVIEW_STAGE && !isMediaStage(stage))) {
+    return undefined;
+  }
   try {
     const head = await io.repo.branchSha(task.branch);
     if (!head) return undefined;
-    const folder = `${previewPath(task.planPath)}/`;
+    const folder = stage === PREVIEW_STAGE ? `${previewPath(task.planPath)}/` : "";
+    const found = await io.repo.filesUnder(head, folder);
+    const allowed =
+      stage === PREVIEW_STAGE
+        ? undefined
+        : allowedPaths(
+            stagePolicy(
+              task,
+              stage,
+              io.conventions.workflows,
+              instructionsOf(task.flow, stage).contract.changes,
+            ),
+            [...found.keys()].filter((path) => path !== task.planPath),
+          );
     const files = new Map<string, PreviewFile>();
-    for (const [path, file] of await io.repo.filesUnder(head, folder)) {
+    for (const [path, file] of found) {
+      if (allowed && !allowed.has(path)) continue;
       files.set(path.slice(folder.length), {
         url: io.repo.fileUrl(head, path),
         raw: io.repo.rawFileUrl(head, path),
@@ -1842,6 +1864,7 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
           io.conventions.workflows,
           contract.changes,
           contract.maxBytes,
+          contract.maxFileBytes,
         );
       },
       workflows: io.conventions.workflows,

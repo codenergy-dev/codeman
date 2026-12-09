@@ -103,6 +103,8 @@ export interface Contract {
   outputs: Record<string, OutputSpec>;
   /** The most bytes one run's committed files may hold together, the plan aside; none by default. */
   maxBytes?: number | undefined;
+  /** The most bytes each committed file may hold, in place of the `max-file-bytes` setting. */
+  maxFileBytes?: number | undefined;
 }
 
 /** Where a stage's instructions came from, for the log and the panel. */
@@ -137,6 +139,7 @@ interface FrontMatter {
   statuses?: { value: StageStatus[]; line: number } | undefined;
   outputs?: { value: Record<string, OutputSpec>; line: number } | undefined;
   maxBytes?: { value: number; line: number } | undefined;
+  maxFileBytes?: { value: number; line: number } | undefined;
 }
 
 /** A stage file: its front matter and its body, with the line the body starts on. */
@@ -164,8 +167,12 @@ const FRONT_KEYS = [
   "statuses",
   "outputs",
   "max-bytes",
+  "max-file-bytes",
 ];
-/** The most `max-bytes` may say: 64 MiB, far beyond what a run should commit. */
+/**
+ * The most `max-bytes` and `max-file-bytes` may say: 64 MiB, far beyond what a run should commit,
+ * and what a generated video or mesh may need (decision 9 of the plan for generators).
+ */
 export const MAX_MAX_BYTES = 64 * 1024 * 1024;
 
 /** The blob SHA git gives a file's content. */
@@ -253,13 +260,16 @@ export function parseStageFile(text: string, file: string, builtIn = false): Che
         else front.outputs = { value: outputs.value, line: entry.line + 1 };
         break;
       }
-      case "max-bytes": {
+      case "max-bytes":
+      case "max-file-bytes": {
         const bytes = /^[1-9][0-9]*$/.test(text ?? "") ? Number(text) : Number.NaN;
         if (!(bytes <= MAX_MAX_BYTES)) {
           errors.push(
-            `${where}: \`max-bytes\` is a whole number of bytes, from 1 to ${MAX_MAX_BYTES}.`,
+            `${where}: \`${entry.key}\` is a whole number of bytes, from 1 to ${MAX_MAX_BYTES}.`,
           );
-        } else front.maxBytes = { value: bytes, line: entry.line + 1 };
+        } else if (entry.key === "max-bytes")
+          front.maxBytes = { value: bytes, line: entry.line + 1 };
+        else front.maxFileBytes = { value: bytes, line: entry.line + 1 };
         break;
       }
     }
@@ -462,8 +472,9 @@ export function builtInStage(name: BuiltInStage | PackagedStage): StageInstructi
     statuses: front.statuses?.value ?? [],
     outputs: front.outputs?.value ?? {},
     ...(front.maxBytes ? { maxBytes: front.maxBytes.value } : {}),
+    ...(front.maxFileBytes ? { maxFileBytes: front.maxFileBytes.value } : {}),
   };
-  const wiring = wiringProblem(name, contract);
+  const wiring = wiringProblem(name, contract) ?? limitsProblem(contract);
   if (wiring || body === "") throw new Error(`${path}: ${wiring ?? "it has no instructions."}`);
   const stage = { contract, body, source: { kind: "built-in" as const, path, sha: blobSha(text) } };
   builtIns.set(name, stage);
@@ -622,6 +633,20 @@ export function stageFromFile(
         );
       } else contract.maxBytes = front.maxBytes.value;
     }
+    if (front.maxFileBytes) {
+      if (!commits(base.contract)) {
+        errors.push(
+          `${at(front.maxFileBytes.line)}: the ${name} stage commits nothing, so \`max-file-bytes\` does not apply.`,
+        );
+      } else if (
+        base.contract.maxFileBytes !== undefined &&
+        front.maxFileBytes.value > base.contract.maxFileBytes
+      ) {
+        errors.push(
+          `${at(front.maxFileBytes.line)}: the ${name} stage commits files of at most ${base.contract.maxFileBytes} bytes; a file may lower \`max-file-bytes\`, not raise it.`,
+        );
+      } else contract.maxFileBytes = front.maxFileBytes.value;
+    }
     if (front.outputs) {
       if (base.contract.kind !== "work") {
         errors.push(
@@ -657,11 +682,17 @@ export function stageFromFile(
       statuses: WORK_STATUSES.filter((status) => statuses.includes(status)),
       outputs: front.outputs?.value ?? {},
       ...(front.maxBytes ? { maxBytes: front.maxBytes.value } : {}),
+      ...(front.maxFileBytes ? { maxFileBytes: front.maxFileBytes.value } : {}),
     };
-    if (front.maxBytes && contract.changes.kind === "none") {
-      errors.push(
-        `${at(front.maxBytes.line)}: the stage commits nothing (\`changes: none\`), so \`max-bytes\` does not apply.`,
-      );
+    for (const [field, limit] of [
+      ["max-bytes", front.maxBytes],
+      ["max-file-bytes", front.maxFileBytes],
+    ] as const) {
+      if (limit && contract.changes.kind === "none") {
+        errors.push(
+          `${at(limit.line)}: the stage commits nothing (\`changes: none\`), so \`${field}\` does not apply.`,
+        );
+      }
     }
     if (!LABEL.test(contract.label)) {
       errors.push(
@@ -669,6 +700,8 @@ export function stageFromFile(
       );
     }
   }
+  const limits = limitsProblem(contract);
+  if (limits) errors.push(`${at(front.maxFileBytes?.line ?? front.maxBytes?.line)}: ${limits}`);
   if (text === "") {
     errors.push(`${at(1)}: it has no instructions: write the stage's work below the front matter.`);
   }
@@ -761,6 +794,25 @@ export function sourceText(source: InstructionsSource): string {
     case "explicit":
       return `the node's \`instructions\`, ${file}${base}`;
   }
+}
+
+/** Why a contract's limits contradict each other: one file larger than a whole run may commit. */
+function limitsProblem(contract: Contract): string | undefined {
+  const { maxBytes, maxFileBytes } = contract;
+  return maxBytes !== undefined && maxFileBytes !== undefined && maxFileBytes > maxBytes
+    ? `\`max-file-bytes\` (${maxFileBytes}) is more than the ${maxBytes} bytes a run commits at most (\`max-bytes\`).`
+    : undefined;
+}
+
+/**
+ * The most bytes each file a stage's run commits may hold: its contract's `max-file-bytes`, which
+ * replaces the setting, or else the `max-file-bytes` setting.
+ */
+export function fileBytesLimit(
+  contract: Pick<Contract, "maxFileBytes">,
+  settings: { "max-file-bytes": number },
+): number {
+  return contract.maxFileBytes ?? settings["max-file-bytes"];
 }
 
 /** Whether a stage's changes are committed: all but those discarded, as review's and the route's. */

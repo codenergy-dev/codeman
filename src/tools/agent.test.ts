@@ -5,7 +5,14 @@ import { jailArgs, launcher } from "../sandbox.ts";
 import { DEFAULTS, type ToolSettings } from "../settings.ts";
 import { TEAM_PATHS } from "../steps/team-agent.ts";
 import { quiet, tempFiles } from "../testing/fake-tools.ts";
-import { generatorBackends, MEDIA_SOCKET, mediaMounts, mediaServer, TOOL_PATHS } from "./agent.ts";
+import {
+  generatorBackends,
+  MEDIA_SOCKET,
+  mediaMounts,
+  mediaServer,
+  mediaToolsProblem,
+  TOOL_PATHS,
+} from "./agent.ts";
 import { Generators } from "./generators.ts";
 
 const RUN_TOKEN = "run-token-never-in-the-jail";
@@ -114,4 +121,36 @@ test("a tool of the agent's OpenRouter group runs on its task key, from the mode
     ["OpenRouter generate_image", "OpenRouter edit_image"],
   );
   assert.deepEqual(seen, ["https://openrouter.ai/api/v1/images/models"]);
+});
+
+test("a media stage without its tool ends before its agent starts; other stages go without", () => {
+  const image = tool("image", "runpod-pod", true);
+  // Before the server starts, only the profiles are checked.
+  assert.match(
+    mediaToolsProblem("image", []) ?? "",
+    /^The image stage makes its files with a generator's tool, and no generator profile of kind `image` serves it: add one whose `stages` names image, in the agent's group\.$/,
+  );
+  assert.match(
+    mediaToolsProblem("audio", [image]) ?? "",
+    /no generator profile of kind `speech` or `music` serves it/,
+  );
+  assert.match(
+    mediaToolsProblem("video", [tool("video", "runpod-pod", false)]) ?? "",
+    /its profile `video-profile` runs on an instance of its own, which Codeman does not open in a run yet: put it in the agent's group/,
+  );
+  assert.equal(mediaToolsProblem("image", [image]), undefined);
+  // Once started, the server must offer one of them: it may have failed to start.
+  assert.match(
+    mediaToolsProblem("image", [image], []) ?? "",
+    /no tool of kind `image` could start: see the warnings above\. The agent did not run\./,
+  );
+  assert.equal(mediaToolsProblem("image", [image], ["image"]), undefined);
+  assert.equal(
+    mediaToolsProblem("audio", [tool("music", "openrouter", true)], ["music"]),
+    undefined,
+  );
+  // The preview, design and code stages use tools when they have them, and run without.
+  for (const stage of ["preview", "design", "code", undefined]) {
+    assert.equal(mediaToolsProblem(stage, [], []), undefined, stage);
+  }
 });

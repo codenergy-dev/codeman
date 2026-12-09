@@ -7,6 +7,7 @@ import { E2E } from "../e2e.ts";
 import type { McpServer } from "../harness/harness.ts";
 import type { AgentAccess } from "../inference/access.ts";
 import { isPodProvider } from "../inference/providers.ts";
+import type { GeneratorKind } from "../kinds.ts";
 import { BRIDGE, MCP_BRIDGE } from "../mcp.ts";
 import type { Log } from "../runtime/runtime.ts";
 import {
@@ -17,12 +18,15 @@ import {
   writeAsAgentInJail,
 } from "../sandbox.ts";
 import type { ToolSettings } from "../settings.ts";
+import { isMediaStage, MEDIA_STAGES } from "../stages.ts";
 import { oneLine } from "../text.ts";
 import {
   type AgentFiles,
   GENERATORS_SERVER_NAME,
   type GeneratorBackend,
   Generators,
+  TOOL_KINDS,
+  type ToolName,
 } from "./generators.ts";
 import { openRouterBackend } from "./openrouter.ts";
 import { gatewayOf, podBackend } from "./pod.ts";
@@ -145,7 +149,37 @@ export function agentFiles(worktree: string, user: AgentUser, scratch: string): 
 export interface AgentTools {
   server: McpServer;
   mounts: JailMounts;
+  /** The kinds of the tools the server offers. */
+  kinds: GeneratorKind[];
   close(): Promise<void>;
+}
+
+/**
+ * Why a media stage's agent would have nothing to work with, so that its run ends before the agent
+ * starts: no tool of the kinds its stage needs (`MEDIA_STAGES`). `started` is what the tools'
+ * server offers once started; before, only the stage's tool profiles are checked. Undefined for a
+ * media stage with one of its tools, and for any other stage, whose tools are optional, as the
+ * preview's and design's are.
+ */
+export function mediaToolsProblem(
+  stage: string | undefined,
+  tools: readonly ToolSettings[],
+  started?: readonly GeneratorKind[],
+): string | undefined {
+  if (!isMediaStage(stage)) return undefined;
+  const needed: readonly GeneratorKind[] = MEDIA_STAGES[stage];
+  const kinds = needed.map((kind) => `\`${kind}\``).join(" or ");
+  const profiles = tools.filter((tool) => needed.includes(tool.kind));
+  if (profiles.length === 0) {
+    return `The ${stage} stage makes its files with a generator's tool, and no generator profile of kind ${kinds} serves it: add one whose \`stages\` names ${stage}, in the agent's group.`;
+  }
+  if (!profiles.some((tool) => tool.shared)) {
+    return `The ${stage} stage makes its files with a generator's tool, and its profile${profiles.length > 1 ? "s" : ""} ${profiles.map((tool) => `\`${tool.profile}\``).join(", ")} run${profiles.length > 1 ? "" : "s"} on an instance of ${profiles.length > 1 ? "their" : "its"} own, which Codeman does not open in a run yet: put ${profiles.length > 1 ? "one" : "it"} in the agent's group.`;
+  }
+  if (started && !needed.some((kind) => started.includes(kind))) {
+    return `The ${stage} stage makes its files with a generator's tool, and no tool of kind ${kinds} could start: see the warnings above. The agent did not run.`;
+  }
+  return undefined;
 }
 
 /**
@@ -204,6 +238,11 @@ export async function startGeneratorTools(inputs: {
   return {
     server: mediaServer(generators.longestWaitMs),
     mounts: mediaMounts(inputs.user),
+    kinds: [
+      ...new Set(
+        generators.tools().map((tool) => TOOL_KINDS[tool.name as ToolName] as GeneratorKind),
+      ),
+    ],
     close: () => {
       closed ??= generators.close();
       return closed;

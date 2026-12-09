@@ -23,7 +23,7 @@ Each tool is offered only when a generator profile of its kind serves the stage.
 
 Every tool takes `path`, relative to the repository's root.
 
-- **Only where the stage commits.** Codeman refuses a path that [`apply`](../runs/changes.md#change-policy) would drop: outside the stage's `changes`, protected, Codeman's own, a workflow, or a stage whose changes are discarded. It checks before the generator runs, and again with the file's size against `max-file-bytes`.
+- **Only where the stage commits.** Codeman refuses a path that [`apply`](../runs/changes.md#change-policy) would drop: outside the stage's `changes`, protected, Codeman's own, a workflow, or a stage whose changes are discarded. It checks before the generator runs, and again with the file's size against the stage's `max-file-bytes`: its [contract's](stage-instructions.md#the-contract), or else the setting's.
 - **Its format is read from its bytes.** A file of another format than the path's extension is written with its own extension, and the answer says so.
 - **Written as the agent**, in a jail of its own where only the agent's home is writable, without following a link at the path: the tool can write nothing the agent could not.
 - **Source images** (`source`, `image`) are read as the agent: regular files of the work tree, PNG, JPEG or WebP, of at most 16 MiB.
@@ -51,3 +51,5 @@ On OpenRouter ([plan for generators](../plans/2026-12-08-generate-images-video-a
 
 > [!NOTE]
 > A generator on a pod of its own, outside the agent's group, needs a second instance in the run, which Codeman does not open yet: the agent goes without that tool, and the job's log says so. Put the generator in the agent's [group](../settings/profiles.md#groups).
+
+A stage goes on without a tool that could not start, with a warning in its log. A [media stage](media-stages.md#when-its-agent-does-not-run) does not: without a tool of its kind, its agent job fails before the agent starts.

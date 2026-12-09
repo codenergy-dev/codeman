@@ -64,6 +64,8 @@ flowchart TD
 
 `preview` presents the finished work, once review passed it: screenshots, recordings or explanatory images in `docs/preview/<the plan's name>/`, which the issue shows inline. It is in no default pipeline: a pipeline places it after review, as the template's commented node shows ([preview](preview.md)). Its label is `codeman:preview`, and it is not routed.
 
+`image`, `video`, `audio` and `model-3d` make media with the [generator tools](generator-tools.md): images, videos, speech and music, and 3D models. Each changes only its kind of media files, needs a generator profile of its kind, and is in no default pipeline ([media stages](media-stages.md)). Their labels are `codeman:<stage>`, and they are not routed.
+
 `merge` is a [team's](teams.md) merge agent: it resolves the conflicts between the members' commits, and guides them through the team's chat. Only teams run it, never a node of its own ([the merge agent](teams.md#the-merge-agent)).
 
 ### What is not a stage

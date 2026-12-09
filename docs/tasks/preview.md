@@ -107,7 +107,7 @@ The preview's report goes in its run comment on the issue. Like every report, it
 | The report writes | The issue shows |
 | --- | --- |
 | `![The settings page](settings.webp)`, an image of the folder | The image, inline. Animated WebP and GIF play |
-| `[The full flow](flow.mp4)`, any other file of the folder | A link to the file's page, with its size |
+| `[The full flow](flow.mp4)`, any other file of the folder | A link to the file's page, with its size, and its kind for a video, an audio file or a 3D model: `(video, 3.1 MB)` |
 | `[The presentation](README.md)` | A link to the presentation, which the platform renders |
 | A path the folder does not hold, a path out of it (`../`), or any other URL | Text, with the URL after it |
 

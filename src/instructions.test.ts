@@ -8,6 +8,7 @@ import {
   blobSha,
   builtInStage,
   builtInStages,
+  fileBytesLimit,
   fillPlaceholders,
   instructionsOf,
   narrow,
@@ -21,7 +22,7 @@ import { outputLimits, parseStageOutput } from "./output.ts";
 import { GITHUB } from "./platform/github/conventions.ts";
 import { checkChanges, stagePolicy } from "./policy.ts";
 import { DEFAULTS } from "./settings.ts";
-import { customStates, STAGES, stageState } from "./stages.ts";
+import { customStates, MEDIA_STAGES, type MediaStage, STAGES, stageState } from "./stages.ts";
 import { stateOf } from "./state.ts";
 
 const SHOWCASE = `---
@@ -354,6 +355,110 @@ test("`max-bytes` caps what a run commits, and a file of a built-in may only low
     over.ok ? "" : over.error,
     "The agent's files hold 101 bytes together; the lint stage commits at most 100 per run (`max-bytes`). Make them smaller, or remove some.",
   );
+});
+
+test("`max-file-bytes` replaces the setting for a stage, up to 64 MiB, and a built-in's file may only lower it", () => {
+  const file = (name: string, front: string) =>
+    stageFromFile(name, {
+      text: `---\n${front}\n---\nDo it.`,
+      path: "p.md",
+      kind: "repository",
+    });
+  const own = file("lint", "max-file-bytes: 5000");
+  assert.equal(own.ok && own.value.contract.maxFileBytes, 5000);
+  assert.equal(own.ok && fileBytesLimit(own.value.contract, task.settings), 5000);
+  assert.equal(fileBytesLimit(builtInStage("code").contract, task.settings), 1000);
+  for (const wrong of ["0", "-1", "1.5", "lots", String(64 * 1024 * 1024 + 1)]) {
+    const made = file("lint", `max-file-bytes: ${wrong}`);
+    assert.match(
+      made.ok ? "" : made.errors.join(),
+      /p\.md, line 2: `max-file-bytes` is a whole number of bytes, from 1 to 67108864/,
+    );
+  }
+  const none = file("lint", "changes: none\nmax-file-bytes: 5");
+  assert.match(
+    none.ok ? "" : none.errors.join(),
+    /commits nothing .* so `max-file-bytes` does not apply/,
+  );
+  const review = file("review", "max-file-bytes: 5");
+  assert.match(review.ok ? "" : review.errors.join(), /the review stage commits nothing/);
+  const over = file("lint", "max-bytes: 100\nmax-file-bytes: 101");
+  assert.match(
+    over.ok ? "" : over.errors.join(),
+    /p\.md, line 3: `max-file-bytes` \(101\) is more than the 100 bytes a run commits at most/,
+  );
+  // The video stage's file limit is 64 MiB: a file lowers it, never raises it.
+  const lowered = file("video", "max-file-bytes: 1000");
+  assert.equal(lowered.ok && lowered.value.contract.maxFileBytes, 1000);
+  const raised = file("image", `max-file-bytes: ${64 * 1024 * 1024}`);
+  assert.match(
+    raised.ok ? "" : raised.errors.join(),
+    /the image stage commits files of at most 16777216 bytes; a file may lower `max-file-bytes`, not raise it/,
+  );
+  // And the change policy drops a file over it, whatever the setting says.
+  const policy = stagePolicy(task, "lint", GITHUB.workflows, { kind: "all" }, undefined, 2000);
+  const checked = checkChanges(
+    {
+      version: 1,
+      harness: "h",
+      exitCode: 0,
+      timedOut: false,
+      changes: [1500, 2001].map((size, index) => ({
+        path: `f${index}.bin`,
+        status: "added",
+        type: "file",
+        size,
+      })),
+    },
+    policy,
+  );
+  assert.deepEqual(checked.ok && checked.value.accepted.map((one) => one.path), ["f0.bin"]);
+  assert.deepEqual(checked.ok && checked.value.dropped[0]?.reason, {
+    kind: "too-large",
+    max: 2000,
+  });
+});
+
+test("the media stages change their media only, with the limits of their files", () => {
+  const limits: Record<MediaStage, [number, number]> = {
+    image: [16 * 1024 * 1024, 64 * 1024 * 1024],
+    video: [64 * 1024 * 1024, 64 * 1024 * 1024],
+    audio: [16 * 1024 * 1024, 64 * 1024 * 1024],
+    "model-3d": [64 * 1024 * 1024, 64 * 1024 * 1024],
+  };
+  const kept: Record<MediaStage, string[]> = {
+    image: ["assets/a.webp", "b.png", "c/d.jpg", "e.jpeg"],
+    video: ["assets/a.mp4", "assets/a-first-frame.webp"],
+    audio: ["assets/a.opus", "b.ogg", "c.mp3", "d.wav"],
+    "model-3d": ["models/lamp.glb", "models/lamp.webp"],
+  };
+  const dropped = ["src/a.ts", "README.md", "assets/a.gif", ".codeman/x.webp"];
+  for (const name of Object.keys(MEDIA_STAGES) as MediaStage[]) {
+    const { contract, body } = builtInStage(name);
+    assert.equal(contract.label, `codeman:${name}`);
+    assert.equal(contract.routed, false);
+    assert.ok(contract.description, name);
+    assert.deepEqual(contract.statuses, ["done", "skipped", "partial", "blocked"]);
+    assert.deepEqual([contract.maxFileBytes, contract.maxBytes], limits[name], name);
+    assert.match(body, /`media_generate_/, name);
+    const checked = checkChanges(
+      {
+        version: 1,
+        harness: "h",
+        exitCode: 0,
+        timedOut: false,
+        changes: [...kept[name], ...dropped].map((path) => ({
+          path,
+          status: "added",
+          type: "file",
+          size: 1,
+        })),
+      },
+      stagePolicy(task, name, GITHUB.workflows, contract.changes),
+    );
+    assert.deepEqual(checked.ok && checked.value.accepted.map((one) => one.path), kept[name]);
+    assert.deepEqual(checked.ok && checked.value.dropped.map((one) => one.path), dropped);
+  }
 });
 
 test("the preview stage changes only its task's folder, named after the plan", () => {

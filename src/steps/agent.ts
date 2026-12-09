@@ -38,7 +38,7 @@ import { type AgentAccess, agentAccess } from "../inference/access.ts";
 import { ENGINES } from "../inference/engines.ts";
 import { inferenceChoice } from "../inference/index.ts";
 import { usageReport } from "../inference/selfhosted.ts";
-import { commits, instructionsOf } from "../instructions.ts";
+import { commits, fileBytesLimit, instructionsOf } from "../instructions.ts";
 import {
   abortMerge,
   hasConflictMarker,
@@ -87,7 +87,12 @@ import type { Services } from "../services.ts";
 import { MERGE_STAGE } from "../stages.ts";
 import type { TaskContext } from "../tasks.ts";
 import { oneLine } from "../text.ts";
-import { type AgentTools, generatorBackends, startGeneratorTools } from "../tools/agent.ts";
+import {
+  type AgentTools,
+  generatorBackends,
+  mediaToolsProblem,
+  startGeneratorTools,
+} from "../tools/agent.ts";
 import { Watch } from "../watch.ts";
 import { GENERIC_TOOL } from "../webdocs.ts";
 import { readTask, resultDir, workdir } from "./common.ts";
@@ -151,6 +156,12 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   const harnessName = runtime.input("harness") || "opencode";
   const harness = harnesses[harnessName];
   if (!harness) throw new Error(`Unknown harness "${harnessName}".`);
+  // Only a routed stage's agent makes files: planning and routing commit none.
+  const toolSettings = task.action === "implement" ? (task.tools ?? []) : [];
+  const stage = task.action === "implement" ? (task.stage ?? "code") : undefined;
+  // A media stage without its tool fails before anything is installed, as it would later.
+  const noTools = mediaToolsProblem(stage, toolSettings);
+  if (noTools) throw new Error(noTools);
   const minutes = task.settings["agent-minutes"];
   const workspace = runtime.workspace();
 
@@ -267,19 +278,20 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   try {
     // The generators' tools of the stage (decision 8 of the plan for generators).
     tools = await startGeneratorTools({
-      backends: await generatorBackends({
-        // Only a routed stage's agent makes files: planning and routing commit none.
-        tools: task.action === "implement" ? (task.tools ?? []) : [],
-        access,
-        log: runtime,
-      }),
+      backends: await generatorBackends({ tools: toolSettings, access, log: runtime }),
       worktree,
       user: DEFAULT_AGENT,
       scratch: workdir(runtime),
       refused: refusedPath(task, conventions),
-      maxFileBytes: task.settings["max-file-bytes"],
+      maxFileBytes: fileBytesLimit(
+        instructionsOf(task.flow, task.stage ?? "code").contract,
+        task.settings,
+      ),
       log: runtime,
     });
+    // A media stage's agent would have nothing to work with: its run ends before it starts.
+    const missing = mediaToolsProblem(stage, toolSettings, tools?.kinds ?? []);
+    if (missing) throw new Error(missing);
     runtime.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
     const options: HarnessOptions = {
@@ -539,7 +551,14 @@ export function droppedChanges(
   const { contract } = instructionsOf(task.flow, stage);
   const checked = checkChanges(
     { version: 1, harness: "", exitCode: 0, timedOut: false, changes },
-    stagePolicy(task, stage, conventions.workflows, contract.changes, contract.maxBytes),
+    stagePolicy(
+      task,
+      stage,
+      conventions.workflows,
+      contract.changes,
+      contract.maxBytes,
+      contract.maxFileBytes,
+    ),
   );
   return checked.ok ? { dropped: checked.value.dropped } : { dropped: [], error: checked.error };
 }
