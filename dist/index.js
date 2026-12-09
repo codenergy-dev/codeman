@@ -25200,14 +25200,14 @@ var OpenRouterCatalog = class {
     if (response.status === 404) throw new Error(`OpenRouter has no model \`${id}\`.`);
     if (!response.ok) throw new Error(`OpenRouter's catalog answered ${response.status}.`);
     const body = await response.json().catch(() => void 0);
-    const strings = (value) => Array.isArray(value) ? value.filter((one) => typeof one === "string") : [];
+    const strings2 = (value) => Array.isArray(value) ? value.filter((one) => typeof one === "string") : [];
     const data = body?.data;
     if (!data || !Array.isArray(data.architecture?.output_modalities)) {
       throw new Error(`OpenRouter's record of \`${id}\` has no output modalities.`);
     }
     return {
-      outputModalities: strings(data.architecture?.output_modalities),
-      endpoints: strings(data.endpoints)
+      outputModalities: strings2(data.architecture?.output_modalities),
+      endpoints: strings2(data.endpoints)
     };
   }
 };
@@ -30268,8 +30268,8 @@ function displayName2(name2) {
 }
 
 // src/inference/index.ts
-function onPod(choice) {
-  return isPodProvider(choice.provider);
+function onPod(choice2) {
+  return isPodProvider(choice2.provider);
 }
 function inferenceChoice(settings, record, options = {}) {
   const budgeted = {
@@ -30326,8 +30326,8 @@ function podFitMargin(settings) {
 function isBatchId(text2) {
   return /^\d+-\d+-\d+$/.test(text2);
 }
-function choicePool(choice, owner) {
-  const pool2 = choice.pool ?? soloPool(owner);
+function choicePool(choice2, owner) {
+  const pool2 = choice2.pool ?? soloPool(owner);
   if (!pool2.members.includes(owner.toLowerCase())) {
     throw new Error(`The inference input names pool ${pool2.id}, without ${owner.toLowerCase()}.`);
   }
@@ -30337,61 +30337,61 @@ function parseInferenceChoice(text2) {
   if (text2.trim() === "") {
     return { provider: "openrouter", accounts: ["openrouter"], recorded: zero() };
   }
-  const choice = JSON.parse(text2);
+  const choice2 = JSON.parse(text2);
   const amount3 = (value) => typeof value === "number" && Number.isFinite(value);
-  const budgeted = isProviderName(choice.provider) && Array.isArray(choice.accounts) && choice.accounts.every((name2) => typeof name2 === "string" && name2 !== "") && amount3(choice.recorded?.spent) && (choice.profile === void 0 || typeof choice.profile === "string") && (choice.pool === void 0 || validPool(choice.pool)) && (choice.concurrency === void 0 || validConcurrency(choice.concurrency));
+  const budgeted = isProviderName(choice2.provider) && Array.isArray(choice2.accounts) && choice2.accounts.every((name2) => typeof name2 === "string" && name2 !== "") && amount3(choice2.recorded?.spent) && (choice2.profile === void 0 || typeof choice2.profile === "string") && (choice2.pool === void 0 || validPool(choice2.pool)) && (choice2.concurrency === void 0 || validConcurrency(choice2.concurrency));
   if (!budgeted) throw new Error("The inference input is not a valid choice.");
-  if (choice.provider === "openrouter") return choice;
-  const valid = typeof choice.model === "string" && ENGINES[choice.engine] !== void 0 && Array.isArray(choice.pods) && (onPod(choice) ? typeof choice.gpu === "string" : typeof choice.endpoint === "string");
+  if (choice2.provider === "openrouter") return choice2;
+  const valid = typeof choice2.model === "string" && ENGINES[choice2.engine] !== void 0 && Array.isArray(choice2.pods) && (onPod(choice2) ? typeof choice2.gpu === "string" : typeof choice2.endpoint === "string");
   if (!valid) throw new Error("The inference input is not a valid choice.");
-  if (onPod(choice)) {
+  if (onPod(choice2)) {
     for (const [block2, check2] of [
-      [choice.ollama, ollamaEnvironment],
-      [choice.vllm, vllmArguments]
+      [choice2.ollama, ollamaEnvironment],
+      [choice2.vllm, vllmArguments]
     ]) {
       if (block2 === void 0) continue;
       const value = block2;
-      const strings = typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every((text3) => typeof text3 === "string");
-      if (!strings) throw new Error("The inference input is not a valid choice.");
+      const strings2 = typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every((text3) => typeof text3 === "string");
+      if (!strings2) throw new Error("The inference input is not a valid choice.");
       check2(block2);
     }
   }
-  if (onPod(choice) && choice.batch !== void 0 && (typeof choice.batch !== "string" || !isBatchId(choice.batch))) {
+  if (onPod(choice2) && choice2.batch !== void 0 && (typeof choice2.batch !== "string" || !isBatchId(choice2.batch))) {
     throw new Error("The inference input is not a valid choice.");
   }
-  if (onPod(choice)) {
-    const { hosts, priority } = choice;
+  if (onPod(choice2)) {
+    const { hosts, priority } = choice2;
     const listed = hosts === void 0 || Array.isArray(hosts) && hosts.length > 0 && new Set(hosts).size === hosts.length && hosts.every((host) => typeof host === "string" && isHostKind(host));
-    const values = PROVIDERS[choice.provider].settings.priority?.values ?? [];
+    const values = PROVIDERS[choice2.provider].settings.priority?.values ?? [];
     if (!listed || priority !== void 0 && !values.includes(priority)) {
       throw new Error("The inference input is not a valid choice.");
     }
   }
-  if (onPod(choice) && choice.fitMargin !== void 0) {
-    const { fitMargin } = choice;
+  if (onPod(choice2) && choice2.fitMargin !== void 0) {
+    const { fitMargin } = choice2;
     const most = LIMIT_BOUNDS["fit-margin"]?.max ?? 0;
     if (!Number.isInteger(fitMargin) || fitMargin < 0 || fitMargin > most) {
       throw new Error("The inference input is not a valid choice.");
     }
   }
-  if (onPod(choice) && choice.warmPods !== void 0 && choice.warmPods !== "in-order") {
+  if (onPod(choice2) && choice2.warmPods !== void 0 && choice2.warmPods !== "in-order") {
     throw new Error("The inference input is not a valid choice.");
   }
-  if (onPod(choice) && choice.generators !== void 0) {
-    const generators = choice.generators;
+  if (onPod(choice2) && choice2.generators !== void 0) {
+    const generators = choice2.generators;
     const valid2 = Array.isArray(generators) && generators.length > 0 && generators.every((one) => {
       const { kind, model } = one ?? {};
       return typeof model === "string" && isModelName(model) && typeof kind === "string" && isKind(kind) && kind !== "text";
     });
     if (!valid2) throw new Error("The inference input is not a valid choice.");
   }
-  if (onPod(choice) && choice.parallel !== void 0) {
-    const { parallel } = choice;
+  if (onPod(choice2) && choice2.parallel !== void 0) {
+    const { parallel } = choice2;
     if (!Number.isInteger(parallel) || parallel < 1 || parallel > MAX_TASKS) {
       throw new Error("The inference input is not a valid choice.");
     }
   }
-  return choice;
+  return choice2;
 }
 function validConcurrency(value) {
   const cap = value;
@@ -30432,13 +30432,13 @@ function gpuAccount(runtime2, account) {
   return settings;
 }
 function inferenceProvider(runtime2, store) {
-  const choice = parseInferenceChoice(runtime2.input("inference"));
-  if (choice.provider === "openrouter") {
+  const choice2 = parseInferenceChoice(runtime2.input("inference"));
+  if (choice2.provider === "openrouter") {
     return openRouterProvider(runtime2, runtime2.input("management-key", { required: true }));
   }
-  return selfHosted(choice, runtime2.repository, {
-    account: gpuAccount(runtime2, accountOf(choice.provider)),
-    image: podImage(choice.engine, runtime2.input("pod-image")),
+  return selfHosted(choice2, runtime2.repository, {
+    account: gpuAccount(runtime2, accountOf(choice2.provider)),
+    image: podImage(choice2.engine, runtime2.input("pod-image")),
     usage: runtime2.input("gateway-usage"),
     store,
     fetch: E2E?.fetch,
@@ -30490,35 +30490,35 @@ function providerAccounts(runtime2) {
     }
   };
 }
-function selfHosted(choice, repository, inputs) {
-  const gpu = inputs.gpu ?? gpuProvider(accountOf(choice.provider), inputs.account);
-  const engine = ENGINES[choice.engine];
-  if (!engine) throw new Error(`Unknown engine "${choice.engine}".`);
-  const common = { model: choice.model, engine, pods: choice.pods };
-  if (onPod(choice)) {
+function selfHosted(choice2, repository, inputs) {
+  const gpu = inputs.gpu ?? gpuProvider(accountOf(choice2.provider), inputs.account);
+  const engine = ENGINES[choice2.engine];
+  if (!engine) throw new Error(`Unknown engine "${choice2.engine}".`);
+  const common = { model: choice2.model, engine, pods: choice2.pods };
+  if (onPod(choice2)) {
     const store = inputs.store();
     return new PodInference(
       {
         ...common,
-        gpuType: choice.gpu,
+        gpuType: choice2.gpu,
         image: inputs.image,
-        reuse: choice.podReuse,
-        ollama: ollamaEnvironment(choice.ollama),
-        ...choice.engine === "vllm" ? { vllm: checkedVllm(choice.vllm) } : {},
-        ...choice.hosts ? { hosts: choice.hosts } : {},
-        ...choice.priority ? { priority: choice.priority } : {},
-        ...choice.fitMargin !== void 0 ? { fitMargin: choice.fitMargin } : {},
-        parallel: choice.parallel,
-        batch: choice.batch,
-        ...choice.generators ? { generators: choice.generators } : {},
-        ...choice.concurrency ? { concurrency: { key: choice.concurrency.key, pods: choice.concurrency.instances } } : {}
+        reuse: choice2.podReuse,
+        ollama: ollamaEnvironment(choice2.ollama),
+        ...choice2.engine === "vllm" ? { vllm: checkedVllm(choice2.vllm) } : {},
+        ...choice2.hosts ? { hosts: choice2.hosts } : {},
+        ...choice2.priority ? { priority: choice2.priority } : {},
+        ...choice2.fitMargin !== void 0 ? { fitMargin: choice2.fitMargin } : {},
+        parallel: choice2.parallel,
+        batch: choice2.batch,
+        ...choice2.generators ? { generators: choice2.generators } : {},
+        ...choice2.concurrency ? { concurrency: { key: choice2.concurrency.key, pods: choice2.concurrency.instances } } : {}
       },
       {
         repository,
         gpu,
         account: inputs.account,
         store,
-        pool: choicePool(choice, repository.owner),
+        pool: choicePool(choice2, repository.owner),
         ...inputs.fetch ? { fetch: inputs.fetch } : {},
         ...inputs.hub ? { hub: inputs.hub } : {},
         ...inputs.ollamaModels ? { ollamaModels: inputs.ollamaModels } : {},
@@ -30534,7 +30534,7 @@ function selfHosted(choice, repository, inputs) {
   return new ServerlessInference(
     {
       ...common,
-      endpoint: choice.endpoint,
+      endpoint: choice2.endpoint,
       engineProblems: vllmProblems,
       contextLength: vllmContextLength
     },
@@ -37694,7 +37694,7 @@ var openCode = {
     model,
     apiKey,
     provider,
-    prompt: prompt2,
+    prompt: prompt3,
     instructions,
     resume,
     mcp,
@@ -37717,7 +37717,7 @@ var openCode = {
         "--model",
         `${provider ? SELF_HOSTED_PROVIDER : "openrouter"}/${model}`,
         ...resume ? ["--continue"] : [],
-        prompt2
+        prompt3
       ],
       // Secrets only in the environment: any user can list arguments.
       env: {
@@ -41270,6 +41270,9 @@ function listFormats(formats) {
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} or ${names.at(-1)}` : names[0] ?? "";
 }
 
+// src/tools/openrouter.ts
+import { setTimeout as sleep8 } from "node:timers/promises";
+
 // src/tools/pod.ts
 import { createHash as createHash10 } from "node:crypto";
 import { setTimeout as sleep7 } from "node:timers/promises";
@@ -41628,6 +41631,492 @@ function gatewayOf(baseUrl2) {
   return baseUrl2.replace(/\/+$/, "").replace(/\/v1$/, "");
 }
 
+// src/tools/openrouter.ts
+var OPENROUTER_ORIGIN = "https://openrouter.ai";
+var FIRST_POLL_MS2 = 1e4;
+var MOST_POLL_MS2 = 3e4;
+var POLL_FAILURES2 = 5;
+var REQUEST_MS2 = 9e4;
+var DOWNLOAD_MS2 = 10 * 6e4;
+var MAX_REDIRECTS2 = 3;
+var MINUTE2 = 6e4;
+var MAX_VIDEO_SECONDS = 20;
+var MAX_VIDEO_LINES = 1080;
+var MAX_IMAGE_TIER = 2;
+var APIS = {
+  image: { catalog: "/api/v1/images/models", submit: "/api/v1/images/jobs" },
+  video: { catalog: "/api/v1/videos/models", submit: "/api/v1/videos" },
+  speech: { catalog: "/api/v1/audio/speech/models", submit: "/api/v1/audio/speech/jobs" }
+};
+function onOrigin(url) {
+  const parsed = URL.parse(url);
+  const host = new URL(OPENROUTER_ORIGIN).hostname;
+  return parsed !== null && parsed.protocol === "https:" && parsed.port === "" && parsed.username === "" && parsed.password === "" && (parsed.hostname === host || parsed.hostname.endsWith(`.${host}`));
+}
+function enumOf(descriptor) {
+  const values = descriptor?.values;
+  return Array.isArray(values) ? values.filter((value) => typeof value === "string" || typeof value === "number") : void 0;
+}
+function rangeOf(descriptor) {
+  if (typeof descriptor !== "object" || descriptor === null) return void 0;
+  const { min, max } = descriptor;
+  return {
+    ...typeof min === "number" ? { min } : {},
+    ...typeof max === "number" ? { max } : {}
+  };
+}
+function strings(values) {
+  return (values ?? []).filter((value) => typeof value === "string");
+}
+function linesOf(resolution) {
+  const p = /^(\d+)p$/i.exec(resolution);
+  if (p) return Number(p[1]);
+  const k = /^(\d+(?:\.\d+)?)K$/i.exec(resolution);
+  return k ? Math.round(Number(k[1]) * 1080) : void 0;
+}
+function tierOf(resolution) {
+  const k = /^(\d+(?:\.\d+)?)K$/i.exec(resolution);
+  return k ? Number(k[1]) : void 0;
+}
+var seed2 = {
+  type: "integer",
+  minimum: 0,
+  maximum: 2 ** 31 - 1,
+  description: "Fixes the result, where the model supports it."
+};
+var prompt2 = (what) => ({ type: "string", maxLength: 4e3, description: what });
+var choice = (values, what) => ({
+  type: "string",
+  enum: [...values],
+  description: what
+});
+var sourceImage = (what) => ({
+  type: "string",
+  description: `${what}: a path in your work tree, relative to the repository's root, of a PNG, JPEG or WebP image of at most 16 MiB.`
+});
+function imageTools(entry2) {
+  const params = entry2.supported_parameters ?? {};
+  const references = rangeOf(params.input_references);
+  const formats = strings(enumOf(params.output_format));
+  const known = ["webp", "png", "jpeg"];
+  const asked = params.output_format ? known.filter((name2) => formats.includes(name2)) : known;
+  if (asked.length === 0) {
+    return {
+      tools: [],
+      why: `it returns only ${formats.join(", ") || "formats"} Codeman does not write`,
+      body: () => ({})
+    };
+  }
+  const ratios = strings(enumOf(params.aspect_ratio));
+  const tiers = strings(enumOf(params.resolution)).filter(
+    (tier) => (tierOf(tier) ?? Number.POSITIVE_INFINITY) <= MAX_IMAGE_TIER
+  );
+  const common = {
+    ...ratios.length > 0 ? { aspect_ratio: choice(ratios, "The image's aspect ratio.") } : {},
+    ...tiers.length > 0 ? { resolution: choice(tiers, "The image's size tier.") } : {},
+    ...params.seed ? { seed: seed2 } : {}
+  };
+  const tools = [];
+  if ((references?.min ?? 0) === 0) {
+    tools.push({
+      name: "generate_image",
+      description: `Generates an image from a text prompt with the stage's image model on OpenRouter, and writes it as ${asked.map((name2) => FORMATS[name2].extension).join(", ")}, as the path's extension asks.`,
+      properties: {
+        prompt: prompt2("What the image shows, in detail: subject, style, light, framing."),
+        ...common
+      },
+      required: ["prompt"],
+      images: [],
+      formats: asked,
+      waitMs: 20 * MINUTE2
+    });
+  }
+  if ((references?.max ?? 0) >= 1) {
+    tools.push({
+      name: "edit_image",
+      description: "Edits an image of your work tree as a text prompt says, with the stage's image model on OpenRouter.",
+      properties: {
+        source: sourceImage("The image to edit"),
+        prompt: prompt2("What to change, and what to keep."),
+        ...common
+      },
+      required: ["source", "prompt"],
+      images: ["source"],
+      formats: asked,
+      waitMs: 20 * MINUTE2
+    });
+  }
+  return {
+    tools,
+    ...tools.length === 0 ? { why: "it takes neither a prompt alone nor a source image" } : {},
+    body: ({ params: agent2, images, format }) => ({
+      ...agent2,
+      ...params.output_format ? { output_format: asked.includes(format) ? format : asked[0] } : {},
+      ...images.source ? { input_references: [imageReference(images.source)] } : {}
+    })
+  };
+}
+function videoTools(entry2) {
+  const tasks = strings(entry2.supported_tasks);
+  if (Array.isArray(entry2.supported_tasks) && !tasks.includes("generate")) {
+    return { tools: [], why: "it does not generate videos", body: () => ({}) };
+  }
+  const durations = Array.isArray(entry2.supported_durations) ? entry2.supported_durations.filter(
+    (value) => typeof value === "number" && value <= MAX_VIDEO_SECONDS
+  ) : void 0;
+  const resolutions = Array.isArray(entry2.supported_resolutions) ? strings(entry2.supported_resolutions).filter(
+    (one) => (linesOf(one) ?? Number.POSITIVE_INFINITY) <= MAX_VIDEO_LINES
+  ) : void 0;
+  if (durations?.length === 0 || resolutions?.length === 0) {
+    return {
+      tools: [],
+      why: `it makes no video within ${MAX_VIDEO_SECONDS} seconds and ${MAX_VIDEO_LINES}p`,
+      body: () => ({})
+    };
+  }
+  const ratios = Array.isArray(entry2.supported_aspect_ratios) ? strings(entry2.supported_aspect_ratios) : [];
+  const frames = Array.isArray(entry2.supported_frame_images) ? strings(entry2.supported_frame_images) : [];
+  const needsImage = strings(entry2.required_input_modalities).includes(
+    "image"
+  );
+  const firstFrame = frames.includes("first_frame");
+  if (needsImage && !firstFrame) {
+    return {
+      tools: [],
+      why: "it needs an image it does not take as a first frame",
+      body: () => ({})
+    };
+  }
+  const shortest = durations ? Math.min(...durations) : void 0;
+  const lowest = resolutions ? resolutions.find((one) => one === "720p") ?? [...resolutions].sort((a, b) => (linesOf(a) ?? 0) - (linesOf(b) ?? 0))[0] : void 0;
+  const tool = {
+    name: "generate_video",
+    description: "Generates a short video from a text prompt, and optionally from its first frame, with the stage's video model on OpenRouter, and writes it as MP4. It can take many minutes, and costs by the second.",
+    properties: {
+      prompt: prompt2("What happens in the video, in detail: subject, motion, camera, style."),
+      ...firstFrame ? { image: sourceImage(needsImage ? "The first frame" : "The first frame, optional") } : {},
+      ...durations ? {
+        duration: {
+          type: "integer",
+          enum: durations,
+          description: `Its length, in seconds. ${shortest} by default.`
+        }
+      } : {},
+      ...resolutions ? { resolution: choice(resolutions, `Its resolution. ${lowest} by default.`) } : {},
+      ...ratios.length > 0 ? { aspect_ratio: choice(ratios, "Its aspect ratio.") } : {},
+      ...entry2.seed === true ? { seed: seed2 } : {}
+    },
+    required: ["prompt", ...needsImage ? ["image"] : []],
+    images: firstFrame ? ["image"] : [],
+    formats: ["mp4"],
+    waitMs: 30 * MINUTE2
+  };
+  return {
+    tools: [tool],
+    body: ({ params: agent2, images }) => ({
+      ...shortest !== void 0 ? { duration: shortest } : {},
+      ...lowest !== void 0 ? { resolution: lowest } : {},
+      ...agent2,
+      ...images.image ? { frame_images: [{ ...imageReference(images.image), frame_type: "first_frame" }] } : {}
+    })
+  };
+}
+function speechTools(entry2) {
+  const output = (Array.isArray(entry2.output_modalities) ? entry2.output_modalities : []).find((one) => one.type === "speech");
+  const params = output?.supported_parameters ?? {};
+  const formats = strings(enumOf(params.response_format));
+  const asked = ["mp3", "wav"].filter((name2) => formats.includes(name2));
+  if (asked.length === 0) {
+    return { tools: [], why: "it returns neither MP3 nor WAV", body: () => ({}) };
+  }
+  const voices = strings(enumOf(params.voice));
+  const speed = rangeOf(params.speed);
+  const tool = {
+    name: "generate_speech",
+    description: `Speaks a text with the stage's speech model on OpenRouter, and writes it as ${asked.map((name2) => FORMATS[name2].extension).join(" or ")}, as the path's extension asks.`,
+    properties: {
+      text: prompt2("What to say, as it should be spoken."),
+      ...params.voice ? voices.length > 0 ? { voice: choice(voices, "The voice.") } : { voice: { type: "string", maxLength: 100, description: "The voice's name." } } : {},
+      ...params.instructions ? {
+        instructions: {
+          type: "string",
+          maxLength: 1e3,
+          description: "How to speak: tone, pace, emotion."
+        }
+      } : {},
+      ...speed ? {
+        speed: {
+          type: "number",
+          ...speed.min !== void 0 ? { minimum: speed.min } : {},
+          ...speed.max !== void 0 ? { maximum: speed.max } : {},
+          description: "How fast to speak; 1 is normal."
+        }
+      } : {}
+    },
+    required: ["text"],
+    images: [],
+    formats: [...asked],
+    waitMs: 20 * MINUTE2
+  };
+  return {
+    tools: [tool],
+    body: ({ params: agent2, format }) => {
+      const { text: text2, ...rest } = agent2;
+      return {
+        input: text2,
+        ...rest,
+        response_format: asked.includes(format) ? format : asked[0]
+      };
+    }
+  };
+}
+function imageReference(bytes) {
+  const format = sniff(bytes) ?? "png";
+  return {
+    type: "image_url",
+    image_url: { url: `data:${FORMATS[format].mediaType};base64,${bytes.toString("base64")}` }
+  };
+}
+async function openRouterBackend(access2, kind, model, log) {
+  if (kind !== "image" && kind !== "video" && kind !== "speech") {
+    log.warning(`OpenRouter has no ${kind} generator Codeman uses: \`${model}\` serves no tool.`);
+    return void 0;
+  }
+  const entry2 = await catalogEntry(access2, kind, model);
+  if (typeof entry2 === "string") {
+    log.warning(`\`${model}\` serves no ${kind} tool: ${entry2}.`);
+    return void 0;
+  }
+  const built = kind === "image" ? imageTools(entry2) : kind === "video" ? videoTools(entry2) : speechTools(entry2);
+  if (built.tools.length === 0) {
+    log.warning(`\`${model}\` serves no ${kind} tool: ${built.why ?? "none fits"}.`);
+    return void 0;
+  }
+  return {
+    kind,
+    model,
+    where: "OpenRouter",
+    tools: built.tools,
+    generate: (generation) => new OpenRouterJob(access2, kind).run({ model, ...built.body(generation) }, generation)
+  };
+}
+async function catalogEntry(access2, kind, model) {
+  let value;
+  try {
+    const response = await access2.fetch(`${OPENROUTER_ORIGIN}${APIS[kind].catalog}`, {
+      redirect: "error",
+      signal: AbortSignal.timeout(REQUEST_MS2)
+    });
+    if (!response.ok) return `OpenRouter's ${kind} catalog answered ${response.status}`;
+    value = await response.json();
+  } catch (error4) {
+    return `OpenRouter's ${kind} catalog could not be read (${providerText(error4 instanceof Error ? error4.message : String(error4))})`;
+  }
+  const data = value?.data;
+  const entry2 = Array.isArray(data) ? data.find(
+    (one) => typeof one === "object" && one !== null && (one.id === model || one.canonical_slug === model)
+  ) : void 0;
+  return entry2 ? entry2 : `OpenRouter's ${kind} catalog does not list it`;
+}
+var OpenRouterJob = class {
+  #access;
+  #kind;
+  #now;
+  constructor(access2, kind) {
+    this.#access = access2;
+    this.#kind = kind;
+    this.#now = access2.now ?? Date.now;
+  }
+  async run(body, generation) {
+    const job = await this.#submit(body, generation.signal);
+    const done = await this.#poll(job, generation);
+    const bytes = await this.#download(job.id, done, generation.signal);
+    const cost = done.usage?.cost;
+    return { bytes, metadata: typeof cost === "number" ? { cost_usd: cost } : {} };
+  }
+  /** Submits the job, once: a `5xx` may have started it, and it may bill. */
+  async #submit(body, signal) {
+    const submit = APIS[this.#kind].submit;
+    let response;
+    try {
+      response = await this.#keyed(`${OPENROUTER_ORIGIN}${submit}`, signal, {
+        method: "POST",
+        body: JSON.stringify(body)
+      });
+    } catch (error4) {
+      if (error4 instanceof GenerationError) throw error4;
+      if (signal.aborted) throw new GenerationError("The agent's run ended.");
+      throw new GenerationError(
+        "OpenRouter did not answer the submission. The job may have started, and may be billed, so Codeman does not submit it again."
+      );
+    }
+    const value = await jsonOf(response);
+    if (response.status >= 500) {
+      throw new GenerationError(
+        `OpenRouter answered ${response.status} to the submission. The job may have started, and may be billed, so Codeman does not submit it again.`
+      );
+    }
+    if (!response.ok) throw refusal2(response.status, value, "refused the job");
+    const answer3 = value;
+    const id = answer3.id;
+    if (typeof id !== "string" || !/^[\w.:-]{1,200}$/.test(id)) {
+      throw new GenerationError("OpenRouter answered a job without an ID.");
+    }
+    const poll = typeof answer3.polling_url === "string" ? answer3.polling_url : `${OPENROUTER_ORIGIN}${submit}/${encodeURIComponent(id)}`;
+    if (!onOrigin(poll)) {
+      throw new GenerationError(
+        "OpenRouter's polling URL is not on its origin, so Codeman sent no key there, and cannot follow the job."
+      );
+    }
+    return { id, poll };
+  }
+  async #poll(job, generation) {
+    const deadline = this.#now() + generation.waitMs;
+    const wait = this.#access.wait ?? ((ms, signal) => sleep8(ms, void 0, { signal }));
+    let pause4 = FIRST_POLL_MS2;
+    let failures = 0;
+    for (; ; ) {
+      const left = deadline - this.#now();
+      if (left <= 0) {
+        throw new GenerationError(
+          `The job did not finish within ${Math.round(generation.waitMs / MINUTE2)} minutes. OpenRouter may still finish it, and bill it; ask for less next time.`
+        );
+      }
+      await wait(Math.min(pause4, left), generation.signal).catch(() => void 0);
+      if (generation.signal.aborted) throw new GenerationError("The agent's run ended.");
+      pause4 = Math.min(MOST_POLL_MS2, Math.round(pause4 * 1.5));
+      let response;
+      try {
+        response = await this.#keyed(job.poll, generation.signal);
+      } catch (error4) {
+        if (error4 instanceof GenerationError) throw error4;
+        if (generation.signal.aborted) throw new GenerationError("The agent's run ended.");
+        if (++failures >= POLL_FAILURES2) {
+          throw new GenerationError(`OpenRouter did not answer ${POLL_FAILURES2} polls in a row.`);
+        }
+        continue;
+      }
+      const value = await jsonOf(response);
+      if (response.status === 429) {
+        pause4 = MOST_POLL_MS2;
+        continue;
+      }
+      if (response.status >= 500 || response.status === 404) {
+        if (++failures >= POLL_FAILURES2) throw refusal2(response.status, value, "answered the poll");
+        continue;
+      }
+      if (!response.ok) throw refusal2(response.status, value, "answered the poll");
+      failures = 0;
+      const answer3 = value;
+      switch (answer3.status) {
+        case "completed":
+          return answer3;
+        case "failed":
+        case "cancelled":
+        case "expired": {
+          const reason = typeof answer3.error === "string" ? `: ${providerText(answer3.error)}` : typeof answer3.error?.message === "string" ? `: ${providerText(answer3.error.message)}` : ".";
+          throw new GenerationError(`The job ${answer3.status} on OpenRouter${reason}`);
+        }
+        default:
+          continue;
+      }
+    }
+  }
+  /** The result: a video from its unsigned URL, with the key; an image or speech from its signed one. */
+  async #download(id, answer3, signal) {
+    const timed = AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_MS2)]);
+    let response;
+    try {
+      if (this.#kind === "video") {
+        const unsigned = Array.isArray(answer3.unsigned_urls) ? answer3.unsigned_urls[0] : void 0;
+        const url = typeof unsigned === "string" ? unsigned : `${OPENROUTER_ORIGIN}/api/v1/videos/${encodeURIComponent(id)}/content`;
+        if (!onOrigin(url)) {
+          throw new GenerationError(
+            "OpenRouter's download URL is not on its origin, so Codeman sent no key there."
+          );
+        }
+        response = await this.#keyed(url, timed);
+      } else {
+        const signed = this.#kind === "image" && Array.isArray(answer3.urls) ? answer3.urls[0] : answer3.url;
+        if (typeof signed !== "string" || URL.parse(signed)?.protocol !== "https:") {
+          throw new GenerationError("OpenRouter's job completed without a result to download.");
+        }
+        response = await this.#access.fetch(signed, { signal: timed });
+      }
+    } catch (error4) {
+      if (error4 instanceof GenerationError) throw error4;
+      if (signal.aborted) throw new GenerationError("The agent's run ended.");
+      throw new GenerationError("Downloading the result from OpenRouter failed.");
+    }
+    if (response.status !== 200) {
+      await response.body?.cancel().catch(() => void 0);
+      throw new GenerationError(
+        `Downloading the result from OpenRouter failed with ${response.status}.`
+      );
+    }
+    const bytes = await readCapped(response, MAX_GENERATED_BYTES).catch(() => void 0);
+    if (!bytes) {
+      throw new GenerationError(
+        `The result could not be downloaded whole, within ${MAX_GENERATED_BYTES} bytes.`
+      );
+    }
+    return bytes;
+  }
+  /**
+   * A request with the key, only to OpenRouter's origin: each redirect is checked, and one off the
+   * origin is followed without the key.
+   */
+  async #keyed(url, signal, init = {}) {
+    let target = url;
+    for (let hop = 0; ; hop++) {
+      const keyed = onOrigin(target);
+      if (hop === 0 && !keyed) {
+        throw new GenerationError("A URL off OpenRouter's origin: Codeman sent no key there.");
+      }
+      const response = await this.#access.fetch(target, {
+        ...init,
+        headers: {
+          ...keyed ? { Authorization: `Bearer ${this.#access.key}` } : {},
+          ...init.body !== void 0 ? { "Content-Type": "application/json" } : {}
+        },
+        redirect: "manual",
+        signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_MS2)])
+      });
+      const location = response.headers.get("location");
+      if (response.status < 300 || response.status >= 400 || !location) return response;
+      await response.body?.cancel().catch(() => void 0);
+      if (hop >= MAX_REDIRECTS2) throw new GenerationError("OpenRouter redirected too many times.");
+      target = new URL(location, target).href;
+      if (!onOrigin(target)) {
+        if (init.method && init.method !== "GET") {
+          throw new GenerationError("OpenRouter redirected a submission off its origin.");
+        }
+        return this.#access.fetch(target, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_MS2)])
+        });
+      }
+    }
+  }
+};
+async function jsonOf(response) {
+  try {
+    return JSON.parse(await response.text());
+  } catch {
+    return void 0;
+  }
+}
+function refusal2(status2, value, what) {
+  const error4 = value?.error;
+  if ((status2 === 402 || status2 === 403) && error4?.metadata?.limit_source === "openrouter_key_limit") {
+    return new GenerationError(BUDGET_SPENT, true);
+  }
+  if (status2 === 401) {
+    return new GenerationError("The run's task key no longer works on OpenRouter: the run ended.");
+  }
+  const said = typeof error4?.message === "string" ? `: ${providerText(error4.message)}` : ".";
+  return new GenerationError(`OpenRouter ${what} with ${status2}${said}`);
+}
+
 // src/tools/agent.ts
 var TOOL_PATHS = {
   /** Each agent's socket, which only its user may use; hidden in every jail. */
@@ -41637,7 +42126,7 @@ var TOOL_PATHS = {
 };
 var MEDIA_SOCKET = `${TOOL_PATHS.jail}/media.sock`;
 var CALL_MARGIN_MS = 6e4;
-function generatorBackends(inputs) {
+async function generatorBackends(inputs) {
   const fetchFn = inputs.fetch ?? E2E?.fetch ?? fetch;
   const backends = [];
   for (const tool of inputs.tools) {
@@ -41660,6 +42149,16 @@ function generatorBackends(inputs) {
           settings.model
         )
       );
+      continue;
+    }
+    if (settings.provider === "openrouter" && !inputs.access.baseUrl) {
+      const backend = await openRouterBackend(
+        { key: inputs.access.apiKey, fetch: fetchFn },
+        kind,
+        settings.model,
+        inputs.log
+      );
+      if (backend) backends.push(backend);
       continue;
     }
     inputs.log.warning(
@@ -41757,10 +42256,10 @@ async function superviseAgent(s) {
     reason = "budget";
     spent = first.spent.spent / first.spent.limit;
   } else {
-    const prompt2 = first ? `${HARNESS_PROMPT}
+    const prompt3 = first ? `${HARNESS_PROMPT}
 
 ${noticed(s, first)}` : HARNESS_PROMPT;
-    const main = await watched(s, prompt2, false, left);
+    const main = await watched(s, prompt3, false, left);
     started = true;
     run3 = main.run;
     reserved = main.reserved;
@@ -41776,9 +42275,9 @@ ${noticed(s, first)}` : HARNESS_PROMPT;
       s.log.warning("The run's budget is spent: its provider refuses its requests. No fix pass.");
     } else if (!reserved) {
       for (let pass = 0; left() >= FIX_MS; pass++) {
-        const prompt2 = await s.fixPrompt(pass);
-        if (!prompt2) break;
-        const fix = await watched(s, prompt2, true, left);
+        const prompt3 = await s.fixPrompt(pass);
+        if (!prompt3) break;
+        const fix = await watched(s, prompt3, true, left);
         if (fix.wrapUp) {
           reason = "budget";
           spent = fix.wrapUp.spent.spent / fix.wrapUp.spent.limit;
@@ -41820,8 +42319,8 @@ ${noticed(s, first)}` : HARNESS_PROMPT;
   }
   return { run: run3, wrappedUp, ...budget ? { budget } : {} };
 }
-async function watched(s, prompt2, resume, left) {
-  let next = { prompt: prompt2, resume };
+async function watched(s, prompt3, resume, left) {
+  let next = { prompt: prompt3, resume };
   for (; ; ) {
     const interrupt = new AbortController();
     let alarm;
@@ -41963,11 +42462,11 @@ async function agentJob(services, reached) {
     ...merge4 ? [mergeSection(merge4)] : [],
     ...before.length > 0 ? [beforeHooksSection(before)] : []
   ];
-  const prompt2 = sections.length > 0 ? `${framed}
+  const prompt3 = sections.length > 0 ? `${framed}
 
 ${sections.join("\n\n")}
 ` : framed;
-  writeAsAgent(`${worktree}/${TASK_FILE}`, prompt2);
+  writeAsAgent(`${worktree}/${TASK_FILE}`, prompt3);
   if (task.action === "implement" && task.stage === "web") {
     writeAsAgent(`${worktree}/${WEB_TOOL_PATH}`, readFileSync8(GENERIC_TOOL, "utf8"));
   }
@@ -41985,7 +42484,7 @@ ${sections.join("\n\n")}
   let tools;
   try {
     tools = await startGeneratorTools({
-      backends: generatorBackends({
+      backends: await generatorBackends({
         // Only a routed stage's agent makes files: planning and routing commit none.
         tools: task.action === "implement" ? task.tools ?? [] : [],
         access: access2,
@@ -42020,8 +42519,8 @@ ${sections.join("\n\n")}
       log: (message) => runtime2.info(oneLine(message))
     });
     const supervised = await superviseAgent({
-      run: (prompt3, resume, timeoutMs, interrupt) => runAsAgent(
-        harness.command({ ...options, prompt: prompt3, resume }),
+      run: (prompt4, resume, timeoutMs, interrupt) => runAsAgent(
+        harness.command({ ...options, prompt: prompt4, resume }),
         worktree,
         timeoutMs,
         runtime2,
@@ -42236,18 +42735,18 @@ function wrapUpMinutesOf(task) {
   return task.settings["wrap-up-minutes"];
 }
 async function modelAccess(runtime2, task, credential) {
-  const choice = inferenceChoice(task.settings, task.record);
+  const choice2 = inferenceChoice(task.settings, task.record);
   const serverlessKey = runtime2.input("serverless-key");
   if (serverlessKey) runtime2.mask(serverlessKey);
   const contextLength = Number(runtime2.input("context-length"));
   return agentAccess({
-    provider: choice.provider,
+    provider: choice2.provider,
     credential,
     baseUrl: runtime2.input("base-url") || void 0,
     contextLength: Number.isInteger(contextLength) && contextLength > 0 ? contextLength : void 0,
     handle: runtime2.input("handle"),
     serverlessKey: serverlessKey || void 0,
-    engine: choice.provider === "openrouter" ? void 0 : ENGINES[choice.engine],
+    engine: choice2.provider === "openrouter" ? void 0 : ENGINES[choice2.engine],
     log: (message) => runtime2.info(oneLine(message))
   });
 }
@@ -43430,10 +43929,10 @@ function chooseTasks(candidates, count3) {
   const chosen = [];
   let left = [...candidates];
   while (chosen.length < count3) {
-    const choice = chooseTask(left);
-    if (!choice) break;
-    chosen.push(choice);
-    left = left.filter((candidate) => candidate.number !== choice.number);
+    const choice2 = chooseTask(left);
+    if (!choice2) break;
+    chosen.push(choice2);
+    left = left.filter((candidate) => candidate.number !== choice2.number);
   }
   return chosen;
 }
@@ -43676,8 +44175,8 @@ function servicesFor(services, runtime2) {
 async function openKey(services) {
   const { runtime: runtime2 } = services;
   const run3 = ledgerRun(runtime2);
-  const choice = parseInferenceChoice(runtime2.input("inference"));
-  const ledger = services.ledger("open-key", choicePool(choice, runtime2.repository.owner));
+  const choice2 = parseInferenceChoice(runtime2.input("inference"));
+  const ledger = services.ledger("open-key", choicePool(choice2, runtime2.repository.owner));
   await ledger.check(runtime2);
   const outcome = await open(services, ledger, run3);
   if (outcome.status === "opened") ledger.open(run3, outcome.limit, outcome.pods);
@@ -43691,8 +44190,8 @@ async function open(services, ledger, run3) {
   const taskBudget = positiveNumber(runtime2, "task-budget");
   const monthlyBudget = positiveNumber(runtime2, "monthly-budget");
   const organizationBudget = runtime2.input("organization-monthly-budget") === "" ? void 0 : positiveNumber(runtime2, "organization-monthly-budget");
-  const choice = parseInferenceChoice(runtime2.input("inference"));
-  if (choice.profile) runtime2.info(`The run uses the profile \`${choice.profile}\`.`);
+  const choice2 = parseInferenceChoice(runtime2.input("inference"));
+  if (choice2.profile) runtime2.info(`The run uses the profile \`${choice2.profile}\`.`);
   const refuse = (status2, reason, pods) => {
     runtime2.output("status", status2);
     runtime2.output("reason", reason);
@@ -43700,10 +44199,10 @@ async function open(services, ledger, run3) {
   };
   const accounts = services.accounts();
   const now = /* @__PURE__ */ new Date();
-  const needed = /* @__PURE__ */ new Set([accountOf(choice.provider)]);
+  const needed = /* @__PURE__ */ new Set([accountOf(choice2.provider)]);
   if (organizationBudget !== void 0) {
     const used = (await ledger.monthRuns(runtime2)).map((other) => other.account);
-    for (const name2 of [...choice.accounts, ...used]) if (isHourlyAccount(name2)) needed.add(name2);
+    for (const name2 of [...choice2.accounts, ...used]) if (isHourlyAccount(name2)) needed.add(name2);
   }
   const missing = [...needed].flatMap((name2) => accounts.missing(name2) ?? []);
   if (missing.length > 0) {
@@ -43723,8 +44222,8 @@ async function open(services, ledger, run3) {
   const costs = await openRouterCosts(services, runs);
   if (costs) await ledger.refresh(runs, { costs }, runtime2);
   const lastsMs = reservationMs(positiveNumber(runtime2, "agent-job-minutes"));
-  const cap = choice.concurrency;
-  const runsCap = cap && !onPod(choice) ? { key: cap.key, runs: cap.instances * cap.tasks } : void 0;
+  const cap = choice2.concurrency;
+  const runsCap = cap && !onPod(choice2) ? { key: cap.key, runs: cap.instances * cap.tasks } : void 0;
   const reservation = await ledger.reserve(
     run3,
     {
@@ -43732,7 +44231,7 @@ async function open(services, ledger, run3) {
       taskBudget,
       monthlyBudget,
       organizationBudget,
-      recorded: choice.recorded.spent,
+      recorded: choice2.recorded.spent,
       billed,
       concurrency: runsCap,
       // A team's agent: its part of what remains (docs/tasks/teams.md).
@@ -43774,7 +44273,7 @@ async function open(services, ledger, run3) {
       `The organization's monthly budget is reached: ${usd(reservation.organization ?? 0)} used of ${usd(organizationBudget ?? 0)}, and this run may use up to ${usd(limit)}.`
     );
   }
-  const profile2 = choice.profile ? `profile \`${choice.profile}\`` : "the top-level settings";
+  const profile2 = choice2.profile ? `profile \`${choice2.profile}\`` : "the top-level settings";
   if (reservation.outcome === "concurrency-reached" && runsCap) {
     return refuse(
       "concurrency-reached",
@@ -43868,13 +44367,13 @@ async function closeKey(services) {
   if (usage.pod) runtime2.output("pod", usage.pod);
   if (usage.podShared) runtime2.output("pod-shared", "true");
   if (usage.keptPod) runtime2.output("kept-pod", usage.keptPod);
-  const choice = parseInferenceChoice(runtime2.input("inference"));
-  const ledger = services.ledger("close-key", choicePool(choice, runtime2.repository.owner));
+  const choice2 = parseInferenceChoice(runtime2.input("inference"));
+  const ledger = services.ledger("close-key", choicePool(choice2, runtime2.repository.owner));
   const run3 = ledgerRun(runtime2);
   ledger.close(run3, usage, runtime2.input("agent-job-result"));
   await ledger.flush(runtime2);
   const before = await ledger.taskRuns(run3, runtime2);
-  const costs = accountOf(choice.provider) === "openrouter" ? usage.taskCosts : await openRouterCosts(services, before);
+  const costs = accountOf(choice2.provider) === "openrouter" ? usage.taskCosts : await openRouterCosts(services, before);
   const runs = await ledger.refresh(before, { costs, pods: usage.podCosts }, runtime2);
   const total = taskTotal(runs);
   runtime2.output("task-total", total.toFixed(4));
@@ -43974,8 +44473,8 @@ async function release(services) {
 }
 async function releaseKeptPod(services) {
   const { runtime: runtime2 } = services;
-  const choice = parseInferenceChoice(runtime2.input("inference"));
-  if (!onPod(choice)) {
+  const choice2 = parseInferenceChoice(runtime2.input("inference"));
+  if (!onPod(choice2)) {
     runtime2.info("No pod to release: the run had none.");
     return false;
   }
@@ -43987,11 +44486,11 @@ async function releaseKeptPod(services) {
     runtime2.info("No pod to release: the task goes on to another run, which the pod is kept for.");
     return false;
   }
-  const account = gpuAccount(runtime2, accountOf(choice.provider));
-  const gpu = gpuProvider(accountOf(choice.provider), account);
+  const account = gpuAccount(runtime2, accountOf(choice2.provider));
+  const gpu = gpuProvider(accountOf(choice2.provider), account);
   if (!gpu.pods) throw new Error(`${gpu.name} has no pods.`);
   const handle = runtime2.input("handle", { required: true });
-  const pool2 = choicePool(choice, runtime2.repository.owner);
+  const pool2 = choicePool(choice2, runtime2.repository.owner);
   const store = services.store();
   const registry = new PodRegistry(store, pool2.id);
   const released2 = await releasePod(gpu.pods, registry, handle, runtime2, {
@@ -43999,8 +44498,8 @@ async function releaseKeptPod(services) {
     gateway: { accountKey: account.key },
     takers: (pod) => podTakers(store, registry, {
       pool: pool2,
-      key: pod.key ?? choice.concurrency?.key,
-      warmFirst: choice.warmPods !== "in-order"
+      key: pod.key ?? choice2.concurrency?.key,
+      warmFirst: choice2.warmPods !== "in-order"
     })
   });
   const ledger = services.ledger("release-pod", pool2);
@@ -44269,9 +44768,9 @@ async function selectTasks(services, written) {
       marker ? body.replace(statusMarker(body) ?? "", marker) : body
     );
   };
-  const describe = async (choice) => {
-    const task = tasks.find((candidate) => candidate.number === choice.number);
-    if (!task) throw new Error(`Task #${choice.number} disappeared.`);
+  const describe = async (choice2) => {
+    const task = tasks.find((candidate) => candidate.number === choice2.number);
+    if (!task) throw new Error(`Task #${choice2.number} disappeared.`);
     const pending = candidates.find((candidate) => candidate.number === task.number)?.pending;
     const talk = await conversation(task.number);
     const record = talk.status?.record;
@@ -44286,17 +44785,17 @@ async function selectTasks(services, written) {
       record?.processedReviewId ?? 0
     );
     const sources = newCommands(talk, reviews);
-    const newRequests = choice.action === "implement" ? resumeRequests(sources) : [];
-    const resume = resumePoint(flow, choice.action, task.labels, record, newRequests);
+    const newRequests = choice2.action === "implement" ? resumeRequests(sources) : [];
+    const resume = resumePoint(flow, choice2.action, task.labels, record, newRequests);
     const then = record && !resume ? afterSettle(
       flow,
-      choice.action,
+      choice2.action,
       task.labels,
       record,
       commandsAfter(maintainerComments, record.processedCommentId)
     ) : void 0;
     const node = resume?.node;
-    const action = node === "plan" ? "plan" : node === "route" ? "route" : node ? "implement" : choice.action;
+    const action = node === "plan" ? "plan" : node === "route" ? "route" : node ? "implement" : choice2.action;
     const stage = node && isWorkStage(node) ? node : void 0;
     const route = node === "route" ? resume?.route : void 0;
     const description = descriptionCommands(task.body);
@@ -44310,7 +44809,7 @@ async function selectTasks(services, written) {
     const served = agentStage ? servedCounts([settled.own, ...inherited], agentStage) : { ok: true, value: [] };
     if (!served.ok) throw new Error(served.error);
     return {
-      choice,
+      choice: choice2,
       task,
       pending,
       talk,
@@ -44338,8 +44837,8 @@ async function selectTasks(services, written) {
     };
   };
   if (!pipeline.ok) {
-    for (const choice of chooseTasks(candidates, candidates.length)) {
-      const task = tasks.find((candidate) => candidate.number === choice.number);
+    for (const choice2 of chooseTasks(candidates, candidates.length)) {
+      const task = tasks.find((candidate) => candidate.number === choice2.number);
       if (task) await refusePipeline(task, pipeline.errors);
     }
     for (const error4 of pipeline.errors) runtime2.error(error4);
@@ -44349,8 +44848,8 @@ async function selectTasks(services, written) {
   }
   const flow = pipeline.value;
   const ready = [];
-  for (const choice of chooseTasks(candidates, candidates.length)) {
-    ready.push(await describe(choice));
+  for (const choice2 of chooseTasks(candidates, candidates.length)) {
+    ready.push(await describe(choice2));
   }
   const cap = tasksPerRun(inherited);
   const withoutAgent = ready.filter((work) => !work.agentStage && !work.unserved).slice(0, cap);
@@ -44446,7 +44945,7 @@ async function selectTasks(services, written) {
     if (work) starting.push({ work, started });
   }
   const prepare = async (work, started) => {
-    const { choice, task, talk, record, maintainerComments, reviewComments, reviews } = work;
+    const { choice: choice2, task, talk, record, maintainerComments, reviewComments, reviews } = work;
     const { sources, newRequests, route, action, stage, description, pending } = work;
     const replan = action === "plan" ? replanRequests(sources) : [];
     const settled = action === "plan" && record ? applyCommands(record, sources).record.decisions.filter((decision) => decision.answer) : [];
@@ -44504,7 +45003,7 @@ async function selectTasks(services, written) {
       reviews: [...windowReviews, ...reviews],
       requests: requests2,
       resume,
-      accept: choice.action === "accept" ? acceptRequest(maintainerComments, record?.acceptedCommentId ?? 0) : void 0,
+      accept: choice2.action === "accept" ? acceptRequest(maintainerComments, record?.acceptedCommentId ?? 0) : void 0,
       workflowRuns: action === "implement" ? workflowRuns.get(task.number) : void 0,
       history: action === "implement" || route ? runHistory(talk.comments, bot) : void 0,
       stage,
@@ -44747,7 +45246,7 @@ function truncateTitle(title) {
   return line.length > 60 ? `${line.slice(0, 59)}\u2026` : line;
 }
 function taskOutputs(task, run3, pool2, warmPods2, commit) {
-  const choice = inferenceChoice(task.settings, task.record, {
+  const choice2 = inferenceChoice(task.settings, task.record, {
     profile: task.profile,
     accounts: task.accounts,
     parallel: task.parallel,
@@ -44771,7 +45270,7 @@ function taskOutputs(task, run3, pool2, warmPods2, commit) {
     "monthly-budget": String(task.settings["monthly-budget"]),
     // Only the organization's settings set it; empty when they do not.
     "organization-monthly-budget": String(task.settings["organization-monthly-budget"] ?? ""),
-    inference: JSON.stringify(choice),
+    inference: JSON.stringify(choice2),
     // The agent job's timeout, which the run's reservation outlasts.
     "agent-job-minutes": String(agentJobMinutes(task.settings)),
     // The run's document in the ledger, which the key jobs add to; none without an agent.
@@ -45126,7 +45625,7 @@ function runFields(context3, run3, started, stageCount = 1) {
       profile: started?.profile
     }
   ) : void 0;
-  const choice = inferenceChoice(context3.settings, context3.record, {
+  const choice2 = inferenceChoice(context3.settings, context3.record, {
     profile: context3.profile,
     accounts: resolved?.ok ? resolved.value.accounts : [],
     parallel: admission ? mostTasks(layers, context3.profile) : void 0,
@@ -45140,7 +45639,7 @@ function runFields(context3, run3, started, stageCount = 1) {
     "task-budget": String(context3.settings["task-budget"]),
     "monthly-budget": String(context3.settings["monthly-budget"]),
     "organization-monthly-budget": String(context3.settings["organization-monthly-budget"] ?? ""),
-    inference: JSON.stringify(choice),
+    inference: JSON.stringify(choice2),
     "agent-job-minutes": String(agentJobMinutes(context3.settings)),
     "ledger-run": run3
   };
@@ -45934,11 +46433,11 @@ async function teamAgent(services) {
       createAgentUser(user);
       const worktree = `${user.home}/work`;
       copyToAgent(workspace, worktree, excluded, user);
-      const prompt2 = `${stagePrompt(context3, minutes, services.conventions, new Date(deadline))}
+      const prompt3 = `${stagePrompt(context3, minutes, services.conventions, new Date(deadline))}
 
 ${teamSection(context3, plan, agent2)}
 `;
-      writeAsAgent(`${worktree}/${TASK_FILE}`, prompt2, user);
+      writeAsAgent(`${worktree}/${TASK_FILE}`, prompt3, user);
       writeAsAgent(`${worktree}/${RULES_PATH}`, rules, user);
       prepared.push({ agent: agent2, user, worktree, context: context3 });
       result3.agents[agent2.stage] = { role: agent2.role };
@@ -46044,7 +46543,7 @@ ${teamSection(context3, plan, agent2)}
     runtime2.mask(apiKey);
     const access2 = await modelAccess(overlay, context3, apiKey);
     const tools = await startGeneratorTools({
-      backends: generatorBackends({ tools: context3.tools ?? [], access: access2, log: overlay }),
+      backends: await generatorBackends({ tools: context3.tools ?? [], access: access2, log: overlay }),
       worktree,
       user,
       scratch: workdir(runtime2),
@@ -46100,8 +46599,8 @@ ${teamSection(context3, plan, agent2)}
         log: (message2) => overlay.info(oneLine(message2))
       });
       supervised = await superviseAgent({
-        run: (prompt2, resume, timeoutMs, interrupt) => runAsAgent(
-          harness.command({ ...options, prompt: prompt2, resume }),
+        run: (prompt3, resume, timeoutMs, interrupt) => runAsAgent(
+          harness.command({ ...options, prompt: prompt3, resume }),
           worktree,
           timeoutMs,
           runtime2,
@@ -48031,7 +48530,7 @@ async function checkRunner(services, probe = realRunner) {
 }
 
 // src/store/firestore.ts
-import { setTimeout as sleep8 } from "node:timers/promises";
+import { setTimeout as sleep9 } from "node:timers/promises";
 
 // src/store/store.ts
 var StoreConflict = class extends Error {
@@ -48077,7 +48576,7 @@ var Firestore = class _Firestore {
     this.#baseUrl = options.baseUrl ?? API4;
     this.#token = options.token;
     this.#fetch = options.fetch ?? fetch;
-    this.#wait = options.wait ?? ((ms) => sleep8(ms));
+    this.#wait = options.wait ?? ((ms) => sleep9(ms));
   }
   /** Firestore's emulator at `host` (`host:port`), as `FIRESTORE_EMULATOR_HOST` names it. */
   static emulator(host, project, fetchFn) {

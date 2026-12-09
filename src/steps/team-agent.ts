@@ -284,7 +284,7 @@ export async function teamAgent(services: Services): Promise<void> {
     const access = await modelAccess(overlay, context, apiKey);
     // The generators' tools of its stage, beside the chat (decision 8 of the plan for generators).
     const tools = await startGeneratorTools({
-      backends: generatorBackends({ tools: context.tools ?? [], access, log: overlay }),
+      backends: await generatorBackends({ tools: context.tools ?? [], access, log: overlay }),
       worktree,
       user,
       scratch: workdir(runtime),

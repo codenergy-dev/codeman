@@ -267,7 +267,7 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   try {
     // The generators' tools of the stage (decision 8 of the plan for generators).
     tools = await startGeneratorTools({
-      backends: generatorBackends({
+      backends: await generatorBackends({
         // Only a routed stage's agent makes files: planning and routing commit none.
         tools: task.action === "implement" ? (task.tools ?? []) : [],
         access,

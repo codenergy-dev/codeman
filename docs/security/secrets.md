@@ -129,7 +129,7 @@ Every job that runs Codeman also uses its `GITHUB_TOKEN` to check its own commit
 The [agent run](../glossary.md#agent-run)'s credential: an OpenRouter [task key](../glossary.md#task-key), or a [run token](../glossary.md#run-token) for a self-hosted gateway.
 
 - **Used by:** the agent, in `agent`. It is the agent's own credential. Codeman's step also reads the run's spend with it, outside the sandbox, to [watch](../runs/agent.md#the-watch) the run: a pod's `GET /run`, or OpenRouter's `GET /api/v1/key`. Neither changes the run's limit.
-- **Also used by** the [generator tools](../tasks/generator-tools.md), outside the sandbox: on a group's pod, the gateway's generator routes, with the run's token. The tools' server holds it; the jail gets only a socket, and no answer carries it.
+- **Also used by** the [generator tools](../tasks/generator-tools.md), outside the sandbox: on a group's pod, the gateway's generator routes, with the run's token; on OpenRouter, its generation APIs, with the task key, sent only to OpenRouter's origin. The tools' server holds it; the jail gets only a socket, and no answer carries it, nor a signed URL.
 - **Why it is only partly safe:**
   - **Limit:** what remains of the task's [budget](../budget/budget.md).
   - **Lifetime:** `close-key` disables the key, or ends the run on its gateway, when the run ends. A key expires after 24 hours, and a pod's run once its budget is spent ([OpenRouter](../inference/openrouter.md)).

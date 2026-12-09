@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-09T11:36:42-03:00
+updated_at: 2026-12-09T11:42:45-03:00
 commit: ef8a9e6
 ---
 
@@ -367,7 +367,11 @@ The steps run through to the end without stopping between them, as the maintaine
     - **Files:** a path is checked with `apply`'s rules for the stage before the job and with its size after; the format is read from the bytes, and a path naming another gets the file's extension. Codeman writes with `dd` as the agent **in a jail of its own** (`writeAsAgentInJail`), not `writeAsAgent`, whose `tee` runs outside the jail and would follow a link the agent planted to a world-writable program. Sources are read with `copyLiveAgentFile`.
     - **Caps:** the generator server's ranges; 4 calls at once; a wait of 20 minutes, 30 for music and 60 for video, after which the job is deleted.
     - **Not done, for the maintainer:** step 5 said this step's pod client opens a generator's pod of its own. Only `open-key` holds the GPU account's key, so the agent job cannot: such a tool is left out, with a warning. Options: (a) `open-key` opens a run on each such pod, passed encrypted as the agent's; (b) a settings error until then, which changes decision 4; (c) keep the warning. Recommendation: (c) now, (a) as a plan of its own.
-11. **The tool's OpenRouter client** (decisions 8 and 14): image and speech jobs, videos, the catalog checks, polling with its caps, downloads, the origin check, the formats, and the errors. Done when unit tests, on the shapes of `docs/web/openrouter/`, cover each kind, a failed and an expired job, a `5xx` at submit that is not resubmitted, a spent key (`402` and `403`), a URL off OpenRouter's origin, and that no signed URL reaches the agent.
+11. **The tool's OpenRouter client** (decisions 8 and 14): image and speech jobs, videos, the catalog checks, polling with its caps, downloads, the origin check, the formats, and the errors. Done when unit tests, on the shapes of `docs/web/openrouter/`, cover each kind, a failed and an expired job, a `5xx` at submit that is not resubmitted, a spent key (`402` and `403`), a URL off OpenRouter's origin, and that no signed URL reaches the agent. **Done** (this commit): `src/tools/openrouter.ts`, [generator tools](../tasks/generator-tools.md#how-a-tool-reaches-its-generator).
+    - **Catalogs:** each tool is built, when the agent starts, from the model's entry in its kind's public catalog (`/api/v1/images/models`, `/videos/models`, `/audio/speech/models`), fetched without the key. The descriptors' shapes (`{ type: "enum", values }`, `{ type: "range", min, max }`; speech's under `output_modalities[].supported_parameters`) were read once from the public catalogs, as the pages describe them only in words. A model none of whose outputs is on decision 14's list (SVG only, raw PCM only), or that makes no video within the caps, serves no tool, with a warning.
+    - **Caps:** a video at most 20 seconds and 1080p, the shortest duration and `720p` by default; an image at most the `2K` tier; waits of 20 minutes, 30 for video, without a cancel, which OpenRouter's pages do not offer.
+    - **The origin** is HTTPS on `openrouter.ai` or a subdomain, for the jobs' regional hosts ("End-to-end workflow"). A keyed request follows redirects by hand, and one off the origin without the key.
+    - **Step 14's fake** must serve the three catalogs in these shapes, and answer polling and download URLs on `https://openrouter.ai`, which the e2e build's `fetch` redirects to it.
 12. **The stages:**
     - `stages/image.md`, `video.md`, `audio.md` and `model-3d.md`;
     - `max-file-bytes` in the contract;

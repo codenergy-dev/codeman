@@ -8,14 +8,14 @@ Each tool is offered only when a generator profile of its kind serves the stage.
 
 | Tool | Kind | Input, besides `path` | Writes |
 | --- | --- | --- | --- |
-| `generate_image` | `image` | `prompt`; on a pod `width`, `height`, `steps`, `seed` | WebP |
-| `edit_image` | `image` | `source`, an image of the work tree, and `prompt`; on a pod `width`, `height`, `steps`, `seed` | WebP |
-| `generate_video` | `video` | `prompt`, and `image`, its first frame, optional; on a pod `width`, `height`, `frames`, `fps`, `steps`, `seed` | H.264 MP4 |
-| `generate_speech` | `speech` | `text`; on a pod `voice` (described), `max_seconds`, `steps`, `seed` | Opus or MP3, as the path's extension says |
-| `generate_music` | `music` | `prompt`; on a pod `lyrics`, `seconds`, `bpm`, `steps`, `seed` | Opus or MP3, as the path's extension says |
-| `generate_3d` | `3d` | `image`, an image of the work tree; on a pod `resolution`, `foreground_ratio`, `seed` | GLB |
+| `generate_image` | `image` | `prompt`; on a pod `width`, `height`, `steps`, `seed`; on OpenRouter `aspect_ratio`, `resolution`, `seed`, as the model takes them | WebP; on OpenRouter WebP, PNG or JPEG, as the model returns |
+| `edit_image` | `image` | `source`, an image of the work tree, and `prompt`; the rest as `generate_image` | As `generate_image` |
+| `generate_video` | `video` | `prompt`, and `image`, its first frame, optional; on a pod `width`, `height`, `frames`, `fps`, `steps`, `seed`; on OpenRouter `duration`, `resolution`, `aspect_ratio`, `seed`, as the model takes them | H.264 MP4; MP4 on OpenRouter |
+| `generate_speech` | `speech` | `text`; on a pod `voice` (described), `max_seconds`, `steps`, `seed`; on OpenRouter `voice`, `instructions`, `speed`, as the model takes them | On a pod Opus or MP3, on OpenRouter MP3 or WAV, as the path's extension says |
+| `generate_music` | `music` | `prompt`; on a pod `lyrics`, `seconds`, `bpm`, `steps`, `seed`. Pods only | Opus or MP3, as the path's extension says |
+| `generate_3d` | `3d` | `image`, an image of the work tree; on a pod `resolution`, `foreground_ratio`, `seed`. Pods only | GLB |
 
-- **Caps.** Each parameter has the [generator server's](../inference/generator-server.md#a-job) range, and each call waits at most 20 minutes (30 for music, 60 for video), then cancels its job.
+- **Caps.** On a pod, each parameter has the [generator server's](../inference/generator-server.md#a-job) range, and each call waits at most 20 minutes (30 for music, 60 for video), then cancels its job. On OpenRouter, each parameter takes the values of the model's catalog entry, a video at most 20 seconds and 1080p, an image at most the `2K` tier; a call waits at most 20 minutes (30 for video).
 - **Answers.** A call answers the path it wrote and the file's metadata: media type, size, SHA-256, and what the generator reports, such as its size or seed. Never the media, a URL or a credential.
 - **At once.** An agent runs at most 4 generations at a time.
 
@@ -35,9 +35,19 @@ The tools are a local MCP server of Codeman's, outside every jail, as [a team's 
 | Where the generator runs | What the tool calls |
 | --- | --- |
 | The agent's [group's pod](../inference/pods.md#a-groups-pod) | The gateway's [generator routes](../inference/self-hosted.md#generator-routes), under the run's token: it submits a job, polls it, downloads its output and deletes it |
+| OpenRouter, in the agent's [group](../settings/profiles.md#groups) | OpenRouter's image jobs, Videos API and speech jobs, with the run's [task key](../glossary.md#task-key): it reads the model's catalog entry when the agent starts, submits once, polls every 10 to 30 seconds, and downloads the result |
 
 > [!IMPORTANT]
 > The credential stays in the tools' server, outside the jail. The jail gets only the bridge and a socket.
+
+On OpenRouter ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), decisions 8, 13 and 14):
+
+- **The key goes only to OpenRouter's origin:** HTTPS on `openrouter.ai` or a subdomain, such as a job's regional host. A polling or download URL elsewhere fails the call, without the key; a redirect elsewhere is followed without it.
+- **Signed URLs**, which open the media without a key, are downloaded without one, and never reach the agent or the log.
+- **No second submission:** a `5xx`, or no answer, at submit fails the call, since the job may have started and may bill.
+- **A spent key**, `402` or `403` with `openrouter_key_limit`, ends the call with "the run's budget is spent", as a pod's `402` does.
+- **Formats:** WebP, MP3 or the path's choice where the model takes it, else what it returns among PNG, JPEG, WebP, MP4, MP3 and WAV. A model that returns none of them, such as SVG or raw PCM only, serves no tool.
+- **No music or 3D:** OpenRouter has no API for them ([decision 13](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)).
 
 > [!NOTE]
 > A generator on a pod of its own, outside the agent's group, needs a second instance in the run, which Codeman does not open yet: the agent goes without that tool, and the job's log says so. Put the generator in the agent's [group](../settings/profiles.md#groups).

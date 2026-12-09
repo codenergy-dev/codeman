@@ -24,6 +24,7 @@ import {
   type GeneratorBackend,
   Generators,
 } from "./generators.ts";
+import { openRouterBackend } from "./openrouter.ts";
 import { gatewayOf, podBackend } from "./pod.ts";
 
 /**
@@ -56,10 +57,11 @@ export interface ToolInputs {
 
 /**
  * The backends of the tools the agent's own instance serves: its group's pod, through the pod's
- * gateway and the run's token. A tool that needs an instance of its own is left out, with a
- * warning: Codeman does not open a second instance in a run yet.
+ * gateway and the run's token; or on OpenRouter, its group's task key, each from its model's
+ * catalog entry. A tool that needs an instance of its own is left out, with a warning: Codeman
+ * does not open a second instance in a run yet.
  */
-export function generatorBackends(inputs: ToolInputs): GeneratorBackend[] {
+export async function generatorBackends(inputs: ToolInputs): Promise<GeneratorBackend[]> {
   const fetchFn = inputs.fetch ?? E2E?.fetch ?? fetch;
   const backends: GeneratorBackend[] = [];
   for (const tool of inputs.tools) {
@@ -82,6 +84,16 @@ export function generatorBackends(inputs: ToolInputs): GeneratorBackend[] {
           settings.model,
         ),
       );
+      continue;
+    }
+    if (settings.provider === "openrouter" && !inputs.access.baseUrl) {
+      const backend = await openRouterBackend(
+        { key: inputs.access.apiKey, fetch: fetchFn },
+        kind,
+        settings.model,
+        inputs.log,
+      );
+      if (backend) backends.push(backend);
       continue;
     }
     inputs.log.warning(

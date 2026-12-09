@@ -19,9 +19,9 @@ function tool(kind: ToolSettings["kind"], provider: string, shared: boolean): To
   };
 }
 
-test("the tools the agent's pod serves get backends; one on a pod of its own waits", () => {
+test("the tools the agent's pod serves get backends; one on a pod of its own waits", async () => {
   const warnings: string[] = [];
-  const backends = generatorBackends({
+  const backends = await generatorBackends({
     tools: [tool("image", "runpod-pod", true), tool("speech", "salad-pod", false)],
     access: { apiKey: RUN_TOKEN, baseUrl: "https://pod-8000.proxy.example/v1" },
     fetch: async () => new Response("{}"),
@@ -61,10 +61,10 @@ test("a team agent gets the chat and the tools, each through its own socket", ()
   });
 });
 
-test("the run's token for the tools never reaches the jail", () => {
+test("the run's token for the tools never reaches the jail", async () => {
   // The tools hold the token, outside the jail; the harness gets only the bridge to a socket.
   const generators = new Generators({
-    backends: generatorBackends({
+    backends: await generatorBackends({
       tools: [tool("image", "runpod-pod", true), tool("video", "runpod-pod", true)],
       access: { apiKey: RUN_TOKEN, baseUrl: "https://pod-8000.proxy.example/v1" },
       log: quiet,
@@ -89,4 +89,29 @@ test("the run's token for the tools never reaches the jail", () => {
   const jail = JSON.stringify({ args, env: command.env, tools: generators.tools() });
   assert.ok(!jail.includes(RUN_TOKEN));
   assert.ok(jail.includes(MEDIA_SOCKET), "the jail gets a socket, not a credential");
+});
+
+test("a tool of the agent's OpenRouter group runs on its task key, from the model's catalog", async () => {
+  const seen: string[] = [];
+  const backends = await generatorBackends({
+    tools: [tool("image", "openrouter", true)],
+    access: { apiKey: "sk-or-task-key" },
+    fetch: async (input) => {
+      seen.push(String(input));
+      return Response.json({
+        data: [
+          {
+            id: "org/image",
+            supported_parameters: { input_references: { type: "range", min: 0, max: 1 } },
+          },
+        ],
+      });
+    },
+    log: quiet,
+  });
+  assert.deepEqual(
+    backends.flatMap(({ where, tools }) => tools.map(({ name }) => `${where} ${name}`)),
+    ["OpenRouter generate_image", "OpenRouter edit_image"],
+  );
+  assert.deepEqual(seen, ["https://openrouter.ai/api/v1/images/models"]);
 });
