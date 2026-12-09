@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-08T20:53:50-03:00
+updated_at: 2026-12-08T21:01:42-03:00
 commit: ef8a9e6
 ---
 
@@ -263,7 +263,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 
 The steps run through to the end without stopping between them, as the maintainer asked on 2026-12-08; decision 6's vLLM mode is answered at step 13. Each step is committed on `features/multi-service-supervisor`, with lint, types and unit tests passing, and `dist/` rebuilt when `src/` changes. The e2e suite and the live checks run only when the maintainer decides.
 
-1. **The remaining sources** in `docs/web/`: BiRefNet, `scikit-image`'s marching cubes, `trimesh`'s GLB export, PyTorch's wheel index, `python-build-standalone`'s latest release, and diffusers' Wan image-to-video. OpenRouter's pages are recorded (`ef8a9e6`). Done when the web documentation's tests pass.
+1. **The remaining sources** in `docs/web/`: BiRefNet, `scikit-image`'s marching cubes, `trimesh`'s GLB export, PyTorch's wheel index, `python-build-standalone`'s latest release, and diffusers' Wan image-to-video. OpenRouter's pages are recorded (`ef8a9e6`). Done when the web documentation's tests pass. **Done** (this commit): [BiRefNet](../web/hugging-face/zhengpeng7-birefnet-at-e2bf8e4.md), [marching cubes](../web/scikit-image/scikit-image-src-skimage-measure-marching-cubes-lewiner-py-at-ee0a7a3.md), [GLB export](../web/trimesh/trimesh-trimesh-exchange-gltf-init-py-at-28802bd.md), [torch 2.15.0 on PyTorch's index](../web/pytorch/torch-2-15-0-on-pytorch-s-index.md) with its [tool](../web/tools/pytorch.md), [python-build-standalone 20261201](../web/python-build-standalone/python-build-standalone-20261201.md) and [Wan image-to-video](../web/diffusers/diffusers-src-diffusers-pipelines-wan-pipeline-wan-i2v-py-at-423ab90.md).
 2. **The audit:** one row per dependency in [dependencies](../development/dependencies.md#audit-log), with version, license, maintainers, install scripts and transitive tree; the 3D patches listed. Done when the audit is written; the maintainer reads it at the handover (step 18). A finding that contradicts decision 1 or 2 (a non-permissive license, an unfixed advisory, an install script that cannot be avoided) stops the work and goes to the maintainer.
 3. **Settings and groups** (decisions 4 and 12):
    - `group` and `kind` keys;
