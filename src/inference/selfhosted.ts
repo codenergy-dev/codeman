@@ -18,6 +18,7 @@ import type { Log } from "../runtime/runtime.ts";
 import { LAYOUT, repositoryName } from "../store/layout.ts";
 import type { Store } from "../store/store.ts";
 import type { InferenceEngine } from "./engine.ts";
+import { GENERATORS_VARIABLE } from "./generator-releases.ts";
 import { GENERATOR_PEAKS, type PodGenerator, servicesFit } from "./generators.ts";
 import {
   DEFAULT_HOSTS,
@@ -388,6 +389,7 @@ export function podSettingsKey(
     ...(generators.length > 0
       ? [`generators ${generators.map(({ kind, model }) => `${kind}=${model}`).join(" ")}`]
       : []),
+    ...(bootstrap?.generators ? [`generators-manifest ${bootstrap.generators.sha256}`] : []),
   ];
   return sha256(parts.join("\n")).slice(0, 16);
 }
@@ -638,6 +640,7 @@ export class PodInference implements InferenceProvider {
         this.#options.releases,
         this.#now(),
         log,
+        manifestOf(this.#settings),
       );
       const services = await this.#services(log);
       const settings = podSettingsKey(
@@ -1347,6 +1350,7 @@ export class PodInference implements InferenceProvider {
         ...(vllm ? { CODEMAN_VLLM: JSON.stringify(this.#settings.vllm) } : {}),
         ...(memory ? { CODEMAN_GPU_MEMORY_GB: String(memory) } : {}),
         ...(cached ? { CODEMAN_FIT: JSON.stringify(cached) } : {}),
+        ...(resolution.generators ? { [GENERATORS_VARIABLE]: resolution.generators.variable } : {}),
         CODEMAN_ORGANIZATION: owner,
         CODEMAN_POOL: this.#pool.id,
         CODEMAN_ACCOUNT: this.#account,

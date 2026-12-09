@@ -33,6 +33,8 @@ Every dependency is audited before it is added (see `AGENTS.md`). This page reco
 | vLLM's CPU image | Image, e2e only | `vllm/vllm-openai-cpu:v0.32.0`, by index digest | vLLM on CPU in the e2e vLLM pod | 2026-10-30 | vLLM 0.32.0's, as above | [vLLM's CPU image](#vllms-cpu-image) |
 | `qwen2.5:0.5b` and `Qwen/Qwen2.5-0.5B-Instruct` | Models, e2e only | Ollama manifest digest; Hugging Face commit | The same tiny model on both e2e engines | 2026-10-20 | None recorded | [The e2e models](#the-e2e-models) |
 | Docker Compose | Tool, bundled with Docker Desktop | v5.1.0 on the machine of the audit, not pinned | Starts the e2e suite's infrastructure | 2026-10-20 | None for v5.1.0 | [Docker Compose](#docker-compose) |
+| The generators: Python, their wheels and models | Dependencies on pods, not installed before step 7 | python-build-standalone 20261201 by SHA-256; each wheel by SHA-256 in `generators/locks/`; each model's files at a pinned revision by SHA-256 | Image, video, music, speech and 3D on a group's pod | 2026-12-08 | None; Python's advisories checked by hand | [Generators on pods](#generators-on-pods) |
+| PyPI's JSON API and PyTorch's wheel index | Services | Not versioned | The upload time and SHA-256 of each locked wheel, for the release policy, on every run of a group's pod | 2026-12-08 | PyTorch's index has no attestations | [Generators on pods](#generators-on-pods) |
 | GitHub CLI, `gh` | Tool, in the e2e runner image | v2.102.0, by SHA-256 | The `run:` steps of Codeman's workflows in the e2e suite | 2026-10-20 | None for v2.102.0 | [GitHub CLI](#github-cli) |
 
 ## Audit log
@@ -88,6 +90,7 @@ Every dependency is audited before it is added (see `AGENTS.md`). This page reco
 | 2026-12-08 | An MP4 (H.264) encoder: PyAV 19.0.2 or imageio-ffmpeg 0.8.2, outside the approved list | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Both bundle GPL code: `libx264` and `libx265` in PyAV, a GPL-3.0 FFmpeg in imageio-ffmpeg. No advisory. **Blocker** for decision 9's format, resolved by decision 17: imageio-ffmpeg's FFmpeg as a separate process |
 | 2026-12-08 | TripoSR's code at `107cefd` and weights at `5b52193`, for decision 16 | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), decision 16 | MIT, weights and code; code not on PyPI, no install script. Tree with Codeman's requirements: 51 packages on CPU, 70 with CUDA, no advisory, all permissive but NVIDIA's. Runs on CPU with transformers 5.24.1 after [its patches](#triposrs-patches) |
 | 2026-12-08 | The Qwen3-TTS tree without `qwen-tts`'s pins, for decision 18 | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), decision 18 | transformers 5.24.1, accelerate 1.16.0, without `gradio`: 68 packages on CPU, 87 with CUDA, no advisory. Whether `qwen-tts` runs on it is step 8's test |
+| 2026-12-08 | The generators' locks and manifest in `generators/` | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 6 | The trees above, with imageio-ffmpeg 0.8.2 in diffusers' and Qwen3-TTS's, and `qwen-tts` itself: 52 / 71, 70 / 89 and 51 / 70 wheels; 109 releases in all. Every SHA-256 matched its index, every release was at least 7 days old on 2026-12-09, and OSV.dev found no advisory. Nine models at their pinned revisions, the e2e suite's tiny ones included |
 
 ## Where each dependency runs
 
@@ -192,7 +195,8 @@ Codeman calls these APIs with `fetch` or through the packages above. Their docum
 | Ollama's registry | Before creating an Ollama pod: the model's manifest, and its GGUF header by a ranged read, for the estimate of its fit; its config blob, with the GGUF header, for its capabilities and so its [kind](../settings/profiles.md#groups); Ollama, in the pod, pulls the model from it | `docs/web/ollama/` |
 | OSV.dev API | The release policy: which advisories affect a pinned release, and each advisory's record | `docs/web/osv/` |
 | nodejs.org | The bootstrap, in a pod: Node.js's linux-x64 tarball | `docs/web/nodejs/` |
-| raw.githubusercontent.com | The bootstrap, in a pod: `dist/gateway.js` at the action's commit, whose URL names the commit, so the file cannot change ([permanent links](../web/github/getting-permanent-links-to-files.md), "Press Y to permalink to a file in a specific commit"). No GitHub page documents the raw host itself: that it serves a public repository's file without a key or a redirect was seen in the pod checks on Runpod and Salad, and the SHA-256 is what makes the file trusted | `docs/web/github/` |
+| PyPI's JSON API and PyTorch's wheel index | `open-key`, for a group's pod: each locked wheel's upload time and SHA-256 (`GET /pypi/<project>/<version>/json`; `download.pytorch.org/whl/<variant>/<project>/`), without a key | `docs/web/pypi/`, `docs/web/pytorch/` |
+| raw.githubusercontent.com | The bootstrap, in a pod: `dist/gateway.js` at the action's commit, and, for a group's pod, `generators/manifest.json` and its locks, whose URL names the commit, so the file cannot change ([permanent links](../web/github/getting-permanent-links-to-files.md), "Press Y to permalink to a file in a specific commit"). No GitHub page documents the raw host itself: that it serves a public repository's file without a key or a redirect was seen in the pod checks on Runpod and Salad, and the SHA-256 is what makes the file trusted | `docs/web/github/` |
 | Cloud Firestore REST API v1 | The backend: documents read (`batchGet`, `runQuery`), written (`commit`) and in transactions (`beginTransaction`, `rollback`); its emulator, in tests; security rules, quotas and billing | `docs/web/google-cloud/`, `docs/web/firebase/` |
 | Google's Security Token Service and IAM Credentials | The backend's access: the job's OIDC token exchanged for a federated token (`token`), then for the service account's (`generateAccessToken`), through Workload Identity Federation | `docs/web/google-cloud/` |
 | GitHub Actions' OIDC provider | Each backend job's OIDC token, through `getIDToken` of `@actions/core` | `docs/web/github/` |
@@ -475,7 +479,7 @@ Audited on 2026-10-30 for the [plan to start pods from official engine images](.
 
 ### Generators on pods
 
-Audited on 2026-12-08 for step 2 of the [plan to generate images, video, audio and 3D on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), decisions 1 and 2. Nothing is installed or pinned yet: these dependencies enter the [inventory](#inventory) when the lock that pins them lands (step 6).
+Audited on 2026-12-08 for step 2 of the [plan to generate images, video, audio and 3D on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), decisions 1 and 2. Step 6 pinned them in `generators/` ([re-lock the generators](#re-lock-the-generators)); pods install them from step 7 on.
 
 > [!NOTE]
 > Three findings contradicted decisions 1 and 2, and the maintainer answered them on 2026-12-08 (decisions 16 to 18): [TripoSG's code](#finding-triposgs-model-code-is-under-tencents-licenses) is under Tencent's licenses, so 3D uses TripoSR; [MP4 with H.264](#finding-h264-needs-a-gpl-encoder) needs a GPL encoder, run as a separate program; and [`qwen-tts`'s pins](#finding-qwen-tts-pins-releases-with-high-advisories) carry high advisories, so it is installed without them.
@@ -582,6 +586,22 @@ Decision 16's patches, at `107cefd`, applied by Codeman's generator server (step
 5. **No texture baking:** `tsr/bake_texture.py` (`xatlas`, `moderngl`) is left out; meshes carry vertex colours (`extract_mesh(..., has_vertex_color=True)`).
 6. **Export:** GLB with `trimesh`.
 7. **Requirements:** Codeman's own list, the TripoSR row [above](#how-the-trees-were-resolved), not TripoSR's file.
+
+#### Re-lock the generators
+
+The locks and the manifest are committed in `generators/`, and pods download them from Codeman's commit:
+
+| File | What it pins |
+| --- | --- |
+| `generators/manifest.json` | Python, by URL and SHA-256; each family's locks, by path and SHA-256, and TripoSR's code at its commit; each model's files at a pinned revision, by URL, size and SHA-256. A model without `kind` is its family's helper, such as BiRefNet |
+| `generators/locks/<family>-<variant>.json` | Every wheel of a family for `cpu` or `cu132`, by URL and SHA-256, which the pod installs with `--require-hashes --no-deps` |
+
+To change a version, a model or a family:
+
+1. Edit the requirements, models and dates at the top of [`scripts/lock-generators.ts`](../../scripts/lock-generators.ts): `UPLOADED_PRIOR_TO` at least 7 days before the day you lock.
+2. Run `node scripts/lock-generators.ts`. It needs Docker and the network, and takes several minutes: pip resolves each family as [above](#how-the-trees-were-resolved), and the Hub's API lists each model's files, downloading those it keeps in git to hash them. Nothing downloaded runs.
+3. Audit what changed, as for any dependency, and record it in the [audit log](#audit-log). A new model also needs its page in `docs/web/hugging-face/`.
+4. Run `npm test`. The release policy checks the locks again on every run of a group's pod ([release policy](../security/release-policy.md#a-groups-generators)).
 
 ## The local runner image
 

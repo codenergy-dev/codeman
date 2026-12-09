@@ -1,4 +1,4 @@
-import { gatewayArtifact } from "../action.ts";
+import { checkoutFiles, gatewayArtifact } from "../action.ts";
 import { E2E } from "../e2e.ts";
 import type { RepositoryRef } from "../platform/types.ts";
 import { isLogin, isPoolId, MAX_POOL_MEMBERS, type Pool, soloPool } from "../pool.ts";
@@ -560,6 +560,7 @@ export function selfHosted(
           gateway: () => gatewayArtifact(),
           osv: new Osv(inputs.fetch),
           cache: new StoredReleaseChecks(store),
+          generators: () => ({ ...checkoutFiles(), fetch: inputs.fetch }),
         },
       },
     );

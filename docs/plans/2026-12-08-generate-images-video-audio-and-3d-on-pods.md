@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-08T23:23:14-03:00
+updated_at: 2026-12-08T23:39:04-03:00
 commit: ef8a9e6
 ---
 
@@ -317,7 +317,11 @@ The steps run through to the end without stopping between them, as the maintaine
    - Python, the wheel lock of each family and the weights, by URL and SHA-256;
    - the release policy over the whole tree: minimum age, and OSV for PyPI.
 
-   The manifest goes to the pod as a URL and a digest, within Salad's 1,000 characters per variable. Done when tests cover a lock that passes, one too young, one with an advisory, and a tampered digest.
+   The manifest goes to the pod as a URL and a digest, within Salad's 1,000 characters per variable. Done when tests cover a lock that passes, one too young, one with an advisory, and a tampered digest. **Done** (this commit).
+   - Resolved outside, verified inside (the investigation's decision 6): `scripts/lock-generators.ts` runs pip in Docker as step 2's audit did and lists the models' files on the Hub; its `generators/manifest.json` and `generators/locks/<family>-<variant>.json` are committed. `open-key` checks them on every run of a group's pod; it runs no pip.
+   - Hosted as the gateway is: raw.githubusercontent.com at Codeman's commit, the SHA-256 from the action's checkout. No new storage or service. `CODEMAN_GENERATORS` carries the manifest's URL and SHA-256 and the served models; the manifest's SHA-256 is part of the pod settings, and the pod's `resolution` records it.
+   - `open-key` reads each wheel's upload time and SHA-256 from PyPI's JSON API or PyTorch's index (`data-upload-time`), for both variants: the pod picks `cu132` or `cpu` (step 7). A SHA-256 its index does not serve, an index that does not answer, or another host blocks before OSV.dev. torch's builds go to OSV.dev as their release.
+   - A family's helper model comes with it (BiRefNet with TripoSR). The weights and TripoSR's code are pinned by revision and SHA-256, not dated. `GENERATOR_EXCEPTIONS` is empty.
 7. **The pod's third stage:** the gateway downloads and checks Python, the wheels and the weights in the background, and serves the primary meanwhile. Done when gateway tests refuse a tampered file, and the pod still serves its primary.
 8. **The generator server,** in Python, with an adapter per family: diffusers (image, edit, video, music), Qwen3-TTS, and TripoSR with [its patches](../development/dependencies.md#triposrs-patches). Jobs are submitted and polled, and outputs are encoded in the formats of decision 9, video and compressed audio with imageio-ffmpeg's FFmpeg as a separate process (decision 17). It starts with decision 18's test: the tiny Qwen3-TTS checkpoint on CPU with `qwen-tts` on transformers 5.24.1; if it fails, the step stops and reports. Done when it generates on CPU with the tiny checkpoints and TripoSR in Docker, and its tests pass.
 9. **The supervisor** in the gateway:

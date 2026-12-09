@@ -79,6 +79,34 @@ export function gatewayArtifact(
   };
 }
 
+/** Files of the action's checkout, and where a pod downloads each at Codeman's commit. */
+export interface CheckoutFiles {
+  read(path: string): Buffer;
+  url(path: string): string;
+}
+
+/**
+ * The action's checkout as a pod sees it, as for the gateway: each file on raw.githubusercontent.com
+ * at the commit the action runs from. `url` throws when the commit is unknown, before any pod.
+ */
+export function checkoutFiles(
+  root = ACTION_ROOT,
+  commit = actionCommit(root),
+  repository = CODEMAN_REPOSITORY,
+): CheckoutFiles {
+  return {
+    read: (path) => readFileSync(join(root, path)),
+    url: (path) => {
+      if (!commit || !FULL_SHA.test(commit)) {
+        throw new Error(
+          `Codeman's commit is unknown: its checkout at ${root} is not of a full commit SHA, so a pod could not download ${path} from raw.githubusercontent.com, and no pod was created. Run Codeman from its own workflows, which check it out at their commit.`,
+        );
+      }
+      return `https://raw.githubusercontent.com/${repository}/${commit}/${path}`;
+    },
+  };
+}
+
 /**
  * Why the workflow files do not fit this code, from the `template-version` they pass (empty in
  * files copied before there was one); undefined when they do.

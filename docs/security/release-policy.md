@@ -27,7 +27,7 @@ Each rule gives one result:
 A run with warnings goes on. The pod's `resolution` records the result ([data layout](../backend/data-layout.md#resolution)).
 
 > [!NOTE]
-> The minimum age covers these two releases, the engine's image and Node.js, not each package inside an image: nothing in an image is younger than the image, though its date is its publisher's word. What an image holds is scanned when it is pinned ([OS packages](#os-packages)). Engines installed by package, in later work, will need each package's age checked.
+> The minimum age covers these two releases, the engine's image and Node.js, not each package inside an image: nothing in an image is younger than the image, though its date is its publisher's word. What an image holds is scanned when it is pinned ([OS packages](#os-packages)). A group's [generators](#a-groups-generators), installed by package, have each package's age checked.
 
 ### Security fix bypass
 
@@ -71,6 +71,17 @@ An image's OS and language packages are not checked at run time. A maintainer sc
 ### An image of your own
 
 The `pod-image` input chooses an Ollama image, which the policy does not check: you chose it. Node.js is still checked. `open-key` logs that, and the pod's `resolution` records the image with `checked: false`.
+
+### A group's generators
+
+A [group's pod](../inference/pods.md#a-groups-pod) also runs generators, installed by package: the check covers their whole tree, in the same verdict as the engine and Node.js.
+
+| Release | Its date | Its advisories |
+| --- | --- | --- |
+| Python, from python-build-standalone | The release's, in the manifest | Not on OSV.dev: checked by hand when locked |
+| Each wheel of its families' locks, `cpu` and `cu132` | Its upload time on the index that serves it: PyPI's JSON API, or the `data-upload-time` of PyTorch's index, which pip does not read | OSV.dev, PyPI; torch's builds as their release (`2.15.0+cu132` as `2.15.0`) |
+
+Before OSV.dev is asked, each wheel's SHA-256 must be the one its index serves: a lock that was tampered with, a file its index does not list, an index that does not answer, or one hosted elsewhere blocks. The weights and TripoSR's code are pinned by revision and SHA-256, which the pod checks; the policy does not date them. Their exceptions live in `GENERATOR_EXCEPTIONS` ([`src/inference/generator-releases.ts`](../../src/inference/generator-releases.ts)), none yet. To change a lock, see [re-lock the generators](../development/dependencies.md#re-lock-the-generators).
 
 ### The gateway
 

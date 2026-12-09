@@ -138,6 +138,7 @@ The `resolution` of a pod's document records, for audits, what its [bootstrap](.
 | `node` | `url` and `sha256` of Node.js's tarball |
 | `image`, `node` when checked | `name`, `version`, `publishedAt`, `ageDays`, `verdict`; `advisories`, each with `id`, `aliases`, `summary`, `severity`, `severityFrom`, `fixed` and, when an exception accepted it, `acceptedBecause`; `exceptions` used, each with `id` and `reason`; `bypass`, when the security fix bypass admitted a young release; `provenance` |
 | `gateway` | `url` (raw.githubusercontent.com at the action's commit), `sha256`, `commit` |
+| `generators` | A [group's pod](../inference/pods.md#a-groups-pod) only: `manifest` (`url` and `sha256`), the `models` it downloads, their `families`, and how many `releases` the policy checked |
 | `reasons` | The policy's reasons, each with `level` (`warning` or `note`) and `text` |
 
 ### Board

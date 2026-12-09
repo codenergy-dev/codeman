@@ -19961,6 +19961,19 @@ function gatewayArtifact(root = ACTION_ROOT, commit = actionCommit(root), reposi
     commit
   };
 }
+function checkoutFiles(root = ACTION_ROOT, commit = actionCommit(root), repository = CODEMAN_REPOSITORY) {
+  return {
+    read: (path) => readFileSync(join(root, path)),
+    url: (path) => {
+      if (!commit || !FULL_SHA.test(commit)) {
+        throw new Error(
+          `Codeman's commit is unknown: its checkout at ${root} is not of a full commit SHA, so a pod could not download ${path} from raw.githubusercontent.com, and no pod was created. Run Codeman from its own workflows, which check it out at their commit.`
+        );
+      }
+      return `https://raw.githubusercontent.com/${repository}/${commit}/${path}`;
+    }
+  };
+}
 function templateVersionProblem(given, commit) {
   const version = given.trim();
   if (version === String(TEMPLATE_VERSION)) return void 0;
@@ -20615,8 +20628,8 @@ function bootstrapEnvironment(artifacts) {
 }
 var NODE_TARBALL = /\/node-v\d+\.\d+\.\d+-linux-x64\.tar\.gz$/;
 function checkedArtifact(what, artifact) {
-  const sha2562 = artifact.sha256.toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(sha2562)) {
+  const sha2563 = artifact.sha256.toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(sha2563)) {
     throw new Error(`${what}'s SHA-256 must be 64 hex digits: '${artifact.sha256}'.`);
   }
   let protocol;
@@ -20628,7 +20641,7 @@ function checkedArtifact(what, artifact) {
   if (protocol !== "https:" && protocol !== "http:" || /[^!-~]/.test(artifact.url)) {
     throw new Error(`${what}'s URL must be HTTP or HTTPS, without spaces: '${artifact.url}'.`);
   }
-  return { url: artifact.url, sha256: sha2562 };
+  return { url: artifact.url, sha256: sha2563 };
 }
 function bootstrapCommand() {
   const command2 = [
@@ -25564,8 +25577,266 @@ function documentId(text2) {
   return escaped === "." || escaped === ".." || /^__.*__$/.test(escaped) ? `%${escaped}` : escaped;
 }
 
-// src/inference/release-policy.ts
+// src/inference/generator-releases.ts
 import { createHash as createHash4 } from "node:crypto";
+var GENERATORS_MANIFEST = "generators/manifest.json";
+var GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
+var VARIABLE_CHARACTERS = 1e3;
+var GENERATOR_VARIANTS = ["cpu", "cu132"];
+var GENERATOR_EXCEPTIONS = [];
+var TIMEOUT_MS = 3e4;
+var PARALLEL_READS = 8;
+var PYPI_FILES = "files.pythonhosted.org";
+var PYTORCH_FILES = "download-r2.pytorch.org";
+async function resolveGenerators(generators, files) {
+  const text2 = files.read(GENERATORS_MANIFEST);
+  const manifest = parseManifest(JSON.parse(text2.toString("utf8")));
+  const served = [];
+  for (const { kind, model } of generators) {
+    const entry2 = manifest.models[model];
+    if (!entry2 || entry2.kind === void 0) {
+      const known = Object.entries(manifest.models).filter(([, one]) => one.kind === kind).map(([id]) => id);
+      throw new Error(
+        `${model} is not one of the ${kind} models Codeman locks for pods (${GENERATORS_MANIFEST}), so no pod was created: choose one of ${known.join(", ") || "none"}, or a provider that serves it.`
+      );
+    }
+    if (entry2.kind !== kind) {
+      throw new Error(
+        `Codeman's manifest (${GENERATORS_MANIFEST}) lists ${model} as ${entry2.kind}, not ${kind}: set the profile's \`kind\` to ${entry2.kind}.`
+      );
+    }
+    served.push(model);
+  }
+  const families = [...new Set(served.map((model) => manifest.models[model]?.family ?? ""))].sort();
+  const helpers = Object.entries(manifest.models).filter(([, one]) => one.kind === void 0 && families.includes(one.family)).map(([id]) => id);
+  const models = [.../* @__PURE__ */ new Set([...served, ...helpers])].sort();
+  const packages = /* @__PURE__ */ new Map();
+  for (const family of families) {
+    const locks = manifest.families[family]?.locks ?? {};
+    for (const variant of GENERATOR_VARIANTS) {
+      const lock = locks[variant];
+      if (!lock) throw new Error(`Codeman's manifest has no ${variant} lock for ${family}.`);
+      const bytes = files.read(lock.path);
+      if (sha256(bytes) !== lock.sha256) {
+        throw new Error(
+          `${lock.path} does not match the SHA-256 in ${GENERATORS_MANIFEST}: run scripts/lock-generators.ts again, so no pod was created.`
+        );
+      }
+      for (const one of parseLock(JSON.parse(bytes.toString("utf8"))).packages) {
+        packages.set(one.url, { ...one, variant });
+      }
+    }
+  }
+  const problems = [];
+  const artifacts = [
+    {
+      name: "python-build-standalone",
+      version: manifest.python.release,
+      publishedAt: manifest.python.publishedAt,
+      provenance: { cpython: manifest.python.version, sha256: manifest.python.sha256 }
+    }
+  ];
+  const indexes = new Indexes(files);
+  const sorted = [...packages.values()].sort(
+    (a, b) => a.name !== b.name ? a.name < b.name ? -1 : 1 : a.url < b.url ? -1 : 1
+  );
+  const read2 = await inParallel(sorted, (one) => indexes.uploaded(one));
+  for (const [i, one] of sorted.entries()) {
+    const found = read2[i];
+    if ("problem" in found) {
+      problems.push({ level: "block", text: `${one.name} ${one.version}: ${found.problem}` });
+      continue;
+    }
+    artifacts.push({
+      name: one.name,
+      version: one.version,
+      publishedAt: found.publishedAt,
+      osv: { ecosystem: "PyPI", package: one.name },
+      provenance: { index: found.index, sha256: one.sha256 }
+    });
+  }
+  const unique = new Map(artifacts.map((one) => [`${one.name} ${one.version}`, one]));
+  const manifestArtifact = { url: files.url(GENERATORS_MANIFEST), sha256: sha256(text2) };
+  const variable = JSON.stringify({ manifest: manifestArtifact, models });
+  if (variable.length > VARIABLE_CHARACTERS) {
+    throw new Error(
+      `The pod's ${GENERATORS_VARIABLE} would be ${variable.length} characters, more than the ${VARIABLE_CHARACTERS} Salad allows a variable: the group serves too many generators for one pod. Split it into groups.`
+    );
+  }
+  return {
+    manifest: manifestArtifact,
+    models,
+    families,
+    variable,
+    artifacts: [...unique.values()],
+    problems
+  };
+}
+var Indexes = class {
+  #files;
+  #pages = /* @__PURE__ */ new Map();
+  constructor(files) {
+    this.#files = files;
+  }
+  async uploaded(one) {
+    let url;
+    try {
+      url = new URL(one.url);
+    } catch {
+      return { problem: `its URL is not one: '${one.url}'.` };
+    }
+    const file = decodeURIComponent(url.pathname.split("/").pop() ?? "");
+    try {
+      if (url.protocol === "https:" && url.hostname === PYPI_FILES) {
+        return await this.#pypi(one, file);
+      }
+      const variant = /^\/whl\/([a-z0-9.]+)\/[^/]+$/.exec(url.pathname)?.[1];
+      if (url.protocol === "https:" && url.hostname === PYTORCH_FILES && variant) {
+        return await this.#pytorch(one, file, variant);
+      }
+    } catch (error4) {
+      return {
+        problem: `its index could not be read (${error4 instanceof Error ? error4.message : error4}), so its age is unknown; try again later.`
+      };
+    }
+    return {
+      problem: `it comes from ${url.host}, which is neither PyPI's ${PYPI_FILES} nor PyTorch's ${PYTORCH_FILES}.`
+    };
+  }
+  /** PyPI's release: its files' SHA-256 and upload times (docs/web/pypi/json-api.md#get-a-release). */
+  async #pypi(one, file) {
+    const page = `https://pypi.org/pypi/${encodeURIComponent(one.name)}/${encodeURIComponent(one.version)}/json`;
+    const release2 = await this.#json(page);
+    const entry2 = (release2.urls ?? []).find((url) => url.filename === file);
+    if (!entry2) return { problem: `PyPI lists no ${file} in this release.` };
+    if (entry2.digests?.sha256 !== one.sha256) {
+      return {
+        problem: `the lock's SHA-256 of ${file} is not the one PyPI serves: the lock was tampered with or is wrong.`
+      };
+    }
+    const at = entry2.upload_time_iso_8601;
+    if (typeof at !== "string" || Number.isNaN(Date.parse(at))) {
+      return { problem: `PyPI gives no upload time for ${file}.` };
+    }
+    return { publishedAt: at, index: "PyPI" };
+  }
+  /**
+   * PyTorch's index, which gives pip no upload time: its links' `data-upload-time` and
+   * `#sha256=` (docs/web/tools/pytorch.md).
+   */
+  async #pytorch(one, file, variant) {
+    const page = `https://download.pytorch.org/whl/${variant}/${encodeURIComponent(one.name)}/`;
+    const links = await this.#read(
+      page,
+      async (response) => pytorchLinks(await response.text())
+    );
+    const link = links.get(file);
+    if (!link) return { problem: `PyTorch's ${variant} index lists no ${file}.` };
+    if (link.sha256 !== one.sha256) {
+      return {
+        problem: `the lock's SHA-256 of ${file} is not the one PyTorch's ${variant} index serves: the lock was tampered with or is wrong.`
+      };
+    }
+    if (!link.uploaded || Number.isNaN(Date.parse(link.uploaded))) {
+      return { problem: `PyTorch's ${variant} index gives no upload time for ${file}.` };
+    }
+    return { publishedAt: link.uploaded, index: `PyTorch ${variant}` };
+  }
+  #json(url) {
+    return this.#read(url, (response) => response.json());
+  }
+  #read(url, parse3) {
+    let page = this.#pages.get(url);
+    if (!page) {
+      const get = this.#files.fetch ?? fetch;
+      page = get(url, {
+        signal: AbortSignal.timeout(this.#files.timeoutMs ?? TIMEOUT_MS),
+        headers: { accept: "application/json, text/html" }
+      }).then((response) => {
+        if (!response.ok) throw new Error(`${url} answered ${response.status}`);
+        return parse3(response);
+      });
+      this.#pages.set(url, page);
+    }
+    return page;
+  }
+};
+function pytorchLinks(html) {
+  const links = /* @__PURE__ */ new Map();
+  for (const [anchor] of html.matchAll(/<a\s[^>]*>/gi)) {
+    const href = /\shref="([^"]*)"/i.exec(anchor)?.[1];
+    if (!href) continue;
+    const [path = "", fragment = ""] = href.replaceAll("&amp;", "&").split("#");
+    const file = decodeURIComponent(path.split("/").pop() ?? "");
+    const sha = /^sha256=([0-9a-f]{64})$/.exec(fragment)?.[1];
+    const uploaded = /\sdata-upload-time="([^"]*)"/i.exec(anchor)?.[1];
+    links.set(file, { ...sha ? { sha256: sha } : {}, ...uploaded ? { uploaded } : {} });
+  }
+  return links;
+}
+async function inParallel(items, task) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await task(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PARALLEL_READS, items.length) }, worker));
+  return results;
+}
+var SHA256 = /^[0-9a-f]{64}$/;
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isFile(value) {
+  return isObject(value) && typeof value.path === "string" && typeof value.url === "string" && typeof value.sha256 === "string" && SHA256.test(value.sha256);
+}
+function parseManifest(value) {
+  const bad = (what) => new Error(`${GENERATORS_MANIFEST} is not valid: ${what}.`);
+  if (!isObject(value) || value.version !== 1) throw bad("its version is not 1");
+  const { python, families, models } = value;
+  if (!isObject(python) || typeof python.release !== "string" || typeof python.publishedAt !== "string" || typeof python.url !== "string" || typeof python.sha256 !== "string" || !SHA256.test(python.sha256)) {
+    throw bad("`python` needs a release, its date, a URL and a SHA-256");
+  }
+  if (!isObject(families) || !isObject(models)) throw bad("it needs `families` and `models`");
+  for (const [name2, family] of Object.entries(families)) {
+    if (!isObject(family) || !isObject(family.locks)) throw bad(`family ${name2} has no locks`);
+    for (const lock of Object.values(family.locks)) {
+      if (!isObject(lock) || typeof lock.path !== "string" || typeof lock.sha256 !== "string") {
+        throw bad(`a lock of ${name2} needs a path and a SHA-256`);
+      }
+    }
+    if (family.sources !== void 0 && !(Array.isArray(family.sources) && family.sources.every(isFile))) {
+      throw bad(`family ${name2}'s sources need a path, a URL and a SHA-256 each`);
+    }
+  }
+  for (const [id, model] of Object.entries(models)) {
+    if (!isObject(model) || typeof model.family !== "string" || !isObject(families[model.family]) || typeof model.revision !== "string" || !Array.isArray(model.files) || !model.files.every(isFile) || model.kind !== void 0 && (typeof model.kind !== "string" || !isKind(model.kind) || model.kind === "text")) {
+      throw bad(
+        `model ${id} needs a known family, a revision and its files, and a generator's kind`
+      );
+    }
+  }
+  return value;
+}
+function parseLock(value) {
+  if (!isObject(value) || value.version !== 1 || !Array.isArray(value.packages) || !value.packages.every(
+    (one) => isObject(one) && typeof one.name === "string" && typeof one.version === "string" && typeof one.url === "string" && typeof one.sha256 === "string" && SHA256.test(one.sha256)
+  )) {
+    throw new Error(
+      "A generator lock is not valid: each package needs a name, a version, a URL and a SHA-256."
+    );
+  }
+  return value;
+}
+function sha256(data) {
+  return createHash4("sha256").update(data).digest("hex");
+}
+
+// src/inference/release-policy.ts
+import { createHash as createHash5 } from "node:crypto";
 var URGENT_FIX_ARTIFACT = "node";
 var MINIMUM_AGE_DAYS = 7;
 var CACHE_HOURS = 24;
@@ -25589,7 +25860,7 @@ function releaseCheckKey(artifacts, exceptions) {
     ]).sort((x, y) => JSON.stringify(x) < JSON.stringify(y) ? -1 : 1),
     exceptions: exceptions.map((e) => [e.id, e.reason]).sort((x, y) => JSON.stringify(x) < JSON.stringify(y) ? -1 : 1)
   };
-  return createHash4("sha256").update(JSON.stringify(canonical)).digest("hex");
+  return createHash5("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 async function checkReleases(artifacts, options) {
   const { now, osv, cache } = options;
@@ -25599,7 +25870,7 @@ async function checkReleases(artifacts, options) {
   const queries = [];
   const seen = /* @__PURE__ */ new Map();
   const queryOf = (pkg, version) => {
-    const query = { package: pkg, version: osvVersion(version) };
+    const query = { package: pkg, version: osvVersion(version, pkg.ecosystem) };
     const id = JSON.stringify(query);
     let index2 = seen.get(id);
     if (index2 === void 0) {
@@ -25853,8 +26124,9 @@ function formatAge(days) {
   }
   return `${Math.floor(days * 10) / 10} days`;
 }
-function osvVersion(version) {
-  return version.replace(/^v(?=\d)/, "");
+function osvVersion(version, ecosystem) {
+  const bare = version.replace(/^v(?=\d)/, "");
+  return ecosystem === "PyPI" ? bare.replace(/\+[a-z0-9.]+$/i, "") : bare;
 }
 var ALIASES_READ = 4;
 async function lookUp(osv, queries) {
@@ -26113,8 +26385,9 @@ var ReleaseBlocked = class extends Error {
     this.check = check2;
   }
 };
-async function resolvePod(engine, image, releases, now, log) {
+async function resolvePod(engine, image, releases, now, log, podGenerators = []) {
   const gateway = releases.gateway();
+  const generators = podGenerators.length > 0 ? await generatorsOf(podGenerators, releases, now, log) : void 0;
   const node = releases.node ?? NODE_RELEASE;
   const pinned = catalogRelease(engine, image, releases.engines ?? ENGINE_RELEASES);
   if (!pinned) {
@@ -26122,7 +26395,8 @@ async function resolvePod(engine, image, releases, now, log) {
       `The pod image ${image} is not the one Codeman pins for ${engine}, as when the \`pod-image\` input chooses it: the release policy checks Node.js only.`
     );
   }
-  const artifacts = [...pinned ? [pinned.release] : [], node.release];
+  const primary = [...pinned ? [pinned.release] : [], node.release];
+  const artifacts = [...primary, ...generators?.artifacts ?? []];
   let unreadable = false;
   const failed4 = (error4) => {
     unreadable = true;
@@ -26134,17 +26408,21 @@ async function resolvePod(engine, image, releases, now, log) {
   };
   const check2 = await checkReleases(artifacts, {
     now,
-    exceptions: pinned?.exceptions ?? [],
+    exceptions: [...pinned?.exceptions ?? [], ...generators ? GENERATOR_EXCEPTIONS : []],
     osv,
     cache: releases.cache
   });
-  const names = artifacts.map((artifact) => `${artifact.name} ${artifact.version}`).join(" and ");
+  const names = [
+    ...primary.map((artifact) => `${artifact.name} ${artifact.version}`),
+    ...generators ? [`the generators' ${generators.artifacts.length} releases`] : []
+  ].join(" and ");
   if (check2.verdict === "block") {
     const reasons = check2.reasons.filter((reason) => reason.level === "block");
     for (const reason of reasons) log.error(`Release policy: ${reason.text}`);
-    const text2 = reasons.map((reason) => reason.text).join(" ");
+    const text2 = summarized(reasons);
+    const pins = generators ? "Codeman pins these releases (`ENGINE_RELEASES` and `NODE_RELEASE` in src/inference/images.ts, and the generators' locks in generators/, which scripts/lock-generators.ts writes)" : "Codeman pins these releases (`ENGINE_RELEASES` and `NODE_RELEASE` in src/inference/images.ts)";
     throw new ReleaseBlocked(
-      unreadable ? `The release policy could not check ${names}, so no pod was created and the run stops: ${text2}` : `The release policy blocks ${names}, so no pod was created, and the run stops rather than fall back to another profile: ${text2} Codeman pins these releases (\`ENGINE_RELEASES\` and \`NODE_RELEASE\` in src/inference/images.ts): pin a commit of Codeman whose releases pass, or, for Ollama, choose an image with the \`pod-image\` input, which the policy does not check.`,
+      unreadable ? `The release policy could not check ${names}, so no pod was created and the run stops: ${text2}` : `The release policy blocks ${names}, so no pod was created, and the run stops rather than fall back to another profile: ${text2} ${pins}: pin a commit of Codeman whose releases pass, or, for Ollama, choose an image with the \`pod-image\` input, which the policy does not check.`,
       check2
     );
   }
@@ -26157,7 +26435,8 @@ async function resolvePod(engine, image, releases, now, log) {
   }
   const bootstrap = {
     node: { url: node.url, sha256: node.sha256 },
-    gateway: { url: gateway.url, sha256: gateway.sha256 }
+    gateway: { url: gateway.url, sha256: gateway.sha256 },
+    ...generators ? { generators: generators.manifest } : {}
   };
   const found = (name2) => check2.artifacts.find((one) => one.name === name2);
   return {
@@ -26166,12 +26445,38 @@ async function resolvePod(engine, image, releases, now, log) {
     fields: resolutionFields(check2, {
       image: { reference: image, ...pinned ? { check: found(pinned.release.name) } : {} },
       node: { url: node.url, sha256: node.sha256, check: found(node.release.name) },
-      gateway
-    })
+      gateway,
+      generators
+    }),
+    ...generators ? { generators } : {}
   };
 }
+async function generatorsOf(podGenerators, releases, now, log) {
+  if (!releases.generators) {
+    throw new Error("Codeman cannot read its generators' manifest here, so no pod was created.");
+  }
+  const resolved = await resolveGenerators(podGenerators, releases.generators());
+  if (resolved.problems.length === 0) return resolved;
+  for (const problem2 of resolved.problems) log.error(`Release policy: ${problem2.text}`);
+  const check2 = {
+    verdict: "block",
+    checkedAt: now.toISOString(),
+    source: "live",
+    artifacts: [],
+    reasons: resolved.problems
+  };
+  throw new ReleaseBlocked(
+    `The release policy could not confirm the generators' wheels against their indexes, so no pod was created and the run stops: ${summarized(resolved.problems)} Their locks are in generators/, which scripts/lock-generators.ts writes.`,
+    check2
+  );
+}
+function summarized(reasons) {
+  const shown = reasons.slice(0, 10).map((reason) => reason.text);
+  const more = reasons.length - shown.length;
+  return [...shown, ...more > 0 ? [`And ${more} more, in the log.`] : []].join(" ");
+}
 function resolutionFields(check2, artifacts) {
-  const { image, node, gateway } = artifacts;
+  const { image, node, gateway, generators } = artifacts;
   const digest = /@(sha256:[0-9a-f]{64})$/.exec(image.reference)?.[1];
   const plain = JSON.parse(
     JSON.stringify({
@@ -26191,6 +26496,14 @@ function resolutionFields(check2, artifacts) {
         ...node.check ? released(node.check) : {}
       },
       gateway: { url: gateway.url, sha256: gateway.sha256, commit: gateway.commit },
+      ...generators ? {
+        generators: {
+          manifest: generators.manifest,
+          models: generators.models,
+          families: generators.families,
+          releases: generators.artifacts.length
+        }
+      } : {},
       reasons: check2.reasons
     })
   );
@@ -26373,7 +26686,7 @@ function estimateMessage(model, gpuMemoryGb, estimate) {
 }
 
 // src/gateway/gateway.ts
-import { createHash as createHash5, timingSafeEqual } from "node:crypto";
+import { createHash as createHash6, timingSafeEqual } from "node:crypto";
 import {
   createServer,
   request as httpRequest
@@ -26631,12 +26944,12 @@ var GROUP = /^[\w.-]{1,100}$/;
 var AGENT = /^[a-z][a-z0-9-]{0,63}$/;
 var MAX_BODY_BYTES = 32 * 1024 * 1024;
 var KEEP_ALIVE_MS = 2e4;
-function sha256(text2) {
-  return createHash5("sha256").update(text2).digest("hex");
+function sha2562(text2) {
+  return createHash6("sha256").update(text2).digest("hex");
 }
 function matches2(token, hash) {
   if (!token || !hash) return false;
-  const given = Buffer.from(sha256(token), "hex");
+  const given = Buffer.from(sha2562(token), "hex");
   const expected = Buffer.from(hash, "hex");
   return given.length === expected.length && timingSafeEqual(given, expected);
 }
@@ -28514,7 +28827,7 @@ function fitKey(settings) {
   ] : ollamaVariables(settings).filter(
     (variable) => !variable.startsWith("OLLAMA_CONTEXT_LENGTH=")
   );
-  return sha256([settings.image, settings.model, settings.gpuType, ...variables].join("\n")).slice(
+  return sha2562([settings.image, settings.model, settings.gpuType, ...variables].join("\n")).slice(
     0,
     32
   );
@@ -28553,11 +28866,12 @@ function podSettingsKey(settings, holder) {
     ...fitMargin !== void 0 && fitMargin !== DEFAULT_FIT_MARGIN ? [`fit-margin ${fitMargin}`] : [],
     ...bootstrap ? [
       `gateway ${bootstrap.gateway.sha256}`,
-      `bootstrap ${sha256(JSON.stringify([bootstrapCommand(), bootstrap.node.url, bootstrap.node.sha256]))}`
+      `bootstrap ${sha2562(JSON.stringify([bootstrapCommand(), bootstrap.node.url, bootstrap.node.sha256]))}`
     ] : [],
-    ...generators.length > 0 ? [`generators ${generators.map(({ kind, model: model2 }) => `${kind}=${model2}`).join(" ")}`] : []
+    ...generators.length > 0 ? [`generators ${generators.map(({ kind, model: model2 }) => `${kind}=${model2}`).join(" ")}`] : [],
+    ...bootstrap?.generators ? [`generators-manifest ${bootstrap.generators.sha256}`] : []
   ];
-  return sha256(parts.join("\n")).slice(0, 16);
+  return sha2562(parts.join("\n")).slice(0, 16);
 }
 function manifestOf(settings) {
   return [...settings.generators ?? []].map(({ kind, model }) => ({ kind, model })).sort(
@@ -28681,7 +28995,8 @@ var PodInference = class {
         image,
         this.#options.releases,
         this.#now(),
-        log
+        log,
+        manifestOf(this.#settings)
       );
       const services = await this.#services(log);
       const settings = podSettingsKey(
@@ -29216,10 +29531,10 @@ var PodInference = class {
       reuse: this.#settings.reuse,
       holder,
       ...run3.agent === void 0 ? {} : { agent: run3.agent },
-      ...shared2 ? { shared: { task: String(seat), tokenSha256: sha256(token) } } : {}
+      ...shared2 ? { shared: { task: String(seat), tokenSha256: sha2562(token) } } : {}
     };
     await this.#admin(handle, "POST", "/admin/run", {
-      tokenSha256: sha256(token),
+      tokenSha256: sha2562(token),
       limit: run3.limit,
       start: Math.max(handle.start, handle.billedFrom ?? 0),
       pricePerSecond: handle.pricePerSecond,
@@ -29269,6 +29584,7 @@ var PodInference = class {
         ...vllm2 ? { CODEMAN_VLLM: JSON.stringify(this.#settings.vllm) } : {},
         ...memory ? { CODEMAN_GPU_MEMORY_GB: String(memory) } : {},
         ...cached ? { CODEMAN_FIT: JSON.stringify(cached) } : {},
+        ...resolution.generators ? { [GENERATORS_VARIABLE]: resolution.generators.variable } : {},
         CODEMAN_ORGANIZATION: owner,
         CODEMAN_POOL: this.#pool.id,
         CODEMAN_ACCOUNT: this.#account,
@@ -29276,7 +29592,7 @@ var PodInference = class {
         CODEMAN_NONCE: record.nonce,
         CODEMAN_MODEL: model,
         CODEMAN_ENGINE: engine.name,
-        CODEMAN_ADMIN_SHA256: sha256(adminToken(this.#options.account.key, record.nonce)),
+        CODEMAN_ADMIN_SHA256: sha2562(adminToken(this.#options.account.key, record.nonce)),
         CODEMAN_START_BY: new Date(now.getTime() + START_MINUTES * 6e4).toISOString(),
         CODEMAN_KEPT_IDLE_MINUTES: String(KEPT_IDLE_MINUTES),
         CODEMAN_RUN_IDLE_MINUTES: String(RUN_IDLE_MINUTES)
@@ -30135,7 +30451,8 @@ function selfHosted(choice, repository, inputs) {
         releases: inputs.releases ?? {
           gateway: () => gatewayArtifact(),
           osv: new Osv(inputs.fetch),
-          cache: new StoredReleaseChecks(store)
+          cache: new StoredReleaseChecks(store),
+          generators: () => ({ ...checkoutFiles(), fetch: inputs.fetch })
         }
       }
     );
@@ -32073,8 +32390,8 @@ var stringifyIteratively = (rootValue, replacer, spaceParam) => {
   const isFunctionReplacer = typeof replacer === "function";
   const propertyList = Array.isArray(replacer) ? new Set(replacer.map(String)) : null;
   const prepareVal = (parent, key, val) => {
-    const isObject2 = val !== null && typeof val === "object";
-    const hasToJSON = isObject2 && typeof val.toJSON === "function";
+    const isObject3 = val !== null && typeof val === "object";
+    const hasToJSON = isObject3 && typeof val.toJSON === "function";
     if (hasToJSON) {
       val = val.toJSON(key);
     }
@@ -37158,7 +37475,7 @@ function deriveKey(secret, salt) {
 
 // src/harness/opencode.ts
 import { spawnSync as spawnSync5 } from "node:child_process";
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { chmodSync, mkdirSync as mkdirSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { join as join7 } from "node:path";
 var OPENCODE_VERSION = "1.18.32";
@@ -37248,7 +37565,7 @@ async function downloadOpenCode(pkg, fetchFn) {
   const response = await fetchFn(url);
   if (!response.ok) throw new Error(`Downloading ${url} failed with ${response.status}.`);
   const tarball = Buffer.from(await response.arrayBuffer());
-  const integrity = `sha512-${createHash6("sha512").update(tarball).digest("base64")}`;
+  const integrity = `sha512-${createHash7("sha512").update(tarball).digest("base64")}`;
   if (integrity !== pkg.integrity) {
     throw new Error(`${pkg.name}@${OPENCODE_VERSION} does not match its pinned integrity.`);
   }
@@ -37811,7 +38128,7 @@ async function agentAccess(inputs) {
   });
   gateway.ready = true;
   gateway.startRun({
-    tokenSha256: sha256(inputs.credential),
+    tokenSha256: sha2562(inputs.credential),
     limit: handle.limit,
     start: now(),
     meter: {
@@ -37867,7 +38184,7 @@ function close(server) {
 
 // src/merge.ts
 import { spawnSync as spawnSync6 } from "node:child_process";
-import { createHash as createHash7 } from "node:crypto";
+import { createHash as createHash8 } from "node:crypto";
 import { lstatSync as lstatSync3, readFileSync as readFileSync5 } from "node:fs";
 import { join as join8 } from "node:path";
 var MAX_CONFLICTS = 200;
@@ -37931,7 +38248,7 @@ function hasConflictMarker(text2) {
   return /^(<{7}|>{7})( |$)|^={7}$/m.test(text2);
 }
 function gitBlobSha(content) {
-  return createHash7("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+  return createHash8("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
 }
 function treeEntries(workspace, commit) {
   const listed = git(workspace, ["ls-tree", "-r", "-z", "--full-tree", commit]);
@@ -38004,7 +38321,7 @@ function parsePlanOutput(text2, limits, firstId = 1) {
   } catch {
     return { ok: false, error: "output.json is not valid JSON." };
   }
-  if (!isObject(data)) return { ok: false, error: "output.json must be an object." };
+  if (!isObject2(data)) return { ok: false, error: "output.json must be an object." };
   const cuts = [];
   const summary2 = string(data.summary, "summary", limits.summary, cuts);
   if (!summary2.ok) return summary2;
@@ -38035,7 +38352,7 @@ function parseStageOutput(text2, stage, contract, limits, workflows) {
   } catch {
     return { ok: false, error: "output.json is not valid JSON." };
   }
-  if (!isObject(data)) return { ok: false, error: "output.json must be an object." };
+  if (!isObject2(data)) return { ok: false, error: "output.json must be an object." };
   const allowed = contract.statuses;
   if (typeof data.status !== "string" || !allowed.includes(data.status)) {
     return {
@@ -38085,7 +38402,7 @@ function parseDeclared(value, specs, cuts) {
     const required = names.filter((name2) => specs[name2]?.required);
     return required.length > 0 ? { ok: false, error: `outputs must hold ${required.join(", ")}.` } : { ok: true, value: {} };
   }
-  if (!isObject(value)) return { ok: false, error: "outputs must be an object." };
+  if (!isObject2(value)) return { ok: false, error: "outputs must be an object." };
   const unknown = Object.keys(value).filter((name2) => !names.includes(name2));
   if (unknown.length > 0) {
     return {
@@ -38159,7 +38476,7 @@ function parseRouteOutput(text2, limits, choices = ROUTED_STAGES) {
   } catch {
     return { ok: false, error: "output.json is not valid JSON." };
   }
-  if (!isObject(data)) return { ok: false, error: "output.json must be an object." };
+  if (!isObject2(data)) return { ok: false, error: "output.json must be an object." };
   const cuts = [];
   const summary2 = string(data.summary, "summary", limits.summary, cuts);
   if (!summary2.ok) return summary2;
@@ -38169,7 +38486,7 @@ function parseRouteOutput(text2, limits, choices = ROUTED_STAGES) {
     const list6 = [];
     for (const [index2, item] of value.entries()) {
       const where = `${name2}[${index2}]`;
-      if (!isObject(item) || !choices.includes(item.stage)) {
+      if (!isObject2(item) || !choices.includes(item.stage)) {
         return { ok: false, error: `${where}.stage must be one of ${choices.join(", ")}.` };
       }
       const stage = item.stage;
@@ -38231,7 +38548,7 @@ function parseDecisions(value, limits, cuts, firstId = 1) {
 }
 function parseDecision(item, index2, id, limits, cuts) {
   const where = `decisions[${index2}]`;
-  if (!isObject(item)) return { ok: false, error: `${where} must be an object.` };
+  if (!isObject2(item)) return { ok: false, error: `${where} must be an object.` };
   if (item.id !== id) return { ok: false, error: `${where}.id must be ${id}.` };
   const title = string(item.title, `${where}.title`, limits.title, cuts);
   if (!title.ok) return title;
@@ -38243,7 +38560,7 @@ function parseDecision(item, index2, id, limits, cuts) {
   const options = [];
   for (const [index3, option] of item.options.entries()) {
     const key = String.fromCharCode(97 + index3);
-    if (!isObject(option) || option.key !== key) {
+    if (!isObject2(option) || option.key !== key) {
       return { ok: false, error: `${where}.options[${index3}].key must be "${key}".` };
     }
     const label2 = string(option.label, `${where}.options[${index3}].label`, limits.label, cuts);
@@ -38274,7 +38591,7 @@ function string(value, name2, limit, cuts) {
   cuts.push({ field: name2, length: text2.length, limit });
   return { ok: true, value: truncate(text2, max) };
 }
-function isObject(value) {
+function isObject2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -46751,7 +47068,7 @@ function checkFields(fields, path) {
 
 // src/store/firestore.ts
 var API4 = "https://firestore.googleapis.com";
-var TIMEOUT_MS = 3e4;
+var TIMEOUT_MS2 = 3e4;
 var Firestore = class _Firestore {
   #database;
   #baseUrl;
@@ -46892,7 +47209,7 @@ var Firestore = class _Firestore {
         ...token ? { Authorization: `Bearer ${token}` } : {}
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS)
+      signal: AbortSignal.timeout(TIMEOUT_MS2)
     });
     if (response.ok) return response.json();
     const error4 = await problem(response);

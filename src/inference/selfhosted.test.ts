@@ -2654,6 +2654,17 @@ test("a group's generators are part of its pod's settings, in any order; a pod w
   assert.notEqual(group, alone);
   assert.equal(podSettingsKey({ ...shared, generators: [image, speech] }, "o/r#7"), group);
   assert.notEqual(podSettingsKey({ ...shared, generators: [image] }, "o/r#7"), group);
+  // So are their locks, through the manifest's digest.
+  const locked = (sha256: string) =>
+    podSettingsKey(
+      {
+        ...shared,
+        generators: [image],
+        bootstrap: { ...TEST_BOOTSTRAP, generators: { url: "https://x/manifest.json", sha256 } },
+      },
+      "o/r#7",
+    );
+  assert.notEqual(locked("1".repeat(64)), locked("2".repeat(64)));
 });
 
 test("a group's pod records its manifest; its services swap, and it takes one task, until their peaks are known", async () => {
@@ -2673,6 +2684,19 @@ test("a group's pod records its manifest; its services swap, and it takes one ta
         "The pod's generators swap with its model, since the peak memory of `black-forest-labs/FLUX.2-klein-4B` is not measured yet: it serves one task at a time.",
       ),
   );
+  // Its gateway is told where the manifest is, and which models it serves; the pod records it.
+  const variable = JSON.parse(swapping.gpu.created[0]?.env.CODEMAN_GENERATORS ?? "{}");
+  assert.deepEqual(variable.models, [image.model]);
+  assert.match(
+    variable.manifest.url,
+    /^https:\/\/raw\.githubusercontent\.com\/.+\/generators\/manifest\.json$/,
+  );
+  assert.deepEqual((pod?.fields.resolution as { generators?: unknown } | undefined)?.generators, {
+    manifest: variable.manifest,
+    models: [image.model],
+    families: ["diffusers"],
+    releases: 4,
+  });
   // Another task of the same group does not join it: its one seat is taken.
   const other = await swapping.open("8", "300", more);
   assert.deepEqual([handle.podId, other.handle.podId], ["pod1", "pod2"]);
