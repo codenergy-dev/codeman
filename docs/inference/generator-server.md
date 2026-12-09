@@ -88,12 +88,12 @@ The job, as `GET /jobs/<id>` answers it:
 {
   "id": "3f2a…", "model": "black-forest-labs/FLUX.2-klein-4B", "task": "image",
   "state": "succeeded", "created_at": "…Z", "started_at": "…Z", "finished_at": "…Z",
-  "progress": { "step": 4, "steps": 4 }, "error": null,
+  "progress": { "step": 4, "steps": 4 }, "load_seconds": 41.2, "error": null,
   "output": { "media_type": "image/webp", "bytes": 81234, "sha256": "…", "width": 1024, "height": 1024, "seed": 7 }
 }
 ```
 
-- Jobs run one at a time, in order. A job's first run of its model includes the model's load.
+- Jobs run one at a time, in order. A job's first run of its model includes the model's load, which `load_seconds` gives; it is `null` for a job whose model was already loaded.
 - `progress` follows the pipeline's steps; a cancelled or late job stops at the next step.
 - `error` gives the exception's type and message, at most 500 characters; the traceback goes to the server's standard error.
 - `output` adds `width`, `height`, `frames`, `fps`, `seconds`, `sample_rate`, `channels`, `vertices` or `faces`, as the kind has them, and the `seed` used.

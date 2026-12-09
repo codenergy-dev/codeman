@@ -13,6 +13,7 @@ import {
   type ModelFile,
   parseLock,
   parseManifest,
+  VLLM_SWAP_VARIABLE,
 } from "../inference/generator-manifest.ts";
 import type { GeneratorKind } from "../kinds.ts";
 import type { FamilyCommand } from "./family.ts";
@@ -75,6 +76,33 @@ export function generatorsVariable(
 /** Whether the pod's services swap, from `SWAP_VARIABLE`. */
 export function servicesSwap(env: Readonly<Record<string, string | undefined>>): boolean {
   return env[SWAP_VARIABLE] !== "0";
+}
+
+/** Whether a swap puts vLLM to sleep (level 1) rather than stop it, from `VLLM_SWAP_VARIABLE`. */
+export function vllmSleeps(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env[VLLM_SWAP_VARIABLE] === "sleep";
+}
+
+/** The memory in use on the pod's first GPU, in MiB, from `nvidia-smi --query-gpu=memory.used`. */
+export function gpuMemoryUsed(output: string): number | undefined {
+  const value = Number(output.split("\n")[0]?.trim());
+  return output.trim() !== "" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+/** The memory in use on the pod's first GPU, in MiB; undefined without `nvidia-smi`. */
+export function gpuMemory(): Promise<number | undefined> {
+  const run = (file: string) =>
+    new Promise<string>((resolve, reject) =>
+      execFile(
+        file,
+        ["--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+        { timeout: 10_000 },
+        (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      ),
+    );
+  return run("nvidia-smi")
+    .catch(() => run("/usr/lib/wsl/lib/nvidia-smi"))
+    .then(gpuMemoryUsed, () => undefined);
 }
 
 /** A generator the pod serves: a model of the manifest, its kind and its family. */

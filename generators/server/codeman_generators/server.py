@@ -17,6 +17,7 @@ import socketserver
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
@@ -163,6 +164,10 @@ class Models:
         return adapter
 
     def run(self, job):
+        if not self.adapters[job.model].loaded:
+            started = time.monotonic()
+            self.ensure(job.model)
+            job.load_seconds = round(time.monotonic() - started, 3)
         return self.ensure(job.model).run(job)
 
     def unload(self):

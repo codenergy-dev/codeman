@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-09T15:30:43-03:00
+updated_at: 2026-12-09T15:52:28-03:00
 commit: ef8a9e6
 ---
 
@@ -379,13 +379,18 @@ The steps run through to the end without stopping between them, as the maintaine
     - the preview's link kinds;
     - the tools offered to preview and design when served.
 
-    Done when tests cover the contracts, the limits and the links. **Done** (this commit): [media stages](../tasks/media-stages.md).
+    Done when tests cover the contracts, the limits and the links. **Done** (`5e5570b`): [media stages](../tasks/media-stages.md).
     - **Packaged stages:** each is unrouted, labelled `codeman:<stage>`, reports `done`, `skipped`, `partial` or `blocked`, and changes only its media by extension, at any depth (`*.webp`, …): a node's `changes` narrows them to a folder. Video and 3D also change images, for first frames and meshes' sources. `max-file-bytes` and `max-bytes`: 16 and 64 MiB for image and audio, 64 and 64 MiB for video and 3D.
     - **`max-file-bytes`** replaces the `max-file-bytes` setting for the stage, up to 64 MiB and at most the contract's `max-bytes`; a file of a built-in may lower it, as `max-bytes`. `apply`, the prompt, the fix pass and the tools all read it.
     - **No tool, no agent:** a media stage whose kinds (`audio`: speech or music) no shared tool profile serves fails its agent job before the harness is installed; one whose tools' server or backends offer none fails it once they start, before the agent runs. Other stages keep step 10's warning.
     - **Links:** the issue names a link's kind beside its size, `(video, 3.1 MB)`, for video, audio and 3D files; a media stage's report gets the preview's links, for the branch's files its paths allow, by their paths from the repository's root.
     - **Preview and design** get the tools by the profiles' rule already (step 3); their instructions now say when to use them: preview only for images that explain an idea, never for what can be photographed.
-13. **The live checks** (decisions 10 and 15): the pod's `generate` check per kind and the swap measurements, and the OpenRouter check for image, video and speech. Done when unit tests cover them with the fake providers. The maintainer's dispatch records the measurements here, answers decision 6's vLLM mode, and fills the table of generators' peaks.
+13. **The live checks** (decisions 10 and 15): the pod's `generate` check per kind and the swap measurements, and the OpenRouter check for image, video and speech. Done when unit tests cover them with the fake providers. The maintainer's dispatch records the measurements here, answers decision 6's vLLM mode, and fills the table of generators' peaks. **Done** (this commit): [the generate check](../development/e2e/suite.md#the-generate-check) and [the OpenRouter check](../development/e2e/openrouter-check.md).
+    - **Measures:** the supervisor records each job's wait for the primary's unload, its family's server's start, its model's load (the generator server's `load_seconds`), its run, and the GPU's memory before it and at its peak, read with `nvidia-smi`; and the last swap's unload and load, with the memory after each. `/admin/status` lists them under `generators.measured`.
+    - **vLLM's modes:** a pod setting no settings file names, `vllmSwap: "sleep"`, gives the pod `CODEMAN_VLLM_SWAP=sleep`; vLLM then starts with `--enable-sleep-mode` and `VLLM_SERVER_DEV_MODE=1`, and swaps with `/sleep?level=1` and `/wake_up` on the loopback. Without it, vLLM stops and starts again, as before.
+    - **`generate`,** on Runpod only and on its 24 GB GPUs: one group's vLLM pod with the manifest's model of each kind asked (`generate-kinds`), in the swap mode asked (`vllm-swap`); one file per kind through the tools' pod client at cheap settings, its format checked from its bytes, then a chat that waits for vLLM. The maintainer dispatches it once per mode to compare them.
+    - **The OpenRouter check** takes an API key with a limit, `CODEMAN_OPENROUTER_CHECK_KEY` in the `E2E` environment, not the management key: OpenRouter's limit then holds the US$ 1 cap, and the job holds no key that can create keys. It refuses a key whose remaining limit is above US$ 1. It reports each job's cost and whether the key's usage moved, and the codecs of the video's tracks.
+    - **The workflow** gains `check=openrouter` and its job, and the inputs `generate-kinds`, `vllm-swap` and `openrouter-kinds`.
 14. **The fake OpenRouter's generators** in `e2e/fakes/openrouter/`:
     - the model record, `GET /api/v1/model/{author}/{slug}`, and the catalogs the tool reads;
     - image and speech jobs, videos with their content route, each billed to its key, a video's hold counted against the key's limit while it runs;

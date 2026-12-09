@@ -73,7 +73,12 @@ interface Setup {
 
 /** A pod's gateway with a supervisor of fake generator servers, real processes on Unix sockets. */
 async function setup(
-  options: { swaps?: boolean; ready?: boolean; clock?: boolean } = {},
+  options: {
+    swaps?: boolean;
+    ready?: boolean;
+    clock?: boolean;
+    gpuMemory?: () => Promise<number | undefined>;
+  } = {},
 ): Promise<Setup> {
   const dir = mkdtempSync(join(tmpdir(), "codeman-sup-"));
   const events = join(dir, "events");
@@ -97,6 +102,7 @@ async function setup(
     log: (line) => log.push(line),
     now,
     pollMs: 20,
+    ...(options.gpuMemory ? { gpuMemory: options.gpuMemory } : {}),
   });
   supervisors.push(supervisor);
   gateway.generators = supervisor;
@@ -334,7 +340,22 @@ test("a family whose server crashes fails the job, and starts again for the next
 });
 
 test("swapping: the primary unloads once its completions end, and loads again after the jobs", async () => {
-  const { url, gateway, events: file, primary, engine: upstream } = await setup({ swaps: true });
+  // The GPU's memory: 300 MiB once the primary unloads, 9,000 at most while a job runs.
+  let gpu = 300;
+  const {
+    url,
+    gateway,
+    supervisor,
+    events: file,
+    primary,
+    engine: upstream,
+  } = await setup({
+    swaps: true,
+    gpuMemory: async () => {
+      gpu = gpu === 300 ? 9_000 : 300;
+      return gpu;
+    },
+  });
   startRun(gateway, "alpha", "1");
   const completion = (token: string) =>
     fetch(`${url}/v1/chat/completions`, {
@@ -374,6 +395,21 @@ test("swapping: the primary unloads once its completions end, and loads again af
   assert.equal((await finished(url, "alpha", mesh.json.id as string)).state, "succeeded");
   assert.equal(await second, 200);
   assert.deepEqual(primary, ["unload", "load"]);
+  // What the live checks read: each job's measures, and the swap's.
+  const measured = (supervisor.status() as { measured: { jobs: Record<string, unknown>[] } })
+    .measured;
+  const [painted, sculpted] = measured.jobs;
+  assert.deepEqual(
+    [painted?.model, painted?.load_s, typeof painted?.unload_s, painted?.gpu_peak_mib],
+    ["org/painter", 0.5, "number", 9_000],
+  );
+  assert.equal(sculpted?.unload_s, undefined, "the GPU was the generators' already");
+  assert.equal(typeof sculpted?.run_s, "number");
+  assert.equal(typeof sculpted?.server_start_s, "number");
+  assert.deepEqual(
+    Object.keys((supervisor.status() as { measured: { swap: object } }).measured.swap),
+    ["unload_s", "gpu_after_unload_mib", "load_s", "gpu_after_load_mib"],
+  );
   // Each family's server stopped before another's job ran, and every one before the load.
   const order = events(file);
   assert.ok(order.indexOf("stopped") < order.indexOf("start a mesh"), order.join(", "));

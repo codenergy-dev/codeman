@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { adminToken } from "../../src/inference/selfhosted.ts";
+import { fakeGeneratorFiles } from "../../src/testing/fake-generators.ts";
 import { TEST_COMMIT } from "../../src/testing/fake-releases.ts";
 import { QWEN25_05B_CONFIG } from "../../src/testing/gguf.ts";
+import { sniff } from "../../src/tools/media.ts";
 import {
   CANDIDATES,
   type CheckOptions,
   GPU_MEMORY_GB,
   OWNER,
+  objectPng,
   parseInputs,
   podCheck,
   runCommit,
@@ -87,7 +90,7 @@ function assertNothingLeaks(lines: readonly string[], runpod: FakeRunpod, action
     assert.equal(lines[0], `::add-mask::${KEY}`);
   }
   for (const line of lines) {
-    assert.match(line, /^(::add-mask::\S+|\[pod-check\] [a-z.-]+( [a-z0-9_]+=("[^"]*"|\S+))*)$/);
+    assert.match(line, /^(::add-mask::\S+|\[pod-check\] [a-z0-9.-]+( [a-z0-9_]+=("[^"]*"|\S+))*)$/);
   }
 }
 
@@ -562,9 +565,138 @@ function assertNothingLeaksOnSalad(lines: readonly string[], salad: FakeRunpod):
     assert.ok(printed.includes(`::add-mask::${token}`), "A token was used before its mask.");
   }
   for (const line of lines) {
-    assert.match(line, /^(::add-mask::\S+|\[pod-check\] [a-z.-]+( [a-z0-9_]+=("[^"]*"|\S+))*)$/);
+    assert.match(line, /^(::add-mask::\S+|\[pod-check\] [a-z0-9.-]+( [a-z0-9_]+=("[^"]*"|\S+))*)$/);
   }
 }
+
+describe("the generate check", () => {
+  /** The generator files, with a model of each kind. */
+  const files = () =>
+    fakeGeneratorFiles({
+      models: {
+        "Wan-AI/Wan2.2-TI2V-5B-Diffusers": { kind: "video", family: "diffusers" },
+        "ACE-Music/acestep-v15-xl-turbo-diffusers": { kind: "music", family: "diffusers" },
+      },
+    });
+
+  test("makes a file of each kind on a group's pod, with vLLM asleep meanwhile, and prints the measures", async () => {
+    const { code, lines, runpod } = await run(
+      ["--checks=generate", "--generate-kinds=image,video,speech,music,3d", "--vllm-swap=sleep"],
+      {},
+      { generatorFiles: files },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assert.deepEqual(runpod.unexpected, []);
+    assertAllTerminated(runpod);
+    assertNothingLeaks(lines, runpod);
+    const [pod] = runpod.pods.values();
+    // A 24 GB GPU, vLLM's image, the group's generators, and vLLM's sleep mode.
+    assert.equal(pod?.gpu, "NVIDIA RTX A5000");
+    assert.equal(pod?.env.CODEMAN_ENGINE, "vllm");
+    assert.equal(pod?.env.CODEMAN_VLLM_SWAP, "sleep");
+    assert.equal(pod?.env.CODEMAN_GENERATORS_SWAP, "1");
+    assert.deepEqual(JSON.parse(pod?.env.CODEMAN_GENERATORS ?? "{}").models.sort(), [
+      "ACE-Music/acestep-v15-xl-turbo-diffusers",
+      "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+      "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+      // TripoSR's background removal, a helper of its family.
+      "ZhengPeng7/BiRefNet",
+      "black-forest-labs/FLUX.2-klein-4B",
+      "stabilityai/TripoSR",
+    ]);
+    assert.match(line(lines, "inputs"), /kinds=image,video,speech,music,3d vllm_swap=sleep/);
+    assert.match(line(lines, "generate.start"), /result=pass engine=vllm .* vllm_swap=sleep/);
+    assert.match(line(lines, "generate.install"), /result=pass install_s=/);
+    for (const [kind, format] of [
+      ["image", "webp"],
+      ["video", "mp4"],
+      ["speech", "opus"],
+      ["music", "opus"],
+      ["3d", "glb"],
+    ]) {
+      assert.match(
+        line(lines, `generate.${kind}`),
+        new RegExp(
+          `result=pass kind=${kind} model=\\S+ format=${format} bytes=\\d+ generate_s=[\\d.]+ unload_s=4.2 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=900 gpu_peak_mib=14336 gpu_after_unload_mib=900 vllm_load_s=48.7 gpu_after_load_mib=21504 chat_http_status=200`,
+        ),
+      );
+    }
+    // The cheap settings, and the image made before as the 3D model's source.
+    const jobs = [...runpod.jobs.values()];
+    assert.deepEqual(
+      jobs.map((job) => job.task),
+      ["image", "video", "speech", "music", "3d"],
+    );
+    assert.deepEqual(jobs[1]?.body, {
+      model: "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+      task: "video",
+      prompt: "A red apple rolls slowly across a white table, soft studio light.",
+      width: 640,
+      height: 352,
+      frames: 25,
+      fps: 12,
+      steps: 20,
+      seed: 1,
+    });
+    assert.equal(jobs[2]?.body.format, "opus");
+    assert.equal(jobs[4]?.image, true);
+    assert.match(line(lines, "generate.end"), /result=pass/);
+    assert.match(line(lines, "done"), /result=pass/);
+  });
+
+  test("restarts vLLM by default, and fails when a job fails, terminating the pod", async () => {
+    const { code, lines, runpod } = await run(
+      ["--checks=generate", "--generate-kinds=3d"],
+      { generators: { failJobs: true } },
+      { generatorFiles: files },
+    );
+    assert.equal(code, 1);
+    assertAllTerminated(runpod);
+    assertNothingLeaks(lines, runpod);
+    const [pod] = runpod.pods.values();
+    assert.equal(pod?.env.CODEMAN_VLLM_SWAP, undefined);
+    assert.match(
+      line(lines, "generate.3d"),
+      /result=fail kind=3d model=stabilityai\/TripoSR error=GenerationError message="The job failed on the pod: The pipeline ran out of memory."/,
+    );
+    // No image was asked: the 3D model's source is the check's own.
+    assert.equal([...runpod.jobs.values()][0]?.image, true);
+    assert.match(line(lines, "done"), /result=fail/);
+  });
+
+  test("stops at a third stage that failed, and at a kind the manifest lacks", async () => {
+    const failed = await run(
+      ["--checks=generate"],
+      { generators: { state: "failed" } },
+      { generatorFiles: files },
+    );
+    assert.equal(failed.code, 1);
+    assertAllTerminated(failed.runpod);
+    assert.match(
+      line(failed.lines, "generate.install"),
+      /result=fail reason="The pod's third stage failed: see the pod's log."/,
+    );
+    assert.equal(failed.runpod.jobs.size, 0);
+
+    const lacking = await run(
+      ["--checks=generate", "--generate-kinds=video"],
+      {},
+      {
+        generatorFiles: () => fakeGeneratorFiles(),
+      },
+    );
+    assert.equal(lacking.code, 1);
+    assert.equal(lacking.runpod.pods.size, 0);
+    assert.match(
+      line(lacking.lines, "generate.start"),
+      /result=fail reason="The generators' manifest has no model of kind video."/,
+    );
+  });
+
+  test("its own source image for the 3D model is a PNG", () => {
+    assert.equal(sniff(objectPng()), "png");
+  });
+});
 
 describe("the pod check on Salad", () => {
   test("serves on Ollama then vLLM, at High priority, on the cheapest class that fits", async () => {
@@ -997,9 +1129,26 @@ describe("parseInputs", () => {
         ollamaModel: "qwen2.5:0.5b",
         vllmModel: "Qwen/Qwen2.5-0.5B-Instruct",
         maxMinutes: 60,
+        generateKinds: ["image"],
+        vllmSwap: "restart",
         cleanup: false,
       },
     });
+  });
+
+  test("takes the generate check's kinds and vLLM's swap, on Runpod only", () => {
+    const parsed = parseInputs(["--checks=generate", "--generate-kinds=video,3d"], {
+      CODEMAN_POD_CHECK_VLLM_SWAP: "sleep",
+    });
+    assert.ok("inputs" in parsed);
+    assert.deepEqual(
+      [parsed.inputs.checks, parsed.inputs.generateKinds, parsed.inputs.vllmSwap],
+      [["generate"], ["video", "3d"], "sleep"],
+    );
+    assert.equal(
+      (parseInputs(["--provider=salad", "--checks=generate"], {}) as { problem: string }).problem,
+      "The generate check runs on Runpod only.",
+    );
   });
 
   test("refuses what its patterns do not match", () => {
@@ -1014,6 +1163,9 @@ describe("parseInputs", () => {
       ["--max-minutes=1e2"],
       ["--unknown=1"],
       ["--gpu=NVIDIA L4", "--gpu=NVIDIA L4"],
+      ["--generate-kinds=image,image"],
+      ["--generate-kinds=text"],
+      ["--vllm-swap=sleep-level-2"],
     ]) {
       assert.ok("problem" in parseInputs(argv, {}), argv.join(" "));
     }

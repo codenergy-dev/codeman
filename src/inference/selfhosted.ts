@@ -22,6 +22,7 @@ import {
   FAMILY_DISK_GB,
   GENERATORS_SWAP_VARIABLE,
   GENERATORS_VARIABLE,
+  VLLM_SWAP_VARIABLE,
 } from "./generator-manifest.ts";
 import { GENERATOR_PEAKS, type PodGenerator, servicesFit } from "./generators.ts";
 import {
@@ -169,6 +170,12 @@ export interface PodSettings extends SelfHostedSettings {
    * for generators). None when undefined or empty.
    */
   generators?: readonly PodGenerator[] | undefined;
+  /**
+   * How vLLM swaps with the generators on a group's pod whose services swap: stopped and started
+   * again when undefined, or put to sleep at level 1. Only the live checks set it, to measure both
+   * (decision 6 of the plan for generators); no setting names it.
+   */
+  vllmSwap?: "sleep" | undefined;
 }
 
 /** Whether pod settings serve their model with vLLM. */
@@ -361,7 +368,14 @@ export function podSettingsKey(
     Partial<
       Pick<
         PodSettings,
-        "engine" | "vllm" | "hosts" | "priority" | "fitMargin" | "bootstrap" | "generators"
+        | "engine"
+        | "vllm"
+        | "hosts"
+        | "priority"
+        | "fitMargin"
+        | "bootstrap"
+        | "generators"
+        | "vllmSwap"
       >
     >,
   holder: string,
@@ -394,6 +408,7 @@ export function podSettingsKey(
       ? [`generators ${generators.map(({ kind, model }) => `${kind}=${model}`).join(" ")}`]
       : []),
     ...(bootstrap?.generators ? [`generators-manifest ${bootstrap.generators.sha256}`] : []),
+    ...(settings.vllmSwap ? [`vllm-swap ${settings.vllmSwap}`] : []),
   ];
   return sha256(parts.join("\n")).slice(0, 16);
 }
@@ -1371,6 +1386,9 @@ export class PodInference implements InferenceProvider {
           ? {
               [GENERATORS_VARIABLE]: resolution.generators.variable,
               [GENERATORS_SWAP_VARIABLE]: swaps ? "1" : "0",
+              ...(vllm && this.#settings.vllmSwap
+                ? { [VLLM_SWAP_VARIABLE]: this.#settings.vllmSwap }
+                : {}),
             }
           : {}),
         CODEMAN_ORGANIZATION: owner,

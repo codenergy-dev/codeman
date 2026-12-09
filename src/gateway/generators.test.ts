@@ -13,9 +13,11 @@ import {
   DiskFull,
   generatorsVariable,
   generatorVariant,
+  gpuMemoryUsed,
   prepareGenerators,
   servicesSwap,
   TamperedFile,
+  vllmSleeps,
 } from "./generators.ts";
 import { generatorServerFiles, readServerSources, serverSourcePaths } from "./server-code.ts";
 
@@ -285,6 +287,15 @@ test("CODEMAN_GENERATORS names the manifest by URL and SHA-256, and the models",
   assert.throws(() => generatorsVariable({ [GENERATORS_VARIABLE]: "{" }), /not JSON/);
   assert.equal(servicesSwap({}), true);
   assert.equal(servicesSwap({ CODEMAN_GENERATORS_SWAP: "0" }), false);
+});
+
+test("vLLM sleeps only when the pod asks for it, and nvidia-smi's memory reads in MiB", () => {
+  assert.equal(vllmSleeps({}), false);
+  assert.equal(vllmSleeps({ CODEMAN_VLLM_SWAP: "sleep" }), true);
+  assert.equal(vllmSleeps({ CODEMAN_VLLM_SWAP: "restart" }), false);
+  assert.equal(gpuMemoryUsed("20480\n1024\n"), 20480);
+  assert.equal(gpuMemoryUsed("[N/A]\n"), undefined);
+  assert.equal(gpuMemoryUsed(""), undefined);
 });
 
 test("the variant is cu132 on a GPU whose driver has CUDA 13, cpu without nvidia-smi", async () => {

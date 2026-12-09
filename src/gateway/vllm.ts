@@ -70,6 +70,7 @@ export function vllmServeArguments(
   model: string,
   settings: Readonly<Record<string, string>>,
   maxModelLen: number | "auto",
+  sleepMode = false,
 ): string[] {
   const { "max-model-len": _, ...rest } = settings;
   return [
@@ -85,6 +86,8 @@ export function vllmServeArguments(
     ...vllmArguments(rest),
     "--max-model-len",
     String(maxModelLen),
+    // Sleep mode, for a group's pod whose swaps put vLLM to sleep (`vllmSleeps`).
+    ...(sleepMode ? ["--enable-sleep-mode"] : []),
   ];
 }
 
@@ -100,10 +103,14 @@ const MIG_UUID = /^MIG-/;
 export function vllmServeEnvironment(
   base: Readonly<Record<string, string | undefined>>,
   roots: RootsEnvironment,
+  sleepMode = false,
 ): Record<string, string | undefined> {
   const { RUNPOD_API_KEY: _, ...rest } = base;
   return {
     ...rest,
+    // Sleep mode's `/sleep` and `/wake_up` are development endpoints. vLLM listens on the
+    // loopback, and the gateway forwards only `/v1/` routes, so none of them leaves the pod.
+    ...(sleepMode ? { VLLM_SERVER_DEV_MODE: "1" } : {}),
     VLLM_NO_USAGE_STATS: "1",
     DO_NOT_TRACK: "1",
     ...roots,

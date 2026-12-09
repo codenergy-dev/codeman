@@ -4,8 +4,9 @@ import { podCheck } from "./check.ts";
 
 /**
  * `node e2e/live/pod.ts [--provider=runpod|salad] [--gpu=auto|<id>] [--community=true|false]
- * [--checks=ollama,vllm,blocked,unfit] [--ollama-model=<name>] [--vllm-model=<id>]
- * [--max-minutes=<n>] [--cleanup]`, with the Runpod key in `CODEMAN_RUNPOD_API_KEY`, or Salad's
+ * [--checks=ollama,vllm,blocked,unfit,generate] [--ollama-model=<name>] [--vllm-model=<id>]
+ * [--max-minutes=<n>] [--generate-kinds=image,video,speech,music,3d] [--vllm-swap=restart|sleep]
+ * [--cleanup]`, with the Runpod key in `CODEMAN_RUNPOD_API_KEY`, or Salad's
  * in `CODEMAN_SALAD_API_KEY` beside `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT`:
  * starts real pods, which costs money. Each option may come from its environment variable instead
  * (`CODEMAN_POD_CHECK_PROVIDER`, ...). See docs/development/e2e/suite.md#the-pod-check.

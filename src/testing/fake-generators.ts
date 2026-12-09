@@ -64,6 +64,8 @@ export interface FakeGeneratorOptions {
   served?: Record<string, string>;
   /** The indexes answer 503. */
   down?: boolean;
+  /** More models of the manifest, by Hub ID, each of a family it has, with test weights. */
+  models?: Record<string, { kind: GeneratorManifest["models"][string]["kind"]; family: string }>;
 }
 
 /**
@@ -135,6 +137,12 @@ export function fakeGeneratorFiles(
         files: weights("c"),
       },
       "ZhengPeng7/BiRefNet": { family: "triposr", revision: "abc", files: weights("d") },
+      ...Object.fromEntries(
+        Object.entries(options.models ?? {}).map(([id, { kind, family }]) => [
+          id,
+          { ...(kind ? { kind } : {}), family, revision: "abc", files: weights(id) },
+        ]),
+      ),
     },
   };
   files.set(GENERATORS_MANIFEST, Buffer.from(JSON.stringify(manifest)));

@@ -135,7 +135,7 @@ The maintainer starts the suite by hand, on GitHub's standard runners, with [`.g
 
 - **What runs:** with no selectors, one job per `--profile=` group, so no runner holds both profiles' images, and one group's failure does not stop the others. With selectors, those scenarios in one job. Each job downloads its images and models again: there is no cache.
 - **What it costs:** nothing on a public repository, whose [standard runners are free](../../web/github/github-hosted-runners-reference.md#standard-github-hosted-runners-for-public-repositories).
-- **What it can reach:** only `contents: read`, and no secret, variable or environment: every key in a run is a fake's: random for the session, or a constant of the suite's code. The same workflow's `pod` check is the only job with a secret ([below](#from-the-workflow)).
+- **What it can reach:** only `contents: read`, and no secret, variable or environment: every key in a run is a fake's: random for the session, or a constant of the suite's code. The same workflow's `pod` and `openrouter` checks are the only jobs with a secret ([below](#from-the-workflow), and [the OpenRouter check](openrouter-check.md)).
 - **On a failure:** download the job's `e2e-report-<group>` artifact, kept one day, then [read the failure](#read-a-failure). The logs show `df -h` and `docker system df` before and after the suite.
 
 ## The pod check
@@ -158,6 +158,30 @@ The suite runs no engine on a GPU. The pod check does: [`e2e/live/pod.ts`](../..
 | `ollama`, `vllm` | A pod from the catalog's official image through the bootstrap, with `qwen2.5:0.5b` or `Qwen/Qwen2.5-0.5B-Instruct` | The gateway's `/admin/status` reports `NODE_RELEASE`'s Node.js version and the SHA-256 of the gateway at the commit, and the pod got the bootstrap as its command with both; `/health` is ready; the fit is wholly on the GPU; one chat completion answers through Runpod's proxy or Salad's Container Gateway; Codeman ends the run |
 | `blocked` | No pod: Ollama's pinned release without its exceptions | The release policy blocks it, from OSV.dev's advisories, and no pod is created |
 | `unfit` | No pod: a vLLM pod with `max-model-len: 32768` and `max-num-seqs: 256`, which no listed GPU holds | [Codeman's estimate](../../settings/vllm.md#the-fit-estimated) refuses it with the fit's message (`error=FitRefused`), and no pod is created. The gateway's own fit message stays with the suite's `failures/fit-vllm-explicit` |
+| `generate`, on Runpod only | A group's vLLM pod on a 24 GB GPU, with the manifest's generator of each kind asked | The [third stage](../../inference/pods.md#the-third-stage) ends ready; each kind's file has its format; vLLM answers a chat after each job. See [the generate check](#the-generate-check) |
+
+### The generate check
+
+It measures what decision 6 of the [plan for generators](../../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) left open: each generator's peak GPU memory, for `GENERATOR_PEAKS` ([`src/inference/generators.ts`](../../../src/inference/generators.ts)), and how vLLM should swap.
+
+1. **The pod:** Codeman's group pod, `Qwen/Qwen2.5-0.5B-Instruct` on vLLM, with the first model of each kind asked in [`generators/manifest.json`](../../../generators/manifest.json), on the 24 GB GPUs only: Wan2.2 needs 24 GB. No generator's peak is measured yet, so its services swap.
+2. **The swap:** `--vllm-swap=restart`, the default, stops vLLM and starts it again, as Codeman does; `sleep` puts it to sleep at level 1 ([swapping](../../inference/pods.md#swapping)).
+3. **The third stage:** it reads `/admin/status` every 30 seconds until the generators are ready (`generate.install`, with `install_s`).
+4. **Each kind,** in the order asked, through the tools' own pod client ([`src/tools/pod.ts`](../../../src/tools/pod.ts)) with the run's token, at cheap settings: an image of 512×512 in 4 steps, a video of 640×352 and 25 frames in 20 steps, 10 seconds of speech and of music, and a 3D model at resolution 128 from the image made before, or from the check's own PNG of a red disc. The file's format is read from its bytes. Then one chat, which waits for vLLM to load again, then the supervisor's measures (`generators.measured`).
+5. **The end:** Codeman ends the run, and the pod goes as every check's does.
+
+Each `generate.<kind>` line gives what the maintainer records:
+
+| Field | What it measures |
+| --- | --- |
+| `generate_s` | The job, as the tool waits for it: submission to download |
+| `unload_s`, `gpu_after_unload_mib` | vLLM's unload before the job, and the GPU's memory then |
+| `server_start_s`, `load_s`, `run_s` | The family's server's start, the model's load, and the job's run |
+| `gpu_before_mib`, `gpu_peak_mib` | The GPU's memory before the job and at its peak, read at each poll: the generator's peak is their difference |
+| `vllm_load_s`, `gpu_after_load_mib`, `chat_s` | vLLM's load after the job (its wake-up, with `sleep`), the GPU's memory then, and the chat that waited for it |
+
+> [!NOTE]
+> A dispatch with `generate-kinds=video` downloads about 35 GB, and its video takes about 10 to 15 minutes. The run's 60 minutes and 1 USD cap hold: on a 24 GB GPU under 1 USD an hour, the cap is not reached.
 
 ### How it chooses the GPU
 
@@ -223,6 +247,8 @@ With `--provider=salad`, the check runs the same four checks on SaladCloud, thro
 | `--ollama-model=<name>` | `CODEMAN_POD_CHECK_OLLAMA_MODEL` | `qwen2.5:0.5b` |
 | `--vllm-model=<id>` | `CODEMAN_POD_CHECK_VLLM_MODEL` | `Qwen/Qwen2.5-0.5B-Instruct` |
 | `--max-minutes=<n>` | `CODEMAN_POD_CHECK_MAX_MINUTES` | `60`, from 15 to 60: the run stops there, and terminates its pods |
+| `--generate-kinds=<list>` | `CODEMAN_POD_CHECK_GENERATE_KINDS` | `image`. Any of `image`, `video`, `speech`, `music` and `3d`, each once, for the `generate` check |
+| `--vllm-swap=<mode>` | `CODEMAN_POD_CHECK_VLLM_SWAP` | `restart`. Or `sleep`, for the `generate` check |
 | `--cleanup` | – | Off. Only terminates every pod that carries `CODEMAN_ORGANIZATION=codeman-pod-check` on the provider, as a workflow's last step would |
 
 It exits 0 when every check and the cleanup pass, 1 otherwise, and 2 on a wrong input.
@@ -237,9 +263,11 @@ The same workflow runs it, with the input `check` set to `pod`, on the branch to
 ```sh
 gh workflow run e2e.yml --ref features/multi-service-pods -f check=pod -f pod-checks=ollama,vllm
 gh workflow run e2e.yml --ref features/multi-service-pods -f check=pod -f provider=salad
+gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
+  -f generate-kinds=image,speech,music,3d -f vllm-swap=sleep
 ```
 
-- **Inputs:** `provider`, `runpod` by default, or `salad`; `gpu`, `auto` by default, or on Runpod one of the IDs in `GPU_TYPES`; `community`, true by default, and required on Salad; `pod-checks`, `ollama` by default. The models and the max minutes keep the script's defaults.
+- **Inputs:** `provider`, `runpod` by default, or `salad`; `gpu`, `auto` by default, or on Runpod one of the IDs in `GPU_TYPES`; `community`, true by default, and required on Salad; `pod-checks`, `ollama` by default; `generate-kinds`, `image` by default, and `vllm-swap`, `restart` or `sleep`, for the `generate` check. The models and the max minutes keep the script's defaults.
 - **The account:** in the `E2E` environment, which admits only `main`, `features/*` and `fixes/*`: the secret `CODEMAN_RUNPOD_API_KEY`, or the secret `CODEMAN_SALAD_API_KEY` with the variables `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT`. Only the pod job names the environment, and only its two steps that call the provider get the chosen provider's account, the other's values being empty; `npm ci` runs before, without them.
 - **One at a time:** the job's `concurrency` group is `pod-check`, and a second run waits.
 - **Cleanup:** a last step, `if: always()`, runs `--cleanup`. The job stops at 75 minutes, after the script's own 60.
@@ -259,6 +287,7 @@ What the maintainer's dispatches took, as the [plan](../../plans/2026-11-04-run-
 | `ollama` on Salad | `check=pod provider=salad` | 9 min to serve | At most $0.016, RTX 3080 Ti Laptop (16 GB) at High |
 | `vllm` on Salad | `provider=salad pod-checks=vllm` | 13 min to serve | At most $0.021, the same class |
 | `probe` on Salad | `provider=salad pod-checks=probe` | 30 s to 3.5 min | Nothing: no instance starts |
+| `generate` on Runpod | `pod-checks=generate generate-kinds=<kinds> vllm-swap=<mode>` | Not dispatched yet | At most 1 USD, as every run |
 
 The Salad figures are upper bounds, measured before the check counted only the time Salad bills, which leaves out the minutes of allocation and download. A run never exceeds 1 USD: the check refuses a pod that its max minutes would take past it.
 

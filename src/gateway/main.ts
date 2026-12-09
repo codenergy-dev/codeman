@@ -14,10 +14,12 @@ import {
   type GeneratorsVariable,
   generatorsVariable,
   generatorVariant,
+  gpuMemory,
   nvidiaSmiOutput,
   type PreparedGenerators,
   prepareGenerators,
   servicesSwap,
+  vllmSleeps,
 } from "./generators.ts";
 import { findCommand, listenEverywhere, providerTermination } from "./host.ts";
 import {
@@ -145,9 +147,17 @@ async function main(): Promise<void> {
     log(`The engine trusts Node.js's ${rootCertificates.length} roots, in ${roots.SSL_CERT_FILE}.`);
     const { fit, primary } =
       settings.engine === "vllm"
-        ? await serveVllm(settings, gateway, log, roots, (child) => {
-            engineProcess = child;
-          })
+        ? await serveVllm(
+            settings,
+            gateway,
+            log,
+            roots,
+            (child) => {
+              engineProcess = child;
+            },
+            // Only a group's pod whose services swap puts vLLM to sleep, as the live checks ask.
+            generators !== undefined && servicesSwap(process.env) && vllmSleeps(process.env),
+          )
         : await serveOllama(settings, gateway, log, roots, (child) => {
             engineProcess = child;
           });
@@ -186,6 +196,7 @@ function startGenerators(
   const home = join(base, "generators");
   const supervisor = new Supervisor({
     swaps: servicesSwap(process.env),
+    gpuMemory,
     outputs: join(base, "outputs"),
     queue: gateway.primaryQueue,
     log,
@@ -263,6 +274,7 @@ async function serveVllm(
   log: (message: string) => void,
   roots: RootsEnvironment,
   running: (child: ChildProcess) => void,
+  sleepMode: boolean,
 ): Promise<{ fit: VllmFitReport; primary: Primary }> {
   const values = settings.vllm.ok ? settings.vllm.value : {};
   const names = Object.entries(values).map(([key, value]) => `${key}=${value}`);
@@ -281,12 +293,16 @@ async function serveVllm(
       await stop(child);
       lines = [];
       stopped = undefined;
-      const started = spawn("vllm", vllmServeArguments(settings.model, values, maxModelLen), {
-        env: vllmServeEnvironment(process.env, roots),
-        stdio: ["ignore", "pipe", "pipe"],
-        // Its own process group, so stopping it stops the engine's processes too.
-        detached: true,
-      });
+      const started = spawn(
+        "vllm",
+        vllmServeArguments(settings.model, values, maxModelLen, sleepMode),
+        {
+          env: vllmServeEnvironment(process.env, roots, sleepMode),
+          stdio: ["ignore", "pipe", "pipe"],
+          // Its own process group, so stopping it stops the engine's processes too.
+          detached: true,
+        },
+      );
       const keep = (stream: NodeJS.ReadableStream, out: NodeJS.WriteStream) => {
         let rest = "";
         stream.on("data", (chunk: Buffer) => {
@@ -324,15 +340,35 @@ async function serveVllm(
   });
   // Until the live checks decide between sleep mode and a restart (decision 6 of the plan for
   // generators, step 13), a swap stops vLLM, which frees the GPU surely, and starts it again with
-  // the context it fitted.
-  const primary: Primary = {
-    unload: () => stop(child),
-    load: async () => {
-      await server.start(fit.contextLength);
-      await untilVllmServes(server);
-    },
-  };
+  // the context it fitted; with sleep mode, which only the live checks ask for, it sleeps at
+  // level 1, its weights in the host's memory, and wakes up.
+  if (sleepMode) log("vLLM swaps out by sleeping at level 1.");
+  const primary: Primary = sleepMode
+    ? {
+        unload: () => vllmControl("/sleep?level=1"),
+        load: async () => {
+          await vllmControl("/wake_up");
+          await untilVllmServes(server);
+        },
+      }
+    : {
+        unload: () => stop(child),
+        load: async () => {
+          await server.start(fit.contextLength);
+          await untilVllmServes(server);
+        },
+      };
   return { fit, primary };
+}
+
+/** Calls one of vLLM's sleep mode endpoints on the loopback; throws unless it answers 2xx. */
+async function vllmControl(path: string): Promise<void> {
+  const response = await fetch(`${VLLM_URL}${path}`, {
+    method: "POST",
+    signal: AbortSignal.timeout(10 * 60_000),
+  });
+  await response.body?.cancel();
+  if (!response.ok) throw new Error(`vLLM answered ${response.status} to ${path}`);
 }
 
 /** Starts `ollama serve` on the loopback, keeping models loaded, with the pod's Ollama settings. */

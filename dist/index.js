@@ -25667,6 +25667,7 @@ import { createHash as createHash4 } from "node:crypto";
 var GENERATORS_MANIFEST = "generators/manifest.json";
 var GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
 var GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
+var VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
 var FAMILY_DISK_GB = 16;
 var GENERATOR_VARIANTS = ["cpu", "cu132"];
 var SHA256 = /^[0-9a-f]{64}$/;
@@ -29016,7 +29017,8 @@ function podSettingsKey(settings, holder) {
       `bootstrap ${sha2562(JSON.stringify([bootstrapCommand(), bootstrap.node.url, bootstrap.node.sha256]))}`
     ] : [],
     ...generators.length > 0 ? [`generators ${generators.map(({ kind, model: model2 }) => `${kind}=${model2}`).join(" ")}`] : [],
-    ...bootstrap?.generators ? [`generators-manifest ${bootstrap.generators.sha256}`] : []
+    ...bootstrap?.generators ? [`generators-manifest ${bootstrap.generators.sha256}`] : [],
+    ...settings.vllmSwap ? [`vllm-swap ${settings.vllmSwap}`] : []
   ];
   return sha2562(parts.join("\n")).slice(0, 16);
 }
@@ -29737,7 +29739,8 @@ var PodInference = class {
         ...cached ? { CODEMAN_FIT: JSON.stringify(cached) } : {},
         ...resolution.generators ? {
           [GENERATORS_VARIABLE]: resolution.generators.variable,
-          [GENERATORS_SWAP_VARIABLE]: swaps ? "1" : "0"
+          [GENERATORS_SWAP_VARIABLE]: swaps ? "1" : "0",
+          ...vllm2 && this.#settings.vllmSwap ? { [VLLM_SWAP_VARIABLE]: this.#settings.vllmSwap } : {}
         } : {},
         CODEMAN_ORGANIZATION: owner,
         CODEMAN_POOL: this.#pool.id,

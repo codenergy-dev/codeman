@@ -17,7 +17,17 @@ export type Fields = Record<string, string | number | boolean | undefined>;
 const TEXT_FIELDS: Readonly<Record<string, RegExp>> = {
   result: /^(pass|fail|stopped|unavailable|blocked|infrastructure)$/,
   provider: /^(runpod|salad)$/,
-  checks: /^(ollama|vllm|blocked|unfit|probe)(,(ollama|vllm|blocked|unfit|probe)){0,4}$/,
+  checks:
+    /^(ollama|vllm|blocked|unfit|probe|generate)(,(ollama|vllm|blocked|unfit|probe|generate)){0,5}$/,
+  /** The `generate` check's kinds, one of them, and vLLM's swap mode. */
+  kinds: /^(image|video|speech|music|3d)(,(image|video|speech|music|3d)){0,4}$/,
+  kind: /^(image|video|speech|music|3d)$/,
+  vllm_swap: /^(restart|sleep)$/,
+  /** A generated file's format, read from its bytes (`sniff` in src/tools/media.ts). */
+  format: /^(webp|png|jpeg|mp4|opus|mp3|wav|glb|unknown)$/,
+  /** The OpenRouter check's kinds, and an MP4's tracks' codecs, as their sample entries name them. */
+  openrouter_kinds: /^(image|video|speech)(,(image|video|speech)){0,2}$/,
+  codecs: /^[A-Za-z0-9.]{4}(,[A-Za-z0-9.]{4}){0,7}$/,
   engine: /^(ollama|vllm)$/,
   /** A Runpod GPU ID, or a Salad GPU class's name, such as `RTX 3090 (24 GB)`. */
   gpu: /^[A-Za-z0-9][A-Za-z0-9 .()-]{0,63}$/,
@@ -66,11 +76,16 @@ export class Report {
   readonly #write: (line: string) => void;
   readonly #actions: boolean;
   readonly #hidden = new Set<string>();
+  readonly #name: string;
 
-  /** `actions`: running in GitHub Actions (`GITHUB_ACTIONS=true`), whose runner reads masks. */
-  constructor(write: (line: string) => void, actions: boolean) {
+  /**
+   * `actions`: running in GitHub Actions (`GITHUB_ACTIONS=true`), whose runner reads masks;
+   * `name`: the check's, which starts each line.
+   */
+  constructor(write: (line: string) => void, actions: boolean, name = "pod-check") {
     this.#write = write;
     this.#actions = actions;
+    this.#name = name;
   }
 
   /**
@@ -87,13 +102,13 @@ export class Report {
     }
   }
 
-  /** Prints `[pod-check] <event> key=value ...`, or the event alone when a value is hidden. */
+  /** Prints `[<name>] <event> key=value ...`, or the event alone when a value is hidden. */
   line(event: string, fields: Fields = {}): void {
     const parts = Object.entries(fields)
       .filter((entry): entry is [string, string | number | boolean] => entry[1] !== undefined)
       .map(([key, value]) => `${key}=${formatted(key, value)}`);
-    const text = [`[pod-check] ${event}`, ...parts].join(" ");
-    this.#write(this.#shows(text) ? text : `[pod-check] ${event} withheld=true`);
+    const text = [`[${this.#name}] ${event}`, ...parts].join(" ");
+    this.#write(this.#shows(text) ? text : `[${this.#name}] ${event} withheld=true`);
   }
 
   /** Whether a line holds nothing hidden, and only printable ASCII. */

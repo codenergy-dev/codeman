@@ -94,6 +94,11 @@ class Server(unittest.TestCase):
         status, data, response = self.request("GET", f"/jobs/{job['id']}/output")
         self.assertEqual((status, data, response.getheader("Content-Type")), (200, b"a red fox", "image/webp"))
         self.assertEqual(self.request("GET", "/health")[1]["models"]["org/painter"]["state"], "loaded")
+        # The job that loaded its model says how long that took; the next one, loaded, does not.
+        self.assertIsInstance(done["load_seconds"], float)
+        _, again, _ = self.request("POST", "/jobs", {"model": "org/painter", "task": "image", "prompt": "a cat"})
+        self.assertIsNone(self.wait(again["id"])["load_seconds"])
+        self.request("DELETE", f"/jobs/{again['id']}")
         self.assertEqual(self.request("DELETE", f"/jobs/{job['id']}")[0], 200)
         self.assertEqual(self.request("GET", f"/jobs/{job['id']}")[0], 404)
         self.assertEqual(self.request("GET", f"/jobs/{job['id']}/output")[0], 404)

@@ -20,7 +20,7 @@ from codeman_generators.server import main  # noqa: E402
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
 `, "codeman_generators/__init__.py": `"""Codeman's generator server (docs/inference/generator-server.md)."""
-`, "codeman_generators/diffusers_family.py": '"""The `diffusers` family: FLUX.2 klein (image and edit), Wan2.2 TI2V (video from text or an\nimage), ACE-Step 1.5 (music) and, in the same environment, VoxCPM2 (speech; decision 18, revised).\n\nEach adapter loads its pipeline from the model\'s local directory only, with safetensors, and\nimports torch, diffusers and voxcpm when it loads, so the server starts without them.\n"""\n\nimport gc\nimport io\nimport random\n\nfrom . import encode, tasks\nfrom .jobs import Output\n\n\ndef decode_image(data, mode="RGB"):\n    """An input image, refused above `tasks.MAX_IMAGE_PIXELS` before it is decoded."""\n    from PIL import Image\n\n    Image.MAX_IMAGE_PIXELS = tasks.MAX_IMAGE_PIXELS\n    try:\n        image = Image.open(io.BytesIO(data))\n        image.load()\n    except (Image.DecompressionBombError, OSError, ValueError) as error:\n        raise ValueError(f"the input image cannot be read: {error}") from None\n    return image if mode is None else image.convert(mode)\n\n\ndef seed_of(params):\n    return params["seed"] if params["seed"] is not None else random.randrange(2**32)\n\n\ndef free(device):\n    gc.collect()\n    if device == "cuda":\n        import torch\n\n        torch.cuda.empty_cache()\n\n\nclass Pipeline:\n    """A diffusers pipeline: bfloat16 with CPU offload on a GPU, float32 on a CPU."""\n\n    kind = None\n\n    def __init__(self, model, runtime):\n        self.model = model\n        self.runtime = runtime\n        self.directory = runtime.model_directory(model)\n        self.pipe = None\n\n    @property\n    def loaded(self):\n        return self.pipe is not None\n\n    def unload(self):\n        self.pipe = None\n        free(self.runtime.device)\n\n    def options(self):\n        import torch\n\n        return {\n            "dtype": torch.bfloat16 if self.runtime.device == "cuda" else torch.float32,\n            "local_files_only": True,\n            "use_safetensors": True,\n        }\n\n    def place(self, pipe):\n        pipe.set_progress_bar_config(disable=True)\n        if self.runtime.device == "cuda":\n            pipe.enable_model_cpu_offload()\n        else:\n            pipe.to("cpu")\n        return pipe\n\n    @staticmethod\n    def generator(seed):\n        import torch\n\n        return torch.Generator(device="cpu").manual_seed(seed)\n\n    @staticmethod\n    def callback(job, steps):\n        def on_step_end(pipe, step, timestep, tensors):\n            job.progress(step + 1, steps)\n            return tensors\n\n        return on_step_end\n\n\nclass FluxKlein(Pipeline):\n    """`image` from a prompt, and `edit` from a prompt and an image (Flux2KleinPipeline)."""\n\n    kind = "image"\n    SIZE = 1024\n\n    def load(self):\n        from diffusers import Flux2KleinPipeline\n\n        self.pipe = self.place(Flux2KleinPipeline.from_pretrained(self.directory, **self.options()))\n\n    def run(self, job):\n        params = job.params\n        source = decode_image(job.inputs["image"]) if job.task == "edit" else None\n        if source is not None and not (params["width"] and params["height"]):\n            width, height = tasks.fit(source.width, source.height, self.SIZE, 16)\n        else:\n            width, height = params["width"] or self.SIZE, params["height"] or self.SIZE\n        seed = seed_of(params)\n        result = self.pipe(\n            image=[source] if source is not None else None,\n            prompt=params["prompt"],\n            width=width,\n            height=height,\n            num_inference_steps=params["steps"],\n            guidance_scale=1.0,\n            generator=self.generator(seed),\n            callback_on_step_end=self.callback(job, params["steps"]),\n        )\n        image = result.images[0]\n        path = job.output_path(".webp")\n        image.save(path, "WEBP", quality=90, method=4)\n        return Output(path, "image/webp", {"width": image.width, "height": image.height, "seed": seed})\n\n\nclass Wan(Pipeline):\n    """`video` from a prompt, or from a prompt and its first frame: WanPipeline, and\n    WanImageToVideoPipeline on the same components with `expand_timesteps`, as Wan2.2 TI2V-5B\n    animates an image."""\n\n    kind = "video"\n    LONG, SHORT = 1280, 704\n\n    def load(self):\n        import torch\n        from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline\n\n        options = self.options()\n        # The card keeps the VAE in float32.\n        vae = AutoencoderKLWan.from_pretrained(\n            self.directory, subfolder="vae", **{**options, "dtype": torch.float32}\n        )\n        text = WanPipeline.from_pretrained(self.directory, vae=vae, **options)\n        text.set_progress_bar_config(disable=True)\n        image = WanImageToVideoPipeline.from_pipe(text, expand_timesteps=True)\n        image.set_progress_bar_config(disable=True)\n        self.pipes = {"text": text, "image": image}\n        self.placed = None\n        self.pipe = text\n\n    def unload(self):\n        self.pipes = None\n        self.placed = None\n        super().unload()\n\n    def use(self, which):\n        pipe = self.pipes[which]\n        # Offload hooks follow one pipeline\'s order; place the one that runs.\n        if self.placed != which:\n            self.place(pipe)\n            self.placed = which\n        return pipe\n\n    def run(self, job):\n        import numpy as np\n\n        params = job.params\n        source = decode_image(job.inputs["image"]) if "image" in job.inputs else None\n        if params["width"] and params["height"]:\n            width, height = params["width"], params["height"]\n        elif source is not None and source.height > source.width:\n            width, height = self.SHORT, self.LONG\n        else:\n            width, height = self.LONG, self.SHORT\n        seed = seed_of(params)\n        arguments = {\n            "prompt": params["prompt"],\n            "width": width,\n            "height": height,\n            "num_frames": params["frames"],\n            "num_inference_steps": params["steps"],\n            "guidance_scale": 5.0,\n            "generator": self.generator(seed),\n            "output_type": "np",\n            "callback_on_step_end": self.callback(job, params["steps"]),\n        }\n        if source is not None:\n            pipe = self.use("image")\n            arguments["image"] = source\n        else:\n            pipe = self.use("text")\n        frames = pipe(**arguments).frames[0]\n        frames = (np.clip(frames, 0.0, 1.0) * 255.0).round().astype(np.uint8)\n        count, height, width = frames.shape[:3]\n        path = job.output_path(".mp4")\n        command = encode.video_command(self.runtime.ffmpeg(), width, height, params["fps"], path)\n        encode.pipe(command, encode.frames_in_chunks(frames.tobytes(), width * height * 3), job.check)\n        return Output(\n            path,\n            "video/mp4",\n            {\n                "width": width,\n                "height": height,\n                "frames": count,\n                "fps": params["fps"],\n                "seconds": round(count / params["fps"], 3),\n                "seed": seed,\n            },\n        )\n\n\nclass AceStep(Pipeline):\n    """`music` from a prompt and optional lyrics (AceStepPipeline, the turbo checkpoint)."""\n\n    kind = "music"\n\n    def load(self):\n        from diffusers import AceStepPipeline\n\n        self.pipe = self.place(AceStepPipeline.from_pretrained(self.directory, **self.options()))\n\n    def run(self, job):\n        params = job.params\n        seed = seed_of(params)\n        audio = self.pipe(\n            prompt=params["prompt"],\n            lyrics=params["lyrics"],\n            audio_duration=float(params["seconds"]),\n            num_inference_steps=params["steps"],\n            guidance_scale=1.0,\n            bpm=params["bpm"],\n            generator=self.generator(seed),\n            callback_on_step_end=self.callback(job, params["steps"]),\n        ).audios\n        samples = audio[0].float().cpu().numpy()\n        return write_audio(job, self.runtime, samples, int(self.pipe.sample_rate), {"seed": seed})\n\n\nclass VoxCPM2:\n    """`speech` from text, with an optional voice description (voxcpm\'s VoxCPM).\n\n    voxcpm builds the model in float32 before it casts it to the checkpoint\'s bfloat16, about\n    9 GB of host memory for VoxCPM2; torch\'s default dtype is bfloat16 while it builds.\n    """\n\n    kind = "speech"\n\n    def __init__(self, model, runtime):\n        self.model = model\n        self.runtime = runtime\n        self.directory = runtime.model_directory(model)\n        self.tts = None\n\n    @property\n    def loaded(self):\n        return self.tts is not None\n\n    def load(self):\n        import torch\n        from voxcpm import VoxCPM\n\n        default = torch.get_default_dtype()\n        torch.set_default_dtype(torch.bfloat16)\n        try:\n            self.tts = VoxCPM(\n                voxcpm_model_path=self.directory,\n                zipenhancer_model_path=None,\n                enable_denoiser=False,\n                optimize=False,\n                device=self.runtime.device,\n            )\n        finally:\n            torch.set_default_dtype(default)\n\n    def unload(self):\n        self.tts = None\n        free(self.runtime.device)\n\n    def run(self, job):\n        import numpy as np\n        import torch\n\n        params = job.params\n        seed = seed_of(params)\n        torch.manual_seed(seed)\n        text = f"({params[\'voice\']}){params[\'text\']}" if params["voice"] else params["text"]\n        job.check()\n        samples = self.tts.generate(\n            text=text,\n            cfg_value=2.0,\n            inference_timesteps=params["steps"],\n            max_len=tasks.speech_patches(params["max_seconds"]),\n            normalize=False,\n            denoise=False,\n            retry_badcase=True,\n            retry_badcase_max_times=2,\n        )\n        job.check()\n        samples = np.asarray(samples, dtype=np.float32).reshape(1, -1)\n        return write_audio(job, self.runtime, samples, int(self.tts.tts_model.sample_rate), {"seed": seed})\n\n\ndef write_audio(job, runtime, samples, rate, metadata):\n    """Encodes `samples`, channels first, as the job\'s format."""\n    import numpy as np\n\n    channels, count = samples.shape\n    interleaved = np.ascontiguousarray(np.clip(samples, -1.0, 1.0).T, dtype="<f4").tobytes()\n    extension, media_type = encode.AUDIO[job.params["format"]]\n    path = job.output_path(extension)\n    command = encode.audio_command(runtime.ffmpeg(), rate, channels, job.params["format"], path)\n    encode.pipe(command, encode.samples_in_chunks(interleaved), job.check)\n    return Output(\n        path,\n        media_type,\n        {"seconds": round(count / rate, 3), "sample_rate": rate, "channels": channels, **metadata},\n    )\n\n\nADAPTERS = {"image": FluxKlein, "video": Wan, "music": AceStep, "speech": VoxCPM2}\n', "codeman_generators/encode.py": '"""Encodes outputs in decision 9\'s formats.\n\nH.264 MP4, Opus and MP3 go through imageio-ffmpeg\'s FFmpeg, run as a separate process fed raw\nframes or samples through a pipe (decision 17): its GPL binary is never loaded into this\nprocess. WebP comes from Pillow and GLB from trimesh, in the adapters. Standard library only.\n"""\n\nimport os\nimport subprocess\nimport threading\n\n# FFmpeg may take this long after its input ends.\nFINISH_SECONDS = 300\nMAX_STDERR = 2000\n\n\nclass EncodeError(RuntimeError):\n    pass\n\n\ndef ffmpeg_path():\n    """imageio-ffmpeg\'s binary, from the wheel the family\'s lock installs."""\n    import imageio_ffmpeg\n\n    return imageio_ffmpeg.get_ffmpeg_exe()\n\n\ndef video_command(ffmpeg, width, height, fps, path):\n    """H.264 in MP4 from raw RGB frames on standard input, with yuv420p for players."""\n    return [\n        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",\n        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", str(fps), "-i", "pipe:0",\n        "-an", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",\n        "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",\n        "-movflags", "+faststart", "-f", "mp4", path,\n    ]\n\n\ndef audio_command(ffmpeg, rate, channels, audio_format, path):\n    """Opus in Ogg, or MP3, from raw 32-bit float samples, interleaved, on standard input."""\n    if audio_format == "opus":\n        codec = ["-c:a", "libopus", "-b:a", "128k", "-f", "ogg"]\n    elif audio_format == "mp3":\n        codec = ["-c:a", "libmp3lame", "-q:a", "2", "-f", "mp3"]\n    else:\n        raise ValueError(f"unknown audio format {audio_format}")\n    return [\n        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",\n        "-f", "f32le", "-ar", str(rate), "-ac", str(channels), "-i", "pipe:0",\n        "-vn", *codec, path,\n    ]\n\n\nAUDIO = {"opus": (".opus", "audio/ogg"), "mp3": (".mp3", "audio/mpeg")}\n\n\ndef pipe(command, chunks, check=None):\n    """Runs FFmpeg with `chunks` of bytes on its standard input.\n\n    `check` is called between chunks, so a cancelled job stops the encoder. FFmpeg gets no\n    environment but `PATH`, and no other file than its output.\n    """\n    process = subprocess.Popen(\n        command,\n        stdin=subprocess.PIPE,\n        stdout=subprocess.DEVNULL,\n        stderr=subprocess.PIPE,\n        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},\n        close_fds=True,\n    )\n    errors = []\n    # Drained aside, so a talkative encoder never blocks on a full pipe.\n    reader = threading.Thread(target=lambda: errors.append(process.stderr.read()), daemon=True)\n    reader.start()\n    try:\n        try:\n            for chunk in chunks:\n                if check:\n                    check()\n                process.stdin.write(chunk)\n        except BrokenPipeError:\n            pass\n        finally:\n            try:\n                process.stdin.close()\n            except BrokenPipeError:\n                pass\n        process.wait(timeout=FINISH_SECONDS)\n    except BaseException:\n        process.kill()\n        process.wait()\n        raise\n    finally:\n        reader.join(FINISH_SECONDS)\n        process.stderr.close()\n    if process.returncode != 0:\n        message = b"".join(errors).decode("utf-8", "replace").strip()[-MAX_STDERR:]\n        raise EncodeError(f"FFmpeg exited with {process.returncode}: {message}")\n\n\ndef frames_in_chunks(frames, frame_bytes):\n    """Splits raw frames into one chunk per frame."""\n    view = memoryview(frames)\n    for start in range(0, len(view), frame_bytes):\n        yield view[start : start + frame_bytes]\n\n\ndef samples_in_chunks(samples, chunk=1 << 20):\n    view = memoryview(samples)\n    for start in range(0, len(view), chunk):\n        yield view[start : start + chunk]\n', "codeman_generators/fake.py": '"""The fake music generator of the CPU e2e suite (decision 11): ACE-Step has no tiny checkpoint.\n\nIt writes a chord, as long as asked, through the same encoder as the real one, so only the model\nis fake. Standard library only.\n"""\n\nimport array\nimport math\nimport random\n\nfrom . import encode\nfrom .jobs import Output\n\nRATE = 48000\nCHANNELS = 2\n\n\nclass FakeMusic:\n    kind = "music"\n\n    def __init__(self, model, runtime):\n        self.model = model\n        self.runtime = runtime\n        self.loaded = False\n\n    def load(self):\n        self.loaded = True\n\n    def unload(self):\n        self.loaded = False\n\n    def run(self, job):\n        params = job.params\n        seed = params["seed"] if params["seed"] is not None else random.randrange(2**32)\n        root = 196.0 * 2 ** ((seed % 12) / 12)\n        tones = [round(root), round(root * 5 / 4), round(root * 3 / 2)]\n        second = array.array("f")\n        for n in range(RATE):\n            value = sum(math.sin(2 * math.pi * tone * n / RATE) for tone in tones) / (2 * len(tones))\n            second.extend([value] * CHANNELS)\n        extension, media_type = encode.AUDIO[params["format"]]\n        path = job.output_path(extension)\n        seconds = params["seconds"]\n\n        def chunks():\n            for done in range(seconds):\n                job.progress(done + 1, seconds)\n                yield second.tobytes()\n\n        command = encode.audio_command(self.runtime.ffmpeg(), RATE, CHANNELS, params["format"], path)\n        encode.pipe(command, chunks(), job.check)\n        return Output(path, media_type, {"seconds": seconds, "sample_rate": RATE, "channels": CHANNELS, "seed": seed})\n', "codeman_generators/jobs.py": '"""Jobs: submitted, run one at a time in submission order, polled, then fetched and deleted.\n\nStandard library only. A job\'s output is a file in the server\'s own directory, named after the\njob\'s random ID; no request names a path.\n"""\n\nimport collections\nimport hashlib\nimport os\nimport secrets\nimport sys\nimport threading\nimport time\nimport traceback\n\nQUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED = "queued", "running", "succeeded", "failed", "cancelled"\nFINISHED = frozenset((SUCCEEDED, FAILED, CANCELLED))\n\n# Jobs waiting at most: the gateway keeps its own queue per service (plan step 9).\nMAX_QUEUED = 8\n# A finished job, and its output, is kept this long unless deleted first.\nKEEP_SECONDS = 3600\n# What a failed job\'s error may hold.\nMAX_ERROR = 500\n\n\nclass Busy(Exception):\n    """The queue is full."""\n\n\nclass Cancelled(Exception):\n    """The job was cancelled, or ran past its timeout."""\n\n\nclass Output:\n    """A job\'s result: its file, media type and metadata (width, seconds, vertices...)."""\n\n    def __init__(self, path, media_type, metadata=None):\n        self.path = path\n        self.media_type = media_type\n        self.metadata = dict(metadata or {})\n\n\nclass Job:\n    def __init__(self, model, task, params, inputs, clock):\n        self.id = secrets.token_hex(16)\n        self.model = model\n        self.task = task\n        self.params = params\n        self.inputs = inputs\n        self.state = QUEUED\n        self.error = None\n        self.output = None\n        self.size = None\n        self.sha256 = None\n        self.steps = None\n        self.created_at = clock()\n        self.started_at = None\n        self.finished_at = None\n        self._clock = clock\n        self._cancel = threading.Event()\n        self._timed_out = False\n        self.output_base = None\n\n    def progress(self, step, steps):\n        """Records the step a pipeline finished, and stops the job when cancelled or late.\n\n        Adapters call it between steps; it raises `Cancelled` to stop the pipeline.\n        """\n        self.steps = (step, steps)\n        self.check()\n\n    def check(self):\n        if self._cancel.is_set():\n            raise Cancelled("cancelled")\n        if self.started_at is not None and self._clock() - self.started_at > self.params["timeout"]:\n            self._timed_out = True\n            raise Cancelled(f"ran past its timeout of {self.params[\'timeout\']} seconds")\n\n    def output_path(self, extension):\n        """The path of this job\'s output file, with `extension` such as `.webp`."""\n        return f"{self.output_base}{extension}"\n\n    def describe(self):\n        return {\n            "id": self.id,\n            "model": self.model,\n            "task": self.task,\n            "state": self.state,\n            "created_at": _iso(self.created_at),\n            "started_at": _iso(self.started_at),\n            "finished_at": _iso(self.finished_at),\n            "progress": {"step": self.steps[0], "steps": self.steps[1]} if self.steps else None,\n            "error": self.error,\n            "output": (\n                {\n                    "media_type": self.output.media_type,\n                    "bytes": self.size,\n                    "sha256": self.sha256,\n                    **self.output.metadata,\n                }\n                if self.output\n                else None\n            ),\n        }\n\n\ndef _iso(seconds):\n    if seconds is None:\n        return None\n    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds)) + f".{int(seconds * 1000) % 1000:03d}Z"\n\n\nclass Jobs:\n    """The server\'s jobs, and the one worker thread that runs them.\n\n    `run(job)` loads the job\'s model if needed, generates, writes the output under\n    `job.output_base` and returns an `Output`. `outputs` is a directory the server owns.\n    """\n\n    def __init__(self, run, outputs, max_queued=MAX_QUEUED, keep_seconds=KEEP_SECONDS, clock=time.time, log=None):\n        self._run = run\n        self._outputs = os.path.realpath(outputs)\n        self._max_queued = max_queued\n        self._keep = keep_seconds\n        self._clock = clock\n        self._log = log or (lambda line: print(line, file=sys.stderr, flush=True))\n        self._jobs = {}\n        self._queue = collections.deque()\n        self._changed = threading.Condition()\n        # Held while a job runs, and while models are unloaded.\n        self.running = threading.Lock()\n        self._stopping = False\n        self._worker = threading.Thread(target=self._work, name="jobs", daemon=True)\n\n    def start(self):\n        self._worker.start()\n\n    def stop(self, wait=5.0):\n        """Cancels every job and stops the worker; outputs stay until `remove_outputs`."""\n        with self._changed:\n            self._stopping = True\n            for job in self._jobs.values():\n                job._cancel.set()\n            self._changed.notify_all()\n        if self._worker.is_alive():\n            self._worker.join(wait)\n\n    def submit(self, model, task, params, inputs):\n        with self._changed:\n            self._expire()\n            if self._stopping:\n                raise Busy("the server is stopping")\n            if len(self._queue) >= self._max_queued:\n                raise Busy(f"{len(self._queue)} jobs are already waiting")\n            job = Job(model, task, params, inputs, self._clock)\n            job.output_base = os.path.join(self._outputs, job.id)\n            self._jobs[job.id] = job\n            self._queue.append(job)\n            self._changed.notify_all()\n            return job.describe()\n\n    def describe(self, job_id):\n        with self._changed:\n            self._expire()\n            job = self._jobs.get(job_id)\n            return job.describe() if job else None\n\n    def output(self, job_id):\n        """The output\'s path and media type, when the job succeeded; else its state or None."""\n        with self._changed:\n            job = self._jobs.get(job_id)\n            if job is None:\n                return None\n            if job.state != SUCCEEDED:\n                return job.state\n            return job.output.path, job.output.media_type, job.size\n\n    def delete(self, job_id):\n        """Cancels the job if it has not finished, and deletes it and its output."""\n        with self._changed:\n            job = self._jobs.get(job_id)\n            if job is None:\n                return False\n            job._cancel.set()\n            if job.state == QUEUED:\n                self._queue.remove(job)\n                self._finish(job, CANCELLED, None)\n            if job.state in FINISHED:\n                self._forget(job)\n            # A running job is forgotten when it stops.\n            return True\n\n    def counts(self):\n        with self._changed:\n            running = sum(1 for job in self._jobs.values() if job.state == RUNNING)\n            return {"queued": len(self._queue), "running": running}\n\n    def remove_outputs(self):\n        with self._changed:\n            for job in list(self._jobs.values()):\n                self._remove_files(job)\n\n    def _work(self):\n        while True:\n            with self._changed:\n                while not self._queue and not self._stopping:\n                    self._changed.wait()\n                if self._stopping:\n                    return\n                job = self._queue.popleft()\n            with self.running:\n                with self._changed:\n                    if job.state != QUEUED:\n                        continue\n                    job.state = RUNNING\n                    job.started_at = self._clock()\n                result, error, state = None, None, SUCCEEDED\n                try:\n                    job.check()\n                    result = self._run(job)\n                    self._check_output(job, result)\n                except Cancelled as stop:\n                    state = FAILED if job._timed_out else CANCELLED\n                    error = f"The job {stop}." if job._timed_out else None\n                except Exception as failure:  # noqa: BLE001 - any failure ends the job, not the server\n                    state = FAILED\n                    error = f"{type(failure).__name__}: {failure}"[:MAX_ERROR]\n                    self._log(f"job {job.id} failed:\\n{traceback.format_exc()}")\n                size = sha256 = None\n                if state == SUCCEEDED:\n                    size, sha256 = _digest(result.path)\n            with self._changed:\n                job.size, job.sha256 = size, sha256\n                self._finish(job, state, error, result if state == SUCCEEDED else None)\n                if job._cancel.is_set():\n                    self._forget(job)\n                self._log(\n                    f"job {job.id} {job.task} on {job.model}: {job.state} in {job.finished_at - job.started_at:.1f} s"\n                )\n\n    def _check_output(self, job, output):\n        if not isinstance(output, Output):\n            raise TypeError("the adapter returned no output")\n        path = os.path.realpath(output.path)\n        if os.path.dirname(path) != self._outputs or not os.path.basename(path).startswith(job.id + "."):\n            raise ValueError("the adapter wrote its output outside the job\'s file")\n        if not os.path.isfile(path):\n            raise ValueError("the adapter wrote no output")\n        output.path = path\n\n    def _finish(self, job, state, error, output=None):\n        job.state = state\n        job.error = error\n        job.output = output\n        job.finished_at = self._clock()\n        job.inputs = {}\n        if state != SUCCEEDED:\n            self._remove_files(job)\n\n    def _forget(self, job):\n        self._jobs.pop(job.id, None)\n        self._remove_files(job)\n\n    def _remove_files(self, job):\n        for name in os.listdir(self._outputs):\n            if name.startswith(job.id + "."):\n                try:\n                    os.remove(os.path.join(self._outputs, name))\n                except FileNotFoundError:\n                    pass\n\n    def _expire(self):\n        now = self._clock()\n        for job in list(self._jobs.values()):\n            if job.state in FINISHED and now - job.finished_at > self._keep:\n                self._forget(job)\n\n\ndef _digest(path):\n    sha = hashlib.sha256()\n    size = 0\n    with open(path, "rb") as file:\n        for block in iter(lambda: file.read(1 << 20), b""):\n            sha.update(block)\n            size += len(block)\n    return size, sha.hexdigest()\n', "codeman_generators/server.py": `"""Codeman's generator server: one process per family, serving that family's models over HTTP on
+`, "codeman_generators/diffusers_family.py": '"""The `diffusers` family: FLUX.2 klein (image and edit), Wan2.2 TI2V (video from text or an\nimage), ACE-Step 1.5 (music) and, in the same environment, VoxCPM2 (speech; decision 18, revised).\n\nEach adapter loads its pipeline from the model\'s local directory only, with safetensors, and\nimports torch, diffusers and voxcpm when it loads, so the server starts without them.\n"""\n\nimport gc\nimport io\nimport random\n\nfrom . import encode, tasks\nfrom .jobs import Output\n\n\ndef decode_image(data, mode="RGB"):\n    """An input image, refused above `tasks.MAX_IMAGE_PIXELS` before it is decoded."""\n    from PIL import Image\n\n    Image.MAX_IMAGE_PIXELS = tasks.MAX_IMAGE_PIXELS\n    try:\n        image = Image.open(io.BytesIO(data))\n        image.load()\n    except (Image.DecompressionBombError, OSError, ValueError) as error:\n        raise ValueError(f"the input image cannot be read: {error}") from None\n    return image if mode is None else image.convert(mode)\n\n\ndef seed_of(params):\n    return params["seed"] if params["seed"] is not None else random.randrange(2**32)\n\n\ndef free(device):\n    gc.collect()\n    if device == "cuda":\n        import torch\n\n        torch.cuda.empty_cache()\n\n\nclass Pipeline:\n    """A diffusers pipeline: bfloat16 with CPU offload on a GPU, float32 on a CPU."""\n\n    kind = None\n\n    def __init__(self, model, runtime):\n        self.model = model\n        self.runtime = runtime\n        self.directory = runtime.model_directory(model)\n        self.pipe = None\n\n    @property\n    def loaded(self):\n        return self.pipe is not None\n\n    def unload(self):\n        self.pipe = None\n        free(self.runtime.device)\n\n    def options(self):\n        import torch\n\n        return {\n            "dtype": torch.bfloat16 if self.runtime.device == "cuda" else torch.float32,\n            "local_files_only": True,\n            "use_safetensors": True,\n        }\n\n    def place(self, pipe):\n        pipe.set_progress_bar_config(disable=True)\n        if self.runtime.device == "cuda":\n            pipe.enable_model_cpu_offload()\n        else:\n            pipe.to("cpu")\n        return pipe\n\n    @staticmethod\n    def generator(seed):\n        import torch\n\n        return torch.Generator(device="cpu").manual_seed(seed)\n\n    @staticmethod\n    def callback(job, steps):\n        def on_step_end(pipe, step, timestep, tensors):\n            job.progress(step + 1, steps)\n            return tensors\n\n        return on_step_end\n\n\nclass FluxKlein(Pipeline):\n    """`image` from a prompt, and `edit` from a prompt and an image (Flux2KleinPipeline)."""\n\n    kind = "image"\n    SIZE = 1024\n\n    def load(self):\n        from diffusers import Flux2KleinPipeline\n\n        self.pipe = self.place(Flux2KleinPipeline.from_pretrained(self.directory, **self.options()))\n\n    def run(self, job):\n        params = job.params\n        source = decode_image(job.inputs["image"]) if job.task == "edit" else None\n        if source is not None and not (params["width"] and params["height"]):\n            width, height = tasks.fit(source.width, source.height, self.SIZE, 16)\n        else:\n            width, height = params["width"] or self.SIZE, params["height"] or self.SIZE\n        seed = seed_of(params)\n        result = self.pipe(\n            image=[source] if source is not None else None,\n            prompt=params["prompt"],\n            width=width,\n            height=height,\n            num_inference_steps=params["steps"],\n            guidance_scale=1.0,\n            generator=self.generator(seed),\n            callback_on_step_end=self.callback(job, params["steps"]),\n        )\n        image = result.images[0]\n        path = job.output_path(".webp")\n        image.save(path, "WEBP", quality=90, method=4)\n        return Output(path, "image/webp", {"width": image.width, "height": image.height, "seed": seed})\n\n\nclass Wan(Pipeline):\n    """`video` from a prompt, or from a prompt and its first frame: WanPipeline, and\n    WanImageToVideoPipeline on the same components with `expand_timesteps`, as Wan2.2 TI2V-5B\n    animates an image."""\n\n    kind = "video"\n    LONG, SHORT = 1280, 704\n\n    def load(self):\n        import torch\n        from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline\n\n        options = self.options()\n        # The card keeps the VAE in float32.\n        vae = AutoencoderKLWan.from_pretrained(\n            self.directory, subfolder="vae", **{**options, "dtype": torch.float32}\n        )\n        text = WanPipeline.from_pretrained(self.directory, vae=vae, **options)\n        text.set_progress_bar_config(disable=True)\n        image = WanImageToVideoPipeline.from_pipe(text, expand_timesteps=True)\n        image.set_progress_bar_config(disable=True)\n        self.pipes = {"text": text, "image": image}\n        self.placed = None\n        self.pipe = text\n\n    def unload(self):\n        self.pipes = None\n        self.placed = None\n        super().unload()\n\n    def use(self, which):\n        pipe = self.pipes[which]\n        # Offload hooks follow one pipeline\'s order; place the one that runs.\n        if self.placed != which:\n            self.place(pipe)\n            self.placed = which\n        return pipe\n\n    def run(self, job):\n        import numpy as np\n\n        params = job.params\n        source = decode_image(job.inputs["image"]) if "image" in job.inputs else None\n        if params["width"] and params["height"]:\n            width, height = params["width"], params["height"]\n        elif source is not None and source.height > source.width:\n            width, height = self.SHORT, self.LONG\n        else:\n            width, height = self.LONG, self.SHORT\n        seed = seed_of(params)\n        arguments = {\n            "prompt": params["prompt"],\n            "width": width,\n            "height": height,\n            "num_frames": params["frames"],\n            "num_inference_steps": params["steps"],\n            "guidance_scale": 5.0,\n            "generator": self.generator(seed),\n            "output_type": "np",\n            "callback_on_step_end": self.callback(job, params["steps"]),\n        }\n        if source is not None:\n            pipe = self.use("image")\n            arguments["image"] = source\n        else:\n            pipe = self.use("text")\n        frames = pipe(**arguments).frames[0]\n        frames = (np.clip(frames, 0.0, 1.0) * 255.0).round().astype(np.uint8)\n        count, height, width = frames.shape[:3]\n        path = job.output_path(".mp4")\n        command = encode.video_command(self.runtime.ffmpeg(), width, height, params["fps"], path)\n        encode.pipe(command, encode.frames_in_chunks(frames.tobytes(), width * height * 3), job.check)\n        return Output(\n            path,\n            "video/mp4",\n            {\n                "width": width,\n                "height": height,\n                "frames": count,\n                "fps": params["fps"],\n                "seconds": round(count / params["fps"], 3),\n                "seed": seed,\n            },\n        )\n\n\nclass AceStep(Pipeline):\n    """`music` from a prompt and optional lyrics (AceStepPipeline, the turbo checkpoint)."""\n\n    kind = "music"\n\n    def load(self):\n        from diffusers import AceStepPipeline\n\n        self.pipe = self.place(AceStepPipeline.from_pretrained(self.directory, **self.options()))\n\n    def run(self, job):\n        params = job.params\n        seed = seed_of(params)\n        audio = self.pipe(\n            prompt=params["prompt"],\n            lyrics=params["lyrics"],\n            audio_duration=float(params["seconds"]),\n            num_inference_steps=params["steps"],\n            guidance_scale=1.0,\n            bpm=params["bpm"],\n            generator=self.generator(seed),\n            callback_on_step_end=self.callback(job, params["steps"]),\n        ).audios\n        samples = audio[0].float().cpu().numpy()\n        return write_audio(job, self.runtime, samples, int(self.pipe.sample_rate), {"seed": seed})\n\n\nclass VoxCPM2:\n    """`speech` from text, with an optional voice description (voxcpm\'s VoxCPM).\n\n    voxcpm builds the model in float32 before it casts it to the checkpoint\'s bfloat16, about\n    9 GB of host memory for VoxCPM2; torch\'s default dtype is bfloat16 while it builds.\n    """\n\n    kind = "speech"\n\n    def __init__(self, model, runtime):\n        self.model = model\n        self.runtime = runtime\n        self.directory = runtime.model_directory(model)\n        self.tts = None\n\n    @property\n    def loaded(self):\n        return self.tts is not None\n\n    def load(self):\n        import torch\n        from voxcpm import VoxCPM\n\n        default = torch.get_default_dtype()\n        torch.set_default_dtype(torch.bfloat16)\n        try:\n            self.tts = VoxCPM(\n                voxcpm_model_path=self.directory,\n                zipenhancer_model_path=None,\n                enable_denoiser=False,\n                optimize=False,\n                device=self.runtime.device,\n            )\n        finally:\n            torch.set_default_dtype(default)\n\n    def unload(self):\n        self.tts = None\n        free(self.runtime.device)\n\n    def run(self, job):\n        import numpy as np\n        import torch\n\n        params = job.params\n        seed = seed_of(params)\n        torch.manual_seed(seed)\n        text = f"({params[\'voice\']}){params[\'text\']}" if params["voice"] else params["text"]\n        job.check()\n        samples = self.tts.generate(\n            text=text,\n            cfg_value=2.0,\n            inference_timesteps=params["steps"],\n            max_len=tasks.speech_patches(params["max_seconds"]),\n            normalize=False,\n            denoise=False,\n            retry_badcase=True,\n            retry_badcase_max_times=2,\n        )\n        job.check()\n        samples = np.asarray(samples, dtype=np.float32).reshape(1, -1)\n        return write_audio(job, self.runtime, samples, int(self.tts.tts_model.sample_rate), {"seed": seed})\n\n\ndef write_audio(job, runtime, samples, rate, metadata):\n    """Encodes `samples`, channels first, as the job\'s format."""\n    import numpy as np\n\n    channels, count = samples.shape\n    interleaved = np.ascontiguousarray(np.clip(samples, -1.0, 1.0).T, dtype="<f4").tobytes()\n    extension, media_type = encode.AUDIO[job.params["format"]]\n    path = job.output_path(extension)\n    command = encode.audio_command(runtime.ffmpeg(), rate, channels, job.params["format"], path)\n    encode.pipe(command, encode.samples_in_chunks(interleaved), job.check)\n    return Output(\n        path,\n        media_type,\n        {"seconds": round(count / rate, 3), "sample_rate": rate, "channels": channels, **metadata},\n    )\n\n\nADAPTERS = {"image": FluxKlein, "video": Wan, "music": AceStep, "speech": VoxCPM2}\n', "codeman_generators/encode.py": '"""Encodes outputs in decision 9\'s formats.\n\nH.264 MP4, Opus and MP3 go through imageio-ffmpeg\'s FFmpeg, run as a separate process fed raw\nframes or samples through a pipe (decision 17): its GPL binary is never loaded into this\nprocess. WebP comes from Pillow and GLB from trimesh, in the adapters. Standard library only.\n"""\n\nimport os\nimport subprocess\nimport threading\n\n# FFmpeg may take this long after its input ends.\nFINISH_SECONDS = 300\nMAX_STDERR = 2000\n\n\nclass EncodeError(RuntimeError):\n    pass\n\n\ndef ffmpeg_path():\n    """imageio-ffmpeg\'s binary, from the wheel the family\'s lock installs."""\n    import imageio_ffmpeg\n\n    return imageio_ffmpeg.get_ffmpeg_exe()\n\n\ndef video_command(ffmpeg, width, height, fps, path):\n    """H.264 in MP4 from raw RGB frames on standard input, with yuv420p for players."""\n    return [\n        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",\n        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", str(fps), "-i", "pipe:0",\n        "-an", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",\n        "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",\n        "-movflags", "+faststart", "-f", "mp4", path,\n    ]\n\n\ndef audio_command(ffmpeg, rate, channels, audio_format, path):\n    """Opus in Ogg, or MP3, from raw 32-bit float samples, interleaved, on standard input."""\n    if audio_format == "opus":\n        codec = ["-c:a", "libopus", "-b:a", "128k", "-f", "ogg"]\n    elif audio_format == "mp3":\n        codec = ["-c:a", "libmp3lame", "-q:a", "2", "-f", "mp3"]\n    else:\n        raise ValueError(f"unknown audio format {audio_format}")\n    return [\n        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",\n        "-f", "f32le", "-ar", str(rate), "-ac", str(channels), "-i", "pipe:0",\n        "-vn", *codec, path,\n    ]\n\n\nAUDIO = {"opus": (".opus", "audio/ogg"), "mp3": (".mp3", "audio/mpeg")}\n\n\ndef pipe(command, chunks, check=None):\n    """Runs FFmpeg with `chunks` of bytes on its standard input.\n\n    `check` is called between chunks, so a cancelled job stops the encoder. FFmpeg gets no\n    environment but `PATH`, and no other file than its output.\n    """\n    process = subprocess.Popen(\n        command,\n        stdin=subprocess.PIPE,\n        stdout=subprocess.DEVNULL,\n        stderr=subprocess.PIPE,\n        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},\n        close_fds=True,\n    )\n    errors = []\n    # Drained aside, so a talkative encoder never blocks on a full pipe.\n    reader = threading.Thread(target=lambda: errors.append(process.stderr.read()), daemon=True)\n    reader.start()\n    try:\n        try:\n            for chunk in chunks:\n                if check:\n                    check()\n                process.stdin.write(chunk)\n        except BrokenPipeError:\n            pass\n        finally:\n            try:\n                process.stdin.close()\n            except BrokenPipeError:\n                pass\n        process.wait(timeout=FINISH_SECONDS)\n    except BaseException:\n        process.kill()\n        process.wait()\n        raise\n    finally:\n        reader.join(FINISH_SECONDS)\n        process.stderr.close()\n    if process.returncode != 0:\n        message = b"".join(errors).decode("utf-8", "replace").strip()[-MAX_STDERR:]\n        raise EncodeError(f"FFmpeg exited with {process.returncode}: {message}")\n\n\ndef frames_in_chunks(frames, frame_bytes):\n    """Splits raw frames into one chunk per frame."""\n    view = memoryview(frames)\n    for start in range(0, len(view), frame_bytes):\n        yield view[start : start + frame_bytes]\n\n\ndef samples_in_chunks(samples, chunk=1 << 20):\n    view = memoryview(samples)\n    for start in range(0, len(view), chunk):\n        yield view[start : start + chunk]\n', "codeman_generators/fake.py": '"""The fake music generator of the CPU e2e suite (decision 11): ACE-Step has no tiny checkpoint.\n\nIt writes a chord, as long as asked, through the same encoder as the real one, so only the model\nis fake. Standard library only.\n"""\n\nimport array\nimport math\nimport random\n\nfrom . import encode\nfrom .jobs import Output\n\nRATE = 48000\nCHANNELS = 2\n\n\nclass FakeMusic:\n    kind = "music"\n\n    def __init__(self, model, runtime):\n        self.model = model\n        self.runtime = runtime\n        self.loaded = False\n\n    def load(self):\n        self.loaded = True\n\n    def unload(self):\n        self.loaded = False\n\n    def run(self, job):\n        params = job.params\n        seed = params["seed"] if params["seed"] is not None else random.randrange(2**32)\n        root = 196.0 * 2 ** ((seed % 12) / 12)\n        tones = [round(root), round(root * 5 / 4), round(root * 3 / 2)]\n        second = array.array("f")\n        for n in range(RATE):\n            value = sum(math.sin(2 * math.pi * tone * n / RATE) for tone in tones) / (2 * len(tones))\n            second.extend([value] * CHANNELS)\n        extension, media_type = encode.AUDIO[params["format"]]\n        path = job.output_path(extension)\n        seconds = params["seconds"]\n\n        def chunks():\n            for done in range(seconds):\n                job.progress(done + 1, seconds)\n                yield second.tobytes()\n\n        command = encode.audio_command(self.runtime.ffmpeg(), RATE, CHANNELS, params["format"], path)\n        encode.pipe(command, chunks(), job.check)\n        return Output(path, media_type, {"seconds": seconds, "sample_rate": RATE, "channels": CHANNELS, "seed": seed})\n', "codeman_generators/jobs.py": '"""Jobs: submitted, run one at a time in submission order, polled, then fetched and deleted.\n\nStandard library only. A job\'s output is a file in the server\'s own directory, named after the\njob\'s random ID; no request names a path.\n"""\n\nimport collections\nimport hashlib\nimport os\nimport secrets\nimport sys\nimport threading\nimport time\nimport traceback\n\nQUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED = "queued", "running", "succeeded", "failed", "cancelled"\nFINISHED = frozenset((SUCCEEDED, FAILED, CANCELLED))\n\n# Jobs waiting at most: the gateway keeps its own queue per service (plan step 9).\nMAX_QUEUED = 8\n# A finished job, and its output, is kept this long unless deleted first.\nKEEP_SECONDS = 3600\n# What a failed job\'s error may hold.\nMAX_ERROR = 500\n\n\nclass Busy(Exception):\n    """The queue is full."""\n\n\nclass Cancelled(Exception):\n    """The job was cancelled, or ran past its timeout."""\n\n\nclass Output:\n    """A job\'s result: its file, media type and metadata (width, seconds, vertices...)."""\n\n    def __init__(self, path, media_type, metadata=None):\n        self.path = path\n        self.media_type = media_type\n        self.metadata = dict(metadata or {})\n\n\nclass Job:\n    def __init__(self, model, task, params, inputs, clock):\n        self.id = secrets.token_hex(16)\n        self.model = model\n        self.task = task\n        self.params = params\n        self.inputs = inputs\n        self.state = QUEUED\n        self.error = None\n        self.output = None\n        self.size = None\n        self.sha256 = None\n        self.steps = None\n        self.created_at = clock()\n        self.started_at = None\n        self.finished_at = None\n        # Seconds its model took to load, when this job loaded it: the live checks measure it.\n        self.load_seconds = None\n        self._clock = clock\n        self._cancel = threading.Event()\n        self._timed_out = False\n        self.output_base = None\n\n    def progress(self, step, steps):\n        """Records the step a pipeline finished, and stops the job when cancelled or late.\n\n        Adapters call it between steps; it raises `Cancelled` to stop the pipeline.\n        """\n        self.steps = (step, steps)\n        self.check()\n\n    def check(self):\n        if self._cancel.is_set():\n            raise Cancelled("cancelled")\n        if self.started_at is not None and self._clock() - self.started_at > self.params["timeout"]:\n            self._timed_out = True\n            raise Cancelled(f"ran past its timeout of {self.params[\'timeout\']} seconds")\n\n    def output_path(self, extension):\n        """The path of this job\'s output file, with `extension` such as `.webp`."""\n        return f"{self.output_base}{extension}"\n\n    def describe(self):\n        return {\n            "id": self.id,\n            "model": self.model,\n            "task": self.task,\n            "state": self.state,\n            "created_at": _iso(self.created_at),\n            "started_at": _iso(self.started_at),\n            "finished_at": _iso(self.finished_at),\n            "progress": {"step": self.steps[0], "steps": self.steps[1]} if self.steps else None,\n            "error": self.error,\n            "load_seconds": self.load_seconds,\n            "output": (\n                {\n                    "media_type": self.output.media_type,\n                    "bytes": self.size,\n                    "sha256": self.sha256,\n                    **self.output.metadata,\n                }\n                if self.output\n                else None\n            ),\n        }\n\n\ndef _iso(seconds):\n    if seconds is None:\n        return None\n    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds)) + f".{int(seconds * 1000) % 1000:03d}Z"\n\n\nclass Jobs:\n    """The server\'s jobs, and the one worker thread that runs them.\n\n    `run(job)` loads the job\'s model if needed, generates, writes the output under\n    `job.output_base` and returns an `Output`. `outputs` is a directory the server owns.\n    """\n\n    def __init__(self, run, outputs, max_queued=MAX_QUEUED, keep_seconds=KEEP_SECONDS, clock=time.time, log=None):\n        self._run = run\n        self._outputs = os.path.realpath(outputs)\n        self._max_queued = max_queued\n        self._keep = keep_seconds\n        self._clock = clock\n        self._log = log or (lambda line: print(line, file=sys.stderr, flush=True))\n        self._jobs = {}\n        self._queue = collections.deque()\n        self._changed = threading.Condition()\n        # Held while a job runs, and while models are unloaded.\n        self.running = threading.Lock()\n        self._stopping = False\n        self._worker = threading.Thread(target=self._work, name="jobs", daemon=True)\n\n    def start(self):\n        self._worker.start()\n\n    def stop(self, wait=5.0):\n        """Cancels every job and stops the worker; outputs stay until `remove_outputs`."""\n        with self._changed:\n            self._stopping = True\n            for job in self._jobs.values():\n                job._cancel.set()\n            self._changed.notify_all()\n        if self._worker.is_alive():\n            self._worker.join(wait)\n\n    def submit(self, model, task, params, inputs):\n        with self._changed:\n            self._expire()\n            if self._stopping:\n                raise Busy("the server is stopping")\n            if len(self._queue) >= self._max_queued:\n                raise Busy(f"{len(self._queue)} jobs are already waiting")\n            job = Job(model, task, params, inputs, self._clock)\n            job.output_base = os.path.join(self._outputs, job.id)\n            self._jobs[job.id] = job\n            self._queue.append(job)\n            self._changed.notify_all()\n            return job.describe()\n\n    def describe(self, job_id):\n        with self._changed:\n            self._expire()\n            job = self._jobs.get(job_id)\n            return job.describe() if job else None\n\n    def output(self, job_id):\n        """The output\'s path and media type, when the job succeeded; else its state or None."""\n        with self._changed:\n            job = self._jobs.get(job_id)\n            if job is None:\n                return None\n            if job.state != SUCCEEDED:\n                return job.state\n            return job.output.path, job.output.media_type, job.size\n\n    def delete(self, job_id):\n        """Cancels the job if it has not finished, and deletes it and its output."""\n        with self._changed:\n            job = self._jobs.get(job_id)\n            if job is None:\n                return False\n            job._cancel.set()\n            if job.state == QUEUED:\n                self._queue.remove(job)\n                self._finish(job, CANCELLED, None)\n            if job.state in FINISHED:\n                self._forget(job)\n            # A running job is forgotten when it stops.\n            return True\n\n    def counts(self):\n        with self._changed:\n            running = sum(1 for job in self._jobs.values() if job.state == RUNNING)\n            return {"queued": len(self._queue), "running": running}\n\n    def remove_outputs(self):\n        with self._changed:\n            for job in list(self._jobs.values()):\n                self._remove_files(job)\n\n    def _work(self):\n        while True:\n            with self._changed:\n                while not self._queue and not self._stopping:\n                    self._changed.wait()\n                if self._stopping:\n                    return\n                job = self._queue.popleft()\n            with self.running:\n                with self._changed:\n                    if job.state != QUEUED:\n                        continue\n                    job.state = RUNNING\n                    job.started_at = self._clock()\n                result, error, state = None, None, SUCCEEDED\n                try:\n                    job.check()\n                    result = self._run(job)\n                    self._check_output(job, result)\n                except Cancelled as stop:\n                    state = FAILED if job._timed_out else CANCELLED\n                    error = f"The job {stop}." if job._timed_out else None\n                except Exception as failure:  # noqa: BLE001 - any failure ends the job, not the server\n                    state = FAILED\n                    error = f"{type(failure).__name__}: {failure}"[:MAX_ERROR]\n                    self._log(f"job {job.id} failed:\\n{traceback.format_exc()}")\n                size = sha256 = None\n                if state == SUCCEEDED:\n                    size, sha256 = _digest(result.path)\n            with self._changed:\n                job.size, job.sha256 = size, sha256\n                self._finish(job, state, error, result if state == SUCCEEDED else None)\n                if job._cancel.is_set():\n                    self._forget(job)\n                self._log(\n                    f"job {job.id} {job.task} on {job.model}: {job.state} in {job.finished_at - job.started_at:.1f} s"\n                )\n\n    def _check_output(self, job, output):\n        if not isinstance(output, Output):\n            raise TypeError("the adapter returned no output")\n        path = os.path.realpath(output.path)\n        if os.path.dirname(path) != self._outputs or not os.path.basename(path).startswith(job.id + "."):\n            raise ValueError("the adapter wrote its output outside the job\'s file")\n        if not os.path.isfile(path):\n            raise ValueError("the adapter wrote no output")\n        output.path = path\n\n    def _finish(self, job, state, error, output=None):\n        job.state = state\n        job.error = error\n        job.output = output\n        job.finished_at = self._clock()\n        job.inputs = {}\n        if state != SUCCEEDED:\n            self._remove_files(job)\n\n    def _forget(self, job):\n        self._jobs.pop(job.id, None)\n        self._remove_files(job)\n\n    def _remove_files(self, job):\n        for name in os.listdir(self._outputs):\n            if name.startswith(job.id + "."):\n                try:\n                    os.remove(os.path.join(self._outputs, name))\n                except FileNotFoundError:\n                    pass\n\n    def _expire(self):\n        now = self._clock()\n        for job in list(self._jobs.values()):\n            if job.state in FINISHED and now - job.finished_at > self._keep:\n                self._forget(job)\n\n\ndef _digest(path):\n    sha = hashlib.sha256()\n    size = 0\n    with open(path, "rb") as file:\n        for block in iter(lambda: file.read(1 << 20), b""):\n            sha.update(block)\n            size += len(block)\n    return size, sha.hexdigest()\n', "codeman_generators/server.py": `"""Codeman's generator server: one process per family, serving that family's models over HTTP on
 localhost or a Unix socket, to the pod's gateway only. Its interface is in
 docs/inference/generator-server.md.
 
@@ -39,6 +39,7 @@ import socketserver
 import sys
 import tempfile
 import threading
+import time
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
@@ -185,6 +186,10 @@ class Models:
         return adapter
 
     def run(self, job):
+        if not self.adapters[job.model].loaded:
+            started = time.monotonic()
+            self.ensure(job.model)
+            job.load_seconds = round(time.monotonic() - started, 3)
         return self.ensure(job.model).run(job)
 
     def unload(self):
@@ -1468,23 +1473,23 @@ function podSplit(runs, kept, now, pricePerSecond) {
     }
     const next = changes[i]?.at;
     if (next === void 0) break;
-    const seconds = (next - at) / 1e3;
+    const seconds2 = (next - at) / 1e3;
     if (inProcess > 0) {
       for (const [run, requests3] of processing) {
-        add(run, "processing", seconds * run.pricePerSecond * requests3 / inProcess);
+        add(run, "processing", seconds2 * run.pricePerSecond * requests3 / inProcess);
       }
     } else if (open.size > 0) {
       for (const run of open) {
         const runsOfTask = openByTask.get(run.task) ?? 1;
-        add(run, "idle", seconds * run.pricePerSecond / (openByTask.size * runsOfTask));
+        add(run, "idle", seconds2 * run.pricePerSecond / (openByTask.size * runsOfTask));
       }
     } else if (waiting.size > 0) {
-      for (const run of waiting) add(run, "start", seconds * run.pricePerSecond / waiting.size);
+      for (const run of waiting) add(run, "start", seconds2 * run.pricePerSecond / waiting.size);
     } else {
       for (const task of keepers.keys()) {
         split.kept.set(
           task,
-          (split.kept.get(task) ?? 0) + seconds * pricePerSecond / keepers.size
+          (split.kept.get(task) ?? 0) + seconds2 * pricePerSecond / keepers.size
         );
       }
     }
@@ -2303,6 +2308,7 @@ function isKind(text) {
 var GENERATORS_MANIFEST = "generators/manifest.json";
 var GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
 var GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
+var VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
 var SHA256 = /^[0-9a-f]{64}$/;
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -2391,6 +2397,24 @@ function generatorsVariable(env) {
 }
 function servicesSwap(env) {
   return env[SWAP_VARIABLE] !== "0";
+}
+function vllmSleeps(env) {
+  return env[VLLM_SWAP_VARIABLE] === "sleep";
+}
+function gpuMemoryUsed(output) {
+  const value = Number(output.split("\n")[0]?.trim());
+  return output.trim() !== "" && Number.isFinite(value) && value >= 0 ? value : void 0;
+}
+function gpuMemory() {
+  const run = (file) => new Promise(
+    (resolve, reject) => execFile(
+      file,
+      ["--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+      { timeout: 1e4 },
+      (error3, stdout) => error3 ? reject(error3) : resolve(stdout)
+    )
+  );
+  return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi")).then(gpuMemoryUsed, () => void 0);
 }
 function servedGenerators(manifest, models) {
   const served = [];
@@ -3566,6 +3590,7 @@ var CRASH_WINDOW_MS = 30 * 6e4;
 var POLL_FAILURES = 5;
 var JOB_PATH = /^\/generators\/jobs\/([0-9a-f]{32})(\/output)?$/;
 var FINAL = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
+var MEASURED_JOBS = 16;
 var Supervisor = class {
   #options;
   #now;
@@ -3591,6 +3616,9 @@ var Supervisor = class {
   #failedFamilies = /* @__PURE__ */ new Map();
   /** The families running a job, or, when the services swap, `*` while one does. */
   #working = /* @__PURE__ */ new Set();
+  /** The jobs measured, the newest last, and the last swap's measures. */
+  #measured = [];
+  #swap = {};
   constructor(options) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
@@ -3632,7 +3660,8 @@ var Supervisor = class {
       families: [...this.#processes.keys()],
       ...this.#failedFamilies.size > 0 ? { failedFamilies: Object.fromEntries(this.#failedFamilies) } : {},
       queued: this.#queue.length,
-      running: jobs.filter((job) => job.state === "running").length
+      running: jobs.filter((job) => job.state === "running").length,
+      measured: { jobs: [...this.#measured], swap: { ...this.#swap } }
     };
   }
   /** Stops every family's server, as when the pod terminates. */
@@ -3770,6 +3799,7 @@ var Supervisor = class {
       state: "queued",
       created: now,
       record,
+      measured: {},
       cancel: new AbortController(),
       deleted: false
     };
@@ -3832,7 +3862,10 @@ var Supervisor = class {
     try {
       for (let job = this.#take(); job; job = this.#take()) {
         job.record.forwarded ??= this.#now();
-        if (this.#gpu === "primary") await this.#toGenerators();
+        if (this.#gpu === "primary") {
+          const unload = await this.#toGenerators();
+          if (unload !== void 0) job.measured.unload_s = unload;
+        }
         for (const family of [...this.#processes.keys()]) {
           if (family !== job.family) await this.#stopFamily(family, true);
         }
@@ -3849,19 +3882,33 @@ var Supervisor = class {
     const index = this.#queue.findIndex((job) => family === void 0 || job.family === family);
     return index < 0 ? void 0 : this.#queue.splice(index, 1)[0];
   }
+  /** Swaps the primary out, and gives the seconds its unload took. */
   async #toGenerators() {
     const started = this.#now();
     await this.#options.queue.hold();
     this.#gpu = "generators";
     try {
+      const unloading = this.#now();
       await this.#primary?.unload();
+      const unload = seconds(unloading, this.#now());
+      this.#swap = { unload_s: unload, gpu_after_unload_mib: await this.#gpuMemory() };
       this.#options.log(
         `Unloaded the primary for the generators in ${((this.#now() - started) / 1e3).toFixed(0)} s.`
       );
+      return unload;
     } catch (failure) {
       this.#options.log(
         `Could not unload the primary: ${message2(failure)}; the generators run anyway.`
       );
+      return void 0;
+    }
+  }
+  /** The GPU's memory in use, in MiB, or undefined when it cannot be read. */
+  async #gpuMemory() {
+    try {
+      return await this.#options.gpuMemory?.() ?? void 0;
+    } catch {
+      return void 0;
     }
   }
   async #toPrimary() {
@@ -3870,6 +3917,8 @@ var Supervisor = class {
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         await this.#primary?.load();
+        this.#swap.load_s = seconds(started, this.#now());
+        this.#swap.gpu_after_load_mib = await this.#gpuMemory();
         this.#options.log(
           `Loaded the primary again in ${((this.#now() - started) / 1e3).toFixed(0)} s.`
         );
@@ -3949,7 +3998,9 @@ var Supervisor = class {
     job.record.forwarded ??= this.#now();
     let server;
     try {
+      const starting = this.#now();
       server = await this.#process(job.family);
+      job.measured.server_start_s = seconds(starting, this.#now());
       this.#used.add(server);
     } catch (failure) {
       return this.#finish(
@@ -3981,6 +4032,8 @@ var Supervisor = class {
     }
     job.state = "running";
     job.started = this.#now();
+    const before = await this.#gpuMemory();
+    if (before !== void 0) job.measured.gpu_before_mib = job.measured.gpu_peak_mib = before;
     const deadline = job.started + job.timeout * 1e3 + LOAD_GRACE_MS;
     const forget = () => server.request("DELETE", `/jobs/${id}`).then(readJson).catch(() => void 0);
     let failures = 0;
@@ -4024,8 +4077,13 @@ var Supervisor = class {
           );
         }
       }
+      const used = await this.#gpuMemory();
+      if (used !== void 0) {
+        job.measured.gpu_peak_mib = Math.max(job.measured.gpu_peak_mib ?? 0, used);
+      }
       if (polled) {
         job.progress = polled.progress;
+        if (typeof polled.load_seconds === "number") job.measured.load_s = polled.load_seconds;
         const state = polled.state;
         if (state === "succeeded") {
           try {
@@ -4108,6 +4166,11 @@ var Supervisor = class {
     job.error = state === "failed" ? (reason ?? "The job failed.").slice(0, 500) : void 0;
     job.finished = this.#now();
     job.record.end ??= job.finished;
+    if (job.started !== void 0) {
+      job.measured.run_s = seconds(job.started, job.finished);
+      this.#measured.push({ model: job.model, task: job.task, ...job.measured });
+      this.#measured.splice(0, Math.max(0, this.#measured.length - MEASURED_JOBS));
+    }
     if (state === "failed") this.#options.log(`Job ${job.id} of ${job.model} failed: ${job.error}`);
     if (job.deleted) void this.#discard(job);
   }
@@ -4184,6 +4247,9 @@ function send2(response, status, body) {
 function error2(text, code) {
   return { error: { message: `Codeman gateway: ${text}`, ...code ? { code } : {} } };
 }
+function seconds(from, to) {
+  return Math.round((to - from) / 100) / 10;
+}
 function message2(failure) {
   return failure instanceof Error ? failure.message : String(failure);
 }
@@ -4193,7 +4259,7 @@ var VllmFitFailure = class extends Error {
 };
 var VllmStopped = class extends Error {
 };
-function vllmServeArguments(model, settings, maxModelLen) {
+function vllmServeArguments(model, settings, maxModelLen, sleepMode = false) {
   const { "max-model-len": _, ...rest } = settings;
   return [
     "serve",
@@ -4207,14 +4273,19 @@ function vllmServeArguments(model, settings, maxModelLen) {
     "--enable-auto-tool-choice",
     ...vllmArguments(rest),
     "--max-model-len",
-    String(maxModelLen)
+    String(maxModelLen),
+    // Sleep mode, for a group's pod whose swaps put vLLM to sleep (`vllmSleeps`).
+    ...sleepMode ? ["--enable-sleep-mode"] : []
   ];
 }
 var MIG_UUID = /^MIG-/;
-function vllmServeEnvironment(base, roots) {
+function vllmServeEnvironment(base, roots, sleepMode = false) {
   const { RUNPOD_API_KEY: _, ...rest } = base;
   return {
     ...rest,
+    // Sleep mode's `/sleep` and `/wake_up` are development endpoints. vLLM listens on the
+    // loopback, and the gateway forwards only `/v1/` routes, so none of them leaves the pod.
+    ...sleepMode ? { VLLM_SERVER_DEV_MODE: "1" } : {},
     VLLM_NO_USAGE_STATS: "1",
     DO_NOT_TRACK: "1",
     ...roots,
@@ -4551,9 +4622,17 @@ async function main() {
     const replaced = replacedRoots(process.env, roots);
     if (replaced.length > 0) log(`The engine's roots replace the image's ${replaced.join(", ")}.`);
     log(`The engine trusts Node.js's ${rootCertificates2.length} roots, in ${roots.SSL_CERT_FILE}.`);
-    const { fit, primary } = settings.engine === "vllm" ? await serveVllm(settings, gateway, log, roots, (child) => {
-      engineProcess = child;
-    }) : await serveOllama(settings, gateway, log, roots, (child) => {
+    const { fit, primary } = settings.engine === "vllm" ? await serveVllm(
+      settings,
+      gateway,
+      log,
+      roots,
+      (child) => {
+        engineProcess = child;
+      },
+      // Only a group's pod whose services swap puts vLLM to sleep, as the live checks ask.
+      generators !== void 0 && servicesSwap(process.env) && vllmSleeps(process.env)
+    ) : await serveOllama(settings, gateway, log, roots, (child) => {
       engineProcess = child;
     });
     gateway.fit = fit;
@@ -4577,6 +4656,7 @@ function startGenerators(variable, gateway, log) {
   const home = join6(base, "generators");
   const supervisor = new Supervisor({
     swaps: servicesSwap(process.env),
+    gpuMemory,
     outputs: join6(base, "outputs"),
     queue: gateway.primaryQueue,
     log
@@ -4638,7 +4718,7 @@ async function serveOllama(settings, gateway, log, roots, running) {
   );
   return { fit, primary: ollamaPrimary({ url: OLLAMA_URL }, settings.model, log) };
 }
-async function serveVllm(settings, gateway, log, roots, running) {
+async function serveVllm(settings, gateway, log, roots, running, sleepMode) {
   const values = settings.vllm.ok ? settings.vllm.value : {};
   const names = Object.entries(values).map(([key, value]) => `${key}=${value}`);
   log(`vLLM settings: ${names.join(", ")}.`);
@@ -4656,12 +4736,16 @@ async function serveVllm(settings, gateway, log, roots, running) {
       await stop(child);
       lines = [];
       stopped = void 0;
-      const started = spawn3("vllm", vllmServeArguments(settings.model, values, maxModelLen), {
-        env: vllmServeEnvironment(process.env, roots),
-        stdio: ["ignore", "pipe", "pipe"],
-        // Its own process group, so stopping it stops the engine's processes too.
-        detached: true
-      });
+      const started = spawn3(
+        "vllm",
+        vllmServeArguments(settings.model, values, maxModelLen, sleepMode),
+        {
+          env: vllmServeEnvironment(process.env, roots, sleepMode),
+          stdio: ["ignore", "pipe", "pipe"],
+          // Its own process group, so stopping it stops the engine's processes too.
+          detached: true
+        }
+      );
       const keep = (stream, out) => {
         let rest = "";
         stream.on("data", (chunk) => {
@@ -4696,7 +4780,14 @@ async function serveVllm(settings, gateway, log, roots, running) {
     hint: configured ? void 0 : settings.contextHint,
     toolCallParser
   });
-  const primary = {
+  if (sleepMode) log("vLLM swaps out by sleeping at level 1.");
+  const primary = sleepMode ? {
+    unload: () => vllmControl("/sleep?level=1"),
+    load: async () => {
+      await vllmControl("/wake_up");
+      await untilVllmServes(server);
+    }
+  } : {
     unload: () => stop(child),
     load: async () => {
       await server.start(fit.contextLength);
@@ -4704,6 +4795,14 @@ async function serveVllm(settings, gateway, log, roots, running) {
     }
   };
   return { fit, primary };
+}
+async function vllmControl(path) {
+  const response = await fetch(`${VLLM_URL}${path}`, {
+    method: "POST",
+    signal: AbortSignal.timeout(10 * 6e4)
+  });
+  await response.body?.cancel();
+  if (!response.ok) throw new Error(`vLLM answered ${response.status} to ${path}`);
 }
 function serveOllamaProcess(variables, contextLength, roots) {
   const child = spawn3("ollama", ["serve"], {

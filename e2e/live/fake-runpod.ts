@@ -134,6 +134,36 @@ export interface FakeOptions {
   node?: string;
   gatewaySha256?: string;
   salad?: FakeSaladOptions;
+  /** A group's pod's generators: the third stage's state, `ready` by default, and failed jobs. */
+  generators?: { state?: "preparing" | "ready" | "failed"; failJobs?: boolean };
+}
+
+/** A file of each task's format, as the generator server writes it: only its signature matters. */
+const GENERATED: Readonly<Record<string, Buffer>> = {
+  image: Buffer.concat([Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 ", "latin1"), Buffer.alloc(64)]),
+  video: Buffer.concat([Buffer.from("\x00\x00\x00\x18ftypisom", "latin1"), Buffer.alloc(64)]),
+  speech: Buffer.concat([
+    Buffer.from("OggS\x00\x02", "latin1"),
+    Buffer.alloc(22),
+    Buffer.from("OpusHead"),
+  ]),
+  music: Buffer.concat([
+    Buffer.from("OggS\x00\x02", "latin1"),
+    Buffer.alloc(22),
+    Buffer.from("OpusHead"),
+  ]),
+  "3d": Buffer.concat([Buffer.from("glTF\x02\x00\x00\x00", "latin1"), Buffer.alloc(64)]),
+};
+
+/** A generator job on a fake pod. */
+interface FakeJob {
+  pod: string;
+  model: string;
+  task: string;
+  bytes: Buffer;
+  /** Its body, without the source image. */
+  body: Record<string, unknown>;
+  image: boolean;
 }
 
 const GATEWAY = readFileSync(join(ACTION_ROOT, "dist/gateway.js"));
@@ -151,6 +181,8 @@ export class FakeRunpod {
   readonly availabilityReads: string[] = [];
   /** Each body of a Salad container group's creation, in order. */
   readonly saladBodies: Record<string, unknown>[] = [];
+  /** The generator jobs submitted to the pods' gateways, by ID. */
+  readonly jobs = new Map<string, FakeJob>();
   readonly options: FakeOptions;
   readonly #lines: readonly string[];
   #next = 1;
@@ -197,9 +229,9 @@ export class FakeRunpod {
     if (url.hostname === "api.runpod.io") return this.#runpod(method, url, body);
     if (url.hostname === "api.salad.com") return this.#salad(method, url.pathname, body);
     const gateway = /^(.+)\.salad\.cloud$/.exec(url.hostname);
-    if (gateway) return this.#gateway(gateway[1] as string, method, url.pathname, auth);
+    if (gateway) return this.#gateway(gateway[1] as string, method, url.pathname, auth, body);
     const proxy = /^(.+)-8080\.proxy\.runpod\.net$/.exec(url.hostname);
-    if (proxy) return this.#gateway(proxy[1] as string, method, url.pathname, auth);
+    if (proxy) return this.#gateway(proxy[1] as string, method, url.pathname, auth, body);
     if (url.hostname === "api.osv.dev") return this.#osv(url.pathname, body);
     if (url.hostname === "huggingface.co") return this.#hub(url.pathname);
     if (url.hostname === "registry.ollama.ai") return this.#registry(url.pathname);
@@ -452,7 +484,13 @@ export class FakeRunpod {
     return { secure: offer, community: offer };
   }
 
-  #gateway(id: string, method: string, path: string, auth: string | null): Response {
+  #gateway(
+    id: string,
+    method: string,
+    path: string,
+    auth: string | null,
+    body?: Record<string, unknown>,
+  ): Response {
     const pod = this.pods.get(id);
     if (!pod || pod.status === "TERMINATED") return json(502, {});
     const failure = this.options.startFailure;
@@ -472,6 +510,7 @@ export class FakeRunpod {
         gatewaySha256: this.options.gatewaySha256 ?? GATEWAY_SHA256,
         ready: !failure,
         failure,
+        ...(pod.env.CODEMAN_GENERATORS ? { generators: this.#generators(id) } : {}),
         ollama: JSON.parse(pod.env.CODEMAN_OLLAMA ?? "{}"),
         vllm: pod.env.CODEMAN_VLLM ? JSON.parse(pod.env.CODEMAN_VLLM) : undefined,
         fit: failure
@@ -504,6 +543,9 @@ export class FakeRunpod {
               },
       });
     }
+    if (path.startsWith("/generators") && pod.env.CODEMAN_GENERATORS) {
+      return this.#generatorRoute(id, method, path, body);
+    }
     if (method === "POST" && path === "/v1/chat/completions") {
       if (pod.salad && this.options.salad?.moveAtChat) {
         pod.salad.machines.push(this.#machine());
@@ -519,6 +561,73 @@ export class FakeRunpod {
     }
     this.unexpected.push(`${method} gateway ${path}`);
     return json(404, {});
+  }
+
+  /** The supervisor's status on a group's pod, with measures of each job. */
+  #generators(pod: string) {
+    const jobs = [...this.jobs.values()].filter((job) => job.pod === pod);
+    return {
+      state: this.options.generators?.state ?? "ready",
+      swaps: true,
+      measured: {
+        jobs: jobs.map(({ model, task }) => ({
+          model,
+          task,
+          unload_s: 4.2,
+          server_start_s: 21.5,
+          load_s: 35.1,
+          run_s: 12.3,
+          gpu_before_mib: 900,
+          gpu_peak_mib: 14_336,
+        })),
+        swap:
+          jobs.length > 0
+            ? { unload_s: 4.2, gpu_after_unload_mib: 900, load_s: 48.7, gpu_after_load_mib: 21_504 }
+            : {},
+      },
+    };
+  }
+
+  /** The gateway's generator routes, as `Supervisor.handle` answers them. */
+  #generatorRoute(
+    pod: string,
+    method: string,
+    path: string,
+    body: Record<string, unknown> | undefined,
+  ): Response {
+    if (method === "POST" && path === "/generators/jobs") {
+      const task = String(body?.task);
+      const bytes = GENERATED[task];
+      if (!bytes) return json(400, { error: { message: "Codeman gateway: no such task." } });
+      const id = createHash("md5").update(`${pod}-${this.jobs.size}`).digest("hex");
+      const { image, ...rest } = body ?? {};
+      this.jobs.set(id, {
+        pod,
+        model: String(body?.model),
+        task,
+        bytes,
+        body: rest,
+        image: typeof image === "string",
+      });
+      return json(202, { id, state: "queued" });
+    }
+    const match = /^\/generators\/jobs\/([0-9a-f]{32})(\/output)?$/.exec(path);
+    const job = match ? this.jobs.get(match[1] as string) : undefined;
+    if (!match || !job || job.pod !== pod) return json(404, {});
+    if (method === "DELETE") return json(200, {});
+    if (match[2]) return new Response(job.bytes, { status: 200 });
+    if (this.options.generators?.failJobs) {
+      return json(200, { id: match[1], state: "failed", error: "The pipeline ran out of memory." });
+    }
+    return json(200, {
+      id: match[1],
+      state: "succeeded",
+      output: {
+        media_type: "application/octet-stream",
+        bytes: job.bytes.length,
+        sha256: createHash("sha256").update(job.bytes).digest("hex"),
+      },
+    });
   }
 
   #osv(path: string, body: { queries?: { package: { name: string } }[] } | undefined): Response {

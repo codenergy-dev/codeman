@@ -19,6 +19,14 @@ export const GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
 export const GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
 
 /**
+ * How a group's pod swaps vLLM out (decision 6 of the plan for generators): `sleep` puts it in
+ * sleep mode level 1, which needs vLLM started with `--enable-sleep-mode` and its development
+ * endpoints, on the loopback only; anything else stops and restarts it. Only the live checks set
+ * it, to measure both ways until the maintainer chooses one.
+ */
+export const VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
+
+/**
  * The disk a family needs on a pod beside its models' files, in GB: its wheels for `cu132`,
  * downloaded then installed, which torch's CUDA libraries make the largest part of.
  */

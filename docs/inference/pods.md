@@ -380,7 +380,9 @@ sequenceDiagram
 - **Between families,** a family's server stops before another family's job runs: a process that ran a job holds GPU memory until it exits. A server that only checked jobs holds none, and stays up.
 
 > [!NOTE]
-> vLLM stops and starts again until the live checks choose between that and its [sleep mode](../web/vllm/sleep-mode.md) (decision 6 of the plan for generators, step 13).
+> vLLM stops and starts again until the live checks choose between that and its [sleep mode](../web/vllm/sleep-mode.md) (decision 6 of the plan for generators, step 13). Only the [`generate` check](../development/e2e/suite.md#the-generate-check) asks for sleep mode, with `CODEMAN_VLLM_SWAP=sleep` in the pod's environment: vLLM then starts with `--enable-sleep-mode` and `VLLM_SERVER_DEV_MODE=1`, unloads with `POST /sleep?level=1`, its weights kept in the host's memory, and loads with `POST /wake_up`. Those development routes stay on the pod's loopback: the gateway forwards none of them.
+
+The supervisor measures each job and the last swap, for the live checks, in `/admin/status` (`generators.measured`): the primary's unload and load, the family's server's start, the model's load as the generator server reports it (`load_seconds`), the job's run, and the GPU's memory in use, read with `nvidia-smi` before the job, at each poll for its peak, and after each swap.
 
 When the services coexist (`0`), jobs run beside the primary, each family's queue at once, and the servers stay up.
 

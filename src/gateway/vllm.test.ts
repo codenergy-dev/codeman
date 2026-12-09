@@ -171,6 +171,13 @@ test("vLLM serves on the loopback, under the run's model, with tool calls and th
   );
 });
 
+test("vLLM's sleep mode, for the live checks' swaps, enables its endpoints on the loopback", () => {
+  assert.deepEqual(vllmServeArguments(MODEL, {}, 4096, true).slice(-1), ["--enable-sleep-mode"]);
+  assert.equal(vllmServeArguments(MODEL, {}, 4096).includes("--enable-sleep-mode"), false);
+  assert.equal(vllmServeEnvironment({}, ROOTS, true).VLLM_SERVER_DEV_MODE, "1");
+  assert.equal(vllmServeEnvironment({}, ROOTS).VLLM_SERVER_DEV_MODE, undefined);
+});
+
 test("reads vLLM's served context, its cache's capacity, its auto-fit and its errors", () => {
   assert.deepEqual(cacheCapacity(metrics(1_700_000, 6.48)), {
     cacheTokens: 1_700_000,

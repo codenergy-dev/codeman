@@ -101,15 +101,45 @@ interface Job {
   /** Where the gateway keeps its output, once it succeeded. */
   file?: string | undefined;
   record: RequestRecord;
+  /** What the live checks read of it (`Measured`). */
+  measured: JobMeasures;
   /** Aborted when it is deleted, or its run ends. */
   cancel: AbortController;
   /** Deleted: no route finds it, and its output goes once it ends. */
   deleted: boolean;
 }
 
+/**
+ * What the supervisor measures of a job, for the live checks (step 13 of the plan for generators):
+ * the primary's unload it waited for, its server's start, its model's load as the generator server
+ * reports it, its run, and the GPU's memory in use before it and at its peak, sampled at each poll.
+ * Times in seconds, memory in MiB.
+ */
+export interface JobMeasures {
+  unload_s?: number;
+  server_start_s?: number;
+  load_s?: number;
+  run_s?: number;
+  gpu_before_mib?: number;
+  gpu_peak_mib?: number;
+}
+
+/** The last swap's measures: the primary's unload and load, and the GPU's memory after each. */
+export interface SwapMeasures {
+  unload_s?: number;
+  gpu_after_unload_mib?: number;
+  load_s?: number;
+  gpu_after_load_mib?: number;
+}
+
+/** The measured jobs `/admin/status` lists, the newest last. */
+const MEASURED_JOBS = 16;
+
 export interface SupervisorOptions {
   /** Whether the services swap: the primary unloads while a generator runs (decision 6). */
   swaps: boolean;
+  /** The GPU's memory in use, in MiB; undefined when it cannot be read, as without a GPU. */
+  gpuMemory?: () => Promise<number | undefined>;
   /** Where the gateway keeps the jobs' outputs. */
   outputs: string;
   queue: PrimaryQueue;
@@ -145,6 +175,9 @@ export class Supervisor {
   readonly #failedFamilies = new Map<string, string>();
   /** The families running a job, or, when the services swap, `*` while one does. */
   readonly #working = new Set<string>();
+  /** The jobs measured, the newest last, and the last swap's measures. */
+  readonly #measured: (JobMeasures & { model: string; task: string })[] = [];
+  #swap: SwapMeasures = {};
 
   constructor(options: SupervisorOptions) {
     this.#options = options;
@@ -195,6 +228,7 @@ export class Supervisor {
         : {}),
       queued: this.#queue.length,
       running: jobs.filter((job) => job.state === "running").length,
+      measured: { jobs: [...this.#measured], swap: { ...this.#swap } },
     };
   }
 
@@ -349,6 +383,7 @@ export class Supervisor {
       state: "queued",
       created: now,
       record,
+      measured: {},
       cancel: new AbortController(),
       deleted: false,
     };
@@ -416,7 +451,10 @@ export class Supervisor {
       for (let job = this.#take(); job; job = this.#take()) {
         // The job that needs the GPU pays for the swap.
         job.record.forwarded ??= this.#now();
-        if (this.#gpu === "primary") await this.#toGenerators();
+        if (this.#gpu === "primary") {
+          const unload = await this.#toGenerators();
+          if (unload !== undefined) job.measured.unload_s = unload;
+        }
         for (const family of [...this.#processes.keys()]) {
           if (family !== job.family) await this.#stopFamily(family, true);
         }
@@ -436,19 +474,34 @@ export class Supervisor {
     return index < 0 ? undefined : this.#queue.splice(index, 1)[0];
   }
 
-  async #toGenerators(): Promise<void> {
+  /** Swaps the primary out, and gives the seconds its unload took. */
+  async #toGenerators(): Promise<number | undefined> {
     const started = this.#now();
     await this.#options.queue.hold();
     this.#gpu = "generators";
     try {
+      const unloading = this.#now();
       await this.#primary?.unload();
+      const unload = seconds(unloading, this.#now());
+      this.#swap = { unload_s: unload, gpu_after_unload_mib: await this.#gpuMemory() };
       this.#options.log(
         `Unloaded the primary for the generators in ${((this.#now() - started) / 1000).toFixed(0)} s.`,
       );
+      return unload;
     } catch (failure) {
       this.#options.log(
         `Could not unload the primary: ${message(failure)}; the generators run anyway.`,
       );
+      return undefined;
+    }
+  }
+
+  /** The GPU's memory in use, in MiB, or undefined when it cannot be read. */
+  async #gpuMemory(): Promise<number | undefined> {
+    try {
+      return (await this.#options.gpuMemory?.()) ?? undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -458,6 +511,8 @@ export class Supervisor {
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
         await this.#primary?.load();
+        this.#swap.load_s = seconds(started, this.#now());
+        this.#swap.gpu_after_load_mib = await this.#gpuMemory();
         this.#options.log(
           `Loaded the primary again in ${((this.#now() - started) / 1000).toFixed(0)} s.`,
         );
@@ -542,7 +597,9 @@ export class Supervisor {
     job.record.forwarded ??= this.#now();
     let server: FamilyProcess;
     try {
+      const starting = this.#now();
       server = await this.#process(job.family);
+      job.measured.server_start_s = seconds(starting, this.#now());
       this.#used.add(server);
     } catch (failure) {
       return this.#finish(
@@ -577,6 +634,8 @@ export class Supervisor {
     }
     job.state = "running";
     job.started = this.#now();
+    const before = await this.#gpuMemory();
+    if (before !== undefined) job.measured.gpu_before_mib = job.measured.gpu_peak_mib = before;
     const deadline = job.started + job.timeout * 1000 + LOAD_GRACE_MS;
     const forget = () =>
       server
@@ -624,8 +683,13 @@ export class Supervisor {
           );
         }
       }
+      const used = await this.#gpuMemory();
+      if (used !== undefined) {
+        job.measured.gpu_peak_mib = Math.max(job.measured.gpu_peak_mib ?? 0, used);
+      }
       if (polled) {
         job.progress = polled.progress;
+        if (typeof polled.load_seconds === "number") job.measured.load_s = polled.load_seconds;
         const state = polled.state;
         if (state === "succeeded") {
           try {
@@ -718,6 +782,11 @@ export class Supervisor {
     job.error = state === "failed" ? (reason ?? "The job failed.").slice(0, 500) : undefined;
     job.finished = this.#now();
     job.record.end ??= job.finished;
+    if (job.started !== undefined) {
+      job.measured.run_s = seconds(job.started, job.finished);
+      this.#measured.push({ model: job.model, task: job.task, ...job.measured });
+      this.#measured.splice(0, Math.max(0, this.#measured.length - MEASURED_JOBS));
+    }
     if (state === "failed") this.#options.log(`Job ${job.id} of ${job.model} failed: ${job.error}`);
     if (job.deleted) void this.#discard(job);
   }
@@ -808,6 +877,11 @@ function send(response: ServerResponse, status: number, body: unknown): void {
 
 function error(text: string, code?: string): { error: { message: string; code?: string } } {
   return { error: { message: `Codeman gateway: ${text}`, ...(code ? { code } : {}) } };
+}
+
+/** The seconds from `from` to `to`, in milliseconds, to the tenth. */
+function seconds(from: number, to: number): number {
+  return Math.round((to - from) / 100) / 10;
 }
 
 function message(failure: unknown): string {

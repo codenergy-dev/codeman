@@ -2,13 +2,21 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { DEFAULT_PROVIDER, GPU_TYPES, PROVIDERS } from "./live/check.ts";
+import {
+  DEFAULT_GENERATE_KINDS,
+  DEFAULT_PROVIDER,
+  GPU_TYPES,
+  PROVIDERS,
+  VLLM_SWAPS,
+} from "./live/check.ts";
+import { OPENROUTER_KINDS } from "./live/openrouter-check.ts";
 
 /**
  * The rules of the e2e workflow (docs/plans/2026-11-04-run-e2e-on-github-runners.md, "Secrets and
  * what a public repository shows"): started by hand only, read-only, and each provider's key, and
  * Salad's organization and project, only in the pod job's steps that call the provider, under the
- * `E2E` environment, and only when the run chose that provider.
+ * `E2E` environment, and only when the run chose that provider; the OpenRouter check's key only in
+ * the OpenRouter job's step that calls OpenRouter, under the same environment.
  */
 const text = readFileSync(".github/workflows/e2e.yml", "utf8");
 interface Step {
@@ -51,9 +59,9 @@ const ACCOUNT = {
   CODEMAN_SALAD_PROJECT: ["salad", "vars"],
 } as const;
 
-test("only the pod job names the environment, and only its provider steps get the account", () => {
-  const { suite, pod } = workflow.jobs;
-  assert.ok(suite && pod);
+test("only the live jobs name the environment, and only their calling steps get the account", () => {
+  const { suite, pod, openrouter } = workflow.jobs;
+  assert.ok(suite && pod && openrouter);
   assert.equal(suite.environment, undefined);
   assert.equal(suite.if, "inputs.check == 'suite'");
   assert.equal(pod.environment, "E2E");
@@ -61,9 +69,19 @@ test("only the pod job names the environment, and only its provider steps get th
   const names = Object.keys(ACCOUNT);
   assert.equal(
     [...text.matchAll(/\b(secrets|vars)\./g)].length,
-    names.length * 2,
-    "the account, in two steps only",
+    names.length * 2 + 1,
+    "the account, in two steps only, and the OpenRouter check's key in one",
   );
+  // The OpenRouter check's key, an API key with a limit, never the management key, in one step.
+  assert.equal(openrouter.environment, "E2E");
+  assert.equal(openrouter.if, "inputs.check == 'openrouter'");
+  assert.ok(!text.includes("MANAGEMENT_KEY"));
+  const checking = openrouter.steps.filter((step) => step.env?.CODEMAN_OPENROUTER_CHECK_KEY);
+  assert.deepEqual(
+    checking.map((step) => [step.run, step.env?.CODEMAN_OPENROUTER_CHECK_KEY]),
+    [["node e2e/live/openrouter.ts", `\${{ secrets.CODEMAN_OPENROUTER_CHECK_KEY }}`]],
+  );
+  assert.ok(!openrouter.steps.some((step) => step.uses?.startsWith("actions/upload-artifact@")));
   const keyed = pod.steps.filter((step) => names.some((name) => step.env?.[name] !== undefined));
   assert.deepEqual(
     keyed.map((step) => step.run),
@@ -87,10 +105,21 @@ test("only the pod job names the environment, and only its provider steps get th
 });
 
 test("the workflow's providers and GPU types are the pod check's, after auto", () => {
-  const { provider, gpu, community } = workflow.on.workflow_dispatch.inputs;
+  const { provider, gpu, community, check } = workflow.on.workflow_dispatch.inputs;
+  assert.deepEqual(check?.options, ["suite", "pod", "openrouter"]);
   assert.deepEqual(provider?.options, [...PROVIDERS]);
   assert.equal(provider?.default, DEFAULT_PROVIDER);
   assert.deepEqual(gpu?.options, ["auto", ...GPU_TYPES]);
   assert.equal(gpu?.default, "auto");
   assert.equal(community?.default, true);
+});
+
+test("the workflow's generate kinds, vLLM swaps and OpenRouter kinds are the checks'", () => {
+  const inputs = workflow.on.workflow_dispatch.inputs;
+  assert.deepEqual(inputs["vllm-swap"]?.options, [...VLLM_SWAPS]);
+  assert.equal(inputs["vllm-swap"]?.default, "restart");
+  assert.equal(inputs["generate-kinds"]?.default, DEFAULT_GENERATE_KINDS.join(","));
+  assert.equal(inputs["openrouter-kinds"]?.default, OPENROUTER_KINDS.join(","));
+  // GitHub takes at most 10 inputs on a dispatch.
+  assert.ok(Object.keys(inputs).length <= 10);
 });

@@ -1,11 +1,23 @@
 import { createHash, randomBytes } from "node:crypto";
-import { ACTION_ROOT, type GatewayArtifact, gatewayArtifact } from "../../src/action.ts";
+import { crc32, deflateSync } from "node:zlib";
+import {
+  ACTION_ROOT,
+  checkoutFiles,
+  type GatewayArtifact,
+  gatewayArtifact,
+} from "../../src/action.ts";
 import { BOOTSTRAP_VARIABLES, bootstrapCommand } from "../../src/gateway/bootstrap.ts";
 import { GATEWAY_VERSION } from "../../src/gateway/gateway.ts";
 import type { FitReport } from "../../src/gateway/pod.ts";
 import type { VllmFitReport } from "../../src/gateway/vllm.ts";
 import type { InferenceEngine } from "../../src/inference/engine.ts";
 import { ENGINES } from "../../src/inference/engines.ts";
+import {
+  GENERATORS_MANIFEST,
+  type GeneratorFiles,
+  parseManifest,
+} from "../../src/inference/generator-releases.ts";
+import type { PodGenerator } from "../../src/inference/generators.ts";
 import {
   FitRefused,
   type GpuAccount,
@@ -29,9 +41,13 @@ import {
   type PodSettings,
 } from "../../src/inference/selfhosted.ts";
 import { checkedVllm, isHuggingFaceId, VLLM_MIN_CUDA } from "../../src/inference/vllm.ts";
+import type { GeneratorKind } from "../../src/kinds.ts";
 import type { Pool } from "../../src/pool.ts";
 import type { Log } from "../../src/runtime/runtime.ts";
 import { MemoryStore } from "../../src/store/memory.ts";
+import type { Generation, GeneratorBackend } from "../../src/tools/generators.ts";
+import { sniff } from "../../src/tools/media.ts";
+import { podBackend } from "../../src/tools/pod.ts";
 import { type Fields, Report } from "./report.ts";
 import {
   type BilledSpan,
@@ -81,6 +97,11 @@ export const GPU_MEMORY_GB: Readonly<Record<string, number>> = {
   "NVIDIA GeForce RTX 4090": 24,
 };
 const SMALL_GPUS = Object.keys(GPU_MEMORY_GB);
+/**
+ * The 24 GB GPUs, for the `generate` check: Wan2.2 TI2V-5B needs at least 24 GB with offload, and
+ * FLUX.2 [klein] 4B about 13 GB (the plan for generators, "The models found for pods").
+ */
+const GENERATOR_GPUS = SMALL_GPUS.filter((gpu) => (GPU_MEMORY_GB[gpu] ?? 0) >= 24);
 
 /**
  * About the K/V cache `UNFIT_VLLM` asks, in GB: 256 requests of 32,768 tokens, at Qwen2.5-0.5B's
@@ -97,7 +118,7 @@ export const UNFIT_MAX_GB = 48;
  * The GPU types each check that creates a pod tries with `--gpu=auto`, cheapest with room first,
  * on Secure Cloud, or Community Cloud too.
  */
-export const CANDIDATES: Readonly<Record<"ollama" | "vllm" | "unfit", readonly string[]>> = {
+export const CANDIDATES: Readonly<Record<PodCheck, readonly string[]>> = {
   // qwen2.5:0.5b with its 32,768-token context uses about 1.2 GB: any of them holds it.
   ollama: SMALL_GPUS,
   // Qwen/Qwen2.5-0.5B-Instruct's 1 GB of weights, and vLLM's K/V cache in 90% of the rest: any of
@@ -106,7 +127,12 @@ export const CANDIDATES: Readonly<Record<"ollama" | "vllm" | "unfit", readonly s
   // 24 GB at most, against about 103 GB of K/V cache asked: a 24 GB GPU holds about 52 of the 256
   // requests, so the fit surely fails. Same CUDA floor as `vllm`.
   unfit: SMALL_GPUS.filter((gpu) => (GPU_MEMORY_GB[gpu] ?? Infinity) < UNFIT_MAX_GB),
+  // The group's generators beside the vLLM model, which swap with it. Same CUDA floor as `vllm`.
+  generate: GENERATOR_GPUS,
 };
+
+/** The checks that take a GPU type. */
+type PodCheck = "ollama" | "vllm" | "unfit" | "generate";
 
 /** The Runpod GPU types `--gpu=<id>` may name: those of the lists. On Salad, only `auto`. */
 export const GPU_TYPES: readonly string[] = [...new Set(Object.values(CANDIDATES).flat())];
@@ -128,12 +154,25 @@ const MIN_MINUTES = 15;
 
 /**
  * What the check can run: a pod that serves on Ollama, one on vLLM, a release the policy blocks
- * (no pod), a vLLM pod whose model does not fit the GPU (step 4 of the plan), and, on Salad only,
- * a probe of what its API refuses in the Ollama pod's creation, which starts no instance.
+ * (no pod), a vLLM pod whose model does not fit the GPU (step 4 of the plan), on Salad only, a
+ * probe of what its API refuses in the Ollama pod's creation, which starts no instance, and, on
+ * Runpod only, a group's pod whose generators make a file of each kind asked and swap with its
+ * vLLM model, measured (step 13 of the plan for generators).
  */
-export const CHECKS = ["ollama", "vllm", "blocked", "unfit", "probe"] as const;
+export const CHECKS = ["ollama", "vllm", "blocked", "unfit", "probe", "generate"] as const;
 export type CheckName = (typeof CHECKS)[number];
 export const DEFAULT_CHECKS: readonly CheckName[] = ["ollama", "vllm"];
+
+/** The kinds the `generate` check may make, each with the manifest's model of that kind. */
+export const GENERATE_KINDS = ["image", "video", "speech", "music", "3d"] as const;
+export type GenerateKind = (typeof GENERATE_KINDS)[number];
+export const DEFAULT_GENERATE_KINDS: readonly GenerateKind[] = ["image"];
+/**
+ * How vLLM swaps with the generators (decision 6 of the plan for generators): stopped and started
+ * again, Codeman's default, or put to sleep at level 1 (`PodSettings.vllmSwap`).
+ */
+export const VLLM_SWAPS = ["restart", "sleep"] as const;
+export type VllmSwap = (typeof VLLM_SWAPS)[number];
 
 /** The tiny public models of the e2e suite. */
 export const DEFAULT_MODELS = { ollama: "qwen2.5:0.5b", vllm: "Qwen/Qwen2.5-0.5B-Instruct" };
@@ -161,6 +200,8 @@ const OPTIONS = {
   "vllm-model": "CODEMAN_POD_CHECK_VLLM_MODEL",
   "max-minutes": "CODEMAN_POD_CHECK_MAX_MINUTES",
   community: "CODEMAN_POD_CHECK_COMMUNITY",
+  "generate-kinds": "CODEMAN_POD_CHECK_GENERATE_KINDS",
+  "vllm-swap": "CODEMAN_POD_CHECK_VLLM_SWAP",
 } as const;
 type Option = keyof typeof OPTIONS;
 
@@ -174,6 +215,9 @@ export interface Inputs {
   ollamaModel: string;
   vllmModel: string;
   maxMinutes: number;
+  /** The `generate` check's kinds, in the order it makes them, and vLLM's swap. */
+  generateKinds: GenerateKind[];
+  vllmSwap: VllmSwap;
   /** Only terminate every pod that names `OWNER`, as a workflow's last step does. */
   cleanup: boolean;
 }
@@ -239,6 +283,25 @@ export function parseInputs(
   if (listed.includes("probe") && provider !== "salad") {
     return { problem: "The probe check runs on Salad only." };
   }
+  if (listed.includes("generate") && provider !== "runpod") {
+    return { problem: "The generate check runs on Runpod only." };
+  }
+  const kinds = value("generate-kinds")
+    ?.split(",")
+    .map((kind) => kind.trim()) ?? [...DEFAULT_GENERATE_KINDS];
+  if (
+    kinds.length === 0 ||
+    new Set(kinds).size !== kinds.length ||
+    !kinds.every((kind) => (GENERATE_KINDS as readonly string[]).includes(kind))
+  ) {
+    return {
+      problem: `The generate kinds must be a list of ${GENERATE_KINDS.join(", ")}, each once.`,
+    };
+  }
+  const vllmSwap = value("vllm-swap") ?? "restart";
+  if (!(VLLM_SWAPS as readonly string[]).includes(vllmSwap)) {
+    return { problem: `The vLLM swap must be one of: ${VLLM_SWAPS.join(", ")}.` };
+  }
   const ollamaModel = value("ollama-model") ?? DEFAULT_MODELS.ollama;
   if (!OLLAMA_MODEL.test(ollamaModel)) {
     return { problem: "The Ollama model must be an Ollama name, such as qwen2.5:0.5b." };
@@ -265,6 +328,8 @@ export function parseInputs(
       ollamaModel,
       vllmModel,
       maxMinutes,
+      generateKinds: kinds as GenerateKind[],
+      vllmSwap: vllmSwap as VllmSwap,
       cleanup,
     },
   };
@@ -304,6 +369,11 @@ export interface CheckOptions {
   wait?: (ms: number) => Promise<void>;
   /** Codeman's checkout, whose `dist/gateway.js` the pods download from the commit. */
   root?: string;
+  /**
+   * Codeman's generator files, for the `generate` check: the checkout's, as a pod downloads them
+   * from the commit, by default.
+   */
+  generatorFiles?: () => GeneratorFiles;
 }
 
 /** A GPU type on a cloud, as its provider lists it now. */
@@ -333,10 +403,7 @@ export interface CheckProvider {
    * The GPU types a check may take, read now, each on each kind of host the inputs allow;
    * undefined where the provider does not know or offer one, or could not be read.
    */
-  read(
-    check: "ollama" | "vllm" | "unfit",
-    engine: "ollama" | "vllm",
-  ): Promise<(Candidate | undefined)[]>;
+  read(check: PodCheck, engine: "ollama" | "vllm"): Promise<(Candidate | undefined)[]>;
   /** Records the node a pod's instance runs on, at each read of its state. */
   observe?(id: string): Promise<void>;
   /** Whether a pod moved to another node while the check watched it: the provider lost its node. */
@@ -398,6 +465,9 @@ export async function podCheck(options: CheckOptions): Promise<number> {
     community: inputs.community,
     checks: inputs.checks.join(","),
     max_minutes: inputs.maxMinutes,
+    ...(inputs.checks.includes("generate")
+      ? { kinds: inputs.generateKinds.join(","), vllm_swap: inputs.vllmSwap }
+      : {}),
   });
 
   const commit = runCommit(env, options.git);
@@ -436,6 +506,9 @@ export async function podCheck(options: CheckOptions): Promise<number> {
       gateway: () => gateway.artifact,
       osv: new Osv(fetchFn),
       cache: new MemoryReleaseCheckCache(),
+      generators:
+        options.generatorFiles ??
+        (() => ({ ...checkoutFiles(options.root ?? ACTION_ROOT, commit), fetch: fetchFn })),
     },
     fetch: fetchFn,
     now,
@@ -570,6 +643,8 @@ function runCheck(context: Context, check: CheckName): Promise<Outcome> {
       return unfitCheck(context);
     case "probe":
       return probeCheck(context);
+    case "generate":
+      return generateCheck(context);
   }
 }
 
@@ -594,6 +669,7 @@ function podInference(
   vllm: Record<string, string> = {},
   releases: PodReleases = context.releases,
   gpu: GpuProvider = context.pods.provider,
+  extra: Pick<PodSettings, "generators" | "vllmSwap"> = {},
 ): PodInference {
   const settings: PodSettings = {
     model: engine === "ollama" ? context.inputs.ollamaModel : context.inputs.vllmModel,
@@ -609,6 +685,7 @@ function podInference(
     ...(engine === "vllm"
       ? { vllm: checkedVllm({ "tool-call-parser": TOOL_CALL_PARSER, ...vllm }) }
       : {}),
+    ...extra,
   };
   return new PodInference(settings, {
     repository: { owner: OWNER, name: "pod-check" },
@@ -814,6 +891,328 @@ async function unfitCheck(context: Context): Promise<Outcome> {
   return interrupted(context, "unfit", context.pods.idsSince(before));
 }
 
+/**
+ * What the `generate` check asks of each kind: the cheapest settings that still exercise its
+ * pipeline, so that the dispatch stays within its cost cap.
+ */
+const GENERATIONS: Readonly<
+  Record<GenerateKind, { params: Record<string, unknown>; format: "webp" | "mp4" | "opus" | "glb" }>
+> = {
+  image: {
+    params: {
+      prompt: "A red apple on a white table, soft studio light.",
+      width: 512,
+      height: 512,
+      steps: 4,
+      seed: 1,
+    },
+    format: "webp",
+  },
+  video: {
+    // 25 frames, a 4k + 1 count, at 12 fps: about two seconds.
+    params: {
+      prompt: "A red apple rolls slowly across a white table, soft studio light.",
+      width: 640,
+      height: 352,
+      frames: 25,
+      fps: 12,
+      steps: 20,
+      seed: 1,
+    },
+    format: "mp4",
+  },
+  speech: {
+    params: {
+      text: "Codeman checks its speech generator.",
+      voice: "A calm, clear voice.",
+      max_seconds: 10,
+      seed: 1,
+    },
+    format: "opus",
+  },
+  music: {
+    params: { prompt: "Calm solo piano, slow tempo.", seconds: 10, seed: 1 },
+    format: "opus",
+  },
+  "3d": { params: { resolution: 128, seed: 1 }, format: "glb" },
+};
+
+/** The kinds the generators' manifest knows, by the check's name for each. */
+const MANIFEST_KINDS: Readonly<Record<GenerateKind, GeneratorKind>> = {
+  image: "image",
+  video: "video",
+  speech: "speech",
+  music: "music",
+  "3d": "3d",
+};
+
+/** How often the check reads whether the pod's third stage is done. */
+const INSTALL_POLL_MS = 30_000;
+
+/**
+ * A group's pod (step 13 of the plan for generators): Codeman's vLLM pod with the manifest's
+ * model of each kind asked, whose services swap since no generator's peak is measured yet. It
+ * waits for the third stage, then makes one file of each kind through the tools' own pod client,
+ * checks its format from its bytes, and asks one chat after each, which waits for vLLM to come
+ * back. Prints the supervisor's measures: each generator's load, run and peak GPU memory, and
+ * vLLM's unload and load in the swap mode asked, which answer decision 6.
+ */
+async function generateCheck(context: Context): Promise<Outcome> {
+  const { say, inputs } = context;
+  const generators = manifestGenerators(context.releases, inputs.generateKinds);
+  if (typeof generators === "string") {
+    say("generate.start", { result: "fail", reason: generators });
+    return "fail";
+  }
+  const model = inputs.vllmModel;
+  const before = context.pods.count;
+  const started = await startPod(
+    context,
+    "generate",
+    "vllm",
+    {},
+    {
+      generators: generators.map(({ generator }) => generator),
+      ...(inputs.vllmSwap === "sleep" ? { vllmSwap: "sleep" as const } : {}),
+    },
+  );
+  if (started.kind === "none") return "fail";
+  const { candidate, start, attempt } = started;
+  if (started.kind === "failed") {
+    say("generate.start", {
+      ...startFailure(context.report, started.error, candidate),
+      engine: "vllm",
+      model,
+      attempt,
+      ...candidateFields(candidate),
+      pods: context.pods.count,
+    });
+    return interrupted(context, "generate.start", context.pods.idsSince(before));
+  }
+  const { opened, inference } = started;
+  context.report.hide(opened.credential);
+  const handle = JSON.parse(opened.handle) as PodHandle;
+  context.report.hide(handle.podId);
+  context.report.hide(handle.url);
+  context.report.hide(handle.nonce);
+  const created = context.pods.createdAt(handle.nonce) ?? start;
+  const serving = context.now().getTime();
+  say("generate.start", {
+    result: "pass",
+    engine: "vllm",
+    model,
+    vllm_swap: inputs.vllmSwap,
+    attempt,
+    ...candidateFields(candidate),
+    create_s: seconds(start, created),
+    serve_s: seconds(created, serving),
+  });
+  const results: boolean[] = [];
+  try {
+    const install = await untilInstalled(context, handle);
+    say("generate.install", { ...install, install_s: seconds(serving, context.now().getTime()) });
+    results.push(install.result === "pass");
+    if (install.result === "pass") {
+      let image: Buffer | undefined;
+      for (const { kind, generator } of generators) {
+        const made = await generateOne(context, opened, handle, kind, generator.model, image);
+        if (kind === "image" && made.bytes) image = made.bytes;
+        say(`generate.${kind}`, made.fields);
+        results.push(made.fields.result === "pass");
+      }
+    }
+  } finally {
+    try {
+      const usage = await inference.close(opened.handle, SILENT);
+      say("generate.end", {
+        result: "pass",
+        cost_usd: usage.cost,
+        total_s: seconds(start, context.now().getTime()),
+      });
+      results.push(true);
+    } catch (error) {
+      say("generate.end", failure(context.report, error));
+      results.push(false);
+    }
+  }
+  return results.every(Boolean) ? "pass" : "fail";
+}
+
+/** The manifest's model of each kind asked, the first it lists; or why one has none. */
+function manifestGenerators(
+  releases: PodReleases,
+  kinds: readonly GenerateKind[],
+): { kind: GenerateKind; generator: PodGenerator }[] | string {
+  let models: Record<string, { kind?: GeneratorKind }>;
+  try {
+    const files = releases.generators?.();
+    if (!files) return "Codeman cannot read its generators' manifest here.";
+    models = parseManifest(JSON.parse(files.read(GENERATORS_MANIFEST).toString("utf8"))).models;
+  } catch {
+    return "Codeman's generators' manifest could not be read.";
+  }
+  const found: { kind: GenerateKind; generator: PodGenerator }[] = [];
+  for (const kind of kinds) {
+    const entry = Object.entries(models).find(([, one]) => one.kind === MANIFEST_KINDS[kind]);
+    if (!entry) return `The generators' manifest has no model of kind ${kind}.`;
+    found.push({ kind, generator: { kind: MANIFEST_KINDS[kind], model: entry[0] } });
+  }
+  return found;
+}
+
+/** Waits for the pod's third stage to end, reading the gateway's status, until the deadline. */
+async function untilInstalled(context: Context, handle: PodHandle): Promise<Fields> {
+  const wait = context.wait ?? ((ms: number) => new Promise((done) => setTimeout(done, ms)));
+  let failures = 0;
+  for (;;) {
+    const status = await adminStatus(context, handle).catch(() => undefined);
+    const state = status?.generators?.state;
+    if (state === "ready") return { result: "pass" };
+    if (state === "failed") {
+      return { result: "fail", reason: "The pod's third stage failed: see the pod's log." };
+    }
+    if (status === undefined && ++failures >= 5) {
+      return { result: "fail", reason: "The gateway did not answer its status 5 times in a row." };
+    }
+    if (status !== undefined && !status.generators) {
+      return { result: "fail", reason: "The gateway reported no generators." };
+    }
+    if (context.now().getTime() + INSTALL_POLL_MS >= context.deadlineAt) {
+      return { result: "fail", reason: "The third stage did not end before the run's deadline." };
+    }
+    await wait(INSTALL_POLL_MS);
+  }
+}
+
+/**
+ * One file of `kind`, through the tools' pod client with the run's token, its format checked from
+ * its bytes; then one chat, which waits for vLLM to load again; then the supervisor's measures.
+ */
+async function generateOne(
+  context: Context,
+  opened: OpenedRun,
+  handle: PodHandle,
+  kind: GenerateKind,
+  model: string,
+  image: Buffer | undefined,
+): Promise<{ fields: Fields; bytes?: Buffer }> {
+  const wait = context.wait;
+  const backend: GeneratorBackend = podBackend(
+    {
+      gateway: handle.url,
+      token: opened.credential,
+      fetch: context.fetch,
+      ...(wait ? { wait: (ms: number) => wait(ms) } : {}),
+    },
+    MANIFEST_KINDS[kind],
+    model,
+  );
+  const [tool] = backend.tools;
+  if (!tool) return { fields: { result: "fail", reason: "The pod client offers no tool." } };
+  const { params, format } = GENERATIONS[kind];
+  const generation: Generation = {
+    tool: tool.name,
+    params,
+    images: kind === "3d" ? { image: image ?? objectPng() } : {},
+    format,
+    waitMs: tool.waitMs,
+    signal: AbortSignal.timeout(Math.max(0, context.deadlineAt - context.now().getTime())),
+  };
+  const start = context.now().getTime();
+  let bytes: Buffer;
+  try {
+    bytes = (await backend.generate(generation)).bytes;
+  } catch (error) {
+    return {
+      fields: {
+        result: "fail",
+        kind,
+        model,
+        error:
+          error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.constructor.name)
+            ? error.constructor.name
+            : "Error",
+        message: error instanceof Error ? context.report.cleanMessage(error.message) : undefined,
+        generate_s: seconds(start, context.now().getTime()),
+      },
+    };
+  }
+  const generated = context.now().getTime();
+  const found = sniff(bytes);
+  const chat = await chatFields(context, opened, context.inputs.vllmModel);
+  const status = await adminStatus(context, handle).catch(() => undefined);
+  const measured = status?.generators?.measured;
+  const job = [...(measured?.jobs ?? [])].reverse().find((one) => one.model === model) ?? {};
+  const swap = measured?.swap ?? {};
+  const number = (value: unknown) => (typeof value === "number" ? value : undefined);
+  return {
+    bytes,
+    fields: {
+      result: found === format && chat.result === "pass" ? "pass" : "fail",
+      kind,
+      model,
+      format: found ?? "unknown",
+      bytes: bytes.length,
+      generate_s: seconds(start, generated),
+      // The supervisor's measures of the job: vLLM's unload it waited for, its family's server's
+      // start, its model's load, its run, and the GPU's memory before it and at its peak.
+      unload_s: number(job.unload_s),
+      server_start_s: number(job.server_start_s),
+      load_s: number(job.load_s),
+      run_s: number(job.run_s),
+      gpu_before_mib: number(job.gpu_before_mib),
+      gpu_peak_mib: number(job.gpu_peak_mib),
+      // vLLM's swap: the GPU's memory once it unloaded, its load again and the memory after.
+      gpu_after_unload_mib: number(swap.gpu_after_unload_mib),
+      vllm_load_s: number(swap.load_s),
+      gpu_after_load_mib: number(swap.gpu_after_load_mib),
+      chat_http_status: chat.http_status,
+      chat_s: chat.chat_s,
+      reason:
+        found !== format
+          ? `The file is not ${format}.`
+          : chat.result !== "pass"
+            ? "vLLM did not answer a chat after the job."
+            : undefined,
+    },
+  };
+}
+
+/** A PNG of a red disc on white, 128 pixels square: the 3D generator's object without an image. */
+export function objectPng(): Buffer {
+  const size = 128;
+  const rows: Buffer[] = [];
+  for (let y = 0; y < size; y++) {
+    const row = Buffer.alloc(1 + size * 3, 0xff);
+    row[0] = 0;
+    for (let x = 0; x < size; x++) {
+      if ((x - size / 2) ** 2 + (y - size / 2) ** 2 <= (size * 0.35) ** 2) {
+        row[1 + x * 3 + 1] = 0x20;
+        row[1 + x * 3 + 2] = 0x20;
+      }
+    }
+    rows.push(row);
+  }
+  const chunk = (type: string, data: Buffer) => {
+    const head = Buffer.alloc(4);
+    head.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([head, body, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0);
+  header.writeUInt32BE(size, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from("\x89PNG\r\n\x1a\n", "latin1"),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(Buffer.concat(rows))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
 /** The pod's spec reached the provider's `create`, which the probe stops there. */
 class SpecCaught extends Error {}
 
@@ -977,9 +1376,10 @@ type Started =
  */
 async function startPod(
   context: Context,
-  check: "ollama" | "vllm" | "unfit",
+  check: PodCheck,
   engine: "ollama" | "vllm",
   vllm: Record<string, string> = {},
+  extra: Pick<PodSettings, "generators" | "vllmSwap"> = {},
 ): Promise<Started> {
   const { say } = context;
   const ranked = await rankedCandidates(context, check, engine);
@@ -989,7 +1389,15 @@ async function startPod(
     if (attempt >= attempts) break;
     if (!withinCap(context, candidate.hourly)) continue;
     attempt++;
-    const inference = podInference(context, engine, candidate, vllm);
+    const inference = podInference(
+      context,
+      engine,
+      candidate,
+      vllm,
+      context.releases,
+      context.pods.provider,
+      extra,
+    );
     const start = context.now().getTime();
     context.pods.allowCreate = true;
     context.pods.pendingHourly = candidate.hourly;
@@ -1028,7 +1436,7 @@ async function startPod(
  */
 async function rankedCandidates(
   context: Context,
-  check: "ollama" | "vllm" | "unfit",
+  check: PodCheck,
   engine: "ollama" | "vllm",
   label: string = check,
 ): Promise<Candidate[]> {
@@ -1092,7 +1500,15 @@ interface GatewayStatus {
   node?: unknown;
   gatewaySha256?: unknown;
   fit?: FitReport | VllmFitReport;
+  /** A group's pod's generators (`status` in src/gateway/supervisor.ts). */
+  generators?: {
+    state?: unknown;
+    measured?: { jobs?: MeasuredJob[]; swap?: Record<string, unknown> };
+  };
 }
+
+/** A job the supervisor measured (`JobMeasures` in src/gateway/supervisor.ts). */
+type MeasuredJob = Record<string, unknown> & { model?: unknown };
 
 /** The gateway's status, with the admin token the account key derives for the pod. */
 async function adminStatus(context: Context, handle: PodHandle): Promise<GatewayStatus> {

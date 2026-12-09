@@ -87,6 +87,8 @@ function main(argv: string[]): void {
     state: job.state,
     progress: { step: job.state === "succeeded" ? 1 : 0, steps: 1 },
     error: job.error ?? null,
+    // As the real server: the seconds its model took to load, for the job that loaded it.
+    load_seconds: job.state === "queued" ? null : 0.5,
     output: job.output
       ? {
           media_type: "image/webp",

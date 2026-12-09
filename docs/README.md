@@ -99,6 +99,7 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [The end-to-end suite](development/e2e/suite.md) | Run a task from a labeled issue to its end against local fakes, and read a failure |
 | [Writing e2e scenarios](development/e2e/scenarios.md) | Write a scenario: its world, the agent's script, actions and checks |
 | [The e2e fakes](development/e2e/fakes.md) | Know what each fake stands for, its control API, the scripted model and the tee |
+| [The OpenRouter check](development/e2e/openrouter-check.md) | Generate real media on OpenRouter under a capped key, and record what its pages leave unsaid |
 
 Two directories stay in the repository and are not published on the site:
 

@@ -57,6 +57,8 @@ class Job:
         self.created_at = clock()
         self.started_at = None
         self.finished_at = None
+        # Seconds its model took to load, when this job loaded it: the live checks measure it.
+        self.load_seconds = None
         self._clock = clock
         self._cancel = threading.Event()
         self._timed_out = False
@@ -92,6 +94,7 @@ class Job:
             "finished_at": _iso(self.finished_at),
             "progress": {"step": self.steps[0], "steps": self.steps[1]} if self.steps else None,
             "error": self.error,
+            "load_seconds": self.load_seconds,
             "output": (
                 {
                     "media_type": self.output.media_type,

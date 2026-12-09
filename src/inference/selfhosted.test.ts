@@ -2655,6 +2655,11 @@ test("a group's generators are part of its pod's settings, in any order; a pod w
   assert.notEqual(group, alone);
   assert.equal(podSettingsKey({ ...shared, generators: [image, speech] }, "o/r#7"), group);
   assert.notEqual(podSettingsKey({ ...shared, generators: [image] }, "o/r#7"), group);
+  // vLLM's sleep mode, which only the live checks ask for, makes another pod.
+  assert.notEqual(
+    podSettingsKey({ ...shared, generators: [image, speech], vllmSwap: "sleep" }, "o/r#7"),
+    group,
+  );
   // So are their locks, through the manifest's digest.
   const locked = (sha256: string) =>
     podSettingsKey(
