@@ -430,7 +430,7 @@ export class Session {
     const fakes: ReportData["fakes"] = {};
     const lists: Record<string, string[]> = {
       github: ["events", "dispatches", "violations", "requests"],
-      openrouter: ["keys", "generations", "requests"],
+      openrouter: ["keys", "generations", "jobs", "requests"],
       runpod: ["pods", "jobs", "requests"],
       salad: ["groups", "requests"],
       google: ["requests"],

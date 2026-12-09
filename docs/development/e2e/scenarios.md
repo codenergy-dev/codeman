@@ -116,6 +116,7 @@ A repository whose owner is no organization of the world belongs to a user accou
 | `openrouter.prices` | `{ prompt, completion }`, USD per token | The fake's |
 | `openrouter.lags` | `{ usage, analytics }`: a duration, or `hold` until settled | None |
 | `openrouter.credits` | The account's credits, in USD | 100 |
+| `openrouter.jobs` | How the generators' jobs end, by kind (`image`, `video`, `speech`): `{ outcome, polls, cost, hold, error }`. `outcome` is `completed`, `failed`, `cancelled` or `expired`; `polls`, the polls that answer `in_progress` first; `cost` and `hold`, USD or `remaining`, what remains of the key's limit at submission. A field left out is the fake's default for the kind ([the fake's generators](fakes.md#the-services)) | The fake's |
 | `osv.advisories` | Advisories the [fake OSV.dev](fakes.md#the-services) adds to its records, each as GitHub's database gives one: `{ id, ecosystem, package, severity, summary, introduced, fixed }`, with `severity` one of `critical`, `high`, `moderate`, `low`, and the versions from `introduced` (`"0"` by default) up to `fixed`, excluded, when one fixes it. A high or critical one that affects a pinned release, such as `{ id: GHSA-e2e0-test-0001, ecosystem: Go, package: github.com/ollama/ollama, severity: critical }`, blocks it at `open-key` | None: the catalog's releases pass |
 
 > [!NOTE]
@@ -299,7 +300,7 @@ Every scenario also ends with an implicit `violations: none`.
 | Fake | Lists |
 | --- | --- |
 | `github` | `events`, `dispatches`, `runs`, `violations`, `requests`, `tokens` |
-| `openrouter` | `keys`, `generations`, `requests` |
+| `openrouter` | `keys`, `generations`, `jobs`, `requests` |
 | `runpod` | `jobs`, `requests` |
 | `salad` | `groups`, `requests` |
 | `google`, `npm`, `huggingface`, `osv`, `nodejs` | `requests` |

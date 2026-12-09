@@ -580,3 +580,28 @@ ${osv}actions:
     /unknown field/,
   );
 });
+
+test("the fake OpenRouter's job plans are checked, with their defaults", () => {
+  const world = (jobs: string) => `name: A case
+world:
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+  openrouter:
+    jobs: ${jobs}
+actions:
+  - open-issue: { ref: i1, as: alice, title: Add a route }
+`;
+  const scenario = parse(
+    world("{ image: { outcome: failed, error: Flagged. }, video: { polls: 2, cost: remaining } }"),
+  );
+  assert.deepEqual(scenario.world.openrouter?.jobs, {
+    image: { outcome: "failed", polls: 0, cost: 0.04, error: "Flagged." },
+    video: { outcome: "completed", polls: 2, cost: "remaining" },
+  });
+  rejects(world("{ music: { cost: 1 } }"), "world.openrouter.jobs.music", /unknown field/);
+  rejects(
+    world("{ video: { outcome: done } }"),
+    "world.openrouter.jobs.video.outcome",
+    /one of completed, failed, cancelled, expired/,
+  );
+});

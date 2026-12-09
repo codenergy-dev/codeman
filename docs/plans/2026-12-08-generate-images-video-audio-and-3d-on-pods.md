@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-09T16:26:25-03:00
+updated_at: 2026-12-09T16:41:32-03:00
 commit: ef8a9e6
 ---
 
@@ -399,12 +399,16 @@ The steps run through to the end without stopping between them, as the maintaine
     - **`generate`,** on Runpod only and on its 24 GB GPUs: one group's vLLM pod with the manifest's model of each kind asked (`generate-kinds`), in the swap mode asked (`vllm-swap`); one file per kind through the tools' pod client at cheap settings, its format checked from its bytes, then a chat that waits for vLLM. The maintainer dispatches it once per mode to compare them.
     - **The OpenRouter check** takes an API key with a limit, `CODEMAN_OPENROUTER_CHECK_KEY` in the `E2E` environment, not the management key: OpenRouter's limit then holds the US$ 1 cap, and the job holds no key that can create keys. It refuses a key whose remaining limit is above US$ 1. It reports each job's cost and whether the key's usage moved, and the codecs of the video's tracks.
     - **The workflow** gains `check=openrouter` and its job, and the inputs `generate-kinds`, `vllm-swap` and `openrouter-kinds`.
-14. **The fake OpenRouter's generators** in `e2e/fakes/openrouter/`:
+14. **The fake OpenRouter's generators** in `e2e/fakes/openrouter/`: **Done** (this commit): [the fake's generators](../development/e2e/fakes.md#the-services).
     - the model record, `GET /api/v1/model/{author}/{slug}`, and the catalogs the tool reads;
     - image and speech jobs, videos with their content route, each billed to its key, a video's hold counted against the key's limit while it runs;
     - a spent key's `403`, and a control API for each job's outcome and price.
 
     Done when the fake's tests cover each route, a failed job, a hold that reaches the limit, and the control API, and [fakes](../development/e2e/fakes.md) lists them.
+    - **One model per kind,** `e2e/painter`, `e2e/director` and `e2e/narrator`; any other model's record stays a language model's. The tests drive the tool's own client through the e2e build's redirect.
+    - **The holds** count against the key's limit for every request of the key, chat included; a spent key's job answers `403`, a video whose hold the limit cannot cover `402` ("Errors from `POST /api/v1/videos`").
+    - **Signed links** are on `https://openrouter.ai/signed/`, the one origin the e2e build sends to the fake.
+    - **Scenarios** set each kind's plan with `world.openrouter.jobs`; a cost of `remaining` spends the key, for step 15's spent key.
 15. **The CPU e2e suite** (decision 11): the `generators` profile, its seed, its pod image and allowlist, and the workflow's matrix. Scenarios:
     - an image stage that generates and edits;
     - a video from an image;
