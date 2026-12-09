@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { ggufHeader, QWEN25_05B_INFO, QWEN25_05B_WEIGHTS } from "../testing/gguf.ts";
 import { HEADER_BYTES, OllamaRegistry, registryName } from "./ollama-registry.ts";
 
@@ -124,4 +124,87 @@ test("what the registry cannot tell is said, never thrown", async () => {
     assert.ok("unknown" in facts, name);
     assert.match(facts.unknown, why);
   }
+});
+
+describe("capabilities, as `/api/show` lists them", () => {
+  const CONFIG = `sha256:${"e".repeat(64)}`;
+  const withConfig = (layers: { mediaType: string; digest: string; size: number }[]) => ({
+    ...manifest(layers),
+    config: {
+      mediaType: "application/vnd.docker.container.image.v1+json",
+      digest: CONFIG,
+      size: 1,
+    },
+  });
+  const gguf = [{ mediaType: "application/vnd.ollama.image.model", digest: MODEL, size: 5 }];
+
+  test("a GGUF model completes, unless it pools or decides; vision and audio from its metadata", async () => {
+    const cases: [Record<string, string | number>, string[]][] = [
+      [QWEN25_05B_INFO, ["completion"]],
+      [{ ...QWEN25_05B_INFO, "qwen2.pooling_type": 1 }, ["embedding"]],
+      [{ ...QWEN25_05B_INFO, "qwen2.decision.type": "classifier" }, ["decision"]],
+      [
+        { ...QWEN25_05B_INFO, "qwen2.vision.block_count": 4, "qwen2.audio.block_count": 2 },
+        ["completion", "vision", "audio"],
+      ],
+    ];
+    for (const [info, expected] of cases) {
+      const { registry: hub } = registry({
+        [`${BASE}/manifests/0.5b`]: Response.json(withConfig(gguf)),
+        [`${BASE}/blobs/${CONFIG}`]: () => Response.json({ model_format: "gguf" }),
+        [`${BASE}/blobs/${MODEL}`]: () => new Response(ggufHeader(info), { status: 206 }),
+      });
+      assert.deepEqual(await hub.capabilities("qwen2.5:0.5b"), expected);
+    }
+  });
+
+  test("a safetensors model's come from its config blob alone", async () => {
+    const base = "https://registry.ollama.ai/v2/x/z-image-turbo";
+    const { registry: hub, calls } = registry({
+      [`${base}/manifests/latest`]: Response.json(
+        withConfig([{ mediaType: "application/vnd.ollama.image.tensor", digest: MODEL, size: 5 }]),
+      ),
+      [`${base}/blobs/${CONFIG}`]: () =>
+        Response.json({ model_format: "safetensors", capabilities: ["image", 1, "image"] }),
+    });
+    assert.deepEqual(await hub.capabilities("x/z-image-turbo"), ["image"]);
+    assert.equal(calls.length, 2, "no model layer is read");
+  });
+
+  test("the config's list comes first, then the metadata's", async () => {
+    const { registry: hub } = registry({
+      [`${BASE}/manifests/0.5b`]: Response.json(withConfig(gguf)),
+      [`${BASE}/blobs/${CONFIG}`]: () => Response.json({ capabilities: ["vision"] }),
+      [`${BASE}/blobs/${MODEL}`]: () => new Response(ggufHeader(QWEN25_05B_INFO), { status: 206 }),
+    });
+    assert.deepEqual(await hub.capabilities("qwen2.5:0.5b"), ["vision", "completion"]);
+  });
+
+  test("what the registry cannot tell is said, never thrown", async () => {
+    const cases: [Record<string, Response | (() => Response)>, RegExp][] = [
+      [{}, /answered 404/],
+      [{ [`${BASE}/manifests/0.5b`]: Response.json(manifest(gguf)) }, /no config blob/],
+      [{ [`${BASE}/manifests/0.5b`]: Response.json(withConfig(gguf)) }, /404 for its config blob/],
+      [
+        {
+          [`${BASE}/manifests/0.5b`]: Response.json(withConfig(gguf)),
+          [`${BASE}/blobs/${CONFIG}`]: () => new Response("not json"),
+        },
+        /not a JSON object/,
+      ],
+      [
+        {
+          [`${BASE}/manifests/0.5b`]: Response.json(withConfig(gguf)),
+          [`${BASE}/blobs/${CONFIG}`]: () => Response.json({}),
+          [`${BASE}/blobs/${MODEL}`]: () => new Response("safetensors", { status: 206 }),
+        },
+        /not a GGUF file/,
+      ],
+    ];
+    for (const [answers, why] of cases) {
+      const capabilities = await registry(answers).registry.capabilities("qwen2.5:0.5b");
+      assert.ok("unknown" in capabilities);
+      assert.match(capabilities.unknown, why);
+    }
+  });
 });

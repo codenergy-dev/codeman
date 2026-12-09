@@ -26640,6 +26640,16 @@ var HuggingFace = class {
     this.#fetch = fetchFn;
   }
   async model(id) {
+    return checked(id, await this.#info(id));
+  }
+  /** From the same call as `model`: the tags and the task the Hub gives the model. */
+  async facts(id) {
+    const info2 = await this.#info(id);
+    const tags = Array.isArray(info2.tags) ? info2.tags.filter((tag) => typeof tag === "string") : [];
+    const task = typeof info2.pipeline_tag === "string" ? info2.pipeline_tag : void 0;
+    return { tags, pipelineTag: task };
+  }
+  async #info(id) {
     const path = repositoryPath2(id);
     let response;
     try {
@@ -26659,7 +26669,7 @@ var HuggingFace = class {
         `Hugging Face's API answered ${response.status} for \`${id}\`${reason ? ` (${reason})` : ""}, so no pod was created; try again later.`
       );
     }
-    return checked(id, await response.json());
+    return await response.json();
   }
   /** From the model's `config.json`: whether it has a vision tower that vLLM serves. */
   async vision(id) {
@@ -26886,6 +26896,55 @@ var OllamaRegistry = class {
     this.#fetch = fetchFn;
   }
   async model(name2) {
+    return this.#read(name2, async (base, manifest) => {
+      const weights = manifest.layers.filter(
+        (layer) => layer.mediaType === MODEL_LAYER || layer.mediaType === PROJECTOR_LAYER
+      );
+      if (!weights.every((layer) => typeof layer.size === "number" && layer.size >= 0)) {
+        return { unknown: "Its manifest has no model layer with a digest and a size." };
+      }
+      const metadata = await this.#metadata(base, manifest);
+      if ("unknown" in metadata) return metadata;
+      return {
+        weightsBytes: weights.reduce((total, layer) => total + layer.size, 0),
+        info: metadata.kv
+      };
+    });
+  }
+  /**
+   * As `/api/show` lists them (`Capabilities` in `server/images.go`): the config blob's own
+   * `capabilities`, then, for a GGUF model, `decision`, `embedding` or `completion`, and `vision`
+   * and `audio`, from its metadata. Not those of its templates, which no kind depends on.
+   */
+  async capabilities(name2) {
+    return this.#read(name2, async (base, manifest) => {
+      const digest = manifest.config?.digest;
+      if (typeof digest !== "string" || !DIGEST.test(digest)) {
+        return { unknown: "Its manifest has no config blob with a digest." };
+      }
+      const response = await this.#fetch(`${base}/blobs/${digest}`, {
+        signal: AbortSignal.timeout(3e4)
+      });
+      if (!response.ok) {
+        return { unknown: `Ollama's registry answered ${response.status} for its config blob.` };
+      }
+      const config = await response.json().catch(() => void 0);
+      if (typeof config !== "object" || config === null) {
+        return { unknown: "Its config blob is not a JSON object." };
+      }
+      const listed = Array.isArray(config.capabilities) ? config.capabilities.filter((one) => typeof one === "string") : [];
+      const format = config.model_format ?? "";
+      if (format !== "" && format !== "gguf") return [...new Set(listed)];
+      const metadata = await this.#metadata(base, manifest);
+      if ("unknown" in metadata) return metadata;
+      return [.../* @__PURE__ */ new Set([...listed, ...ggufCapabilities(metadata.kv)])];
+    });
+  }
+  /**
+   * Reads the model's manifest, then `then` with it; says why it cannot instead of failing: a
+   * model on another registry, a manifest list, or a request that fails.
+   */
+  async #read(name2, then) {
     const parsed = registryName(name2.toLowerCase());
     if (!parsed) return { unknown: `\`${name2}\` is not a model name Ollama's registry knows.` };
     if (parsed.host !== OLLAMA_REGISTRY) {
@@ -26902,34 +26961,43 @@ var OllamaRegistry = class {
       if (manifest.mediaType !== MANIFEST || !Array.isArray(manifest.layers)) {
         return { unknown: "Ollama's registry gave a manifest list, or no manifest." };
       }
-      const weights = manifest.layers.filter(
-        (layer) => layer.mediaType === MODEL_LAYER || layer.mediaType === PROJECTOR_LAYER
-      );
-      const model = weights.find((layer) => layer.mediaType === MODEL_LAYER);
-      if (!model || typeof model.digest !== "string" || !/^sha256:[0-9a-f]{64}$/.test(model.digest) || !weights.every((layer) => typeof layer.size === "number" && layer.size >= 0)) {
-        return { unknown: "Its manifest has no model layer with a digest and a size." };
-      }
-      const head = await this.#fetch(`${base}/blobs/${model.digest}`, {
-        headers: { Range: `bytes=0-${HEADER_BYTES - 1}` },
-        signal: AbortSignal.timeout(6e4)
-      });
-      if (head.status !== 206 && head.status !== 200) {
-        return { unknown: `Ollama's registry answered ${head.status} for its model layer.` };
-      }
-      const bytes = await firstBytes(head, HEADER_BYTES);
-      const metadata = ggufMetadata(bytes);
-      if (!metadata) return { unknown: "Its model layer is not a GGUF file." };
-      return {
-        weightsBytes: weights.reduce((total, layer) => total + layer.size, 0),
-        info: metadata.kv
-      };
+      return await then(base, manifest);
     } catch (error4) {
       return {
         unknown: `Ollama's registry could not be read (${error4 instanceof Error ? error4.message : error4}).`
       };
     }
   }
+  /** The GGUF metadata of the model layer, from the first `HEADER_BYTES` of its blob. */
+  async #metadata(base, manifest) {
+    const model = manifest.layers.find((layer) => layer.mediaType === MODEL_LAYER);
+    if (!model || typeof model.digest !== "string" || !DIGEST.test(model.digest)) {
+      return { unknown: "Its manifest has no model layer with a digest and a size." };
+    }
+    const head = await this.#fetch(`${base}/blobs/${model.digest}`, {
+      headers: { Range: `bytes=0-${HEADER_BYTES - 1}` },
+      signal: AbortSignal.timeout(6e4)
+    });
+    if (head.status !== 206 && head.status !== 200) {
+      return { unknown: `Ollama's registry answered ${head.status} for its model layer.` };
+    }
+    const metadata = ggufMetadata(await firstBytes(head, HEADER_BYTES));
+    return metadata ? { kv: metadata.kv } : { unknown: "Its model layer is not a GGUF file." };
+  }
 };
+var DIGEST = /^sha256:[0-9a-f]{64}$/;
+function ggufCapabilities(kv) {
+  const architecture = kv["general.architecture"];
+  const prefix = typeof architecture === "string" ? architecture : "";
+  const has = (key) => `${prefix}.${key}` in kv;
+  const decision = kv[`${prefix}.decision.type`];
+  const capabilities = [
+    typeof decision === "string" && decision !== "" ? "decision" : has("pooling_type") ? "embedding" : "completion"
+  ];
+  if (has("vision.block_count")) capabilities.push("vision");
+  if (has("audio.block_count")) capabilities.push("audio");
+  return capabilities;
+}
 async function firstBytes(response, limit) {
   const reader = response.body?.getReader();
   if (!reader) return new Uint8Array();

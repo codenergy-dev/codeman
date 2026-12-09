@@ -180,7 +180,7 @@ Codeman calls these APIs with `fetch` or through the packages above. Their docum
 | Service | Used for | Pages |
 | --- | --- | --- |
 | GitHub REST and GraphQL APIs | Issues, labels, comments, pull requests and reviews, commits through the Git Data API, contents, collaborators' permissions, Actions runs, jobs, logs and artifacts, App installation tokens, and marking a pull request ready | `docs/web/github/` |
-| OpenRouter API | [Task keys](../glossary.md#task-key) (list, create, get, disable) and analytics (tokens, requests, throughput, largest prompt) | `docs/web/openrouter/` |
+| OpenRouter API | [Task keys](../glossary.md#task-key) (list, create, get, disable) and analytics (tokens, requests, throughput, largest prompt); a model's record, without a key, for its [kind](../settings/profiles.md#groups) | `docs/web/openrouter/` |
 | npm registry | Downloading the [harness](../glossary.md#harness)'s pinned package and checking its integrity | `docs/web/npm/` |
 | OpenCode | The harness's configuration, permissions, providers and `run` command | `docs/web/opencode/` |
 | Runpod REST API v2 | Self-hosted inference: pods (create, get, list, terminate), Serverless endpoints (get; and the job queue: run, stream, cancel), GPU prices and availability by cloud, and billing (account, pods) | `docs/web/runpod/` |
@@ -188,8 +188,8 @@ Codeman calls these APIs with `fetch` or through the packages above. Their docum
 | Ollama | The engine of Ollama pods: pulling a model, its context length, where it loads it, and its OpenAI-compatible API | `docs/web/ollama/` |
 | llama.cpp | The server Ollama runs for a model in the pod: how it fits a model to the GPU | `docs/web/llama-cpp/` |
 | vLLM | The engine of vLLM pods: its arguments, how it sizes the K/V cache and refuses a context that does not fit, what it reports, tool calling and reasoning parsers | `docs/web/vllm/`, `docs/web/docker-hub/` |
-| Hugging Face Hub API | Before creating a vLLM pod: whether its model exists, is public and not gated, has safetensors weights, and how large they are, and its `config.json`, for the estimate of its fit and whether it reads images; vLLM, in the pod, downloads the model from the Hub | `docs/web/hugging-face/` |
-| Ollama's registry | Before creating an Ollama pod: the model's manifest, and its GGUF header by a ranged read, for the estimate of its fit; Ollama, in the pod, pulls the model from it | `docs/web/ollama/` |
+| Hugging Face Hub API | Before creating a vLLM pod: whether its model exists, is public and not gated, has safetensors weights, and how large they are, and its `config.json`, for the estimate of its fit and whether it reads images; its tags and task, for its [kind](../settings/profiles.md#groups); vLLM, in the pod, downloads the model from the Hub | `docs/web/hugging-face/` |
+| Ollama's registry | Before creating an Ollama pod: the model's manifest, and its GGUF header by a ranged read, for the estimate of its fit; its config blob, with the GGUF header, for its capabilities and so its [kind](../settings/profiles.md#groups); Ollama, in the pod, pulls the model from it | `docs/web/ollama/` |
 | OSV.dev API | The release policy: which advisories affect a pinned release, and each advisory's record | `docs/web/osv/` |
 | nodejs.org | The bootstrap, in a pod: Node.js's linux-x64 tarball | `docs/web/nodejs/` |
 | raw.githubusercontent.com | The bootstrap, in a pod: `dist/gateway.js` at the action's commit, whose URL names the commit, so the file cannot change ([permanent links](../web/github/getting-permanent-links-to-files.md), "Press Y to permalink to a file in a specific commit"). No GitHub page documents the raw host itself: that it serves a public repository's file without a key or a redirect was seen in the pod checks on Runpod and Salad, and the SHA-256 is what makes the file trusted | `docs/web/github/` |

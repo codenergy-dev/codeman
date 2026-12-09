@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-08T22:53:22-03:00
+updated_at: 2026-12-08T23:01:28-03:00
 commit: ef8a9e6
 ---
 
@@ -298,7 +298,9 @@ The steps run through to the end without stopping between them, as the maintaine
    - Until kinds are inferred (step 4) and filled in where the settings are resolved, a profile without `kind` serves the agent, as every profile does today.
 
    Done when unit tests cover each error, per provider, and a group's resolution on a pod and on OpenRouter.
-4. **Kinds** (decision 3): the inference with its class table on pods, and from OpenRouter's model record on `openrouter`. Done when unit tests cover each inference path, a model with two kinds, an `audio`-only model by decision 13, and an unknown model.
+4. **Kinds** (decision 3): the inference with its class table on pods, and from OpenRouter's model record on `openrouter`. Done when unit tests cover each inference path, a model with two kinds, an `audio`-only model by decision 13, and an unknown model. **Done** (this commit): `src/inference/kinds.ts`.
+   - Before a pod exists, Ollama's capabilities are read from its registry as `/api/show` would list them: the config blob's `capabilities`, then the GGUF header's ([server/images.go](../web/ollama/server-images-go-at-v0-40-10.md#capabilities)). OpenRouter's record is read without a key.
+   - `inferKinds` is not called by `select` or `open-key` yet: wiring it costs up to three public requests per profile's model in each `select`. Which step wires it, and whether kinds are cached, goes to the maintainer.
 5. **The group's pod** (decision 5): the manifest of services, one settings hash for the group, and the swap rule's capacity of one task. Done when registry and pod tests cover a group, its hash and a swapping pod.
 6. **The generators' resolution** in `open-key`:
    - Python, the wheel lock of each family and the weights, by URL and SHA-256;

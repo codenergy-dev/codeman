@@ -222,7 +222,7 @@ On a pod, these counts also set the engine's [parallel requests](../glossary.md#
 ## Groups
 
 > [!NOTE]
-> Generators are being built by the [plan to generate images, video, audio and 3D](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md). The settings below are read and checked; no run serves a generator yet.
+> Generators are being built by the [plan to generate images, video, audio and 3D](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md). The settings below are read and checked, but runs do not infer kinds yet: a profile without `kind` serves the agent, and no run serves a generator.
 
 A profile's role comes from its model's kind:
 
@@ -233,7 +233,12 @@ A profile's role comes from its model's kind:
 
 - **A generator never serves the agent.** Its counts do not change how many tasks a run takes.
 - **One tool per kind:** the first generator profile of that kind, in the list's order, whose conditions hold for the run.
-- **`kind`** is needed only when Codeman cannot infer it from the model.
+- **`kind`** is needed only when Codeman cannot infer it from the model, or the model has more than one kind:
+  - on `openrouter`, from the model's record: the images, videos and speech APIs it is served by, or chat completions with text output;
+  - on a pod, in this order: Ollama's capabilities (`completion`, `image`, `speech`), the Hub's diffusers class, the Hub's task, then `config.json`'s `architectures`;
+  - on `runpod-serverless`, always `text`.
+
+  OpenRouter models that make audio only through chat completions are refused: music runs on pods.
 
 `group: <name>` puts profiles on one [instance](../glossary.md#instance):
 

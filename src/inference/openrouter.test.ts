@@ -7,6 +7,7 @@ import {
   expiresAt,
   keyPrefix,
   OpenRouter,
+  OpenRouterCatalog,
   OpenRouterProvider,
   runCost,
   runStats,
@@ -412,4 +413,36 @@ test("the provider tells what each run of a task spent, and names each run's key
   const body = JSON.parse(String(calls[2]?.[1].body));
   assert.equal(body.name, "codeman/o/r/7/300");
   assert.equal(body.limit, 1.75);
+});
+
+test("a model's record: its output and the APIs that serve it, read without a key", async () => {
+  const { fetch, calls } = fakeFetch([
+    {
+      data: {
+        id: "bytedance-seed/seedream-4.5",
+        architecture: { input_modalities: ["text"], output_modalities: ["image", 3] },
+        endpoints: ["/api/v1/images", "/api/v1/chat/completions"],
+      },
+    },
+    { data: { architecture: { output_modalities: ["text"] } } },
+    new Response("{}", { status: 404 }),
+    new Response("{}", { status: 500 }),
+    { data: {} },
+  ]);
+  const catalog = new OpenRouterCatalog(fetch);
+  assert.deepEqual(await catalog.model("bytedance-seed/seedream-4.5"), {
+    outputModalities: ["image"],
+    endpoints: ["/api/v1/images", "/api/v1/chat/completions"],
+  });
+  const [url, init] = calls[0] ?? [];
+  assert.equal(url, "https://openrouter.ai/api/v1/model/bytedance-seed/seedream-4.5");
+  assert.equal(new Headers(init?.headers).get("authorization"), null);
+  assert.deepEqual(await catalog.model("~deepseek/deepseek-flash-latest"), {
+    outputModalities: ["text"],
+    endpoints: [],
+  });
+  assert.equal(calls[1]?.[0], "https://openrouter.ai/api/v1/model/~deepseek/deepseek-flash-latest");
+  await assert.rejects(catalog.model("a/missing"), /OpenRouter has no model `a\/missing`/);
+  await assert.rejects(catalog.model("a/b"), /catalog answered 500/);
+  await assert.rejects(catalog.model("a/b"), /has no output modalities/);
 });

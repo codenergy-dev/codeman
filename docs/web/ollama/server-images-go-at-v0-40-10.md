@@ -2,7 +2,7 @@
 title: server/images.go at v0.40.10
 url: https://github.com/ollama/ollama/blob/v0.40.10/server/images.go
 created_at: 2026-11-24T12:41:47-03:00
-updated_at: 2026-11-24T23:45:39-03:00
+updated_at: 2026-12-08T22:55:21-03:00
 tool: docs/web/tools/ollama.md
 ---
 
@@ -28,3 +28,15 @@ What the repository relies on, in its own words: the file is about 55 KB, above 
 | `application/vnd.ollama.image.adapter` | A LoRA adapter |
 | The draft model's type (`MediaTypeImageDraft`) | A speculative decoding draft model |
 | `.template`, `.system`, `.params`, `.messages`, `.license`, `.prompt` | Small text or JSON layers |
+
+## Capabilities
+
+What `/api/show` lists as `capabilities` (`Capabilities`, through `capabilitiesForTemplate`):
+
+- **The configuration's own list** comes first: each value of the config blob's `capabilities` (`configCapabilities`).
+- **A GGUF model** (`isGGUF`: the config's `model_format` empty or `gguf`) then gets, from its model layer's metadata (`ggufCapabilities`):
+  - `decision` when `decision.type` is set, else `embedding` when `pooling_type` is present, else `completion`: "Otherwise, assume the model supports completion";
+  - `vision` when `vision.block_count` is present, `audio` when `audio.block_count` is.
+
+  Keys other than `general.*` and `tokenizer.*` are qualified by `general.architecture`, such as `qwen2.pooling_type` (`lookup`, [gguf_metadata.go](server-gguf-metadata-go-at-v0-40-10.md)).
+- **The rest** adds `tools`, `insert` and `thinking` from the template or the chat template, `vision` from a projector, and `thinking` for gpt-oss; `filterUnsupportedCapabilities` then removes `completion`, `insert`, `tools` and `thinking` from a decision model, and `audio` from some models.

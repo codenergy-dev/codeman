@@ -121,3 +121,24 @@ test("an unreachable API stops the run before any pod", async () => {
     /Could not reach Hugging Face's API to check `a\/b` \(network down\)/,
   );
 });
+
+test("a model's tags and task, from the same call, for its kind", async () => {
+  const { hub: huggingFace, calls } = hub(
+    json({
+      ...model,
+      siblings: [{ rfilename: "model.ckpt", size: 1 }],
+      tags: ["diffusers", "diffusers:Flux2KleinPipeline", 7],
+      pipeline_tag: "image-to-image",
+    }),
+    json({ ...model, tags: "none" }),
+  );
+  assert.deepEqual(await huggingFace.facts("black-forest-labs/FLUX.2-klein-4B"), {
+    tags: ["diffusers", "diffusers:Flux2KleinPipeline"],
+    pipelineTag: "image-to-image",
+  });
+  assert.equal(
+    calls[0]?.[0],
+    "https://huggingface.co/api/models/black-forest-labs/FLUX.2-klein-4B?blobs=true",
+  );
+  assert.deepEqual(await huggingFace.facts("a/b"), { tags: [], pipelineTag: undefined });
+});

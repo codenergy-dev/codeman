@@ -1130,6 +1130,46 @@ export function resolveRun(
   };
 }
 
+/**
+ * Each profile, in the list's order, with the settings it serves its model with, before a task's
+ * own: what its model's kind is inferred from (`src/inference/kinds.ts`).
+ */
+export function profileSettings(
+  layers: readonly SettingsLayer[],
+): Parsed<{ profile: Profile; settings: Settings }[]> {
+  const resolved = resolveLayers(layers);
+  if (!resolved.ok) return resolved;
+  return {
+    ok: true,
+    value: resolved.value.profiled.map(({ profile, settings }) => ({
+      profile,
+      settings: withProviderDefaults({ model: "", ...settings } as Settings),
+    })),
+  };
+}
+
+/**
+ * The layers, with each profile's kind from `kinds`, by its name, where it declares none: the
+ * list of profiles is the first layer's that has one, as `resolveRun` reads it.
+ */
+export function withKinds(
+  layers: readonly SettingsLayer[],
+  kinds: ReadonlyMap<string, Kind>,
+): SettingsLayer[] {
+  const index = layers.findIndex((layer) => layer.profiles !== undefined);
+  return layers.map((layer, at) =>
+    at !== index
+      ? layer
+      : {
+          ...layer,
+          profiles: layer.profiles?.map((profile) => {
+            const kind = profile.kind ?? kinds.get(profile.name);
+            return kind === undefined ? profile : { ...profile, kind };
+          }),
+        },
+  );
+}
+
 /** The top-level settings, as `resolveRun` resolves them for a run without an agent. */
 export function resolveSettings(...layers: SettingsLayer[]): Parsed<Settings> {
   const resolved = resolveRun(layers);

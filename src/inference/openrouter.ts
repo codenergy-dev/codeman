@@ -224,6 +224,66 @@ export class OpenRouter {
 }
 
 /**
+ * What a model's record says of what it makes (docs/web/openrouter/get-a-model-by-its-slug.md):
+ * its output modalities, and the API paths that serve it.
+ */
+export interface ModelRecord {
+  /** Such as `text`, `image` or `audio` (`architecture.output_modalities`). */
+  outputModalities: string[];
+  /** Such as `/api/v1/chat/completions` or `/api/v1/images` (`endpoints`). */
+  endpoints: string[];
+}
+
+/** A source of OpenRouter's model records. */
+export interface OpenRouterModels {
+  /** The model's record; throws when it cannot read it, saying why. */
+  model(id: string): Promise<ModelRecord>;
+}
+
+/**
+ * OpenRouter's model records, `GET /api/v1/model/{author}/{slug}`, without a key: a public
+ * catalog, like the models list (docs/web/openrouter/models-api.md).
+ */
+export class OpenRouterCatalog implements OpenRouterModels {
+  readonly #fetch: Fetch;
+
+  constructor(fetchFn: Fetch = fetch) {
+    this.#fetch = fetchFn;
+  }
+
+  async model(id: string): Promise<ModelRecord> {
+    const [author = "", slug = ""] = id.split("/");
+    const path = [author, slug].map(encodeURIComponent).join("/");
+    let response: Response;
+    try {
+      response = await this.#fetch(`${API}/model/${path}`, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (error) {
+      throw new Error(
+        `OpenRouter's catalog could not be read (${error instanceof Error ? error.message : error}).`,
+      );
+    }
+    if (response.status === 404) throw new Error(`OpenRouter has no model \`${id}\`.`);
+    if (!response.ok) throw new Error(`OpenRouter's catalog answered ${response.status}.`);
+    const body = (await response.json().catch(() => undefined)) as
+      | { data?: { architecture?: { output_modalities?: unknown }; endpoints?: unknown } }
+      | undefined;
+    const strings = (value: unknown) =>
+      Array.isArray(value) ? value.filter((one): one is string => typeof one === "string") : [];
+    const data = body?.data;
+    if (!data || !Array.isArray(data.architecture?.output_modalities)) {
+      throw new Error(`OpenRouter's record of \`${id}\` has no output modalities.`);
+    }
+    return {
+      outputModalities: strings(data.architecture?.output_modalities),
+      endpoints: strings(data.endpoints),
+    };
+  }
+}
+
+/**
  * OpenRouter as Codeman's inference: a key per run, limited to what remains of the task's
  * budget, named so that usage adds up per task and per repository, and disabled when the run
  * ends.
