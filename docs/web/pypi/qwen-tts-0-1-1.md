@@ -2,7 +2,7 @@
 title: qwen-tts 0.1.1
 url: https://pypi.org/project/qwen-tts/0.1.1/
 created_at: 2026-12-08T17:31:25-03:00
-updated_at: 2026-12-08T17:31:25-03:00
+updated_at: 2026-12-08T21:12:42-03:00
 tool: docs/web/tools/pypi.md
 ---
 
@@ -16,3 +16,6 @@ What Codeman relies on, in its own words, from PyPI's JSON API (`/pypi/qwen-tts/
 - **Dependencies** (`requires_dist`): `transformers==4.57.3`, `accelerate==1.12.0`, `gradio`, `librosa`, `torchaudio`, `soundfile`, `sox`, `onnxruntime`, `einops`. PyTorch comes through `torchaudio`. The exact `transformers` pin conflicts with `vllm-omni` 0.34.0's `transformers>=5.16.1`, so the two cannot share one environment.
 - **Advisories** (`vulnerabilities`): none.
 - **Provenance** (Integrity API): answers 404; no attestation.
+- **Owners** (`ownership.roles`, read 2026-12-08): one, `bakerbunker`.
+- **What the wheel imports** (its modules, read 2026-12-08): `transformers`, `torch`, `librosa`, `soundfile`, `torchaudio`, `huggingface_hub` and `einops` in the library; `onnxruntime` and `sox` only in the 25 Hz tokenizer (`core/tokenizer_25hz/`); `gradio` only in `cli/demo.py`. The 12 Hz models use `core/tokenizer_12hz/`.
+- **Its exact pins carry advisories** (OSV.dev, 2026-12-08): [transformers 4.57.3](transformers-4-57-3.md) has four of high severity, fixed only in 5.x; [accelerate 1.12.0](accelerate-1-12-0.md) one moderate. Through `gradio`, whose 6.17.3 requires `pillow<13.0`, the tree gets Pillow 12.3.0, with 62 OSV records (5 critical, 24 high), all fixed in 13.0.0.

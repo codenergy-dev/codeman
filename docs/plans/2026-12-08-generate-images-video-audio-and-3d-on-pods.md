@@ -1,7 +1,8 @@
 ---
-status: in progress
+status: blocked
+reason: "Step 2's audit found three findings that contradict decisions 1 and 2: TripoSG's code is under Tencent's licenses, H.264 needs a GPL encoder, and qwen-tts pins transformers 4.57.3 with high advisories. Decisions 16 to 18 wait for the maintainer."
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-08T21:01:42-03:00
+updated_at: 2026-12-08T21:15:30-03:00
 commit: ef8a9e6
 ---
 
@@ -90,7 +91,7 @@ From the pages recorded at `ef8a9e6`:
 
 ## Decisions
 
-Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group` for `pod` and OpenRouter included. Decisions 12 to 15 came from OpenRouter's pages and were answered the same day: each recommendation.
+Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group` for `pod` and OpenRouter included. Decisions 12 to 15 came from OpenRouter's pages and were answered the same day: each recommendation. Decisions 16 to 18 came from step 2's audit and are open.
 
 1. **The models on pods.** A dependency decision.
    - **Options:**
@@ -242,6 +243,16 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
     - **Recommendation:** (a). The fake follows the pages; only a real call shows where they are wrong.
     - **Answer (2026-12-08):** (a).
 
+16. **TripoSG's license.** Open; found by step 2's audit. `triposg/LICENSE` is Tencent's FlashVDM community license, and the transformer is based on HunyuanDiT under Tencent's: neither is licensed in the EU, the UK or South Korea ([the audit](../development/dependencies.md#blocker-triposgs-model-code-is-under-tencents-licenses)).
+    - **Options:** (a) no 3D on pods for now, decision 1's (b); (b) accept Tencent's terms; (c) a time-boxed search for an image-to-3D model whose weights and code are MIT or Apache-2.0, then (a) or that model.
+    - **Recommendation:** (c), falling back to (a).
+17. **The video encoder.** Open; a dependency, found by step 2's audit. H.264 needs `libx264`, which every PyPI wheel that encodes it bundles under the GPL ([the audit](../development/dependencies.md#blocker-h264-needs-a-gpl-encoder)).
+    - **Options:** (a) imageio-ffmpeg's FFmpeg as a separate process, fed through a pipe; it also encodes Opus and MP3; (b) PyAV in the generator server's process; (c) WebM, with an FFmpeg Codeman builds and publishes.
+    - **Recommendation:** (a).
+18. **`qwen-tts`'s pins.** Open; found by step 2's audit. `qwen-tts` 0.1.1 pins `transformers==4.57.3`, with four high advisories fixed only in 5.x, and requires `gradio`, which brings Pillow 12.3.0 with critical ones ([the audit](../development/dependencies.md#blocker-qwen-tts-pins-releases-with-high-advisories)).
+    - **Options:** (a) install it without its dependencies, with transformers 5.24.1 and without `gradio`, if the tiny checkpoint runs on CPU; (b) keep its pins without `gradio`, with an exception per advisory; (c) VoxCPM2, after its audit.
+    - **Recommendation:** (a) if the spot test passes, else (b).
+
 ### Changes that need approval
 
 | Change | Kind | Decision | Status |
@@ -258,13 +269,17 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | OpenRouter generator profiles outside a group | Public interface | 12 | Approved 2026-12-08 |
 | OpenRouter's output formats | Public interface | 14 | Approved 2026-12-08 |
 | The OpenRouter `generate` check, and its cost | CI, money | 15 | Approved 2026-12-08 |
+| TripoSG's code under Tencent's licenses, or another 3D model | Dependency, on pods | 16 | Open |
+| An MP4 encoder: imageio-ffmpeg's FFmpeg | Dependency, on pods | 17 | Open |
+| `qwen-tts` without its pins, or exceptions for them | Dependency, on pods; release policy | 18 | Open |
+| `ftfy`, which diffusers' Wan image-to-video requires | Dependency, on pods | 2 | Open |
 
 ## Steps
 
 The steps run through to the end without stopping between them, as the maintainer asked on 2026-12-08; decision 6's vLLM mode is answered at step 13. Each step is committed on `features/multi-service-supervisor`, with lint, types and unit tests passing, and `dist/` rebuilt when `src/` changes. The e2e suite and the live checks run only when the maintainer decides.
 
 1. **The remaining sources** in `docs/web/`: BiRefNet, `scikit-image`'s marching cubes, `trimesh`'s GLB export, PyTorch's wheel index, `python-build-standalone`'s latest release, and diffusers' Wan image-to-video. OpenRouter's pages are recorded (`ef8a9e6`). Done when the web documentation's tests pass. **Done** (this commit): [BiRefNet](../web/hugging-face/zhengpeng7-birefnet-at-e2bf8e4.md), [marching cubes](../web/scikit-image/scikit-image-src-skimage-measure-marching-cubes-lewiner-py-at-ee0a7a3.md), [GLB export](../web/trimesh/trimesh-trimesh-exchange-gltf-init-py-at-28802bd.md), [torch 2.15.0 on PyTorch's index](../web/pytorch/torch-2-15-0-on-pytorch-s-index.md) with its [tool](../web/tools/pytorch.md), [python-build-standalone 20261201](../web/python-build-standalone/python-build-standalone-20261201.md) and [Wan image-to-video](../web/diffusers/diffusers-src-diffusers-pipelines-wan-pipeline-wan-i2v-py-at-423ab90.md).
-2. **The audit:** one row per dependency in [dependencies](../development/dependencies.md#audit-log), with version, license, maintainers, install scripts and transitive tree; the 3D patches listed. Done when the audit is written; the maintainer reads it at the handover (step 18). A finding that contradicts decision 1 or 2 (a non-permissive license, an unfixed advisory, an install script that cannot be avoided) stops the work and goes to the maintainer.
+2. **The audit:** one row per dependency in [dependencies](../development/dependencies.md#audit-log), with version, license, maintainers, install scripts and transitive tree; the 3D patches listed. Done when the audit is written; the maintainer reads it at the handover (step 18). A finding that contradicts decision 1 or 2 (a non-permissive license, an unfixed advisory, an install script that cannot be avoided) stops the work and goes to the maintainer. **Done** (this commit): [generators on pods](../development/dependencies.md#generators-on-pods), with three findings that stop the work, decisions 16 to 18.
 3. **Settings and groups** (decisions 4 and 12):
    - `group` and `kind` keys;
    - a group's checks per provider: the same provider and account; on pods, the same `gpu`, `hosts`, `priority`, `pod-reuse` and `fit-margin`; on `runpod-serverless`, one model and no generator; on `openrouter`, decision 12's rule;
