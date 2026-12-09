@@ -1,8 +1,7 @@
 ---
-status: blocked
-reason: "Step 2's audit found three findings that contradict decisions 1 and 2: TripoSG's code is under Tencent's licenses, H.264 needs a GPL encoder, and qwen-tts pins transformers 4.57.3 with high advisories. Decisions 16 to 18 wait for the maintainer."
+status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-08T21:15:30-03:00
+updated_at: 2026-12-08T22:41:54-03:00
 commit: ef8a9e6
 ---
 
@@ -38,6 +37,7 @@ On 2026-11-25 and 2026-12-08:
 7. **How the work is done:** subagents take the steps in order on `features/multi-service-supervisor`. Docker on the maintainer's machine serves spot tests. At the end, the maintainer gets the parameters of the E2E workflow to run on GitHub, then opens the pull request.
 8. **OpenRouter's generators are in this plan,** with the run's one task key for the agent and its tools.
 9. **Decisions 1 to 15 below:** each recommendation accepted, on 2026-12-08.
+10. **Decisions 16 to 18,** from step 2's audit: answered the same day, with TripoSR for 3D.
 
 ### What the code has today
 
@@ -59,19 +59,19 @@ From a read of `main` at `2907f72`:
 
 ### The models found for pods
 
-From the research recorded in `docs/web/` (`b9a090c`), each license read from the model's own repository at a pinned commit:
+From the research recorded in `docs/web/` (`b9a090c`, and `5026b67` for TripoSR), each license read from the model's own repository at a pinned commit:
 
 | Kind | Recommended | License | Size, GPU | Library | Alternative |
 | --- | --- | --- | --- | --- | --- |
 | Image | [FLUX.2 \[klein\] 4B](../web/hugging-face/black-forest-labs-flux-2-klein-4b-at-e7b7dc2.md): text-to-image and editing | Apache-2.0 | About 16 GB of weights; about 13 GB of GPU memory, with CPU offload | diffusers `Flux2KleinPipeline` ([FLUX.2](../web/diffusers/flux2.md)) | [Z-Image-Turbo](../web/hugging-face/tongyi-mai-z-image-turbo-at-f332072.md), text-to-image only |
 | Video | [Wan2.2 TI2V-5B](../web/hugging-face/wan-ai-wan2-2-ti2v-5b-diffusers-at-b8fff73.md): text- and image-to-video, 720p at 24 fps | Apache-2.0 | 34 GB download; at least 24 GB with offload; a 5-second clip in under 9 minutes on a consumer GPU | diffusers `WanPipeline` ([Wan](../web/diffusers/wan.md)) | [Kandinsky 5.0 T2V Lite](../web/hugging-face/kandinskylab-kandinsky-5-0-t2v-lite-sft-5s-diffusers-at-c792ccc.md), MIT |
-| Speech | [Qwen3-TTS 1.7B CustomVoice](../web/hugging-face/qwen-qwen3-tts-12hz-1-7b-customvoice-at-0c0e305.md): 10 languages, preset voices | Apache-2.0 | 4.5 GB | [`qwen-tts` 0.1.1](../web/pypi/qwen-tts-0-1-1.md), which pins `transformers==4.57.3` | [VoxCPM2](../web/hugging-face/openbmb-voxcpm2-at-7936080.md), Apache-2.0 |
+| Speech | [Qwen3-TTS 1.7B CustomVoice](../web/hugging-face/qwen-qwen3-tts-12hz-1-7b-customvoice-at-0c0e305.md): 10 languages, preset voices | Apache-2.0 | 4.5 GB | [`qwen-tts` 0.1.1](../web/pypi/qwen-tts-0-1-1.md), installed without its pins (decision 18) | [VoxCPM2](../web/hugging-face/openbmb-voxcpm2-at-7936080.md), Apache-2.0 |
 | Music | [ACE-Step 1.5 XL turbo](../web/hugging-face/ace-music-acestep-v15-xl-turbo-diffusers-at-200ba99.md) | MIT | 11 GB; under 4 GB offloaded | diffusers `AceStepPipeline` ([ACE-Step](../web/diffusers/ace-step-1-5.md)) | None permissive and recent |
-| 3D | [TripoSG](../web/hugging-face/vast-ai-triposg-at-2c1c516.md): image-to-mesh, geometry only | MIT | 7.9 GB; at least 8 GB | Its own code, not on PyPI ([requirements](../web/vast-ai-research/triposg-requirements-txt-at-fc5c409.md)) | None permissive end to end |
+| 3D | [TripoSR](../web/hugging-face/stabilityai-triposr-at-5b52193.md): image-to-mesh with vertex colours (decision 16) | MIT, weights and code ([LICENSE](../web/vast-ai-research/triposr-license-at-107cefd.md)) | 1.7 GB; about 6 GB; runs on CPU | Its own code, not on PyPI ([README](../web/vast-ai-research/triposr-readme-md-at-107cefd.md), [requirements](../web/vast-ai-research/triposr-requirements-txt-at-107cefd.md)) | None |
 
-Rejected for their licenses, each with its page: [Qwen-Image 2.1](../web/hugging-face/qwen-qwen-image-2-1-at-d26bb61.md) and [FLUX 3 klein](../web/hugging-face/black-forest-labs-flux-3-image-klein-at-3b767ff.md) (non-commercial or capped by revenue), [LTX-2.5](../web/hugging-face/lightricks-ltx-2-5-diffusers-at-6c8059a.md) (community license), [HunyuanVideo 1.5](../web/hugging-face/tencent-hunyuanvideo-1-5-at-9b49404.md) and [Hunyuan3D 2.1](../web/hugging-face/tencent-hunyuan3d-2-1-at-0b94677.md) (exclude the EU, the UK and South Korea), [TRELLIS.2](../web/hugging-face/microsoft-trellis-2-4b-at-af44b45.md) (MIT itself, but needs [DINOv3](../web/hugging-face/facebook-dinov3-vitl16-pretrain-lvd1689m-at-ea8dc28.md), [RMBG-2.0](../web/hugging-face/briaai-rmbg-2-0-at-6a88d6a.md) and [nvdiffrast](../web/nvlabs/nvdiffrast-license-txt-at-253ac4f.md), none permissive).
+Rejected for their licenses, each with its page: [Qwen-Image 2.1](../web/hugging-face/qwen-qwen-image-2-1-at-d26bb61.md) and [FLUX 3 klein](../web/hugging-face/black-forest-labs-flux-3-image-klein-at-3b767ff.md) (non-commercial or capped by revenue), [LTX-2.5](../web/hugging-face/lightricks-ltx-2-5-diffusers-at-6c8059a.md) (community license), [HunyuanVideo 1.5](../web/hugging-face/tencent-hunyuanvideo-1-5-at-9b49404.md) and [Hunyuan3D 2.1](../web/hugging-face/tencent-hunyuan3d-2-1-at-0b94677.md) (exclude the EU, the UK and South Korea), [TRELLIS.2](../web/hugging-face/microsoft-trellis-2-4b-at-af44b45.md) (MIT itself, but needs [DINOv3](../web/hugging-face/facebook-dinov3-vitl16-pretrain-lvd1689m-at-ea8dc28.md), [RMBG-2.0](../web/hugging-face/briaai-rmbg-2-0-at-6a88d6a.md) and [nvdiffrast](../web/nvlabs/nvdiffrast-license-txt-at-253ac4f.md), none permissive), and [TripoSG](../web/hugging-face/vast-ai-triposg-at-2c1c516.md) (MIT weights, but its model code is under Tencent's licenses, decision 16).
 
-TripoSG's own code imports [`diso`](../web/sarahweiii/diso-license-at-9792ad9.md) (CC BY-NC) when it loads, downloads RMBG-1.4 (non-commercial) to remove backgrounds, and uses `pymeshlab` (GPL-3) ([inference utilities](../web/vast-ai-research/triposg-triposg-inference-utils-py-at-fc5c409.md)). Decision 1 says how to avoid all three.
+TripoSR's own code imports [`torchmcubes`](../web/tatsy/torchmcubes-license-at-a9ac95a.md) (MPL-2.0) for its marching cubes ([isosurface.py](../web/vast-ai-research/triposr-tsr-models-isosurface-py-at-107cefd.md)); its requirements add `rembg`, `gradio`, `xatlas`, `moderngl` and `imageio[ffmpeg]`, for background removal, the demo, texture baking and videos ([requirements](../web/vast-ai-research/triposr-requirements-txt-at-107cefd.md)). Codeman's patches drop them all ([TripoSR's patches](../development/dependencies.md#triposrs-patches)).
 
 ### What OpenRouter offers
 
@@ -91,7 +91,7 @@ From the pages recorded at `ef8a9e6`:
 
 ## Decisions
 
-Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group` for `pod` and OpenRouter included. Decisions 12 to 15 came from OpenRouter's pages and were answered the same day: each recommendation. Decisions 16 to 18 came from step 2's audit and are open.
+Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group` for `pod` and OpenRouter included. Decisions 12 to 15 came from OpenRouter's pages and were answered the same day: each recommendation. Decisions 16 to 18 came from step 2's audit and were answered the same day.
 
 1. **The models on pods.** A dependency decision.
    - **Options:**
@@ -100,13 +100,14 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (c) The alternatives column, where a modality has one.
    - **Recommendation:** (a). Each model fits a 24 GB GPU alone, and the 3D patches touch only the loading and export paths.
    - **Answer (2026-12-08):** (a).
+   - **Answer (2026-12-08), after decision 16:** for 3D, TripoSR instead of TripoSG, with [its patches](../development/dependencies.md#triposrs-patches): marching cubes from `scikit-image`, backgrounds removed with BiRefNet or images required to have an alpha channel, and GLB written with `trimesh`. Its meshes carry vertex colours, not textures.
    - **OpenRouter's models** fall outside this rule, which covers the weights Codeman downloads and runs. What they generate is subject to OpenRouter's and the model provider's terms; the docs tell users so (step 17).
 2. **The engines on pods.** A dependency decision.
    - **Options:**
      - (a) **Codeman's own generator server**, a small Python program on the standard library's HTTP server, one process per family:
        - diffusers 0.43.0 for image, video and music ([PyPI](../web/pypi/diffusers-0-43-0.md));
        - `qwen-tts` in its own virtual environment, for its `transformers` pin;
-       - TripoSG in its own virtual environment.
+       - TripoSR in its own virtual environment (TripoSG until decision 16).
 
        Python comes from `python-build-standalone`. Wheels are installed with `pip --require-hashes` from a lock that `open-key` resolves under the release policy: the whole tree's minimum age and OSV for PyPI. Torch's CUDA wheels come from `download.pytorch.org`, a new external service: several GB, without attestations.
      - (b) **vLLM-Omni's official image as the primary** ([image](../web/docker-hub/vllm-vllm-omni-v0-34-0.md), [models](../web/vllm-omni/vllm-omni-docs-models-supported-models-md-at-06a2882.md)). It serves image, video and speech, but needs a GPU, so the CPU e2e suite cannot run it, and it has no 3D.
@@ -216,6 +217,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
       - (b) A fake generator for every kind.
     - **Recommendation:** (a). The real server, its downloads and its checks then run in every suite.
     - **Answer (2026-12-08):** (a). The same group runs the OpenRouter scenarios against the extended fake (step 15).
+    - **Answer (2026-12-08), after decision 16:** 3D runs the real TripoSR on CPU; only music stays a fake. Its one checkpoint is 1.7 GB ([model](../web/hugging-face/stabilityai-triposr-at-5b52193.md)). A spot test on 4 CPUs (linux/amd64, Docker) loaded it in 14 s and made a mesh in about 16 s at marching-cubes resolution 64, with 4.7 GB of peak memory ([the audit](../development/dependencies.md#each-dependency)), so a small generation fits the suite. The suite uses resolution 64.
 12. **An OpenRouter generator profile outside its agent's group.** Grouping on OpenRouter means one task key per run; a generator profile on `openrouter` without its agent's group has no rule yet.
     - **Options:**
       - (a) It is an instance of its own: a second task key in the run, with its own share of the run's budget reservation.
@@ -243,15 +245,18 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
     - **Recommendation:** (a). The fake follows the pages; only a real call shows where they are wrong.
     - **Answer (2026-12-08):** (a).
 
-16. **TripoSG's license.** Open; found by step 2's audit. `triposg/LICENSE` is Tencent's FlashVDM community license, and the transformer is based on HunyuanDiT under Tencent's: neither is licensed in the EU, the UK or South Korea ([the audit](../development/dependencies.md#blocker-triposgs-model-code-is-under-tencents-licenses)).
+16. **TripoSG's license.** Found by step 2's audit. `triposg/LICENSE` is Tencent's FlashVDM community license, and the transformer is based on HunyuanDiT under Tencent's: neither is licensed in the EU, the UK or South Korea ([the audit](../development/dependencies.md#finding-triposgs-model-code-is-under-tencents-licenses)).
     - **Options:** (a) no 3D on pods for now, decision 1's (b); (b) accept Tencent's terms; (c) a time-boxed search for an image-to-3D model whose weights and code are MIT or Apache-2.0, then (a) or that model.
     - **Recommendation:** (c), falling back to (a).
-17. **The video encoder.** Open; a dependency, found by step 2's audit. H.264 needs `libx264`, which every PyPI wheel that encodes it bundles under the GPL ([the audit](../development/dependencies.md#blocker-h264-needs-a-gpl-encoder)).
+    - **Answer (2026-12-08):** (c), with [TripoSR](../web/hugging-face/stabilityai-triposr-at-5b52193.md): MIT weights and code ([LICENSE](../web/vast-ai-research/triposr-license-at-107cefd.md)). Codeman's patch replaces `torchmcubes` by `scikit-image`'s marching cubes. It outputs a vertex-coloured mesh, written as GLB with `trimesh`, runs on CPU, and needs about 6 GB of GPU memory ([README](../web/vast-ai-research/triposr-readme-md-at-107cefd.md)). TripoSG is dropped.
+17. **The video encoder.** A dependency, found by step 2's audit. H.264 needs `libx264`, which every PyPI wheel that encodes it bundles under the GPL ([the audit](../development/dependencies.md#finding-h264-needs-a-gpl-encoder)).
     - **Options:** (a) imageio-ffmpeg's FFmpeg as a separate process, fed through a pipe; it also encodes Opus and MP3; (b) PyAV in the generator server's process; (c) WebM, with an FFmpeg Codeman builds and publishes.
     - **Recommendation:** (a).
-18. **`qwen-tts`'s pins.** Open; found by step 2's audit. `qwen-tts` 0.1.1 pins `transformers==4.57.3`, with four high advisories fixed only in 5.x, and requires `gradio`, which brings Pillow 12.3.0 with critical ones ([the audit](../development/dependencies.md#blocker-qwen-tts-pins-releases-with-high-advisories)).
+    - **Answer (2026-12-08):** (a): imageio-ffmpeg's FFmpeg, run as a separate process fed through a pipe, for H.264 MP4 and for Opus and MP3. The GPL applies only to that program, which Codeman neither links nor ships: the pod downloads it from PyPI by hash.
+18. **`qwen-tts`'s pins.** Found by step 2's audit. `qwen-tts` 0.1.1 pins `transformers==4.57.3`, with four high advisories fixed only in 5.x, and requires `gradio`, which brings Pillow 12.3.0 with critical ones ([the audit](../development/dependencies.md#finding-qwen-tts-pins-releases-with-high-advisories)).
     - **Options:** (a) install it without its dependencies, with transformers 5.24.1 and without `gradio`, if the tiny checkpoint runs on CPU; (b) keep its pins without `gradio`, with an exception per advisory; (c) VoxCPM2, after its audit.
     - **Recommendation:** (a) if the spot test passes, else (b).
+    - **Answer (2026-12-08):** (a): `qwen-tts` with `--no-deps`, on transformers 5.24.1 and accelerate 1.16.0, without `gradio`, provided a CPU test with the tiny checkpoint passes. That test happens in step 8; if it fails, step 8 stops and reports.
 
 ### Changes that need approval
 
@@ -261,7 +266,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | A pod's manifest in the registry, and the generators' resolution | Storage schema, additive | 2, 5 | Approved 2026-12-08 |
 | `max-file-bytes` in a stage's contract | Public interface | 9 | Approved 2026-12-08 |
 | New stages `image`, `video`, `audio`, `model-3d` and their labels | Public interface | 7 | Approved 2026-12-08 |
-| diffusers, torch, transformers, `qwen-tts`, TripoSG's code, `scikit-image`, `trimesh`, BiRefNet, `python-build-standalone` | Dependencies, on pods | 1, 2 | Approved 2026-12-08, after step 2's audit |
+| diffusers, torch, transformers, `qwen-tts`, TripoSR's code and weights, `scikit-image`, `trimesh`, BiRefNet, `python-build-standalone` | Dependencies, on pods | 1, 2, 16 | Approved 2026-12-08, after step 2's audit |
 | `download.pytorch.org` | New external service | 2 | Approved 2026-12-08 |
 | OpenRouter's generation and models APIs, called with the task key | External service already in use, new APIs | 4, 8 | Approved 2026-12-08 |
 | The `generators` profile and matrix group | CI | 11 | Approved 2026-12-08 |
@@ -269,17 +274,18 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | OpenRouter generator profiles outside a group | Public interface | 12 | Approved 2026-12-08 |
 | OpenRouter's output formats | Public interface | 14 | Approved 2026-12-08 |
 | The OpenRouter `generate` check, and its cost | CI, money | 15 | Approved 2026-12-08 |
-| TripoSG's code under Tencent's licenses, or another 3D model | Dependency, on pods | 16 | Open |
-| An MP4 encoder: imageio-ffmpeg's FFmpeg | Dependency, on pods | 17 | Open |
-| `qwen-tts` without its pins, or exceptions for them | Dependency, on pods; release policy | 18 | Open |
-| `ftfy`, which diffusers' Wan image-to-video requires | Dependency, on pods | 2 | Open |
+| TripoSR instead of TripoSG, with Codeman's patches | Dependency, on pods | 16 | Approved 2026-12-08 |
+| An MP4, Opus and MP3 encoder: imageio-ffmpeg's FFmpeg, as a separate process | Dependency, on pods | 17 | Approved 2026-12-08 |
+| `qwen-tts` without its pins, on transformers 5.24.1, if step 8's CPU test passes | Dependency, on pods | 18 | Approved 2026-12-08 |
+| `ftfy` 6.3.1, which diffusers' Wan image-to-video requires | Dependency, on pods | 2 | Approved 2026-12-08 |
+| `soxr` and libsndfile (LGPL), loaded as dynamic libraries through `qwen-tts` and `soundfile` | Dependency, on pods | 18 | Approved 2026-12-08 |
 
 ## Steps
 
 The steps run through to the end without stopping between them, as the maintainer asked on 2026-12-08; decision 6's vLLM mode is answered at step 13. Each step is committed on `features/multi-service-supervisor`, with lint, types and unit tests passing, and `dist/` rebuilt when `src/` changes. The e2e suite and the live checks run only when the maintainer decides.
 
 1. **The remaining sources** in `docs/web/`: BiRefNet, `scikit-image`'s marching cubes, `trimesh`'s GLB export, PyTorch's wheel index, `python-build-standalone`'s latest release, and diffusers' Wan image-to-video. OpenRouter's pages are recorded (`ef8a9e6`). Done when the web documentation's tests pass. **Done** (this commit): [BiRefNet](../web/hugging-face/zhengpeng7-birefnet-at-e2bf8e4.md), [marching cubes](../web/scikit-image/scikit-image-src-skimage-measure-marching-cubes-lewiner-py-at-ee0a7a3.md), [GLB export](../web/trimesh/trimesh-trimesh-exchange-gltf-init-py-at-28802bd.md), [torch 2.15.0 on PyTorch's index](../web/pytorch/torch-2-15-0-on-pytorch-s-index.md) with its [tool](../web/tools/pytorch.md), [python-build-standalone 20261201](../web/python-build-standalone/python-build-standalone-20261201.md) and [Wan image-to-video](../web/diffusers/diffusers-src-diffusers-pipelines-wan-pipeline-wan-i2v-py-at-423ab90.md).
-2. **The audit:** one row per dependency in [dependencies](../development/dependencies.md#audit-log), with version, license, maintainers, install scripts and transitive tree; the 3D patches listed. Done when the audit is written; the maintainer reads it at the handover (step 18). A finding that contradicts decision 1 or 2 (a non-permissive license, an unfixed advisory, an install script that cannot be avoided) stops the work and goes to the maintainer. **Done** (this commit): [generators on pods](../development/dependencies.md#generators-on-pods), with three findings that stop the work, decisions 16 to 18.
+2. **The audit:** one row per dependency in [dependencies](../development/dependencies.md#audit-log), with version, license, maintainers, install scripts and transitive tree; the 3D patches listed. Done when the audit is written; the maintainer reads it at the handover (step 18). A finding that contradicts decision 1 or 2 (a non-permissive license, an unfixed advisory, an install script that cannot be avoided) stops the work and goes to the maintainer. **Done** (this commit): [generators on pods](../development/dependencies.md#generators-on-pods), with three findings that stopped the work, decisions 16 to 18, answered on 2026-12-08.
 3. **Settings and groups** (decisions 4 and 12):
    - `group` and `kind` keys;
    - a group's checks per provider: the same provider and account; on pods, the same `gpu`, `hosts`, `priority`, `pod-reuse` and `fit-margin`; on `runpod-serverless`, one model and no generator; on `openrouter`, decision 12's rule;
@@ -294,7 +300,7 @@ The steps run through to the end without stopping between them, as the maintaine
 
    The manifest goes to the pod as a URL and a digest, within Salad's 1,000 characters per variable. Done when tests cover a lock that passes, one too young, one with an advisory, and a tampered digest.
 7. **The pod's third stage:** the gateway downloads and checks Python, the wheels and the weights in the background, and serves the primary meanwhile. Done when gateway tests refuse a tampered file, and the pod still serves its primary.
-8. **The generator server,** in Python, with an adapter per family: diffusers (image, edit, video, music), Qwen3-TTS, and TripoSG with its patches. Jobs are submitted and polled, and outputs are encoded in the formats of decision 9. Done when it generates on CPU with the tiny checkpoints in Docker, and its tests pass.
+8. **The generator server,** in Python, with an adapter per family: diffusers (image, edit, video, music), Qwen3-TTS, and TripoSR with [its patches](../development/dependencies.md#triposrs-patches). Jobs are submitted and polled, and outputs are encoded in the formats of decision 9, video and compressed audio with imageio-ffmpeg's FFmpeg as a separate process (decision 17). It starts with decision 18's test: the tiny Qwen3-TTS checkpoint on CPU with `qwen-tts` on transformers 5.24.1; if it fails, the step stops and reports. Done when it generates on CPU with the tiny checkpoints and TripoSR in Docker, and its tests pass.
 9. **The supervisor** in the gateway:
    - routes for jobs, under the run token;
    - a queue per service;
@@ -322,7 +328,7 @@ The steps run through to the end without stopping between them, as the maintaine
     - an image stage that generates and edits;
     - a video from an image;
     - speech and music;
-    - a mesh;
+    - a mesh, with the real TripoSR on CPU;
     - a group that swaps;
     - an OpenRouter group whose agent generates and edits an image, a video and speech on its one task key;
     - an OpenRouter run whose key is spent during a video.
@@ -345,7 +351,8 @@ The steps run through to the end without stopping between them, as the maintaine
 - Generators on Serverless.
 - 3D on OpenRouter, which has no 3D output; music on OpenRouter, by decision 13.
 - OpenRouter's webhooks, video editing, extension and upscaling, voice cloning, and choosing a provider per generator.
-- Textures for 3D meshes.
+- Textures for 3D meshes: TripoSR's carry vertex colours.
+- Direct3D-S2, considered for decision 16 for its better meshes: not done, since it needs flash-attn, torchsparse and a CUDA extension built from source.
 - Models on pods outside decision 1's answer; settings that choose a generator's version.
 - Several GPUs per pod.
 - Splitting a pod's cost other than by requests.

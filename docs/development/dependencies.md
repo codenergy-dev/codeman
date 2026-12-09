@@ -77,15 +77,17 @@ Every dependency is audited before it is added (see `AGENTS.md`). This page reco
 | 2026-12-08 | torch 2.15.0, `+cpu` and `+cu132` | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Apache-2.0 and other permissive licenses; NVIDIA's proprietary license for the 15 CUDA packages of `cu132`. Owners: 4, `meta-platforms`. Wheels only; no attestation. No advisory. PyPI's Linux wheel is the CUDA 13.2 build |
 | 2026-12-08 | `download.pytorch.org`, for torch's CPU build | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | SHA-256 per file; files served from `download-r2.pytorch.org`; no upload time for pip, so `open-key` must read `data-upload-time` for the minimum age |
 | 2026-12-08 | diffusers 0.43.0 | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Apache-2.0, 4 owners, attested, wheel, no advisory. Tree: 51 packages on CPU, 70 with CUDA, all permissive but NVIDIA's. MP4 export needs an encoder outside the approved list |
-| 2026-12-08 | transformers 5.24.1, and 4.57.3 for `qwen-tts` | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Apache-2.0, 6 owners, wheel. 5.24.1: attested, no advisory. 4.57.3: four high advisories fixed only in 5.x: a blocker |
+| 2026-12-08 | transformers 5.24.1, and 4.57.3 for `qwen-tts` | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Apache-2.0, 6 owners, wheel. 5.24.1: attested, no advisory. 4.57.3: four high advisories fixed only in 5.x: a blocker, resolved by decision 18 (no 4.57.3) |
 | 2026-12-08 | accelerate 1.16.0, and 1.12.0 for `qwen-tts` | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Apache-2.0, 4 owners, wheel, no attestation. 1.16.0: no advisory. 1.12.0: GHSA-4j2p-28q2-5m79, moderate |
-| 2026-12-08 | ftfy 6.3.1, outside the approved list | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Apache-2.0, 3 owners, wheel, no advisory. Required by diffusers' Wan image-to-video |
-| 2026-12-08 | qwen-tts 0.1.1 | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Apache-2.0, 1 owner, wheel, no attestation, no advisory. Tree: 88 packages on CPU, 107 with CUDA; its exact pins and `gradio` bring transformers 4.57.3 and Pillow 12.3.0 with high and critical advisories, and LGPL `soxr` and libsndfile. **Blocker** |
-| 2026-12-08 | TripoSG's code at `fc5c409` | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | `triposg/LICENSE` is Tencent's FlashVDM community license and its transformer is HunyuanDiT-based under Tencent's: not licensed in the EU, the UK or South Korea. **Blocker** for decision 1. Patches listed |
+| 2026-12-08 | ftfy 6.3.1, approved later that day | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Apache-2.0, 3 owners, wheel, no advisory. Required by diffusers' Wan image-to-video |
+| 2026-12-08 | qwen-tts 0.1.1 | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Apache-2.0, 1 owner, wheel, no attestation, no advisory. Tree: 88 packages on CPU, 107 with CUDA; its exact pins and `gradio` bring transformers 4.57.3 and Pillow 12.3.0 with high and critical advisories, and LGPL `soxr` and libsndfile. **Blocker**, resolved by decision 18: installed with `--no-deps`; `soxr` and libsndfile approved |
+| 2026-12-08 | TripoSG's code at `fc5c409` | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | `triposg/LICENSE` is Tencent's FlashVDM community license and its transformer is HunyuanDiT-based under Tencent's: not licensed in the EU, the UK or South Korea. **Blocker** for decision 1, resolved by decision 16: TripoSG dropped for TripoSR |
 | 2026-12-08 | scikit-image 0.26.0 | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | BSD-3-Clause, 3 owners, attested, wheel, no advisory |
 | 2026-12-08 | trimesh 5.2.2 | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | MIT, 1 owner, attested, wheel, no advisory; GLB needs only NumPy |
 | 2026-12-08 | BiRefNet at `e2bf8e4`, with `timm` 1.0.31, `kornia` 0.9.2, `torchvision` 0.29.2 | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | MIT, Apache-2.0, Apache-2.0, BSD-3-Clause; wheels, no advisory. The model loads only with `trust_remote_code`, which runs its pinned `birefnet.py` |
-| 2026-12-08 | An MP4 (H.264) encoder: PyAV 19.0.2 or imageio-ffmpeg 0.8.2, outside the approved list | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Both bundle GPL code: `libx264` and `libx265` in PyAV, a GPL-3.0 FFmpeg in imageio-ffmpeg. No advisory. **Blocker** for decision 9's format |
+| 2026-12-08 | An MP4 (H.264) encoder: PyAV 19.0.2 or imageio-ffmpeg 0.8.2, outside the approved list | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), step 2 | Both bundle GPL code: `libx264` and `libx265` in PyAV, a GPL-3.0 FFmpeg in imageio-ffmpeg. No advisory. **Blocker** for decision 9's format, resolved by decision 17: imageio-ffmpeg's FFmpeg as a separate process |
+| 2026-12-08 | TripoSR's code at `107cefd` and weights at `5b52193`, for decision 16 | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), decision 16 | MIT, weights and code; code not on PyPI, no install script. Tree with Codeman's requirements: 51 packages on CPU, 70 with CUDA, no advisory, all permissive but NVIDIA's. Runs on CPU with transformers 5.24.1 after [its patches](#triposrs-patches) |
+| 2026-12-08 | The Qwen3-TTS tree without `qwen-tts`'s pins, for decision 18 | [Generators on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), decision 18 | transformers 5.24.1, accelerate 1.16.0, without `gradio`: 68 packages on CPU, 87 with CUDA, no advisory. Whether `qwen-tts` runs on it is step 8's test |
 
 ## Where each dependency runs
 
@@ -475,8 +477,8 @@ Audited on 2026-10-30 for the [plan to start pods from official engine images](.
 
 Audited on 2026-12-08 for step 2 of the [plan to generate images, video, audio and 3D on pods](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps), decisions 1 and 2. Nothing is installed or pinned yet: these dependencies enter the [inventory](#inventory) when the lock that pins them lands (step 6).
 
-> [!WARNING]
-> Three findings contradict decisions 1 and 2, so the work stops until the maintainer answers them: [TripoSG's code](#blocker-triposgs-model-code-is-under-tencents-licenses) is under Tencent's licenses, [MP4 with H.264](#blocker-h264-needs-a-gpl-encoder) needs a GPL encoder, and [`qwen-tts`'s pins](#blocker-qwen-tts-pins-releases-with-high-advisories) carry high advisories.
+> [!NOTE]
+> Three findings contradicted decisions 1 and 2, and the maintainer answered them on 2026-12-08 (decisions 16 to 18): [TripoSG's code](#finding-triposgs-model-code-is-under-tencents-licenses) is under Tencent's licenses, so 3D uses TripoSR; [MP4 with H.264](#finding-h264-needs-a-gpl-encoder) needs a GPL encoder, run as a separate program; and [`qwen-tts`'s pins](#finding-qwen-tts-pins-releases-with-high-advisories) carry high advisories, so it is installed without them.
 
 #### How the trees were resolved
 
@@ -484,12 +486,15 @@ Audited on 2026-12-08 for step 2 of the [plan to generate images, video, audio a
 2. Each family with `pip install --dry-run --report --ignore-installed --only-binary=:all:` and `torch==2.15.0`, against PyPI with `--uploaded-prior-to 2026-12-01T00:00:00Z`: the release policy's minimum age of 7 days.
 3. Then once per variant against PyTorch's index (`--index-url https://download.pytorch.org/whl/<cpu|cu132>` with PyPI as the extra index), with `torch==2.15.0+<variant>` and the versions of step 2 as constraints. pip refuses `--uploaded-prior-to` there: the index gives pip no upload time (it has `data-upload-time` in its HTML, which pip does not read).
 4. Each version checked on OSV.dev with `POST /v1/querybatch`, and each direct dependency's owners and provenance on PyPI's JSON and Integrity APIs.
+5. The TripoSR tree and the Qwen3-TTS tree without `qwen-tts`'s pins were resolved later that day the same way, with `cuda-bindings` and `nvidia-nvjitlink` constrained to the versions of step 3.
 
 | Family | Requirements | Packages, `cpu` / `cu132` | Advisories | Licenses that are not permissive |
 | --- | --- | --- | --- | --- |
 | diffusers: image, edit, video, music | `diffusers==0.43.0`, `transformers`, `accelerate`, `ftfy`, torch | 51 / 70 | None | NVIDIA's, in `cu132` |
 | Qwen3-TTS: speech | `qwen-tts==0.1.1`, torch | 88 / 107 | `transformers` 4.57.3: 4 high, 1 moderate, 1 unrated; `accelerate` 1.12.0: 1 moderate; Pillow 12.3.0: 5 critical, 24 high, 14 moderate, 19 unrated, all fixed in 13.0.0 | `soxr` (LGPL-2.1-or-later); libsndfile (LGPL-2.1) in `soundfile`; NVIDIA's, in `cu132` |
-| TripoSG: 3D | `diffusers==0.43.0`, `transformers`, `einops`, `scipy`, `scikit-image`, `jaxtyping`, `omegaconf`, `typeguard`, `trimesh`, and BiRefNet's `timm`, `kornia`, `torchvision`; torch | 62 / 81 | None | TripoSG's own code; NVIDIA's, in `cu132` |
+| Qwen3-TTS without its pins (decision 18) | `qwen-tts==0.1.1` with `--no-deps`; `transformers==5.24.1`, `accelerate==1.16.0`, `librosa`, `torchaudio`, `soundfile`, `sox`, `onnxruntime`, `einops`, torch | 68 / 87 | None | `soxr` and libsndfile, as above; NVIDIA's, in `cu132` |
+| TripoSG: 3D, dropped (decision 16) | `diffusers==0.43.0`, `transformers`, `einops`, `scipy`, `scikit-image`, `jaxtyping`, `omegaconf`, `typeguard`, `trimesh`, and BiRefNet's `timm`, `kornia`, `torchvision`; torch | 62 / 81 | None | TripoSG's own code; NVIDIA's, in `cu132` |
+| TripoSR: 3D | `transformers==5.24.1`, `einops`, `omegaconf`, `trimesh`, `scikit-image`, `huggingface-hub`, `pillow`, and BiRefNet's `timm`, `kornia`, `torchvision`; torch | 51 / 70 | None | NVIDIA's, in `cu132` |
 
 - **Install scripts:** none run. Every package resolved to a wheel (`--only-binary=:all:`), and installing a wheel runs no code.
 - **Hosts:** `files.pythonhosted.org` for every package but torch, `torchvision` and `torchaudio`, which come from `download-r2.pytorch.org` with a variant. The CUDA libraries come from PyPI in both cases.
@@ -507,11 +512,13 @@ Audited on 2026-12-08 for step 2 of the [plan to generate images, video, audio a
 | accelerate | 1.16.0; 1.12.0 for `qwen-tts` | Apache-2.0 | 4 | None: wheel | 1.16.0: none. 1.12.0: 1 moderate |
 | ftfy | 6.3.1 | Apache-2.0 | 3 | None: wheel | None |
 | qwen-tts | 0.1.1 | Apache-2.0 | 1 | None: wheel | None for itself; its pins, above |
-| TripoSG's code | `fc5c409` | Tencent Hunyuan FlashVDM and Tencent Hunyuan community licenses | VAST-AI-Research, last push 2025-04-18 | None: source files | Not on OSV.dev |
+| TripoSG's code, dropped | `fc5c409` | Tencent Hunyuan FlashVDM and Tencent Hunyuan community licenses | VAST-AI-Research, last push 2025-04-18 | None: source files | Not on OSV.dev |
+| TripoSR's code | `107cefd` | MIT | VAST-AI-Research, last push 2026-06-04 | None: source files | Not on OSV.dev |
+| TripoSR's weights | `5b52193`, `model.ckpt` by SHA-256 | MIT | Stability AI | None: data, but pickled | — |
 | scikit-image | 0.26.0 | BSD-3-Clause | 3 | None: wheel | None |
 | trimesh | 5.2.2 | MIT | 1 | None: wheel | None |
 | BiRefNet | `e2bf8e4`, with `timm` 1.0.31, `kornia` 0.9.2, `torchvision` 0.29.2 | MIT; Apache-2.0; Apache-2.0; BSD-3-Clause | 1 author; 1; 2; 5 | None, but its code runs at load (`trust_remote_code`) | None |
-| An MP4 (H.264) encoder: PyAV or imageio-ffmpeg | 19.0.2 or 0.8.2 | GPL, through the FFmpeg they bundle | 4 or 2 | None: wheels | None |
+| An MP4 (H.264) encoder: imageio-ffmpeg, chosen by decision 17 over PyAV | 0.8.2 (PyAV: 19.0.2) | GPL, through the FFmpeg it bundles, run as a separate program | 2 (PyAV: 4) | None: wheels | None |
 
 #### Each dependency
 
@@ -521,16 +528,19 @@ Audited on 2026-12-08 for step 2 of the [plan to generate images, video, audio a
 - **diffusers 0.43.0** ([PyPI](../web/pypi/diffusers-0-43-0.md)): attested on PyPI. Its export helpers do not encode MP4 by themselves: `export_to_video` uses imageio with imageio-ffmpeg, and `encode_video` uses PyAV's `libx264`.
 - **transformers 5.24.1** ([PyPI](../web/pypi/transformers-5-24-1.md)): the latest release at least 7 days old; attested. 4.57.3 ([PyPI](../web/pypi/transformers-4-57-3.md)) is the version `qwen-tts` pins.
 - **accelerate 1.16.0** ([PyPI](../web/pypi/accelerate-1-16-0.md)), for CPU offload; 1.12.0 ([PyPI](../web/pypi/accelerate-1-12-0.md)) is `qwen-tts`'s pin.
-- **ftfy 6.3.1** ([PyPI](../web/pypi/ftfy-6-3-1.md)): not in the approved list, but diffusers' Wan image-to-video fails without it ([pipeline_wan_i2v.py](../web/diffusers/diffusers-src-diffusers-pipelines-wan-pipeline-wan-i2v-py-at-423ab90.md)). It pulls `wcwidth` (MIT).
-- **qwen-tts 0.1.1** ([PyPI](../web/pypi/qwen-tts-0-1-1.md)): one owner, no attestation, no release since 2026-02-06. It requires `gradio`, which only its demo imports, and with it 36 packages, FastAPI, Uvicorn and Pillow 12.3.0 among them: without `gradio`, the tree has no Pillow.
-- **TripoSG's code** ([NOTICE](../web/vast-ai-research/triposg-notice-at-fc5c409.md), [triposg/LICENSE](../web/vast-ai-research/triposg-triposg-license-at-fc5c409.md), [requirements](../web/vast-ai-research/triposg-requirements-txt-at-fc5c409.md)): not on PyPI; the repository's last commit is `fc5c409`, of 2025-04-18. Its package imports `diffusers`, `transformers`, `torch`, `einops`, `scipy`, `scikit-image`, `jaxtyping`, `omegaconf`, `typeguard`, `trimesh` and `diso`; `opencv-python`, `pymeshlab` and BRIA's RMBG-1.4 only in `scripts/`; `peft` nowhere. `numpy==1.22.3` in its requirements does not install on CPython 3.12, and its package runs with NumPy 2.5.5 untested.
+- **ftfy 6.3.1** ([PyPI](../web/pypi/ftfy-6-3-1.md)): approved on 2026-12-08, after this audit; diffusers' Wan image-to-video fails without it ([pipeline_wan_i2v.py](../web/diffusers/diffusers-src-diffusers-pipelines-wan-pipeline-wan-i2v-py-at-423ab90.md)). It pulls `wcwidth` (MIT).
+- **qwen-tts 0.1.1** ([PyPI](../web/pypi/qwen-tts-0-1-1.md)): one owner, no attestation, no release since 2026-02-06. It requires `gradio`, which only its demo imports, and with it 36 packages, FastAPI, Uvicorn and Pillow 12.3.0 among them: without `gradio`, the tree has no Pillow. Decision 18 installs it with `--no-deps` on transformers 5.24.1 and accelerate 1.16.0, if the tiny checkpoint runs on CPU (step 8).
+- **TripoSG's code** ([NOTICE](../web/vast-ai-research/triposg-notice-at-fc5c409.md), [triposg/LICENSE](../web/vast-ai-research/triposg-triposg-license-at-fc5c409.md), [requirements](../web/vast-ai-research/triposg-requirements-txt-at-fc5c409.md)): not on PyPI; the repository's last commit is `fc5c409`, of 2025-04-18. Its package imports `diffusers`, `transformers`, `torch`, `einops`, `scipy`, `scikit-image`, `jaxtyping`, `omegaconf`, `typeguard`, `trimesh` and `diso`; `opencv-python`, `pymeshlab` and BRIA's RMBG-1.4 only in `scripts/`; `peft` nowhere. `numpy==1.22.3` in its requirements does not install on CPython 3.12, and its package runs with NumPy 2.5.5 untested. Dropped by decision 16.
+- **TripoSR's code** ([LICENSE](../web/vast-ai-research/triposr-license-at-107cefd.md), [README](../web/vast-ai-research/triposr-readme-md-at-107cefd.md), [requirements](../web/vast-ai-research/triposr-requirements-txt-at-107cefd.md)): MIT, not on PyPI; `107cefd` is the repository's last commit, of 2026-06-04. Its package imports `torch`, `transformers` (ViT only), `einops`, `omegaconf`, `trimesh`, `huggingface_hub`, Pillow and NumPy, plus [`torchmcubes`](../web/tatsy/torchmcubes-license-at-a9ac95a.md) (MPL-2.0, from Git without a version), `rembg` and `imageio`, which [the patches](#triposrs-patches) remove. `xatlas` and `moderngl` serve only texture baking, `gradio` only the demo. Its requirements pin `transformers==4.35.0` and `Pillow==10.1.0`; Codeman's list does not use them.
+- **TripoSR's weights** ([model](../web/hugging-face/stabilityai-triposr-at-5b52193.md)): MIT, one file, `model.ckpt`, 1,677,246,742 bytes, SHA-256 `429e2c6b22a0923967459de24d67f05962b235f79cde6b032aa7ed2ffcd970ee`, a pickle. torch 2.15 loads it with `weights_only=True`, its default: 549 tensors, no code.
+- **TripoSR on CPU,** a spot test on 2026-12-08: the patched code with the TripoSR tree's CPU wheels, installed with `--require-hashes` in `python:3.12-slim` for linux/amd64, limited to 4 CPUs and 16 GB. Loading took 14 s; each image about 15 s, then marching cubes 0.3 s at resolution 64, 2.4 s at 128 and 23 s at 256, for GLB files of 0.2, 0.9 and 3.5 MB. Peak memory: 4.7 GB.
 - **scikit-image 0.26.0** ([PyPI](../web/pypi/scikit-image-0-26-0.md), [marching cubes](../web/scikit-image/scikit-image-src-skimage-measure-marching-cubes-lewiner-py-at-ee0a7a3.md)): attested. It pulls `imageio`, `tifffile` and `lazy-loader`, all BSD.
 - **trimesh 5.2.2** ([PyPI](../web/pypi/trimesh-5-2-2.md), [GLB export](../web/trimesh/trimesh-trimesh-exchange-gltf-init-py-at-28802bd.md)): one owner, attested; it needs only NumPy to write GLB.
 - **BiRefNet** ([model](../web/hugging-face/zhengpeng7-birefnet-at-e2bf8e4.md), [timm](../web/pypi/timm-1-0-31.md), [kornia](../web/pypi/kornia-0-9-2.md), [torchvision](../web/pypi/torchvision-0-29-2.md)): 444 MB of F16 safetensors, MIT, one author. `transformers` loads it only with `trust_remote_code=True`, which runs `birefnet.py` from the Hub. Pinning the commit fixes that code; MIT also allows Codeman to keep a copy of `birefnet.py` beside its own code and load the weights with `safetensors` instead.
-- **The encoders** ([PyAV](../web/pypi/av-19-0-2.md), [imageio-ffmpeg](../web/pypi/imageio-ffmpeg-0-8-2.md), [soundfile](../web/pypi/soundfile-0-14-0.md)): none is in the approved list. Pillow writes WebP and trimesh writes GLB, but MP4 with H.264, Opus and MP3 need one of them. `soundfile` already comes with `qwen-tts`.
+- **The encoders** ([PyAV](../web/pypi/av-19-0-2.md), [imageio-ffmpeg](../web/pypi/imageio-ffmpeg-0-8-2.md), [soundfile](../web/pypi/soundfile-0-14-0.md)): Pillow writes WebP and trimesh writes GLB, but MP4 with H.264, Opus and MP3 need one of them. Decision 17 chose imageio-ffmpeg's FFmpeg, as a separate process. `soundfile` already comes with `qwen-tts`.
 - **Other licenses in the trees:** MPL-2.0 for `certifi`, `tqdm` and `orjson`, as for python-build-standalone: copyleft per file, for changes to those files only.
 
-#### Blocker: TripoSG's model code is under Tencent's licenses
+#### Finding: TripoSG's model code is under Tencent's licenses
 
 - **Finding:** the repository's root `LICENSE` is MIT, but `triposg/LICENSE`, inside the package that holds the model code, is the Tencent Hunyuan FlashVDM Community License: not licensed in the European Union, the United Kingdom or South Korea, and above 1 million monthly active users only with Tencent's license. `triposg_transformer.py`, the DiT that generates the shape, says it is based on HunyuanDiT under the Tencent Hunyuan Community License, which excludes the European Union. These are the terms for which decision 1 rejected Hunyuan3D 2.1.
 - **Why the patches do not help:** they replace the loading and export paths; the transformer is the model.
@@ -539,8 +549,9 @@ Audited on 2026-12-08 for step 2 of the [plan to generate images, video, audio a
   - (b) Accept TripoSG under Tencent's terms, and document the territories.
   - (c) A time-boxed search for an image-to-3D model whose weights and code are both MIT or Apache-2.0, audited like this one, before deciding between (a) and a replacement.
 - **Recommendation:** (c), falling back to (a). (b) contradicts the reason Hunyuan3D 2.1 was rejected.
+- **Answer (2026-12-08):** (c), with TripoSR, MIT end to end once [its patches](#triposrs-patches) drop `torchmcubes`. TripoSG is dropped.
 
-#### Blocker: H.264 needs a GPL encoder
+#### Finding: H.264 needs a GPL encoder
 
 - **Finding:** decision 9 writes video as MP4 with H.264. The PyPI wheels that encode H.264 bundle GPL code: PyAV 19.0.2 links `libx264` and `libx265` (GPL-2.0-or-later) into FFmpeg's libraries, loaded into the Python process; imageio-ffmpeg 0.8.2 ships a static FFmpeg built with `--enable-gpl --enable-version3` (GPL-3.0), run as a separate program. Neither is in the approved list.
 - **Options:**
@@ -548,8 +559,9 @@ Audited on 2026-12-08 for step 2 of the [plan to generate images, video, audio a
   - (b) PyAV, loaded into the generator server's process: GPL libraries inside Codeman's Python program.
   - (c) WebM with VP9 or AV1 instead of H.264. The same wheels bundle `libx264` anyway, so this avoids the GPL only with an FFmpeg that Codeman builds and publishes itself, a new build and release pipeline.
 - **Recommendation:** (a), as a new dependency to approve. imageio-ffmpeg does not build the binary: its release script downloads it, so the audit of its pin should record where that comes from.
+- **Answer (2026-12-08):** (a). The GPL applies only to that program, which Codeman neither links nor ships.
 
-#### Blocker: `qwen-tts` pins releases with high advisories
+#### Finding: `qwen-tts` pins releases with high advisories
 
 - **Finding:** `qwen-tts` 0.1.1 requires exactly `transformers==4.57.3` and `accelerate==1.12.0`, its latest release. transformers 4.57.3 has four high advisories: [GHSA-29pf-2h5f-8g72](../web/osv/huggingface-transformers-vulnerable-to-remote-code-execution.md) (fixed in 5.3.0), [GHSA-fgcw-684q-jj6r](../web/osv/huggingface-transformers-arbitrary-code-execution-during-model-initialization-in.md) (5.5.0), [GHSA-xrqw-3rrv-vx5w](../web/osv/transformers-save-pretrained-path-traversal-allows-arbitrary-file-writes-through.md) (5.10.0) and [GHSA-x9r9-c232-4q39](../web/osv/hugging-face-transformers-downloads-custom-generation-code-before-trust-consent.md) (last affected 5.8.1). The release policy blocks a high advisory without an exception. Through `gradio`, the tree also gets Pillow 12.3.0, with 5 critical and 24 high advisories, fixed in 13.0.0.
 - **Options:**
@@ -557,17 +569,19 @@ Audited on 2026-12-08 for step 2 of the [plan to generate images, video, audio a
   - (b) Keep its pins, without `gradio`, and add an exception per advisory with its reason: the pod loads one model at a pinned commit, by hash, with no remote code, no Trainer, no LightGlue, no custom generation and no `save_pretrained`.
   - (c) VoxCPM2, the alternative of decision 1, after its own audit.
 - **Recommendation:** (a) if the spot test passes, else (b). Either way, `gradio` is left out.
+- **Answer (2026-12-08):** (a), provided step 8's CPU test with the tiny checkpoint passes; if it fails, step 8 stops and reports. `soxr` and libsndfile (LGPL), loaded as dynamic libraries, are approved.
 
-#### TripoSG's patches
+#### TripoSR's patches
 
-The patches decision 1 describes, at `fc5c409`, should 3D go ahead:
+Decision 16's patches, at `107cefd`, applied by Codeman's generator server (step 8). TripoSG's, listed by the first audit, were dropped with it.
 
-1. **Mesh extraction:** remove `from diso import DiffDMC` from `triposg/inference_utils.py`, and call the pipeline with `use_flash_decoder=False`, whose `hierarchical_extract_geometry` already uses `skimage.measure.marching_cubes`. `flash_extract_geometry`, `FlashTripoSGAttnProcessor2_0` and the VAE's `set_flash_decoder`, FlashVDM's code, are then unused.
-2. **Background removal:** BiRefNet instead of `scripts/briarmbg.py` and RMBG-1.4, or images required to carry an alpha channel.
-3. **Preprocessing:** Codeman's own, with Pillow, NumPy and `torchvision`, instead of `scripts/image_process.py`, which imports `cv2`.
-4. **No `pymeshlab`:** no face reduction (`simplify_mesh` in `scripts/inference_triposg.py`).
-5. **Export:** GLB with `trimesh`'s `export_glb`.
-6. **Requirements:** not TripoSG's file: no `numpy==1.22.3`, `opencv-python`, `peft`, `diso` or `pymeshlab`.
+1. **Marching cubes:** `tsr/models/isosurface.py` imports `torchmcubes`. `skimage.measure.marching_cubes` replaces it, with the vertex order and face winding of `torchmcubes`, whose output the helper reorders (`[2, 1, 0]`); step 8 checks the orientation.
+2. **Loading:** `model.ckpt` is loaded with `torch.load(..., weights_only=True)`. Its image encoder's keys use transformers 4.x's ViT names (`encoder.layer.N.attention.attention.query`, `…output.dense`, `…intermediate.dense`); transformers 5.24.1 refuses them until they are renamed to 5.x's (`layers.N.attention.q_proj`, `…attention.o_proj`, `…mlp.fc1`, `…mlp.fc2`).
+3. **The image encoder's configuration:** `DINOSingleImageTokenizer` downloads `facebook/dino-vitb16`'s `config.json` from the Hub at load. Codeman builds that ViT-B/16 configuration itself, or downloads the file at a pinned revision by digest, so nothing unpinned is fetched.
+4. **Background removal:** `tsr/utils.py` imports `rembg` and `imageio` at the top; both imports go. Images without an alpha channel go through BiRefNet, or the tool requires one (decision 1). The rest of the preprocessing, `resize_foreground` and the grey fill, needs only NumPy and Pillow.
+5. **No texture baking:** `tsr/bake_texture.py` (`xatlas`, `moderngl`) is left out; meshes carry vertex colours (`extract_mesh(..., has_vertex_color=True)`).
+6. **Export:** GLB with `trimesh`.
+7. **Requirements:** Codeman's own list, the TripoSR row [above](#how-the-trees-were-resolved), not TripoSR's file.
 
 ## The local runner image
 
