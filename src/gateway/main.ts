@@ -60,6 +60,15 @@ const ENGINES: Readonly<Record<string, { engine: InferenceEngine; url: string; c
     vllm: { engine: vllm, url: VLLM_URL, command: "vllm" },
   };
 
+/**
+ * The pod's `CODEMAN_ENGINE` when it serves its generators only (decision 4 of the plan for
+ * generators): no engine starts, and the pod serves once its generators do.
+ */
+const NO_ENGINE = "none";
+
+/** A pod of generators only has no primary to swap out: they take turns among themselves. */
+const NO_PRIMARY: Primary = { unload: async () => undefined, load: async () => undefined };
+
 /** Lines of vLLM's output kept for the reasons of a failed start and its auto-fit. */
 const KEPT_LINES = 400;
 
@@ -88,7 +97,9 @@ async function main(): Promise<void> {
 
   // A pod restarted after its first start must not serve again, nor pull the model again.
   if (Date.now() >= settings.policy.startBy) await terminate("it started after its start limit");
-  const served = ENGINES[settings.engine];
+  const generatorsOnly = settings.engine === NO_ENGINE;
+  // A pod of generators only reaches no engine: its completions fail upstream.
+  const served = generatorsOnly ? ENGINES.ollama : ENGINES[settings.engine];
   if (!served) {
     await terminate(
       `it was created for the engine ${settings.engine}, which the gateway does not serve`,
@@ -109,6 +120,9 @@ async function main(): Promise<void> {
       `its generators cannot be read: ${error instanceof Error ? error.message : error}`,
     );
   }
+  if (generatorsOnly && !generators) {
+    await terminate("it serves generators only, and its environment names none");
+  }
   const { engine, url, command } = served as NonNullable<typeof served>;
 
   const gateway = new Gateway({
@@ -121,9 +135,10 @@ async function main(): Promise<void> {
   });
   await listenEverywhere((host) => gateway.listen(host, GATEWAY_PORT));
   log(`Gateway listening on port ${GATEWAY_PORT}.`);
+  let prepared: Promise<void> | undefined;
   if (generators) {
     // The third stage runs beside the primary's start, and never stops it (generators.ts).
-    supervisor = startGenerators(generators, gateway, log);
+    ({ supervisor, prepared } = startGenerators(generators, gateway, log));
   }
   setInterval(() => {
     // Spent or silent runs stop, alone or all together, and take no more of the pod's time. A
@@ -132,6 +147,24 @@ async function main(): Promise<void> {
     const reason = expiry(gateway, settings.policy, Date.now());
     if (reason) void terminate(reason);
   }, 15_000).unref();
+
+  if (generatorsOnly) {
+    try {
+      // The pod serves once its generators do; their failure is the pod's.
+      await prepared;
+      if (supervisor) supervisor.primary = NO_PRIMARY;
+      gateway.ready = true;
+      gateway.lastActivity = Date.now();
+      log("Ready: the pod serves its generators only.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      gateway.failure = message;
+      log(`Not serving its generators: ${message}`);
+      await new Promise((resolve) => setTimeout(resolve, FAILURE_GRACE_MS));
+      await terminate(`its generators could not be served: ${message}`);
+    }
+    return;
+  }
 
   try {
     // The image may lack it, such as one the `pod-image` input chose.
@@ -191,7 +224,7 @@ function startGenerators(
   variable: GeneratorsVariable,
   gateway: Gateway,
   log: (message: string) => void,
-): Supervisor {
+): { supervisor: Supervisor; prepared: Promise<void> } {
   const base = process.env[HOME_VARIABLE] || "/tmp/codeman";
   const home = join(base, "generators");
   const supervisor = new Supervisor({
@@ -218,7 +251,7 @@ function startGenerators(
     });
   };
   const started = Date.now();
-  prepare().then(
+  const done = prepare().then(
     (prepared) => {
       log(`Generators: ready after ${((Date.now() - started) / 60_000).toFixed(1)} minutes.`);
       const places = {
@@ -232,9 +265,14 @@ function startGenerators(
         return startFamily(family, familyCommand(prepared, family, places), { log });
       });
     },
-    (error: unknown) => supervisor.fail(error instanceof Error ? error.message : String(error)),
+    (error: unknown) => {
+      supervisor.fail(error instanceof Error ? error.message : String(error));
+      throw error;
+    },
   );
-  return supervisor;
+  // Only a pod of generators only waits for them; the others' primary goes on without them.
+  done.catch(() => undefined);
+  return { supervisor, prepared: done };
 }
 
 /** Starts Ollama with the pod's settings, and fits the model to the GPU. */

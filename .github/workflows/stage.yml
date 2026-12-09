@@ -259,6 +259,9 @@ jobs:
       base-url: ${{ steps.codeman.outputs.base-url }}
       context-length: ${{ steps.codeman.outputs.context-length }}
       encrypted-key: ${{ steps.codeman.outputs.encrypted-key }}
+      # The runs on the pods of the agent's tools outside its instance, and their tokens, encrypted.
+      tool-runs: ${{ steps.codeman.outputs.tool-runs }}
+      encrypted-tool-keys: ${{ steps.codeman.outputs.encrypted-tool-keys }}
     steps:
       # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
       # main, since GitHub also serves its forks' commits under its name, and the one select ran.
@@ -438,6 +441,8 @@ jobs:
           handle: ${{ needs.open-key.outputs.handle }}
           base-url: ${{ needs.open-key.outputs.base-url }}
           context-length: ${{ needs.open-key.outputs.context-length }}
+          tool-runs: ${{ needs.open-key.outputs.tool-runs }}
+          encrypted-tool-keys: ${{ needs.open-key.outputs.encrypted-tool-keys }}
           # The runpod-serverless provider: held by the gateway outside the sandbox.
           serverless-key: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -480,6 +485,7 @@ jobs:
       pod-shared: ${{ steps.codeman.outputs.pod-shared }}
       pod-time: ${{ steps.codeman.outputs.pod-time }}
       kept-pod: ${{ steps.codeman.outputs.kept-pod }}
+      kept-tool-pods: ${{ steps.codeman.outputs.kept-tool-pods }}
     steps:
       # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
       # main, since GitHub also serves its forks' commits under its name, and the one select ran.
@@ -520,6 +526,7 @@ jobs:
           template-version: ${{ fromJSON(inputs.task).template-version }}
           handle: ${{ needs.open-key.outputs.handle }}
           key-hash: ${{ needs.open-key.outputs.key-hash }}
+          tool-runs: ${{ needs.open-key.outputs.tool-runs }}
           inference: ${{ needs.start.outputs.inference }}
           gateway-usage: ${{ needs.agent.outputs.gateway-usage }}
           agent-job-result: ${{ needs.agent.result }}
@@ -691,6 +698,8 @@ jobs:
           template-version: ${{ fromJSON(inputs.task).template-version }}
           task: ${{ fromJSON(inputs.task).number }}
           kept-pod: ${{ needs.close-key.outputs.kept-pod }}
+          kept-tool-pods: ${{ needs.close-key.outputs.kept-tool-pods }}
+          tool-runs: ${{ needs.open-key.outputs.tool-runs }}
           continues: ${{ needs.apply.outputs.continues }}
           stage: ${{ inputs.stage }}
           next: ${{ needs.apply.outputs.next }}

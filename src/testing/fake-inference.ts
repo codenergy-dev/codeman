@@ -13,15 +13,25 @@ export class FakeInference implements InferenceProvider {
   readonly closed: string[] = [];
   /** What `open` throws, when set. */
   failure: Error | undefined;
+  /** Before its handles and credentials, to tell a tool's pod's from the agent's. */
+  readonly prefix: string;
+  /** The gateway's API it gives, when set, as a pod's. */
+  baseUrl: string | undefined;
 
-  constructor(options: { usage?: RunUsage } = {}) {
+  constructor(options: { usage?: RunUsage; prefix?: string; baseUrl?: string } = {}) {
     this.usage = options.usage ?? { cost: 0 };
+    this.prefix = options.prefix ?? "";
+    this.baseUrl = options.baseUrl ?? (options.prefix ? "https://tool-pod.example/v1" : undefined);
   }
 
   async open(run: RunRequest, _log: Log): Promise<OpenedRun> {
     if (this.failure) throw this.failure;
     this.opened.push(run);
-    return { handle: `handle-${run.runId}`, credential: `credential-${run.runId}` };
+    return {
+      handle: `${this.prefix}handle-${run.runId}`,
+      credential: `${this.prefix}credential-${run.runId}`,
+      ...(this.baseUrl ? { baseUrl: this.baseUrl } : {}),
+    };
   }
 
   async close(handle: string, _log: Log): Promise<RunUsage> {

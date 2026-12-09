@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { resolveSettings, type Settings } from "../settings.ts";
+import { parseSettings, resolveRun, resolveSettings, type Settings } from "../settings.ts";
 import { LAYOUT } from "../store/layout.ts";
 import { MemoryStore } from "../store/memory.ts";
 import { FakeGateways, FakeGpu } from "../testing/fake-gpu.ts";
@@ -263,6 +263,106 @@ test("a pod's choice carries its group's generators, checked again when read", (
       JSON.stringify(generators),
     );
   }
+});
+
+test("a choice carries its tools' pods, one per pod, and what a media stage needs of them", () => {
+  const file = parseSettings(
+    [
+      "model: openai/gpt-5",
+      "profiles:",
+      "  - name: sculptor",
+      "    stages: [model-3d]",
+      "    provider: runpod-pod",
+      "    gpu: NVIDIA A40",
+      "    model: stabilityai/TripoSR",
+      "    kind: 3d",
+      "    group: media",
+      "  - name: drawer",
+      "    stages: [model-3d, preview]",
+      "    model: black-forest-labs/FLUX.2-klein-4B",
+      "    kind: image",
+      "    group: media",
+    ].join("\n"),
+  );
+  assert.ok(file.ok);
+  const resolved = resolveRun([{}, {}, file.value], { stage: "model-3d", tasks: 1 });
+  assert.ok(resolved.ok, resolved.ok ? "" : resolved.error);
+  const { settings: agent, tools } = resolved.value;
+  const pool = { id: "acme", members: ["acme"] };
+  const choice = inferenceChoice(agent, null, { tools, stage: "model-3d", pool });
+  assert.equal(choice.provider, "openrouter");
+  assert.deepEqual(
+    choice.tools?.map(({ profiles, kinds }) => [profiles, kinds]),
+    [
+      [
+        ["sculptor", "drawer"],
+        ["3d", "image"],
+      ],
+    ],
+    "one pod serves the group's two tools",
+  );
+  const pod = choice.tools?.[0]?.pod;
+  assert.deepEqual(
+    pod && {
+      provider: pod.provider,
+      model: pod.model,
+      gpu: pod.gpu,
+      profile: pod.profile,
+      generatorsOnly: pod.generatorsOnly,
+      generators: pod.generators,
+      parallel: pod.parallel,
+      pool: pod.pool,
+      key: pod.concurrency?.key === tools[0]?.pod?.key,
+      accounts: pod.accounts,
+    },
+    {
+      provider: "runpod-pod",
+      model: "stabilityai/TripoSR",
+      gpu: "NVIDIA A40",
+      profile: "sculptor",
+      generatorsOnly: true,
+      generators: [
+        { kind: "3d", model: "stabilityai/TripoSR" },
+        { kind: "image", model: "black-forest-labs/FLUX.2-klein-4B" },
+      ],
+      parallel: 1,
+      pool,
+      key: true,
+      accounts: ["runpod"],
+    },
+  );
+  assert.deepEqual(choice.toolsNeed, ["3d"], "the model-3d stage runs only with its tool's pod");
+  assert.deepEqual(parseInferenceChoice(JSON.stringify(choice)), choice);
+  // The preview needs no tool: its pod opens when it can.
+  const preview = resolveRun([{}, {}, file.value], { stage: "preview", tasks: 1 });
+  assert.ok(preview.ok);
+  const optional = inferenceChoice(preview.value.settings, null, {
+    tools: preview.value.tools,
+    stage: "preview",
+  });
+  assert.equal(optional.tools?.length, 1);
+  assert.equal(optional.toolsNeed, undefined);
+  // Without tools, or for a run without an agent's tools, the choice is as before.
+  assert.equal("tools" in inferenceChoice(agent, null, { stage: "model-3d" }), false);
+  for (const tools of [
+    [],
+    [{ profiles: [], kinds: ["3d"], pod }],
+    [{ profiles: ["sculptor"], kinds: ["text"], pod }],
+    [{ profiles: ["sculptor"], kinds: ["3d"], pod: { ...pod, generators: undefined } }],
+    [{ profiles: ["sculptor"], kinds: ["3d"], pod: { ...pod, tools: choice.tools } }],
+    [{ profiles: ["sculptor"], kinds: ["3d"], pod: { ...pod, generatorsOnly: false } }],
+    [{ profiles: ["sculptor"], kinds: ["3d"], pod: { provider: "openrouter" } }],
+  ]) {
+    assert.throws(
+      () => parseInferenceChoice(JSON.stringify({ ...choice, tools })),
+      /not a valid/,
+      JSON.stringify(tools),
+    );
+  }
+  assert.throws(
+    () => parseInferenceChoice(JSON.stringify({ ...choice, toolsNeed: ["text"] })),
+    /not a valid/,
+  );
 });
 
 test("a choice carries the pool its organization agrees on, and a pod's its batch", () => {

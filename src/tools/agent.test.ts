@@ -26,7 +26,7 @@ function tool(kind: ToolSettings["kind"], provider: string, shared: boolean): To
   };
 }
 
-test("the tools the agent's pod serves get backends; one on a pod of its own waits", async () => {
+test("the tools the agent's pod serves get backends; one on a pod of its own needs its run", async () => {
   const warnings: string[] = [];
   const backends = await generatorBackends({
     tools: [tool("image", "runpod-pod", true), tool("speech", "salad-pod", false)],
@@ -38,7 +38,56 @@ test("the tools the agent's pod serves get backends; one on a pod of its own wai
     backends.map(({ kind, model, where }) => [kind, model, where]),
     [["image", "org/image", "the pod"]],
   );
-  assert.match(warnings[0] ?? "", /`speech-profile` runs on an instance of its own/);
+  assert.match(
+    warnings[0] ?? "",
+    /`speech-profile` runs on a pod of its own, which open-key did not open for this run/,
+  );
+});
+
+test("a tool on a pod of its own reaches it with that pod's run, not the agent's", async () => {
+  const seen: { url: string; token: string | null }[] = [];
+  const backends = await generatorBackends({
+    tools: [tool("speech", "salad-pod", false), tool("3d", "runpod-pod", false)],
+    // An agent on OpenRouter: its key reaches no pod.
+    access: { apiKey: "sk-or-task-key" },
+    pods: [
+      { profiles: ["speech-profile"], baseUrl: "https://voice.example/v1", token: "voice-token" },
+    ],
+    fetch: async (input, init) => {
+      seen.push({
+        url: String(input),
+        token: new Headers(init?.headers).get("authorization"),
+      });
+      return Response.json({ id: "a".repeat(32), state: "queued" }, { status: 202 });
+    },
+    log: quiet,
+  });
+  assert.deepEqual(
+    backends.map(({ kind, model, where }) => [kind, model, where]),
+    [["speech", "org/speech", "the pod"]],
+    "the 3d tool, whose pod did not open, goes without",
+  );
+  const [speech] = backends;
+  const call = speech?.tools[0];
+  assert.ok(speech && call);
+  const stop = new AbortController();
+  // Answers no job's state: the call fails once submitted, which is all this test needs.
+  await speech
+    .generate({
+      tool: call.name,
+      params: { text: "Hello." },
+      images: {},
+      format: "mp3",
+      waitMs: 1,
+      signal: stop.signal,
+    })
+    .catch(() => undefined);
+  stop.abort();
+  assert.ok(seen.length > 0);
+  for (const { url, token } of seen) {
+    assert.ok(url.startsWith("https://voice.example/generators"), url);
+    assert.equal(token, "Bearer voice-token");
+  }
 });
 
 test("a team agent gets the chat and the tools, each through its own socket", () => {
@@ -134,9 +183,15 @@ test("a media stage without its tool ends before its agent starts; other stages 
     mediaToolsProblem("audio", [image]) ?? "",
     /no generator profile of kind `speech` or `music` serves it/,
   );
+  const video = tool("video", "runpod-pod", false);
   assert.match(
-    mediaToolsProblem("video", [tool("video", "runpod-pod", false)]) ?? "",
-    /its profile `video-profile` runs on an instance of its own, which Codeman does not open in a run yet: put it in the agent's group/,
+    mediaToolsProblem("video", [video]) ?? "",
+    /its profile `video-profile` runs on a pod of its own, which open-key did not open for this run: see its log\. The agent did not run\./,
+  );
+  // Its pod's run, which open-key opened, serves it.
+  assert.equal(
+    mediaToolsProblem("video", [video], undefined, [{ profiles: ["video-profile"] }]),
+    undefined,
   );
   assert.equal(mediaToolsProblem("image", [image]), undefined);
   // Once started, the server must offer one of them: it may have failed to start.

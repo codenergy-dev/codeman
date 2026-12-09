@@ -18,25 +18,33 @@ import {
   choicePool,
   gpuAccount,
   gpuProvider,
+  type InferenceChoice,
   onPod,
+  type PodChoice,
   parseInferenceChoice,
+  type ToolPodChoice,
 } from "../inference/index.ts";
 import {
   ConcurrencyReached,
+  type InferenceProvider,
   type OpenedRun,
   OpenFailure,
   type PodEvent,
   ProfileUnavailable,
+  type RunRequest,
+  type RunUsage,
 } from "../inference/provider.ts";
 import { accountOf, isHourlyAccount } from "../inference/providers.ts";
 import { PodRegistry, UNAVAILABLE_MINUTES } from "../inference/registry.ts";
 import { type PodTakers, releasePod } from "../inference/selfhosted.ts";
 import { type Ledger, ledgerRun } from "../ledger.ts";
 import type { Pool } from "../pool.ts";
+import type { Log } from "../runtime/runtime.ts";
 import type { Services } from "../services.ts";
-import { repositoryName } from "../store/layout.ts";
+import { repositoryName, toolRunId } from "../store/layout.ts";
 import type { Store } from "../store/store.ts";
 import { oneLine } from "../text.ts";
+import { parseToolRuns, type ToolRun } from "../tools/runs.ts";
 import { positiveNumber } from "./common.ts";
 
 /**
@@ -103,7 +111,11 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
   // name, and those its runs used.
   const accounts = services.accounts();
   const now = new Date();
-  const needed = new Set([accountOf(choice.provider)]);
+  const tools = choice.tools ?? [];
+  const needed = new Set([
+    accountOf(choice.provider),
+    ...tools.map(({ pod }) => accountOf(pod.provider)),
+  ]);
   if (organizationBudget !== undefined) {
     const used = (await ledger.monthRuns(runtime)).map((other) => other.account);
     for (const name of [...choice.accounts, ...used]) if (isHourlyAccount(name)) needed.add(name);
@@ -111,7 +123,7 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
   const missing = [...needed].flatMap((name) => accounts.missing(name) ?? []);
   if (missing.length > 0) {
     const secrets = missing.map((name) => `\`${name}\``).join(", ");
-    const reason = `The run needs secrets the workflow does not pass: ${secrets}. Its provider's account opens the run, and with \`organization-monthly-budget\`, each GPU account's billing counts in the organization's month. Add them to the repository's or the organization's secrets.`;
+    const reason = `The run needs secrets the workflow does not pass: ${secrets}. Its provider's account opens the run, and its tools' pods', and with \`organization-monthly-budget\`, each GPU account's billing counts in the organization's month. Add them to the repository's or the organization's secrets.`;
     runtime.error(reason);
     return refuse("missing-credentials", reason);
   }
@@ -131,6 +143,9 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
 
   // The run's reservation, and its run lease on a pod, outlast its agent job.
   const lastsMs = reservationMs(positiveNumber(runtime, "agent-job-minutes"));
+  // A team's agent: its part of what remains (docs/tasks/teams.md). With tools' pods, the agent's
+  // part is split evenly with them, each a run of its own (decision 4 of the plan for generators).
+  const share = (Number(runtime.input("budget-share")) || 1) * (1 + tools.length);
   // On OpenRouter and Serverless, the ledger's open runs are the instances; on a pod, the
   // registry's pods (decision 4 of the plan for limiting concurrent instances of a profile).
   const cap = choice.concurrency;
@@ -146,8 +161,7 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
       recorded: choice.recorded.spent,
       billed,
       concurrency: runsCap,
-      // A team's agent: its part of what remains (docs/tasks/teams.md).
-      share: Number(runtime.input("budget-share")) || undefined,
+      share: share > 1 ? share : undefined,
     },
     lastsMs,
   );
@@ -204,20 +218,38 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
   }
   runtime.info(`Reserved ${usd(limit)} for this run in Codeman's ledger.`);
 
+  const budgets = {
+    task: Number(task),
+    taskBudget,
+    monthlyBudget,
+    organizationBudget,
+    recorded: choice.recorded.spent,
+    billed,
+  };
+  const toolsReserved = await reserveTools(services, ledger, run, tools, budgets, share, lastsMs);
+  const request: Omit<RunRequest, "limit"> = {
+    task,
+    runId: runtime.run.id,
+    reservationMs: lastsMs,
+    // A team's agent, which runs at once with its task's others (docs/tasks/teams.md).
+    ...(runtime.input("team-agent") ? { agent: runtime.input("team-agent") } : {}),
+    ...(tools.length > 0 ? { siblings: true } : {}),
+  };
+  // The agent's instance and the tools' pods open at once: each may wait for its pod's start.
+  const [agentOpen, ...toolOpens] = await Promise.allSettled([
+    inference().open({ ...request, limit }, runtime),
+    ...toolsReserved.map((tool) => tool.provider.open({ ...request, limit: tool.limit }, tool.log)),
+  ]);
+  const toolRuns = recordTools(ledger, toolsReserved, toolOpens, runtime);
+  const closeTools = () => closeToolRuns(ledger, toolRuns, runtime);
+
   let opened: OpenedRun;
   try {
-    opened = await inference().open(
-      {
-        task,
-        runId: runtime.run.id,
-        limit,
-        reservationMs: lastsMs,
-        // A team's agent, which runs at once with its task's others (docs/tasks/teams.md).
-        ...(runtime.input("team-agent") ? { agent: runtime.input("team-agent") } : {}),
-      },
-      runtime,
-    );
+    if (agentOpen?.status !== "fulfilled") throw agentOpen?.reason;
+    opened = agentOpen.value;
   } catch (error) {
+    // Nothing of the run goes on: its tools' runs end, and record what they spent.
+    await closeTools();
     if (error instanceof ConcurrencyReached) {
       // Refused, not failed: the reservation ends, and a later run tries again.
       return refuse("concurrency-reached", `${error.message} They serve ${profile}.`, error.pods);
@@ -245,6 +277,28 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
     throw error;
   }
   runtime.mask(opened.credential);
+  const need = choice.toolsNeed;
+  if (need && !toolRuns.some(({ run: one }) => one.kinds.some((kind) => need.includes(kind)))) {
+    // A media stage's agent would have nothing to work with (step 12 of the plan for generators):
+    // the run ends before it starts, and records what it spent.
+    const kinds = need.map((kind) => `\`${kind}\``).join(" or ");
+    const reason = `The stage makes its files with a tool of kind ${kinds}, whose pod could not open: see the warnings above. The agent does not run.`;
+    runtime.error(reason);
+    await closeTools();
+    const usage = await inference()
+      .close(opened.handle, runtime)
+      .catch((error: unknown) => {
+        runtime.warning(
+          `Could not end the agent's run, which ends with its reservation: ${error instanceof Error ? error.message : error}`,
+        );
+        return undefined;
+      });
+    ledger.open(run, limit, opened.pods);
+    if (usage) ledger.close(run, usage, "");
+    else ledger.fail(run, reason);
+    await ledger.flush(runtime);
+    throw new Error(reason);
+  }
   runtime.output("status", "opened");
   runtime.output("key-limit", limit.toFixed(2));
   runtime.output("handle", opened.handle);
@@ -253,7 +307,161 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
   runtime.output("encrypted-key", encrypt(opened.credential, secret));
   if (opened.baseUrl) runtime.output("base-url", opened.baseUrl);
   if (opened.contextLength) runtime.output("context-length", String(opened.contextLength));
+  if (toolRuns.length > 0) {
+    // The tools' pods' runs: their handles in plain text, their tokens encrypted, in one order.
+    runtime.output("tool-runs", JSON.stringify(toolRuns.map(({ run: tool }) => tool)));
+    runtime.output(
+      "encrypted-tool-keys",
+      encrypt(JSON.stringify(toolRuns.map(({ opened: one }) => one.credential)), secret),
+    );
+  }
   return { status: "opened", limit, pods: opened.pods };
+}
+
+/** A tool pod whose run the ledger reserved, and the provider that opens it. */
+interface ReservedTool {
+  index: number;
+  tool: ToolPodChoice;
+  run: string;
+  limit: number;
+  provider: InferenceProvider;
+  log: Log;
+}
+
+/** The log of a tool pod's run, its lines named after its profiles. */
+function toolLog(log: Log, tool: ToolPodChoice): Log {
+  const prefix = `[${tool.profiles.join(", ")}] `;
+  return {
+    info: (message) => log.info(`${prefix}${message}`),
+    warning: (message) => log.warning(`${prefix}${message}`),
+    error: (message) => log.error(`${prefix}${message}`),
+  };
+}
+
+/**
+ * Reserves a run of the ledger for each tool pod, after the agent's: each gets the same part of
+ * what remains as the agent did, `share` counting the agent and its tools' pods. One the budgets
+ * refuse is left out, with a warning.
+ */
+async function reserveTools(
+  services: Services,
+  ledger: Ledger,
+  run: string,
+  tools: readonly ToolPodChoice[],
+  budgets: Omit<Parameters<Ledger["reserve"]>[1], "share" | "concurrency">,
+  share: number,
+  lastsMs: number,
+): Promise<ReservedTool[]> {
+  const { runtime } = services;
+  const reserved: ReservedTool[] = [];
+  for (const [index, tool] of tools.entries()) {
+    const id = toolRunId(run, index + 1);
+    const log = toolLog(runtime, tool);
+    ledger.pickTool(id, run, {
+      model: tool.pod.model,
+      provider: tool.pod.provider,
+      profile: tool.pod.profile ?? "",
+      tools: tool.profiles,
+    });
+    // Written before its reservation, so the budgets count it.
+    await ledger.flush(runtime);
+    const left = share - (index + 1);
+    const reservation = await ledger.reserve(
+      id,
+      { ...budgets, share: left > 1 ? left : undefined },
+      lastsMs,
+    );
+    if (reservation.outcome !== "reserved" || reservation.limit === undefined) {
+      const reason = `The budgets leave its pod no part of the run's limit (${reservation.outcome}): the agent goes without its tools there.`;
+      log.warning(reason);
+      ledger.refuse(id, reservation.outcome, reason);
+      continue;
+    }
+    log.info(`Reserved ${usd(reservation.limit)} for the run on its pod in Codeman's ledger.`);
+    reserved.push({
+      index,
+      tool,
+      run: id,
+      limit: reservation.limit,
+      provider: services.toolInference(tool.pod),
+      log,
+    });
+  }
+  return reserved;
+}
+
+/** A tool pod's run that opened. */
+interface OpenedTool {
+  run: ToolRun;
+  opened: OpenedRun;
+  provider: InferenceProvider;
+  log: Log;
+}
+
+/**
+ * Records what each tool pod's open did: the runs that opened, and those that could not, each
+ * with a warning; the agent goes without those tools.
+ */
+function recordTools(
+  ledger: Ledger,
+  reserved: readonly ReservedTool[],
+  outcomes: readonly PromiseSettledResult<OpenedRun>[],
+  runtime: Pick<Services["runtime"], "mask">,
+): OpenedTool[] {
+  const opened: OpenedTool[] = [];
+  for (const [place, tool] of reserved.entries()) {
+    const outcome = outcomes[place];
+    if (outcome?.status === "fulfilled") {
+      const { value } = outcome;
+      ledger.open(tool.run, tool.limit, value.pods);
+      if (!value.baseUrl) {
+        tool.log.warning("Its pod gave no gateway API: the agent goes without its tools there.");
+        continue;
+      }
+      opened.push({
+        run: {
+          index: tool.index,
+          profiles: tool.tool.profiles,
+          kinds: tool.tool.kinds,
+          run: tool.run,
+          handle: value.handle,
+          baseUrl: value.baseUrl,
+        },
+        opened: value,
+        provider: tool.provider,
+        log: tool.log,
+      });
+      runtime.mask(value.credential);
+      continue;
+    }
+    const error: unknown = outcome?.reason;
+    const message = oneLine(error instanceof Error ? error.message : String(error));
+    const pods = error instanceof OpenFailure ? error.pods : undefined;
+    tool.log.warning(`Its pod could not open, so the agent goes without its tools: ${message}`);
+    if (error instanceof ConcurrencyReached) {
+      ledger.refuse(tool.run, "concurrency-reached", message, pods);
+    } else if (error instanceof ProfileUnavailable) {
+      ledger.refuse(tool.run, "profile-unavailable", message, pods);
+    } else ledger.fail(tool.run, message, pods);
+  }
+  return opened;
+}
+
+/** Ends the tools' pods' runs of a run that does not go on, recording what each spent. */
+async function closeToolRuns(
+  ledger: Ledger,
+  tools: readonly OpenedTool[],
+  log: Log,
+): Promise<void> {
+  for (const tool of tools) {
+    try {
+      ledger.close(tool.run.run, await tool.provider.close(tool.run.handle, tool.log), "");
+    } catch (error) {
+      log.warning(
+        `Could not end the run on the pod of ${tool.run.profiles.join(", ")}, which ends with its reservation: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
 }
 
 /**
@@ -265,10 +473,35 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
 export async function closeKey(services: Services): Promise<void> {
   const { runtime, inference } = services;
   const handle = runtime.input("handle") || runtime.input("key-hash", { required: true });
-  const usage = await inference().close(handle, runtime);
+  const choice = parseInferenceChoice(runtime.input("inference"));
+  // The tools' pods' runs end whatever the agent's close does.
+  let usage: RunUsage;
+  try {
+    usage = await inference().close(handle, runtime);
+  } catch (error) {
+    const tools = await closeTools(services, choice);
+    try {
+      const ledger = services.ledger("close-key", choicePool(choice, runtime.repository.owner));
+      for (const { run: tool, usage: one } of tools) {
+        ledger.close(tool.run, one, runtime.input("agent-job-result"));
+      }
+      await ledger.flush(runtime);
+    } catch (ledgerError) {
+      runtime.warning(
+        `Could not record the tools' pods' runs in Codeman's ledger: ${ledgerError instanceof Error ? ledgerError.message : ledgerError}`,
+      );
+    }
+    throw error;
+  }
+  const tools = await closeTools(services, choice);
+  const toolsCost = tools.reduce((sum, { usage: one }) => sum + one.cost, 0);
 
-  runtime.output("run-cost", usage.cost.toFixed(4));
-  runtime.info(`This run spent ${usd(usage.cost)}.`);
+  runtime.output("run-cost", (usage.cost + toolsCost).toFixed(4));
+  runtime.info(
+    tools.length > 0
+      ? `This run spent ${usd(usage.cost + toolsCost)}: ${usd(usage.cost)} on its agent's model, and ${usd(toolsCost)} on its tools' pods.`
+      : `This run spent ${usd(usage.cost)}.`,
+  );
   if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
     runtime.output("input-tokens", String(usage.inputTokens));
     runtime.output("output-tokens", String(usage.outputTokens));
@@ -298,12 +531,18 @@ export async function closeKey(services: Services): Promise<void> {
   if (usage.pod) runtime.output("pod", usage.pod);
   if (usage.podShared) runtime.output("pod-shared", "true");
   if (usage.keptPod) runtime.output("kept-pod", usage.keptPod);
+  const kept = Object.fromEntries(
+    tools.flatMap(({ run: tool, usage: one }) => (one.keptPod ? [[tool.run, one.keptPod]] : [])),
+  );
+  if (Object.keys(kept).length > 0) runtime.output("kept-tool-pods", JSON.stringify(kept));
 
   // Last: the run's access is ended and its usage reported whatever the ledger does.
-  const choice = parseInferenceChoice(runtime.input("inference"));
   const ledger = services.ledger("close-key", choicePool(choice, runtime.repository.owner));
   const run = ledgerRun(runtime);
   ledger.close(run, usage, runtime.input("agent-job-result"));
+  for (const { run: tool, usage: one } of tools) {
+    ledger.close(tool.run, one, runtime.input("agent-job-result"));
+  }
   await ledger.flush(runtime);
   const before = await ledger.taskRuns(run, runtime);
   // An OpenRouter run's close read the task's keys already.
@@ -311,11 +550,46 @@ export async function closeKey(services: Services): Promise<void> {
     accountOf(choice.provider) === "openrouter"
       ? usage.taskCosts
       : await openRouterCosts(services, before);
-  const runs = await ledger.refresh(before, { costs, pods: usage.podCosts }, runtime);
+  const priced = [usage, ...tools.map(({ usage: one }) => one)].flatMap((one) =>
+    one.podCosts ? [one.podCosts] : [],
+  );
+  const podCosts: Record<string, number> | undefined =
+    priced.length > 0 ? Object.assign({}, ...priced) : undefined;
+  const runs = await ledger.refresh(before, { costs, pods: podCosts }, runtime);
   const total = taskTotal(runs);
   runtime.output("task-total", total.toFixed(4));
   runtime.output("task-costs", JSON.stringify(costsByWorkflowRun(runs)));
   runtime.info(`The task has spent ${usd(total)} in all.`);
+}
+
+/** A tool pod's run that `close-key` ended, and what it used. */
+interface ClosedTool {
+  run: ToolRun;
+  usage: RunUsage;
+}
+
+/**
+ * Ends each tool pod's run that `open-key` opened (`tool-runs`), keeping or leaving its pod as an
+ * agent's run does. One that cannot be ended is left to its reservation, with a warning.
+ */
+async function closeTools(services: Services, choice: InferenceChoice): Promise<ClosedTool[]> {
+  const { runtime } = services;
+  const closed: ClosedTool[] = [];
+  for (const run of parseToolRuns(runtime.input("tool-runs"))) {
+    const tool = choice.tools?.[run.index];
+    const log = tool ? toolLog(runtime, tool) : runtime;
+    try {
+      if (!tool) throw new Error(`The inference input has no tool pod ${run.index}.`);
+      const usage = await services.toolInference(tool.pod).close(run.handle, log);
+      log.info(`Its pod's run spent ${usd(usage.cost)}.`);
+      closed.push({ run, usage });
+    } catch (error) {
+      log.warning(
+        `Could not end the run on its pod, which counts its limit until its reservation expires: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
+  return closed;
 }
 
 /** `close-key`'s `pod-time` output: a pod run's parts in USD and its requests' times in ms. */
@@ -439,10 +713,20 @@ export async function release(services: Services): Promise<void> {
   if (failure !== undefined) throw failure;
 }
 
-/** Releases the kept pod; true when it handed the pod over to the pool's ready tasks. */
+/**
+ * Releases the kept pod, and the kept pods of the run's tools; true when it handed one over to
+ * the pool's ready tasks.
+ */
 export async function releaseKeptPod(services: Services): Promise<boolean> {
   const { runtime } = services;
   const choice = parseInferenceChoice(runtime.input("inference"));
+  const tools = await releaseToolPods(services, choice);
+  return (await releaseAgentPod(services, choice)) || tools;
+}
+
+/** Releases the agent's kept pod; true when it handed the pod over to the pool's ready tasks. */
+async function releaseAgentPod(services: Services, choice: InferenceChoice): Promise<boolean> {
+  const { runtime } = services;
   if (!onPod(choice)) {
     runtime.info("No pod to release: the run had none.");
     return false;
@@ -455,14 +739,27 @@ export async function releaseKeptPod(services: Services): Promise<boolean> {
     runtime.info("No pod to release: the task goes on to another run, which the pod is kept for.");
     return false;
   }
+  const handle = runtime.input("handle", { required: true });
+  return releaseOne(services, choice, handle, () => ledgerRun(runtime), runtime);
+}
+
+/** Releases a kept pod of a choice, on its run's handle; true when it handed the pod over. */
+async function releaseOne(
+  services: Services,
+  choice: PodChoice & InferenceChoice,
+  handle: string,
+  /** Its run in the ledger, read once the pod is released. */
+  run: () => string,
+  log: Log,
+): Promise<boolean> {
+  const { runtime } = services;
   const account = gpuAccount(runtime, accountOf(choice.provider));
   const gpu = gpuProvider(accountOf(choice.provider), account);
   if (!gpu.pods) throw new Error(`${gpu.name} has no pods.`);
-  const handle = runtime.input("handle", { required: true });
   const pool = choicePool(choice, runtime.repository.owner);
   const store = services.store();
   const registry = new PodRegistry(store, pool.id);
-  const released = await releasePod(gpu.pods, registry, handle, runtime, {
+  const released = await releasePod(gpu.pods, registry, handle, log, {
     provider: gpu.name,
     gateway: { accountKey: account.key },
     takers: (pod) =>
@@ -473,9 +770,36 @@ export async function releaseKeptPod(services: Services): Promise<boolean> {
       }),
   });
   const ledger = services.ledger("release-pod", pool);
-  ledger.release(ledgerRun(runtime), released.pods);
+  ledger.release(run(), released.pods);
   await ledger.flush(runtime);
   return released.handedOver !== undefined;
+}
+
+/**
+ * Releases the tools' pods that `close-key` kept (`kept-tool-pods`), as the agent's: unless the
+ * task goes on to another run, which they are kept for. A pod that cannot be released terminates
+ * itself once idle; a warning says so. True when one was handed over.
+ */
+async function releaseToolPods(services: Services, choice: InferenceChoice): Promise<boolean> {
+  const { runtime } = services;
+  const text = runtime.input("kept-tool-pods");
+  if (text === "" || runtime.input("continues") === "true") return false;
+  const kept = JSON.parse(text) as Record<string, string>;
+  let handed = false;
+  for (const run of parseToolRuns(runtime.input("tool-runs"))) {
+    if (!kept[run.run]) continue;
+    const tool = choice.tools?.[run.index];
+    const log = tool ? toolLog(runtime, tool) : runtime;
+    try {
+      if (!tool) throw new Error(`The inference input has no tool pod ${run.index}.`);
+      handed = (await releaseOne(services, tool.pod, run.handle, () => run.run, log)) || handed;
+    } catch (error) {
+      log.warning(
+        `Could not release its pod, which terminates itself once idle: ${error instanceof Error ? error.message : error}`,
+      );
+    }
+  }
+  return handed;
 }
 
 /**

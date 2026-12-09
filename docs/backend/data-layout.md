@@ -63,6 +63,7 @@ releaseChecks/{key}                          release checks that passed
 | Phase | Fields |
 | --- | --- |
 | Picked, by `select` | `repository` (`owner/name`), `task`, `workflowRun`, `attempt`, `month` (`2026-10`), `status: picked`, `pickedAt`, `stage`, `model`, `provider` (`openrouter`, `runpod-pod`, `runpod-serverless` or `salad-pod`), `profile`; `batch`, the [batch](../glossary.md#batch) of a pod's run; `key`, its batch key, whose open runs a [concurrency](../settings/profiles.md#concurrency) caps |
+| Picked for a [tool's pod](../budget/budget.md#tools-pods), by `open-key` | As `select`'s, with `stage` empty, and `agentRun`, the agent's run, and `tools`, the tool profiles the pod serves |
 | Reserved, by `open-key` | `status: open`, `reservedAt`, `expiresAt`, `limit`; `carried`, on the task's first run in the ledger |
 | Opened | `openedAt` |
 | Refused | `status: refused`, `refusedAt`, `refusal` (the `open-key` status), `reason` |
@@ -207,6 +208,7 @@ The `resolution` of a pod's document records, for audits, what its [bootstrap](.
 ## IDs
 
 - A run's ID is `{workflow run}-{attempt}-{task}`: the [workflow run](../glossary.md#workflow-run), the attempt in which `select` picked the task, and the task.
+- A [team's](../tasks/teams.md) agent after the first has its stage before the task: `{workflow run}-{attempt}-{stage}-{task}`. A [tool's pod's](../budget/budget.md#tools-pods) run has `tool.<n>` there, after the agent's: `123-1-tool.1-7`.
 - Workflow runs' IDs grow with time, so runs sort in the order they started.
 - `select` gives the ID to the task's jobs, in its `ledger-run` output.
 - A re-run of failed jobs keeps the attempt that picked the task, and so writes the same run. A re-run of the whole workflow picks again, as a new run.

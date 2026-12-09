@@ -254,7 +254,7 @@ A profile's role comes from its model's kind:
 
 - **A group's profiles share its first profile's provider**, and on a pod its `gpu`, `hosts`, `priority`, `pod-reuse` and `fit-margin`: a profile of the group takes them when it does not set them, and another value stops the run with an error.
 - **Model, engine and conditions** may differ within a group, but a pod has one language model, its primary engine's: a group's profiles that serve the agent on a pod name the same `model` and `engine`.
-- **A generator on a pod outside any group** gets a pod of its own.
+- **A generator on a pod outside any group** gets a [pod of its own](../inference/pods.md#a-tools-pod), which `open-key` opens beside the agent's instance, wherever the agent runs.
 
 ```yaml
 profiles:

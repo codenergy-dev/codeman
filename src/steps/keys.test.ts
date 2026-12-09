@@ -15,7 +15,9 @@ import { FakePlatform, fakeServices } from "../testing/fake-platform.ts";
 import { FakeOsv, fakeReleases, TEST_ENGINES } from "../testing/fake-releases.ts";
 import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { seedRuns } from "../testing/ledger-runs.ts";
+import { parseToolRuns, toolPodAccess } from "../tools/runs.ts";
 import { closeKey, openKey, release } from "./keys.ts";
+import { teamCloseKey, teamOpenKey } from "./team.ts";
 
 const secret = "s".repeat(32);
 const HOUR = 3_600_000;
@@ -40,6 +42,8 @@ async function open(
     accounts?: FakeAccounts;
     inputs?: Record<string, string>;
     repository?: { owner: string; name: string };
+    /** The provider of the tools' pods. */
+    tools?: FakeInference;
   } = {},
 ) {
   const inference = options.inference ?? new FakeInference();
@@ -55,6 +59,9 @@ async function open(
     inference,
     options.accounts,
     store,
+    undefined,
+    undefined,
+    options.tools,
   );
   await openKey(services);
   return { runtime, inference };
@@ -73,7 +80,12 @@ const POD_CHOICE = JSON.stringify({
 
 async function close(
   store: MemoryStore,
-  options: { inference: FakeInference; accounts?: FakeAccounts; inputs?: Record<string, string> },
+  options: {
+    inference: FakeInference;
+    accounts?: FakeAccounts;
+    inputs?: Record<string, string>;
+    tools?: FakeInference;
+  },
 ) {
   const runtime = new FakeRuntime({
     inputs: options.inputs ?? { handle: "h", "ledger-run": "300-1-7", inference: POD_CHOICE },
@@ -86,6 +98,9 @@ async function close(
       options.inference,
       options.accounts,
       store,
+      undefined,
+      undefined,
+      options.tools,
     ),
   );
   return runtime;
@@ -908,4 +923,343 @@ test("a pod run's close gives its processing, idle and start costs and its reque
     /US\$ 0\.2000 on its requests' processing.*processed for 1000 s and waited 65 s/,
   );
   assert.equal((await run(store, "300-1-7"))?.processingCost, 0.2);
+});
+
+/** A tool profile's pod of generators only, as `inference` carries it beside the agent's. */
+const TOOL_POD = {
+  provider: "runpod-pod",
+  engine: "ollama",
+  model: "black-forest-labs/FLUX.2-klein-4B",
+  pods: [],
+  accounts: ["runpod"],
+  recorded: { spent: 0 },
+  gpu: "GPU A",
+  profile: "painter",
+  generatorsOnly: true,
+  generators: [{ kind: "image", model: "black-forest-labs/FLUX.2-klein-4B" }],
+  concurrency: { key: "0123456789abcdef", instances: 1, tasks: 1 },
+};
+
+/** An agent on OpenRouter whose image tool runs on a pod of its own; `need` for a media stage. */
+function toolChoice(need = false): string {
+  return JSON.stringify({
+    provider: "openrouter",
+    accounts: ["openrouter"],
+    recorded: { spent: 0 },
+    tools: [{ profiles: ["painter"], kinds: ["image"], pod: TOOL_POD }],
+    ...(need ? { toolsNeed: ["image"] } : {}),
+  });
+}
+
+test("open-key opens a run on a tool's own pod too, with half the limit, its token encrypted", async () => {
+  const store = new MemoryStore();
+  await seedRuns(store, { "300-1-7": {} });
+  const tools = new FakeInference({ prefix: "tool-" });
+  const { runtime, inference } = await open(store, {
+    inputs: openInputs({ inference: toolChoice() }),
+    tools,
+  });
+  // The task's US$ 2 split evenly: the agent's run, then its tool's pod's.
+  const request = { task: "7", runId: "300", reservationMs: 120 * 60_000, siblings: true };
+  assert.deepEqual(inference.opened, [{ ...request, limit: 1 }]);
+  assert.deepEqual(tools.opened, [{ ...request, limit: 1 }]);
+  assert.equal(runtime.outputs["key-limit"], "1.00");
+  const toolRuns = runtime.outputs["tool-runs"] ?? "";
+  assert.deepEqual(parseToolRuns(toolRuns), [
+    {
+      index: 0,
+      profiles: ["painter"],
+      kinds: ["image"],
+      run: "300-1-tool.1-7",
+      handle: "tool-handle-300",
+      baseUrl: "https://tool-pod.example/v1",
+    },
+  ]);
+  assert.doesNotMatch(toolRuns, /credential/, "the tokens travel apart, encrypted");
+  const encrypted = runtime.outputs["encrypted-tool-keys"] ?? "";
+  assert.equal(decrypt(encrypted, secret), '["tool-credential-300"]');
+  assert.deepEqual(runtime.masked, ["tool-credential-300", "credential-300"]);
+  const tool = await run(store, "300-1-tool.1-7");
+  assert.deepEqual(
+    [tool?.status, tool?.limit, tool?.agentRun, tool?.tools, tool?.task, tool?.provider],
+    ["open", 1, "300-1-7", ["painter"], 7, "runpod-pod"],
+  );
+  assert.equal((await run(store, "300-1-7"))?.limit, 1);
+  // The agent job reaches the pod with its token, masked in its log.
+  const masked: string[] = [];
+  assert.deepEqual(
+    toolPodAccess(toolRuns, encrypted, secret, (one) => masked.push(one)),
+    [
+      {
+        profiles: ["painter"],
+        baseUrl: "https://tool-pod.example/v1",
+        token: "tool-credential-300",
+      },
+    ],
+  );
+  assert.deepEqual(masked, ["tool-credential-300"]);
+});
+
+test("a tool's pod that cannot open: the agent goes without it, unless its stage needs it", async () => {
+  const store = new MemoryStore();
+  await seedRuns(store, { "300-1-7": {}, "301-1-7": {} });
+  const tools = new FakeInference({ prefix: "tool-" });
+  tools.failure = new Error("Runpod POST /pods failed with 500.");
+  const { runtime } = await open(store, { inputs: openInputs({ inference: toolChoice() }), tools });
+  assert.equal(runtime.outputs.status, "opened");
+  assert.equal(runtime.outputs["tool-runs"], undefined);
+  assert.match(
+    runtime.logged("warning").join("\n"),
+    /\[painter\] Its pod could not open, so the agent goes without its tools: .*failed with 500/,
+  );
+  const failed = await run(store, "300-1-tool.1-7");
+  assert.deepEqual([failed?.status, failed?.cost], ["failed", 0]);
+
+  // A media stage's agent would have nothing to work with: its run ends before it starts.
+  const inference = new FakeInference();
+  await assert.rejects(
+    open(store, {
+      inference,
+      inputs: openInputs({ inference: toolChoice(true), "ledger-run": "301-1-7" }),
+      tools,
+    }),
+    /tool of kind `image`, whose pod could not open/,
+  );
+  assert.deepEqual(inference.closed, ["handle-300"], "the agent's run ended");
+  assert.equal((await run(store, "301-1-7"))?.status, "closed");
+  assert.equal((await run(store, "301-1-tool.1-7"))?.status, "failed");
+});
+
+test("an agent's instance that cannot open ends its tool's pod's run", async () => {
+  const store = new MemoryStore();
+  await seedRuns(store, { "300-1-7": {} });
+  const inference = new FakeInference();
+  inference.failure = new Error("OpenRouter refused the key.");
+  const tools = new FakeInference({ prefix: "tool-" });
+  await assert.rejects(
+    open(store, { inference, inputs: openInputs({ inference: toolChoice() }), tools }),
+    /refused the key/,
+  );
+  assert.deepEqual(tools.closed, ["tool-handle-300"]);
+  assert.equal((await run(store, "300-1-tool.1-7"))?.status, "closed");
+  assert.equal((await run(store, "300-1-7"))?.status, "failed");
+});
+
+test("close-key ends the tool's pod's run too: the run's cost sums both, its kept pod is told", async () => {
+  const store = new MemoryStore();
+  const open1 = { status: "open", limit: 1, reservedAt: new Date(), task: 7 };
+  await seedRuns(store, { "300-1-7": open1, "300-1-tool.1-7": open1 });
+  const inference = new FakeInference({ usage: { cost: 0.1 } });
+  const tools = new FakeInference({ prefix: "tool-", usage: { cost: 0.25, keptPod: "pod-9" } });
+  const toolRuns = JSON.stringify([
+    {
+      index: 0,
+      profiles: ["painter"],
+      kinds: ["image"],
+      run: "300-1-tool.1-7",
+      handle: "tool-handle-300",
+      baseUrl: "https://tool-pod.example/v1",
+    },
+  ]);
+  const runtime = await close(store, {
+    inference,
+    tools,
+    inputs: {
+      handle: "h",
+      "ledger-run": "300-1-7",
+      inference: toolChoice(),
+      "tool-runs": toolRuns,
+    },
+  });
+  assert.deepEqual(tools.closed, ["tool-handle-300"]);
+  assert.equal(runtime.outputs["run-cost"], "0.3500");
+  assert.equal(runtime.outputs["kept-tool-pods"], '{"300-1-tool.1-7":"pod-9"}');
+  assert.equal(runtime.outputs["kept-pod"], undefined, "the agent's run kept none");
+  assert.deepEqual(
+    [(await run(store, "300-1-tool.1-7"))?.status, (await run(store, "300-1-tool.1-7"))?.cost],
+    ["closed", 0.25],
+  );
+  assert.equal(runtime.outputs["task-total"], "0.3500");
+
+  // When the agent's close fails, the tool's pod's run still ends.
+  const failing = new FakeInference();
+  failing.close = async () => {
+    throw new Error("The gateway did not answer.");
+  };
+  const again = new FakeInference({ prefix: "tool-", usage: { cost: 0.05 } });
+  await assert.rejects(
+    close(store, {
+      inference: failing,
+      tools: again,
+      inputs: {
+        handle: "h",
+        "ledger-run": "300-1-7",
+        inference: toolChoice(),
+        "tool-runs": toolRuns,
+      },
+    }),
+    /did not answer/,
+  );
+  assert.deepEqual(again.closed, ["tool-handle-300"]);
+});
+
+test("release-pod releases the tool's kept pod: handed over to a ready task of its key", async () => {
+  const store = new MemoryStore();
+  const now = Date.now();
+  const painter = {
+    tasks: 1,
+    profile: "painter",
+    place: 0,
+    key: "0123456789abcdef",
+    pod: true,
+    concurrency: { instances: 1, tasks: 1 },
+  };
+  await exchange(store, {
+    pool: { id: "acme", members: ["acme"] },
+    repository: "acme/app",
+    run: { id: "299", attempt: 1 },
+    now: new Date(now - 60_000),
+    own: [{ number: 8, stage: "plan", offers: [painter] }],
+    places: 4,
+    seats: () => 0,
+  });
+  await store.write([
+    {
+      op: "set",
+      path: "pools/acme/pods/n1",
+      fields: {
+        status: "serving",
+        live: true,
+        pod: "pod-9",
+        key: "0123456789abcdef",
+        capacity: 1,
+        createdAt: new Date(now - 600_000),
+        leases: [
+          { holder: "acme/app#7", run: "300", kind: "keep", until: new Date(now + 600_000) },
+        ],
+        seats: ["acme/app#7"],
+      },
+    },
+  ]);
+  const handle = JSON.stringify({
+    mode: "pod",
+    podId: "pod-9",
+    nonce: "n1",
+    url: "http://127.0.0.1:9",
+    start: now - 600_000,
+    pricePerSecond: 0.0002,
+    reuse: "task",
+    holder: "acme/app#7",
+  });
+  const toolRuns = JSON.stringify([
+    {
+      index: 0,
+      profiles: ["painter"],
+      kinds: ["image"],
+      run: "300-1-tool.1-7",
+      handle,
+      baseUrl: "http://127.0.0.1:9/v1",
+    },
+  ]);
+  const released = (inputs: Record<string, string>) => {
+    const runtime = new FakeRuntime({
+      inputs: {
+        task: "7",
+        inference: toolChoice(),
+        "tool-runs": toolRuns,
+        "kept-tool-pods": '{"300-1-tool.1-7":"pod-9"}',
+        "gpu-key": "rk",
+        "ledger-run": "300-1-7",
+        ...inputs,
+      },
+      runId: "300",
+      repository: { owner: "acme", name: "app" },
+    });
+    const platform = new FakePlatform({}, { owner: "acme", name: "app" });
+    return {
+      runtime,
+      done: release(fakeServices(platform, runtime, undefined, undefined, undefined, store)),
+    };
+  };
+  // The task goes on to another run: its tool's pod is kept for it.
+  const goes = released({ continues: "true" });
+  await goes.done;
+  assert.equal(goes.runtime.outputs["handed-over"], "false");
+  assert.equal((await store.get("pools/acme/pods/n1"))?.fields.seats?.toString(), "acme/app#7");
+
+  const ends = released({});
+  await ends.done;
+  assert.equal(ends.runtime.outputs["handed-over"], "true");
+  const logged = ends.runtime.logged("info");
+  assert.ok(logged.includes("No pod to release: the run had none."), "the agent had none");
+  assert.ok(
+    logged.some((line) => line.startsWith("[painter] Handed pod pod-9 to acme/app#8")),
+    logged.join("\n"),
+  );
+  const pod = await store.get("pools/acme/pods/n1");
+  assert.deepEqual(
+    ((pod?.fields.leases ?? []) as { holder: string; kind: string }[]).map((lease) => [
+      lease.holder,
+      lease.kind,
+    ]),
+    [["pool", "keep"]],
+  );
+});
+
+test("a team's agent opens its tool's pod in its part of the budget, and closes it", async () => {
+  const store = new MemoryStore();
+  await seedRuns(store, { "300-1-build-7": { task: 7 }, "300-1-code-7": { task: 7 } });
+  const inference = new FakeInference({ usage: { cost: 0.1 } });
+  const tools = new FakeInference({ prefix: "tool-", usage: { cost: 0.2 } });
+  const services = (runtime: FakeRuntime) =>
+    fakeServices(
+      new FakePlatform(),
+      runtime,
+      undefined,
+      inference,
+      undefined,
+      store,
+      undefined,
+      undefined,
+      tools,
+    );
+  const agents = JSON.stringify([
+    { stage: "build", inference: "", "ledger-run": "300-1-build-7" },
+    { stage: "code", inference: toolChoice(), "ledger-run": "300-1-code-7" },
+  ]);
+  const opened = new FakeRuntime({
+    inputs: openInputs({ agents, "task-budget": "4" }),
+    runId: "300",
+  });
+  await teamOpenKey(services(opened));
+  // Half of US$ 4 for the merge agent; the member's half split with its tool's pod.
+  assert.deepEqual(
+    inference.opened.map((one) => [one.agent, one.limit, one.siblings]),
+    [
+      ["build", 2, undefined],
+      ["code", 1, true],
+    ],
+  );
+  assert.deepEqual(
+    tools.opened.map((one) => [one.agent, one.limit]),
+    [["code", 1]],
+  );
+  assert.equal(opened.outputs["key-limit"], "3.00");
+  const keys = JSON.parse(opened.outputs.keys ?? "{}") as Record<string, Record<string, string>>;
+  assert.equal(keys.build?.["tool-runs"], undefined);
+  assert.equal(parseToolRuns(keys.code?.["tool-runs"] ?? "")[0]?.run, "300-1-code-tool.1-7");
+  assert.equal(
+    decrypt(keys.code?.["encrypted-tool-keys"] ?? "", secret),
+    '["tool-credential-300"]',
+  );
+  assert.equal((await run(store, "300-1-code-tool.1-7"))?.agentRun, "300-1-code-7");
+
+  const closed = new FakeRuntime({
+    inputs: { task: "7", agents, keys: opened.outputs.keys ?? "", "agent-job-result": "success" },
+    runId: "300",
+  });
+  await teamCloseKey(services(closed));
+  assert.deepEqual(tools.closed, ["tool-handle-300"]);
+  assert.equal(closed.outputs["run-cost"], "0.4000");
+  assert.equal((await run(store, "300-1-code-tool.1-7"))?.status, "closed");
 });

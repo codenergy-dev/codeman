@@ -39,15 +39,16 @@ A media node is not routed: it runs on every task that reaches it. Give it a [`w
 
 ## When its agent does not run
 
-A media stage's agent has no other way to make its files. Its agent job fails before the agent starts, with an error that says why, when:
+A media stage's agent has no other way to make its files. Its run ends before the agent starts, with an error that says why, when:
 
 | Cause | Error |
 | --- | --- |
 | No generator profile of the stage's kinds serves the stage | `` The image stage makes its files with a generator's tool, and no generator profile of kind `image` serves it: … `` |
-| Its profile is outside the agent's group, on an instance of its own | `… runs on an instance of its own, which Codeman does not open in a run yet: put it in the agent's group.` |
+| Its profile is on a [pod of its own](../inference/pods.md#a-tools-pod), which could not open: `open-key` fails, after ending the runs it opened | `` The stage makes its files with a tool of kind `image`, whose pod could not open: see the warnings above. The agent does not run. `` |
+| The agent job got no run on that pod, such as from an older workflow file | `` … runs on a pod of its own, which open-key did not open for this run: see its log. The agent did not run. `` |
 | The tools' server could not start, or no backend offers the tool, such as an OpenRouter model whose outputs are on no allowed format | `` … no tool of kind `image` could start: see the warnings above. The agent did not run. `` |
 
-The first two are checked before the harness is installed, the third once the tools' server starts. The issue then says that the agent produced no result; the job's log has the error. Any other stage goes on without the tool, with a warning in its log.
+`open-key` checks the second; the agent job checks the first and third before the harness is installed, the last once the tools' server starts. The issue then says that the run failed or that the agent produced no result; the failed job's log has the error. Any other stage goes on without the tool, with a warning in its log.
 
 ## How the issue shows its files
 

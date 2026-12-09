@@ -35,6 +35,7 @@ The tools are a local MCP server of Codeman's, outside every jail, as [a team's 
 | Where the generator runs | What the tool calls |
 | --- | --- |
 | The agent's [group's pod](../inference/pods.md#a-groups-pod) | The gateway's [generator routes](../inference/self-hosted.md#generator-routes), under the run's token: it submits a job, polls it, downloads its output and deletes it |
+| A [pod of its own](../inference/pods.md#a-tools-pod), outside the agent's instance | That pod's generator routes, the same way, under that pod's run's token, which `open-key` opens beside the agent's |
 | OpenRouter, in the agent's [group](../settings/profiles.md#groups) | OpenRouter's image jobs, Videos API and speech jobs, with the run's [task key](../glossary.md#task-key): it reads the model's catalog entry when the agent starts, submits once, polls every 10 to 30 seconds, and downloads the result |
 
 > [!IMPORTANT]
@@ -49,7 +50,4 @@ On OpenRouter ([plan for generators](../plans/2026-12-08-generate-images-video-a
 - **Formats:** WebP, MP3 or the path's choice where the model takes it, else what it returns among PNG, JPEG, WebP, MP4, MP3 and WAV. A model that returns none of them, such as SVG or raw PCM only, serves no tool.
 - **No music or 3D:** OpenRouter has no API for them ([decision 13](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)).
 
-> [!NOTE]
-> A generator on a pod of its own, outside the agent's group, needs a second instance in the run, which Codeman does not open yet: the agent goes without that tool, and the job's log says so. Put the generator in the agent's [group](../settings/profiles.md#groups).
-
-A stage goes on without a tool that could not start, with a warning in its log. A [media stage](media-stages.md#when-its-agent-does-not-run) does not: without a tool of its kind, its agent job fails before the agent starts.
+A stage goes on without a tool that could not start, or whose pod could not open, with a warning in its log. A [media stage](media-stages.md#when-its-agent-does-not-run) does not: without a tool of its kind, its run ends before the agent starts.

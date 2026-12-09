@@ -27,6 +27,7 @@ import {
   QWEN25_05B_WEIGHTS,
 } from "../testing/gguf.ts";
 import { seedRuns } from "../testing/ledger-runs.ts";
+import { generatorsAlone } from "./generators.ts";
 import { FitRefused, type PodSpec } from "./gpu.ts";
 import type { ModelHub } from "./huggingface.ts";
 import { ENGINE_RELEASES, IMAGES_BEFORE_SALAD } from "./images.ts";
@@ -298,6 +299,24 @@ test("a model change ends the task's keep lease on its pod, which no other task 
       ["pod1", "terminated", "the task that kept it runs on other settings now"],
       ["pod2", "created", undefined],
     ],
+  );
+});
+
+test("a run that opens its tools' pods too keeps the task's keep leases on other settings", async () => {
+  const { gpu, store, make, open } = setup();
+  const first = await open("7", "300");
+  await first.provider.close(first.opened.handle, new FakeRuntime());
+  // Its tool's pod, on other settings, opens beside the agent's, which may be the kept one.
+  const tool = make({ model: "llama3.2" });
+  await tool.open({ task: "7", runId: "301", ...RUN, siblings: true }, new FakeRuntime());
+  assert.deepEqual(gpu.terminated, []);
+  const kept = (await store.query("pools/o/pods")).find(({ fields }) => fields.pod === "pod1");
+  assert.deepEqual(
+    ((kept?.fields.leases ?? []) as { holder: string; kind: string }[]).map(({ holder, kind }) => [
+      holder,
+      kind,
+    ]),
+    [["o/r#7", "keep"]],
   );
 });
 
@@ -2734,6 +2753,87 @@ test("a group's pod records its manifest; its services swap, and it takes one ta
   small.gpu.memories["GPU-A"] = 24;
   await assert.rejects(small.open("7", "300", more), /needs 30\.00 GiB of GPU memory at its peak/);
   assert.equal(small.gpu.created.length, 0);
+});
+
+test("a tool's pod of generators only starts no engine, takes its profile's tasks, and has a hash of its own", async () => {
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const mesh = { kind: "3d" as const, model: "stabilityai/TripoSR" };
+  const more = {
+    model: image.model,
+    parallel: 3,
+    generators: [image],
+    generatorsOnly: true as const,
+  };
+  const shared = { ...settings, image: SHARED_IMAGE };
+  assert.notEqual(
+    podSettingsKey({ ...shared, ...more }, "o/r#7"),
+    podSettingsKey({ ...shared, ...more, generatorsOnly: undefined }, "o/r#7"),
+    "never a group's pod with a language model",
+  );
+  const pods = setup({ real: true, image: SHARED_IMAGE });
+  const { runtime, opened } = await pods.open("7", "300", more);
+  const env = pods.gpu.created[0]?.env ?? {};
+  assert.equal(env.CODEMAN_ENGINE, "none", "the gateway starts no engine");
+  assert.equal(env.CODEMAN_MODEL, image.model);
+  for (const name of ["CODEMAN_OLLAMA", "CODEMAN_VLLM", "CODEMAN_FIT", "CODEMAN_GPU_MEMORY_GB"]) {
+    assert.equal(env[name], undefined, name);
+  }
+  assert.equal(env.CODEMAN_GENERATORS_SWAP, "0");
+  assert.deepEqual(JSON.parse(env.CODEMAN_GENERATORS ?? "{}").models, [image.model]);
+  const [pod] = await pods.store.query("pools/o/pods");
+  assert.deepEqual(
+    [pod?.fields.capacity, pod?.fields.manifest],
+    [3, { generators: [image], swaps: false }],
+  );
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes("The pod serves generators only, together, since it serves one generator."),
+  );
+  assert.ok(
+    runtime.logged("info").some((line) => line.includes(`its generators (image=${image.model})`)),
+  );
+  assert.match(opened.baseUrl ?? "", /\/v1$/);
+  // Its profile's tasks share it, as an agent's pod.
+  await pods.open("8", "300", more);
+  assert.equal(pods.gpu.created.length, 1);
+
+  // Two generators whose peaks are not measured take turns, and keep the profile's tasks.
+  const turns = setup({ real: true, image: SHARED_IMAGE });
+  const both = await turns.open("7", "300", { ...more, generators: [image, mesh] });
+  assert.equal(turns.gpu.created[0]?.env.CODEMAN_GENERATORS_SWAP, "1");
+  const [taking] = await turns.store.query("pools/o/pods");
+  assert.equal(taking?.fields.capacity, 3);
+  assert.ok(
+    both.runtime
+      .logged("info")
+      .some((line) => line.startsWith("The pod serves generators only, which take turns")),
+  );
+});
+
+test("generators alone: one keeps its server, several take turns unless they fit together", () => {
+  const image = { kind: "image" as const, model: "a/image" };
+  const mesh = { kind: "3d" as const, model: "a/mesh" };
+  const gib = 2 ** 30;
+  const swaps = (facts: Parameters<typeof generatorsAlone>[0]) => {
+    const fit = generatorsAlone(facts);
+    return "swaps" in fit ? fit.swaps : undefined;
+  };
+  assert.deepEqual(generatorsAlone({ generators: [image], peaks: {} }), {
+    swaps: false,
+    why: "it serves one generator",
+  });
+  assert.equal(swaps({ generators: [image, mesh], peaks: {} }), true);
+  const peaks = { [image.model]: 10 * gib, [mesh.model]: 6 * gib };
+  assert.equal(swaps({ generators: [image, mesh], peaks, gpuMemory: 24 * gib }), false);
+  assert.equal(swaps({ generators: [image, mesh], peaks, gpuMemory: 12 * gib }), true);
+  assert.match(
+    String(
+      (generatorsAlone({ generators: [image], peaks, gpuMemory: 8 * gib }) as { refused?: string })
+        .refused,
+    ),
+    /a\/image needs 10\.00 GiB of GPU memory at its peak, more than the GPU's 8\.00 GiB, even alone/,
+  );
 });
 
 test("a group's pod gets disk for its generators' files and each family's wheels", () => {

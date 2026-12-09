@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-09T15:52:28-03:00
+updated_at: 2026-12-09T16:26:25-03:00
 commit: ef8a9e6
 ---
 
@@ -39,6 +39,7 @@ On 2026-11-25 and 2026-12-08:
 9. **Decisions 1 to 15 below:** each recommendation accepted, on 2026-12-08.
 10. **Decisions 16 to 18,** from step 2's audit: answered the same day, with TripoSR for 3D.
 11. **Decision 18, revised on 2026-12-09:** VoxCPM2 for speech, after step 8's test of Qwen3-TTS failed.
+12. **A generator's pod of its own, on 2026-12-09:** `open-key` opens it, as step 10's note asked (decision 4).
 
 ### What the code has today
 
@@ -139,6 +140,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 
    - A generator profile on a pod outside any group is a pod of its own. Decision 12 covers OpenRouter.
    - **Answer (2026-12-08):** this shape, with OpenRouter and without Serverless.
+   - **Answer (2026-12-09), on a tool outside the agent's instance:** `open-key` also opens a run on the generator's own pod, its group's or its own, found or created like any pod, with that pod's settings hash, manifest and generators. It passes that run's token to the agent job encrypted, as the agent's own credential (`CODEMAN_KEY_ENCRYPTION_SECRET`). `close-key` ends that run, and `release-pod` releases that pod. So an agent on OpenRouter, or on another pod, may use a generator on a pod (step 10b).
    - **Example:**
 
      ```yaml
@@ -367,7 +369,13 @@ The steps run through to the end without stopping between them, as the maintaine
     - **Files:** a path is checked with `apply`'s rules for the stage before the job and with its size after; the format is read from the bytes, and a path naming another gets the file's extension. Codeman writes with `dd` as the agent **in a jail of its own** (`writeAsAgentInJail`), not `writeAsAgent`, whose `tee` runs outside the jail and would follow a link the agent planted to a world-writable program. Sources are read with `copyLiveAgentFile`.
     - **Caps:** the generator server's ranges; 4 calls at once; a wait of 20 minutes, 30 for music and 60 for video, after which the job is deleted.
     - **A tool that cannot start** (its server, or its backend) is left out with a warning, and the stage goes on: only for stages whose tools are optional, such as preview and design. A media stage's agent job fails before the agent starts instead (step 12).
-    - **Not done, for the maintainer:** step 5 said this step's pod client opens a generator's pod of its own. Only `open-key` holds the GPU account's key, so the agent job cannot: such a tool is left out, with a warning, and the stage goes on without it, unless it is a media stage (step 12). Options: (a) `open-key` opens a run on each such pod, passed encrypted as the agent's; (b) a settings error until then, which changes decision 4; (c) keep the warning. Recommendation: (c) now, (a) as a plan of its own.
+    - **A generator's pod of its own:** step 5 said this step's pod client opens it. Only `open-key` holds the GPU account's key, so the agent job cannot. Options were: (a) `open-key` opens a run on each such pod, passed encrypted as the agent's; (b) a settings error, which changes decision 4; (c) a warning, and the stage goes on without the tool. **Answer (2026-12-09): (a)**, done in step 10b; (c) was this step's interim.
+10b. **The tools' own pods** (decision 4, answered 2026-12-09): `open-key` opens a run on the pod of each tool outside the agent's instance, `close-key` ends it, and `release-pod` releases the pod. Done when unit tests cover opening, encrypting, using, closing and releasing such a run, a failure to open it, the budget's split, and a team's agent. **Done** (this commit): [a tool's pod](../inference/pods.md#a-tools-pod), [tools' pods](../budget/budget.md#tools-pods).
+    - **Which pod:** the tool's group's pod, whose hash is that group's agent runs' when its first profile is a language model; otherwise a pod of generators only: no engine (`CODEMAN_ENGINE=none`), `generators-only` in its hash, the Ollama image for its bootstrap, the profile's tasks as its capacity, and its generators swapping among themselves unless their measured peaks fit together. `select` and `start` put the pods in the `inference` choice (`tools`), with the kinds a media stage needs of them (`toolsNeed`).
+    - **Budget:** each pod's run is a ledger run of its own, `<agent run>` with `tool.<n>` before the task, with the additive fields `agentRun` and `tools`. The agent's part of what remains is split evenly with its tools' pods, as a team's agents split theirs (`share`); the agent's reservation comes first. `close-key` closes every run, and `run-cost` is their sum.
+    - **Opening:** the agent's instance and the tools' pods open at once. A pod's run that a budget refuses, or that cannot open, is recorded refused or failed and warns; the agent goes on without it. A media stage that needs it fails in `open-key`, which closes what it opened: a clear error, not a fallback, since `select` does not admit a task on its tools' pods' seats. Falling back to another tool profile is left out.
+    - **Passing:** `tool-runs` (handles, URLs, profiles; no secret) and `encrypted-tool-keys` (the tokens, encrypted together); `close-key` gives `kept-tool-pods` to `release-pod`. The agent job decrypts and masks the tokens, and gives them to the tools' server only.
+    - **The sweep** keeps the task's keep leases on other settings when the run opens tools' pods (`siblings`), as for a team's agent.
 11. **The tool's OpenRouter client** (decisions 8 and 14): image and speech jobs, videos, the catalog checks, polling with its caps, downloads, the origin check, the formats, and the errors. Done when unit tests, on the shapes of `docs/web/openrouter/`, cover each kind, a failed and an expired job, a `5xx` at submit that is not resubmitted, a spent key (`402` and `403`), a URL off OpenRouter's origin, and that no signed URL reaches the agent. **Done** (this commit): `src/tools/openrouter.ts`, [generator tools](../tasks/generator-tools.md#how-a-tool-reaches-its-generator).
     - **Catalogs:** each tool is built, when the agent starts, from the model's entry in its kind's public catalog (`/api/v1/images/models`, `/videos/models`, `/audio/speech/models`), fetched without the key. The descriptors' shapes (`{ type: "enum", values }`, `{ type: "range", min, max }`; speech's under `output_modalities[].supported_parameters`) were read once from the public catalogs, as the pages describe them only in words. A model none of whose outputs is on decision 14's list (SVG only, raw PCM only), or that makes no video within the caps, serves no tool, with a warning.
     - **Caps:** a video at most 20 seconds and 1080p, the shortest duration and `720p` by default; an image at most the `2K` tier; waits of 20 minutes, 30 for video, without a cancel, which OpenRouter's pages do not offer.

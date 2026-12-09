@@ -51,19 +51,29 @@ export const MEDIA_SOCKET = `${TOOL_PATHS.jail}/media.sock`;
 /** How long the harness waits for a tool, beyond the longest a tool waits for its job. */
 const CALL_MARGIN_MS = 60_000;
 
+/** A tool pod's run that `open-key` opened for the agent: its gateway, and its run's token. */
+export interface ToolPodAccess {
+  /** The tool profiles it serves. */
+  profiles: readonly string[];
+  baseUrl: string;
+  token: string;
+}
+
 /** What a tool's backend needs of the run: the agent's access to its model, which it shares. */
 export interface ToolInputs {
   tools: readonly ToolSettings[];
   access: Pick<AgentAccess, "apiKey" | "baseUrl">;
+  /** The runs on the tools' pods outside the agent's instance (decision 4 of the plan). */
+  pods?: readonly ToolPodAccess[] | undefined;
   fetch?: Fetch;
   log: Log;
 }
 
 /**
- * The backends of the tools the agent's own instance serves: its group's pod, through the pod's
- * gateway and the run's token; or on OpenRouter, its group's task key, each from its model's
- * catalog entry. A tool that needs an instance of its own is left out, with a warning: Codeman
- * does not open a second instance in a run yet.
+ * The backends of the agent's tools: on its own instance, its group's pod through the pod's
+ * gateway and the run's token, or on OpenRouter its group's task key, each from its model's
+ * catalog entry; outside it, the pod that `open-key` opened a run on for the tool, with that run's
+ * token. A tool whose pod did not open is left out, with a warning.
  */
 export async function generatorBackends(inputs: ToolInputs): Promise<GeneratorBackend[]> {
   const fetchFn = inputs.fetch ?? E2E?.fetch ?? fetch;
@@ -71,8 +81,19 @@ export async function generatorBackends(inputs: ToolInputs): Promise<GeneratorBa
   for (const tool of inputs.tools) {
     const { kind, profile, settings, shared } = tool;
     if (!shared) {
-      inputs.log.warning(
-        `The ${kind} tool's profile \`${profile}\` runs on an instance of its own, which Codeman does not open in a run yet: the agent goes without it. Put it in the agent's group.`,
+      const pod = inputs.pods?.find(({ profiles }) => profiles.includes(profile));
+      if (!pod) {
+        inputs.log.warning(
+          `The ${kind} tool's profile \`${profile}\` runs on a pod of its own, which open-key did not open for this run: the agent goes without it. See open-key's log.`,
+        );
+        continue;
+      }
+      backends.push(
+        podBackend(
+          { gateway: gatewayOf(pod.baseUrl), token: pod.token, fetch: fetchFn },
+          kind,
+          settings.model,
+        ),
       );
       continue;
     }
@@ -157,14 +178,16 @@ export interface AgentTools {
 /**
  * Why a media stage's agent would have nothing to work with, so that its run ends before the agent
  * starts: no tool of the kinds its stage needs (`MEDIA_STAGES`). `started` is what the tools'
- * server offers once started; before, only the stage's tool profiles are checked. Undefined for a
- * media stage with one of its tools, and for any other stage, whose tools are optional, as the
- * preview's and design's are.
+ * server offers once started; before, only the stage's tool profiles are checked, a tool outside
+ * the agent's instance by `pods`, the pods `open-key` opened. Undefined for a media stage with one
+ * of its tools, and for any other stage, whose tools are optional, as the preview's and design's
+ * are.
  */
 export function mediaToolsProblem(
   stage: string | undefined,
   tools: readonly ToolSettings[],
   started?: readonly GeneratorKind[],
+  pods: readonly Pick<ToolPodAccess, "profiles">[] = [],
 ): string | undefined {
   if (!isMediaStage(stage)) return undefined;
   const needed: readonly GeneratorKind[] = MEDIA_STAGES[stage];
@@ -173,8 +196,10 @@ export function mediaToolsProblem(
   if (profiles.length === 0) {
     return `The ${stage} stage makes its files with a generator's tool, and no generator profile of kind ${kinds} serves it: add one whose \`stages\` names ${stage}, in the agent's group.`;
   }
-  if (!profiles.some((tool) => tool.shared)) {
-    return `The ${stage} stage makes its files with a generator's tool, and its profile${profiles.length > 1 ? "s" : ""} ${profiles.map((tool) => `\`${tool.profile}\``).join(", ")} run${profiles.length > 1 ? "" : "s"} on an instance of ${profiles.length > 1 ? "their" : "its"} own, which Codeman does not open in a run yet: put ${profiles.length > 1 ? "one" : "it"} in the agent's group.`;
+  const reached = (tool: ToolSettings) =>
+    tool.shared || pods.some(({ profiles: served }) => served.includes(tool.profile));
+  if (!profiles.some(reached)) {
+    return `The ${stage} stage makes its files with a generator's tool, and its profile${profiles.length > 1 ? "s" : ""} ${profiles.map((tool) => `\`${tool.profile}\``).join(", ")} run${profiles.length > 1 ? "" : "s"} on a pod of ${profiles.length > 1 ? "their" : "its"} own, which open-key did not open for this run: see its log. The agent did not run.`;
   }
   if (started && !needed.some((kind) => started.includes(kind))) {
     return `The ${stage} stage makes its files with a generator's tool, and no tool of kind ${kinds} could start: see the warnings above. The agent did not run.`;

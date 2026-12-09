@@ -392,6 +392,7 @@ export async function teamCloseKey(services: Services): Promise<void> {
         ...agent,
         handle: key.handle ?? "",
         "key-hash": key["key-hash"] ?? "",
+        "tool-runs": key["tool-runs"] ?? "",
         "gateway-usage": typeof usage[agent.stage] === "string" ? String(usage[agent.stage]) : "",
       },
       agent.stage,
@@ -449,12 +450,22 @@ export async function teamRelease(services: Services): Promise<void> {
           ...agent,
           handle: keys[agent.stage]?.handle ?? "",
           "kept-pod": closed[agent.stage]?.["kept-pod"] ?? "",
+          "tool-runs": keys[agent.stage]?.["tool-runs"] ?? "",
+          "kept-tool-pods": closed[agent.stage]?.["kept-tool-pods"] ?? "",
         }
-      : { handle: "", "kept-pod": "", inference: "", "ledger-run": "" };
+      : {
+          handle: "",
+          "kept-pod": "",
+          "tool-runs": "",
+          "kept-tool-pods": "",
+          inference: "",
+          "ledger-run": "",
+        };
   const [merge, ...members] = agents;
   if (runtime.input("continues") !== "true") {
     for (const member of members) {
-      if (!closed[member.stage]?.["kept-pod"]) continue;
+      const kept = closed[member.stage];
+      if (!kept?.["kept-pod"] && !kept?.["kept-tool-pods"]) continue;
       try {
         await releaseKeptPod(
           servicesFor(services, new OverlayRuntime(runtime, inputs(member), member.stage)),

@@ -93,6 +93,7 @@ import {
   mediaToolsProblem,
   startGeneratorTools,
 } from "../tools/agent.ts";
+import { toolPodAccess } from "../tools/runs.ts";
 import { Watch } from "../watch.ts";
 import { GENERIC_TOOL } from "../webdocs.ts";
 import { readTask, resultDir, workdir } from "./common.ts";
@@ -148,11 +149,16 @@ const NOTHING_USED = { requests: 0, inputTokens: 0, outputTokens: 0, cost: 0, st
 async function agentJob(services: Services, reached: () => void): Promise<void> {
   const { runtime, conventions } = services;
   const task = readTask(runtime);
-  const apiKey = decrypt(
-    runtime.input("encrypted-key", { required: true }),
-    runtime.input("encryption-secret", { required: true }),
-  );
+  const secret = runtime.input("encryption-secret", { required: true });
+  const apiKey = decrypt(runtime.input("encrypted-key", { required: true }), secret);
   runtime.mask(apiKey);
+  // The runs on the pods of its tools outside its instance (decision 4 of the plan for generators).
+  const toolPods = toolPodAccess(
+    runtime.input("tool-runs"),
+    runtime.input("encrypted-tool-keys"),
+    secret,
+    (token) => runtime.mask(token),
+  );
   const harnessName = runtime.input("harness") || "opencode";
   const harness = harnesses[harnessName];
   if (!harness) throw new Error(`Unknown harness "${harnessName}".`);
@@ -160,7 +166,7 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   const toolSettings = task.action === "implement" ? (task.tools ?? []) : [];
   const stage = task.action === "implement" ? (task.stage ?? "code") : undefined;
   // A media stage without its tool fails before anything is installed, as it would later.
-  const noTools = mediaToolsProblem(stage, toolSettings);
+  const noTools = mediaToolsProblem(stage, toolSettings, undefined, toolPods);
   if (noTools) throw new Error(noTools);
   const minutes = task.settings["agent-minutes"];
   const workspace = runtime.workspace();
@@ -278,7 +284,12 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   try {
     // The generators' tools of the stage (decision 8 of the plan for generators).
     tools = await startGeneratorTools({
-      backends: await generatorBackends({ tools: toolSettings, access, log: runtime }),
+      backends: await generatorBackends({
+        tools: toolSettings,
+        access,
+        pods: toolPods,
+        log: runtime,
+      }),
       worktree,
       user: DEFAULT_AGENT,
       scratch: workdir(runtime),
@@ -290,7 +301,7 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
       log: runtime,
     });
     // A media stage's agent would have nothing to work with: its run ends before it starts.
-    const missing = mediaToolsProblem(stage, toolSettings, tools?.kinds ?? []);
+    const missing = mediaToolsProblem(stage, toolSettings, tools?.kinds ?? [], toolPods);
     if (missing) throw new Error(missing);
     runtime.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();

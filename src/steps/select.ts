@@ -1112,6 +1112,10 @@ function taskOutputs(
     key: task.key,
     warmPods,
     generators: task.generators,
+    // Only a routed stage's agent gets tools (`agentJob`): their pods open with its run.
+    ...(task.action === "implement"
+      ? { tools: task.context.tools, stage: task.context.stage }
+      : {}),
   });
   return {
     number: String(task.number),

@@ -24,7 +24,7 @@ import {
   GENERATORS_VARIABLE,
   VLLM_SWAP_VARIABLE,
 } from "./generator-manifest.ts";
-import { GENERATOR_PEAKS, type PodGenerator, servicesFit } from "./generators.ts";
+import { GENERATOR_PEAKS, generatorsAlone, type PodGenerator, servicesFit } from "./generators.ts";
 import {
   DEFAULT_HOSTS,
   endpointProblems,
@@ -176,7 +176,16 @@ export interface PodSettings extends SelfHostedSettings {
    * (decision 6 of the plan for generators); no setting names it.
    */
   vllmSwap?: "sleep" | undefined;
+  /**
+   * Set when the pod serves its generators only, with no language model: a tool's pod outside
+   * the agent's instance whose group has no agent profile (decision 4 of the plan for
+   * generators). `model` is its first generator's, and the gateway starts no engine.
+   */
+  generatorsOnly?: true | undefined;
 }
+
+/** The pod's `CODEMAN_ENGINE` when it serves its generators only: the gateway starts no engine. */
+export const NO_ENGINE = "none";
 
 /** Whether pod settings serve their model with vLLM. */
 function onVllm(settings: Pick<PodSettings, "engine">): boolean {
@@ -376,6 +385,7 @@ export function podSettingsKey(
         | "bootstrap"
         | "generators"
         | "vllmSwap"
+        | "generatorsOnly"
       >
     >,
   holder: string,
@@ -409,6 +419,7 @@ export function podSettingsKey(
       : []),
     ...(bootstrap?.generators ? [`generators-manifest ${bootstrap.generators.sha256}`] : []),
     ...(settings.vllmSwap ? [`vllm-swap ${settings.vllmSwap}`] : []),
+    ...(settings.generatorsOnly ? ["generators-only"] : []),
   ];
   return sha256(parts.join("\n")).slice(0, 16);
 }
@@ -442,6 +453,13 @@ export function manifestOf(settings: Pick<PodSettings, "generators">): PodGenera
             ? 1
             : 0,
     );
+}
+
+/** A pod's generators, for its log lines: `image=black-forest-labs/FLUX.2-klein-4B`, …. */
+function generatorsOf(settings: Pick<PodSettings, "generators">): string {
+  return manifestOf(settings)
+    .map(({ kind, model }) => `${kind}=${model}`)
+    .join(", ");
 }
 
 /**
@@ -600,9 +618,11 @@ export class PodInference implements InferenceProvider {
     if (!options.gpu.pods) throw new Error(`${options.gpu.name} has no pods.`);
     this.name = `${options.gpu.name} pods`;
     this.#own = settings.ollama ?? {};
-    this.#settings = onVllm(settings)
-      ? { ...settings, ollama: {}, vllm: podVllm(settings) }
-      : { ...settings, ollama: podOllama(settings), vllm: undefined };
+    this.#settings = settings.generatorsOnly
+      ? { ...settings, ollama: {}, vllm: undefined }
+      : onVllm(settings)
+        ? { ...settings, ollama: {}, vllm: podVllm(settings) }
+        : { ...settings, ollama: podOllama(settings), vllm: undefined };
     this.#options = options;
     this.#host = options.gpu.pods;
     this.#pool = options.pool ?? soloPool(options.repository.owner);
@@ -634,6 +654,7 @@ export class PodInference implements InferenceProvider {
         `The pod image ${image} cannot serve on ${displayName(this.#options.gpu.name)}, so no pod was created: use a version of Codeman whose pinned pod images can (\`IMAGES_BEFORE_SALAD\` in src/inference/images.ts lists those that cannot).`,
       );
     }
+    if (this.#settings.generatorsOnly) return;
     if (onVllm(this.#settings)) {
       if (image) return;
       throw new Error(
@@ -677,7 +698,8 @@ export class PodInference implements InferenceProvider {
         { ...this.#settings, bootstrap: resolution.artifacts },
         holder,
       );
-      await this.#sweep(holder, settings, log, run.agent !== undefined);
+      // A team's agent, and a run with other pods, keep the task's other keep leases.
+      await this.#sweep(holder, settings, log, run.agent !== undefined || run.siblings === true);
       handle = await this.#claim(run, holder, settings, token, resolution, services.swaps, log);
     } catch (error) {
       if (error instanceof ConcurrencyReached) throw error;
@@ -710,6 +732,7 @@ export class PodInference implements InferenceProvider {
    */
   async #readsImages(podId: string, status: GatewayStatus, log: Log): Promise<boolean> {
     const { model } = this.#settings;
+    if (this.#settings.generatorsOnly) return false;
     const textOnly = "the agent reads text only.";
     if (!onVllm(this.#settings)) {
       const vision = status.fit?.engine === undefined ? status.fit?.vision : undefined;
@@ -1031,8 +1054,13 @@ export class PodInference implements InferenceProvider {
   ): Promise<PodHandle> {
     const { model, gpuType, image, reuse } = this.#settings;
     const generators = manifestOf(this.#settings);
-    // A pod whose services swap serves one task at a time (decision 6 of the plan for generators).
-    const capacity = swaps ? 1 : podCapacity(this.#settings);
+    // A pod whose services swap serves one task at a time (decision 6 of the plan for generators);
+    // one of generators only, which swap among themselves, its profile's tasks.
+    const capacity = this.#settings.generatorsOnly
+      ? this.#settings.parallel
+      : swaps
+        ? 1
+        : podCapacity(this.#settings);
     const { batch, concurrency } = this.#settings;
     const description: PodDescription = {
       settings,
@@ -1252,8 +1280,9 @@ export class PodInference implements InferenceProvider {
     const ollama = this.#settings.ollama ?? {};
     const vllm = onVllm(this.#settings);
     const configured = Object.keys(ollama).length > 0;
-    const fits = fitsTheGpu(image);
-    if (vllm) {
+    const { generatorsOnly } = this.#settings;
+    const fits = !generatorsOnly && fitsTheGpu(image);
+    if (vllm && !generatorsOnly) {
       const status = (await this.#admin(target, "GET", "/admin/status")) as GatewayStatus;
       if (!sameVariables(status.vllm, this.#settings.vllm ?? {})) {
         throw new Error(
@@ -1323,12 +1352,13 @@ export class PodInference implements InferenceProvider {
       ...(handle.shared ? { task: handle.shared.task } : {}),
       ...(handle.shared && handle.agent ? { agent: handle.agent } : {}),
     });
+    const served = generatorsOnly ? `its generators (${generatorsOf(this.#settings)})` : model;
     const how = own
-      ? `Pod ${podId} serves ${model} after ${((this.#now().getTime() - handle.start) / 60_000).toFixed(1)} minutes`
+      ? `Pod ${podId} serves ${served} after ${((this.#now().getTime() - handle.start) / 60_000).toFixed(1)} minutes`
       : !shared
         ? `Reusing pod ${podId}, kept from the task's last run`
         : startedBefore
-          ? `Sharing pod ${podId}, already serving ${model}`
+          ? `Sharing pod ${podId}, already serving ${served}`
           : `Sharing pod ${podId}, from its start`;
     const among = shared ? ", with the organization's tasks on the same settings" : "";
     log.info(`${how}${among}, for up to ${usd(run.limit)}.`);
@@ -1356,13 +1386,15 @@ export class PodInference implements InferenceProvider {
     swaps: boolean,
     log: Log,
   ): Promise<{ pod: Pod; listed: number }> {
-    const { model, gpuType, image, engine, priority } = this.#settings;
+    const { model, gpuType, image, engine, priority, generatorsOnly } = this.#settings;
     if (!image) throw new Error("No pod image is pinned; see docs/installation/runpod.md#pods.");
     const bootstrap = podBootstrap(resolution.artifacts);
     const hosts = this.#hosts;
     const prices = await this.#prices(gpuType, hosts, priority);
-    const vllm = onVllm(this.#settings) ? await this.#prepareVllm(log) : undefined;
-    const fits = !vllm && fitsTheGpu(image);
+    // A pod of generators only starts no engine: nothing of the engine's is fitted.
+    const vllm =
+      onVllm(this.#settings) && !generatorsOnly ? await this.#prepareVllm(log) : undefined;
+    const fits = !vllm && !generatorsOnly && fitsTheGpu(image);
     const gpuMemory =
       vllm || fits ? await this.#host.memory?.(gpuType).catch(() => undefined) : undefined;
     const memory = fits ? gpuMemory : undefined;
@@ -1397,7 +1429,7 @@ export class PodInference implements InferenceProvider {
         CODEMAN_POD_SETTINGS: record.settings,
         CODEMAN_NONCE: record.nonce,
         CODEMAN_MODEL: model,
-        CODEMAN_ENGINE: engine.name,
+        CODEMAN_ENGINE: generatorsOnly ? NO_ENGINE : engine.name,
         CODEMAN_ADMIN_SHA256: sha256(adminToken(this.#options.account.key, record.nonce)),
         CODEMAN_START_BY: new Date(now.getTime() + START_MINUTES * 60_000).toISOString(),
         CODEMAN_KEPT_IDLE_MINUTES: String(KEPT_IDLE_MINUTES),
@@ -1415,8 +1447,9 @@ export class PodInference implements InferenceProvider {
     const host = pod.host && prices.has(pod.host) ? pod.host : [...prices.keys()][0];
     const listed = (host && prices.get(host)) || (await this.#host.price(gpuType, host, priority));
     const on = hosts.length > 1 || hosts[0] !== "secure" ? ` on ${host ?? hosts[0]} hosts` : "";
+    const waited = generatorsOnly ? `its generators (${generatorsOf(this.#settings)})` : model;
     log.info(
-      `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed * 3600)} per hour; waiting for ${model}.`,
+      `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed * 3600)} per hour; waiting for ${waited}.`,
     );
     return { pod, listed };
   }
@@ -1501,6 +1534,21 @@ export class PodInference implements InferenceProvider {
     const generators = manifestOf(this.#settings);
     if (generators.length === 0) return { swaps: false };
     const peaks = this.#options.generatorPeaks ?? GENERATOR_PEAKS;
+    if (this.#settings.generatorsOnly) {
+      const gpuMemoryGb = await this.#host.memory?.(this.#settings.gpuType).catch(() => undefined);
+      const fit = generatorsAlone({
+        generators,
+        peaks,
+        gpuMemory: gpuMemoryGb ? gpuMemoryGb * 2 ** 30 : undefined,
+      });
+      if ("refused" in fit) throw new FitRefused(fit.refused);
+      log.info(
+        fit.swaps
+          ? `The pod serves generators only, which take turns on the GPU, since ${fit.why}.`
+          : `The pod serves generators only, together, since ${fit.why}.`,
+      );
+      return { swaps: fit.swaps };
+    }
     const measured = generators.every(({ model }) => peaks[model] !== undefined);
     const gpuMemoryGb = measured
       ? await this.#host.memory?.(this.#settings.gpuType).catch(() => undefined)

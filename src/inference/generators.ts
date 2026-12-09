@@ -72,6 +72,44 @@ export function servicesFit(facts: {
   };
 }
 
+/**
+ * How a pod of generators only runs them (decision 4 of the plan for generators): one generator
+ * keeps its server up; several take turns on the GPU unless their measured peaks fit it together.
+ * One that does not fit even alone refuses the pod, as `servicesFit` does.
+ */
+export function generatorsAlone(facts: {
+  generators: readonly PodGenerator[];
+  peaks: Readonly<Record<string, number>>;
+  gpuMemory?: number | undefined;
+}): ServicesFit {
+  const { generators, peaks, gpuMemory } = facts;
+  const peakOf = (model: string) => peaks[model];
+  if (gpuMemory !== undefined) {
+    const over = generators.find(({ model }) => (peakOf(model) ?? 0) > gpuMemory);
+    if (over) {
+      return {
+        refused: `${over.model} needs ${gib(peakOf(over.model) ?? 0)} GiB of GPU memory at its peak, more than the GPU's ${gib(gpuMemory)} GiB, even alone: choose a GPU with more memory.`,
+      };
+    }
+  }
+  if (generators.length <= 1) return { swaps: false, why: "it serves one generator" };
+  const unknown = generators.filter(({ model }) => peakOf(model) === undefined);
+  if (unknown.length > 0) {
+    return {
+      swaps: true,
+      why: `the peak memory of ${list(unknown.map(({ model }) => model))} is not measured yet`,
+    };
+  }
+  const total = generators.reduce((sum, { model }) => sum + (peakOf(model) ?? 0), 0);
+  if (gpuMemory === undefined) {
+    return { swaps: true, why: "the provider does not give the GPU's memory" };
+  }
+  return {
+    swaps: total > gpuMemory,
+    why: `their peaks need ${gib(total)} GiB of the GPU's ${gib(gpuMemory)} GiB`,
+  };
+}
+
 function gib(bytes: number): string {
   return (bytes / 2 ** 30).toFixed(2);
 }

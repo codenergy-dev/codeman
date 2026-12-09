@@ -80,7 +80,9 @@ The [gateway](../glossary.md#gateway) serves several [gateway runs](../glossary.
 
 #### Generator routes
 
-On a [group's pod](pods.md#a-groups-pod), the gateway also serves its generators' jobs, under the run's token, as a run's other requests ([the supervisor](pods.md#the-supervisor)). A gateway without generators answers them `404`.
+On a [group's pod](pods.md#a-groups-pod) or a [tool's pod](pods.md#a-tools-pod), the gateway also serves its generators' jobs, under the run's token, as a run's other requests ([the supervisor](pods.md#the-supervisor)). A gateway without generators answers them `404`.
+
+A pod of generators only (`CODEMAN_ENGINE=none`) starts no engine: its gateway is ready once its generators are prepared, and fails as a failed start when they fail. Its completion routes reach no model.
 
 | Route | Answer |
 | --- | --- |

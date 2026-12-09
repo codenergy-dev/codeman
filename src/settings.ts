@@ -916,9 +916,37 @@ export interface ToolSettings {
   settings: Settings;
   /**
    * Whether the agent's own instance serves it: its group's pod, or on OpenRouter its group's task
-   * key. A generator on a pod of its own needs a second instance in the run.
+   * key. A generator on a pod of its own needs a second instance in the run, which `open-key`
+   * opens on `pod`.
    */
   shared: boolean;
+  /**
+   * The pod that serves it when the agent's instance does not, and its provider is a pod's: its
+   * group's pod, or a pod of its own outside any group (decision 4 of the plan for generators,
+   * answered on 2026-12-09). Absent otherwise, and from contexts written before it.
+   */
+  pod?: ToolPod | undefined;
+}
+
+/**
+ * The pod of a tool outside the agent's instance, as an agent's pod of the same group would be: the
+ * settings of the group's first profile, or of the tool's own profile outside any group.
+ */
+export interface ToolPod {
+  /** The profile whose settings start the pod: the group's first, or the tool's own. */
+  profile: string;
+  settings: Settings;
+  /**
+   * Whether a language model is its primary engine, as on a group whose first profile is an
+   * agent's; otherwise the pod serves its generators only.
+   */
+  primary: boolean;
+  /** The generators it serves: every generator of its group, or the tool's alone. */
+  generators: GeneratorService[];
+  /** The most tasks its profile serves at once (`mostTasks`): the pod's capacity. */
+  parallel: number;
+  /** Its batch key, whose live pods its `concurrency` caps (`batchKey`). */
+  key: string;
 }
 
 /** The kind of a profile's model; one not declared nor inferred serves the agent. */
@@ -1131,7 +1159,18 @@ export function resolveRun(
       profile.group !== undefined &&
       profile.group === served.profile?.group &&
       base.provider === settings.provider;
-    tools.push({ kind, profile: profile.name, settings: toolSettings, shared });
+    const pod =
+      shared || !isPodProvider(toolSettings.provider)
+        ? undefined
+        : toolPod(layers, resolved.value.profiled, profile, toolSettings, forRun);
+    if (pod && !pod.ok) return pod;
+    tools.push({
+      kind,
+      profile: profile.name,
+      settings: toolSettings,
+      shared,
+      ...(pod ? { pod: pod.value } : {}),
+    });
   }
   // The other models of the agent's pod: its group's generators (decision 4).
   const group = served.profile?.group;
@@ -1152,6 +1191,49 @@ export function resolveRun(
       accounts: [...new Set(providers.map(accountOf))],
       tools,
       generators,
+    },
+  };
+}
+
+/**
+ * The pod of a tool that the agent's instance does not serve: its group's pod, whose first profile
+ * starts it and whose generators it serves, or outside any group a pod of the tool's own (decision
+ * 4 of the plan for generators). A group whose first profile is a language model's has it as its
+ * primary engine, as an agent of that profile would; otherwise the pod serves generators only.
+ */
+function toolPod(
+  layers: readonly SettingsLayer[],
+  profiled: Resolved["profiled"],
+  tool: Profile,
+  toolSettings: Settings,
+  forRun: (base: PartialSettings, agent: boolean) => Settings,
+): Parsed<ToolPod> {
+  const members =
+    tool.group === undefined
+      ? profiled.filter(({ profile }) => profile === tool)
+      : profiled.filter(({ profile }) => profile.group === tool.group);
+  const lead = members[0];
+  const primary = lead !== undefined && kindOf(lead.profile) === "text";
+  const settings = lead && lead.profile !== tool ? forRun(lead.settings, primary) : toolSettings;
+  const name = lead?.profile.name ?? tool.name;
+  const error = settingsProblem(settings);
+  if (error) return { ok: false, error: `Profile \`${name}\`: ${error}` };
+  const generators = members.flatMap(({ profile, settings: base }): GeneratorService[] => {
+    const kind = kindOf(profile);
+    return kind !== "text" && base.model !== undefined
+      ? [{ kind, model: base.model, profile: profile.name }]
+      : [];
+  });
+  const parallel = mostTasks(layers, name);
+  return {
+    ok: true,
+    value: {
+      profile: name,
+      settings,
+      primary,
+      generators,
+      parallel,
+      key: batchKey(settings, name, parallel),
     },
   };
 }

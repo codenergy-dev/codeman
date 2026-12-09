@@ -45,6 +45,18 @@ A profile of a [group](../settings/profiles.md#groups) on a pod gets the group's
 > [!NOTE]
 > The generators' peaks are measured by the live checks of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) (step 13). Until then, every group's pod swaps.
 
+### A tool's pod
+
+A generator profile whose tool the agent's instance does not serve, on a pod outside the agent's group, is a pod of its own in the run ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), decision 4 and step 10b). The agent may run anywhere: on OpenRouter, Serverless or another pod.
+
+- **Which pod:** its group's, with the same settings hash as that group's agent runs, when the group's first profile is a language model; otherwise a pod of **generators only**: no engine (`CODEMAN_ENGINE` is `none`), its generators alone, and `generators-only` in its hash.
+- **Its capacity**, generators only: the profile's tasks. Its generators coexist when their measured peaks fit the GPU together, and swap among themselves otherwise.
+- **Its run:** `open-key` opens it beside the agent's, at the same time, with its own token, limit and [ledger run](../budget/budget.md#tools-pods). The agent job gets its gateway's URL and its token, [encrypted](../security/secrets.md); `close-key` ends it, and `release-pod` releases its kept pod, as the agent's.
+- **When it cannot open:** the agent goes without that tool, with a warning. A [media stage](../tasks/media-stages.md#when-its-agent-does-not-run) does not run: `open-key` ends what it opened and fails. Codeman does not fall back to another tool profile.
+
+> [!NOTE]
+> `select` admits a task by its agent's seats only: a tool's pod at its profile's `concurrency` refuses that tool, and the agent goes without it.
+
 ### Seats
 
 The registry gives each task a [seat](../glossary.md#seat) on the pod when it first joins it, for the pod's life. The [gateway](../glossary.md#gateway) names the task's runs by it, so two repositories' tasks with the same issue number never mix.

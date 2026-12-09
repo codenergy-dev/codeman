@@ -195,6 +195,8 @@ export function runFields(
     key: started?.key,
     warmPods: admission?.warmPods,
     generators: resolved?.ok ? resolved.value.generators : undefined,
+    // Only a routed stage's agent gets tools (`agentJob`): their pods open with its run.
+    ...(context.action === "implement" ? { tools: context.tools, stage: context.stage } : {}),
   });
   return {
     "base-sha": context.baseSha,

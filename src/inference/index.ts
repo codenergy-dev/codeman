@@ -10,8 +10,10 @@ import {
   LIMIT_BOUNDS,
   MAX_TASKS,
   type Settings,
+  type ToolSettings,
   type WarmPods,
 } from "../settings.ts";
+import { isMediaStage, MEDIA_STAGES } from "../stages.ts";
 import { positiveNumber } from "../steps/common.ts";
 import type { Store } from "../store/store.ts";
 import type { ProviderAccounts } from "./budget.ts";
@@ -102,7 +104,27 @@ export type PodChoice = SelfHostedChoice & {
    * for generators). Absent without any, and from older choices.
    */
   generators?: PodGenerator[] | undefined;
+  /**
+   * Set when the pod serves its generators only, with no language model: a tool's pod whose group
+   * has no agent profile, or that is outside any group (decision 4 of the plan for generators).
+   * `model` is then its first generator's, and no engine starts. Absent otherwise.
+   */
+  generatorsOnly?: true | undefined;
 };
+
+/**
+ * The pod of some of the run's tools, which the agent's own instance does not serve: `open-key`
+ * opens a run on it beside the agent's (decision 4 of the plan for generators, answered on
+ * 2026-12-09).
+ */
+export interface ToolPodChoice {
+  /** The tool profiles it serves in the run. */
+  profiles: string[];
+  /** Their kinds. */
+  kinds: GeneratorKind[];
+  /** The pod, as an agent's choice of it would be, without tools of its own. */
+  pod: PodChoice & Budgeted;
+}
 
 /** Whether a choice's runs are served by a pod Codeman creates. */
 export function onPod(choice: InferenceChoice): choice is PodChoice & Budgeted {
@@ -143,6 +165,16 @@ interface Budgeted {
    * concurrent instances of a profile). Absent from older choices: no cap.
    */
   concurrency?: ChoiceConcurrency | undefined;
+  /**
+   * The pods of the run's tools outside the agent's instance, which `open-key` opens beside it.
+   * Absent without any.
+   */
+  tools?: ToolPodChoice[] | undefined;
+  /**
+   * The kinds a media stage needs a tool of, one at least, when only `tools` may serve them: the
+   * run does not open without one of them (step 12 of the plan for generators). Absent otherwise.
+   */
+  toolsNeed?: GeneratorKind[] | undefined;
 }
 
 /** A run's cap on the instances of its batch key. */
@@ -173,6 +205,10 @@ export function inferenceChoice(
     warmPods?: WarmPods | undefined;
     /** The generators of the agent's group, on a pod (`RunSettings.generators`). */
     generators?: readonly { kind: GeneratorKind; model: string }[] | undefined;
+    /** The agent's tools (`RunSettings.tools`): those on pods of their own get `tools`. */
+    tools?: readonly ToolSettings[] | undefined;
+    /** The run's stage, whose tools a media stage needs (`toolsNeed`). */
+    stage?: string | undefined;
   } = {},
 ): InferenceChoice {
   const budgeted: Budgeted = {
@@ -189,6 +225,7 @@ export function inferenceChoice(
             tasks: options.parallel ?? 1,
           },
         }),
+    ...toolPods(options.tools ?? [], options),
   };
   if (settings.provider === "openrouter") return { provider: "openrouter", ...budgeted };
   const common = {
@@ -217,6 +254,54 @@ export function inferenceChoice(
     ...(options.generators && options.generators.length > 0
       ? { generators: options.generators.map(({ kind, model }) => ({ kind, model })) }
       : {}),
+  };
+}
+
+/**
+ * The pods of the tools the agent's instance does not serve, one per pod: the tools of a group
+ * share its pod. With `toolsNeed` when a media stage's kinds are served only there.
+ */
+function toolPods(
+  tools: readonly ToolSettings[],
+  options: { pool?: Pool | undefined; warmPods?: WarmPods | undefined; stage?: string | undefined },
+): Pick<Budgeted, "tools" | "toolsNeed"> {
+  const pods = new Map<string, ToolPodChoice>();
+  for (const tool of tools) {
+    const { pod } = tool;
+    if (tool.shared || !pod) continue;
+    const known = pods.get(pod.profile);
+    if (known) {
+      known.profiles.push(tool.profile);
+      if (!known.kinds.includes(tool.kind)) known.kinds.push(tool.kind);
+      continue;
+    }
+    const choice = inferenceChoice(pod.settings, null, {
+      profile: pod.profile,
+      accounts: [accountOf(pod.settings.provider)],
+      parallel: pod.parallel,
+      pool: options.pool,
+      key: pod.key,
+      warmPods: options.warmPods,
+      generators: pod.generators,
+    });
+    if (!onPod(choice)) continue;
+    pods.set(pod.profile, {
+      profiles: [tool.profile],
+      kinds: [tool.kind],
+      pod: { ...choice, ...(pod.primary ? {} : { generatorsOnly: true as const }) },
+    });
+  }
+  if (pods.size === 0) return {};
+  const needed: readonly GeneratorKind[] = isMediaStage(options.stage)
+    ? MEDIA_STAGES[options.stage]
+    : [];
+  const served = (kind: GeneratorKind) => tools.some((tool) => tool.shared && tool.kind === kind);
+  const podsServe = [...pods.values()].some(({ kinds }) =>
+    kinds.some((kind) => needed.includes(kind)),
+  );
+  return {
+    tools: [...pods.values()],
+    ...(podsServe && !needed.some(served) ? { toolsNeed: [...needed] } : {}),
   };
 }
 
@@ -276,6 +361,17 @@ export function parseInferenceChoice(text: string): InferenceChoice {
     (choice.pool === undefined || validPool(choice.pool)) &&
     (choice.concurrency === undefined || validConcurrency(choice.concurrency));
   if (!budgeted) throw new Error("The inference input is not a valid choice.");
+  if (choice.tools !== undefined) validToolPods(choice.tools);
+  if (choice.toolsNeed !== undefined) {
+    const kinds: unknown = choice.toolsNeed;
+    if (
+      !Array.isArray(kinds) ||
+      kinds.length === 0 ||
+      !kinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text")
+    ) {
+      throw new Error("The inference input is not a valid choice.");
+    }
+  }
   if (choice.provider === "openrouter") return choice;
   const valid =
     typeof choice.model === "string" &&
@@ -347,6 +443,11 @@ export function parseInferenceChoice(text: string): InferenceChoice {
       });
     if (!valid) throw new Error("The inference input is not a valid choice.");
   }
+  if (onPod(choice) && choice.generatorsOnly !== undefined) {
+    if (choice.generatorsOnly !== true || !choice.generators) {
+      throw new Error("The inference input is not a valid choice.");
+    }
+  }
   if (onPod(choice) && choice.parallel !== undefined) {
     const { parallel } = choice;
     if (!Number.isInteger(parallel) || parallel < 1 || parallel > MAX_TASKS) {
@@ -354,6 +455,26 @@ export function parseInferenceChoice(text: string): InferenceChoice {
     }
   }
   return choice;
+}
+
+/** The tools' pods as a choice carries them: each a pod's choice with generators, and no tools. */
+function validToolPods(value: unknown): void {
+  const invalid = () => new Error("The inference input is not a valid choice.");
+  if (!Array.isArray(value) || value.length === 0) throw invalid();
+  for (const one of value as (Partial<ToolPodChoice> | null)[]) {
+    const { profiles, kinds, pod } = one ?? {};
+    const listed =
+      Array.isArray(profiles) &&
+      profiles.length > 0 &&
+      profiles.every((name) => typeof name === "string" && name !== "") &&
+      Array.isArray(kinds) &&
+      kinds.length > 0 &&
+      kinds.every((kind: unknown) => typeof kind === "string" && isKind(kind) && kind !== "text");
+    if (!listed || typeof pod !== "object" || pod === null) throw invalid();
+    if (pod.tools !== undefined || pod.toolsNeed !== undefined) throw invalid();
+    const parsed = parseInferenceChoice(JSON.stringify(pod));
+    if (!onPod(parsed) || !parsed.generators) throw invalid();
+  }
 }
 
 /** A cap as a choice carries it: a batch key, and counts from 1 to `MAX_TASKS`. */
@@ -433,6 +554,27 @@ export function inferenceProvider(runtime: Runtime, store: () => Store): Inferen
   if (choice.provider === "openrouter") {
     return openRouterProvider(runtime, runtime.input("management-key", { required: true }));
   }
+  return keyJobSelfHosted(runtime, store, choice);
+}
+
+/**
+ * The provider of a tool's pod outside the agent's instance (`InferenceChoice.tools`), with the
+ * key job's credentials for that pod's GPU account.
+ */
+export function toolPodInference(
+  runtime: Runtime,
+  store: () => Store,
+  choice: PodChoice & InferenceChoice,
+): InferenceProvider {
+  return keyJobSelfHosted(runtime, store, choice);
+}
+
+/** Self-hosted inference for a key job's choice, with its inputs' credentials. */
+function keyJobSelfHosted(
+  runtime: Runtime,
+  store: () => Store,
+  choice: Exclude<InferenceChoice, { provider: "openrouter" }>,
+): InferenceProvider {
   return selfHosted(choice, runtime.repository, {
     account: gpuAccount(runtime, accountOf(choice.provider)),
     image: podImage(choice.engine, runtime.input("pod-image")),
@@ -543,6 +685,7 @@ export function selfHosted(
         parallel: choice.parallel,
         batch: choice.batch,
         ...(choice.generators ? { generators: choice.generators } : {}),
+        ...(choice.generatorsOnly ? { generatorsOnly: true } : {}),
         ...(choice.concurrency
           ? { concurrency: { key: choice.concurrency.key, pods: choice.concurrency.instances } }
           : {}),

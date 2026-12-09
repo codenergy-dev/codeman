@@ -2331,6 +2331,109 @@ describe("groups and kinds", () => {
     assert.deepEqual(alone, { ok: true, value: [] });
   });
 
+  test("a tool outside the agent's instance gets its pod: its own, or its group's", () => {
+    const layers = [
+      {},
+      {},
+      parse([
+        "model: openai/gpt-5",
+        "profiles:",
+        "  - name: director",
+        "    stages: [code]",
+        "    max-tasks: 2",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: qwen3-coder:30b",
+        "    group: studio",
+        "  - name: painter",
+        "    stages: [image]",
+        "    model: black-forest-labs/FLUX.2-klein-4B",
+        "    kind: image",
+        "    group: studio",
+        "  - name: voice",
+        "    stages: [audio]",
+        "    max-tasks: 3",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: openbmb/VoxCPM2",
+        "    kind: speech",
+        "  - name: sculptor",
+        "    stages: [model-3d]",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA A40",
+        "    model: stabilityai/TripoSR",
+        "    kind: 3d",
+        "    group: media",
+        "  - name: drawer",
+        "    stages: [model-3d]",
+        "    model: black-forest-labs/FLUX.2-klein-4B",
+        "    kind: image",
+        "    group: media",
+      ]),
+    ];
+    const pods = (stage: Stage) =>
+      run(layers, stage)?.tools.map(({ profile, shared, pod }) => ({
+        profile,
+        shared,
+        pod: pod && {
+          profile: pod.profile,
+          primary: pod.primary,
+          model: pod.settings.model,
+          gpu: pod.settings.gpu,
+          generators: pod.generators.map(({ profile: name }) => name),
+          parallel: pod.parallel,
+        },
+      }));
+    // On OpenRouter, the agent reaches the group's pod, whose language model is its primary.
+    assert.deepEqual(pods("image"), [
+      {
+        profile: "painter",
+        shared: false,
+        pod: {
+          profile: "director",
+          primary: true,
+          model: "qwen3-coder:30b",
+          gpu: "NVIDIA RTX 4090",
+          generators: ["painter"],
+          parallel: 2,
+        },
+      },
+    ]);
+    const image = run(layers, "image")?.tools[0]?.pod;
+    assert.equal(image?.key, image && batchKey(image.settings, "director", 2), "the agent's key");
+    // Outside any group, a pod of its own.
+    assert.deepEqual(pods("audio"), [
+      {
+        profile: "voice",
+        shared: false,
+        pod: {
+          profile: "voice",
+          primary: false,
+          model: "openbmb/VoxCPM2",
+          gpu: "NVIDIA RTX 4090",
+          generators: ["voice"],
+          parallel: 3,
+        },
+      },
+    ]);
+    // A group of generators only: one pod, its first profile's, for both tools.
+    const media = {
+      profile: "sculptor",
+      primary: false,
+      model: "stabilityai/TripoSR",
+      gpu: "NVIDIA A40",
+      generators: ["sculptor", "drawer"],
+      // Its profile sets no count: the run's cap, as for any profile.
+      parallel: 2,
+    };
+    assert.deepEqual(pods("model-3d"), [
+      { profile: "sculptor", shared: false, pod: media },
+      { profile: "drawer", shared: false, pod: media },
+    ]);
+    // The agent's own group's tools need no pod of their own.
+    assert.equal(run(layers, "code")?.profile, "director");
+  });
+
   test("the profiles of a group need the same provider and account", () => {
     assert.equal(
       error([

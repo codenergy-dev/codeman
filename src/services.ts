@@ -1,4 +1,5 @@
 import type { ProviderAccounts } from "./inference/budget.ts";
+import type { InferenceChoice, PodChoice } from "./inference/index.ts";
 import type { KindSources } from "./inference/kinds.ts";
 import type { InferenceProvider } from "./inference/provider.ts";
 import type { Ledger } from "./ledger.ts";
@@ -31,6 +32,11 @@ export interface Services {
   attachments(): Attachments;
   /** Where agent runs get their model, with the key jobs' credentials. */
   inference(): InferenceProvider;
+  /**
+   * Where a run's tool gets its pod outside the agent's instance (`InferenceChoice.tools`), with
+   * the key jobs' credentials: a provider of its own for each pod's choice.
+   */
+  toolInference(choice: PodChoice & InferenceChoice): InferenceProvider;
   /** The providers' accounts that the budgets read, with the key jobs' credentials. */
   accounts(): ProviderAccounts;
   /** Where profiles' kinds are read: public sources, without credentials (`Kinds`). */

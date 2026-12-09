@@ -22891,7 +22891,15 @@ function resolveRun(layers, run3, chosen) {
     const toolError = settingsProblem(toolSettings);
     if (toolError) return { ok: false, error: `Profile \`${profile2.name}\`: ${toolError}` };
     const shared2 = profile2.group !== void 0 && profile2.group === served.profile?.group && base.provider === settings.provider;
-    tools.push({ kind, profile: profile2.name, settings: toolSettings, shared: shared2 });
+    const pod = shared2 || !isPodProvider(toolSettings.provider) ? void 0 : toolPod(layers, resolved.value.profiled, profile2, toolSettings, forRun);
+    if (pod && !pod.ok) return pod;
+    tools.push({
+      kind,
+      profile: profile2.name,
+      settings: toolSettings,
+      shared: shared2,
+      ...pod ? { pod: pod.value } : {}
+    });
   }
   const group2 = served.profile?.group;
   const generators = group2 !== void 0 && isPodProvider(settings.provider) ? resolved.value.profiled.flatMap(({ profile: profile2, settings: base }) => {
@@ -22906,6 +22914,31 @@ function resolveRun(layers, run3, chosen) {
       accounts: [...new Set(providers.map(accountOf))],
       tools,
       generators
+    }
+  };
+}
+function toolPod(layers, profiled, tool, toolSettings, forRun) {
+  const members = tool.group === void 0 ? profiled.filter(({ profile: profile2 }) => profile2 === tool) : profiled.filter(({ profile: profile2 }) => profile2.group === tool.group);
+  const lead = members[0];
+  const primary = lead !== void 0 && kindOf(lead.profile) === "text";
+  const settings = lead && lead.profile !== tool ? forRun(lead.settings, primary) : toolSettings;
+  const name2 = lead?.profile.name ?? tool.name;
+  const error4 = settingsProblem(settings);
+  if (error4) return { ok: false, error: `Profile \`${name2}\`: ${error4}` };
+  const generators = members.flatMap(({ profile: profile2, settings: base }) => {
+    const kind = kindOf(profile2);
+    return kind !== "text" && base.model !== void 0 ? [{ kind, model: base.model, profile: profile2.name }] : [];
+  });
+  const parallel = mostTasks(layers, name2);
+  return {
+    ok: true,
+    value: {
+      profile: name2,
+      settings,
+      primary,
+      generators,
+      parallel,
+      key: batchKey(settings, name2, parallel)
     }
   };
 }
@@ -25645,6 +25678,10 @@ var LAYOUT = {
 function ledgerRunId(workflowRun, attempt, task, node) {
   return node ? `${workflowRun}-${attempt}-${node}-${task}` : `${workflowRun}-${attempt}-${task}`;
 }
+function toolRunId(run3, index2) {
+  const at = run3.lastIndexOf("-");
+  return `${run3.slice(0, at)}-tool.${index2}${run3.slice(at)}`;
+}
 function ledgerMonth(date) {
   return date.toISOString().slice(0, 7);
 }
@@ -27786,6 +27823,34 @@ function servicesFit(facts) {
     why: `its model's K/V cache needs ${gib2(primary.needed)} GiB and its generators ${gib2(peaksTotal)} GiB at their peaks, of the ${gib2(primary.room)} GiB the GPU leaves beside the model's weights`
   };
 }
+function generatorsAlone(facts) {
+  const { generators, peaks, gpuMemory } = facts;
+  const peakOf = (model) => peaks[model];
+  if (gpuMemory !== void 0) {
+    const over = generators.find(({ model }) => (peakOf(model) ?? 0) > gpuMemory);
+    if (over) {
+      return {
+        refused: `${over.model} needs ${gib2(peakOf(over.model) ?? 0)} GiB of GPU memory at its peak, more than the GPU's ${gib2(gpuMemory)} GiB, even alone: choose a GPU with more memory.`
+      };
+    }
+  }
+  if (generators.length <= 1) return { swaps: false, why: "it serves one generator" };
+  const unknown = generators.filter(({ model }) => peakOf(model) === void 0);
+  if (unknown.length > 0) {
+    return {
+      swaps: true,
+      why: `the peak memory of ${list5(unknown.map(({ model }) => model))} is not measured yet`
+    };
+  }
+  const total = generators.reduce((sum, { model }) => sum + (peakOf(model) ?? 0), 0);
+  if (gpuMemory === void 0) {
+    return { swaps: true, why: "the provider does not give the GPU's memory" };
+  }
+  return {
+    swaps: total > gpuMemory,
+    why: `their peaks need ${gib2(total)} GiB of the GPU's ${gib2(gpuMemory)} GiB`
+  };
+}
 function gib2(bytes) {
   return (bytes / 2 ** 30).toFixed(2);
 }
@@ -28934,6 +28999,7 @@ var VLLM_SHARED_MEMORY_GB = 8;
 var BILLING_DAYS = 30;
 var END_ATTEMPTS = 3;
 var END_RETRY_MS = 5e3;
+var NO_ENGINE = "none";
 function onVllm(settings) {
   return settings.engine.name === "vllm";
 }
@@ -29018,7 +29084,8 @@ function podSettingsKey(settings, holder) {
     ] : [],
     ...generators.length > 0 ? [`generators ${generators.map(({ kind, model: model2 }) => `${kind}=${model2}`).join(" ")}`] : [],
     ...bootstrap?.generators ? [`generators-manifest ${bootstrap.generators.sha256}`] : [],
-    ...settings.vllmSwap ? [`vllm-swap ${settings.vllmSwap}`] : []
+    ...settings.vllmSwap ? [`vllm-swap ${settings.vllmSwap}`] : [],
+    ...settings.generatorsOnly ? ["generators-only"] : []
   ];
   return sha2562(parts.join("\n")).slice(0, 16);
 }
@@ -29030,6 +29097,9 @@ function manifestOf(settings) {
   return [...settings.generators ?? []].map(({ kind, model }) => ({ kind, model })).sort(
     (a, b) => a.kind !== b.kind ? a.kind < b.kind ? -1 : 1 : a.model < b.model ? -1 : a.model > b.model ? 1 : 0
   );
+}
+function generatorsOf2(settings) {
+  return manifestOf(settings).map(({ kind, model }) => `${kind}=${model}`).join(", ");
 }
 function ofOrganization(pod, owner) {
   const organization = pod.env.CODEMAN_ORGANIZATION ?? pod.env.CODEMAN_REPOSITORY?.split("/")[0];
@@ -29085,7 +29155,7 @@ var PodInference = class {
     if (!options.gpu.pods) throw new Error(`${options.gpu.name} has no pods.`);
     this.name = `${options.gpu.name} pods`;
     this.#own = settings.ollama ?? {};
-    this.#settings = onVllm(settings) ? { ...settings, ollama: {}, vllm: podVllm(settings) } : { ...settings, ollama: podOllama(settings), vllm: void 0 };
+    this.#settings = settings.generatorsOnly ? { ...settings, ollama: {}, vllm: void 0 } : onVllm(settings) ? { ...settings, ollama: {}, vllm: podVllm(settings) } : { ...settings, ollama: podOllama(settings), vllm: void 0 };
     this.#options = options;
     this.#host = options.gpu.pods;
     this.#pool = options.pool ?? soloPool(options.repository.owner);
@@ -29114,6 +29184,7 @@ var PodInference = class {
         `The pod image ${image2} cannot serve on ${displayName2(this.#options.gpu.name)}, so no pod was created: use a version of Codeman whose pinned pod images can (\`IMAGES_BEFORE_SALAD\` in src/inference/images.ts lists those that cannot).`
       );
     }
+    if (this.#settings.generatorsOnly) return;
     if (onVllm(this.#settings)) {
       if (image2) return;
       throw new Error(
@@ -29156,7 +29227,7 @@ var PodInference = class {
         { ...this.#settings, bootstrap: resolution.artifacts },
         holder
       );
-      await this.#sweep(holder, settings, log, run3.agent !== void 0);
+      await this.#sweep(holder, settings, log, run3.agent !== void 0 || run3.siblings === true);
       handle = await this.#claim(run3, holder, settings, token, resolution, services.swaps, log);
     } catch (error4) {
       if (error4 instanceof ConcurrencyReached) throw error4;
@@ -29187,6 +29258,7 @@ var PodInference = class {
    */
   async #readsImages(podId, status2, log) {
     const { model } = this.#settings;
+    if (this.#settings.generatorsOnly) return false;
     const textOnly = "the agent reads text only.";
     if (!onVllm(this.#settings)) {
       const vision2 = status2.fit?.engine === void 0 ? status2.fit?.vision : void 0;
@@ -29448,7 +29520,7 @@ var PodInference = class {
   async #claim(run3, holder, settings, token, resolution, swaps, log) {
     const { model, gpuType, image: image2, reuse } = this.#settings;
     const generators = manifestOf(this.#settings);
-    const capacity = swaps ? 1 : podCapacity(this.#settings);
+    const capacity = this.#settings.generatorsOnly ? this.#settings.parallel : swaps ? 1 : podCapacity(this.#settings);
     const { batch, concurrency } = this.#settings;
     const description = {
       settings,
@@ -29630,8 +29702,9 @@ var PodInference = class {
     const ollama2 = this.#settings.ollama ?? {};
     const vllm2 = onVllm(this.#settings);
     const configured = Object.keys(ollama2).length > 0;
-    const fits = fitsTheGpu(image2);
-    if (vllm2) {
+    const { generatorsOnly } = this.#settings;
+    const fits = !generatorsOnly && fitsTheGpu(image2);
+    if (vllm2 && !generatorsOnly) {
       const status2 = await this.#admin(target, "GET", "/admin/status");
       if (!sameVariables(status2.vllm, this.#settings.vllm ?? {})) {
         throw new Error(
@@ -29694,7 +29767,8 @@ var PodInference = class {
       ...handle.shared ? { task: handle.shared.task } : {},
       ...handle.shared && handle.agent ? { agent: handle.agent } : {}
     });
-    const how = own ? `Pod ${podId} serves ${model} after ${((this.#now().getTime() - handle.start) / 6e4).toFixed(1)} minutes` : !shared2 ? `Reusing pod ${podId}, kept from the task's last run` : startedBefore ? `Sharing pod ${podId}, already serving ${model}` : `Sharing pod ${podId}, from its start`;
+    const served = generatorsOnly ? `its generators (${generatorsOf2(this.#settings)})` : model;
+    const how = own ? `Pod ${podId} serves ${served} after ${((this.#now().getTime() - handle.start) / 6e4).toFixed(1)} minutes` : !shared2 ? `Reusing pod ${podId}, kept from the task's last run` : startedBefore ? `Sharing pod ${podId}, already serving ${served}` : `Sharing pod ${podId}, from its start`;
     const among = shared2 ? ", with the organization's tasks on the same settings" : "";
     log.info(`${how}${among}, for up to ${usd(run3.limit)}.`);
     if (handle.billedFrom !== void 0 && handle.billedFrom > handle.start) {
@@ -29714,13 +29788,13 @@ var PodInference = class {
    * the gateway, which starts the image's engine.
    */
   async #launch(record, resolution, swaps, log) {
-    const { model, gpuType, image: image2, engine, priority } = this.#settings;
+    const { model, gpuType, image: image2, engine, priority, generatorsOnly } = this.#settings;
     if (!image2) throw new Error("No pod image is pinned; see docs/installation/runpod.md#pods.");
     const bootstrap = podBootstrap(resolution.artifacts);
     const hosts = this.#hosts;
     const prices = await this.#prices(gpuType, hosts, priority);
-    const vllm2 = onVllm(this.#settings) ? await this.#prepareVllm(log) : void 0;
-    const fits = !vllm2 && fitsTheGpu(image2);
+    const vllm2 = onVllm(this.#settings) && !generatorsOnly ? await this.#prepareVllm(log) : void 0;
+    const fits = !vllm2 && !generatorsOnly && fitsTheGpu(image2);
     const gpuMemory = vllm2 || fits ? await this.#host.memory?.(gpuType).catch(() => void 0) : void 0;
     const memory = fits ? gpuMemory : void 0;
     if (vllm2 || fits) await this.#estimate(vllm2?.weightsBytes, gpuMemory, log);
@@ -29748,7 +29822,7 @@ var PodInference = class {
         CODEMAN_POD_SETTINGS: record.settings,
         CODEMAN_NONCE: record.nonce,
         CODEMAN_MODEL: model,
-        CODEMAN_ENGINE: engine.name,
+        CODEMAN_ENGINE: generatorsOnly ? NO_ENGINE : engine.name,
         CODEMAN_ADMIN_SHA256: sha2562(adminToken(this.#options.account.key, record.nonce)),
         CODEMAN_START_BY: new Date(now.getTime() + START_MINUTES * 6e4).toISOString(),
         CODEMAN_KEPT_IDLE_MINUTES: String(KEPT_IDLE_MINUTES),
@@ -29765,8 +29839,9 @@ var PodInference = class {
     const host = pod.host && prices.has(pod.host) ? pod.host : [...prices.keys()][0];
     const listed = host && prices.get(host) || await this.#host.price(gpuType, host, priority);
     const on = hosts.length > 1 || hosts[0] !== "secure" ? ` on ${host ?? hosts[0]} hosts` : "";
+    const waited = generatorsOnly ? `its generators (${generatorsOf2(this.#settings)})` : model;
     log.info(
-      `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed * 3600)} per hour; waiting for ${model}.`
+      `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed * 3600)} per hour; waiting for ${waited}.`
     );
     return { pod, listed };
   }
@@ -29836,6 +29911,19 @@ var PodInference = class {
     const generators = manifestOf(this.#settings);
     if (generators.length === 0) return { swaps: false };
     const peaks = this.#options.generatorPeaks ?? GENERATOR_PEAKS;
+    if (this.#settings.generatorsOnly) {
+      const gpuMemoryGb2 = await this.#host.memory?.(this.#settings.gpuType).catch(() => void 0);
+      const fit2 = generatorsAlone({
+        generators,
+        peaks,
+        gpuMemory: gpuMemoryGb2 ? gpuMemoryGb2 * 2 ** 30 : void 0
+      });
+      if ("refused" in fit2) throw new FitRefused(fit2.refused);
+      log.info(
+        fit2.swaps ? `The pod serves generators only, which take turns on the GPU, since ${fit2.why}.` : `The pod serves generators only, together, since ${fit2.why}.`
+      );
+      return { swaps: fit2.swaps };
+    }
     const measured = generators.every(({ model }) => peaks[model] !== void 0);
     const gpuMemoryGb = measured ? await this.#host.memory?.(this.#settings.gpuType).catch(() => void 0) : void 0;
     const vllmWeights = measured && onVllm(this.#settings) ? await (this.#options.hub ?? new HuggingFace(this.#options.fetch)).model(this.#settings.model).then(({ weightsBytes }) => weightsBytes).catch(() => void 0) : void 0;
@@ -30366,7 +30454,8 @@ function inferenceChoice(settings, record, options = {}) {
         instances: settings.concurrency,
         tasks: options.parallel ?? 1
       }
-    }
+    },
+    ...toolPods(options.tools ?? [], options)
   };
   if (settings.provider === "openrouter") return { provider: "openrouter", ...budgeted };
   const common = {
@@ -30391,6 +30480,44 @@ function inferenceChoice(settings, record, options = {}) {
     ...options.batch === void 0 ? {} : { batch: options.batch },
     ...options.warmPods === "in-order" ? { warmPods: "in-order" } : {},
     ...options.generators && options.generators.length > 0 ? { generators: options.generators.map(({ kind, model }) => ({ kind, model })) } : {}
+  };
+}
+function toolPods(tools, options) {
+  const pods = /* @__PURE__ */ new Map();
+  for (const tool of tools) {
+    const { pod } = tool;
+    if (tool.shared || !pod) continue;
+    const known = pods.get(pod.profile);
+    if (known) {
+      known.profiles.push(tool.profile);
+      if (!known.kinds.includes(tool.kind)) known.kinds.push(tool.kind);
+      continue;
+    }
+    const choice2 = inferenceChoice(pod.settings, null, {
+      profile: pod.profile,
+      accounts: [accountOf(pod.settings.provider)],
+      parallel: pod.parallel,
+      pool: options.pool,
+      key: pod.key,
+      warmPods: options.warmPods,
+      generators: pod.generators
+    });
+    if (!onPod(choice2)) continue;
+    pods.set(pod.profile, {
+      profiles: [tool.profile],
+      kinds: [tool.kind],
+      pod: { ...choice2, ...pod.primary ? {} : { generatorsOnly: true } }
+    });
+  }
+  if (pods.size === 0) return {};
+  const needed = isMediaStage(options.stage) ? MEDIA_STAGES[options.stage] : [];
+  const served = (kind) => tools.some((tool) => tool.shared && tool.kind === kind);
+  const podsServe = [...pods.values()].some(
+    ({ kinds }) => kinds.some((kind) => needed.includes(kind))
+  );
+  return {
+    tools: [...pods.values()],
+    ...podsServe && !needed.some(served) ? { toolsNeed: [...needed] } : {}
   };
 }
 function podPlacement(settings) {
@@ -30424,6 +30551,13 @@ function parseInferenceChoice(text2) {
   const amount3 = (value) => typeof value === "number" && Number.isFinite(value);
   const budgeted = isProviderName(choice2.provider) && Array.isArray(choice2.accounts) && choice2.accounts.every((name2) => typeof name2 === "string" && name2 !== "") && amount3(choice2.recorded?.spent) && (choice2.profile === void 0 || typeof choice2.profile === "string") && (choice2.pool === void 0 || validPool(choice2.pool)) && (choice2.concurrency === void 0 || validConcurrency(choice2.concurrency));
   if (!budgeted) throw new Error("The inference input is not a valid choice.");
+  if (choice2.tools !== void 0) validToolPods(choice2.tools);
+  if (choice2.toolsNeed !== void 0) {
+    const kinds = choice2.toolsNeed;
+    if (!Array.isArray(kinds) || kinds.length === 0 || !kinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text")) {
+      throw new Error("The inference input is not a valid choice.");
+    }
+  }
   if (choice2.provider === "openrouter") return choice2;
   const valid = typeof choice2.model === "string" && ENGINES[choice2.engine] !== void 0 && Array.isArray(choice2.pods) && (onPod(choice2) ? typeof choice2.gpu === "string" : typeof choice2.endpoint === "string");
   if (!valid) throw new Error("The inference input is not a valid choice.");
@@ -30468,6 +30602,11 @@ function parseInferenceChoice(text2) {
     });
     if (!valid2) throw new Error("The inference input is not a valid choice.");
   }
+  if (onPod(choice2) && choice2.generatorsOnly !== void 0) {
+    if (choice2.generatorsOnly !== true || !choice2.generators) {
+      throw new Error("The inference input is not a valid choice.");
+    }
+  }
   if (onPod(choice2) && choice2.parallel !== void 0) {
     const { parallel } = choice2;
     if (!Number.isInteger(parallel) || parallel < 1 || parallel > MAX_TASKS) {
@@ -30475,6 +30614,18 @@ function parseInferenceChoice(text2) {
     }
   }
   return choice2;
+}
+function validToolPods(value) {
+  const invalid = () => new Error("The inference input is not a valid choice.");
+  if (!Array.isArray(value) || value.length === 0) throw invalid();
+  for (const one of value) {
+    const { profiles: profiles2, kinds, pod } = one ?? {};
+    const listed = Array.isArray(profiles2) && profiles2.length > 0 && profiles2.every((name2) => typeof name2 === "string" && name2 !== "") && Array.isArray(kinds) && kinds.length > 0 && kinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text");
+    if (!listed || typeof pod !== "object" || pod === null) throw invalid();
+    if (pod.tools !== void 0 || pod.toolsNeed !== void 0) throw invalid();
+    const parsed = parseInferenceChoice(JSON.stringify(pod));
+    if (!onPod(parsed) || !parsed.generators) throw invalid();
+  }
 }
 function validConcurrency(value) {
   const cap = value;
@@ -30519,6 +30670,12 @@ function inferenceProvider(runtime2, store) {
   if (choice2.provider === "openrouter") {
     return openRouterProvider(runtime2, runtime2.input("management-key", { required: true }));
   }
+  return keyJobSelfHosted(runtime2, store, choice2);
+}
+function toolPodInference(runtime2, store, choice2) {
+  return keyJobSelfHosted(runtime2, store, choice2);
+}
+function keyJobSelfHosted(runtime2, store, choice2) {
   return selfHosted(choice2, runtime2.repository, {
     account: gpuAccount(runtime2, accountOf(choice2.provider)),
     image: podImage(choice2.engine, runtime2.input("pod-image")),
@@ -30594,6 +30751,7 @@ function selfHosted(choice2, repository, inputs) {
         parallel: choice2.parallel,
         batch: choice2.batch,
         ...choice2.generators ? { generators: choice2.generators } : {},
+        ...choice2.generatorsOnly ? { generatorsOnly: true } : {},
         ...choice2.concurrency ? { concurrency: { key: choice2.concurrency.key, pods: choice2.concurrency.instances } } : {}
       },
       {
@@ -30681,6 +30839,30 @@ var Ledger = class {
       });
     }
     this.#event(run3, "task-picked", { action: picked.action, stage: picked.stage });
+  }
+  /**
+   * `open-key` adds a run of the task for a tool's pod beside the agent's run, `agentRun`
+   * (decision 4 of the plan for generators): the fields `pick` gives an agent's run, with the
+   * agent's run, its stage and its tools' profiles. Its reservation, opening and close follow, as
+   * an agent's run's. Flush it before `reserve`, so that the budgets count it.
+   */
+  pickTool(run3, agentRun, picked) {
+    const at = this.#now();
+    this.#update(run3, {
+      repository: repositoryName(this.#source.runtime.repository),
+      task: taskOf(run3),
+      workflowRun: this.#source.runtime.run.id,
+      attempt: this.#source.runtime.run.attempt,
+      month: ledgerMonth(at),
+      status: "picked",
+      pickedAt: at,
+      stage: "",
+      model: picked.model,
+      provider: picked.provider,
+      profile: picked.profile,
+      agentRun,
+      tools: [...picked.tools]
+    });
   }
   /** The runs of the task of `run`, in every month. */
   async taskRuns(run3, log) {
@@ -42215,8 +42397,19 @@ async function generatorBackends(inputs) {
   for (const tool of inputs.tools) {
     const { kind, profile: profile2, settings, shared: shared2 } = tool;
     if (!shared2) {
-      inputs.log.warning(
-        `The ${kind} tool's profile \`${profile2}\` runs on an instance of its own, which Codeman does not open in a run yet: the agent goes without it. Put it in the agent's group.`
+      const pod = inputs.pods?.find(({ profiles: profiles2 }) => profiles2.includes(profile2));
+      if (!pod) {
+        inputs.log.warning(
+          `The ${kind} tool's profile \`${profile2}\` runs on a pod of its own, which open-key did not open for this run: the agent goes without it. See open-key's log.`
+        );
+        continue;
+      }
+      backends.push(
+        podBackend(
+          { gateway: gatewayOf(pod.baseUrl), token: pod.token, fetch: fetchFn },
+          kind,
+          settings.model
+        )
       );
       continue;
     }
@@ -42280,7 +42473,7 @@ function agentFiles(worktree, user, scratch) {
     }
   };
 }
-function mediaToolsProblem(stage, tools, started) {
+function mediaToolsProblem(stage, tools, started, pods = []) {
   if (!isMediaStage(stage)) return void 0;
   const needed = MEDIA_STAGES[stage];
   const kinds = needed.map((kind) => `\`${kind}\``).join(" or ");
@@ -42288,8 +42481,9 @@ function mediaToolsProblem(stage, tools, started) {
   if (profiles2.length === 0) {
     return `The ${stage} stage makes its files with a generator's tool, and no generator profile of kind ${kinds} serves it: add one whose \`stages\` names ${stage}, in the agent's group.`;
   }
-  if (!profiles2.some((tool) => tool.shared)) {
-    return `The ${stage} stage makes its files with a generator's tool, and its profile${profiles2.length > 1 ? "s" : ""} ${profiles2.map((tool) => `\`${tool.profile}\``).join(", ")} run${profiles2.length > 1 ? "" : "s"} on an instance of ${profiles2.length > 1 ? "their" : "its"} own, which Codeman does not open in a run yet: put ${profiles2.length > 1 ? "one" : "it"} in the agent's group.`;
+  const reached = (tool) => tool.shared || pods.some(({ profiles: served }) => served.includes(tool.profile));
+  if (!profiles2.some(reached)) {
+    return `The ${stage} stage makes its files with a generator's tool, and its profile${profiles2.length > 1 ? "s" : ""} ${profiles2.map((tool) => `\`${tool.profile}\``).join(", ")} run${profiles2.length > 1 ? "" : "s"} on a pod of ${profiles2.length > 1 ? "their" : "its"} own, which open-key did not open for this run: see its log. The agent did not run.`;
   }
   if (started && !needed.some((kind) => started.includes(kind))) {
     return `The ${stage} stage makes its files with a generator's tool, and no tool of kind ${kinds} could start: see the warnings above. The agent did not run.`;
@@ -42344,6 +42538,42 @@ async function startGeneratorTools(inputs) {
       return closed;
     }
   };
+}
+
+// src/tools/runs.ts
+function parseToolRuns(text2) {
+  if (text2.trim() === "") return [];
+  const value = JSON.parse(text2);
+  const invalid = () => new Error("Input tool-runs is not a list of the tools' pods' runs.");
+  if (!Array.isArray(value)) throw invalid();
+  return value.map((one) => {
+    const { index: index2, profiles: profiles2, kinds, run: run3, handle, baseUrl: baseUrl2 } = one ?? {};
+    const strings2 = (list6) => Array.isArray(list6) && list6.length > 0 && list6.every((item) => typeof item === "string");
+    if (!Number.isInteger(index2) || index2 < 0 || !strings2(profiles2) || !strings2(kinds) || !kinds.every((kind) => isKind(kind) && kind !== "text") || typeof run3 !== "string" || typeof handle !== "string" || typeof baseUrl2 !== "string") {
+      throw invalid();
+    }
+    return {
+      index: index2,
+      profiles: profiles2,
+      kinds,
+      run: run3,
+      handle,
+      baseUrl: baseUrl2
+    };
+  });
+}
+function toolPodAccess(runs, encrypted, secret, mask) {
+  const listed = parseToolRuns(runs);
+  if (listed.length === 0) return [];
+  const tokens2 = JSON.parse(decrypt(encrypted, secret));
+  if (!Array.isArray(tokens2) || tokens2.length !== listed.length || !tokens2.every((token) => typeof token === "string" && token !== "")) {
+    throw new Error("Input encrypted-tool-keys does not hold a token for each of tool-runs.");
+  }
+  return listed.map((run3, index2) => {
+    const token = tokens2[index2];
+    mask(token);
+    return { profiles: run3.profiles, baseUrl: run3.baseUrl, token };
+  });
 }
 
 // src/steps/supervise.ts
@@ -42486,17 +42716,21 @@ var NOTHING_USED = { requests: 0, inputTokens: 0, outputTokens: 0, cost: 0, star
 async function agentJob(services, reached) {
   const { runtime: runtime2, conventions } = services;
   const task = readTask(runtime2);
-  const apiKey = decrypt(
-    runtime2.input("encrypted-key", { required: true }),
-    runtime2.input("encryption-secret", { required: true })
-  );
+  const secret = runtime2.input("encryption-secret", { required: true });
+  const apiKey = decrypt(runtime2.input("encrypted-key", { required: true }), secret);
   runtime2.mask(apiKey);
+  const toolPods2 = toolPodAccess(
+    runtime2.input("tool-runs"),
+    runtime2.input("encrypted-tool-keys"),
+    secret,
+    (token) => runtime2.mask(token)
+  );
   const harnessName = runtime2.input("harness") || "opencode";
   const harness = harnesses[harnessName];
   if (!harness) throw new Error(`Unknown harness "${harnessName}".`);
   const toolSettings = task.action === "implement" ? task.tools ?? [] : [];
   const stage = task.action === "implement" ? task.stage ?? "code" : void 0;
-  const noTools = mediaToolsProblem(stage, toolSettings);
+  const noTools = mediaToolsProblem(stage, toolSettings, void 0, toolPods2);
   if (noTools) throw new Error(noTools);
   const minutes = task.settings["agent-minutes"];
   const workspace = runtime2.workspace();
@@ -42592,7 +42826,12 @@ ${sections.join("\n\n")}
   let tools;
   try {
     tools = await startGeneratorTools({
-      backends: await generatorBackends({ tools: toolSettings, access: access2, log: runtime2 }),
+      backends: await generatorBackends({
+        tools: toolSettings,
+        access: access2,
+        pods: toolPods2,
+        log: runtime2
+      }),
       worktree,
       user: DEFAULT_AGENT,
       scratch: workdir(runtime2),
@@ -42603,7 +42842,7 @@ ${sections.join("\n\n")}
       ),
       log: runtime2
     });
-    const missing2 = mediaToolsProblem(stage, toolSettings, tools?.kinds ?? []);
+    const missing2 = mediaToolsProblem(stage, toolSettings, tools?.kinds ?? [], toolPods2);
     if (missing2) throw new Error(missing2);
     runtime2.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
@@ -44314,7 +44553,11 @@ async function open(services, ledger, run3) {
   };
   const accounts = services.accounts();
   const now = /* @__PURE__ */ new Date();
-  const needed = /* @__PURE__ */ new Set([accountOf(choice2.provider)]);
+  const tools = choice2.tools ?? [];
+  const needed = /* @__PURE__ */ new Set([
+    accountOf(choice2.provider),
+    ...tools.map(({ pod }) => accountOf(pod.provider))
+  ]);
   if (organizationBudget !== void 0) {
     const used = (await ledger.monthRuns(runtime2)).map((other) => other.account);
     for (const name2 of [...choice2.accounts, ...used]) if (isHourlyAccount(name2)) needed.add(name2);
@@ -44322,7 +44565,7 @@ async function open(services, ledger, run3) {
   const missing = [...needed].flatMap((name2) => accounts.missing(name2) ?? []);
   if (missing.length > 0) {
     const secrets = missing.map((name2) => `\`${name2}\``).join(", ");
-    const reason = `The run needs secrets the workflow does not pass: ${secrets}. Its provider's account opens the run, and with \`organization-monthly-budget\`, each GPU account's billing counts in the organization's month. Add them to the repository's or the organization's secrets.`;
+    const reason = `The run needs secrets the workflow does not pass: ${secrets}. Its provider's account opens the run, and its tools' pods', and with \`organization-monthly-budget\`, each GPU account's billing counts in the organization's month. Add them to the repository's or the organization's secrets.`;
     runtime2.error(reason);
     return refuse("missing-credentials", reason);
   }
@@ -44337,6 +44580,7 @@ async function open(services, ledger, run3) {
   const costs = await openRouterCosts(services, runs);
   if (costs) await ledger.refresh(runs, { costs }, runtime2);
   const lastsMs = reservationMs(positiveNumber(runtime2, "agent-job-minutes"));
+  const share = (Number(runtime2.input("budget-share")) || 1) * (1 + tools.length);
   const cap = choice2.concurrency;
   const runsCap = cap && !onPod(choice2) ? { key: cap.key, runs: cap.instances * cap.tasks } : void 0;
   const reservation = await ledger.reserve(
@@ -44349,8 +44593,7 @@ async function open(services, ledger, run3) {
       recorded: choice2.recorded.spent,
       billed,
       concurrency: runsCap,
-      // A team's agent: its part of what remains (docs/tasks/teams.md).
-      share: Number(runtime2.input("budget-share")) || void 0
+      share: share > 1 ? share : void 0
     },
     lastsMs
   );
@@ -44401,20 +44644,35 @@ async function open(services, ledger, run3) {
     );
   }
   runtime2.info(`Reserved ${usd(limit)} for this run in Codeman's ledger.`);
+  const budgets = {
+    task: Number(task),
+    taskBudget,
+    monthlyBudget,
+    organizationBudget,
+    recorded: choice2.recorded.spent,
+    billed
+  };
+  const toolsReserved = await reserveTools(services, ledger, run3, tools, budgets, share, lastsMs);
+  const request2 = {
+    task,
+    runId: runtime2.run.id,
+    reservationMs: lastsMs,
+    // A team's agent, which runs at once with its task's others (docs/tasks/teams.md).
+    ...runtime2.input("team-agent") ? { agent: runtime2.input("team-agent") } : {},
+    ...tools.length > 0 ? { siblings: true } : {}
+  };
+  const [agentOpen, ...toolOpens] = await Promise.allSettled([
+    inference().open({ ...request2, limit }, runtime2),
+    ...toolsReserved.map((tool) => tool.provider.open({ ...request2, limit: tool.limit }, tool.log))
+  ]);
+  const toolRuns = recordTools(ledger, toolsReserved, toolOpens, runtime2);
+  const closeTools2 = () => closeToolRuns(ledger, toolRuns, runtime2);
   let opened;
   try {
-    opened = await inference().open(
-      {
-        task,
-        runId: runtime2.run.id,
-        limit,
-        reservationMs: lastsMs,
-        // A team's agent, which runs at once with its task's others (docs/tasks/teams.md).
-        ...runtime2.input("team-agent") ? { agent: runtime2.input("team-agent") } : {}
-      },
-      runtime2
-    );
+    if (agentOpen?.status !== "fulfilled") throw agentOpen?.reason;
+    opened = agentOpen.value;
   } catch (error4) {
+    await closeTools2();
     if (error4 instanceof ConcurrencyReached) {
       return refuse("concurrency-reached", `${error4.message} They serve ${profile2}.`, error4.pods);
     }
@@ -44438,6 +44696,24 @@ async function open(services, ledger, run3) {
     throw error4;
   }
   runtime2.mask(opened.credential);
+  const need = choice2.toolsNeed;
+  if (need && !toolRuns.some(({ run: one }) => one.kinds.some((kind) => need.includes(kind)))) {
+    const kinds = need.map((kind) => `\`${kind}\``).join(" or ");
+    const reason = `The stage makes its files with a tool of kind ${kinds}, whose pod could not open: see the warnings above. The agent does not run.`;
+    runtime2.error(reason);
+    await closeTools2();
+    const usage = await inference().close(opened.handle, runtime2).catch((error4) => {
+      runtime2.warning(
+        `Could not end the agent's run, which ends with its reservation: ${error4 instanceof Error ? error4.message : error4}`
+      );
+      return void 0;
+    });
+    ledger.open(run3, limit, opened.pods);
+    if (usage) ledger.close(run3, usage, "");
+    else ledger.fail(run3, reason);
+    await ledger.flush(runtime2);
+    throw new Error(reason);
+  }
   runtime2.output("status", "opened");
   runtime2.output("key-limit", limit.toFixed(2));
   runtime2.output("handle", opened.handle);
@@ -44445,14 +44721,138 @@ async function open(services, ledger, run3) {
   runtime2.output("encrypted-key", encrypt(opened.credential, secret));
   if (opened.baseUrl) runtime2.output("base-url", opened.baseUrl);
   if (opened.contextLength) runtime2.output("context-length", String(opened.contextLength));
+  if (toolRuns.length > 0) {
+    runtime2.output("tool-runs", JSON.stringify(toolRuns.map(({ run: tool }) => tool)));
+    runtime2.output(
+      "encrypted-tool-keys",
+      encrypt(JSON.stringify(toolRuns.map(({ opened: one }) => one.credential)), secret)
+    );
+  }
   return { status: "opened", limit, pods: opened.pods };
+}
+function toolLog(log, tool) {
+  const prefix = `[${tool.profiles.join(", ")}] `;
+  return {
+    info: (message) => log.info(`${prefix}${message}`),
+    warning: (message) => log.warning(`${prefix}${message}`),
+    error: (message) => log.error(`${prefix}${message}`)
+  };
+}
+async function reserveTools(services, ledger, run3, tools, budgets, share, lastsMs) {
+  const { runtime: runtime2 } = services;
+  const reserved = [];
+  for (const [index2, tool] of tools.entries()) {
+    const id = toolRunId(run3, index2 + 1);
+    const log = toolLog(runtime2, tool);
+    ledger.pickTool(id, run3, {
+      model: tool.pod.model,
+      provider: tool.pod.provider,
+      profile: tool.pod.profile ?? "",
+      tools: tool.profiles
+    });
+    await ledger.flush(runtime2);
+    const left = share - (index2 + 1);
+    const reservation = await ledger.reserve(
+      id,
+      { ...budgets, share: left > 1 ? left : void 0 },
+      lastsMs
+    );
+    if (reservation.outcome !== "reserved" || reservation.limit === void 0) {
+      const reason = `The budgets leave its pod no part of the run's limit (${reservation.outcome}): the agent goes without its tools there.`;
+      log.warning(reason);
+      ledger.refuse(id, reservation.outcome, reason);
+      continue;
+    }
+    log.info(`Reserved ${usd(reservation.limit)} for the run on its pod in Codeman's ledger.`);
+    reserved.push({
+      index: index2,
+      tool,
+      run: id,
+      limit: reservation.limit,
+      provider: services.toolInference(tool.pod),
+      log
+    });
+  }
+  return reserved;
+}
+function recordTools(ledger, reserved, outcomes, runtime2) {
+  const opened = [];
+  for (const [place, tool] of reserved.entries()) {
+    const outcome = outcomes[place];
+    if (outcome?.status === "fulfilled") {
+      const { value } = outcome;
+      ledger.open(tool.run, tool.limit, value.pods);
+      if (!value.baseUrl) {
+        tool.log.warning("Its pod gave no gateway API: the agent goes without its tools there.");
+        continue;
+      }
+      opened.push({
+        run: {
+          index: tool.index,
+          profiles: tool.tool.profiles,
+          kinds: tool.tool.kinds,
+          run: tool.run,
+          handle: value.handle,
+          baseUrl: value.baseUrl
+        },
+        opened: value,
+        provider: tool.provider,
+        log: tool.log
+      });
+      runtime2.mask(value.credential);
+      continue;
+    }
+    const error4 = outcome?.reason;
+    const message = oneLine(error4 instanceof Error ? error4.message : String(error4));
+    const pods = error4 instanceof OpenFailure ? error4.pods : void 0;
+    tool.log.warning(`Its pod could not open, so the agent goes without its tools: ${message}`);
+    if (error4 instanceof ConcurrencyReached) {
+      ledger.refuse(tool.run, "concurrency-reached", message, pods);
+    } else if (error4 instanceof ProfileUnavailable) {
+      ledger.refuse(tool.run, "profile-unavailable", message, pods);
+    } else ledger.fail(tool.run, message, pods);
+  }
+  return opened;
+}
+async function closeToolRuns(ledger, tools, log) {
+  for (const tool of tools) {
+    try {
+      ledger.close(tool.run.run, await tool.provider.close(tool.run.handle, tool.log), "");
+    } catch (error4) {
+      log.warning(
+        `Could not end the run on the pod of ${tool.run.profiles.join(", ")}, which ends with its reservation: ${error4 instanceof Error ? error4.message : error4}`
+      );
+    }
+  }
 }
 async function closeKey(services) {
   const { runtime: runtime2, inference } = services;
   const handle = runtime2.input("handle") || runtime2.input("key-hash", { required: true });
-  const usage = await inference().close(handle, runtime2);
-  runtime2.output("run-cost", usage.cost.toFixed(4));
-  runtime2.info(`This run spent ${usd(usage.cost)}.`);
+  const choice2 = parseInferenceChoice(runtime2.input("inference"));
+  let usage;
+  try {
+    usage = await inference().close(handle, runtime2);
+  } catch (error4) {
+    const tools2 = await closeTools(services, choice2);
+    try {
+      const ledger2 = services.ledger("close-key", choicePool(choice2, runtime2.repository.owner));
+      for (const { run: tool, usage: one } of tools2) {
+        ledger2.close(tool.run, one, runtime2.input("agent-job-result"));
+      }
+      await ledger2.flush(runtime2);
+    } catch (ledgerError) {
+      runtime2.warning(
+        `Could not record the tools' pods' runs in Codeman's ledger: ${ledgerError instanceof Error ? ledgerError.message : ledgerError}`
+      );
+    }
+    throw error4;
+  }
+  const tools = await closeTools(services, choice2);
+  const toolsCost = tools.reduce((sum, { usage: one }) => sum + one.cost, 0);
+  runtime2.output("run-cost", (usage.cost + toolsCost).toFixed(4));
+  runtime2.info(
+    tools.length > 0 ? `This run spent ${usd(usage.cost + toolsCost)}: ${usd(usage.cost)} on its agent's model, and ${usd(toolsCost)} on its tools' pods.` : `This run spent ${usd(usage.cost)}.`
+  );
   if (usage.inputTokens !== void 0 && usage.outputTokens !== void 0) {
     runtime2.output("input-tokens", String(usage.inputTokens));
     runtime2.output("output-tokens", String(usage.outputTokens));
@@ -44482,18 +44882,47 @@ async function closeKey(services) {
   if (usage.pod) runtime2.output("pod", usage.pod);
   if (usage.podShared) runtime2.output("pod-shared", "true");
   if (usage.keptPod) runtime2.output("kept-pod", usage.keptPod);
-  const choice2 = parseInferenceChoice(runtime2.input("inference"));
+  const kept = Object.fromEntries(
+    tools.flatMap(({ run: tool, usage: one }) => one.keptPod ? [[tool.run, one.keptPod]] : [])
+  );
+  if (Object.keys(kept).length > 0) runtime2.output("kept-tool-pods", JSON.stringify(kept));
   const ledger = services.ledger("close-key", choicePool(choice2, runtime2.repository.owner));
   const run3 = ledgerRun(runtime2);
   ledger.close(run3, usage, runtime2.input("agent-job-result"));
+  for (const { run: tool, usage: one } of tools) {
+    ledger.close(tool.run, one, runtime2.input("agent-job-result"));
+  }
   await ledger.flush(runtime2);
   const before = await ledger.taskRuns(run3, runtime2);
   const costs = accountOf(choice2.provider) === "openrouter" ? usage.taskCosts : await openRouterCosts(services, before);
-  const runs = await ledger.refresh(before, { costs, pods: usage.podCosts }, runtime2);
+  const priced = [usage, ...tools.map(({ usage: one }) => one)].flatMap(
+    (one) => one.podCosts ? [one.podCosts] : []
+  );
+  const podCosts = priced.length > 0 ? Object.assign({}, ...priced) : void 0;
+  const runs = await ledger.refresh(before, { costs, pods: podCosts }, runtime2);
   const total = taskTotal(runs);
   runtime2.output("task-total", total.toFixed(4));
   runtime2.output("task-costs", JSON.stringify(costsByWorkflowRun(runs)));
   runtime2.info(`The task has spent ${usd(total)} in all.`);
+}
+async function closeTools(services, choice2) {
+  const { runtime: runtime2 } = services;
+  const closed = [];
+  for (const run3 of parseToolRuns(runtime2.input("tool-runs"))) {
+    const tool = choice2.tools?.[run3.index];
+    const log = tool ? toolLog(runtime2, tool) : runtime2;
+    try {
+      if (!tool) throw new Error(`The inference input has no tool pod ${run3.index}.`);
+      const usage = await services.toolInference(tool.pod).close(run3.handle, log);
+      log.info(`Its pod's run spent ${usd(usage.cost)}.`);
+      closed.push({ run: run3, usage });
+    } catch (error4) {
+      log.warning(
+        `Could not end the run on its pod, which counts its limit until its reservation expires: ${error4 instanceof Error ? error4.message : error4}`
+      );
+    }
+  }
+  return closed;
 }
 function formatPodTime(time) {
   return JSON.stringify({
@@ -44589,6 +45018,11 @@ async function release(services) {
 async function releaseKeptPod(services) {
   const { runtime: runtime2 } = services;
   const choice2 = parseInferenceChoice(runtime2.input("inference"));
+  const tools = await releaseToolPods(services, choice2);
+  return await releaseAgentPod(services, choice2) || tools;
+}
+async function releaseAgentPod(services, choice2) {
+  const { runtime: runtime2 } = services;
   if (!onPod(choice2)) {
     runtime2.info("No pod to release: the run had none.");
     return false;
@@ -44601,14 +45035,18 @@ async function releaseKeptPod(services) {
     runtime2.info("No pod to release: the task goes on to another run, which the pod is kept for.");
     return false;
   }
+  const handle = runtime2.input("handle", { required: true });
+  return releaseOne(services, choice2, handle, () => ledgerRun(runtime2), runtime2);
+}
+async function releaseOne(services, choice2, handle, run3, log) {
+  const { runtime: runtime2 } = services;
   const account = gpuAccount(runtime2, accountOf(choice2.provider));
   const gpu = gpuProvider(accountOf(choice2.provider), account);
   if (!gpu.pods) throw new Error(`${gpu.name} has no pods.`);
-  const handle = runtime2.input("handle", { required: true });
   const pool2 = choicePool(choice2, runtime2.repository.owner);
   const store = services.store();
   const registry = new PodRegistry(store, pool2.id);
-  const released2 = await releasePod(gpu.pods, registry, handle, runtime2, {
+  const released2 = await releasePod(gpu.pods, registry, handle, log, {
     provider: gpu.name,
     gateway: { accountKey: account.key },
     takers: (pod) => podTakers(store, registry, {
@@ -44618,9 +45056,30 @@ async function releaseKeptPod(services) {
     })
   });
   const ledger = services.ledger("release-pod", pool2);
-  ledger.release(ledgerRun(runtime2), released2.pods);
+  ledger.release(run3(), released2.pods);
   await ledger.flush(runtime2);
   return released2.handedOver !== void 0;
+}
+async function releaseToolPods(services, choice2) {
+  const { runtime: runtime2 } = services;
+  const text2 = runtime2.input("kept-tool-pods");
+  if (text2 === "" || runtime2.input("continues") === "true") return false;
+  const kept = JSON.parse(text2);
+  let handed = false;
+  for (const run3 of parseToolRuns(runtime2.input("tool-runs"))) {
+    if (!kept[run3.run]) continue;
+    const tool = choice2.tools?.[run3.index];
+    const log = tool ? toolLog(runtime2, tool) : runtime2;
+    try {
+      if (!tool) throw new Error(`The inference input has no tool pod ${run3.index}.`);
+      handed = await releaseOne(services, tool.pod, run3.handle, () => run3.run, log) || handed;
+    } catch (error4) {
+      log.warning(
+        `Could not release its pod, which terminates itself once idle: ${error4 instanceof Error ? error4.message : error4}`
+      );
+    }
+  }
+  return handed;
 }
 async function podTakers(store, registry, input) {
   const { key } = input;
@@ -45369,7 +45828,9 @@ function taskOutputs(task, run3, pool2, warmPods2, commit) {
     batch: task.batch,
     key: task.key,
     warmPods: warmPods2,
-    generators: task.generators
+    generators: task.generators,
+    // Only a routed stage's agent gets tools (`agentJob`): their pods open with its run.
+    ...task.action === "implement" ? { tools: task.context.tools, stage: task.context.stage } : {}
   });
   return {
     number: String(task.number),
@@ -45747,7 +46208,9 @@ function runFields(context3, run3, started, stageCount = 1) {
     pool: admission?.pool,
     key: started?.key,
     warmPods: admission?.warmPods,
-    generators: resolved?.ok ? resolved.value.generators : void 0
+    generators: resolved?.ok ? resolved.value.generators : void 0,
+    // Only a routed stage's agent gets tools (`agentJob`): their pods open with its run.
+    ...context3.action === "implement" ? { tools: context3.tools, stage: context3.stage } : {}
   });
   return {
     "base-sha": context3.baseSha,
@@ -46191,6 +46654,7 @@ async function teamCloseKey(services) {
         ...agent2,
         handle: key.handle ?? "",
         "key-hash": key["key-hash"] ?? "",
+        "tool-runs": key["tool-runs"] ?? "",
         "gateway-usage": typeof usage[agent2.stage] === "string" ? String(usage[agent2.stage]) : ""
       },
       agent2.stage
@@ -46238,12 +46702,22 @@ async function teamRelease(services) {
   const inputs = (agent2) => agent2 ? {
     ...agent2,
     handle: keys[agent2.stage]?.handle ?? "",
-    "kept-pod": closed[agent2.stage]?.["kept-pod"] ?? ""
-  } : { handle: "", "kept-pod": "", inference: "", "ledger-run": "" };
+    "kept-pod": closed[agent2.stage]?.["kept-pod"] ?? "",
+    "tool-runs": keys[agent2.stage]?.["tool-runs"] ?? "",
+    "kept-tool-pods": closed[agent2.stage]?.["kept-tool-pods"] ?? ""
+  } : {
+    handle: "",
+    "kept-pod": "",
+    "tool-runs": "",
+    "kept-tool-pods": "",
+    inference: "",
+    "ledger-run": ""
+  };
   const [merge4, ...members] = agents;
   if (runtime2.input("continues") !== "true") {
     for (const member of members) {
-      if (!closed[member.stage]?.["kept-pod"]) continue;
+      const kept = closed[member.stage];
+      if (!kept?.["kept-pod"] && !kept?.["kept-tool-pods"]) continue;
       try {
         await releaseKeptPod(
           servicesFor(services, new OverlayRuntime(runtime2, inputs(member), member.stage))
@@ -46656,9 +47130,20 @@ ${teamSection(context3, plan, agent2)}
     );
     const apiKey = decrypt(keyed["encrypted-key"] ?? "", secret);
     runtime2.mask(apiKey);
+    const pods = toolPodAccess(
+      keyed["tool-runs"] ?? "",
+      keyed["encrypted-tool-keys"] ?? "",
+      secret,
+      (token) => runtime2.mask(token)
+    );
     const access2 = await modelAccess(overlay, context3, apiKey);
     const tools = await startGeneratorTools({
-      backends: await generatorBackends({ tools: context3.tools ?? [], access: access2, log: overlay }),
+      backends: await generatorBackends({
+        tools: context3.tools ?? [],
+        access: access2,
+        pods,
+        log: overlay
+      }),
       worktree,
       user,
       scratch: workdir(runtime2),
@@ -49073,6 +49558,7 @@ function gitHubServices(runtime2, shared2) {
       html: renderedHtml(client("github-token"), runtime2.repository)
     }),
     inference,
+    toolInference: (choice2) => toolPodInference(runtime2, theStore, choice2),
     accounts: () => providerAccounts(runtime2),
     kindSources,
     store: theStore,

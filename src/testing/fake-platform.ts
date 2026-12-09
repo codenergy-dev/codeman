@@ -668,6 +668,7 @@ export function fakeServices(
   store: Store = new MemoryStore(),
   attachments: Attachments = new FakeAttachments(),
   kindSources: KindSources = new FakeKindSources(),
+  toolInference: InferenceProvider = new FakeInference({ prefix: "tool-" }),
 ): Services {
   return {
     runtime,
@@ -678,6 +679,7 @@ export function fakeServices(
     ci: () => ci,
     attachments: () => attachments,
     inference: () => inference,
+    toolInference: () => toolInference,
     accounts: () => accounts,
     kindSources: () => kindSources,
     store: () => store,
@@ -685,6 +687,16 @@ export function fakeServices(
     ledger: (job, pool) =>
       new Ledger(store, { runtime, job, pool }, { wait: async () => undefined }),
     withRuntime: (other) =>
-      fakeServices(platform, other, ci, inference, accounts, store, attachments, kindSources),
+      fakeServices(
+        platform,
+        other,
+        ci,
+        inference,
+        accounts,
+        store,
+        attachments,
+        kindSources,
+        toolInference,
+      ),
   };
 }

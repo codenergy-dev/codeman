@@ -49,6 +49,7 @@ import { MERGE_AGENT_STAGE } from "../stages.ts";
 import type { TaskContext } from "../tasks.ts";
 import { oneLine, truncate } from "../text.ts";
 import { generatorBackends, startGeneratorTools } from "../tools/agent.ts";
+import { toolPodAccess } from "../tools/runs.ts";
 import { Watch } from "../watch.ts";
 import {
   MAX_OUTPUT_BYTES,
@@ -281,10 +282,22 @@ export async function teamAgent(services: Services): Promise<void> {
     );
     const apiKey = decrypt(keyed["encrypted-key"] ?? "", secret);
     runtime.mask(apiKey);
+    // The runs on the pods of its tools outside its instance (decision 4 of the plan for generators).
+    const pods = toolPodAccess(
+      keyed["tool-runs"] ?? "",
+      keyed["encrypted-tool-keys"] ?? "",
+      secret,
+      (token) => runtime.mask(token),
+    );
     const access = await modelAccess(overlay, context, apiKey);
     // The generators' tools of its stage, beside the chat (decision 8 of the plan for generators).
     const tools = await startGeneratorTools({
-      backends: await generatorBackends({ tools: context.tools ?? [], access, log: overlay }),
+      backends: await generatorBackends({
+        tools: context.tools ?? [],
+        access,
+        pods,
+        log: overlay,
+      }),
       worktree,
       user,
       scratch: workdir(runtime),
