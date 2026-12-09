@@ -1,0 +1,81 @@
+import type { GeneratorKind } from "../settings.ts";
+
+/**
+ * The generators a pod serves beside its primary engine: its group's, by kind and model
+ * (decisions 4 and 5 of the plan for generators). The pod's manifest of services lists them.
+ */
+export interface PodGenerator {
+  kind: GeneratorKind;
+  model: string;
+}
+
+/**
+ * Each generator's peak GPU memory, in bytes, by model (decision 6 of the plan for generators):
+ * filled by the live checks' measurements (step 13). A generator without one makes its pod swap.
+ */
+export const GENERATOR_PEAKS: Readonly<Record<string, number>> = {};
+
+/** The primary engine's need, from Codeman's estimate of its fit (`FitEstimate`). */
+export interface PrimaryNeed {
+  /** Bytes its K/V cache needs at the context it starts with, the floor without the settings'. */
+  needed: number;
+  /** The most its K/V cache can have: the engine's budget less its weights. */
+  room: number;
+}
+
+/** Whether a pod's services coexist or swap, and why. */
+export type ServicesFit =
+  | { swaps: boolean; why: string }
+  /** A generator does not fit the GPU even alone: no pod is created. */
+  | { refused: string };
+
+/**
+ * Decision 6 of the plan for generators: a pod's services coexist when the primary at its floor
+ * context and every generator at its peak fit the GPU together; otherwise they swap, and the pod
+ * takes one task at a time. A generator whose peak is not known swaps; one that does not fit even
+ * alone refuses the pod.
+ */
+export function servicesFit(facts: {
+  generators: readonly PodGenerator[];
+  peaks: Readonly<Record<string, number>>;
+  /** The GPU's memory, in bytes; undefined when the provider does not give it. */
+  gpuMemory?: number | undefined;
+  /** The primary's need; undefined when Codeman cannot estimate it. */
+  primary?: PrimaryNeed | undefined;
+}): ServicesFit {
+  const { generators, peaks, gpuMemory, primary } = facts;
+  if (generators.length === 0) return { swaps: false, why: "the pod serves no generator" };
+  const unknown = generators.filter(({ model }) => !(peaks[model] !== undefined));
+  if (unknown.length > 0) {
+    return {
+      swaps: true,
+      why: `the peak memory of ${list(unknown.map(({ model }) => model))} is not measured yet`,
+    };
+  }
+  const peakOf = (model: string) => peaks[model] ?? 0;
+  if (gpuMemory !== undefined) {
+    const over = generators.find(({ model }) => peakOf(model) > gpuMemory);
+    if (over) {
+      return {
+        refused: `${over.model} needs ${gib(peakOf(over.model))} GiB of GPU memory at its peak, more than the GPU's ${gib(gpuMemory)} GiB, even alone: choose a GPU with more memory.`,
+      };
+    }
+  }
+  if (!primary) {
+    return { swaps: true, why: "Codeman cannot estimate how the pod's model fits the GPU" };
+  }
+  const peaksTotal = generators.reduce((total, { model }) => total + peakOf(model), 0);
+  const fits = primary.needed + peaksTotal <= primary.room;
+  return {
+    swaps: !fits,
+    why: `its model's K/V cache needs ${gib(primary.needed)} GiB and its generators ${gib(peaksTotal)} GiB at their peaks, of the ${gib(primary.room)} GiB the GPU leaves beside the model's weights`,
+  };
+}
+
+function gib(bytes: number): string {
+  return (bytes / 2 ** 30).toFixed(2);
+}
+
+function list(items: readonly string[]): string {
+  return items.map((item) => `\`${item}\``).join(", ");
+}

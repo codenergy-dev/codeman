@@ -194,6 +194,7 @@ export function runFields(
     pool: admission?.pool,
     key: started?.key,
     warmPods: admission?.warmPods,
+    generators: resolved?.ok ? resolved.value.generators : undefined,
   });
   return {
     "base-sha": context.baseSha,

@@ -247,6 +247,24 @@ test("a pod's choice carries the most tasks its profile serves, for num-parallel
   }
 });
 
+test("a pod's choice carries its group's generators, checked again when read", () => {
+  const pod = settings({ provider: "runpod-pod", model: "qwen3-coder:30b", gpu: "GPU A" });
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const choice = inferenceChoice(pod, null, {
+    generators: [{ ...image, profile: "painter" } as typeof image],
+  });
+  assert.deepEqual(choice.provider === "runpod-pod" && choice.generators, [image]);
+  assert.deepEqual(parseInferenceChoice(JSON.stringify(choice)), choice);
+  assert.equal("generators" in inferenceChoice(pod, null, { generators: [] }), false);
+  for (const generators of [[], [{ kind: "text", model: "a/b" }], [{ kind: "image" }], "x"]) {
+    assert.throws(
+      () => parseInferenceChoice(JSON.stringify({ ...choice, generators })),
+      /not a valid/,
+      JSON.stringify(generators),
+    );
+  }
+});
+
 test("a choice carries the pool its organization agrees on, and a pod's its batch", () => {
   const pod = settings({ provider: "runpod-pod", model: "qwen3-coder:30b", gpu: "GPU A" });
   const pool = { id: "a+b", members: ["a", "b"] };

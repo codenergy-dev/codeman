@@ -105,6 +105,12 @@ export interface PodDescription {
   /** The task's batch key (decision 3 of the plan for limiting concurrent instances of a profile). */
   key?: string;
   /**
+   * The manifest of the services it runs beside its model: its group's generators, and whether
+   * they swap with the model (decisions 5 and 6 of the plan for generators); absent without any.
+   * Its settings hash covers the generators; it is for audits, and never read back.
+   */
+  manifest?: Fields;
+  /**
    * What the pod runs, by URL and digest, and the release policy's check of it (decision 6 of the
    * plan to start pods from official engine images); absent from older documents, and never read
    * back: it is for audits.

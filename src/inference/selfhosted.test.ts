@@ -93,6 +93,7 @@ function setup(
     noBilling?: boolean;
     billsWhileRunning?: boolean;
     releases?: ReturnType<typeof fakeReleases>;
+    generatorPeaks?: Readonly<Record<string, number>>;
   } = {},
 ) {
   const releases = options.releases ?? fakeReleases();
@@ -119,6 +120,7 @@ function setup(
         wait: (ms) => wait(ms),
         ...(options.hub ? { hub: options.hub } : {}),
         ...(options.ollamaModels ? { ollamaModels: options.ollamaModels } : {}),
+        ...(options.generatorPeaks ? { generatorPeaks: options.generatorPeaks } : {}),
         releases,
       },
     );
@@ -2640,4 +2642,63 @@ test("a release whose takers cannot be read ends the pod as before, with a warni
     runtime.logged("warning").join("\n"),
     /Could not read whether a ready task takes pod pod1 \(the board is down\): it is released as before\./,
   );
+});
+
+test("a group's generators are part of its pod's settings, in any order; a pod without keeps its hash", () => {
+  const shared = { ...settings, image: SHARED_IMAGE };
+  const alone = podSettingsKey(shared, "o/r#7");
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const speech = { kind: "speech" as const, model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" };
+  const group = podSettingsKey({ ...shared, generators: [speech, image] }, "o/r#7");
+  assert.equal(podSettingsKey({ ...shared, generators: [] }, "o/r#7"), alone);
+  assert.notEqual(group, alone);
+  assert.equal(podSettingsKey({ ...shared, generators: [image, speech] }, "o/r#7"), group);
+  assert.notEqual(podSettingsKey({ ...shared, generators: [image] }, "o/r#7"), group);
+});
+
+test("a group's pod records its manifest; its services swap, and it takes one task, until their peaks are known", async () => {
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const more = { parallel: 4, ollama: { OLLAMA_NUM_PARALLEL: "4" }, generators: [image] };
+  const swapping = setup({ real: true, image: SHARED_IMAGE });
+  const { runtime, handle } = await swapping.open("7", "300", more);
+  const [pod] = await swapping.store.query("pools/o/pods");
+  assert.deepEqual(
+    [pod?.fields.capacity, pod?.fields.manifest],
+    [1, { generators: [image], swaps: true }],
+  );
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "The pod's generators swap with its model, since the peak memory of `black-forest-labs/FLUX.2-klein-4B` is not measured yet: it serves one task at a time.",
+      ),
+  );
+  // Another task of the same group does not join it: its one seat is taken.
+  const other = await swapping.open("8", "300", more);
+  assert.deepEqual([handle.podId, other.handle.podId], ["pod1", "pod2"]);
+
+  // With the peaks measured, and room for both on the GPU, the services coexist.
+  const roomy = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    generatorPeaks: { [image.model]: 2 ** 30 },
+    ollamaModels: {
+      model: async () => ({ weightsBytes: QWEN25_05B_WEIGHTS, info: QWEN25_05B_INFO }),
+    },
+  });
+  roomy.gpu.memories["GPU-A"] = 80;
+  await roomy.open("7", "300", more);
+  await roomy.open("8", "300", more);
+  assert.equal(roomy.gpu.created.length, 1, "both tasks share it");
+  const [shared] = await roomy.store.query("pools/o/pods");
+  assert.deepEqual(
+    [shared?.fields.capacity, shared?.fields.manifest],
+    [4, { generators: [image], swaps: false }],
+  );
+
+  // A generator that does not fit the GPU even alone creates no pod.
+  const small = setup({ image: SHARED_IMAGE, generatorPeaks: { [image.model]: 30 * 2 ** 30 } });
+  small.gpu.memories["GPU-A"] = 24;
+  await assert.rejects(small.open("7", "300", more), /needs 30\.00 GiB of GPU memory at its peak/);
+  assert.equal(small.gpu.created.length, 0);
 });

@@ -23,6 +23,24 @@ A pod's capacity is its [parallel requests](../glossary.md#parallel-requests): t
 - A task of its batch always joins it.
 - A task that finds every pod of its settings full creates another, while its profile's [concurrency](../settings/profiles.md#concurrency) allows. So two batches of 4 on the same settings get two pods with `concurrency: 2`, and one after the other with the default of 1.
 - At the cap, `open-key` creates no pod: it refuses the run as `concurrency-reached`, and the task waits for a seat.
+- A [group's](../settings/profiles.md#groups) pod whose generators swap with its model takes one task at a time ([a group's pod](#a-groups-pod)).
+
+### A group's pod
+
+A profile of a [group](../settings/profiles.md#groups) on a pod gets the group's pod: its model is the primary engine, and the pod also serves every generator of the group, whatever their conditions.
+
+- **Its manifest** lists those generators, by kind and model; the pod's document records it, with whether they swap.
+- **One hash per group:** the generators are part of the [pod settings](#claiming), so a pod serves only its own group. A pod without generators keeps its hash.
+- **Coexist or swap**, decided by `open-key` before any pod:
+
+  | When | The services | Capacity |
+  | --- | --- | --- |
+  | The model's K/V cache at its context, the floor by default, and every generator at its peak fit the GPU beside the model's weights, by [Codeman's estimate](../settings/pod-engines.md) | Coexist | As above |
+  | Otherwise, or when Codeman cannot estimate the model, or a generator's peak is not measured yet | Swap: the model unloads while a generator runs | 1 task |
+  | A generator's peak alone exceeds the GPU's memory | No pod: `open-key` refuses the run | — |
+
+> [!NOTE]
+> The generators' peaks are measured by the live checks of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) (step 13). Until then, every group's pod swaps.
 
 ### Seats
 
@@ -197,7 +215,8 @@ In one store transaction, `open-key` reads the live pods of its pod settings on 
 - the gateway's SHA-256, the bootstrap's command and Node.js's tarball, so pods with different gateways never mix;
 - `hosts`, `priority` and `fit-margin`, only when they differ from the provider's defaults, so pods from before them keep their hash;
 - for an Ollama pod, the [Ollama settings](../settings/ollama.md) when there are some, the derived `num-parallel` included;
-- for a vLLM pod, the engine and its [vLLM settings](../settings/vllm.md), the derived `max-num-seqs` included.
+- for a vLLM pod, the engine and its [vLLM settings](../settings/vllm.md), the derived `max-num-seqs` included;
+- for a [group's pod](#a-groups-pod), its generators, by kind and model, only when it has some.
 
 The account is its fingerprint: an HMAC of a fixed label with the account key. On Salad, whose key reaches several organizations, the label also names the organization and the project, so pods of two projects never mix. Then `open-key` does one of four things:
 

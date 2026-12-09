@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-08T23:12:48-03:00
+updated_at: 2026-12-08T23:23:14-03:00
 commit: ef8a9e6
 ---
 
@@ -308,7 +308,11 @@ The steps run through to the end without stopping between them, as the maintaine
      - OpenRouter's record needs no key: [its page](../web/openrouter/get-a-model-by-its-slug.md) names no `security` and no `401`, unlike the keyed [image job](../web/openrouter/create-an-image-generation-job.md), and the [Models API](../web/openrouter/models-api.md) calls the catalogs public. `select` gains no key.
      - The run's cap (`tasksPerRun`) is computed once the run's stages are read; a profile not read counts as a language model there and in the team-size warnings, which only warn.
      - The e2e fakes gain what the e2e build now reads, ahead of step 14: OpenRouter's record of a language model, and the Hub's `config.json`. Without a fake of Ollama's registry, Ollama models are language models in the e2e build.
-5. **The group's pod** (decision 5): the manifest of services, one settings hash for the group, and the swap rule's capacity of one task. Done when registry and pod tests cover a group, its hash and a swapping pod.
+5. **The group's pod** (decision 5): the manifest of services, one settings hash for the group, and the swap rule's capacity of one task. Done when registry and pod tests cover a group, its hash and a swapping pod. **Done** (this commit).
+   - The agent's run settings list its pod group's generators, whatever their conditions; the inference choice carries them to `open-key`, and the pod's settings hash and document's `manifest` include them ([a group's pod](../inference/pods.md#a-groups-pod)).
+   - A group on a pod has one language model: a second text profile with another `model` or `engine` is a settings error, since the pod has one primary engine.
+   - Decision 6's rule (`servicesFit`): a generator without a measured peak swaps, so every group's pod takes one task until step 13 fills `GENERATOR_PEAKS`; a peak above the GPU's memory refuses the run before any pod.
+   - A generator's pod of its own, and a group of generators only, need a second instance in the run: the tool's pod client (step 10) opens them.
 6. **The generators' resolution** in `open-key`:
    - Python, the wheel lock of each family and the weights, by URL and SHA-256;
    - the release policy over the whole tree: minimum age, and OSV for PyPI.

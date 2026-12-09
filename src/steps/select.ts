@@ -42,6 +42,7 @@ import type { Runtime } from "../runtime/runtime.ts";
 import type { Services } from "../services.ts";
 import {
   agentJobMinutes,
+  type GeneratorService,
   INPUT_SETTINGS,
   MAX_JOB_MINUTES,
   MAX_STAGES,
@@ -800,6 +801,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       parallel,
       batch: started?.batch,
       key: started?.key,
+      generators: resolved.generators,
       context,
       start,
     };
@@ -1077,6 +1079,8 @@ interface Picked {
   batch: string | undefined;
   /** Its batch key, whose instances its `concurrency` caps; undefined without an agent. */
   key: string | undefined;
+  /** The generators its pod serves beside its model: its group's. */
+  generators: readonly GeneratorService[];
   context: TaskContext;
   start: () => Promise<void>;
 }
@@ -1106,6 +1110,7 @@ function taskOutputs(
     batch: task.batch,
     key: task.key,
     warmPods,
+    generators: task.generators,
   });
   return {
     number: String(task.number),

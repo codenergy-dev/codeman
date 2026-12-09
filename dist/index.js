@@ -4937,8 +4937,8 @@ var require_util2 = __commonJS({
       }
       return values;
     }
-    function getDecodeSplit(name2, list5) {
-      const value = list5.get(name2, true);
+    function getDecodeSplit(name2, list6) {
+      const value = list6.get(name2, true);
       if (value === null) {
         return null;
       }
@@ -12350,9 +12350,9 @@ var require_headers = __commonJS({
       // https://fetch.spec.whatwg.org/#dom-headers-getsetcookie
       getSetCookie() {
         webidl.brandCheck(this, _Headers);
-        const list5 = this.#headersList.cookies;
-        if (list5) {
-          return [...list5];
+        const list6 = this.#headersList.cookies;
+        if (list6) {
+          return [...list6];
         }
         return [];
       }
@@ -12392,8 +12392,8 @@ var require_headers = __commonJS({
       static getHeadersList(o) {
         return o.#headersList;
       }
-      static setHeadersList(o, list5) {
-        o.#headersList = list5;
+      static setHeadersList(o, list6) {
+        o.#headersList = list6;
       }
     };
     var { getHeadersGuard, setHeadersGuard, getHeadersList, setHeadersList } = Headers2;
@@ -13361,13 +13361,13 @@ var require_request2 = __commonJS({
         if (this.signal.aborted) {
           ac.abort(this.signal.reason);
         } else {
-          let list5 = dependentControllerMap.get(this.signal);
-          if (list5 === void 0) {
-            list5 = /* @__PURE__ */ new Set();
-            dependentControllerMap.set(this.signal, list5);
+          let list6 = dependentControllerMap.get(this.signal);
+          if (list6 === void 0) {
+            list6 = /* @__PURE__ */ new Set();
+            dependentControllerMap.set(this.signal, list6);
           }
           const acRef = new WeakRef(ac);
-          list5.add(acRef);
+          list6.add(acRef);
           util.addAbortListener(
             ac.signal,
             buildAbort(acRef)
@@ -20013,14 +20013,14 @@ function poolSetting(items) {
 }
 function declaredPool(owner, members) {
   const own = owner.toLowerCase();
-  const list5 = sortedLogins(members && members.length > 0 ? members : [own]);
-  if (!list5.includes(own)) {
+  const list6 = sortedLogins(members && members.length > 0 ? members : [own]);
+  if (!list6.includes(own)) {
     return {
       ok: false,
       error: `\`pool\` in the organization's settings must include the organization itself, \`${own}\`.`
     };
   }
-  return { ok: true, value: { id: list5.join("+"), members: list5 } };
+  return { ok: true, value: { id: list6.join("+"), members: list6 } };
 }
 function soloPool(owner) {
   const own = owner.toLowerCase();
@@ -21301,7 +21301,7 @@ var Salad = class {
     if (!this.#classes) {
       this.#classes = this.#request(
         `/organizations/${encodeURIComponent(this.#organization)}/gpu-classes`
-      ).then((list5) => list5.items ?? []);
+      ).then((list6) => list6.items ?? []);
       this.#classes.catch(() => {
         this.#classes = void 0;
       });
@@ -22055,7 +22055,7 @@ var Reader = class {
   }
   /** The `- item` lines at `indent`. An item is a scalar, an alias, or a mapping on its line. */
   #list(indent) {
-    const list5 = { kind: "list", line: this.peek()?.number ?? 1, items: [] };
+    const list6 = { kind: "list", line: this.peek()?.number ?? 1, items: [] };
     for (let line = this.peek(); line && line.indent >= indent; line = this.peek()) {
       if (line.indent > indent) throw new YamlError(line.number, "unexpected indentation.");
       if (!ITEM.test(line.text)) break;
@@ -22070,7 +22070,7 @@ var Reader = class {
       const { anchor, rest } = this.#properties(line.number, content);
       if (rest.startsWith("*")) {
         this.#next++;
-        list5.items.push(this.#alias(line.number, rest, anchor));
+        list6.items.push(this.#alias(line.number, rest, anchor));
         continue;
       }
       if (anchor && rest === "") {
@@ -22081,7 +22081,7 @@ var Reader = class {
         line.text = rest;
         const map = this.mapping(line.indent);
         if (anchor) this.#anchors.set(anchor, map);
-        list5.items.push(map);
+        list6.items.push(map);
         continue;
       }
       this.#next++;
@@ -22091,9 +22091,9 @@ var Reader = class {
       }
       const node = { kind: "scalar", line: line.number, text: value };
       if (anchor) this.#anchors.set(anchor, node);
-      list5.items.push(node);
+      list6.items.push(node);
     }
-    return list5;
+    return list6;
   }
   /**
    * A block scalar, `|` (literal) or `>` (folded), with its chomping (`-` strips the final line
@@ -22606,20 +22606,20 @@ function profiles(node) {
       error: "`profiles` must be a list of profiles, each a block of settings."
     };
   }
-  const list5 = [];
+  const list6 = [];
   for (const item of node.items) {
     const parsed = profile(item);
     if (!parsed.ok) return parsed;
-    if (list5.some((other) => other.name === parsed.value.name)) {
+    if (list6.some((other) => other.name === parsed.value.name)) {
       return {
         ok: false,
         line: item.line,
         error: `two profiles are named \`${parsed.value.name}\`.`
       };
     }
-    list5.push(parsed.value);
+    list6.push(parsed.value);
   }
-  return { ok: true, value: list5 };
+  return { ok: true, value: list6 };
 }
 function profile(node) {
   if (node.kind !== "map") return { ok: false, line: node.line, error: "expected a profile." };
@@ -22733,7 +22733,7 @@ function kindOf(profile2) {
 }
 function resolveLayers(layers) {
   const [own = {}] = layers;
-  const { profiles: list5 = [], pool: _pool, "warm-pods": _warm, ...values } = merge(layers);
+  const { profiles: list6 = [], pool: _pool, "warm-pods": _warm, ...values } = merge(layers);
   const inherited = serving(
     layers.slice(1).map((settings, index2) => ({
       name: layerSource(index2 + 1),
@@ -22753,7 +22753,7 @@ function resolveLayers(layers) {
   if (topError) return { ok: false, error: topError };
   const profiled = [];
   const leads = /* @__PURE__ */ new Map();
-  for (const profile2 of list5) {
+  for (const profile2 of list6) {
     const name2 = `Profile \`${profile2.name}\``;
     const lead = profile2.group === void 0 ? void 0 : leads.get(profile2.group);
     const own2 = lead ? { ...shared(lead.settings, profile2.settings), ...profile2.settings } : profile2.settings;
@@ -22859,13 +22859,19 @@ function resolveRun(layers, run3, chosen) {
     if (toolError) return { ok: false, error: `Profile \`${profile2.name}\`: ${toolError}` };
     tools.push({ kind, profile: profile2.name, settings: toolSettings });
   }
+  const group2 = served.profile?.group;
+  const generators = group2 !== void 0 && isPodProvider(settings.provider) ? resolved.value.profiled.flatMap(({ profile: profile2, settings: base }) => {
+    const kind = kindOf(profile2);
+    return profile2.group === group2 && kind !== "text" && base.model !== void 0 ? [{ kind, model: base.model, profile: profile2.name }] : [];
+  }) : [];
   return {
     ok: true,
     value: {
       settings,
       profile: served.profile?.name,
       accounts: [...new Set(providers.map(accountOf))],
-      tools
+      tools,
+      generators
     }
   };
 }
@@ -22899,9 +22905,9 @@ function applies(profile2, run3) {
   return (!stages || stages.includes(run3.stage)) && (tasks === void 0 || run3.tasks === tasks) && (min === void 0 || run3.tasks >= min) && (max === void 0 || run3.tasks <= max) && (fewest === void 0 || count3 >= fewest) && (most === void 0 || count3 <= most);
 }
 function tasksPerRun(layers) {
-  const list5 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
+  const list6 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
   let most = 1;
-  for (const { conditions } of list5.filter((profile2) => kindOf(profile2) === "text")) {
+  for (const { conditions } of list6.filter((profile2) => kindOf(profile2) === "text")) {
     const { tasks, "min-tasks": min, "max-tasks": max } = conditions;
     const named2 = tasks ?? max ?? (min === void 0 ? void 0 : MAX_TASKS);
     if (named2 !== void 0) most = Math.max(most, named2);
@@ -22911,8 +22917,8 @@ function tasksPerRun(layers) {
 function mostTasks(layers, profile2) {
   const cap = tasksPerRun(layers);
   if (profile2 === void 0) return cap;
-  const list5 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
-  const { tasks, "max-tasks": max } = list5.find(({ name: name2 }) => name2 === profile2)?.conditions ?? {};
+  const list6 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
+  const { tasks, "max-tasks": max } = list6.find(({ name: name2 }) => name2 === profile2)?.conditions ?? {};
   return tasks ?? max ?? cap;
 }
 function servedCounts(layers, stage, stageCount = 1) {
@@ -23029,6 +23035,12 @@ function kindProblem(profiled) {
     const agent2 = members.find(({ profile: profile2 }) => kindOf(profile2) === "text");
     if (isPodProvider(provider) && lead && agent2 && agent2 !== lead) {
       return `Group \`${group2}\`'s first profile is its pod's primary engine, so it must be a language model's: list \`${agent2.profile.name}\` before \`${lead.profile.name}\`.`;
+    }
+    const other = isPodProvider(provider) && lead ? members.find(
+      ({ profile: profile2, settings }) => profile2.kind === "text" && (settings.model !== lead.settings.model || engineOf(settings) !== engineOf(lead.settings))
+    ) : void 0;
+    if (other && lead) {
+      return `Group \`${group2}\` is one pod, whose primary engine serves \`${lead.profile.name}\`'s model: \`${other.profile.name}\` serves a language model too, so it needs the same \`model\` and \`engine\`, or another group.`;
     }
   }
   return void 0;
@@ -23277,15 +23289,15 @@ function parseStageFile(text2, file, builtIn = false) {
         break;
       }
       case "statuses": {
-        const list5 = scalarList(entry2.value);
+        const list6 = scalarList(entry2.value);
         const known = builtIn ? [...WORK_STATUSES, "changes"] : WORK_STATUSES;
-        const wrong = list5?.filter((status2) => !known.includes(status2));
-        if (!list5 || list5.length === 0 || wrong && wrong.length > 0) {
+        const wrong = list6?.filter((status2) => !known.includes(status2));
+        if (!list6 || list6.length === 0 || wrong && wrong.length > 0) {
           errors.push(
             `${where}: \`statuses\` lists some of ${WORK_STATUSES.map((status2) => `\`${status2}\``).join(", ")}${wrong?.length ? `, not ${wrong.map((status2) => `\`${status2}\``).join(", ")}` : ""}.`
           );
         } else
-          front.statuses = { value: [...new Set(list5)], line: entry2.line + 1 };
+          front.statuses = { value: [...new Set(list6)], line: entry2.line + 1 };
         break;
       }
       case "outputs": {
@@ -23399,8 +23411,8 @@ function outputSpec(node) {
     return number3 >= 1 && number3 <= max ? number3 : `\`${key}\` is a whole number from 1 to ${max}.`;
   };
   const values = () => {
-    const list5 = fields.get("values");
-    const items = list5 ? scalarList(list5) : void 0;
+    const list6 = fields.get("values");
+    const items = list6 ? scalarList(list6) : void 0;
     if (!items || items.length === 0 || items.length > 20 || items.some((item) => item.length > 100)) {
       return "`values` lists 1 to 20 values, each of up to 100 characters.";
     }
@@ -23422,8 +23434,8 @@ function outputSpec(node) {
     case "number":
       return extra([]) ?? { type: "number", ...common };
     case "enum": {
-      const list5 = values();
-      return extra(["values"]) ?? (typeof list5 === "string" ? list5 : { type: "enum", values: list5, ...common });
+      const list6 = values();
+      return extra(["values"]) ?? (typeof list6 === "string" ? list6 : { type: "enum", values: list6, ...common });
     }
     case "list": {
       const maxItems = count3("max-items", MAX_ITEMS);
@@ -23434,8 +23446,8 @@ function outputSpec(node) {
         return extra(["items", "max", "max-items"]) ?? (typeof max === "string" ? max : { type: "list", items, max, maxItems, ...common });
       }
       if (items === "enum") {
-        const list5 = values();
-        return extra(["items", "values", "max-items"]) ?? (typeof list5 === "string" ? list5 : { type: "list", items, values: list5, maxItems, ...common });
+        const list6 = values();
+        return extra(["items", "values", "max-items"]) ?? (typeof list6 === "string" ? list6 : { type: "list", items, values: list6, maxItems, ...common });
       }
       return "a list's `items` are `string` or `enum`.";
     }
@@ -25388,8 +25400,8 @@ var Osv = class {
           if (typeof id !== "string" || !isOsvId(id)) {
             throw new OsvUnusable(`OSV.dev's querybatch answered an advisory without a valid ID.`);
           }
-          const list5 = ids[item.index];
-          if (!list5.includes(id)) list5.push(id);
+          const list6 = ids[item.index];
+          if (!list6.includes(id)) list6.push(id);
         }
         if (typeof token === "string" && token !== "") next.push({ ...item, token });
       }
@@ -27282,6 +27294,44 @@ function runSettings(body) {
 var GATEWAY_PORT = 8080;
 var FAILURE_GRACE_MS = 2 * 6e4;
 
+// src/inference/generators.ts
+var GENERATOR_PEAKS = {};
+function servicesFit(facts) {
+  const { generators, peaks, gpuMemory, primary } = facts;
+  if (generators.length === 0) return { swaps: false, why: "the pod serves no generator" };
+  const unknown = generators.filter(({ model }) => !(peaks[model] !== void 0));
+  if (unknown.length > 0) {
+    return {
+      swaps: true,
+      why: `the peak memory of ${list5(unknown.map(({ model }) => model))} is not measured yet`
+    };
+  }
+  const peakOf = (model) => peaks[model] ?? 0;
+  if (gpuMemory !== void 0) {
+    const over = generators.find(({ model }) => peakOf(model) > gpuMemory);
+    if (over) {
+      return {
+        refused: `${over.model} needs ${gib2(peakOf(over.model))} GiB of GPU memory at its peak, more than the GPU's ${gib2(gpuMemory)} GiB, even alone: choose a GPU with more memory.`
+      };
+    }
+  }
+  if (!primary) {
+    return { swaps: true, why: "Codeman cannot estimate how the pod's model fits the GPU" };
+  }
+  const peaksTotal = generators.reduce((total, { model }) => total + peakOf(model), 0);
+  const fits = primary.needed + peaksTotal <= primary.room;
+  return {
+    swaps: !fits,
+    why: `its model's K/V cache needs ${gib2(primary.needed)} GiB and its generators ${gib2(peaksTotal)} GiB at their peaks, of the ${gib2(primary.room)} GiB the GPU leaves beside the model's weights`
+  };
+}
+function gib2(bytes) {
+  return (bytes / 2 ** 30).toFixed(2);
+}
+function list5(items) {
+  return items.map((item) => `\`${item}\``).join(", ");
+}
+
 // src/inference/provider.ts
 var OpenFailure = class extends Error {
   pods;
@@ -27952,12 +28002,12 @@ function boardEntry(document) {
   const { repository, updatedAt, expiresAt: expiresAt2, tasks } = fields;
   if (typeof repository !== "string" || !repository.includes("/")) return void 0;
   if (!(updatedAt instanceof Date) || !(expiresAt2 instanceof Date)) return void 0;
-  const list5 = Array.isArray(tasks) ? tasks : [];
+  const list6 = Array.isArray(tasks) ? tasks : [];
   return {
     repository,
     updatedAt,
     expiresAt: expiresAt2,
-    tasks: list5.flatMap((value) => {
+    tasks: list6.flatMap((value) => {
       const task = value;
       if (typeof task?.number !== "number" || !(task.since instanceof Date)) return [];
       const offers = parseOffers(task.offers);
@@ -28486,6 +28536,7 @@ function quotedVariables(settings) {
 }
 function podSettingsKey(settings, holder) {
   const { model, gpuType, image, reuse, priority, fitMargin, bootstrap } = settings;
+  const generators = manifestOf(settings);
   const ollama2 = ollamaVariables(settings);
   const vllm2 = settings.engine && onVllm({ engine: settings.engine });
   const hosts = (settings.hosts ?? DEFAULT_HOSTS).join(",");
@@ -28503,9 +28554,15 @@ function podSettingsKey(settings, holder) {
     ...bootstrap ? [
       `gateway ${bootstrap.gateway.sha256}`,
       `bootstrap ${sha256(JSON.stringify([bootstrapCommand(), bootstrap.node.url, bootstrap.node.sha256]))}`
-    ] : []
+    ] : [],
+    ...generators.length > 0 ? [`generators ${generators.map(({ kind, model: model2 }) => `${kind}=${model2}`).join(" ")}`] : []
   ];
   return sha256(parts.join("\n")).slice(0, 16);
+}
+function manifestOf(settings) {
+  return [...settings.generators ?? []].map(({ kind, model }) => ({ kind, model })).sort(
+    (a, b) => a.kind !== b.kind ? a.kind < b.kind ? -1 : 1 : a.model < b.model ? -1 : a.model > b.model ? 1 : 0
+  );
 }
 function ofOrganization(pod, owner) {
   const organization = pod.env.CODEMAN_ORGANIZATION ?? pod.env.CODEMAN_REPOSITORY?.split("/")[0];
@@ -28626,12 +28683,13 @@ var PodInference = class {
         this.#now(),
         log
       );
+      const services = await this.#services(log);
       const settings = podSettingsKey(
         { ...this.#settings, bootstrap: resolution.artifacts },
         holder
       );
       await this.#sweep(holder, settings, log, run3.agent !== void 0);
-      handle = await this.#claim(run3, holder, settings, token, resolution, log);
+      handle = await this.#claim(run3, holder, settings, token, resolution, services.swaps, log);
     } catch (error4) {
       if (error4 instanceof ConcurrencyReached) throw error4;
       if (error4 instanceof PodUnavailable) throw new ProfileUnavailable(error4, this.#takeEvents());
@@ -28919,9 +28977,10 @@ var PodInference = class {
    * while another task creates it. A pod the task cannot join takes no other task, and the task
    * claims again, which creates another.
    */
-  async #claim(run3, holder, settings, token, resolution, log) {
+  async #claim(run3, holder, settings, token, resolution, swaps, log) {
     const { model, gpuType, image, reuse } = this.#settings;
-    const capacity = podCapacity(this.#settings);
+    const generators = manifestOf(this.#settings);
+    const capacity = swaps ? 1 : podCapacity(this.#settings);
     const { batch, concurrency } = this.#settings;
     const description = {
       settings,
@@ -28935,6 +28994,12 @@ var PodInference = class {
       ...capacity === void 0 ? {} : { capacity },
       ...batch === void 0 ? {} : { batch },
       ...concurrency === void 0 ? {} : { key: concurrency.key },
+      ...generators.length > 0 ? {
+        manifest: {
+          generators: generators.map(({ kind, model: model2 }) => ({ kind, model: model2 })),
+          swaps
+        }
+      } : {},
       resolution: resolution.fields
     };
     let waiting = false;
@@ -29290,6 +29355,31 @@ var PodInference = class {
     return { diskGb, weightsBytes: weights, cached: await this.#cachedContext(log) };
   }
   /**
+   * Whether the pod's services coexist or swap (decision 6 of the plan for generators), before
+   * any pod: from each generator's peak, the GPU's memory and Codeman's estimate of the primary's
+   * fit. Throws `FitRefused` when a generator does not fit the GPU even alone.
+   */
+  async #services(log) {
+    const generators = manifestOf(this.#settings);
+    if (generators.length === 0) return { swaps: false };
+    const peaks = this.#options.generatorPeaks ?? GENERATOR_PEAKS;
+    const measured = generators.every(({ model }) => peaks[model] !== void 0);
+    const gpuMemoryGb = measured ? await this.#host.memory?.(this.#settings.gpuType).catch(() => void 0) : void 0;
+    const vllmWeights = measured && onVllm(this.#settings) ? await (this.#options.hub ?? new HuggingFace(this.#options.fetch)).model(this.#settings.model).then(({ weightsBytes }) => weightsBytes).catch(() => void 0) : void 0;
+    const estimate = measured && gpuMemoryGb && (vllmWeights !== void 0 || !onVllm(this.#settings)) ? await this.#estimate(vllmWeights, gpuMemoryGb, log) : void 0;
+    const fit = servicesFit({
+      generators,
+      peaks,
+      gpuMemory: gpuMemoryGb ? gpuMemoryGb * 2 ** 30 : void 0,
+      primary: estimate
+    });
+    if ("refused" in fit) throw new FitRefused(fit.refused);
+    log.info(
+      fit.swaps ? `The pod's generators swap with its model, since ${fit.why}: it serves one task at a time.` : `The pod's generators run beside its model, since ${fit.why}.`
+    );
+    return { swaps: fit.swaps };
+  }
+  /**
    * Before creating a pod, at no cost: Codeman's estimate of the fit (the plan of 2026-11-23),
    * from the model's `config.json` on Hugging Face for vLLM, or its manifest and GGUF header in
    * Ollama's registry for Ollama, and the GPU's memory. Throws `FitRefused` when even its
@@ -29298,9 +29388,12 @@ var PodInference = class {
    */
   async #estimate(vllmWeightsBytes, gpuMemoryGb, log) {
     const { model } = this.#settings;
-    const skip2 = (why) => log.info(
-      `Codeman cannot estimate how ${model} fits the GPU (${why}); the pod's gateway fits it.`
-    );
+    const skip2 = (why) => {
+      log.info(
+        `Codeman cannot estimate how ${model} fits the GPU (${why}); the pod's gateway fits it.`
+      );
+      return void 0;
+    };
     if (!gpuMemoryGb) return skip2("the provider does not give the GPU's memory");
     let estimate;
     if (vllmWeightsBytes !== void 0) {
@@ -29331,10 +29424,11 @@ var PodInference = class {
     }
     if (!estimate) return skip2("its architecture is not one the estimate counts");
     if (!estimate.fits) throw new FitRefused(estimateMessage(model, gpuMemoryGb, estimate));
-    const gib2 = (bytes) => (bytes / 2 ** 30).toFixed(2);
+    const gib3 = (bytes) => (bytes / 2 ** 30).toFixed(2);
     log.info(
-      `By Codeman's estimate, ${model}'s K/V cache needs ${gib2(estimate.needed)} GiB for ${estimate.parallel} parallel request(s) of ${estimate.context} tokens, of the ${gib2(estimate.room)} GiB at most that the GPU leaves it; the pod's gateway fits it.`
+      `By Codeman's estimate, ${model}'s K/V cache needs ${gib3(estimate.needed)} GiB for ${estimate.parallel} parallel request(s) of ${estimate.context} tokens, of the ${gib3(estimate.room)} GiB at most that the GPU leaves it; the pod's gateway fits it.`
     );
+    return estimate;
   }
   /**
    * The context a vLLM pod starts with from the cache of fits: the one that served its settings
@@ -29822,7 +29916,8 @@ function inferenceChoice(settings, record, options = {}) {
     ...podFitMargin(settings),
     ...options.parallel === void 0 ? {} : { parallel: options.parallel },
     ...options.batch === void 0 ? {} : { batch: options.batch },
-    ...options.warmPods === "in-order" ? { warmPods: "in-order" } : {}
+    ...options.warmPods === "in-order" ? { warmPods: "in-order" } : {},
+    ...options.generators && options.generators.length > 0 ? { generators: options.generators.map(({ kind, model }) => ({ kind, model })) } : {}
   };
 }
 function podPlacement(settings) {
@@ -29891,6 +29986,14 @@ function parseInferenceChoice(text2) {
   }
   if (onPod(choice) && choice.warmPods !== void 0 && choice.warmPods !== "in-order") {
     throw new Error("The inference input is not a valid choice.");
+  }
+  if (onPod(choice) && choice.generators !== void 0) {
+    const generators = choice.generators;
+    const valid2 = Array.isArray(generators) && generators.length > 0 && generators.every((one) => {
+      const { kind, model } = one ?? {};
+      return typeof model === "string" && isModelName(model) && typeof kind === "string" && isKind(kind) && kind !== "text";
+    });
+    if (!valid2) throw new Error("The inference input is not a valid choice.");
   }
   if (onPod(choice) && choice.parallel !== void 0) {
     const { parallel } = choice;
@@ -30017,6 +30120,7 @@ function selfHosted(choice, repository, inputs) {
         ...choice.fitMargin !== void 0 ? { fitMargin: choice.fitMargin } : {},
         parallel: choice.parallel,
         batch: choice.batch,
+        ...choice.generators ? { generators: choice.generators } : {},
         ...choice.concurrency ? { concurrency: { key: choice.concurrency.key, pods: choice.concurrency.instances } } : {}
       },
       {
@@ -36953,7 +37057,7 @@ function parseFindTypes(output, paths) {
   return kinds;
 }
 function copyPaths(worktree, tree, paths) {
-  const copy = (list5) => sudo("env", [
+  const copy = (list6) => sudo("env", [
     `--chdir=${worktree}`,
     program("cp"),
     "-P",
@@ -36962,7 +37066,7 @@ function copyPaths(worktree, tree, paths) {
     "-t",
     tree,
     "--",
-    ...list5
+    ...list6
   ]);
   const failed4 = /* @__PURE__ */ new Set();
   if (paths.length === 0) return failed4;
@@ -38062,7 +38166,7 @@ function parseRouteOutput(text2, limits, choices = ROUTED_STAGES) {
   const seen = /* @__PURE__ */ new Set();
   const steps = (value, name2, field) => {
     if (!Array.isArray(value)) return { ok: false, error: `${name2} must be a list.` };
-    const list5 = [];
+    const list6 = [];
     for (const [index2, item] of value.entries()) {
       const where = `${name2}[${index2}]`;
       if (!isObject(item) || !choices.includes(item.stage)) {
@@ -38073,9 +38177,9 @@ function parseRouteOutput(text2, limits, choices = ROUTED_STAGES) {
       seen.add(stage);
       const text3 = string(item[field], `${where}.${field}`, limits.summary, cuts);
       if (!text3.ok) return text3;
-      list5.push({ stage, [field]: text3.value });
+      list6.push({ stage, [field]: text3.value });
     }
-    return { ok: true, value: list5 };
+    return { ok: true, value: list6 };
   };
   const route = steps(data.route, "route", "brief");
   if (!route.ok) return route;
@@ -40086,7 +40190,7 @@ function pathsRule(stage, contract, planPath) {
   }
   if (changes.kind !== "only") return "";
   const lists = changes.layers.map((patterns) => patterns.map((one) => `\`${one}\``).join(", "));
-  const allowed = lists.length === 1 ? lists[0] : `each of these lists: ${lists.map((list5) => `(${list5})`).join(" and ")}`;
+  const allowed = lists.length === 1 ? lists[0] : `each of these lists: ${lists.map((list6) => `(${list6})`).join(" and ")}`;
   return `
 - Change only the paths that match ${allowed} (\`.gitignore\` syntax), besides the plan's progress notes: every other change is discarded.`;
 }
@@ -43073,6 +43177,7 @@ async function selectTasks(services, written) {
       parallel,
       batch: started?.batch,
       key: started?.key,
+      generators: resolved.generators,
       context: context3,
       start: start2
     };
@@ -43169,10 +43274,10 @@ async function selectTasks(services, written) {
     runtime2.info("Nothing to do.");
     return;
   }
-  const list5 = picked.map((one) => `#${one.number} (${one.action})`).join(", ");
+  const list6 = picked.map((one) => `#${one.number} (${one.action})`).join(", ");
   const agents = picked.filter((one) => one.needsAgent).length;
   runtime2.info(
-    `Picked ${picked.length} task(s), of up to ${cap}: ${list5}; ${agents} run an agent.`
+    `Picked ${picked.length} task(s), of up to ${cap}: ${list6}; ${agents} run an agent.`
   );
   for (const one of picked) await one.start();
   const runOf = (one) => ledgerRunId(runtime2.run.id, runtime2.run.attempt, one.number);
@@ -43246,7 +43351,8 @@ function taskOutputs(task, run3, pool2, warmPods2, commit) {
     pool: pool2,
     batch: task.batch,
     key: task.key,
-    warmPods: warmPods2
+    warmPods: warmPods2,
+    generators: task.generators
   });
   return {
     number: String(task.number),
@@ -43623,7 +43729,8 @@ function runFields(context3, run3, started, stageCount = 1) {
     parallel: admission ? mostTasks(layers, context3.profile) : void 0,
     pool: admission?.pool,
     key: started?.key,
-    warmPods: admission?.warmPods
+    warmPods: admission?.warmPods,
+    generators: resolved?.ok ? resolved.value.generators : void 0
   });
   return {
     "base-sha": context3.baseSha,
@@ -44829,7 +44936,7 @@ function agentContext(task, agent2) {
 function teamSection(task, plan, agent2) {
   const briefs = new Map((routeOf(task.record)?.stages ?? []).map((one) => [one.stage, one.brief]));
   const members = plan.agents.filter((one) => one.role === "member");
-  const list5 = members.map(
+  const list6 = members.map(
     (one) => `- the ${one.stage} member${one.stage === agent2.stage ? " (you)" : ""}${briefs.has(one.stage) ? `, briefed by the router: ${oneLine(truncate(briefs.get(one.stage) ?? "", 300))}` : ""}`
   ).join("\n");
   const own = agent2.role === "merge" ? "You integrate the members' work: Codeman merges each member's commit as the member ends, and tells you of each conflict." : `You do the ${agent2.stage} stage's work, and the other members theirs, at the same time, each in its own working copy. When your session ends, Codeman commits what you changed as one commit, with your output's \`commitMessage\`, and merges it into the integration branch. Do not do another member's work; tell them, through the chat, what they should know of yours.`;
@@ -44837,7 +44944,7 @@ function teamSection(task, plan, agent2) {
 
 You are ${agent2.role === "merge" ? "the merge agent" : `the ${agent2.stage} member`} of the ${plan.team} team. Its members:
 
-${list5}
+${list6}
 
 ${own}
 

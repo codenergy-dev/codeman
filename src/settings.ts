@@ -902,6 +902,20 @@ export interface RunSettings {
    * group's (decision 12).
    */
   tools: ToolSettings[];
+  /**
+   * The generators the agent's pod serves beside its model, when the agent's profile is in a
+   * group on a pod: every generator profile of the group, whatever its conditions, since one pod
+   * serves every model of its group (decisions 4 and 5 of the plan for generators). Empty
+   * otherwise.
+   */
+  generators: GeneratorService[];
+}
+
+/** A generator a pod serves: its kind and model, and the profile that names it. */
+export interface GeneratorService {
+  kind: GeneratorKind;
+  model: string;
+  profile: string;
 }
 
 /** A tool of a run's agent: a generator profile, and its settings for the run. */
@@ -1119,6 +1133,17 @@ export function resolveRun(
     if (toolError) return { ok: false, error: `Profile \`${profile.name}\`: ${toolError}` };
     tools.push({ kind, profile: profile.name, settings: toolSettings });
   }
+  // The other models of the agent's pod: its group's generators (decision 4).
+  const group = served.profile?.group;
+  const generators: GeneratorService[] =
+    group !== undefined && isPodProvider(settings.provider)
+      ? resolved.value.profiled.flatMap(({ profile, settings: base }) => {
+          const kind = kindOf(profile);
+          return profile.group === group && kind !== "text" && base.model !== undefined
+            ? [{ kind, model: base.model, profile: profile.name }]
+            : [];
+        })
+      : [];
   return {
     ok: true,
     value: {
@@ -1126,6 +1151,7 @@ export function resolveRun(
       profile: served.profile?.name,
       accounts: [...new Set(providers.map(accountOf))],
       tools,
+      generators,
     },
   };
 }
@@ -1420,6 +1446,20 @@ function kindProblem(profiled: Resolved["profiled"]): string | undefined {
     const agent = members.find(({ profile }) => kindOf(profile) === "text");
     if (isPodProvider(provider) && lead && agent && agent !== lead) {
       return `Group \`${group}\`'s first profile is its pod's primary engine, so it must be a language model's: list \`${agent.profile.name}\` before \`${lead.profile.name}\`.`;
+    }
+    // One pod has one primary engine: the group's language models are all its model. Only kinds
+    // known count, since the kinds of a pod's group are read together (`Kinds`).
+    const other =
+      isPodProvider(provider) && lead
+        ? members.find(
+            ({ profile, settings }) =>
+              profile.kind === "text" &&
+              (settings.model !== lead.settings.model ||
+                engineOf(settings) !== engineOf(lead.settings)),
+          )
+        : undefined;
+    if (other && lead) {
+      return `Group \`${group}\` is one pod, whose primary engine serves \`${lead.profile.name}\`'s model: \`${other.profile.name}\` serves a language model too, so it needs the same \`model\` and \`engine\`, or another group.`;
     }
   }
   return undefined;

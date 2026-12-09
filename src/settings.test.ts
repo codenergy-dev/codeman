@@ -2238,6 +2238,13 @@ describe("groups and kinds", () => {
       ],
     );
     assert.deepEqual(run(layers, "video")?.tools, [], "painter does not serve `video`");
+    // The pod serves every model of its group, whatever the stage (decision 4).
+    for (const stage of ["image", "video"] as const) {
+      assert.deepEqual(run(layers, stage)?.generators, [
+        { kind: "image", model: "black-forest-labs/FLUX.2-klein-4B", profile: "painter" },
+      ]);
+    }
+    assert.deepEqual(run(layers, "design")?.generators, [], "OpenRouter's group is no pod");
     assert.equal(run(layers, "preview")?.tools[0]?.profile, "painter");
     // A task's GPU follows the group: the agent's and its tools' alike.
     const moved = run([{ gpu: "NVIDIA A40" }, {}, parse(example)], "image");
@@ -2408,6 +2415,22 @@ describe("groups and kinds", () => {
         "    group: studio",
       ]),
       /^Group `studio`'s first profile is its pod's primary engine, so it must be a language model's: list `director` before `painter`\.$/,
+    );
+    // One pod serves one language model, its primary engine's.
+    assert.match(
+      error([
+        "profiles:",
+        "  - name: director",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: qwen3-coder:30b",
+        "    group: studio",
+        "  - name: assistant",
+        "    model: qwen3:8b",
+        "    kind: text",
+        "    group: studio",
+      ]),
+      /^Group `studio` is one pod, whose primary engine serves `director`'s model: `assistant` serves a language model too, so it needs the same `model` and `engine`, or another group\.$/,
     );
     // A group of generators only has no agent to list first.
     const generators = parse([

@@ -119,6 +119,7 @@ Only a refresh of an OpenRouter run's cost from its key writes `expired`. Other 
 | `claimedAt`, `claimedBy`, `creatingUntil` | The creation lease |
 | `leases` | Each with `holder` (`owner/name#task`, or `pool` for a [pool keep lease](../inference/pods.md#leases)), `run`, `kind` (`run` or `keep`) and `until` |
 | `seats` | The holders, by [seat](../glossary.md#seat) |
+| `manifest` | A [group's pod](../inference/pods.md#a-groups-pod): `generators`, each with `kind` and `model`, and `swaps`, whether they swap with its model. Absent from a pod without generators. No job reads it back |
 | `resolution` | What the pod runs and the release policy's check of it, written with the creation lease; see [below](#resolution). Absent from older pods |
 | `pod`, `createdAt`, `pricePerSecond` | Once the pod exists |
 | `endedAt`, `reason` | Once it ends. For a failed start, `its start failed: ` and the gateway's reason, which the tasks that joined the pod fail with. For a provider without room, `unavailable: ` and why: `select` creates no pod of its `key` for 15 minutes after `endedAt` ([no room](../inference/pods.md#no-room)) |

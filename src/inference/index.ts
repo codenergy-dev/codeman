@@ -3,11 +3,20 @@ import { E2E } from "../e2e.ts";
 import type { RepositoryRef } from "../platform/types.ts";
 import { isLogin, isPoolId, MAX_POOL_MEMBERS, type Pool, soloPool } from "../pool.ts";
 import type { Runtime } from "../runtime/runtime.ts";
-import { LIMIT_BOUNDS, MAX_TASKS, type Settings, type WarmPods } from "../settings.ts";
+import {
+  type GeneratorKind,
+  isKind,
+  isModelName,
+  LIMIT_BOUNDS,
+  MAX_TASKS,
+  type Settings,
+  type WarmPods,
+} from "../settings.ts";
 import { positiveNumber } from "../steps/common.ts";
 import type { Store } from "../store/store.ts";
 import type { ProviderAccounts } from "./budget.ts";
 import { ENGINES } from "./engines.ts";
+import type { PodGenerator } from "./generators.ts";
 import { type GpuAccount, type GpuProvider, type HostKind, isHostKind } from "./gpu.ts";
 import { HuggingFace, type ModelHub } from "./huggingface.ts";
 import { podImage } from "./images.ts";
@@ -88,6 +97,11 @@ export type PodChoice = SelfHostedChoice & {
    * hand-over at release follows; absent for the default, `first`, and from older choices.
    */
   warmPods?: "in-order" | undefined;
+  /**
+   * The generators the pod serves beside its model: its group's (decisions 4 and 5 of the plan
+   * for generators). Absent without any, and from older choices.
+   */
+  generators?: PodGenerator[] | undefined;
 };
 
 /** Whether a choice's runs are served by a pod Codeman creates. */
@@ -157,6 +171,8 @@ export function inferenceChoice(
     key?: string | undefined;
     /** The organization's `warm-pods`. */
     warmPods?: WarmPods | undefined;
+    /** The generators of the agent's group, on a pod (`RunSettings.generators`). */
+    generators?: readonly { kind: GeneratorKind; model: string }[] | undefined;
   } = {},
 ): InferenceChoice {
   const budgeted: Budgeted = {
@@ -198,6 +214,9 @@ export function inferenceChoice(
     ...(options.parallel === undefined ? {} : { parallel: options.parallel }),
     ...(options.batch === undefined ? {} : { batch: options.batch }),
     ...(options.warmPods === "in-order" ? { warmPods: "in-order" as const } : {}),
+    ...(options.generators && options.generators.length > 0
+      ? { generators: options.generators.map(({ kind, model }) => ({ kind, model })) }
+      : {}),
   };
 }
 
@@ -310,6 +329,23 @@ export function parseInferenceChoice(text: string): InferenceChoice {
   }
   if (onPod(choice) && choice.warmPods !== undefined && choice.warmPods !== "in-order") {
     throw new Error("The inference input is not a valid choice.");
+  }
+  if (onPod(choice) && choice.generators !== undefined) {
+    const generators: unknown = choice.generators;
+    const valid =
+      Array.isArray(generators) &&
+      generators.length > 0 &&
+      generators.every((one: Partial<Record<string, unknown>> | null) => {
+        const { kind, model } = one ?? {};
+        return (
+          typeof model === "string" &&
+          isModelName(model) &&
+          typeof kind === "string" &&
+          isKind(kind) &&
+          kind !== "text"
+        );
+      });
+    if (!valid) throw new Error("The inference input is not a valid choice.");
   }
   if (onPod(choice) && choice.parallel !== undefined) {
     const { parallel } = choice;
@@ -506,6 +542,7 @@ export function selfHosted(
         ...(choice.fitMargin !== undefined ? { fitMargin: choice.fitMargin } : {}),
         parallel: choice.parallel,
         batch: choice.batch,
+        ...(choice.generators ? { generators: choice.generators } : {}),
         ...(choice.concurrency
           ? { concurrency: { key: choice.concurrency.key, pods: choice.concurrency.instances } }
           : {}),
