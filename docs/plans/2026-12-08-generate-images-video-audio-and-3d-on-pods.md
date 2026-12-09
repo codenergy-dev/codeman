@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-08T23:39:04-03:00
+updated_at: 2026-12-09T10:16:07-03:00
 commit: ef8a9e6
 ---
 
@@ -38,6 +38,7 @@ On 2026-11-25 and 2026-12-08:
 8. **OpenRouter's generators are in this plan,** with the run's one task key for the agent and its tools.
 9. **Decisions 1 to 15 below:** each recommendation accepted, on 2026-12-08.
 10. **Decisions 16 to 18,** from step 2's audit: answered the same day, with TripoSR for 3D.
+11. **Decision 18, revised on 2026-12-09:** VoxCPM2 for speech, after step 8's test of Qwen3-TTS failed.
 
 ### What the code has today
 
@@ -65,7 +66,7 @@ From the research recorded in `docs/web/` (`b9a090c`, and `5026b67` for TripoSR)
 | --- | --- | --- | --- | --- | --- |
 | Image | [FLUX.2 \[klein\] 4B](../web/hugging-face/black-forest-labs-flux-2-klein-4b-at-e7b7dc2.md): text-to-image and editing | Apache-2.0 | About 16 GB of weights; about 13 GB of GPU memory, with CPU offload | diffusers `Flux2KleinPipeline` ([FLUX.2](../web/diffusers/flux2.md)) | [Z-Image-Turbo](../web/hugging-face/tongyi-mai-z-image-turbo-at-f332072.md), text-to-image only |
 | Video | [Wan2.2 TI2V-5B](../web/hugging-face/wan-ai-wan2-2-ti2v-5b-diffusers-at-b8fff73.md): text- and image-to-video, 720p at 24 fps | Apache-2.0 | 34 GB download; at least 24 GB with offload; a 5-second clip in under 9 minutes on a consumer GPU | diffusers `WanPipeline` ([Wan](../web/diffusers/wan.md)) | [Kandinsky 5.0 T2V Lite](../web/hugging-face/kandinskylab-kandinsky-5-0-t2v-lite-sft-5s-diffusers-at-c792ccc.md), MIT |
-| Speech | [Qwen3-TTS 1.7B CustomVoice](../web/hugging-face/qwen-qwen3-tts-12hz-1-7b-customvoice-at-0c0e305.md): 10 languages, preset voices | Apache-2.0 | 4.5 GB | [`qwen-tts` 0.1.1](../web/pypi/qwen-tts-0-1-1.md), installed without its pins (decision 18) | [VoxCPM2](../web/hugging-face/openbmb-voxcpm2-at-7936080.md), Apache-2.0 |
+| Speech | [VoxCPM2](../web/hugging-face/openbmb-voxcpm2-at-7936080.md): 30 languages, a voice from the text alone or from a description, 48 kHz (decision 18, revised) | Apache-2.0, weights and code ([LICENSE](../web/openbmb/voxcpm-license-at-19b6bf7.md)) | 4.96 GB; about 8 GB of GPU memory | [`voxcpm` 2.0.3](../web/pypi/voxcpm-2-0-3.md), installed without its declared tree, in diffusers' environment | None: [Qwen3-TTS](../web/hugging-face/qwen-qwen3-tts-12hz-1-7b-customvoice-at-0c0e305.md) does not run on transformers 5, and [OmniVoice](../web/hugging-face/k2-fsa-omnivoice-at-3fc979d.md)'s weights are non-commercial |
 | Music | [ACE-Step 1.5 XL turbo](../web/hugging-face/ace-music-acestep-v15-xl-turbo-diffusers-at-200ba99.md) | MIT | 11 GB; under 4 GB offloaded | diffusers `AceStepPipeline` ([ACE-Step](../web/diffusers/ace-step-1-5.md)) | None permissive and recent |
 | 3D | [TripoSR](../web/hugging-face/stabilityai-triposr-at-5b52193.md): image-to-mesh with vertex colours (decision 16) | MIT, weights and code ([LICENSE](../web/vast-ai-research/triposr-license-at-107cefd.md)) | 1.7 GB; about 6 GB; runs on CPU | Its own code, not on PyPI ([README](../web/vast-ai-research/triposr-readme-md-at-107cefd.md), [requirements](../web/vast-ai-research/triposr-requirements-txt-at-107cefd.md)) | None |
 
@@ -106,7 +107,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
    - **Options:**
      - (a) **Codeman's own generator server**, a small Python program on the standard library's HTTP server, one process per family:
        - diffusers 0.43.0 for image, video and music ([PyPI](../web/pypi/diffusers-0-43-0.md));
-       - `qwen-tts` in its own virtual environment, for its `transformers` pin;
+       - `voxcpm` for speech, in diffusers' environment (decision 18, revised; `qwen-tts` in its own until then);
        - TripoSR in its own virtual environment (TripoSG until decision 16).
 
        Python comes from `python-build-standalone`. Wheels are installed with `pip --require-hashes` from a lock that `open-key` resolves under the release policy: the whole tree's minimum age and OSV for PyPI. Torch's CUDA wheels come from `download.pytorch.org`, a new external service: several GB, without attestations.
@@ -211,7 +212,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
       - (a) A new Docker profile `generators`, and a group of the same name in the workflow's matrix. The real generator server runs on CPU with tiny checkpoints:
         - [tiny FLUX.2 klein](../web/hugging-face/optimum-intel-internal-testing-tiny-random-flux-2-klein-at-98b78e8.md);
         - [tiny Wan](../web/hugging-face/erland-tiny-wan2-1-t2v-debug-at-f7f0c24.md);
-        - [tiny Qwen3-TTS](../web/hugging-face/optimum-intel-internal-testing-tiny-random-qwen3-tts-customvoice-at-f4d8afa.md).
+        - a tiny random VoxCPM2, generated from [VoxCPM2](../web/hugging-face/openbmb-voxcpm2-at-7936080.md)'s pinned `config.json` with a fixed seed while the e2e image is built (decision 18, revised: no tiny checkpoint is on the Hub, and none is hosted); [tiny Qwen3-TTS](../web/hugging-face/optimum-intel-internal-testing-tiny-random-qwen3-tts-customvoice-at-f4d8afa.md) until then.
 
         A fake generator stands for music and 3D, which have no tiny checkpoint or no CPU path.
       - (b) A fake generator for every kind.
@@ -257,6 +258,12 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
     - **Options:** (a) install it without its dependencies, with transformers 5.24.1 and without `gradio`, if the tiny checkpoint runs on CPU; (b) keep its pins without `gradio`, with an exception per advisory; (c) VoxCPM2, after its audit.
     - **Recommendation:** (a) if the spot test passes, else (b).
     - **Answer (2026-12-08):** (a): `qwen-tts` with `--no-deps`, on transformers 5.24.1 and accelerate 1.16.0, without `gradio`, provided a CPU test with the tiny checkpoint passes. That test happens in step 8; if it fails, step 8 stops and reports.
+    - **Answer revised (2026-12-09):** (c), VoxCPM2. Step 8's test failed: `qwen-tts` does not import or build on transformers 5.24.1 ([the test](../development/dependencies.md#finding-qwen-tts-pins-releases-with-high-advisories)), and (b)'s exceptions are not wanted. [OmniVoice](../web/hugging-face/k2-fsa-omnivoice-at-3fc979d.md), also evaluated, is rejected: CC-BY-NC weights, and a codec capped at 100,000 annual users.
+      - [`openbmb/VoxCPM2`](../web/hugging-face/openbmb-voxcpm2-at-7936080.md) at `7936080`, with [`voxcpm` 2.0.3](../web/pypi/voxcpm-2-0-3.md) (tag `19b6bf7`): Apache-2.0, weights and code.
+      - `voxcpm` is installed with `--no-deps`, on Codeman's own list: its declared tree brings `datasets` 3.6.0 and an `fsspec` with a high advisory, and five packages built from source ([the audit](../development/dependencies.md#voxcpm2-decision-18-revised)). It accepts transformers 5.24.1, accelerate 1.16.0 and torch 2.15.0 unpatched.
+      - **One environment:** its list resolves to the same versions as diffusers' where they meet, so it joins the `diffusers` family's environment instead of having its own: one torch fewer to download on a pod that serves both.
+      - The generator server sets torch's default dtype to bfloat16 while it builds the model: the package builds it in float32 first, about 9 GB of host memory. `audiovae.pth` loads with `weights_only=True`.
+      - The e2e suite uses a tiny random VoxCPM2 generated from the pinned `config.json` with a fixed seed while its image is built: no hosting, no new service (decision 11).
 
 ### Changes that need approval
 
@@ -276,9 +283,10 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | The OpenRouter `generate` check, and its cost | CI, money | 15 | Approved 2026-12-08 |
 | TripoSR instead of TripoSG, with Codeman's patches | Dependency, on pods | 16 | Approved 2026-12-08 |
 | An MP4, Opus and MP3 encoder: imageio-ffmpeg's FFmpeg, as a separate process | Dependency, on pods | 17 | Approved 2026-12-08 |
-| `qwen-tts` without its pins, on transformers 5.24.1, if step 8's CPU test passes | Dependency, on pods | 18 | Approved 2026-12-08 |
+| `qwen-tts` without its pins, on transformers 5.24.1, if step 8's CPU test passes | Dependency, on pods | 18 | Approved 2026-12-08; replaced by `voxcpm` on 2026-12-09, the test having failed |
+| `voxcpm` 2.0.3 and VoxCPM2's weights, without `voxcpm`'s declared tree, in diffusers' environment; a tiny random VoxCPM2 generated in the e2e build | Dependency, on pods; CI | 18, 11 | Approved 2026-12-09 |
 | `ftfy` 6.3.1, which diffusers' Wan image-to-video requires | Dependency, on pods | 2 | Approved 2026-12-08 |
-| `soxr` and libsndfile (LGPL), loaded as dynamic libraries through `qwen-tts` and `soundfile` | Dependency, on pods | 18 | Approved 2026-12-08 |
+| `soxr` and libsndfile (LGPL), loaded as dynamic libraries through `librosa` and `soundfile` | Dependency, on pods | 18 | Approved 2026-12-08; still needed by `voxcpm` |
 
 ## Steps
 
@@ -323,7 +331,7 @@ The steps run through to the end without stopping between them, as the maintaine
    - `open-key` reads each wheel's upload time and SHA-256 from PyPI's JSON API or PyTorch's index (`data-upload-time`), for both variants: the pod picks `cu132` or `cpu` (step 7). A SHA-256 its index does not serve, an index that does not answer, or another host blocks before OSV.dev. torch's builds go to OSV.dev as their release.
    - A family's helper model comes with it (BiRefNet with TripoSR). The weights and TripoSR's code are pinned by revision and SHA-256, not dated. `GENERATOR_EXCEPTIONS` is empty.
 7. **The pod's third stage:** the gateway downloads and checks Python, the wheels and the weights in the background, and serves the primary meanwhile. Done when gateway tests refuse a tampered file, and the pod still serves its primary.
-8. **The generator server,** in Python, with an adapter per family: diffusers (image, edit, video, music), Qwen3-TTS, and TripoSR with [its patches](../development/dependencies.md#triposrs-patches). Jobs are submitted and polled, and outputs are encoded in the formats of decision 9, video and compressed audio with imageio-ffmpeg's FFmpeg as a separate process (decision 17). It starts with decision 18's test: the tiny Qwen3-TTS checkpoint on CPU with `qwen-tts` on transformers 5.24.1; if it fails, the step stops and reports. Done when it generates on CPU with the tiny checkpoints and TripoSR in Docker, and its tests pass.
+8. **The generator server,** in Python, with an adapter per family: diffusers (image, edit, video, music) with VoxCPM2 (speech) in its environment, and TripoSR with [its patches](../development/dependencies.md#triposrs-patches). Jobs are submitted and polled, and outputs are encoded in the formats of decision 9, video and compressed audio with imageio-ffmpeg's FFmpeg as a separate process (decision 17). Its first test, decision 18's with Qwen3-TTS, failed on 2026-12-08; VoxCPM2 replaced it (decision 18, revised). Done when it generates on CPU with the tiny checkpoints, a tiny random VoxCPM2 and TripoSR in Docker, and its tests pass.
 9. **The supervisor** in the gateway:
    - routes for jobs, under the run token;
    - a queue per service;
@@ -350,7 +358,7 @@ The steps run through to the end without stopping between them, as the maintaine
 15. **The CPU e2e suite** (decision 11): the `generators` profile, its seed, its pod image and allowlist, and the workflow's matrix. Scenarios:
     - an image stage that generates and edits;
     - a video from an image;
-    - speech and music;
+    - speech, with the tiny random VoxCPM2 generated in the build, and music;
     - a mesh, with the real TripoSR on CPU;
     - a group that swaps;
     - an OpenRouter group whose agent generates and edits an image, a video and speech on its one task key;
@@ -380,3 +388,4 @@ The steps run through to the end without stopping between them, as the maintaine
 - Several GPUs per pod.
 - Splitting a pod's cost other than by requests.
 - Sound effects, and audio kinds besides speech and music.
+- Voice cloning on pods: VoxCPM2 speaks from the text alone, a voice described in the text included; no reference audio.
