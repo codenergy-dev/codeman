@@ -34,6 +34,8 @@ const TORCH = "2.15.0";
 
 /** Each family's requirements, beside torch; `noDeps` are installed without their own. */
 const FAMILIES: Record<string, { requirements: string[]; noDeps?: string[] }> = {
+  // Image, video and music, and speech with VoxCPM2 in the same environment (decision 18,
+  // revised): voxcpm without its declared tree, on the modules it imports for inference.
   diffusers: {
     requirements: [
       "diffusers==0.43.0",
@@ -41,22 +43,17 @@ const FAMILIES: Record<string, { requirements: string[]; noDeps?: string[] }> = 
       "accelerate==1.16.0",
       "ftfy==6.3.1",
       "imageio-ffmpeg==0.8.2",
-    ],
-  },
-  // Decision 18: qwen-tts without its pins, on transformers 5.24.1, without gradio.
-  "qwen-tts": {
-    requirements: [
-      "transformers==5.24.1",
-      "accelerate==1.16.0",
-      "librosa",
       "torchaudio",
-      "soundfile",
-      "sox",
-      "onnxruntime",
       "einops",
-      "imageio-ffmpeg==0.8.2",
+      "pydantic",
+      "safetensors",
+      "tqdm",
+      "librosa",
+      "soundfile",
+      "huggingface-hub",
+      "numpy",
     ],
-    noDeps: ["qwen-tts==0.1.1"],
+    noDeps: ["voxcpm==2.0.3"],
   },
   // Decision 16, with TripoSR's patches: no torchmcubes, rembg, gradio, xatlas nor moderngl.
   triposr: {
@@ -93,10 +90,19 @@ const MODELS: Record<string, { kind?: string; family: string; revision: string; 
       family: "diffusers",
       revision: "200ba991ae448051e14b0183157e35c2d27c9fb0",
     },
-    "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice": {
+    // tokenization_voxcpm2.py is for serving frameworks; voxcpm does not load it.
+    "openbmb/VoxCPM2": {
       kind: "speech",
-      family: "qwen-tts",
-      revision: "0c0e3051f131929182e2c023b9537f8b1c68adfe",
+      family: "diffusers",
+      revision: "7936080b41163874f38610f46f438e2c0757f9fd",
+      only: [
+        "config.json",
+        "model.safetensors",
+        "audiovae.pth",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "special_tokens_map.json",
+      ],
     },
     "stabilityai/TripoSR": {
       kind: "3d",
@@ -110,7 +116,8 @@ const MODELS: Record<string, { kind?: string; family: string; revision: string; 
       revision: "e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4",
       only: ["config.json", "birefnet.py", "BiRefNet_config.py", "model.safetensors"],
     },
-    // The e2e suite's tiny checkpoints, on CPU (decision 11).
+    // The e2e suite's tiny checkpoints, on CPU (decision 11). Its tiny VoxCPM2 is generated from
+    // openbmb/VoxCPM2's config.json while its image is built (generators/server/tiny_voxcpm2.py).
     "optimum-intel-internal-testing/tiny-random-flux.2-klein": {
       kind: "image",
       family: "diffusers",
@@ -120,11 +127,6 @@ const MODELS: Record<string, { kind?: string; family: string; revision: string; 
       kind: "video",
       family: "diffusers",
       revision: "f7f0c2439a5728ad0ef1a009053128ee6eeb1889",
-    },
-    "optimum-intel-internal-testing/tiny-random-qwen3-tts-customvoice": {
-      kind: "speech",
-      family: "qwen-tts",
-      revision: "f4d8afa7c703e16da75e4523a38fb4843e448290",
     },
   };
 
