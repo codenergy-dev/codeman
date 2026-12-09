@@ -9,7 +9,13 @@ import { teamOf, whenHolds } from "../pipeline.ts";
 import { roundMembers } from "../rounds.ts";
 import { OverlayRuntime } from "../runtime/overlay.ts";
 import { type Services, servicesFor } from "../services.ts";
-import { MAX_JOB_MINUTES, resolveRun, type Settings, servedCounts } from "../settings.ts";
+import {
+  MAX_JOB_MINUTES,
+  resolveRun,
+  type Settings,
+  servedCounts,
+  type ToolSettings,
+} from "../settings.ts";
 import { addPodTime, parsePodTime } from "../spend.ts";
 import { MERGE_AGENT_STAGE, STAGE_NAME, type Stage } from "../stages.ts";
 import { ledgerRunId, repositoryName } from "../store/layout.ts";
@@ -43,6 +49,8 @@ export interface TeamAgent {
   settings: Settings;
   profile?: string | undefined;
   model: string;
+  /** Its tools: the generator profiles that serve its stage. */
+  tools?: ToolSettings[] | undefined;
   /** Its run's fields, as a single node's `start` gives them. */
   fields: Entry;
 }
@@ -203,6 +211,7 @@ export async function teamStart(services: Services): Promise<void> {
       stage,
       settings,
       profile: resolved.value.profile,
+      tools: resolved.value.tools,
       model: settings.model,
     };
     const run = ledgerRunId(
@@ -219,6 +228,7 @@ export async function teamStart(services: Services): Promise<void> {
       settings,
       profile: resolved.value.profile,
       model: settings.model,
+      tools: resolved.value.tools,
       fields: runFields(agentContext, run, one.started, roles.length),
     });
     ledger.pick(run, {

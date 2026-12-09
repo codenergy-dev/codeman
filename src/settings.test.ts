@@ -2237,6 +2237,7 @@ describe("groups and kinds", () => {
         ],
       ],
     );
+    assert.equal(image?.tools[0]?.shared, true, "the agent's pod serves it");
     assert.deepEqual(run(layers, "video")?.tools, [], "painter does not serve `video`");
     // The pod serves every model of its group, whatever the stage (decision 4).
     for (const stage of ["image", "video"] as const) {
@@ -2262,6 +2263,7 @@ describe("groups and kinds", () => {
       design?.tools.map(({ kind, profile, settings }) => [kind, profile, settings.provider]),
       [["image", "illustrator", "openrouter"]],
     );
+    assert.equal(design?.tools[0]?.shared, true, "on the agent's task key");
     // When the top level serves the stage, OpenRouter's generator has no task key to run on.
     const busy = resolveRun(layers, { stage: "design", tasks: 1 }, { profile: undefined });
     assert.ok(busy.ok, busy.ok ? "" : busy.error);
@@ -2307,6 +2309,11 @@ describe("groups and kinds", () => {
         ["music", "composer"],
       ],
       "the first profile of each kind, in the list's order",
+    );
+    assert.deepEqual(
+      audio?.tools.map(({ shared }) => shared),
+      [false, false],
+      "each needs a pod of its own",
     );
     assert.deepEqual(
       run(layers, "audio", 5)?.tools.map(({ profile }) => profile),

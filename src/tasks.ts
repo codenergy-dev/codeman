@@ -18,7 +18,13 @@ import {
   olderRecord,
   type TaskRecord,
 } from "./record.ts";
-import type { PartialSettings, Settings, SettingsLayer, WarmPods } from "./settings.ts";
+import type {
+  PartialSettings,
+  Settings,
+  SettingsLayer,
+  ToolSettings,
+  WarmPods,
+} from "./settings.ts";
 import { routedStageOfState, type Stage } from "./stages.ts";
 import { isStageState, type State } from "./state.ts";
 import { isRunComment, runCommentText } from "./status.ts";
@@ -422,6 +428,8 @@ export interface TaskContext {
   settings: Settings;
   /** The profile that serves the run; undefined for the top level, and without an agent. */
   profile?: string | undefined;
+  /** The agent's tools: the generator profiles that serve its stage (`resolveRun`). */
+  tools?: ToolSettings[] | undefined;
   /** The repository's `.codemanignore`, read from the default branch; null when it has none. */
   ignore: string | null;
   defaultBranch: string;

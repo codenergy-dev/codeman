@@ -311,6 +311,7 @@ export async function nodeContext(
   const admission = base.admission;
   let settings = base.settings;
   let profile = base.profile;
+  let tools = base.tools;
   if (admission && started) {
     const resolved = resolveRun(
       [admission.own, ...admission.inherited],
@@ -322,6 +323,7 @@ export async function nodeContext(
     if (!resolved.ok) throw new Error(resolved.error);
     settings = resolved.value.settings;
     profile = resolved.value.profile;
+    tools = resolved.value.tools;
   }
   // The state label of the node, which `settle` may have left on another.
   if (!state.ok || state.state !== stageState(stage, base.flow)) {
@@ -355,6 +357,7 @@ export async function nodeContext(
     settled: [],
     settings,
     profile,
+    tools,
     model: settings.model,
   };
 }

@@ -27,6 +27,7 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [Teams](tasks/teams.md) | Run several stages at once, each by its own agent, with a merge agent and a chat between them |
 | [The docs stage](tasks/docs-stage.md) | Check and fix the documentation each task changes or affects, before review |
 | [Preview](tasks/preview.md) | Present each task's finished work with screenshots, recordings or explanatory images, shown in the issue |
+| [Generator tools](tasks/generator-tools.md) | Know the tools an agent gets when a generator serves its stage, and where their files go |
 | [Checks and hooks](tasks/checks-and-hooks.md) | Check a task without an LLM, skip nodes with `when`, resolve conflicts with a real merge, and run the repository's commands around an agent |
 | [Commands](tasks/commands.md) | Steer a task with `/codeman` commands |
 | [Comments](tasks/comments.md) | Read the status, decisions and run comments |

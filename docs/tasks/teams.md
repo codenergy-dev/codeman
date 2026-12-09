@@ -82,7 +82,9 @@ The merge agent is the built-in stage [`stages/merge.md`](../../stages/merge.md)
 
 ### The chat
 
-The chat is a local MCP server of Codeman's, outside every jail. Each agent's OpenCode starts a bridge, `/opt/codeman/node /opt/codeman/chat-bridge.mjs`, which copies its standard input and output to the agent's own Unix socket, bind-mounted in its jail at `/run/codeman-team/jail/chat.sock`. The directory of every agent's socket is hidden in each jail. The server knows the speaker from the socket a message came through.
+The chat is a local MCP server of Codeman's, outside every jail. Each agent's OpenCode starts a bridge, `/opt/codeman/node /opt/codeman/mcp-bridge.mjs`, which copies its standard input and output to the agent's own Unix socket, bind-mounted in its jail at `/run/codeman-team/jail/chat.sock`. The directory of every agent's socket is hidden in each jail. The server knows the speaker from the socket a message came through.
+
+An agent whose stage a generator serves also gets the [generator tools](generator-tools.md), another server through its own socket: OpenCode starts both.
 
 | Tool | Does |
 | --- | --- |

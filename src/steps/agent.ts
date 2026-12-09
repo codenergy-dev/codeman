@@ -24,6 +24,7 @@ import {
   writeBaseline,
 } from "../collect.ts";
 import { decrypt } from "../crypto.ts";
+import type { HarnessOptions } from "../harness/harness.ts";
 import { harnesses } from "../harness/index.ts";
 import {
   beforeHooksSection,
@@ -75,6 +76,7 @@ import {
   type CommandRun,
   copyToAgent,
   createAgentUser,
+  DEFAULT_AGENT,
   installForAgent,
   runAsAgent,
   runCommandAsAgent,
@@ -85,6 +87,7 @@ import type { Services } from "../services.ts";
 import { MERGE_STAGE } from "../stages.ts";
 import type { TaskContext } from "../tasks.ts";
 import { oneLine } from "../text.ts";
+import { type AgentTools, generatorBackends, startGeneratorTools } from "../tools/agent.ts";
 import { Watch } from "../watch.ts";
 import { GENERIC_TOOL } from "../webdocs.ts";
 import { readTask, resultDir, workdir } from "./common.ts";
@@ -260,10 +263,26 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   let durationMs: number;
   let wrappedUp = false;
   let budget: Supervised["budget"];
+  let tools: AgentTools | undefined;
   try {
+    // The generators' tools of the stage (decision 8 of the plan for generators).
+    tools = await startGeneratorTools({
+      backends: generatorBackends({
+        // Only a routed stage's agent makes files: planning and routing commit none.
+        tools: task.action === "implement" ? (task.tools ?? []) : [],
+        access,
+        log: runtime,
+      }),
+      worktree,
+      user: DEFAULT_AGENT,
+      scratch: workdir(runtime),
+      refused: refusedPath(task, conventions),
+      maxFileBytes: task.settings["max-file-bytes"],
+      log: runtime,
+    });
     runtime.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
-    const options = {
+    const options: HarnessOptions = {
       executable,
       model: task.model,
       apiKey: access.apiKey,
@@ -272,6 +291,7 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
         : undefined,
       prompt: HARNESS_PROMPT,
       instructions: `${worktree}/${RULES_PATH}`,
+      mcp: tools ? [tools.server] : undefined,
     };
     const wrapUpMinutes = wrapUpMinutesOf(task);
     // The reserve holds only for a run that wraps up: the others spend their whole limit.
@@ -293,6 +313,8 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
           runtime,
           access.stopped,
           interrupt,
+          undefined,
+          tools ? { mounts: tools.mounts } : {},
         ),
       watch,
       resumes: harness.resumes,
@@ -378,9 +400,11 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
     budget = supervised.budget;
     durationMs = Date.now() - started;
     if (baseline) removeBaseline();
+    await tools?.close();
     // Stop everything the agent could still run and take its paths away, before root collects.
     sealAgentSandbox(worktree);
   } finally {
+    await tools?.close();
     // The run's token stops working, and what the gateway measured goes to close-key.
     const usage = await access.finish();
     if (usage)
@@ -518,6 +542,24 @@ export function droppedChanges(
     stagePolicy(task, stage, conventions.workflows, contract.changes, contract.maxBytes),
   );
   return checked.ok ? { dropped: checked.value.dropped } : { dropped: [], error: checked.error };
+}
+
+/**
+ * Why `apply` would not commit a file of `bytes` at `path` for the task's stage, as the
+ * generators' tools check before they write one; undefined when it would.
+ */
+export function refusedPath(
+  task: Parameters<typeof droppedChanges>[0],
+  conventions: Conventions,
+): (path: string, bytes: number) => string | undefined {
+  return (path, bytes) => {
+    if (path.startsWith(conventions.workflows.dir)) return "workflows are not generated";
+    const checked = droppedChanges(task, conventions, [
+      { path, status: "added", type: "file", size: bytes },
+    ]);
+    const [dropped] = checked.dropped;
+    return dropped ? dropReasonText(dropped.reason) : checked.error;
+  };
 }
 
 /**

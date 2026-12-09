@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { openCode, openCodeConfig } from "../harness/opencode.ts";
+import { jailArgs, launcher } from "../sandbox.ts";
+import { DEFAULTS, type ToolSettings } from "../settings.ts";
+import { TEAM_PATHS } from "../steps/team-agent.ts";
+import { quiet, tempFiles } from "../testing/fake-tools.ts";
+import { generatorBackends, MEDIA_SOCKET, mediaMounts, mediaServer, TOOL_PATHS } from "./agent.ts";
+import { Generators } from "./generators.ts";
+
+const RUN_TOKEN = "run-token-never-in-the-jail";
+
+function tool(kind: ToolSettings["kind"], provider: string, shared: boolean): ToolSettings {
+  return {
+    kind,
+    profile: `${kind}-profile`,
+    settings: { ...DEFAULTS, provider, model: `org/${kind}` } as ToolSettings["settings"],
+    shared,
+  };
+}
+
+test("the tools the agent's pod serves get backends; one on a pod of its own waits", () => {
+  const warnings: string[] = [];
+  const backends = generatorBackends({
+    tools: [tool("image", "runpod-pod", true), tool("speech", "salad-pod", false)],
+    access: { apiKey: RUN_TOKEN, baseUrl: "https://pod-8000.proxy.example/v1" },
+    fetch: async () => new Response("{}"),
+    log: { info() {}, warning: (line) => warnings.push(line), error() {} },
+  });
+  assert.deepEqual(
+    backends.map(({ kind, model, where }) => [kind, model, where]),
+    [["image", "org/image", "the pod"]],
+  );
+  assert.match(warnings[0] ?? "", /`speech-profile` runs on an instance of its own/);
+});
+
+test("a team agent gets the chat and the tools, each through its own socket", () => {
+  const user = { name: "codeman-member-1", home: "/home/codeman-member-1" };
+  const media = mediaServer(60 * 60_000);
+  const chat = {
+    name: "team",
+    command: ["/opt/codeman/node", "/opt/codeman/mcp-bridge.mjs", `${TEAM_PATHS.jail}/chat.sock`],
+    timeoutMs: 180_000,
+  };
+  const config = openCodeConfig("a/b", undefined, undefined, [chat, media], [TEAM_PATHS.jail]) as {
+    mcp: Record<string, { command: string[]; timeout: number }>;
+    permission: Record<string, unknown>;
+  };
+  assert.deepEqual(Object.keys(config.mcp), ["team", "media"]);
+  assert.deepEqual(config.mcp.media?.command, [
+    "/opt/codeman/node",
+    "/opt/codeman/mcp-bridge.mjs",
+    MEDIA_SOCKET,
+  ]);
+  assert.equal(config.mcp.media?.timeout, 61 * 60_000, "longer than the longest wait");
+  assert.equal(config.permission["team_*"], "allow");
+  assert.equal(config.permission["media_*"], "allow");
+  assert.deepEqual(mediaMounts(user), {
+    binds: [{ source: `${TOOL_PATHS.sockets}/codeman-member-1.sock`, target: MEDIA_SOCKET }],
+    hide: [TOOL_PATHS.sockets],
+  });
+});
+
+test("the run's token for the tools never reaches the jail", () => {
+  // The tools hold the token, outside the jail; the harness gets only the bridge to a socket.
+  const generators = new Generators({
+    backends: generatorBackends({
+      tools: [tool("image", "runpod-pod", true), tool("video", "runpod-pod", true)],
+      access: { apiKey: RUN_TOKEN, baseUrl: "https://pod-8000.proxy.example/v1" },
+      log: quiet,
+    }),
+    files: tempFiles(),
+    refused: () => undefined,
+    maxFileBytes: 1024,
+    log: quiet,
+  });
+  assert.equal(generators.tools().length, 3);
+  // An agent on OpenRouter, say: its own credential is its task key, not the tools' token.
+  const command = openCode.command({
+    executable: "/opt/codeman/opencode",
+    model: "a/b",
+    apiKey: "sk-or-task-key",
+    prompt: "Read the task.",
+    mcp: [mediaServer(generators.longestWaitMs)],
+  });
+  const user = { name: "codeman-agent", home: "/home/codeman-agent" };
+  const mounts = mediaMounts(user);
+  const args = jailArgs(command, `${user.home}/work`, launcher({}), (name) => name, user, mounts);
+  const jail = JSON.stringify({ args, env: command.env, tools: generators.tools() });
+  assert.ok(!jail.includes(RUN_TOKEN));
+  assert.ok(jail.includes(MEDIA_SOCKET), "the jail gets a socket, not a credential");
+});

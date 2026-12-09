@@ -914,6 +914,11 @@ export interface ToolSettings {
   kind: GeneratorKind;
   profile: string;
   settings: Settings;
+  /**
+   * Whether the agent's own instance serves it: its group's pod, or on OpenRouter its group's task
+   * key. A generator on a pod of its own needs a second instance in the run.
+   */
+  shared: boolean;
 }
 
 /** The kind of a profile's model; one not declared nor inferred serves the agent. */
@@ -1122,7 +1127,11 @@ export function resolveRun(
     const toolSettings = forRun(base, false);
     const toolError = settingsProblem(toolSettings);
     if (toolError) return { ok: false, error: `Profile \`${profile.name}\`: ${toolError}` };
-    tools.push({ kind, profile: profile.name, settings: toolSettings });
+    const shared =
+      profile.group !== undefined &&
+      profile.group === served.profile?.group &&
+      base.provider === settings.provider;
+    tools.push({ kind, profile: profile.name, settings: toolSettings, shared });
   }
   // The other models of the agent's pod: its group's generators (decision 4).
   const group = served.profile?.group;

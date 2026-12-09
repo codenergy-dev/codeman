@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { actionPathIn } from "../action.ts";
-import { CHAT_BRIDGE, CHAT_SERVER_NAME, CHAT_TIMEOUT_MS, Chat, type ChatAgent } from "../chat.ts";
+import { CHAT_SERVER_NAME, CHAT_TIMEOUT_MS, Chat, type ChatAgent } from "../chat.ts";
 import {
   collectChanges,
   copyLiveAgentFile,
@@ -9,10 +9,12 @@ import {
   type Manifest,
 } from "../collect.ts";
 import { decrypt } from "../crypto.ts";
+import type { HarnessOptions } from "../harness/harness.ts";
 import { harnesses } from "../harness/index.ts";
 import { usageReport } from "../inference/selfhosted.ts";
 import { instructionsOf } from "../instructions.ts";
 import { Integration, type IntegrationCommit, messageProblem } from "../integration.ts";
+import { BRIDGE, MCP_BRIDGE } from "../mcp.ts";
 import { outputLimits, outputProblems, parseStageOutput } from "../output.ts";
 import { teamOf } from "../pipeline.ts";
 import {
@@ -46,10 +48,12 @@ import type { Services } from "../services.ts";
 import { MERGE_AGENT_STAGE } from "../stages.ts";
 import type { TaskContext } from "../tasks.ts";
 import { oneLine, truncate } from "../text.ts";
+import { generatorBackends, startGeneratorTools } from "../tools/agent.ts";
 import { Watch } from "../watch.ts";
 import {
   MAX_OUTPUT_BYTES,
   modelAccess,
+  refusedPath,
   repositoryRules,
   stopReason,
   wrapUpMinutesOf,
@@ -75,9 +79,6 @@ export const TEAM_PATHS = {
   /** What each jail sees: its own socket, and the integration repository, read-only. */
   jail: "/run/codeman-team/jail",
 } as const;
-
-/** The chat's bridge, which each agent's harness starts, with Codeman's Node.js. */
-const BRIDGE = { node: "/opt/codeman/node", script: "/opt/codeman/chat-bridge.mjs" };
 
 /** What the team's result holds, next to each agent's `members/<stage>/` files. */
 export interface TeamResult {
@@ -139,9 +140,9 @@ export async function teamAgent(services: Services): Promise<void> {
     harness.name,
   );
   installForAgent(process.execPath, "node");
-  const bridge = join(workdir(runtime), "chat-bridge.mjs");
-  writeFileSync(bridge, CHAT_BRIDGE);
-  installForAgent(bridge, "chat-bridge.mjs");
+  const bridge = join(workdir(runtime), "mcp-bridge.mjs");
+  writeFileSync(bridge, MCP_BRIDGE);
+  installForAgent(bridge, "mcp-bridge.mjs");
   const runner = `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`;
   sudo("mkdir", [
     "-p",
@@ -281,6 +282,16 @@ export async function teamAgent(services: Services): Promise<void> {
     const apiKey = decrypt(keyed["encrypted-key"] ?? "", secret);
     runtime.mask(apiKey);
     const access = await modelAccess(overlay, context, apiKey);
+    // The generators' tools of its stage, beside the chat (decision 8 of the plan for generators).
+    const tools = await startGeneratorTools({
+      backends: generatorBackends({ tools: context.tools ?? [], access, log: overlay }),
+      worktree,
+      user,
+      scratch: workdir(runtime),
+      refused: refusedPath(context, services.conventions),
+      maxFileBytes: context.settings["max-file-bytes"],
+      log: overlay,
+    });
     const mounts: JailMounts = {
       binds: [
         {
@@ -288,8 +299,9 @@ export async function teamAgent(services: Services): Promise<void> {
           target: `${TEAM_PATHS.jail}/chat.sock`,
         },
         { source: TEAM_PATHS.integration, target: `${TEAM_PATHS.jail}/integration` },
+        ...(tools?.mounts.binds ?? []),
       ],
-      hide: [TEAM_PATHS.sockets],
+      hide: [TEAM_PATHS.sockets, ...(tools?.mounts.hide ?? [])],
     };
     const env = {
       // The integration repository is the runner's: git refuses it to another user otherwise.
@@ -297,7 +309,7 @@ export async function teamAgent(services: Services): Promise<void> {
       GIT_CONFIG_KEY_0: "safe.directory",
       GIT_CONFIG_VALUE_0: `${TEAM_PATHS.jail}/integration`,
     };
-    const options = {
+    const options: HarnessOptions = {
       executable,
       model: context.model,
       apiKey: access.apiKey,
@@ -306,12 +318,15 @@ export async function teamAgent(services: Services): Promise<void> {
         : undefined,
       prompt: HARNESS_PROMPT,
       instructions: `${worktree}/${RULES_PATH}`,
-      chat: {
-        name: CHAT_SERVER_NAME,
-        command: [BRIDGE.node, BRIDGE.script, `${TEAM_PATHS.jail}/chat.sock`],
-        timeoutMs: CHAT_TIMEOUT_MS,
-        directories: [TEAM_PATHS.jail],
-      },
+      mcp: [
+        {
+          name: CHAT_SERVER_NAME,
+          command: [BRIDGE.node, BRIDGE.script, `${TEAM_PATHS.jail}/chat.sock`],
+          timeoutMs: CHAT_TIMEOUT_MS,
+        },
+        ...(tools ? [tools.server] : []),
+      ],
+      directories: [TEAM_PATHS.jail],
     };
     let run: AgentRun = { exitCode: null, timedOut: false } as AgentRun;
     let supervised: Supervised | undefined;
@@ -375,6 +390,7 @@ export async function teamAgent(services: Services): Promise<void> {
       });
       run = supervised.run;
     } finally {
+      await tools?.close();
       sealAgentSandbox(worktree, user);
       const used = await access.finish();
       if (used) usage[agent.stage] = usageReport(used, (text) => overlay.warning(text));
@@ -481,7 +497,7 @@ interface Prepared {
  */
 export function agentContext(
   task: TaskContext,
-  agent: Pick<TeamAgent, "stage" | "role" | "settings" | "profile" | "model">,
+  agent: Pick<TeamAgent, "stage" | "role" | "settings" | "profile" | "model" | "tools">,
 ): TaskContext {
   const instructions = instructionsOf(task.flow, agent.stage);
   const statuses = instructions.contract.statuses.filter(
@@ -493,6 +509,7 @@ export function agentContext(
     settings: agent.settings,
     profile: agent.profile,
     model: agent.model,
+    tools: agent.tools,
     flow: {
       ...task.flow,
       stages: {

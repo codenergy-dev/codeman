@@ -1,0 +1,43 @@
+# Generator tools
+
+When a [generator profile](../settings/profiles.md#groups) serves a stage, the stage's agent gets a tool for each kind it serves: it writes and refines the prompt, Codeman runs the generator, and the result lands in the agent's work tree as a file. This page says which tools exist, where their files go, and how they reach a generator ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), decision 8).
+
+## The tools
+
+Each tool is offered only when a generator profile of its kind serves the stage. OpenCode names them `media_<tool>`.
+
+| Tool | Kind | Input, besides `path` | Writes |
+| --- | --- | --- | --- |
+| `generate_image` | `image` | `prompt`; on a pod `width`, `height`, `steps`, `seed` | WebP |
+| `edit_image` | `image` | `source`, an image of the work tree, and `prompt`; on a pod `width`, `height`, `steps`, `seed` | WebP |
+| `generate_video` | `video` | `prompt`, and `image`, its first frame, optional; on a pod `width`, `height`, `frames`, `fps`, `steps`, `seed` | H.264 MP4 |
+| `generate_speech` | `speech` | `text`; on a pod `voice` (described), `max_seconds`, `steps`, `seed` | Opus or MP3, as the path's extension says |
+| `generate_music` | `music` | `prompt`; on a pod `lyrics`, `seconds`, `bpm`, `steps`, `seed` | Opus or MP3, as the path's extension says |
+| `generate_3d` | `3d` | `image`, an image of the work tree; on a pod `resolution`, `foreground_ratio`, `seed` | GLB |
+
+- **Caps.** Each parameter has the [generator server's](../inference/generator-server.md#a-job) range, and each call waits at most 20 minutes (30 for music, 60 for video), then cancels its job.
+- **Answers.** A call answers the path it wrote and the file's metadata: media type, size, SHA-256, and what the generator reports, such as its size or seed. Never the media, a URL or a credential.
+- **At once.** An agent runs at most 4 generations at a time.
+
+## Where files go
+
+Every tool takes `path`, relative to the repository's root.
+
+- **Only where the stage commits.** Codeman refuses a path that [`apply`](../runs/changes.md#change-policy) would drop: outside the stage's `changes`, protected, Codeman's own, a workflow, or a stage whose changes are discarded. It checks before the generator runs, and again with the file's size against `max-file-bytes`.
+- **Its format is read from its bytes.** A file of another format than the path's extension is written with its own extension, and the answer says so.
+- **Written as the agent**, in a jail of its own where only the agent's home is writable, without following a link at the path: the tool can write nothing the agent could not.
+- **Source images** (`source`, `image`) are read as the agent: regular files of the work tree, PNG, JPEG or WebP, of at most 16 MiB.
+
+## How a tool reaches its generator
+
+The tools are a local MCP server of Codeman's, outside every jail, as [a team's chat](teams.md#the-chat) is. The agent's OpenCode starts the bridge, `/opt/codeman/node /opt/codeman/mcp-bridge.mjs`, which copies its standard input and output to the agent's own Unix socket, bind-mounted in its jail at `/run/codeman-tools/jail/media.sock`. The directory of every agent's socket is hidden in each jail.
+
+| Where the generator runs | What the tool calls |
+| --- | --- |
+| The agent's [group's pod](../inference/pods.md#a-groups-pod) | The gateway's [generator routes](../inference/self-hosted.md#generator-routes), under the run's token: it submits a job, polls it, downloads its output and deletes it |
+
+> [!IMPORTANT]
+> The credential stays in the tools' server, outside the jail. The jail gets only the bridge and a socket.
+
+> [!NOTE]
+> A generator on a pod of its own, outside the agent's group, needs a second instance in the run, which Codeman does not open yet: the agent goes without that tool, and the job's log says so. Put the generator in the agent's [group](../settings/profiles.md#groups).

@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-09T11:40:00-03:00
+updated_at: 2026-12-09T11:36:42-03:00
 commit: ef8a9e6
 ---
 
@@ -361,7 +361,12 @@ The steps run through to the end without stopping between them, as the maintaine
    - **The split:** a job is a request of its run, processed from when it takes its place, its swap included, to its end; loading the primary again is idle time.
    - **Caps:** 24 MiB a request, 64 MiB an output, 4 jobs queued or running per run, 16 waiting per pod, 16 finished jobs per run kept for an hour, and a job's `timeout` plus 20 minutes. A family whose server stops 3 times in 30 minutes serves no more jobs.
    - **Spot test** (as step 7's): a 64 × 64 image through the routes on the real server, in a run whose services swap: succeeded in 7.4 s, model load included, its WebP checked by SHA-256. It found a race, fixed here: a swap stopped a server that had just started to check a job.
-10. **The tool:** the MCP server and its bridge, `HarnessOptions` with several MCP servers, the pod client, and files written as the agent under the stage's `changes`. Done when tests cover each tool, a path outside `changes`, a team agent with both servers, and a run token that never reaches the jail.
+10. **The tool:** the MCP server and its bridge, `HarnessOptions` with several MCP servers, the pod client, and files written as the agent under the stage's `changes`. Done when tests cover each tool, a path outside `changes`, a team agent with both servers, and a run token that never reaches the jail. **Done** (this commit): [generator tools](../tasks/generator-tools.md), `src/tools/` and `src/mcp.ts`.
+    - **Servers:** `HarnessOptions.mcp` lists them, and `directories` the chat's read-only paths. The chat and the tools share `mcp.ts`'s framing and one bridge, `/opt/codeman/mcp-bridge.mjs`. The tools' server is `media`: OpenCode names its tools `media_<tool>`.
+    - **Which tools:** `resolveRun`'s `tools` travel in the task's context and a team agent's plan, each with `shared`, whether the agent's own instance serves it. Only an `implement` run gets tools.
+    - **Files:** a path is checked with `apply`'s rules for the stage before the job and with its size after; the format is read from the bytes, and a path naming another gets the file's extension. Codeman writes with `dd` as the agent **in a jail of its own** (`writeAsAgentInJail`), not `writeAsAgent`, whose `tee` runs outside the jail and would follow a link the agent planted to a world-writable program. Sources are read with `copyLiveAgentFile`.
+    - **Caps:** the generator server's ranges; 4 calls at once; a wait of 20 minutes, 30 for music and 60 for video, after which the job is deleted.
+    - **Not done, for the maintainer:** step 5 said this step's pod client opens a generator's pod of its own. Only `open-key` holds the GPU account's key, so the agent job cannot: such a tool is left out, with a warning. Options: (a) `open-key` opens a run on each such pod, passed encrypted as the agent's; (b) a settings error until then, which changes decision 4; (c) keep the warning. Recommendation: (c) now, (a) as a plan of its own.
 11. **The tool's OpenRouter client** (decisions 8 and 14): image and speech jobs, videos, the catalog checks, polling with its caps, downloads, the origin check, the formats, and the errors. Done when unit tests, on the shapes of `docs/web/openrouter/`, cover each kind, a failed and an expired job, a `5xx` at submit that is not resubmitted, a spent key (`402` and `403`), a URL off OpenRouter's origin, and that no signed URL reaches the agent.
 12. **The stages:**
     - `stages/image.md`, `video.md`, `audio.md` and `model-3d.md`;

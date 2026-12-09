@@ -732,6 +732,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       model,
       settings,
       profile,
+      tools: resolved.tools,
       ignore,
       defaultBranch,
       branch,
