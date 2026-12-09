@@ -3520,6 +3520,30 @@ function ollamaPrimary(server, model, log) {
     }
   };
 }
+var NO_ENGINE = "none";
+var NO_PRIMARY = { unload: async () => void 0, load: async () => void 0 };
+function engineRefusal(engine, served, hasGenerators) {
+  if (engine === NO_ENGINE) {
+    return hasGenerators ? void 0 : "it serves generators only, and its environment names none";
+  }
+  return served.includes(engine) ? void 0 : `it was created for the engine ${engine}, which the gateway does not serve`;
+}
+async function serveGeneratorsOnly(prepared, gateway, supervisor, options) {
+  const wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  try {
+    await prepared;
+    if (supervisor) supervisor.primary = NO_PRIMARY;
+    gateway.ready = true;
+    gateway.lastActivity = (options.now ?? Date.now)();
+    options.log("Ready: the pod serves its generators only.");
+  } catch (error3) {
+    const message3 = error3 instanceof Error ? error3.message : String(error3);
+    gateway.failure = message3;
+    options.log(`Not serving its generators: ${message3}`);
+    await wait(FAILURE_GRACE_MS);
+    await options.terminate(`its generators could not be served: ${message3}`);
+  }
+}
 
 // src/gateway/roots.ts
 import { mkdir as mkdir2, rm as rm3, writeFile as writeFile2 } from "node:fs/promises";
@@ -4556,8 +4580,6 @@ var ENGINES = {
   ollama: { engine: ollama, url: OLLAMA_URL, command: "ollama" },
   vllm: { engine: vllm, url: VLLM_URL, command: "vllm" }
 };
-var NO_ENGINE = "none";
-var NO_PRIMARY = { unload: async () => void 0, load: async () => void 0 };
 var KEPT_LINES2 = 400;
 async function main() {
   const settings = podSettings(process.env);
@@ -4576,12 +4598,6 @@ async function main() {
   };
   if (Date.now() >= settings.policy.startBy) await terminate("it started after its start limit");
   const generatorsOnly = settings.engine === NO_ENGINE;
-  const served = generatorsOnly ? ENGINES.ollama : ENGINES[settings.engine];
-  if (!served) {
-    await terminate(
-      `it was created for the engine ${settings.engine}, which the gateway does not serve`
-    );
-  }
   if (!settings.ollama.ok) {
     await terminate(`its Ollama settings cannot be applied: ${settings.ollama.error}`);
   }
@@ -4596,9 +4612,9 @@ async function main() {
       `its generators cannot be read: ${error3 instanceof Error ? error3.message : error3}`
     );
   }
-  if (generatorsOnly && !generators) {
-    await terminate("it serves generators only, and its environment names none");
-  }
+  const refusal2 = engineRefusal(settings.engine, Object.keys(ENGINES), generators !== void 0);
+  if (refusal2) await terminate(refusal2);
+  const served = generatorsOnly ? ENGINES.ollama : ENGINES[settings.engine];
   const { engine, url, command } = served;
   const gateway = new Gateway({
     upstream: `${url}/v1`,
@@ -4620,19 +4636,7 @@ async function main() {
     if (reason) void terminate(reason);
   }, 15e3).unref();
   if (generatorsOnly) {
-    try {
-      await prepared;
-      if (supervisor) supervisor.primary = NO_PRIMARY;
-      gateway.ready = true;
-      gateway.lastActivity = Date.now();
-      log("Ready: the pod serves its generators only.");
-    } catch (error3) {
-      const message3 = error3 instanceof Error ? error3.message : String(error3);
-      gateway.failure = message3;
-      log(`Not serving its generators: ${message3}`);
-      await new Promise((resolve) => setTimeout(resolve, FAILURE_GRACE_MS));
-      await terminate(`its generators could not be served: ${message3}`);
-    }
+    await serveGeneratorsOnly(prepared, gateway, supervisor, { log, terminate });
     return;
   }
   try {

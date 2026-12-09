@@ -23,16 +23,19 @@ import {
 } from "./generators.ts";
 import { findCommand, listenEverywhere, providerTermination } from "./host.ts";
 import {
+  engineRefusal,
   expiry,
   FAILURE_GRACE_MS,
   type FitReport,
   fitOptions,
   GATEWAY_PORT,
+  NO_ENGINE,
   ollamaPrimary,
   ollamaServeEnvironment,
   type PodSettings,
   podSettings,
   prepareOllama,
+  serveGeneratorsOnly,
 } from "./pod.ts";
 import {
   HOME_VARIABLE,
@@ -59,15 +62,6 @@ const ENGINES: Readonly<Record<string, { engine: InferenceEngine; url: string; c
     ollama: { engine: ollama, url: OLLAMA_URL, command: "ollama" },
     vllm: { engine: vllm, url: VLLM_URL, command: "vllm" },
   };
-
-/**
- * The pod's `CODEMAN_ENGINE` when it serves its generators only (decision 4 of the plan for
- * generators): no engine starts, and the pod serves once its generators do.
- */
-const NO_ENGINE = "none";
-
-/** A pod of generators only has no primary to swap out: they take turns among themselves. */
-const NO_PRIMARY: Primary = { unload: async () => undefined, load: async () => undefined };
 
 /** Lines of vLLM's output kept for the reasons of a failed start and its auto-fit. */
 const KEPT_LINES = 400;
@@ -98,13 +92,6 @@ async function main(): Promise<void> {
   // A pod restarted after its first start must not serve again, nor pull the model again.
   if (Date.now() >= settings.policy.startBy) await terminate("it started after its start limit");
   const generatorsOnly = settings.engine === NO_ENGINE;
-  // A pod of generators only reaches no engine: its completions fail upstream.
-  const served = generatorsOnly ? ENGINES.ollama : ENGINES[settings.engine];
-  if (!served) {
-    await terminate(
-      `it was created for the engine ${settings.engine}, which the gateway does not serve`,
-    );
-  }
   // A requested setting is never dropped: a pod that cannot read them does not serve.
   if (!settings.ollama.ok) {
     await terminate(`its Ollama settings cannot be applied: ${settings.ollama.error}`);
@@ -120,9 +107,10 @@ async function main(): Promise<void> {
       `its generators cannot be read: ${error instanceof Error ? error.message : error}`,
     );
   }
-  if (generatorsOnly && !generators) {
-    await terminate("it serves generators only, and its environment names none");
-  }
+  const refusal = engineRefusal(settings.engine, Object.keys(ENGINES), generators !== undefined);
+  if (refusal) await terminate(refusal);
+  // A pod of generators only reaches no engine: its completions fail upstream.
+  const served = generatorsOnly ? ENGINES.ollama : ENGINES[settings.engine];
   const { engine, url, command } = served as NonNullable<typeof served>;
 
   const gateway = new Gateway({
@@ -149,20 +137,7 @@ async function main(): Promise<void> {
   }, 15_000).unref();
 
   if (generatorsOnly) {
-    try {
-      // The pod serves once its generators do; their failure is the pod's.
-      await prepared;
-      if (supervisor) supervisor.primary = NO_PRIMARY;
-      gateway.ready = true;
-      gateway.lastActivity = Date.now();
-      log("Ready: the pod serves its generators only.");
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      gateway.failure = message;
-      log(`Not serving its generators: ${message}`);
-      await new Promise((resolve) => setTimeout(resolve, FAILURE_GRACE_MS));
-      await terminate(`its generators could not be served: ${message}`);
-    }
+    await serveGeneratorsOnly(prepared, gateway, supervisor, { log, terminate });
     return;
   }
 

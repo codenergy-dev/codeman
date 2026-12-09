@@ -3,9 +3,12 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import {
+  engineRefusal,
   expiry,
+  FAILURE_GRACE_MS,
   FitFailure,
   fitOptions,
+  NO_PRIMARY,
   type OllamaServer,
   ollamaPrimary,
   ollamaServeEnvironment,
@@ -13,8 +16,10 @@ import {
   parseFitHint,
   podSettings,
   prepareOllama,
+  serveGeneratorsOnly,
 } from "./pod.ts";
 import type { RootsEnvironment } from "./roots.ts";
+import type { Primary } from "./supervisor.ts";
 
 /** The gateway's roots, as roots.ts points an engine at them. */
 const ROOTS: RootsEnvironment = {
@@ -434,4 +439,71 @@ test("a swap unloads Ollama's model with keep_alive 0, and loads it again kept",
   assert.deepEqual(calls.at(-1), { model: "qwen3:8b", keep_alive: -1 });
   // Loaded again partly off the GPU: it serves, slower, and the log says so.
   assert.match(log[0] ?? "", /not wholly on the GPU/);
+});
+
+test("a pod starts with an engine the gateway serves, or none with generators", () => {
+  const served = ["ollama", "vllm"];
+  assert.equal(engineRefusal("ollama", served, false), undefined);
+  assert.equal(engineRefusal("vllm", served, true), undefined);
+  assert.equal(engineRefusal("none", served, true), undefined);
+  assert.equal(
+    engineRefusal("none", served, false),
+    "it serves generators only, and its environment names none",
+  );
+  assert.equal(
+    engineRefusal("sglang", served, true),
+    "it was created for the engine sglang, which the gateway does not serve",
+  );
+});
+
+test("a pod of generators only serves once they do, with no primary to swap", async () => {
+  const gateway = { ready: false, lastActivity: 0, failure: undefined as string | undefined };
+  const supervisor: { primary: Primary | undefined } = { primary: undefined };
+  const logged: string[] = [];
+  let ready: () => void = () => undefined;
+  const prepared = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  const serving = serveGeneratorsOnly(prepared, gateway, supervisor as { primary: Primary }, {
+    log: (message) => logged.push(message),
+    terminate: async () => assert.fail("a pod whose generators serve is not terminated"),
+    now: () => 42,
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  // While its third stage runs, the gateway answers that it is not ready.
+  assert.equal(gateway.ready, false);
+  ready();
+  await serving;
+  assert.deepEqual(gateway, { ready: true, lastActivity: 42, failure: undefined });
+  assert.equal(supervisor.primary, NO_PRIMARY);
+  await NO_PRIMARY.unload();
+  await NO_PRIMARY.load();
+  assert.deepEqual(logged, ["Ready: the pod serves its generators only."]);
+});
+
+test("a pod of generators only reports their failure, then terminates", async () => {
+  const gateway = { ready: false, lastActivity: 0, failure: undefined as string | undefined };
+  const supervisor: { primary: Primary | undefined } = { primary: undefined };
+  const waited: number[] = [];
+  const reasons: string[] = [];
+  await serveGeneratorsOnly(
+    Promise.reject(new Error("a wheel's digest does not match the lock")),
+    gateway,
+    supervisor as { primary: Primary },
+    {
+      log: () => undefined,
+      wait: async (ms) => {
+        // The key jobs read why from the status during the grace.
+        assert.equal(gateway.failure, "a wheel's digest does not match the lock");
+        waited.push(ms);
+      },
+      terminate: async (reason) => reasons.push(reason),
+    },
+  );
+  assert.equal(gateway.ready, false);
+  assert.equal(supervisor.primary, undefined);
+  assert.deepEqual(waited, [FAILURE_GRACE_MS]);
+  assert.deepEqual(reasons, [
+    "its generators could not be served: a wheel's digest does not match the lock",
+  ]);
 });

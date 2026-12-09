@@ -507,3 +507,68 @@ export function ollamaPrimary(
     },
   };
 }
+
+/**
+ * The pod's `CODEMAN_ENGINE` when it serves its generators only (decision 4 of the plan for
+ * generators): no engine starts, and the pod serves once its generators do.
+ */
+export const NO_ENGINE = "none";
+
+/** A pod of generators only has no primary to swap out: they take turns among themselves. */
+export const NO_PRIMARY: Primary = { unload: async () => undefined, load: async () => undefined };
+
+/**
+ * Why a pod cannot start with the engine its environment names, or undefined when it can: an
+ * engine the gateway serves, or none with generators to serve.
+ */
+export function engineRefusal(
+  engine: string,
+  served: readonly string[],
+  hasGenerators: boolean,
+): string | undefined {
+  if (engine === NO_ENGINE) {
+    return hasGenerators ? undefined : "it serves generators only, and its environment names none";
+  }
+  return served.includes(engine)
+    ? undefined
+    : `it was created for the engine ${engine}, which the gateway does not serve`;
+}
+
+/** What a pod of generators only sets once they serve, or once they fail. */
+export interface GeneratorsOnlyGateway {
+  ready: boolean;
+  lastActivity: number;
+  failure: string | undefined;
+}
+
+/**
+ * Serves a pod of generators only: it is ready once its third stage is, with no primary for the
+ * supervisor to swap; their failure is the pod's, which reports it for `FAILURE_GRACE_MS`, as a
+ * primary's would, then terminates.
+ */
+export async function serveGeneratorsOnly(
+  prepared: Promise<void> | undefined,
+  gateway: GeneratorsOnlyGateway,
+  supervisor: { primary: Primary } | undefined,
+  options: {
+    log: (message: string) => void;
+    terminate: (reason: string) => Promise<unknown>;
+    wait?: (ms: number) => Promise<unknown>;
+    now?: () => number;
+  },
+): Promise<void> {
+  const wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  try {
+    await prepared;
+    if (supervisor) supervisor.primary = NO_PRIMARY;
+    gateway.ready = true;
+    gateway.lastActivity = (options.now ?? Date.now)();
+    options.log("Ready: the pod serves its generators only.");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    gateway.failure = message;
+    options.log(`Not serving its generators: ${message}`);
+    await wait(FAILURE_GRACE_MS);
+    await options.terminate(`its generators could not be served: ${message}`);
+  }
+}
