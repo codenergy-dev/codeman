@@ -18,7 +18,11 @@ import type { Log } from "../runtime/runtime.ts";
 import { LAYOUT, repositoryName } from "../store/layout.ts";
 import type { Store } from "../store/store.ts";
 import type { InferenceEngine } from "./engine.ts";
-import { GENERATORS_VARIABLE } from "./generator-releases.ts";
+import {
+  FAMILY_DISK_GB,
+  GENERATORS_SWAP_VARIABLE,
+  GENERATORS_VARIABLE,
+} from "./generator-manifest.ts";
 import { GENERATOR_PEAKS, type PodGenerator, servicesFit } from "./generators.ts";
 import {
   DEFAULT_HOSTS,
@@ -392,6 +396,17 @@ export function podSettingsKey(
     ...(bootstrap?.generators ? [`generators-manifest ${bootstrap.generators.sha256}`] : []),
   ];
   return sha256(parts.join("\n")).slice(0, 16);
+}
+
+/**
+ * The disk a group's pod needs for its generators beside its model, in GB: their models' files,
+ * and each family's wheels (`FAMILY_DISK_GB`), which the gateway downloads then installs.
+ */
+export function generatorsDiskGb(
+  generators: { modelBytes: number; families: readonly string[] } | undefined,
+): number {
+  if (!generators) return 0;
+  return Math.ceil(generators.modelBytes / 1e9) + FAMILY_DISK_GB * generators.families.length;
 }
 
 /**
@@ -1051,7 +1066,7 @@ export class PodInference implements InferenceProvider {
         continue;
       }
       if (claim.kind === "create") {
-        const handle = await this.#create(claim.pod, run, holder, token, resolution, log);
+        const handle = await this.#create(claim.pod, run, holder, token, resolution, swaps, log);
         if (handle) return handle;
         continue;
       }
@@ -1099,11 +1114,12 @@ export class PodInference implements InferenceProvider {
     holder: string,
     token: string,
     resolution: Resolution,
+    swaps: boolean,
     log: Log,
   ): Promise<PodHandle | undefined> {
     let launched: { pod: Pod; listed: number };
     try {
-      launched = await this.#launch(record, resolution, log);
+      launched = await this.#launch(record, resolution, swaps, log);
     } catch (error) {
       await this.#registry.end(
         record.nonce,
@@ -1322,6 +1338,7 @@ export class PodInference implements InferenceProvider {
   async #launch(
     record: RegisteredPod,
     resolution: Resolution,
+    swaps: boolean,
     log: Log,
   ): Promise<{ pod: Pod; listed: number }> {
     const { model, gpuType, image, engine, priority } = this.#settings;
@@ -1350,7 +1367,12 @@ export class PodInference implements InferenceProvider {
         ...(vllm ? { CODEMAN_VLLM: JSON.stringify(this.#settings.vllm) } : {}),
         ...(memory ? { CODEMAN_GPU_MEMORY_GB: String(memory) } : {}),
         ...(cached ? { CODEMAN_FIT: JSON.stringify(cached) } : {}),
-        ...(resolution.generators ? { [GENERATORS_VARIABLE]: resolution.generators.variable } : {}),
+        ...(resolution.generators
+          ? {
+              [GENERATORS_VARIABLE]: resolution.generators.variable,
+              [GENERATORS_SWAP_VARIABLE]: swaps ? "1" : "0",
+            }
+          : {}),
         CODEMAN_ORGANIZATION: owner,
         CODEMAN_POOL: this.#pool.id,
         CODEMAN_ACCOUNT: this.#account,
@@ -1365,7 +1387,7 @@ export class PodInference implements InferenceProvider {
       },
       port: GATEWAY_PORT,
       gpuType,
-      diskGb: vllm?.diskGb ?? DISK_GB,
+      diskGb: (vllm?.diskGb ?? DISK_GB) + generatorsDiskGb(resolution.generators),
       ...(vllm ? { minCudaVersion: VLLM_MIN_CUDA, sharedMemoryGb: VLLM_SHARED_MEMORY_GB } : {}),
       ...(this.#settings.hosts ? { hosts } : {}),
       ...(priority ? { priority } : {}),

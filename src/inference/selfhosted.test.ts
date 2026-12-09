@@ -47,6 +47,7 @@ import {
   END_ATTEMPTS,
   END_RETRY_MS,
   fitKey,
+  generatorsDiskGb,
   ofOrganization,
   type PodHandle,
   PodInference,
@@ -2687,6 +2688,9 @@ test("a group's pod records its manifest; its services swap, and it takes one ta
   // Its gateway is told where the manifest is, and which models it serves; the pod records it.
   const variable = JSON.parse(swapping.gpu.created[0]?.env.CODEMAN_GENERATORS ?? "{}");
   assert.deepEqual(variable.models, [image.model]);
+  assert.equal(swapping.gpu.created[0]?.env.CODEMAN_GENERATORS_SWAP, "1");
+  // Its disk holds the model's files and its family's wheels, beside the primary's.
+  assert.ok((swapping.gpu.created[0]?.diskGb ?? 0) > 80);
   assert.match(
     variable.manifest.url,
     /^https:\/\/raw\.githubusercontent\.com\/.+\/generators\/manifest\.json$/,
@@ -2725,4 +2729,11 @@ test("a group's pod records its manifest; its services swap, and it takes one ta
   small.gpu.memories["GPU-A"] = 24;
   await assert.rejects(small.open("7", "300", more), /needs 30\.00 GiB of GPU memory at its peak/);
   assert.equal(small.gpu.created.length, 0);
+});
+
+test("a group's pod gets disk for its generators' files and each family's wheels", () => {
+  assert.equal(generatorsDiskGb(undefined), 0);
+  // FLUX.2 klein's 16.0 GB of files, and the diffusers family's wheels.
+  assert.equal(generatorsDiskGb({ modelBytes: 15_980_131_745, families: ["diffusers"] }), 32);
+  assert.equal(generatorsDiskGb({ modelBytes: 1, families: ["diffusers", "triposr"] }), 33);
 });

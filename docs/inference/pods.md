@@ -39,7 +39,7 @@ A profile of a [group](../settings/profiles.md#groups) on a pod gets the group's
   | Otherwise, or when Codeman cannot estimate the model, or a generator's peak is not measured yet | Swap: the model unloads while a generator runs | 1 task |
   | A generator's peak alone exceeds the GPU's memory | No pod: `open-key` refuses the run | — |
 
-- **What it downloads**, resolved by `open-key` before any pod: Codeman's [generators manifest](../development/dependencies.md#re-lock-the-generators), `generators/manifest.json`, names Python, each family's wheel locks for `cpu` and `cu132`, and each model's files at a pinned revision, all by URL and SHA-256. The [release policy](../security/release-policy.md#a-groups-generators) checks the families' whole tree. The pod gets the manifest's URL at Codeman's commit and its SHA-256, and the models it serves, in `CODEMAN_GENERATORS`, within Salad's 1,000 characters per variable; the gateway downloads and checks the rest (step 7). The manifest's SHA-256 is part of the pod settings.
+- **What it downloads**, resolved by `open-key` before any pod: Codeman's [generators manifest](../development/dependencies.md#re-lock-the-generators), `generators/manifest.json`, names Python, each family's wheel locks for `cpu` and `cu132`, and each model's files at a pinned revision, all by URL and SHA-256. The [release policy](../security/release-policy.md#a-groups-generators) checks the families' whole tree. The pod gets the manifest's URL at Codeman's commit and its SHA-256, and the models it serves, in `CODEMAN_GENERATORS`, within Salad's 1,000 characters per variable; the gateway downloads and checks the rest in its [third stage](#the-third-stage). The manifest's SHA-256 is part of the pod settings.
 - **What serves them:** Codeman's [generator server](generator-server.md), one process per family, which the gateway starts and alone reaches.
 
 > [!NOTE]
@@ -259,6 +259,10 @@ Its command, in place of the image's, is the [bootstrap](../glossary.md#bootstra
 | `CODEMAN_POD_SETTINGS`, `CODEMAN_NONCE` | The settings' hash and the document's nonce |
 | `CODEMAN_BOOTSTRAP_NODE_URL`, `CODEMAN_BOOTSTRAP_NODE_SHA256` | Node.js's tarball, and the SHA-256 it must have |
 | `CODEMAN_BOOTSTRAP_GATEWAY_URL`, `CODEMAN_BOOTSTRAP_GATEWAY_SHA256` | `dist/gateway.js` on `raw.githubusercontent.com`, at the commit of the `open-key` that creates the pod, and the SHA-256 it must have |
+| `CODEMAN_GENERATORS` | A [group's pod](#a-groups-pod) only: the generators manifest's URL at the same commit, its SHA-256, and the models the pod serves, as JSON |
+| `CODEMAN_GENERATORS_SWAP` | A group's pod only: `1` when its services swap, `0` when they coexist |
+
+A group's pod's disk also holds its generators: their models' files, and 16 GB per family for its wheels.
 
 A vLLM pod also gets a container disk sized for its model, and `open-key` checks that Hugging Face serves the model publicly. Its host's CUDA must be 13.0 or newer ([vLLM settings](../settings/vllm.md#cuda)):
 
@@ -302,6 +306,32 @@ The gateway then reports, in its status, the Node.js version it runs on and its 
 In the pod, the gateway starts the engine with the pod's settings, finds the largest context that fits the GPU, and reports that [fit](../glossary.md#fit) in its status. How it fits is in [context and the GPU](../settings/pod-engines.md#context-and-the-gpu), and in [Ollama's memory](../settings/ollama.md#memory) and [vLLM's](../settings/vllm.md#memory).
 
 `open-key` logs the fit and gives the agent its context length, and whether its model reads images ([images](../settings/pod-engines.md#images)). For a pod the task created after a search, it records the fit in the cache of fits. A start that fails is reported in the status for 2 minutes, then the pod terminates itself.
+
+### Generators on the pod
+
+A [group's pod](#a-groups-pod) serves its generators beside its model, through its gateway ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), steps 7 and 9).
+
+#### The third stage
+
+After the bootstrap's two stages, the gateway prepares the generators ([`generators.ts`](../../src/gateway/generators.ts)) in the background, while it starts and serves the primary engine:
+
+1. **The variant:** `cu132` when `nvidia-smi` reports a driver with CUDA 13.0 or newer, `cpu` when the pod has no `nvidia-smi`. An older driver fails the generators, rather than run them on the CPU unseen.
+2. **The manifest**, from `CODEMAN_GENERATORS`, checked by its SHA-256; then each family's lock for the variant, beside it at the same commit, checked by the manifest's SHA-256.
+3. **The disk:** the models' files and 2 GB must fit in what is free. Each download checks its own size too.
+4. **The downloads:** Python, the wheels, the models' files and the families' code, 4 at once. Each is hashed as it is written, and kept only when its SHA-256 matches. A download that fails on the way is tried 3 times.
+5. **The installs:** Python is unpacked, each family gets its virtual environment, and pip installs its wheels offline, with `--no-index --no-deps --require-hashes --only-binary=:all:`. The wheels are deleted after.
+6. **The server's code**, from the gateway's own bundle, which the bootstrap checked.
+
+| Outcome | Then |
+| --- | --- |
+| Done | The gateway's supervisor serves jobs (step 9 of the plan) |
+| A file whose SHA-256 differs | Refused at once and deleted, before anything downloaded runs; the generators fail |
+| A disk too small, a download that fails 3 times, or an install that fails | The generators fail |
+
+> [!IMPORTANT]
+> A failure fails the generators alone: the gateway goes on serving the primary.
+
+Python, pip and the generator servers run in a bare environment: `PATH`, `HOME`, the libraries' path and NVIDIA's variables. They never get the pod's own variables, such as Runpod's key.
 
 ### Closing a run
 

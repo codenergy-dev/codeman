@@ -1,0 +1,523 @@
+import { execFile, spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { mkdir, readFile, rename, rm, statfs, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, normalize, sep } from "node:path";
+import {
+  GENERATORS_MANIFEST,
+  GENERATORS_SWAP_VARIABLE,
+  GENERATORS_VARIABLE,
+  type GeneratorLock,
+  type GeneratorManifest,
+  type GeneratorVariant,
+  type ModelFile,
+  parseLock,
+  parseManifest,
+} from "../inference/generator-manifest.ts";
+import type { GeneratorKind } from "../kinds.ts";
+import { generatorServerFiles } from "./server-code.ts";
+
+// The pod's third stage (step 7 of the plan to generate images, video, audio and 3D on pods):
+// after the bootstrap's shell and Node.js stages, the gateway downloads what its generators need,
+// checks every file by its SHA-256, and installs it offline, in the background, while it serves
+// its primary engine. A file that does not match fails the generators alone: the primary goes on.
+
+/** What `CODEMAN_GENERATORS` gives a group's pod: the manifest by URL and SHA-256, and its models. */
+export interface GeneratorsVariable {
+  manifest: { url: string; sha256: string };
+  /** The served models and their families' helpers, as `open-key` resolved them. */
+  models: string[];
+}
+
+/**
+ * Whether the pod's services swap (decision 6 of the plan for generators), from
+ * `CODEMAN_GENERATORS_SWAP`: `0` when `open-key` found that they coexist; anything else swaps,
+ * the safe way, since swapping only costs time.
+ */
+export const SWAP_VARIABLE = GENERATORS_SWAP_VARIABLE;
+
+const SHA256 = /^[0-9a-f]{64}$/;
+/** A model's ID on the Hub, as the generator server takes it. */
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+
+/** The pod's generators, from its environment; undefined on a pod without any. Throws when unreadable. */
+export function generatorsVariable(
+  env: Readonly<Record<string, string | undefined>>,
+): GeneratorsVariable | undefined {
+  const text = env[GENERATORS_VARIABLE];
+  if (!text) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error(`${GENERATORS_VARIABLE} is not JSON.`);
+  }
+  const { manifest, models } = (value ?? {}) as Record<string, unknown>;
+  const { url, sha256 } = (manifest ?? {}) as Record<string, unknown>;
+  if (
+    typeof url !== "string" ||
+    !/^https?:\/\//.test(url) ||
+    !url.endsWith(`/${GENERATORS_MANIFEST}`) ||
+    typeof sha256 !== "string" ||
+    !SHA256.test(sha256) ||
+    !Array.isArray(models) ||
+    models.length === 0 ||
+    !models.every((model) => typeof model === "string" && MODEL_ID.test(model))
+  ) {
+    throw new Error(
+      `${GENERATORS_VARIABLE} needs the manifest's URL, ending in ${GENERATORS_MANIFEST}, its SHA-256, and the models.`,
+    );
+  }
+  return { manifest: { url, sha256 }, models: [...new Set(models as string[])] };
+}
+
+/** Whether the pod's services swap, from `SWAP_VARIABLE`. */
+export function servicesSwap(env: Readonly<Record<string, string | undefined>>): boolean {
+  return env[SWAP_VARIABLE] !== "0";
+}
+
+/** A generator the pod serves: a model of the manifest, its kind and its family. */
+export interface ServedGenerator {
+  model: string;
+  kind: GeneratorKind;
+  family: string;
+}
+
+/** What the third stage installed, for the supervisor to start each family's server with. */
+export interface PreparedGenerators {
+  variant: GeneratorVariant;
+  /** Each family's Python, in its virtual environment. */
+  python: Record<string, string>;
+  /** The generator server's `main.py`. */
+  server: string;
+  /** `--models`, `--code` and `--manifest` of the server. */
+  models: string;
+  code: string;
+  manifest: string;
+  served: ServedGenerator[];
+}
+
+/** The generators the pod serves, from the manifest: helpers left out, each model known. */
+export function servedGenerators(
+  manifest: GeneratorManifest,
+  models: readonly string[],
+): ServedGenerator[] {
+  const served: ServedGenerator[] = [];
+  for (const model of models) {
+    const entry = manifest.models[model];
+    if (!entry) throw new Error(`${model} is not in Codeman's generators manifest.`);
+    if (entry.kind !== undefined) served.push({ model, kind: entry.kind, family: entry.family });
+  }
+  if (served.length === 0) throw new Error(`${GENERATORS_VARIABLE} names no generator.`);
+  return served;
+}
+
+/** A file whose bytes are not the ones the manifest names: it is never used. */
+export class TamperedFile extends Error {}
+
+/** The pod's disk cannot hold what the generators need. */
+export class DiskFull extends Error {}
+
+export interface PrepareOptions {
+  variable: GeneratorsVariable;
+  /** Where everything goes: the bootstrap's working area's `generators/`. */
+  home: string;
+  /** `cu132` on a GPU, `cpu` without one (`generatorVariant`). */
+  variant: GeneratorVariant;
+  fetch?: typeof fetch | undefined;
+  log: (message: string) => void;
+  /** What the stage is doing, for the gateway's status. */
+  step?: (step: string) => void;
+  /** Runs a command; the default spawns it, with its output in the pod's log. */
+  run?: Run | undefined;
+  /** Bytes free on the disk under `home`; the default asks the file system. */
+  free?: ((directory: string) => Promise<number>) | undefined;
+  /** Downloads at once. */
+  parallel?: number | undefined;
+  /** Waits between a download's tries. */
+  retryMs?: number | undefined;
+}
+
+/** Runs `command` with `args` in a bare environment; rejects with its output's end when it fails. */
+export type Run = (command: string, args: string[], env: Record<string, string>) => Promise<void>;
+
+/** Bytes kept free beside any download, for the installs and the outputs. */
+const RESERVE_BYTES = 2 * 2 ** 30;
+/** Tries of a download that fails on the way; a file with the wrong SHA-256 is never tried again. */
+const TRIES = 3;
+/** A download that receives nothing for this long has stalled. */
+const STALL_MS = 120_000;
+
+/**
+ * The third stage: downloads the manifest, checks it against `CODEMAN_GENERATORS`, then
+ * downloads Python, each family's wheels for the pod's variant, the models' files and the
+ * families' code, each checked by its SHA-256, and installs the wheels offline with
+ * `pip --require-hashes --no-deps`. Throws `TamperedFile` on a file that does not match, and
+ * `DiskFull` when the pod's disk cannot hold it; nothing it downloaded runs before its check.
+ */
+export async function prepareGenerators(options: PrepareOptions): Promise<PreparedGenerators> {
+  const { variable, home, variant, log } = options;
+  const step = (text: string) => {
+    options.step?.(text);
+    log(`Generators: ${text}.`);
+  };
+  const fetchFn = options.fetch ?? fetch;
+  const run = options.run ?? spawnRun(log);
+  const free = options.free ?? freeBytes;
+  const downloads = join(home, "downloads");
+  await rm(home, { recursive: true, force: true });
+  await mkdir(downloads, { recursive: true, mode: 0o700 });
+
+  step("downloading the manifest");
+  const manifestFile = join(home, "manifest.json");
+  await download(fetchFn, variable.manifest.url, variable.manifest.sha256, manifestFile, options);
+  const manifestBytes = await readText(manifestFile);
+  const manifest = parseManifest(JSON.parse(manifestBytes));
+  const served = servedGenerators(manifest, variable.models);
+  for (const model of variable.models) {
+    if (!manifest.models[model]) throw new Error(`${model} is not in the manifest.`);
+  }
+  const families = [...new Set(variable.models.map((model) => manifest.models[model]?.family))]
+    .filter((family): family is string => family !== undefined)
+    .sort();
+  // The locks sit beside the manifest at Codeman's commit, by their paths in the repository.
+  const base = variable.manifest.url.slice(0, -GENERATORS_MANIFEST.length);
+
+  step(`downloading the ${variant} locks of ${families.join(", ")}`);
+  const locks = new Map<string, GeneratorLock>();
+  for (const family of families) {
+    const entry = manifest.families[family]?.locks[variant];
+    if (!entry || !SHA256.test(entry.sha256)) {
+      throw new Error(`The manifest has no ${variant} lock for ${family}.`);
+    }
+    const file = join(downloads, `${family}-${variant}.json`);
+    await download(fetchFn, `${base}${checkedPath(entry.path)}`, entry.sha256, file, options);
+    const lock = parseLock(JSON.parse(await readText(file)));
+    if (lock.family !== family || lock.variant !== variant) {
+      throw new TamperedFile(`${entry.path} is not the ${variant} lock of ${family}.`);
+    }
+    locks.set(family, lock);
+  }
+
+  // Every file, by where it goes: Python, the wheels, the models' files and the families' code.
+  const weights = join(home, "models");
+  const code = join(home, "code");
+  const wheels = join(downloads, "wheels");
+  const files: { url: string; sha256: string; file: string; size?: number | undefined }[] = [];
+  const python = join(downloads, "python.tar.gz");
+  files.push({ url: manifest.python.url, sha256: manifest.python.sha256, file: python });
+  const wheelFiles = new Map<string, string>();
+  for (const lock of locks.values()) {
+    for (const one of lock.packages) {
+      if (wheelFiles.has(one.sha256)) continue;
+      const name = decodeURIComponent(new URL(one.url).pathname.split("/").pop() ?? "");
+      if (!/^[\w.+-]+\.whl$/.test(name)) throw new Error(`${one.url} does not name a wheel.`);
+      const file = join(wheels, one.sha256.slice(0, 16), name);
+      wheelFiles.set(one.sha256, file);
+      files.push({ url: one.url, sha256: one.sha256, file });
+    }
+  }
+  for (const model of variable.models) {
+    const entry = manifest.models[model] as GeneratorManifest["models"][string];
+    for (const one of entry.files) files.push(placed(one, join(weights, model)));
+  }
+  for (const family of families) {
+    for (const one of manifest.families[family]?.sources ?? []) {
+      files.push(placed(one, join(code, family)));
+    }
+  }
+  const known = files.reduce((total, one) => total + (one.size ?? 0), 0);
+  const available = await free(home);
+  if (known + RESERVE_BYTES > available) {
+    throw new DiskFull(
+      `The models' files take ${gb(known)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`,
+    );
+  }
+
+  step(`downloading ${files.length} files`);
+  let done = 0;
+  await inParallel(files, options.parallel ?? 4, async (one) => {
+    await download(fetchFn, one.url, one.sha256, one.file, options);
+    done++;
+    if (done % 25 === 0) options.step?.(`downloaded ${done} of ${files.length} files`);
+  });
+  log(`Generators: checked the SHA-256 of ${files.length} files.`);
+
+  step("installing Python");
+  const runtime = join(home, "python");
+  await mkdir(runtime, { recursive: true });
+  // python-build-standalone's `install_only` archives hold `python/`.
+  await run("tar", ["-xzf", python, "-C", home, "--no-same-owner"], bareEnvironment(home));
+  await rm(python);
+  const interpreter = join(runtime, "bin", "python3");
+  const pythons: Record<string, string> = {};
+  for (const family of families) {
+    step(`installing the ${variant} wheels of ${family}`);
+    const venv = join(home, "venv", family);
+    await run(interpreter, ["-I", "-m", "venv", venv], bareEnvironment(home));
+    const lock = locks.get(family) as GeneratorLock;
+    const requirements = join(downloads, `${family}-requirements.txt`);
+    await writeFile(
+      requirements,
+      lock.packages
+        .map((one) => `${wheelFiles.get(one.sha256)} --hash=sha256:${one.sha256}\n`)
+        .join(""),
+    );
+    await run(
+      join(venv, "bin", "python"),
+      [
+        "-I",
+        "-m",
+        "pip",
+        "install",
+        "--no-index",
+        "--no-deps",
+        "--require-hashes",
+        "--only-binary=:all:",
+        "--no-cache-dir",
+        "--disable-pip-version-check",
+        "--no-input",
+        "-q",
+        "-r",
+        requirements,
+      ],
+      bareEnvironment(home),
+    );
+    pythons[family] = join(venv, "bin", "python");
+  }
+  await rm(downloads, { recursive: true, force: true });
+
+  // The server's code travels inside the gateway, which the bootstrap checked.
+  const server = join(home, "server");
+  for (const [path, content] of Object.entries(generatorServerFiles())) {
+    const file = join(server, checkedPath(path));
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, content, { mode: 0o644 });
+  }
+  step("ready");
+  return {
+    variant,
+    python: pythons,
+    server: join(server, "main.py"),
+    models: weights,
+    code,
+    manifest: manifestFile,
+    served,
+  };
+}
+
+/** A path of the manifest, relative and inside its directory, or an error. */
+function checkedPath(path: string): string {
+  const clean = normalize(path);
+  if (isAbsolute(clean) || clean === ".." || clean.startsWith(`..${sep}`) || clean !== path) {
+    throw new Error(`The manifest names a path outside its directory: ${path}.`);
+  }
+  return clean;
+}
+
+function placed(one: ModelFile, directory: string) {
+  return {
+    url: one.url,
+    sha256: one.sha256,
+    file: join(directory, checkedPath(one.path)),
+    size: one.size,
+  };
+}
+
+/**
+ * Downloads `url` to `file`, hashing as it writes, and keeps it only when its SHA-256 is
+ * `sha256`. A failure on the way is tried again; a file with other bytes throws `TamperedFile`
+ * at once. Checks that the disk keeps room for it first.
+ */
+export async function download(
+  fetchFn: typeof fetch,
+  url: string,
+  sha256: string,
+  file: string,
+  options: Pick<PrepareOptions, "free" | "retryMs" | "log">,
+): Promise<void> {
+  const free = options.free ?? freeBytes;
+  await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+  const partial = `${file}.${randomBytes(4).toString("hex")}.part`;
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= TRIES; attempt++) {
+    const stall = new AbortController();
+    let timer = setTimeout(() => stall.abort(), STALL_MS);
+    try {
+      const response = await fetchFn(url, { redirect: "follow", signal: stall.signal });
+      if (!response.ok || !response.body) throw new Error(`it answered ${response.status}`);
+      const length = Number(response.headers.get("content-length") ?? "");
+      if (Number.isFinite(length) && length > 0) {
+        const available = await free(dirname(file));
+        if (length + RESERVE_BYTES > available) {
+          await response.body.cancel().catch(() => {});
+          throw new DiskFull(
+            `${url} takes ${gb(length)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`,
+          );
+        }
+      }
+      const hash = createHash("sha256");
+      const out = createWriteStream(partial, { mode: 0o600 });
+      const closed = new Promise<void>((resolve, reject) => {
+        out.once("close", resolve);
+        out.once("error", reject);
+      });
+      try {
+        for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
+          clearTimeout(timer);
+          timer = setTimeout(() => stall.abort(), STALL_MS);
+          hash.update(chunk);
+          if (!out.write(chunk))
+            await new Promise<void>((resolve) => out.once("drain", () => resolve()));
+        }
+      } finally {
+        out.end();
+        await closed;
+      }
+      const actual = hash.digest("hex");
+      if (actual !== sha256) {
+        await rm(partial, { force: true });
+        throw new TamperedFile(`Refused ${url}: its SHA-256 is ${actual}, not ${sha256}.`);
+      }
+      await rename(partial, file);
+      return;
+    } catch (error) {
+      await rm(partial, { force: true });
+      if (error instanceof TamperedFile || error instanceof DiskFull) throw error;
+      lastError = stall.signal.aborted ? new Error("it stalled") : error;
+      if (attempt < TRIES) {
+        options.log(`Generators: downloading ${url} failed (${message(lastError)}); trying again.`);
+        await new Promise((resolve) => setTimeout(resolve, (options.retryMs ?? 5_000) * attempt));
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(`Could not download ${url}: ${message(lastError)}.`);
+}
+
+/** Runs `task` on each item, `parallel` at once; the first failure stops the rest from starting. */
+async function inParallel<T>(
+  items: readonly T[],
+  parallel: number,
+  task: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const item = items[next++] as T;
+      try {
+        await task(item);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  const results = await Promise.allSettled(
+    Array.from({ length: Math.min(parallel, items.length) }, worker),
+  );
+  const rejected = results.find((result) => result.status === "rejected");
+  if (rejected) throw (rejected as PromiseRejectedResult).reason;
+}
+
+/** Bytes free for the pod's user under `directory`. */
+async function freeBytes(directory: string): Promise<number> {
+  const stats = await statfs(directory);
+  return stats.bavail * stats.bsize;
+}
+
+function readText(file: string): Promise<string> {
+  return readFile(file, "utf8");
+}
+
+/**
+ * The environment of Python, pip and the generator server: no variable of the pod's own, whose
+ * environment holds its provider's key, only what finding programs and libraries needs.
+ */
+export function bareEnvironment(
+  home: string,
+  base: Readonly<Record<string, string | undefined>> = process.env,
+): Record<string, string> {
+  const kept = ["PATH", "LANG", "LC_ALL", "TZ", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES"];
+  const env: Record<string, string> = { HOME: home, PYTHONDONTWRITEBYTECODE: "1" };
+  for (const name of kept) {
+    const value = base[name];
+    if (value) env[name] = value;
+  }
+  for (const [name, value] of Object.entries(base)) {
+    if (value && name.startsWith("NVIDIA_")) env[name] = value;
+  }
+  env.PATH ??= "/usr/local/bin:/usr/bin:/bin";
+  return env;
+}
+
+/** Runs a command, its output in the pod's log, and rejects with its last lines when it fails. */
+function spawnRun(log: (message: string) => void): Run {
+  return (command, args, env) =>
+    new Promise((resolve, reject) => {
+      const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+      let tail = "";
+      const keep = (chunk: Buffer) => {
+        process.stdout.write(chunk);
+        tail = (tail + chunk.toString("utf8")).slice(-2000);
+      };
+      child.stdout.on("data", keep);
+      child.stderr.on("data", keep);
+      child.once("error", reject);
+      child.once("exit", (code, signal) => {
+        if (code === 0) resolve();
+        else {
+          const last = tail.trim().split("\n").slice(-5).join(" / ");
+          log(`Generators: ${command} failed.`);
+          reject(
+            new Error(
+              `${command.split("/").pop()} exited with ${signal ?? `code ${code}`}: ${last}`,
+            ),
+          );
+        }
+      });
+    });
+}
+
+/**
+ * The variant of the pod's torch: `cu132` when the GPU's driver supports CUDA 13.0 or newer,
+ * which PyTorch's CUDA 13.2 builds need; `cpu` when the pod has no `nvidia-smi`. A GPU whose
+ * driver is older throws: its generators would run on the CPU, unseen.
+ */
+export async function generatorVariant(read: () => Promise<string>): Promise<GeneratorVariant> {
+  let output: string;
+  try {
+    output = await read();
+  } catch {
+    return "cpu";
+  }
+  const version = /CUDA Version:\s*(\d+)\.(\d+)/.exec(output);
+  if (!version) return "cu132";
+  if (Number(version[1]) < 13) {
+    throw new Error(
+      `The GPU's driver supports CUDA ${version[1]}.${version[2]}, older than the 13.0 that the generators' torch needs.`,
+    );
+  }
+  return "cu132";
+}
+
+/** `nvidia-smi`'s output, as the gateway reads it for vLLM too. */
+export function nvidiaSmiOutput(): Promise<string> {
+  const run = (file: string) =>
+    new Promise<string>((resolve, reject) =>
+      execFile(file, { timeout: 30_000 }, (error, stdout) =>
+        error ? reject(error) : resolve(stdout),
+      ),
+    );
+  return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi"));
+}
+
+function gb(bytes: number): string {
+  return (bytes / 1e9).toFixed(1);
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

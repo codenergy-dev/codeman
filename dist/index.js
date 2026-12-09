@@ -21883,6 +21883,12 @@ function endpointId(text2) {
   return { ok: true, value: id };
 }
 
+// src/kinds.ts
+var KINDS = ["text", "image", "video", "speech", "music", "3d"];
+function isKind(text2) {
+  return KINDS.includes(text2);
+}
+
 // src/stages.ts
 var ROUTED_STAGES = ["web", "design", "code", "test", "review"];
 var STAGES = ["plan", "route", ...ROUTED_STAGES];
@@ -22497,10 +22503,6 @@ function renamedSetting(name2, value) {
     default:
       return void 0;
   }
-}
-var KINDS = ["text", "image", "video", "speech", "music", "3d"];
-function isKind(text2) {
-  return KINDS.includes(text2);
 }
 var OPENROUTER_KINDS = ["text", "image", "video", "speech"];
 var PROFILE_KEYS = ["group", "kind"];
@@ -25579,10 +25581,61 @@ function documentId(text2) {
 
 // src/inference/generator-releases.ts
 import { createHash as createHash4 } from "node:crypto";
+
+// src/inference/generator-manifest.ts
 var GENERATORS_MANIFEST = "generators/manifest.json";
 var GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
-var VARIABLE_CHARACTERS = 1e3;
+var GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
+var FAMILY_DISK_GB = 16;
 var GENERATOR_VARIANTS = ["cpu", "cu132"];
+var SHA256 = /^[0-9a-f]{64}$/;
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isFile(value) {
+  return isObject(value) && typeof value.path === "string" && typeof value.url === "string" && typeof value.sha256 === "string" && SHA256.test(value.sha256);
+}
+function parseManifest(value) {
+  const bad = (what) => new Error(`${GENERATORS_MANIFEST} is not valid: ${what}.`);
+  if (!isObject(value) || value.version !== 1) throw bad("its version is not 1");
+  const { python, families, models } = value;
+  if (!isObject(python) || typeof python.release !== "string" || typeof python.publishedAt !== "string" || typeof python.url !== "string" || typeof python.sha256 !== "string" || !SHA256.test(python.sha256)) {
+    throw bad("`python` needs a release, its date, a URL and a SHA-256");
+  }
+  if (!isObject(families) || !isObject(models)) throw bad("it needs `families` and `models`");
+  for (const [name2, family] of Object.entries(families)) {
+    if (!isObject(family) || !isObject(family.locks)) throw bad(`family ${name2} has no locks`);
+    for (const lock of Object.values(family.locks)) {
+      if (!isObject(lock) || typeof lock.path !== "string" || typeof lock.sha256 !== "string") {
+        throw bad(`a lock of ${name2} needs a path and a SHA-256`);
+      }
+    }
+    if (family.sources !== void 0 && !(Array.isArray(family.sources) && family.sources.every(isFile))) {
+      throw bad(`family ${name2}'s sources need a path, a URL and a SHA-256 each`);
+    }
+  }
+  for (const [id, model] of Object.entries(models)) {
+    if (!isObject(model) || typeof model.family !== "string" || !isObject(families[model.family]) || typeof model.revision !== "string" || !Array.isArray(model.files) || !model.files.every(isFile) || model.kind !== void 0 && (typeof model.kind !== "string" || !isKind(model.kind) || model.kind === "text")) {
+      throw bad(
+        `model ${id} needs a known family, a revision and its files, and a generator's kind`
+      );
+    }
+  }
+  return value;
+}
+function parseLock(value) {
+  if (!isObject(value) || value.version !== 1 || !Array.isArray(value.packages) || !value.packages.every(
+    (one) => isObject(one) && typeof one.name === "string" && typeof one.version === "string" && typeof one.url === "string" && typeof one.sha256 === "string" && SHA256.test(one.sha256)
+  )) {
+    throw new Error(
+      "A generator lock is not valid: each package needs a name, a version, a URL and a SHA-256."
+    );
+  }
+  return value;
+}
+
+// src/inference/generator-releases.ts
+var VARIABLE_CHARACTERS = 1e3;
 var GENERATOR_EXCEPTIONS = [];
 var TIMEOUT_MS = 3e4;
 var PARALLEL_READS = 8;
@@ -25663,11 +25716,16 @@ async function resolveGenerators(generators, files) {
       `The pod's ${GENERATORS_VARIABLE} would be ${variable.length} characters, more than the ${VARIABLE_CHARACTERS} Salad allows a variable: the group serves too many generators for one pod. Split it into groups.`
     );
   }
+  const modelBytes = [
+    ...models.flatMap((model) => manifest.models[model]?.files ?? []),
+    ...families.flatMap((family) => manifest.families[family]?.sources ?? [])
+  ].reduce((total, file) => total + (file.size ?? 0), 0);
   return {
     manifest: manifestArtifact,
     models,
     families,
     variable,
+    modelBytes,
     artifacts: [...unique.values()],
     problems
   };
@@ -25785,51 +25843,6 @@ async function inParallel(items, task) {
   };
   await Promise.all(Array.from({ length: Math.min(PARALLEL_READS, items.length) }, worker));
   return results;
-}
-var SHA256 = /^[0-9a-f]{64}$/;
-function isObject(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function isFile(value) {
-  return isObject(value) && typeof value.path === "string" && typeof value.url === "string" && typeof value.sha256 === "string" && SHA256.test(value.sha256);
-}
-function parseManifest(value) {
-  const bad = (what) => new Error(`${GENERATORS_MANIFEST} is not valid: ${what}.`);
-  if (!isObject(value) || value.version !== 1) throw bad("its version is not 1");
-  const { python, families, models } = value;
-  if (!isObject(python) || typeof python.release !== "string" || typeof python.publishedAt !== "string" || typeof python.url !== "string" || typeof python.sha256 !== "string" || !SHA256.test(python.sha256)) {
-    throw bad("`python` needs a release, its date, a URL and a SHA-256");
-  }
-  if (!isObject(families) || !isObject(models)) throw bad("it needs `families` and `models`");
-  for (const [name2, family] of Object.entries(families)) {
-    if (!isObject(family) || !isObject(family.locks)) throw bad(`family ${name2} has no locks`);
-    for (const lock of Object.values(family.locks)) {
-      if (!isObject(lock) || typeof lock.path !== "string" || typeof lock.sha256 !== "string") {
-        throw bad(`a lock of ${name2} needs a path and a SHA-256`);
-      }
-    }
-    if (family.sources !== void 0 && !(Array.isArray(family.sources) && family.sources.every(isFile))) {
-      throw bad(`family ${name2}'s sources need a path, a URL and a SHA-256 each`);
-    }
-  }
-  for (const [id, model] of Object.entries(models)) {
-    if (!isObject(model) || typeof model.family !== "string" || !isObject(families[model.family]) || typeof model.revision !== "string" || !Array.isArray(model.files) || !model.files.every(isFile) || model.kind !== void 0 && (typeof model.kind !== "string" || !isKind(model.kind) || model.kind === "text")) {
-      throw bad(
-        `model ${id} needs a known family, a revision and its files, and a generator's kind`
-      );
-    }
-  }
-  return value;
-}
-function parseLock(value) {
-  if (!isObject(value) || value.version !== 1 || !Array.isArray(value.packages) || !value.packages.every(
-    (one) => isObject(one) && typeof one.name === "string" && typeof one.version === "string" && typeof one.url === "string" && typeof one.sha256 === "string" && SHA256.test(one.sha256)
-  )) {
-    throw new Error(
-      "A generator lock is not valid: each package needs a name, a version, a URL and a SHA-256."
-    );
-  }
-  return value;
 }
 function sha256(data) {
   return createHash4("sha256").update(data).digest("hex");
@@ -28873,6 +28886,10 @@ function podSettingsKey(settings, holder) {
   ];
   return sha2562(parts.join("\n")).slice(0, 16);
 }
+function generatorsDiskGb(generators) {
+  if (!generators) return 0;
+  return Math.ceil(generators.modelBytes / 1e9) + FAMILY_DISK_GB * generators.families.length;
+}
 function manifestOf(settings) {
   return [...settings.generators ?? []].map(({ kind, model }) => ({ kind, model })).sort(
     (a, b) => a.kind !== b.kind ? a.kind < b.kind ? -1 : 1 : a.model < b.model ? -1 : a.model > b.model ? 1 : 0
@@ -29342,7 +29359,7 @@ var PodInference = class {
         continue;
       }
       if (claim.kind === "create") {
-        const handle = await this.#create(claim.pod, run3, holder, token, resolution, log);
+        const handle = await this.#create(claim.pod, run3, holder, token, resolution, swaps, log);
         if (handle) return handle;
         continue;
       }
@@ -29380,10 +29397,10 @@ var PodInference = class {
    * serves the model. Undefined when another task took the lease meanwhile: the pod is then
    * terminated, and the task claims again.
    */
-  async #create(record, run3, holder, token, resolution, log) {
+  async #create(record, run3, holder, token, resolution, swaps, log) {
     let launched;
     try {
-      launched = await this.#launch(record, resolution, log);
+      launched = await this.#launch(record, resolution, swaps, log);
     } catch (error4) {
       await this.#registry.end(
         record.nonce,
@@ -29560,7 +29577,7 @@ var PodInference = class {
    * Its command is the bootstrap, which downloads Node.js and the gateway, checks them, and runs
    * the gateway, which starts the image's engine.
    */
-  async #launch(record, resolution, log) {
+  async #launch(record, resolution, swaps, log) {
     const { model, gpuType, image, engine, priority } = this.#settings;
     if (!image) throw new Error("No pod image is pinned; see docs/installation/runpod.md#pods.");
     const bootstrap = podBootstrap(resolution.artifacts);
@@ -29584,7 +29601,10 @@ var PodInference = class {
         ...vllm2 ? { CODEMAN_VLLM: JSON.stringify(this.#settings.vllm) } : {},
         ...memory ? { CODEMAN_GPU_MEMORY_GB: String(memory) } : {},
         ...cached ? { CODEMAN_FIT: JSON.stringify(cached) } : {},
-        ...resolution.generators ? { [GENERATORS_VARIABLE]: resolution.generators.variable } : {},
+        ...resolution.generators ? {
+          [GENERATORS_VARIABLE]: resolution.generators.variable,
+          [GENERATORS_SWAP_VARIABLE]: swaps ? "1" : "0"
+        } : {},
         CODEMAN_ORGANIZATION: owner,
         CODEMAN_POOL: this.#pool.id,
         CODEMAN_ACCOUNT: this.#account,
@@ -29599,7 +29619,7 @@ var PodInference = class {
       },
       port: GATEWAY_PORT,
       gpuType,
-      diskGb: vllm2?.diskGb ?? DISK_GB,
+      diskGb: (vllm2?.diskGb ?? DISK_GB) + generatorsDiskGb(resolution.generators),
       ...vllm2 ? { minCudaVersion: VLLM_MIN_CUDA, sharedMemoryGb: VLLM_SHARED_MEMORY_GB } : {},
       ...this.#settings.hosts ? { hosts } : {},
       ...priority ? { priority } : {}

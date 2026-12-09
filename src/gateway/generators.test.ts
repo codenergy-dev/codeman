@@ -1,0 +1,324 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { GENERATORS_MANIFEST, GENERATORS_VARIABLE } from "../inference/generator-manifest.ts";
+import {
+  bareEnvironment,
+  DiskFull,
+  generatorsVariable,
+  generatorVariant,
+  prepareGenerators,
+  servicesSwap,
+  TamperedFile,
+} from "./generators.ts";
+import { generatorServerFiles, readServerSources, serverSourcePaths } from "./server-code.ts";
+
+const sha = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+
+const servers: Server[] = [];
+after(() => {
+  for (const server of servers) server.close();
+});
+
+/** Codeman's files and the indexes' as a file server would serve them, by path. */
+async function fileServer(files: Map<string, string>, failOnce = new Set<string>()) {
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    const path = request.url ?? "/";
+    requests.push(path);
+    if (failOnce.delete(path)) {
+      response.writeHead(503);
+      return response.end();
+    }
+    const body = files.get(path);
+    if (body === undefined) {
+      response.writeHead(404);
+      return response.end();
+    }
+    response.writeHead(200, { "Content-Length": Buffer.byteLength(body) });
+    response.end(body);
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  servers.push(server);
+  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, requests };
+}
+
+/** A manifest and its locks for a painter in the diffusers family, and a mesher with a helper. */
+async function world(options: { tamper?: string; failOnce?: string } = {}) {
+  const files = new Map<string, string>();
+  const served = await fileServer(files, new Set(options.failOnce ? [options.failOnce] : []));
+  const url = (path: string) => `${served.origin}${path}`;
+  const content = (path: string, text: string) => {
+    files.set(path, text);
+    return { url: url(path), sha256: sha(text), size: text.length };
+  };
+  const lock = (family: string, variant: string, wheels: string[]) => ({
+    version: 1,
+    family,
+    variant,
+    requirements: [],
+    resolvedWith: "test",
+    packages: wheels.map((name) => {
+      const file = content(`/wheels/${name}-${variant}-py3-none-any.whl`, `${name} ${variant}`);
+      return { name, version: "1.0", url: file.url, sha256: file.sha256 };
+    }),
+  });
+  const locks: Record<string, { path: string; sha256: string }> = {};
+  for (const [family, wheels] of [
+    ["diffusers", ["torch", "diffusers"]],
+    ["triposr", ["torch", "trimesh"]],
+  ] as const) {
+    for (const variant of ["cpu", "cu132"]) {
+      const path = `generators/locks/${family}-${variant}.json`;
+      const text = `${JSON.stringify(lock(family, variant, [...wheels]))}\n`;
+      files.set(`/commit/${path}`, text);
+      locks[`${family}-${variant}`] = { path, sha256: sha(text) };
+    }
+  }
+  const python = content("/python.tar.gz", "python");
+  const manifest = {
+    version: 1,
+    python: { version: "3.12.16", release: "1", publishedAt: "2026-12-01T00:00:00Z", ...python },
+    families: {
+      diffusers: { locks: { cpu: locks["diffusers-cpu"], cu132: locks["diffusers-cu132"] } },
+      triposr: {
+        locks: { cpu: locks["triposr-cpu"], cu132: locks["triposr-cu132"] },
+        sources: [{ path: "tsr/system.py", ...content("/tsr/system.py", "# tsr") }],
+      },
+    },
+    models: {
+      "org/painter": {
+        kind: "image",
+        family: "diffusers",
+        revision: "a",
+        files: [
+          { path: "model_index.json", ...content("/painter/model_index.json", "{}") },
+          { path: "unet/weights.safetensors", ...content("/painter/unet.safetensors", "weights") },
+        ],
+      },
+      "org/mesher": {
+        kind: "3d",
+        family: "triposr",
+        revision: "b",
+        files: [{ path: "model.ckpt", ...content("/mesher/model.ckpt", "mesh weights") }],
+      },
+      "org/helper": {
+        family: "triposr",
+        revision: "c",
+        files: [{ path: "birefnet.py", ...content("/helper/birefnet.py", "# helper") }],
+      },
+    },
+  };
+  const manifestText = `${JSON.stringify(manifest)}\n`;
+  files.set(`/commit/${GENERATORS_MANIFEST}`, manifestText);
+  if (options.tamper) files.set(options.tamper, "not the bytes the manifest names");
+  return {
+    served,
+    variable: {
+      manifest: { url: url(`/commit/${GENERATORS_MANIFEST}`), sha256: sha(manifestText) },
+      models: ["org/helper", "org/mesher", "org/painter"],
+    },
+  };
+}
+
+/** Records each command; pip's requirements are read when pip runs, before they are removed. */
+function runner() {
+  const commands: { command: string; args: string[]; env: Record<string, string> }[] = [];
+  const requirements: string[] = [];
+  return {
+    commands,
+    requirements,
+    run: async (command: string, args: string[], env: Record<string, string>) => {
+      commands.push({ command, args, env });
+      const file = args[args.indexOf("-r") + 1];
+      if (args.includes("pip") && file) requirements.push(readFileSync(file, "utf8"));
+    },
+  };
+}
+
+const FREE = async () => 100e9;
+
+test("the third stage downloads, checks and installs everything for its variant", async () => {
+  const { served, variable } = await world({ failOnce: "/painter/unet.safetensors" });
+  const home = join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators");
+  const commands = runner();
+  const steps: string[] = [];
+  const prepared = await prepareGenerators({
+    variable,
+    home,
+    variant: "cu132",
+    log: () => {},
+    step: (step) => steps.push(step),
+    run: commands.run,
+    free: FREE,
+    retryMs: 1,
+  });
+  assert.deepEqual(prepared.served, [
+    { model: "org/mesher", kind: "3d", family: "triposr" },
+    { model: "org/painter", kind: "image", family: "diffusers" },
+  ]);
+  assert.equal(prepared.variant, "cu132");
+  // Only the variant's wheels, and the weights where the server reads them.
+  assert.ok(served.requests.every((path) => !path.includes("-cpu")));
+  assert.equal(
+    readFileSync(join(home, "models/org/painter/unet/weights.safetensors"), "utf8"),
+    "weights",
+  );
+  assert.equal(readFileSync(join(home, "models/org/helper/birefnet.py"), "utf8"), "# helper");
+  assert.equal(readFileSync(join(home, "code/triposr/tsr/system.py"), "utf8"), "# tsr");
+  // A download that failed on the way was tried again.
+  assert.equal(served.requests.filter((path) => path === "/painter/unet.safetensors").length, 2);
+  // Python unpacked, then each family in its own environment, offline, by hash, without deps.
+  assert.deepEqual(
+    commands.commands.map(({ command, args }) => [command.split("/").pop(), ...args.slice(0, 3)]),
+    [
+      ["tar", "-xzf", join(home, "downloads/python.tar.gz"), "-C"],
+      ["python3", "-I", "-m", "venv"],
+      ["python", "-I", "-m", "pip"],
+      ["python3", "-I", "-m", "venv"],
+      ["python", "-I", "-m", "pip"],
+    ],
+  );
+  const pip = commands.commands[2]?.args ?? [];
+  for (const flag of ["--no-index", "--no-deps", "--require-hashes", "--only-binary=:all:"]) {
+    assert.ok(pip.includes(flag), flag);
+  }
+  assert.match(
+    commands.requirements[0] ?? "",
+    /torch-cu132-py3-none-any\.whl --hash=sha256:[0-9a-f]{64}\n/,
+  );
+  assert.equal(commands.requirements[0]?.split("\n").filter(Boolean).length, 2);
+  // Nothing of the pod's environment but what finding programs needs.
+  assert.deepEqual(Object.keys(commands.commands[0]?.env ?? {}).sort(), [
+    "HOME",
+    "PATH",
+    "PYTHONDONTWRITEBYTECODE",
+  ]);
+  // The wheels go once installed; the server's code comes from the gateway itself.
+  assert.ok(!existsSync(join(home, "downloads")));
+  assert.equal(readFileSync(prepared.server, "utf8"), generatorServerFiles()["main.py"]);
+  assert.deepEqual(prepared.python, {
+    diffusers: join(home, "venv/diffusers/bin/python"),
+    triposr: join(home, "venv/triposr/bin/python"),
+  });
+  assert.equal(steps.at(-1), "ready");
+});
+
+test("a file whose SHA-256 differs is refused, and never kept", async () => {
+  for (const tampered of [
+    "/painter/unet.safetensors",
+    "/python.tar.gz",
+    "/wheels/torch-cpu-py3-none-any.whl",
+    `/commit/generators/locks/triposr-cpu.json`,
+    `/commit/${GENERATORS_MANIFEST}`,
+  ]) {
+    const { served, variable } = await world({ tamper: tampered });
+    const home = join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators");
+    const commands = runner();
+    await assert.rejects(
+      prepareGenerators({
+        variable,
+        home,
+        variant: "cpu",
+        log: () => {},
+        run: commands.run,
+        free: FREE,
+      }),
+      (error: unknown) => error instanceof TamperedFile && error.message.includes(tampered),
+      tampered,
+    );
+    // Tried once, and nothing ran.
+    assert.equal(served.requests.filter((path) => path === tampered).length, 1, tampered);
+    assert.deepEqual(commands.commands, [], tampered);
+    const kept = existsSync(join(home, "downloads"))
+      ? readdirSync(join(home, "downloads"), { recursive: true }).map(String)
+      : [];
+    assert.ok(!kept.some((name) => name.endsWith(".part")), tampered);
+    if (tampered === "/painter/unet.safetensors") {
+      assert.ok(!existsSync(join(home, "models/org/painter/unet/weights.safetensors")));
+    }
+  }
+});
+
+test("a disk without room for the models fails before any download", async () => {
+  const { served, variable } = await world();
+  const home = join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators");
+  await assert.rejects(
+    prepareGenerators({
+      variable,
+      home,
+      variant: "cpu",
+      log: () => {},
+      run: runner().run,
+      free: async () => 1e9,
+    }),
+    (error: unknown) => error instanceof DiskFull && /give the pod more disk/.test(error.message),
+  );
+  assert.ok(!served.requests.includes("/python.tar.gz"));
+});
+
+test("CODEMAN_GENERATORS names the manifest by URL and SHA-256, and the models", () => {
+  const manifest = {
+    url: `https://raw.githubusercontent.com/o/r/abc/${GENERATORS_MANIFEST}`,
+    sha256: "a".repeat(64),
+  };
+  const env = (value: unknown) => ({ [GENERATORS_VARIABLE]: JSON.stringify(value) });
+  assert.equal(generatorsVariable({}), undefined);
+  assert.deepEqual(generatorsVariable(env({ manifest, models: ["org/a", "org/a"] })), {
+    manifest,
+    models: ["org/a"],
+  });
+  for (const bad of [
+    { manifest: { ...manifest, sha256: "x" }, models: ["org/a"] },
+    { manifest: { ...manifest, url: "https://example.com/other.json" }, models: ["org/a"] },
+    { manifest, models: [] },
+    { manifest, models: ["../a"] },
+  ]) {
+    assert.throws(() => generatorsVariable(env(bad)), /needs the manifest's URL/);
+  }
+  assert.throws(() => generatorsVariable({ [GENERATORS_VARIABLE]: "{" }), /not JSON/);
+  assert.equal(servicesSwap({}), true);
+  assert.equal(servicesSwap({ CODEMAN_GENERATORS_SWAP: "0" }), false);
+});
+
+test("the variant is cu132 on a GPU whose driver has CUDA 13, cpu without nvidia-smi", async () => {
+  const smi = (version: string) => async () =>
+    `| NVIDIA-SMI 580.82 Driver Version: 580.82 CUDA Version: ${version} |`;
+  assert.equal(await generatorVariant(smi("13.0")), "cu132");
+  assert.equal(await generatorVariant(smi("13.2")), "cu132");
+  await assert.rejects(generatorVariant(smi("12.8")), /CUDA 12\.8, older than the 13\.0/);
+  assert.equal(await generatorVariant(async () => Promise.reject(new Error("ENOENT"))), "cpu");
+});
+
+test("the processes it starts get no variable of the pod's own", () => {
+  const env = bareEnvironment("/home", {
+    PATH: "/bin",
+    RUNPOD_API_KEY: "secret",
+    CODEMAN_ADMIN_SHA256: "x",
+    NVIDIA_VISIBLE_DEVICES: "all",
+    LD_LIBRARY_PATH: "/usr/lib/wsl/lib",
+  });
+  assert.deepEqual(env, {
+    HOME: "/home",
+    PYTHONDONTWRITEBYTECODE: "1",
+    PATH: "/bin",
+    LD_LIBRARY_PATH: "/usr/lib/wsl/lib",
+    NVIDIA_VISIBLE_DEVICES: "all",
+  });
+});
+
+test("the gateway carries the generator server's sources, as the build bundles them", () => {
+  const root = fileURLToPath(new URL("../../generators/server/", import.meta.url));
+  const paths = serverSourcePaths(root);
+  assert.equal(paths[0], "main.py");
+  assert.ok(paths.includes("codeman_generators/server.py"));
+  assert.ok(!paths.some((path) => path.includes("tests") || path.includes("spot")));
+  assert.deepEqual(generatorServerFiles(), readServerSources(root));
+  assert.ok(existsSync(join(root, "main.py")));
+});

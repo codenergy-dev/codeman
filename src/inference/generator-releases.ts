@@ -1,8 +1,29 @@
 import { createHash } from "node:crypto";
 import type { BootstrapArtifact } from "../gateway/bootstrap.ts";
-import { type GeneratorKind, isKind } from "../settings.ts";
+import {
+  GENERATOR_VARIANTS,
+  GENERATORS_MANIFEST,
+  GENERATORS_VARIABLE,
+  type GeneratorVariant,
+  type LockedPackage,
+  parseLock,
+  parseManifest,
+} from "./generator-manifest.ts";
 import type { PodGenerator } from "./generators.ts";
 import type { AdvisoryException, Reason, ReleaseArtifact } from "./release-policy.ts";
+
+export {
+  GENERATOR_VARIANTS,
+  GENERATORS_MANIFEST,
+  GENERATORS_VARIABLE,
+  type GeneratorLock,
+  type GeneratorManifest,
+  type GeneratorVariant,
+  type LockedPackage,
+  type ModelFile,
+  parseLock,
+  parseManifest,
+} from "./generator-manifest.ts";
 
 // Step 6 of the plan to generate images, video, audio and 3D on pods: what a group's pod
 // downloads for its generators, and the release policy's view of it. `scripts/lock-generators.ts`
@@ -10,82 +31,11 @@ import type { AdvisoryException, Reason, ReleaseArtifact } from "./release-polic
 // before any pod: the locks against the indexes that serve their files, their releases against
 // the minimum age and OSV.dev. The pod verifies every file by its SHA-256 (step 7).
 
-/** The manifest, in Codeman's checkout and at its commit on raw.githubusercontent.com. */
-export const GENERATORS_MANIFEST = "generators/manifest.json";
-
-/** The pod's variable that names the manifest and the generators it serves. */
-export const GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
-
 /** Salad's limit on each environment variable's value (docs/web/salad/create-container-group.md). */
 export const VARIABLE_CHARACTERS = 1_000;
 
-/**
- * The builds of torch a family is locked for: `cu132` on a GPU, `cpu` without one, as in the
- * e2e suite. The pod picks its own; `open-key` checks both.
- */
-export const GENERATOR_VARIANTS = ["cpu", "cu132"] as const;
-export type GeneratorVariant = (typeof GENERATOR_VARIANTS)[number];
-
 /** Advisories the generators' releases are allowed, each with its reason. None yet. */
 export const GENERATOR_EXCEPTIONS: readonly AdvisoryException[] = [];
-
-/** One wheel of a lock: what pip installs, by URL and SHA-256. */
-export interface LockedPackage {
-  /** The project's normalized name (PEP 503). */
-  name: string;
-  version: string;
-  url: string;
-  sha256: string;
-}
-
-/** A family's wheels for one variant, which the pod installs with `--require-hashes --no-deps`. */
-export interface GeneratorLock {
-  version: 1;
-  family: string;
-  variant: GeneratorVariant;
-  requirements: string[];
-  /** Requirements resolved without their own dependencies (decision 18). */
-  noDeps?: string[];
-  /** How pip resolved it, for people re-locking. */
-  resolvedWith: string;
-  packages: LockedPackage[];
-}
-
-/** A file the pod downloads and checks: a model's weights, or a family's source. */
-export interface ModelFile {
-  path: string;
-  url: string;
-  size?: number;
-  sha256: string;
-}
-
-export interface GeneratorManifest {
-  version: 1;
-  /** python-build-standalone's CPython, which the pod's virtual environments run on. */
-  python: {
-    version: string;
-    release: string;
-    publishedAt: string;
-    url: string;
-    sha256: string;
-  };
-  /** Each family's locks, by variant, as paths in Codeman's repository; and its own code. */
-  families: Record<
-    string,
-    {
-      locks: Partial<Record<GeneratorVariant, { path: string; sha256: string }>>;
-      sources?: ModelFile[];
-    }
-  >;
-  /**
-   * The models, by Hub ID, at a pinned revision. A model without `kind` is a family's helper,
-   * such as TripoSR's background removal, which its family's pod downloads too.
-   */
-  models: Record<
-    string,
-    { kind?: GeneratorKind; family: string; revision: string; files: ModelFile[] }
-  >;
-}
 
 /** Where `open-key` reads the manifest and its locks, and how it reads the indexes. */
 export interface GeneratorFiles {
@@ -106,6 +56,8 @@ export interface GeneratorsResolution {
   families: string[];
   /** The value of `GENERATORS_VARIABLE`. */
   variable: string;
+  /** Bytes of the models' files and the families' code the pod downloads. */
+  modelBytes: number;
   /** What the release policy checks: Python, then every wheel of every variant. */
   artifacts: ReleaseArtifact[];
   /** Files whose digest or date could not be confirmed: each blocks the pod. */
@@ -210,11 +162,16 @@ export async function resolveGenerators(
       `The pod's ${GENERATORS_VARIABLE} would be ${variable.length} characters, more than the ${VARIABLE_CHARACTERS} Salad allows a variable: the group serves too many generators for one pod. Split it into groups.`,
     );
   }
+  const modelBytes = [
+    ...models.flatMap((model) => manifest.models[model]?.files ?? []),
+    ...families.flatMap((family) => manifest.families[family]?.sources ?? []),
+  ].reduce((total, file) => total + (file.size ?? 0), 0);
   return {
     manifest: manifestArtifact,
     models,
     families,
     variable,
+    modelBytes,
     artifacts: [...unique.values()],
     problems,
   };
@@ -354,94 +311,6 @@ async function inParallel<T, R>(items: readonly T[], task: (item: T) => Promise<
   };
   await Promise.all(Array.from({ length: Math.min(PARALLEL_READS, items.length) }, worker));
   return results;
-}
-
-const SHA256 = /^[0-9a-f]{64}$/;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isFile(value: unknown): value is ModelFile {
-  return (
-    isObject(value) &&
-    typeof value.path === "string" &&
-    typeof value.url === "string" &&
-    typeof value.sha256 === "string" &&
-    SHA256.test(value.sha256)
-  );
-}
-
-/** The manifest, checked for the fields `open-key` and the pod rely on. */
-export function parseManifest(value: unknown): GeneratorManifest {
-  const bad = (what: string) => new Error(`${GENERATORS_MANIFEST} is not valid: ${what}.`);
-  if (!isObject(value) || value.version !== 1) throw bad("its version is not 1");
-  const { python, families, models } = value;
-  if (
-    !isObject(python) ||
-    typeof python.release !== "string" ||
-    typeof python.publishedAt !== "string" ||
-    typeof python.url !== "string" ||
-    typeof python.sha256 !== "string" ||
-    !SHA256.test(python.sha256)
-  ) {
-    throw bad("`python` needs a release, its date, a URL and a SHA-256");
-  }
-  if (!isObject(families) || !isObject(models)) throw bad("it needs `families` and `models`");
-  for (const [name, family] of Object.entries(families)) {
-    if (!isObject(family) || !isObject(family.locks)) throw bad(`family ${name} has no locks`);
-    for (const lock of Object.values(family.locks)) {
-      if (!isObject(lock) || typeof lock.path !== "string" || typeof lock.sha256 !== "string") {
-        throw bad(`a lock of ${name} needs a path and a SHA-256`);
-      }
-    }
-    if (
-      family.sources !== undefined &&
-      !(Array.isArray(family.sources) && family.sources.every(isFile))
-    ) {
-      throw bad(`family ${name}'s sources need a path, a URL and a SHA-256 each`);
-    }
-  }
-  for (const [id, model] of Object.entries(models)) {
-    if (
-      !isObject(model) ||
-      typeof model.family !== "string" ||
-      !isObject(families[model.family]) ||
-      typeof model.revision !== "string" ||
-      !Array.isArray(model.files) ||
-      !model.files.every(isFile) ||
-      (model.kind !== undefined &&
-        (typeof model.kind !== "string" || !isKind(model.kind) || model.kind === "text"))
-    ) {
-      throw bad(
-        `model ${id} needs a known family, a revision and its files, and a generator's kind`,
-      );
-    }
-  }
-  return value as unknown as GeneratorManifest;
-}
-
-/** A lock, checked for its packages. */
-export function parseLock(value: unknown): GeneratorLock {
-  if (
-    !isObject(value) ||
-    value.version !== 1 ||
-    !Array.isArray(value.packages) ||
-    !value.packages.every(
-      (one) =>
-        isObject(one) &&
-        typeof one.name === "string" &&
-        typeof one.version === "string" &&
-        typeof one.url === "string" &&
-        typeof one.sha256 === "string" &&
-        SHA256.test(one.sha256),
-    )
-  ) {
-    throw new Error(
-      "A generator lock is not valid: each package needs a name, a version, a URL and a SHA-256.",
-    );
-  }
-  return value as unknown as GeneratorLock;
 }
 
 function sha256(data: Buffer): string {

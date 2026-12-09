@@ -19,6 +19,7 @@ import {
   withProviderDefaults,
 } from "./inference/providers.ts";
 import { type VllmSettings, vllmSetting } from "./inference/vllm.ts";
+import { type GeneratorKind, isKind, KINDS, type Kind } from "./kinds.ts";
 import type { Parsed } from "./output.ts";
 import { poolSetting } from "./pool.ts";
 import { STAGE_NAME, STAGES, type Stage } from "./stages.ts";
@@ -480,17 +481,7 @@ export function renamedSetting(name: string, value?: string): string | undefined
   }
 }
 
-/**
- * The kinds of model (decision 3 of the plan for generators): a `text` model serves a stage's
- * agent; each other kind, a generator, serves that stage's tool of its kind.
- */
-export const KINDS = ["text", "image", "video", "speech", "music", "3d"] as const;
-export type Kind = (typeof KINDS)[number];
-export type GeneratorKind = Exclude<Kind, "text">;
-
-export function isKind(text: string): text is Kind {
-  return (KINDS as readonly string[]).includes(text);
-}
+export { type GeneratorKind, isKind, KINDS, type Kind } from "./kinds.ts";
 
 /** The kinds OpenRouter generates through its APIs: no music (decision 13), and no 3D. */
 export const OPENROUTER_KINDS: readonly Kind[] = ["text", "image", "video", "speech"];
