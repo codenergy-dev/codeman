@@ -115,6 +115,9 @@ test("a cache directory gives each file's size and hash from its blob", async ()
         { rfilename: "onnx/model.onnx", size: 1 },
       ]);
       await assert.rejects(cachedHub.model("acme/other"), /no public model/);
+      // Its config.json, for its kind; none without the cache's file.
+      assert.deepEqual(await cachedHub.config("acme/tiny"), {});
+      await assert.rejects(cachedHub.config("acme/other"), /Hugging Face answered 401/);
     } finally {
       await cached.server.close();
     }

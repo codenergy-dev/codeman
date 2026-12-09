@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { parseSettings, resolveRun, type SettingsLayer } from "../settings.ts";
 import type { HubFacts } from "./huggingface.ts";
-import { DIFFUSERS_KINDS, inferKind, inferKinds, type KindSources, TASK_KINDS } from "./kinds.ts";
+import {
+  DIFFUSERS_KINDS,
+  inferKind,
+  inferKinds,
+  type KindSources,
+  Kinds,
+  TASK_KINDS,
+} from "./kinds.ts";
 import type { ModelRecord } from "./openrouter.ts";
 
 /** What each source knows, by model; anything else it does not. Each call is counted. */
@@ -365,6 +372,94 @@ describe("the profiles' kinds", () => {
       ok: false,
       error:
         "Profile `illustrator` is an `image` generator on OpenRouter, so it needs the `group` of the agent profiles of its stages, on OpenRouter too: the run's one task key pays for both.",
+    });
+  });
+
+  test("a job reads only the profiles its stages need, and each model once", async () => {
+    const reads = known();
+    const kinds = new Kinds(reads);
+    const layers = parse(example);
+    // The video stage: no profile serves it, so nothing is read.
+    const none = await kinds.fill(layers, ["video"]);
+    assert.ok(none.ok, none.ok ? "" : none.error);
+    assert.deepEqual(reads.calls, []);
+    // The design stage: its two profiles, on OpenRouter.
+    const design = await kinds.fill(layers, ["design"]);
+    assert.ok(design.ok, design.ok ? "" : design.error);
+    assert.deepEqual(reads.calls, [
+      "openrouter deepseek/deepseek-v4.1-flash",
+      "openrouter bytedance-seed/seedream-4.5",
+    ]);
+    assert.deepEqual(
+      design.ok && design.value[2]?.profiles?.map(({ name, kind }) => [name, kind]),
+      [
+        ["director", undefined],
+        ["painter", undefined],
+        ["writer", "text"],
+        ["illustrator", "image"],
+        ["second-writer", undefined],
+      ],
+    );
+    // The web stage's model was read for design already.
+    const web = await kinds.fill(design.ok ? design.value : layers, ["web"]);
+    assert.ok(web.ok, web.ok ? "" : web.error);
+    assert.equal(reads.calls.length, 2);
+  });
+
+  test("on a pod, the other profiles of a group are read with the one a stage needs", async () => {
+    const reads = known();
+    const lines = example.map((line) =>
+      line === "    stages: [image, preview]" ? "    stages: [image]" : line,
+    );
+    // Only the director serves the preview stage, but its pod serves the painter's model too.
+    const layers = parse([...lines.slice(0, 3), "    stages: [image, preview]", ...lines.slice(4)]);
+    const filled = await new Kinds(reads).fill(layers, ["preview"]);
+    assert.ok(filled.ok, filled.ok ? "" : filled.error);
+    assert.deepEqual(reads.calls, [
+      "ollama qwen3-coder:30b",
+      "ollama black-forest-labs/FLUX.2-klein-4B",
+      "hub black-forest-labs/FLUX.2-klein-4B",
+    ]);
+  });
+
+  test("a generator listed first never takes the agent's seat", async () => {
+    const layers = parse([
+      "profiles:",
+      "  - name: painter",
+      "    stages: [image]",
+      "    provider: runpod-pod",
+      "    gpu: NVIDIA RTX 4090",
+      "    model: black-forest-labs/FLUX.2-klein-4B",
+      "  - name: director",
+      "    stages: [image]",
+      "    provider: runpod-pod",
+      "    gpu: NVIDIA RTX 4090",
+      "    model: qwen3-coder:30b",
+    ]);
+    // Without its kind, the painter would serve the agent.
+    const unread = resolveRun(layers, { stage: "image", tasks: 1 });
+    assert.equal(unread.ok && unread.value.profile, "painter");
+    const filled = await new Kinds(known()).fill(layers, ["image"]);
+    assert.ok(filled.ok, filled.ok ? "" : filled.error);
+    const run = resolveRun(filled.ok ? filled.value : [], { stage: "image", tasks: 1 });
+    assert.deepEqual(run.ok && [run.value.profile, run.value.tools.map(({ profile }) => profile)], [
+      "director",
+      ["painter"],
+    ]);
+  });
+
+  test("a lookup that fails is an error naming the profile, which asks for its kind", async () => {
+    const reads = known();
+    reads.openrouter.model = async () => {
+      throw new Error(
+        "OpenRouter's catalog could not be read (The operation was aborted due to timeout).",
+      );
+    };
+    const filled = await new Kinds(reads).fill(parse(example), ["design"]);
+    assert.deepEqual(filled, {
+      ok: false,
+      error:
+        "Profile `writer`: Codeman cannot infer the kind of `deepseek/deepseek-v4.1-flash` (OpenRouter's catalog could not be read (The operation was aborted due to timeout).): set its profile's `kind`, one of `text`, `image`, `video`, `speech`, `music`, `3d`.",
     });
   });
 });

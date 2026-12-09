@@ -1,4 +1,5 @@
 import type { ProviderAccounts } from "./inference/budget.ts";
+import type { KindSources } from "./inference/kinds.ts";
 import type { InferenceProvider } from "./inference/provider.ts";
 import type { Ledger } from "./ledger.ts";
 import type { Conventions } from "./platform/conventions.ts";
@@ -32,6 +33,8 @@ export interface Services {
   inference(): InferenceProvider;
   /** The providers' accounts that the budgets read, with the key jobs' credentials. */
   accounts(): ProviderAccounts;
+  /** Where profiles' kinds are read: public sources, without credentials (`Kinds`). */
+  kindSources(): KindSources;
   /**
    * Codeman's store, with the job's identity. Throws, saying what to set, when the backend's
    * settings are missing.

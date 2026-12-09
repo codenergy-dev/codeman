@@ -4,10 +4,10 @@ import { FakeServer, HttpError, json } from "../http.ts";
 
 /**
  * A fake of Hugging Face's Hub for the e2e suite, which the e2e build reaches through its
- * `huggingFace` endpoint. It serves only the route Codeman calls (src/inference/huggingface.ts):
+ * `huggingFace` endpoint. It serves only the routes Codeman calls (src/inference/huggingface.ts):
  * a model's information, `GET /api/models/{namespace}/{name}`, with each file's size when the
- * query has `blobs=true` (docs/web/hugging-face/src-huggingface-hub-hf-api-py-at-v2-2-0.md).
- * vLLM on an e2e pod reads the same files offline, from the volume.
+ * query has `blobs=true` (docs/web/hugging-face/src-huggingface-hub-hf-api-py-at-v2-2-0.md), and
+ * its `config.json` at `main`, from a cache only. vLLM on an e2e pod reads the same files offline, from the volume.
  *
  * The models come from a Hugging Face cache, such as the `codeman-e2e-hf` volume that
  * `seed-hf` fills, read-only, in the layout of docs/web/hugging-face/understand-caching.md; or,
@@ -35,6 +35,8 @@ export interface HubRepo {
 /** Where the fake finds a model by its ID, `namespace/name`; undefined when it has none. */
 export interface ModelSource {
   model(id: string): Promise<HubRepo | undefined>;
+  /** A file of the model at its commit, such as `config.json`; undefined when it has none. */
+  file?(id: string, path: string): Promise<Buffer | undefined>;
 }
 
 /** The bundled fixture: the pinned model of the suite, as the seeded cache gives it. */
@@ -71,6 +73,13 @@ export class HuggingFaceFake {
         usedStorage: repo.siblings.reduce((total, file) => total + file.size, 0),
       });
     });
+    // A model's `config.json` at `main`, which Codeman reads for its kind (src/inference/kinds.ts).
+    this.server.route("GET", "/{namespace}/{name}/resolve/main/config.json", async (request) => {
+      const id = `${request.params.namespace}/${request.params.name}`;
+      const file = await this.#source.file?.(id, "config.json");
+      if (file === undefined) throw notFound();
+      return { status: 200, body: file, headers: { "content-type": "application/json" } };
+    });
   }
 }
 
@@ -105,6 +114,12 @@ export function cacheModels(dir: string): ModelSource {
       }
       const siblings = await filesOf(join(repo, "snapshots", sha), "");
       return { sha, siblings: siblings.sort((a, b) => a.rfilename.localeCompare(b.rfilename)) };
+    },
+    async file(id, path) {
+      const found = await this.model(id);
+      if (!found?.siblings.some((file) => file.rfilename === path)) return undefined;
+      const [namespace, name] = id.split("/");
+      return readFile(join(dir, `models--${namespace}--${name}`, "snapshots", found.sha, path));
     },
   };
 }

@@ -14,6 +14,7 @@ import { parseSettings, servedCounts } from "../settings.ts";
 import { ROUTED_STAGES, type RoutedStage } from "../stages.ts";
 import { isRunComment } from "../status.ts";
 import { MemoryStore } from "../store/memory.ts";
+import { FakeKindSources } from "../testing/fake-inference.ts";
 import {
   FAKE_CODEMAN_COMMIT,
   FAKE_CONVENTIONS,
@@ -1541,6 +1542,51 @@ test("a run whose provider's secret is missing blocks the task, and says which",
   const run = platform.botComments(issue).at(-1) ?? "";
   assert.match(run, /does not pass the secret of a provider/);
   assert.match(run, /`CODEMAN_RUNPOD_API_KEY`/);
+});
+
+test("profiles: select reads the kinds of its stage's profiles only, and a generator never takes the agent's seat", async () => {
+  const settings = (painter: string) =>
+    [
+      "model: a/b",
+      "profiles:",
+      "  - name: painter",
+      "    stages: [plan]",
+      "    provider: runpod-pod",
+      '    gpu: "NVIDIA RTX A6000"',
+      `    model: ${painter}`,
+      "  - name: planner",
+      "    stages: [plan]",
+      "    model: c/d",
+      "  - name: coder",
+      "    stages: [code]",
+      "    model: e/f",
+    ].join("\n");
+  const platform = new FakePlatform({ ".codeman/settings.yml": settings("org/painter") });
+  platform.maintainers.add("alice");
+  platform.openIssue("alice", "Add a limiter", "Limit requests.");
+  const kinds = new FakeKindSources({ generators: { "org/painter": "image" } });
+  const runtime = new FakeRuntime({ inputs: { workdir } });
+  const services = fakeServices(platform, runtime);
+  await select({ ...services, kindSources: () => kinds });
+  // The painter is listed first, but its model makes images: the planner serves the agent.
+  assert.equal(runtime.outputs.model, "c/d");
+  assert.equal(JSON.parse(runtime.outputs.inference ?? "").profile, "planner");
+  // The painter's and the planner's models, once each: not the code stage's profile, nor the top
+  // level's model.
+  assert.deepEqual(kinds.reads, ["org/painter", "c/d"]);
+
+  // A model no source knows stops the run, naming its profile.
+  const unknown = new FakePlatform({ ".codeman/settings.yml": settings("org/mystery") });
+  unknown.maintainers.add("alice");
+  unknown.openIssue("alice", "Add a cache", "Cache.");
+  const stopped = new FakeRuntime({ inputs: { workdir } });
+  await assert.rejects(
+    select({
+      ...fakeServices(unknown, stopped),
+      kindSources: () => new FakeKindSources({ unknown: ["org/mystery"] }),
+    }),
+    /^Error: Profile `painter`: Codeman cannot infer the kind of `org\/mystery` .*: set its profile's `kind`/,
+  );
 });
 
 test("profiles: a task's model is for the top level's provider, and is reported where it does not fit", async () => {

@@ -14,8 +14,8 @@ import {
 
 /**
  * A fake of OpenRouter for the e2e suite: the management API Codeman calls
- * (src/inference/openrouter.ts), the inference API OpenCode calls with a run's key, and a
- * control API under `/_fake/openrouter`. Shapes follow docs/web/openrouter/.
+ * (src/inference/openrouter.ts), the inference API OpenCode calls with a run's key, a model's
+ * public record, and a control API under `/_fake/openrouter`. Shapes follow docs/web/openrouter/.
  *
  * A request is billed when it finishes, but the key's `usage` and analytics see it only after
  * their lags, as OpenRouter's do: the 0-cost bug of
@@ -145,6 +145,23 @@ export class OpenRouterFake {
     server.route("POST", `${API}/chat/completions`, (request, response) =>
       this.#chat(request, response),
     );
+    // A model's record, public: each model is a language model on chat completions, as the fake
+    // serves every model there (docs/web/openrouter/get-a-model-by-its-slug.md).
+    server.route("GET", `${API}/model/{author}/{slug}`, (request) => {
+      const id = `${request.params.author}/${request.params.slug}`;
+      return json({
+        data: {
+          id,
+          name: id,
+          architecture: {
+            modality: "text->text",
+            input_modalities: ["text"],
+            output_modalities: ["text"],
+          },
+          endpoints: [`${API}/chat/completions`],
+        },
+      });
+    });
 
     server.control("GET", "/openrouter/keys", () => json(this.keys()));
     server.control("PUT", "/openrouter/keys/{hash}/usage", (request) => {

@@ -9,11 +9,12 @@ import type { Store } from "../store/store.ts";
 import type { ProviderAccounts } from "./budget.ts";
 import { ENGINES } from "./engines.ts";
 import { type GpuAccount, type GpuProvider, type HostKind, isHostKind } from "./gpu.ts";
-import type { ModelHub } from "./huggingface.ts";
+import { HuggingFace, type ModelHub } from "./huggingface.ts";
 import { podImage } from "./images.ts";
+import { KIND_TIMEOUT_MS, type KindSources } from "./kinds.ts";
 import { type OllamaSettings, ollamaEnvironment } from "./ollama.ts";
-import type { OllamaModels } from "./ollama-registry.ts";
-import { OpenRouter, OpenRouterProvider } from "./openrouter.ts";
+import { type OllamaModels, OllamaRegistry } from "./ollama-registry.ts";
+import { OpenRouter, OpenRouterCatalog, OpenRouterProvider } from "./openrouter.ts";
 import { Osv } from "./osv.ts";
 import type { InferenceProvider } from "./provider.ts";
 import {
@@ -411,6 +412,24 @@ export function inferenceProvider(runtime: Runtime, store: () => Store): Inferen
         }
       : {}),
   });
+}
+
+/**
+ * Where a job reads its profiles' kinds (`Kinds`): OpenRouter's catalog, Hugging Face's Hub and
+ * Ollama's registry, each public and read without a key, each request within `KIND_TIMEOUT_MS`.
+ */
+export function kindSources(): KindSources {
+  const options = { timeoutMs: KIND_TIMEOUT_MS };
+  return {
+    openrouter: new OpenRouterCatalog(E2E?.fetch, options),
+    hub: new HuggingFace(E2E?.fetch, options),
+    // The e2e jobs reach only fakes: without a fake of Ollama's registry, its models are the
+    // suite's language models.
+    ollama:
+      E2E && !E2E.endpoints.ollamaRegistry
+        ? { capabilities: async () => ["completion"] }
+        : new OllamaRegistry(E2E?.fetch, options),
+  };
 }
 
 function openRouterProvider(runtime: Runtime, managementKey: string): OpenRouterProvider {

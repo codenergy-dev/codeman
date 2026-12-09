@@ -4937,8 +4937,8 @@ var require_util2 = __commonJS({
       }
       return values;
     }
-    function getDecodeSplit(name2, list4) {
-      const value = list4.get(name2, true);
+    function getDecodeSplit(name2, list5) {
+      const value = list5.get(name2, true);
       if (value === null) {
         return null;
       }
@@ -12350,9 +12350,9 @@ var require_headers = __commonJS({
       // https://fetch.spec.whatwg.org/#dom-headers-getsetcookie
       getSetCookie() {
         webidl.brandCheck(this, _Headers);
-        const list4 = this.#headersList.cookies;
-        if (list4) {
-          return [...list4];
+        const list5 = this.#headersList.cookies;
+        if (list5) {
+          return [...list5];
         }
         return [];
       }
@@ -12392,8 +12392,8 @@ var require_headers = __commonJS({
       static getHeadersList(o) {
         return o.#headersList;
       }
-      static setHeadersList(o, list4) {
-        o.#headersList = list4;
+      static setHeadersList(o, list5) {
+        o.#headersList = list5;
       }
     };
     var { getHeadersGuard, setHeadersGuard, getHeadersList, setHeadersList } = Headers2;
@@ -13361,13 +13361,13 @@ var require_request2 = __commonJS({
         if (this.signal.aborted) {
           ac.abort(this.signal.reason);
         } else {
-          let list4 = dependentControllerMap.get(this.signal);
-          if (list4 === void 0) {
-            list4 = /* @__PURE__ */ new Set();
-            dependentControllerMap.set(this.signal, list4);
+          let list5 = dependentControllerMap.get(this.signal);
+          if (list5 === void 0) {
+            list5 = /* @__PURE__ */ new Set();
+            dependentControllerMap.set(this.signal, list5);
           }
           const acRef = new WeakRef(ac);
-          list4.add(acRef);
+          list5.add(acRef);
           util.addAbortListener(
             ac.signal,
             buildAbort(acRef)
@@ -20013,14 +20013,14 @@ function poolSetting(items) {
 }
 function declaredPool(owner, members) {
   const own = owner.toLowerCase();
-  const list4 = sortedLogins(members && members.length > 0 ? members : [own]);
-  if (!list4.includes(own)) {
+  const list5 = sortedLogins(members && members.length > 0 ? members : [own]);
+  if (!list5.includes(own)) {
     return {
       ok: false,
       error: `\`pool\` in the organization's settings must include the organization itself, \`${own}\`.`
     };
   }
-  return { ok: true, value: { id: list4.join("+"), members: list4 } };
+  return { ok: true, value: { id: list5.join("+"), members: list5 } };
 }
 function soloPool(owner) {
   const own = owner.toLowerCase();
@@ -21301,7 +21301,7 @@ var Salad = class {
     if (!this.#classes) {
       this.#classes = this.#request(
         `/organizations/${encodeURIComponent(this.#organization)}/gpu-classes`
-      ).then((list4) => list4.items ?? []);
+      ).then((list5) => list5.items ?? []);
       this.#classes.catch(() => {
         this.#classes = void 0;
       });
@@ -22055,7 +22055,7 @@ var Reader = class {
   }
   /** The `- item` lines at `indent`. An item is a scalar, an alias, or a mapping on its line. */
   #list(indent) {
-    const list4 = { kind: "list", line: this.peek()?.number ?? 1, items: [] };
+    const list5 = { kind: "list", line: this.peek()?.number ?? 1, items: [] };
     for (let line = this.peek(); line && line.indent >= indent; line = this.peek()) {
       if (line.indent > indent) throw new YamlError(line.number, "unexpected indentation.");
       if (!ITEM.test(line.text)) break;
@@ -22070,7 +22070,7 @@ var Reader = class {
       const { anchor, rest } = this.#properties(line.number, content);
       if (rest.startsWith("*")) {
         this.#next++;
-        list4.items.push(this.#alias(line.number, rest, anchor));
+        list5.items.push(this.#alias(line.number, rest, anchor));
         continue;
       }
       if (anchor && rest === "") {
@@ -22081,7 +22081,7 @@ var Reader = class {
         line.text = rest;
         const map = this.mapping(line.indent);
         if (anchor) this.#anchors.set(anchor, map);
-        list4.items.push(map);
+        list5.items.push(map);
         continue;
       }
       this.#next++;
@@ -22091,9 +22091,9 @@ var Reader = class {
       }
       const node = { kind: "scalar", line: line.number, text: value };
       if (anchor) this.#anchors.set(anchor, node);
-      list4.items.push(node);
+      list5.items.push(node);
     }
-    return list4;
+    return list5;
   }
   /**
    * A block scalar, `|` (literal) or `>` (folded), with its chomping (`-` strips the final line
@@ -22606,20 +22606,20 @@ function profiles(node) {
       error: "`profiles` must be a list of profiles, each a block of settings."
     };
   }
-  const list4 = [];
+  const list5 = [];
   for (const item of node.items) {
     const parsed = profile(item);
     if (!parsed.ok) return parsed;
-    if (list4.some((other) => other.name === parsed.value.name)) {
+    if (list5.some((other) => other.name === parsed.value.name)) {
       return {
         ok: false,
         line: item.line,
         error: `two profiles are named \`${parsed.value.name}\`.`
       };
     }
-    list4.push(parsed.value);
+    list5.push(parsed.value);
   }
-  return { ok: true, value: list4 };
+  return { ok: true, value: list5 };
 }
 function profile(node) {
   if (node.kind !== "map") return { ok: false, line: node.line, error: "expected a profile." };
@@ -22733,7 +22733,7 @@ function kindOf(profile2) {
 }
 function resolveLayers(layers) {
   const [own = {}] = layers;
-  const { profiles: list4 = [], pool: _pool, "warm-pods": _warm, ...values } = merge(layers);
+  const { profiles: list5 = [], pool: _pool, "warm-pods": _warm, ...values } = merge(layers);
   const inherited = serving(
     layers.slice(1).map((settings, index2) => ({
       name: layerSource(index2 + 1),
@@ -22753,7 +22753,7 @@ function resolveLayers(layers) {
   if (topError) return { ok: false, error: topError };
   const profiled = [];
   const leads = /* @__PURE__ */ new Map();
-  for (const profile2 of list4) {
+  for (const profile2 of list5) {
     const name2 = `Profile \`${profile2.name}\``;
     const lead = profile2.group === void 0 ? void 0 : leads.get(profile2.group);
     const own2 = lead ? { ...shared(lead.settings, profile2.settings), ...profile2.settings } : profile2.settings;
@@ -22869,6 +22869,29 @@ function resolveRun(layers, run3, chosen) {
     }
   };
 }
+function profileSettings(layers) {
+  const resolved = resolveLayers(layers);
+  if (!resolved.ok) return resolved;
+  return {
+    ok: true,
+    value: resolved.value.profiled.map(({ profile: profile2, settings }) => ({
+      profile: profile2,
+      settings: withProviderDefaults({ model: "", ...settings })
+    }))
+  };
+}
+function withKinds(layers, kinds) {
+  const index2 = layers.findIndex((layer) => layer.profiles !== void 0);
+  return layers.map(
+    (layer, at) => at !== index2 ? layer : {
+      ...layer,
+      profiles: layer.profiles?.map((profile2) => {
+        const kind = profile2.kind ?? kinds.get(profile2.name);
+        return kind === void 0 ? profile2 : { ...profile2, kind };
+      })
+    }
+  );
+}
 function applies(profile2, run3) {
   const { stages, tasks, "min-tasks": min, "max-tasks": max } = profile2.conditions;
   const { "min-stages": fewest, "max-stages": most } = profile2.conditions;
@@ -22876,9 +22899,9 @@ function applies(profile2, run3) {
   return (!stages || stages.includes(run3.stage)) && (tasks === void 0 || run3.tasks === tasks) && (min === void 0 || run3.tasks >= min) && (max === void 0 || run3.tasks <= max) && (fewest === void 0 || count3 >= fewest) && (most === void 0 || count3 <= most);
 }
 function tasksPerRun(layers) {
-  const list4 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
+  const list5 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
   let most = 1;
-  for (const { conditions } of list4.filter((profile2) => kindOf(profile2) === "text")) {
+  for (const { conditions } of list5.filter((profile2) => kindOf(profile2) === "text")) {
     const { tasks, "min-tasks": min, "max-tasks": max } = conditions;
     const named2 = tasks ?? max ?? (min === void 0 ? void 0 : MAX_TASKS);
     if (named2 !== void 0) most = Math.max(most, named2);
@@ -22888,8 +22911,8 @@ function tasksPerRun(layers) {
 function mostTasks(layers, profile2) {
   const cap = tasksPerRun(layers);
   if (profile2 === void 0) return cap;
-  const list4 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
-  const { tasks, "max-tasks": max } = list4.find(({ name: name2 }) => name2 === profile2)?.conditions ?? {};
+  const list5 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
+  const { tasks, "max-tasks": max } = list5.find(({ name: name2 }) => name2 === profile2)?.conditions ?? {};
   return tasks ?? max ?? cap;
 }
 function servedCounts(layers, stage, stageCount = 1) {
@@ -23254,15 +23277,15 @@ function parseStageFile(text2, file, builtIn = false) {
         break;
       }
       case "statuses": {
-        const list4 = scalarList(entry2.value);
+        const list5 = scalarList(entry2.value);
         const known = builtIn ? [...WORK_STATUSES, "changes"] : WORK_STATUSES;
-        const wrong = list4?.filter((status2) => !known.includes(status2));
-        if (!list4 || list4.length === 0 || wrong && wrong.length > 0) {
+        const wrong = list5?.filter((status2) => !known.includes(status2));
+        if (!list5 || list5.length === 0 || wrong && wrong.length > 0) {
           errors.push(
             `${where}: \`statuses\` lists some of ${WORK_STATUSES.map((status2) => `\`${status2}\``).join(", ")}${wrong?.length ? `, not ${wrong.map((status2) => `\`${status2}\``).join(", ")}` : ""}.`
           );
         } else
-          front.statuses = { value: [...new Set(list4)], line: entry2.line + 1 };
+          front.statuses = { value: [...new Set(list5)], line: entry2.line + 1 };
         break;
       }
       case "outputs": {
@@ -23376,8 +23399,8 @@ function outputSpec(node) {
     return number3 >= 1 && number3 <= max ? number3 : `\`${key}\` is a whole number from 1 to ${max}.`;
   };
   const values = () => {
-    const list4 = fields.get("values");
-    const items = list4 ? scalarList(list4) : void 0;
+    const list5 = fields.get("values");
+    const items = list5 ? scalarList(list5) : void 0;
     if (!items || items.length === 0 || items.length > 20 || items.some((item) => item.length > 100)) {
       return "`values` lists 1 to 20 values, each of up to 100 characters.";
     }
@@ -23399,8 +23422,8 @@ function outputSpec(node) {
     case "number":
       return extra([]) ?? { type: "number", ...common };
     case "enum": {
-      const list4 = values();
-      return extra(["values"]) ?? (typeof list4 === "string" ? list4 : { type: "enum", values: list4, ...common });
+      const list5 = values();
+      return extra(["values"]) ?? (typeof list5 === "string" ? list5 : { type: "enum", values: list5, ...common });
     }
     case "list": {
       const maxItems = count3("max-items", MAX_ITEMS);
@@ -23411,8 +23434,8 @@ function outputSpec(node) {
         return extra(["items", "max", "max-items"]) ?? (typeof max === "string" ? max : { type: "list", items, max, maxItems, ...common });
       }
       if (items === "enum") {
-        const list4 = values();
-        return extra(["items", "values", "max-items"]) ?? (typeof list4 === "string" ? list4 : { type: "list", items, values: list4, maxItems, ...common });
+        const list5 = values();
+        return extra(["items", "values", "max-items"]) ?? (typeof list5 === "string" ? list5 : { type: "list", items, values: list5, maxItems, ...common });
       }
       return "a list's `items` are `string` or `enum`.";
     }
@@ -24249,6 +24272,597 @@ function readTask(runtime2) {
   return setupAction ? { ...task, setupAction } : task;
 }
 
+// src/inference/huggingface.ts
+var HUB = "https://huggingface.co";
+var HuggingFace = class {
+  #fetch;
+  #timeoutMs;
+  /** `timeoutMs` bounds each request: 30 seconds by default. */
+  constructor(fetchFn = fetch, options = {}) {
+    this.#fetch = fetchFn;
+    this.#timeoutMs = options.timeoutMs ?? 3e4;
+  }
+  async model(id) {
+    return checked(id, await this.#info(id));
+  }
+  /** From the same call as `model`: the tags and the task the Hub gives the model. */
+  async facts(id) {
+    const info2 = await this.#info(id);
+    const tags = Array.isArray(info2.tags) ? info2.tags.filter((tag) => typeof tag === "string") : [];
+    const task = typeof info2.pipeline_tag === "string" ? info2.pipeline_tag : void 0;
+    return { tags, pipelineTag: task };
+  }
+  async #info(id) {
+    const path = repositoryPath2(id);
+    let response;
+    try {
+      response = await this.#fetch(`${HUB}/api/models/${path}?blobs=true`, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(this.#timeoutMs)
+      });
+    } catch (error4) {
+      throw new Error(
+        `Could not reach Hugging Face's API to check \`${id}\` (${error4 instanceof Error ? error4.message : error4}), so no pod was created; try again later.`
+      );
+    }
+    if (response.status === 401 || response.status === 404) throw notPublic(id);
+    if (!response.ok) {
+      const reason = response.headers.get("x-error-message");
+      throw new Error(
+        `Hugging Face's API answered ${response.status} for \`${id}\`${reason ? ` (${reason})` : ""}, so no pod was created; try again later.`
+      );
+    }
+    return await response.json();
+  }
+  /** From the model's `config.json`: whether it has a vision tower that vLLM serves. */
+  async vision(id) {
+    const config = await this.config(id);
+    return typeof config.vision_config === "object" && config.vision_config !== null && config.language_model_only !== true;
+  }
+  /**
+   * The model's `config.json` at `main`, which vLLM downloads: one more public call (see
+   * docs/web/hugging-face/unsloth-qwen3-8-27b-nvfp4-at-f0b7c9e.md).
+   */
+  async config(id) {
+    const path = repositoryPath2(id);
+    let response;
+    try {
+      response = await this.#fetch(`${HUB}/${path}/resolve/main/config.json`, {
+        signal: AbortSignal.timeout(this.#timeoutMs)
+      });
+    } catch (error4) {
+      throw new Error(
+        `Hugging Face could not be reached (${error4 instanceof Error ? error4.message : error4}).`
+      );
+    }
+    if (!response.ok) throw new Error(`Hugging Face answered ${response.status}.`);
+    const config = await response.json().catch(() => {
+      throw new Error("Its config.json is not JSON.");
+    });
+    if (typeof config !== "object" || config === null || Array.isArray(config)) {
+      throw new Error("Its config.json is not an object.");
+    }
+    return config;
+  }
+};
+function repositoryPath2(id) {
+  if (!isHuggingFaceId(id)) {
+    throw new Error(`\`${id}\` is not a Hugging Face model ID, \`namespace/name\`.`);
+  }
+  return id.split("/").map(encodeURIComponent).join("/");
+}
+function notPublic(id) {
+  return new Error(
+    `Hugging Face has no public model \`${id}\`: check its ID, whose case counts. Codeman serves only public models, without a token.`
+  );
+}
+function checked(id, info2) {
+  if (info2.private === true) throw notPublic(id);
+  if (info2.disabled === true) throw new Error(`\`${id}\` is disabled on Hugging Face.`);
+  if (info2.gated !== void 0 && info2.gated !== false && info2.gated !== null) {
+    throw new Error(
+      `\`${id}\` is gated on Hugging Face: its files need an accepted request and a token, which Codeman does not use. Choose a model that is not gated, such as a copy of it by another publisher.`
+    );
+  }
+  const weights = (info2.siblings ?? []).filter(
+    (file) => typeof file.rfilename === "string" && file.rfilename.endsWith(".safetensors")
+  );
+  if (weights.length === 0) {
+    throw new Error(
+      `\`${id}\` has no safetensors weights on Hugging Face, which vLLM loads: choose a version of the model in safetensors, not GGUF nor PyTorch's pickles.`
+    );
+  }
+  const sizes = weights.map((file) => file.size);
+  const summed = sizes.every((size) => typeof size === "number" && size >= 0) ? sizes.reduce((total, size) => total + size, 0) : void 0;
+  const weightsBytes = summed ?? (typeof info2.usedStorage === "number" ? info2.usedStorage : void 0);
+  if (weightsBytes === void 0) {
+    throw new Error(
+      `Hugging Face does not give the size of \`${id}\`'s weights, which sets the pod's disk, so no pod was created.`
+    );
+  }
+  return { id, weightsBytes };
+}
+
+// src/inference/kinds.ts
+var DIFFUSERS_KINDS = {
+  Flux2KleinPipeline: "image",
+  ZImagePipeline: "image",
+  WanPipeline: "video",
+  WanImageToVideoPipeline: "video",
+  Kandinsky5T2VPipeline: "video",
+  AceStepPipeline: "music"
+};
+var TASK_KINDS = {
+  "text-generation": "text",
+  "image-text-to-text": "text",
+  "text-to-image": "image",
+  "image-to-image": "image",
+  "image-text-to-image": "image",
+  "text-to-video": "video",
+  "image-to-video": "video",
+  "image-text-to-video": "video",
+  "text-to-speech": "speech",
+  "text-to-3d": "3d",
+  "image-to-3d": "3d"
+};
+var OLLAMA_KINDS = {
+  completion: "text",
+  image: "image",
+  speech: "speech"
+};
+var TEXT_ARCHITECTURE = /For(?:CausalLM|ConditionalGeneration)$/;
+var OPENROUTER_ENDPOINTS = [
+  ["/api/v1/images", "image"],
+  ["/api/v1/videos", "video"],
+  ["/api/v1/audio/speech", "speech"]
+];
+var CHAT = "/api/v1/chat/completions";
+async function inferKind(settings, sources) {
+  const { provider, model } = settings;
+  const said = [];
+  if (provider === "openrouter") {
+    said.push(await fromOpenRouter(model, sources.openrouter));
+  } else if (isPodProvider(provider)) {
+    if (settings.engine !== "vllm") said.push(await fromOllama(model, sources.ollama));
+    if (!said.some((one) => "kinds" in one)) {
+      if (isHuggingFaceId(model)) {
+        said.push(...await fromHub(model, sources.hub));
+      } else {
+        said.push({ silent: "it is not a Hugging Face model ID" });
+      }
+    }
+  } else {
+    return { ok: true, kind: "text", source: `\`${provider}\` serves language models only` };
+  }
+  const first = said.find((one) => "kinds" in one);
+  if (first && "kinds" in first) {
+    const [kind, ...others] = [...new Set(first.kinds)];
+    if (kind !== void 0 && others.length === 0) {
+      return { ok: true, kind, source: first.source };
+    }
+    return {
+      ok: false,
+      error: `\`${model}\` has more than one kind, ${list4(first.kinds)} (${first.source}): set its profile's \`kind\` to the one it serves.`
+    };
+  }
+  const audioOnly = said.find((one) => "silent" in one && one.silent === AUDIO_ONLY);
+  if (audioOnly) {
+    return {
+      ok: false,
+      error: `\`${model}\` makes audio only through OpenRouter's chat completions, which Codeman does not use for music: run music on a pod.`
+    };
+  }
+  const why = said.map((one) => "silent" in one ? one.silent : "").filter(Boolean);
+  return {
+    ok: false,
+    error: `Codeman cannot infer the kind of \`${model}\`${why.length > 0 ? ` (${why.join("; ")})` : ""}: set its profile's \`kind\`, one of ${list4(KINDS)}.`
+  };
+}
+var KIND_TIMEOUT_MS = 1e4;
+var Kinds = class {
+  #sources;
+  #read = /* @__PURE__ */ new Map();
+  constructor(sources) {
+    this.#sources = sources;
+  }
+  /**
+   * `layers`, as `resolveRun` takes them, with the kind filled in of each profile that declares
+   * none and may serve one of `stages`: its `stages` condition, when it has one, names one of
+   * them. Its count conditions are not read, since a batch or a team may take any count. On a
+   * pod, the other profiles of its group are read too, since one pod serves them all. Every
+   * profile when `stages` is undefined. An error names the profile whose kind cannot be inferred.
+   *
+   * A profile it leaves without a kind does not serve these stages, so `resolveRun` never puts it
+   * in their agent's seat.
+   */
+  async fill(layers, stages) {
+    const profiles2 = profileSettings(layers);
+    if (!profiles2.ok) return profiles2;
+    const serves = ({ conditions }) => stages === void 0 || conditions.stages === void 0 || conditions.stages.some((stage) => stages.includes(stage));
+    const podGroups = new Set(
+      profiles2.value.flatMap(
+        ({ profile: profile2, settings }) => serves(profile2) && profile2.group !== void 0 && isPodProvider(settings.provider) ? [profile2.group] : []
+      )
+    );
+    const kinds = /* @__PURE__ */ new Map();
+    for (const { profile: profile2, settings } of profiles2.value) {
+      if (profile2.kind !== void 0) continue;
+      if (!serves(profile2) && !(profile2.group !== void 0 && podGroups.has(profile2.group))) {
+        continue;
+      }
+      const inferred = await this.#infer(settings);
+      if (!inferred.ok)
+        return { ok: false, error: `Profile \`${profile2.name}\`: ${inferred.error}` };
+      kinds.set(profile2.name, inferred.kind);
+    }
+    if (kinds.size === 0) return { ok: true, value: [...layers] };
+    const filled = withKinds(layers, kinds);
+    const checked3 = profileSettings(filled);
+    return checked3.ok ? { ok: true, value: filled } : checked3;
+  }
+  #infer(settings) {
+    const key = JSON.stringify([settings.provider, settings.engine ?? null, settings.model]);
+    const inference = this.#read.get(key) ?? inferKind(settings, this.#sources);
+    this.#read.set(key, inference);
+    return inference;
+  }
+};
+var AUDIO_ONLY = "its record lists only audio output, through chat completions";
+async function fromOpenRouter(model, catalog) {
+  let record;
+  try {
+    record = await catalog.model(model);
+  } catch (error4) {
+    return { silent: error4 instanceof Error ? error4.message : String(error4) };
+  }
+  const serves = (path) => record.endpoints.some((endpoint2) => endpoint2 === path || endpoint2.startsWith(`${path}/`));
+  const kinds = OPENROUTER_ENDPOINTS.filter(([path]) => serves(path)).map(([, kind]) => kind);
+  if (serves(CHAT) && record.outputModalities.includes("text")) kinds.unshift("text");
+  if (kinds.length > 0) return { kinds, source: "OpenRouter's record of its endpoints" };
+  if (record.outputModalities.includes("audio")) return { silent: AUDIO_ONLY };
+  return {
+    silent: `OpenRouter's record lists no API Codeman uses: ${record.endpoints.join(", ") || "none"}`
+  };
+}
+async function fromOllama(model, ollama2) {
+  const capabilities = await ollama2.capabilities(model);
+  if ("unknown" in capabilities) return { silent: capabilities.unknown };
+  const kinds = capabilities.flatMap((capability) => OLLAMA_KINDS[capability] ?? []);
+  return kinds.length > 0 ? { kinds, source: `Ollama lists its capabilities ${list4(capabilities)}` } : { silent: `Ollama lists none of its capabilities as a kind: ${list4(capabilities)}` };
+}
+async function fromHub(model, hub) {
+  let facts;
+  try {
+    facts = await hub.facts(model);
+  } catch (error4) {
+    return [{ silent: `Hugging Face: ${error4 instanceof Error ? error4.message : error4}` }];
+  }
+  const classes = facts.tags.flatMap(
+    (tag) => tag.startsWith("diffusers:") ? [tag.slice("diffusers:".length)] : []
+  );
+  const known = classes.flatMap((name2) => DIFFUSERS_KINDS[name2] ?? []);
+  if (known.length > 0)
+    return [{ kinds: known, source: `the Hub's diffusers class ${list4(classes)}` }];
+  const said = [
+    classes.length > 0 ? { silent: `Codeman knows no kind of the diffusers class ${list4(classes)}` } : { silent: "the Hub gives no diffusers class" }
+  ];
+  const task = facts.pipelineTag;
+  const kind = task === void 0 ? void 0 : TASK_KINDS[task];
+  if (kind) return [...said, { kinds: [kind], source: `the Hub's task \`${task}\`` }];
+  said.push({
+    silent: task === void 0 ? "the Hub gives no task" : `the task \`${task}\` is no kind`
+  });
+  let config;
+  try {
+    config = await hub.config(model);
+  } catch (error4) {
+    return [
+      ...said,
+      { silent: `its config.json: ${error4 instanceof Error ? error4.message : error4}` }
+    ];
+  }
+  const architectures = Array.isArray(config.architectures) ? config.architectures.filter((one) => typeof one === "string") : [];
+  if (architectures.some((one) => TEXT_ARCHITECTURE.test(one))) {
+    return [...said, { kinds: ["text"], source: `its architectures ${list4(architectures)}` }];
+  }
+  return [
+    ...said,
+    {
+      silent: architectures.length > 0 ? `its architectures ${list4(architectures)} are no language model's` : "its config.json lists no architectures"
+    }
+  ];
+}
+function list4(items) {
+  return items.map((item) => `\`${item}\``).join(", ");
+}
+
+// src/inference/gguf.ts
+var MAX_ARRAY = 4096;
+var UINT8 = 0;
+var INT8 = 1;
+var UINT16 = 2;
+var INT16 = 3;
+var UINT32 = 4;
+var INT32 = 5;
+var FLOAT32 = 6;
+var BOOL = 7;
+var STRING = 8;
+var ARRAY = 9;
+var UINT64 = 10;
+var INT64 = 11;
+var FLOAT64 = 12;
+var SIZES = {
+  [UINT8]: 1,
+  [INT8]: 1,
+  [UINT16]: 2,
+  [INT16]: 2,
+  [UINT32]: 4,
+  [INT32]: 4,
+  [FLOAT32]: 4,
+  [BOOL]: 1,
+  [UINT64]: 8,
+  [INT64]: 8,
+  [FLOAT64]: 8
+};
+var Truncated = class extends Error {
+};
+function ggufMetadata(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const magic = String.fromCharCode(...bytes.subarray(0, 4));
+  if (magic !== "GGUF" && magic !== "FUGG") return void 0;
+  const little = magic === "GGUF";
+  let offset = 4;
+  const need = (count3) => {
+    if (offset + count3 > bytes.byteLength) throw new Truncated();
+  };
+  const u32 = () => {
+    need(4);
+    const value2 = view.getUint32(offset, little);
+    offset += 4;
+    return value2;
+  };
+  const u64 = () => {
+    need(8);
+    const value2 = view.getBigUint64(offset, little);
+    offset += 8;
+    return value2;
+  };
+  const length = () => {
+    const value2 = u64();
+    if (value2 > BigInt(Number.MAX_SAFE_INTEGER)) throw new Truncated();
+    return Number(value2);
+  };
+  const text2 = () => {
+    const size = length();
+    need(size);
+    const value2 = new TextDecoder().decode(bytes.subarray(offset, offset + size));
+    offset += size;
+    return value2;
+  };
+  const scalar2 = (type) => {
+    const size = SIZES[type];
+    if (size === void 0) throw new Error(`Unknown GGUF type ${type}.`);
+    need(size);
+    const at = offset;
+    offset += size;
+    switch (type) {
+      case UINT8:
+        return view.getUint8(at);
+      case INT8:
+        return view.getInt8(at);
+      case UINT16:
+        return view.getUint16(at, little);
+      case INT16:
+        return view.getInt16(at, little);
+      case UINT32:
+        return view.getUint32(at, little);
+      case INT32:
+        return view.getInt32(at, little);
+      case FLOAT32:
+        return view.getFloat32(at, little);
+      case BOOL:
+        return view.getUint8(at) !== 0;
+      case UINT64:
+        return Number(view.getBigUint64(at, little));
+      case INT64:
+        return Number(view.getBigInt64(at, little));
+      default:
+        return view.getFloat64(at, little);
+    }
+  };
+  const value = (type) => {
+    if (type === STRING) return text2();
+    if (type !== ARRAY) return scalar2(type);
+    const itemType = u32();
+    const count3 = length();
+    const keep = itemType !== STRING && itemType !== ARRAY && count3 <= MAX_ARRAY;
+    const items = [];
+    const size = SIZES[itemType];
+    if (!keep && size !== void 0) {
+      need(size * count3);
+      offset += size * count3;
+      return void 0;
+    }
+    for (let index2 = 0; index2 < count3; index2++) {
+      const item = value(itemType);
+      if (keep) items.push(item);
+    }
+    return keep ? items : void 0;
+  };
+  const kv = {};
+  try {
+    if (u32() < 2) return void 0;
+    length();
+    const pairs = length();
+    for (let pair = 0; pair < pairs; pair++) {
+      const key = text2();
+      const read2 = value(u32());
+      if (read2 !== void 0) kv[key] = read2;
+    }
+    return { kv, complete: true };
+  } catch (error4) {
+    if (error4 instanceof Truncated) return { kv, complete: false };
+    return void 0;
+  }
+}
+
+// src/inference/ollama-registry.ts
+var OLLAMA_REGISTRY = "registry.ollama.ai";
+var MANIFEST = "application/vnd.docker.distribution.manifest.v2+json";
+var MODEL_LAYER = "application/vnd.ollama.image.model";
+var PROJECTOR_LAYER = "application/vnd.ollama.image.projector";
+var HEADER_BYTES = 256 * 1024;
+function registryName(name2) {
+  let rest = name2;
+  let tag = "latest";
+  if (rest.lastIndexOf(":") > rest.lastIndexOf("/")) {
+    tag = rest.slice(rest.lastIndexOf(":") + 1);
+    rest = rest.slice(0, rest.lastIndexOf(":"));
+  }
+  const parts = rest.split("/");
+  if (parts.length > 3 || parts.some((part) => part === "") || tag === "") return void 0;
+  const model = parts.pop();
+  const namespace = parts.pop() ?? "library";
+  const host = parts.pop() ?? OLLAMA_REGISTRY;
+  return { host, namespace, model, tag };
+}
+var OllamaRegistry = class {
+  #fetch;
+  #timeoutMs;
+  /**
+   * `timeoutMs` bounds each request: by default 30 seconds, and 60 for the head of a model's
+   * blob.
+   */
+  constructor(fetchFn = fetch, options = {}) {
+    this.#fetch = fetchFn;
+    this.#timeoutMs = options.timeoutMs;
+  }
+  async model(name2) {
+    return this.#read(name2, async (base, manifest) => {
+      const weights = manifest.layers.filter(
+        (layer) => layer.mediaType === MODEL_LAYER || layer.mediaType === PROJECTOR_LAYER
+      );
+      if (!weights.every((layer) => typeof layer.size === "number" && layer.size >= 0)) {
+        return { unknown: "Its manifest has no model layer with a digest and a size." };
+      }
+      const metadata = await this.#metadata(base, manifest);
+      if ("unknown" in metadata) return metadata;
+      return {
+        weightsBytes: weights.reduce((total, layer) => total + layer.size, 0),
+        info: metadata.kv
+      };
+    });
+  }
+  /**
+   * As `/api/show` lists them (`Capabilities` in `server/images.go`): the config blob's own
+   * `capabilities`, then, for a GGUF model, `decision`, `embedding` or `completion`, and `vision`
+   * and `audio`, from its metadata. Not those of its templates, which no kind depends on.
+   */
+  async capabilities(name2) {
+    return this.#read(name2, async (base, manifest) => {
+      const digest = manifest.config?.digest;
+      if (typeof digest !== "string" || !DIGEST.test(digest)) {
+        return { unknown: "Its manifest has no config blob with a digest." };
+      }
+      const response = await this.#fetch(`${base}/blobs/${digest}`, {
+        signal: AbortSignal.timeout(this.#timeoutMs ?? 3e4)
+      });
+      if (!response.ok) {
+        return { unknown: `Ollama's registry answered ${response.status} for its config blob.` };
+      }
+      const config = await response.json().catch(() => void 0);
+      if (typeof config !== "object" || config === null) {
+        return { unknown: "Its config blob is not a JSON object." };
+      }
+      const listed = Array.isArray(config.capabilities) ? config.capabilities.filter((one) => typeof one === "string") : [];
+      const format = config.model_format ?? "";
+      if (format !== "" && format !== "gguf") return [...new Set(listed)];
+      const metadata = await this.#metadata(base, manifest);
+      if ("unknown" in metadata) return metadata;
+      return [.../* @__PURE__ */ new Set([...listed, ...ggufCapabilities(metadata.kv)])];
+    });
+  }
+  /**
+   * Reads the model's manifest, then `then` with it; says why it cannot instead of failing: a
+   * model on another registry, a manifest list, or a request that fails.
+   */
+  async #read(name2, then) {
+    const parsed = registryName(name2.toLowerCase());
+    if (!parsed) return { unknown: `\`${name2}\` is not a model name Ollama's registry knows.` };
+    if (parsed.host !== OLLAMA_REGISTRY) {
+      return { unknown: `\`${name2}\` is on ${parsed.host}, not on Ollama's registry.` };
+    }
+    const base = `https://${OLLAMA_REGISTRY}/v2/${encodeURIComponent(parsed.namespace)}/${encodeURIComponent(parsed.model)}`;
+    try {
+      const response = await this.#fetch(`${base}/manifests/${encodeURIComponent(parsed.tag)}`, {
+        headers: { Accept: MANIFEST },
+        signal: AbortSignal.timeout(this.#timeoutMs ?? 3e4)
+      });
+      if (!response.ok) return { unknown: `Ollama's registry answered ${response.status}.` };
+      const manifest = await response.json();
+      if (manifest.mediaType !== MANIFEST || !Array.isArray(manifest.layers)) {
+        return { unknown: "Ollama's registry gave a manifest list, or no manifest." };
+      }
+      return await then(base, manifest);
+    } catch (error4) {
+      return {
+        unknown: `Ollama's registry could not be read (${error4 instanceof Error ? error4.message : error4}).`
+      };
+    }
+  }
+  /** The GGUF metadata of the model layer, from the first `HEADER_BYTES` of its blob. */
+  async #metadata(base, manifest) {
+    const model = manifest.layers.find((layer) => layer.mediaType === MODEL_LAYER);
+    if (!model || typeof model.digest !== "string" || !DIGEST.test(model.digest)) {
+      return { unknown: "Its manifest has no model layer with a digest and a size." };
+    }
+    const head = await this.#fetch(`${base}/blobs/${model.digest}`, {
+      headers: { Range: `bytes=0-${HEADER_BYTES - 1}` },
+      signal: AbortSignal.timeout(this.#timeoutMs ?? 6e4)
+    });
+    if (head.status !== 206 && head.status !== 200) {
+      return { unknown: `Ollama's registry answered ${head.status} for its model layer.` };
+    }
+    const metadata = ggufMetadata(await firstBytes(head, HEADER_BYTES));
+    return metadata ? { kv: metadata.kv } : { unknown: "Its model layer is not a GGUF file." };
+  }
+};
+var DIGEST = /^sha256:[0-9a-f]{64}$/;
+function ggufCapabilities(kv) {
+  const architecture = kv["general.architecture"];
+  const prefix = typeof architecture === "string" ? architecture : "";
+  const has = (key) => `${prefix}.${key}` in kv;
+  const decision = kv[`${prefix}.decision.type`];
+  const capabilities = [
+    typeof decision === "string" && decision !== "" ? "decision" : has("pooling_type") ? "embedding" : "completion"
+  ];
+  if (has("vision.block_count")) capabilities.push("vision");
+  if (has("audio.block_count")) capabilities.push("audio");
+  return capabilities;
+}
+async function firstBytes(response, limit) {
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const chunks = [];
+  let size = 0;
+  while (size < limit) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.byteLength;
+  }
+  await reader.cancel().catch(() => void 0);
+  const bytes = new Uint8Array(Math.min(size, limit));
+  let offset = 0;
+  for (const chunk of chunks) {
+    const part = chunk.subarray(0, bytes.byteLength - offset);
+    bytes.set(part, offset);
+    offset += part.byteLength;
+    if (offset === bytes.byteLength) break;
+  }
+  return bytes;
+}
+
 // src/budget.ts
 var MIN_RUN_BUDGET = 0.1;
 function runLimit(taskBudget, spent) {
@@ -24533,6 +25147,42 @@ var OpenRouter = class {
     return response.json();
   }
 };
+var OpenRouterCatalog = class {
+  #fetch;
+  #timeoutMs;
+  /** `timeoutMs` bounds each request: 30 seconds by default. */
+  constructor(fetchFn = fetch, options = {}) {
+    this.#fetch = fetchFn;
+    this.#timeoutMs = options.timeoutMs ?? 3e4;
+  }
+  async model(id) {
+    const [author = "", slug = ""] = id.split("/");
+    const path = [author, slug].map(encodeURIComponent).join("/");
+    let response;
+    try {
+      response = await this.#fetch(`${API3}/model/${path}`, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(this.#timeoutMs)
+      });
+    } catch (error4) {
+      throw new Error(
+        `OpenRouter's catalog could not be read (${error4 instanceof Error ? error4.message : error4}).`
+      );
+    }
+    if (response.status === 404) throw new Error(`OpenRouter has no model \`${id}\`.`);
+    if (!response.ok) throw new Error(`OpenRouter's catalog answered ${response.status}.`);
+    const body = await response.json().catch(() => void 0);
+    const strings = (value) => Array.isArray(value) ? value.filter((one) => typeof one === "string") : [];
+    const data = body?.data;
+    if (!data || !Array.isArray(data.architecture?.output_modalities)) {
+      throw new Error(`OpenRouter's record of \`${id}\` has no output modalities.`);
+    }
+    return {
+      outputModalities: strings(data.architecture?.output_modalities),
+      endpoints: strings(data.endpoints)
+    };
+  }
+};
 var OpenRouterProvider = class {
   name = "openrouter";
   #router;
@@ -24738,8 +25388,8 @@ var Osv = class {
           if (typeof id !== "string" || !isOsvId(id)) {
             throw new OsvUnusable(`OSV.dev's querybatch answered an advisory without a valid ID.`);
           }
-          const list4 = ids[item.index];
-          if (!list4.includes(id)) list4.push(id);
+          const list5 = ids[item.index];
+          if (!list5.includes(id)) list5.push(id);
         }
         if (typeof token === "string" && token !== "") next.push({ ...item, token });
       }
@@ -26632,395 +27282,6 @@ function runSettings(body) {
 var GATEWAY_PORT = 8080;
 var FAILURE_GRACE_MS = 2 * 6e4;
 
-// src/inference/huggingface.ts
-var HUB = "https://huggingface.co";
-var HuggingFace = class {
-  #fetch;
-  constructor(fetchFn = fetch) {
-    this.#fetch = fetchFn;
-  }
-  async model(id) {
-    return checked(id, await this.#info(id));
-  }
-  /** From the same call as `model`: the tags and the task the Hub gives the model. */
-  async facts(id) {
-    const info2 = await this.#info(id);
-    const tags = Array.isArray(info2.tags) ? info2.tags.filter((tag) => typeof tag === "string") : [];
-    const task = typeof info2.pipeline_tag === "string" ? info2.pipeline_tag : void 0;
-    return { tags, pipelineTag: task };
-  }
-  async #info(id) {
-    const path = repositoryPath2(id);
-    let response;
-    try {
-      response = await this.#fetch(`${HUB}/api/models/${path}?blobs=true`, {
-        headers: { Accept: "application/json" },
-        signal: AbortSignal.timeout(3e4)
-      });
-    } catch (error4) {
-      throw new Error(
-        `Could not reach Hugging Face's API to check \`${id}\` (${error4 instanceof Error ? error4.message : error4}), so no pod was created; try again later.`
-      );
-    }
-    if (response.status === 401 || response.status === 404) throw notPublic(id);
-    if (!response.ok) {
-      const reason = response.headers.get("x-error-message");
-      throw new Error(
-        `Hugging Face's API answered ${response.status} for \`${id}\`${reason ? ` (${reason})` : ""}, so no pod was created; try again later.`
-      );
-    }
-    return await response.json();
-  }
-  /** From the model's `config.json`: whether it has a vision tower that vLLM serves. */
-  async vision(id) {
-    const config = await this.config(id);
-    return typeof config.vision_config === "object" && config.vision_config !== null && config.language_model_only !== true;
-  }
-  /**
-   * The model's `config.json` at `main`, which vLLM downloads: one more public call (see
-   * docs/web/hugging-face/unsloth-qwen3-8-27b-nvfp4-at-f0b7c9e.md).
-   */
-  async config(id) {
-    const path = repositoryPath2(id);
-    let response;
-    try {
-      response = await this.#fetch(`${HUB}/${path}/resolve/main/config.json`, {
-        signal: AbortSignal.timeout(3e4)
-      });
-    } catch (error4) {
-      throw new Error(
-        `Hugging Face could not be reached (${error4 instanceof Error ? error4.message : error4}).`
-      );
-    }
-    if (!response.ok) throw new Error(`Hugging Face answered ${response.status}.`);
-    const config = await response.json().catch(() => {
-      throw new Error("Its config.json is not JSON.");
-    });
-    if (typeof config !== "object" || config === null || Array.isArray(config)) {
-      throw new Error("Its config.json is not an object.");
-    }
-    return config;
-  }
-};
-function repositoryPath2(id) {
-  if (!isHuggingFaceId(id)) {
-    throw new Error(`\`${id}\` is not a Hugging Face model ID, \`namespace/name\`.`);
-  }
-  return id.split("/").map(encodeURIComponent).join("/");
-}
-function notPublic(id) {
-  return new Error(
-    `Hugging Face has no public model \`${id}\`: check its ID, whose case counts. Codeman serves only public models, without a token.`
-  );
-}
-function checked(id, info2) {
-  if (info2.private === true) throw notPublic(id);
-  if (info2.disabled === true) throw new Error(`\`${id}\` is disabled on Hugging Face.`);
-  if (info2.gated !== void 0 && info2.gated !== false && info2.gated !== null) {
-    throw new Error(
-      `\`${id}\` is gated on Hugging Face: its files need an accepted request and a token, which Codeman does not use. Choose a model that is not gated, such as a copy of it by another publisher.`
-    );
-  }
-  const weights = (info2.siblings ?? []).filter(
-    (file) => typeof file.rfilename === "string" && file.rfilename.endsWith(".safetensors")
-  );
-  if (weights.length === 0) {
-    throw new Error(
-      `\`${id}\` has no safetensors weights on Hugging Face, which vLLM loads: choose a version of the model in safetensors, not GGUF nor PyTorch's pickles.`
-    );
-  }
-  const sizes = weights.map((file) => file.size);
-  const summed = sizes.every((size) => typeof size === "number" && size >= 0) ? sizes.reduce((total, size) => total + size, 0) : void 0;
-  const weightsBytes = summed ?? (typeof info2.usedStorage === "number" ? info2.usedStorage : void 0);
-  if (weightsBytes === void 0) {
-    throw new Error(
-      `Hugging Face does not give the size of \`${id}\`'s weights, which sets the pod's disk, so no pod was created.`
-    );
-  }
-  return { id, weightsBytes };
-}
-
-// src/inference/gguf.ts
-var MAX_ARRAY = 4096;
-var UINT8 = 0;
-var INT8 = 1;
-var UINT16 = 2;
-var INT16 = 3;
-var UINT32 = 4;
-var INT32 = 5;
-var FLOAT32 = 6;
-var BOOL = 7;
-var STRING = 8;
-var ARRAY = 9;
-var UINT64 = 10;
-var INT64 = 11;
-var FLOAT64 = 12;
-var SIZES = {
-  [UINT8]: 1,
-  [INT8]: 1,
-  [UINT16]: 2,
-  [INT16]: 2,
-  [UINT32]: 4,
-  [INT32]: 4,
-  [FLOAT32]: 4,
-  [BOOL]: 1,
-  [UINT64]: 8,
-  [INT64]: 8,
-  [FLOAT64]: 8
-};
-var Truncated = class extends Error {
-};
-function ggufMetadata(bytes) {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const magic = String.fromCharCode(...bytes.subarray(0, 4));
-  if (magic !== "GGUF" && magic !== "FUGG") return void 0;
-  const little = magic === "GGUF";
-  let offset = 4;
-  const need = (count3) => {
-    if (offset + count3 > bytes.byteLength) throw new Truncated();
-  };
-  const u32 = () => {
-    need(4);
-    const value2 = view.getUint32(offset, little);
-    offset += 4;
-    return value2;
-  };
-  const u64 = () => {
-    need(8);
-    const value2 = view.getBigUint64(offset, little);
-    offset += 8;
-    return value2;
-  };
-  const length = () => {
-    const value2 = u64();
-    if (value2 > BigInt(Number.MAX_SAFE_INTEGER)) throw new Truncated();
-    return Number(value2);
-  };
-  const text2 = () => {
-    const size = length();
-    need(size);
-    const value2 = new TextDecoder().decode(bytes.subarray(offset, offset + size));
-    offset += size;
-    return value2;
-  };
-  const scalar2 = (type) => {
-    const size = SIZES[type];
-    if (size === void 0) throw new Error(`Unknown GGUF type ${type}.`);
-    need(size);
-    const at = offset;
-    offset += size;
-    switch (type) {
-      case UINT8:
-        return view.getUint8(at);
-      case INT8:
-        return view.getInt8(at);
-      case UINT16:
-        return view.getUint16(at, little);
-      case INT16:
-        return view.getInt16(at, little);
-      case UINT32:
-        return view.getUint32(at, little);
-      case INT32:
-        return view.getInt32(at, little);
-      case FLOAT32:
-        return view.getFloat32(at, little);
-      case BOOL:
-        return view.getUint8(at) !== 0;
-      case UINT64:
-        return Number(view.getBigUint64(at, little));
-      case INT64:
-        return Number(view.getBigInt64(at, little));
-      default:
-        return view.getFloat64(at, little);
-    }
-  };
-  const value = (type) => {
-    if (type === STRING) return text2();
-    if (type !== ARRAY) return scalar2(type);
-    const itemType = u32();
-    const count3 = length();
-    const keep = itemType !== STRING && itemType !== ARRAY && count3 <= MAX_ARRAY;
-    const items = [];
-    const size = SIZES[itemType];
-    if (!keep && size !== void 0) {
-      need(size * count3);
-      offset += size * count3;
-      return void 0;
-    }
-    for (let index2 = 0; index2 < count3; index2++) {
-      const item = value(itemType);
-      if (keep) items.push(item);
-    }
-    return keep ? items : void 0;
-  };
-  const kv = {};
-  try {
-    if (u32() < 2) return void 0;
-    length();
-    const pairs = length();
-    for (let pair = 0; pair < pairs; pair++) {
-      const key = text2();
-      const read2 = value(u32());
-      if (read2 !== void 0) kv[key] = read2;
-    }
-    return { kv, complete: true };
-  } catch (error4) {
-    if (error4 instanceof Truncated) return { kv, complete: false };
-    return void 0;
-  }
-}
-
-// src/inference/ollama-registry.ts
-var OLLAMA_REGISTRY = "registry.ollama.ai";
-var MANIFEST = "application/vnd.docker.distribution.manifest.v2+json";
-var MODEL_LAYER = "application/vnd.ollama.image.model";
-var PROJECTOR_LAYER = "application/vnd.ollama.image.projector";
-var HEADER_BYTES = 256 * 1024;
-function registryName(name2) {
-  let rest = name2;
-  let tag = "latest";
-  if (rest.lastIndexOf(":") > rest.lastIndexOf("/")) {
-    tag = rest.slice(rest.lastIndexOf(":") + 1);
-    rest = rest.slice(0, rest.lastIndexOf(":"));
-  }
-  const parts = rest.split("/");
-  if (parts.length > 3 || parts.some((part) => part === "") || tag === "") return void 0;
-  const model = parts.pop();
-  const namespace = parts.pop() ?? "library";
-  const host = parts.pop() ?? OLLAMA_REGISTRY;
-  return { host, namespace, model, tag };
-}
-var OllamaRegistry = class {
-  #fetch;
-  constructor(fetchFn = fetch) {
-    this.#fetch = fetchFn;
-  }
-  async model(name2) {
-    return this.#read(name2, async (base, manifest) => {
-      const weights = manifest.layers.filter(
-        (layer) => layer.mediaType === MODEL_LAYER || layer.mediaType === PROJECTOR_LAYER
-      );
-      if (!weights.every((layer) => typeof layer.size === "number" && layer.size >= 0)) {
-        return { unknown: "Its manifest has no model layer with a digest and a size." };
-      }
-      const metadata = await this.#metadata(base, manifest);
-      if ("unknown" in metadata) return metadata;
-      return {
-        weightsBytes: weights.reduce((total, layer) => total + layer.size, 0),
-        info: metadata.kv
-      };
-    });
-  }
-  /**
-   * As `/api/show` lists them (`Capabilities` in `server/images.go`): the config blob's own
-   * `capabilities`, then, for a GGUF model, `decision`, `embedding` or `completion`, and `vision`
-   * and `audio`, from its metadata. Not those of its templates, which no kind depends on.
-   */
-  async capabilities(name2) {
-    return this.#read(name2, async (base, manifest) => {
-      const digest = manifest.config?.digest;
-      if (typeof digest !== "string" || !DIGEST.test(digest)) {
-        return { unknown: "Its manifest has no config blob with a digest." };
-      }
-      const response = await this.#fetch(`${base}/blobs/${digest}`, {
-        signal: AbortSignal.timeout(3e4)
-      });
-      if (!response.ok) {
-        return { unknown: `Ollama's registry answered ${response.status} for its config blob.` };
-      }
-      const config = await response.json().catch(() => void 0);
-      if (typeof config !== "object" || config === null) {
-        return { unknown: "Its config blob is not a JSON object." };
-      }
-      const listed = Array.isArray(config.capabilities) ? config.capabilities.filter((one) => typeof one === "string") : [];
-      const format = config.model_format ?? "";
-      if (format !== "" && format !== "gguf") return [...new Set(listed)];
-      const metadata = await this.#metadata(base, manifest);
-      if ("unknown" in metadata) return metadata;
-      return [.../* @__PURE__ */ new Set([...listed, ...ggufCapabilities(metadata.kv)])];
-    });
-  }
-  /**
-   * Reads the model's manifest, then `then` with it; says why it cannot instead of failing: a
-   * model on another registry, a manifest list, or a request that fails.
-   */
-  async #read(name2, then) {
-    const parsed = registryName(name2.toLowerCase());
-    if (!parsed) return { unknown: `\`${name2}\` is not a model name Ollama's registry knows.` };
-    if (parsed.host !== OLLAMA_REGISTRY) {
-      return { unknown: `\`${name2}\` is on ${parsed.host}, not on Ollama's registry.` };
-    }
-    const base = `https://${OLLAMA_REGISTRY}/v2/${encodeURIComponent(parsed.namespace)}/${encodeURIComponent(parsed.model)}`;
-    try {
-      const response = await this.#fetch(`${base}/manifests/${encodeURIComponent(parsed.tag)}`, {
-        headers: { Accept: MANIFEST },
-        signal: AbortSignal.timeout(3e4)
-      });
-      if (!response.ok) return { unknown: `Ollama's registry answered ${response.status}.` };
-      const manifest = await response.json();
-      if (manifest.mediaType !== MANIFEST || !Array.isArray(manifest.layers)) {
-        return { unknown: "Ollama's registry gave a manifest list, or no manifest." };
-      }
-      return await then(base, manifest);
-    } catch (error4) {
-      return {
-        unknown: `Ollama's registry could not be read (${error4 instanceof Error ? error4.message : error4}).`
-      };
-    }
-  }
-  /** The GGUF metadata of the model layer, from the first `HEADER_BYTES` of its blob. */
-  async #metadata(base, manifest) {
-    const model = manifest.layers.find((layer) => layer.mediaType === MODEL_LAYER);
-    if (!model || typeof model.digest !== "string" || !DIGEST.test(model.digest)) {
-      return { unknown: "Its manifest has no model layer with a digest and a size." };
-    }
-    const head = await this.#fetch(`${base}/blobs/${model.digest}`, {
-      headers: { Range: `bytes=0-${HEADER_BYTES - 1}` },
-      signal: AbortSignal.timeout(6e4)
-    });
-    if (head.status !== 206 && head.status !== 200) {
-      return { unknown: `Ollama's registry answered ${head.status} for its model layer.` };
-    }
-    const metadata = ggufMetadata(await firstBytes(head, HEADER_BYTES));
-    return metadata ? { kv: metadata.kv } : { unknown: "Its model layer is not a GGUF file." };
-  }
-};
-var DIGEST = /^sha256:[0-9a-f]{64}$/;
-function ggufCapabilities(kv) {
-  const architecture = kv["general.architecture"];
-  const prefix = typeof architecture === "string" ? architecture : "";
-  const has = (key) => `${prefix}.${key}` in kv;
-  const decision = kv[`${prefix}.decision.type`];
-  const capabilities = [
-    typeof decision === "string" && decision !== "" ? "decision" : has("pooling_type") ? "embedding" : "completion"
-  ];
-  if (has("vision.block_count")) capabilities.push("vision");
-  if (has("audio.block_count")) capabilities.push("audio");
-  return capabilities;
-}
-async function firstBytes(response, limit) {
-  const reader = response.body?.getReader();
-  if (!reader) return new Uint8Array();
-  const chunks = [];
-  let size = 0;
-  while (size < limit) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    size += value.byteLength;
-  }
-  await reader.cancel().catch(() => void 0);
-  const bytes = new Uint8Array(Math.min(size, limit));
-  let offset = 0;
-  for (const chunk of chunks) {
-    const part = chunk.subarray(0, bytes.byteLength - offset);
-    bytes.set(part, offset);
-    offset += part.byteLength;
-    if (offset === bytes.byteLength) break;
-  }
-  return bytes;
-}
-
 // src/inference/provider.ts
 var OpenFailure = class extends Error {
   pods;
@@ -27691,12 +27952,12 @@ function boardEntry(document) {
   const { repository, updatedAt, expiresAt: expiresAt2, tasks } = fields;
   if (typeof repository !== "string" || !repository.includes("/")) return void 0;
   if (!(updatedAt instanceof Date) || !(expiresAt2 instanceof Date)) return void 0;
-  const list4 = Array.isArray(tasks) ? tasks : [];
+  const list5 = Array.isArray(tasks) ? tasks : [];
   return {
     repository,
     updatedAt,
     expiresAt: expiresAt2,
-    tasks: list4.flatMap((value) => {
+    tasks: list5.flatMap((value) => {
       const task = value;
       if (typeof task?.number !== "number" || !(task.since instanceof Date)) return [];
       const offers = parseOffers(task.offers);
@@ -29695,6 +29956,16 @@ function inferenceProvider(runtime2, store) {
       }
     } : {}
   });
+}
+function kindSources() {
+  const options = { timeoutMs: KIND_TIMEOUT_MS };
+  return {
+    openrouter: new OpenRouterCatalog(E2E?.fetch, options),
+    hub: new HuggingFace(E2E?.fetch, options),
+    // The e2e jobs reach only fakes: without a fake of Ollama's registry, its models are the
+    // suite's language models.
+    ollama: E2E && !E2E.endpoints.ollamaRegistry ? { capabilities: async () => ["completion"] } : new OllamaRegistry(E2E?.fetch, options)
+  };
 }
 function openRouterProvider(runtime2, managementKey) {
   return new OpenRouterProvider(
@@ -36682,7 +36953,7 @@ function parseFindTypes(output, paths) {
   return kinds;
 }
 function copyPaths(worktree, tree, paths) {
-  const copy = (list4) => sudo("env", [
+  const copy = (list5) => sudo("env", [
     `--chdir=${worktree}`,
     program("cp"),
     "-P",
@@ -36691,7 +36962,7 @@ function copyPaths(worktree, tree, paths) {
     "-t",
     tree,
     "--",
-    ...list4
+    ...list5
   ]);
   const failed4 = /* @__PURE__ */ new Set();
   if (paths.length === 0) return failed4;
@@ -37791,7 +38062,7 @@ function parseRouteOutput(text2, limits, choices = ROUTED_STAGES) {
   const seen = /* @__PURE__ */ new Set();
   const steps = (value, name2, field) => {
     if (!Array.isArray(value)) return { ok: false, error: `${name2} must be a list.` };
-    const list4 = [];
+    const list5 = [];
     for (const [index2, item] of value.entries()) {
       const where = `${name2}[${index2}]`;
       if (!isObject(item) || !choices.includes(item.stage)) {
@@ -37802,9 +38073,9 @@ function parseRouteOutput(text2, limits, choices = ROUTED_STAGES) {
       seen.add(stage);
       const text3 = string(item[field], `${where}.${field}`, limits.summary, cuts);
       if (!text3.ok) return text3;
-      list4.push({ stage, [field]: text3.value });
+      list5.push({ stage, [field]: text3.value });
     }
-    return { ok: true, value: list4 };
+    return { ok: true, value: list5 };
   };
   const route = steps(data.route, "route", "brief");
   if (!route.ok) return route;
@@ -39815,7 +40086,7 @@ function pathsRule(stage, contract, planPath) {
   }
   if (changes.kind !== "only") return "";
   const lists = changes.layers.map((patterns) => patterns.map((one) => `\`${one}\``).join(", "));
-  const allowed = lists.length === 1 ? lists[0] : `each of these lists: ${lists.map((list4) => `(${list4})`).join(" and ")}`;
+  const allowed = lists.length === 1 ? lists[0] : `each of these lists: ${lists.map((list5) => `(${list5})`).join(" and ")}`;
   return `
 - Change only the paths that match ${allowed} (\`.gitignore\` syntax), besides the plan's progress notes: every other change is discarded.`;
 }
@@ -42448,8 +42719,14 @@ async function selectTasks(services, written) {
     candidates.push(candidate);
     runtime2.info(`${line} [${result3.state}]${candidate.pending ? ` (${candidate.pending})` : ""}`);
   }
-  const inherited = [inputs, fileSettings.value, shared2.value];
-  const cap = tasksPerRun(inherited);
+  let inherited = [inputs, fileSettings.value, shared2.value];
+  const kinds = new Kinds(services.kindSources());
+  const knowKinds = async (stages) => {
+    if (stages.length === 0) return;
+    const filled = await kinds.fill([{}, ...inherited], stages);
+    if (!filled.ok) throw new Error(filled.error);
+    inherited = filled.value.slice(1);
+  };
   const resolveOwn = (own2, run3, chosen) => {
     const resolved = resolveRun([own2, ...inherited], run3, chosen);
     if (resolved.ok) return { own: own2, resolved: resolved.value };
@@ -42520,6 +42797,9 @@ async function selectTasks(services, written) {
     const settled = resolveOwn(taskSettings(maintainerComments, description.commands));
     const team = node !== void 0 && teamOf(flow, node) !== void 0;
     const agentStage = team ? void 0 : node;
+    await knowKinds(
+      team ? [MERGE_AGENT_STAGE, ...teamOf(flow, node)?.members ?? []] : agentStage ? [agentStage] : []
+    );
     const unserved = team && node !== void 0 ? unservedAgent([settled.own, ...inherited], flow, node, record) : void 0;
     const served = agentStage ? servedCounts([settled.own, ...inherited], agentStage) : { ok: true, value: [] };
     if (!served.ok) throw new Error(served.error);
@@ -42566,6 +42846,7 @@ async function selectTasks(services, written) {
   for (const choice of chooseTasks(candidates, candidates.length)) {
     ready.push(await describe(choice));
   }
+  const cap = tasksPerRun(inherited);
   const withoutAgent = ready.filter((work) => !work.agentStage && !work.unserved).slice(0, cap);
   const unservedTeams = ready.filter((work) => work.unserved);
   const agentWork = ready.filter((work) => work.agentStage);
@@ -42888,10 +43169,10 @@ async function selectTasks(services, written) {
     runtime2.info("Nothing to do.");
     return;
   }
-  const list4 = picked.map((one) => `#${one.number} (${one.action})`).join(", ");
+  const list5 = picked.map((one) => `#${one.number} (${one.action})`).join(", ");
   const agents = picked.filter((one) => one.needsAgent).length;
   runtime2.info(
-    `Picked ${picked.length} task(s), of up to ${cap}: ${list4}; ${agents} run an agent.`
+    `Picked ${picked.length} task(s), of up to ${cap}: ${list5}; ${agents} run an agent.`
   );
   for (const one of picked) await one.start();
   const runOf = (one) => ledgerRunId(runtime2.run.id, runtime2.run.attempt, one.number);
@@ -43222,15 +43503,16 @@ async function start(services) {
   const stage = runtime2.input("stage", { required: true });
   if (!STAGE_NAME.test(stage)) throw new Error(`Input stage must be a stage's name, not ${stage}.`);
   const entry2 = parseEntry(runtime2.input("task-entry"));
-  const base = readTask(runtime2);
+  const read2 = readTask(runtime2);
   const store = services.store();
   const repository = repositoryName(runtime2.repository);
   const now = /* @__PURE__ */ new Date();
   const line = `#${number3}'s ${stage} node`;
   if (!whenHolds(runtime2.input("when"))) {
-    await skip(services, base, number3, stage);
+    await skip(services, read2, number3, stage);
     return;
   }
+  const base = await withStageKinds(services, read2, [stage]);
   let admission;
   const decision = await decideNode(
     store,
@@ -43295,6 +43577,15 @@ async function start(services) {
   mkdirSync9(dirname4(taskFile(runtime2, number3)), { recursive: true });
   writeFileSync10(taskFile(runtime2, number3), JSON.stringify(context3, null, 2));
   for (const name2 of RUN_FIELDS) runtime2.output(name2, fields[name2] ?? "");
+}
+async function withStageKinds(services, base, stages) {
+  const admission = base.admission;
+  if (!admission) return base;
+  const kinds = new Kinds(services.kindSources());
+  const filled = await kinds.fill([admission.own, ...admission.inherited], stages);
+  if (!filled.ok) throw new Error(filled.error);
+  const [own = {}, ...inherited] = filled.value;
+  return { ...base, admission: { ...admission, own, inherited } };
 }
 var RUN_FIELDS = [
   "base-sha",
@@ -43530,25 +43821,26 @@ async function teamStart(services) {
   const number3 = positiveNumber(runtime2, "task");
   const team = runtime2.input("team", { required: true });
   if (!STAGE_NAME.test(team)) throw new Error(`Input team must be a team's name, not ${team}.`);
-  const base = readTask(runtime2);
-  if (!teamOf(base.flow, team)) throw new Error(`The pipeline has no team ${team}.`);
+  const read2 = readTask(runtime2);
+  if (!teamOf(read2.flow, team)) throw new Error(`The pipeline has no team ${team}.`);
   const store = services.store();
   const repository = repositoryName(runtime2.repository);
   const now = /* @__PURE__ */ new Date();
   const line = `#${number3}'s ${team} team`;
   if (!whenHolds(runtime2.input("when"))) {
-    await skip(services, base, number3, team);
+    await skip(services, read2, number3, team);
     return;
   }
   const repo = services.platform();
   const record = findStatus(await repo.listComments(number3), repo.self())?.record;
-  const round2 = roundMembers(base.flow, team, record, runtime2.input("stages"));
+  const round2 = roundMembers(read2.flow, team, record, runtime2.input("stages"));
   for (const { stage, why } of round2.left) runtime2.info(`${line}'s ${stage} member rests: ${why}.`);
   if (round2.members.length === 0) {
     runtime2.info(`${line} has no member to work in this run.`);
-    await skip(services, base, number3, team);
+    await skip(services, read2, number3, team);
     return;
   }
+  const base = await withStageKinds(services, read2, [MERGE_AGENT_STAGE, ...round2.members]);
   const roles = [
     { stage: MERGE_AGENT_STAGE, role: "merge" },
     ...round2.members.map((stage) => ({ stage, role: "member" }))
@@ -44537,7 +44829,7 @@ function agentContext(task, agent2) {
 function teamSection(task, plan, agent2) {
   const briefs = new Map((routeOf(task.record)?.stages ?? []).map((one) => [one.stage, one.brief]));
   const members = plan.agents.filter((one) => one.role === "member");
-  const list4 = members.map(
+  const list5 = members.map(
     (one) => `- the ${one.stage} member${one.stage === agent2.stage ? " (you)" : ""}${briefs.has(one.stage) ? `, briefed by the router: ${oneLine(truncate(briefs.get(one.stage) ?? "", 300))}` : ""}`
   ).join("\n");
   const own = agent2.role === "merge" ? "You integrate the members' work: Codeman merges each member's commit as the member ends, and tells you of each conflict." : `You do the ${agent2.stage} stage's work, and the other members theirs, at the same time, each in its own working copy. When your session ends, Codeman commits what you changed as one commit, with your output's \`commitMessage\`, and merges it into the integration branch. Do not do another member's work; tell them, through the chat, what they should know of yours.`;
@@ -44545,7 +44837,7 @@ function teamSection(task, plan, agent2) {
 
 You are ${agent2.role === "merge" ? "the merge agent" : `the ${agent2.stage} member`} of the ${plan.team} team. Its members:
 
-${list4}
+${list5}
 
 ${own}
 
@@ -46731,6 +47023,7 @@ function gitHubServices(runtime2, shared2) {
     }),
     inference,
     accounts: () => providerAccounts(runtime2),
+    kindSources,
     store: theStore,
     ledger: (job, pool2) => new Ledger(theStore(), { runtime: runtime2, job, pool: pool2 }),
     withRuntime: (other) => gitHubServices(other, { store: theStore })

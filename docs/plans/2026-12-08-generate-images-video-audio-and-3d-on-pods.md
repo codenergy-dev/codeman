@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-08T23:01:28-03:00
+updated_at: 2026-12-08T23:12:48-03:00
 commit: ef8a9e6
 ---
 
@@ -295,12 +295,19 @@ The steps run through to the end without stopping between them, as the maintaine
    - A profile of a group takes the provider of the group's first profile, and on a pod those five settings, when it does not set them, as decision 4's example needs (`painter` sets no provider).
    - The agent is the first `text` profile whose conditions hold; each kind's tool is the first generator profile of that kind whose conditions hold. A generator on a pod serves whatever agent the stage has; one on OpenRouter only the agents of its group (decision 12). A generator's counts do not raise the run's cap.
    - On a pod, a group's first profile is the primary engine, so it must be a `text` profile when the group has one.
-   - Until kinds are inferred (step 4) and filled in where the settings are resolved, a profile without `kind` serves the agent, as every profile does today.
+   - Kinds are filled in before a stage is resolved (step 4), so a generator without `kind` never serves the agent.
 
    Done when unit tests cover each error, per provider, and a group's resolution on a pod and on OpenRouter.
 4. **Kinds** (decision 3): the inference with its class table on pods, and from OpenRouter's model record on `openrouter`. Done when unit tests cover each inference path, a model with two kinds, an `audio`-only model by decision 13, and an unknown model. **Done** (this commit): `src/inference/kinds.ts`.
-   - Before a pod exists, Ollama's capabilities are read from its registry as `/api/show` would list them: the config blob's `capabilities`, then the GGUF header's ([server/images.go](../web/ollama/server-images-go-at-v0-40-10.md#capabilities)). OpenRouter's record is read without a key.
-   - `inferKinds` is not called by `select` or `open-key` yet: wiring it costs up to three public requests per profile's model in each `select`. Which step wires it, and whether kinds are cached, goes to the maintainer.
+   - Before a pod exists, Ollama's capabilities are read from its registry as `/api/show` would list them: the config blob's `capabilities`, then the GGUF header's ([server/images.go](../web/ollama/server-images-go-at-v0-40-10.md#capabilities)).
+   - **Wired** (decided for the maintainer on 2026-12-08, no new storage nor interface): `select`, a node's `start` and a team's `start` fill in, before they resolve a stage, the kinds of the profiles that may serve it (`Kinds`). **Done** (this commit).
+     - Read: each profile without `kind` whose `stages` names the stage, count conditions aside since a batch or a team may take any count; on a pod, its group's other profiles too, which the same pod serves. In the list's order, each model once per job, 10 seconds per request. The kinds then travel in the node's context, with the layers.
+     - No early stop once the agent is found: [fallback](../settings/profiles.md#fallback) makes every profile that may serve the stage a candidate for the agent's seat.
+     - A lookup that fails stops the job with an error that names the profile and asks for `kind`.
+     - The suggested shortcut, an ungrouped profile without `kind` that comes first for a stage without generators serving the agent unread, is unsound: whether the stage has generators is what the read tells, and that profile may be one. It is read. No request remains for the top level, a declared `kind`, Serverless, or a stage no profile serves.
+     - OpenRouter's record needs no key: [its page](../web/openrouter/get-a-model-by-its-slug.md) names no `security` and no `401`, unlike the keyed [image job](../web/openrouter/create-an-image-generation-job.md), and the [Models API](../web/openrouter/models-api.md) calls the catalogs public. `select` gains no key.
+     - The run's cap (`tasksPerRun`) is computed once the run's stages are read; a profile not read counts as a language model there and in the team-size warnings, which only warn.
+     - The e2e fakes gain what the e2e build now reads, ahead of step 14: OpenRouter's record of a language model, and the Hub's `config.json`. Without a fake of Ollama's registry, Ollama models are language models in the e2e build.
 5. **The group's pod** (decision 5): the manifest of services, one settings hash for the group, and the swap rule's capacity of one task. Done when registry and pod tests cover a group, its hash and a swapping pod.
 6. **The generators' resolution** in `open-key`:
    - Python, the wheel lock of each family and the weights, by URL and SHA-256;

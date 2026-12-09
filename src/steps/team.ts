@@ -16,7 +16,15 @@ import { ledgerRunId, repositoryName } from "../store/layout.ts";
 import { findStatus, type TaskContext } from "../tasks.ts";
 import { positiveNumber, readTask, taskFile } from "./common.ts";
 import { closeKey, formatPodTime, openKey, release, releaseKeptPod } from "./keys.ts";
-import { type Entry, nodeContext, RUN_FIELDS, runFields, skip, stopLeg } from "./start.ts";
+import {
+  type Entry,
+  nodeContext,
+  RUN_FIELDS,
+  runFields,
+  skip,
+  stopLeg,
+  withStageKinds,
+} from "./start.ts";
 
 /**
  * A team node's jobs (docs/tasks/teams.md), besides its agent and apply jobs: `team-start`
@@ -76,27 +84,29 @@ export async function teamStart(services: Services): Promise<void> {
   const number = positiveNumber(runtime, "task");
   const team = runtime.input("team", { required: true });
   if (!STAGE_NAME.test(team)) throw new Error(`Input team must be a team's name, not ${team}.`);
-  const base = readTask(runtime);
-  if (!teamOf(base.flow, team)) throw new Error(`The pipeline has no team ${team}.`);
+  const read = readTask(runtime);
+  if (!teamOf(read.flow, team)) throw new Error(`The pipeline has no team ${team}.`);
   const store = services.store();
   const repository = repositoryName(runtime.repository);
   const now = new Date();
   const line = `#${number}'s ${team} team`;
 
   if (!whenHolds(runtime.input("when"))) {
-    await skip(services, base, number, team);
+    await skip(services, read, number, team);
     return;
   }
   // The record as the nodes before it left it: which members work in this round.
   const repo = services.platform();
   const record = findStatus(await repo.listComments(number), repo.self())?.record;
-  const round = roundMembers(base.flow, team, record, runtime.input("stages"));
+  const round = roundMembers(read.flow, team, record, runtime.input("stages"));
   for (const { stage, why } of round.left) runtime.info(`${line}'s ${stage} member rests: ${why}.`);
   if (round.members.length === 0) {
     runtime.info(`${line} has no member to work in this run.`);
-    await skip(services, base, number, team);
+    await skip(services, read, number, team);
     return;
   }
+  // Before the transaction: which profiles serve its agents depends on their models' kinds.
+  const base = await withStageKinds(services, read, [MERGE_AGENT_STAGE, ...round.members]);
 
   const roles = [
     { stage: MERGE_AGENT_STAGE as Stage, role: "merge" as const },

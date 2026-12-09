@@ -64,9 +64,15 @@ export function registryName(
  */
 export class OllamaRegistry implements OllamaModels, OllamaCapabilities {
   readonly #fetch: typeof fetch;
+  readonly #timeoutMs: number | undefined;
 
-  constructor(fetchFn: typeof fetch = fetch) {
+  /**
+   * `timeoutMs` bounds each request: by default 30 seconds, and 60 for the head of a model's
+   * blob.
+   */
+  constructor(fetchFn: typeof fetch = fetch, options: { timeoutMs?: number } = {}) {
     this.#fetch = fetchFn;
+    this.#timeoutMs = options.timeoutMs;
   }
 
   async model(name: string): Promise<OllamaModelFacts | { unknown: string }> {
@@ -98,7 +104,7 @@ export class OllamaRegistry implements OllamaModels, OllamaCapabilities {
         return { unknown: "Its manifest has no config blob with a digest." };
       }
       const response = await this.#fetch(`${base}/blobs/${digest}`, {
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(this.#timeoutMs ?? 30_000),
       });
       if (!response.ok) {
         return { unknown: `Ollama's registry answered ${response.status} for its config blob.` };
@@ -137,7 +143,7 @@ export class OllamaRegistry implements OllamaModels, OllamaCapabilities {
     try {
       const response = await this.#fetch(`${base}/manifests/${encodeURIComponent(parsed.tag)}`, {
         headers: { Accept: MANIFEST },
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(this.#timeoutMs ?? 30_000),
       });
       if (!response.ok) return { unknown: `Ollama's registry answered ${response.status}.` };
       const manifest = (await response.json()) as Partial<Manifest> & { mediaType?: unknown };
@@ -163,7 +169,7 @@ export class OllamaRegistry implements OllamaModels, OllamaCapabilities {
     }
     const head = await this.#fetch(`${base}/blobs/${model.digest}`, {
       headers: { Range: `bytes=0-${HEADER_BYTES - 1}` },
-      signal: AbortSignal.timeout(60_000),
+      signal: AbortSignal.timeout(this.#timeoutMs ?? 60_000),
     });
     if (head.status !== 206 && head.status !== 200) {
       return { unknown: `Ollama's registry answered ${head.status} for its model layer.` };

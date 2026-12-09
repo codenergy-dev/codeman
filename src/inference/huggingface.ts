@@ -64,9 +64,12 @@ interface ModelInfo {
  */
 export class HuggingFace implements ModelHub, KindHub {
   readonly #fetch: typeof fetch;
+  readonly #timeoutMs: number;
 
-  constructor(fetchFn: typeof fetch = fetch) {
+  /** `timeoutMs` bounds each request: 30 seconds by default. */
+  constructor(fetchFn: typeof fetch = fetch, options: { timeoutMs?: number } = {}) {
     this.#fetch = fetchFn;
+    this.#timeoutMs = options.timeoutMs ?? 30_000;
   }
 
   async model(id: string): Promise<HubModel> {
@@ -89,7 +92,7 @@ export class HuggingFace implements ModelHub, KindHub {
     try {
       response = await this.#fetch(`${HUB}/api/models/${path}?blobs=true`, {
         headers: { Accept: "application/json" },
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(this.#timeoutMs),
       });
     } catch (error) {
       throw new Error(
@@ -126,7 +129,7 @@ export class HuggingFace implements ModelHub, KindHub {
     let response: Response;
     try {
       response = await this.#fetch(`${HUB}/${path}/resolve/main/config.json`, {
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(this.#timeoutMs),
       });
     } catch (error) {
       throw new Error(

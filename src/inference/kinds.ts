@@ -2,6 +2,7 @@ import type { Parsed } from "../output.ts";
 import {
   KINDS,
   type Kind,
+  type Profile,
   profileSettings,
   type Settings,
   type SettingsLayer,
@@ -133,31 +134,87 @@ export async function inferKind(
 }
 
 /**
+ * How long each request that reads a model's kind may take. A source that does not answer in
+ * time says nothing, and the profile then needs its `kind`: a run never guesses one.
+ */
+export const KIND_TIMEOUT_MS = 10_000;
+
+/**
+ * A job's reader of its profiles' kinds (decision 3 of the plan for generators): it reads only the
+ * profiles a resolution needs, in the list's order, and each model at most once, whichever
+ * profiles and stages name it.
+ */
+export class Kinds {
+  readonly #sources: KindSources;
+  readonly #read = new Map<string, Promise<Inference>>();
+
+  constructor(sources: KindSources) {
+    this.#sources = sources;
+  }
+
+  /**
+   * `layers`, as `resolveRun` takes them, with the kind filled in of each profile that declares
+   * none and may serve one of `stages`: its `stages` condition, when it has one, names one of
+   * them. Its count conditions are not read, since a batch or a team may take any count. On a
+   * pod, the other profiles of its group are read too, since one pod serves them all. Every
+   * profile when `stages` is undefined. An error names the profile whose kind cannot be inferred.
+   *
+   * A profile it leaves without a kind does not serve these stages, so `resolveRun` never puts it
+   * in their agent's seat.
+   */
+  async fill(
+    layers: readonly SettingsLayer[],
+    stages?: readonly string[],
+  ): Promise<Parsed<SettingsLayer[]>> {
+    const profiles = profileSettings(layers);
+    if (!profiles.ok) return profiles;
+    const serves = ({ conditions }: Profile) =>
+      stages === undefined ||
+      conditions.stages === undefined ||
+      conditions.stages.some((stage) => stages.includes(stage));
+    const podGroups = new Set(
+      profiles.value.flatMap(({ profile, settings }) =>
+        serves(profile) && profile.group !== undefined && isPodProvider(settings.provider)
+          ? [profile.group]
+          : [],
+      ),
+    );
+    const kinds = new Map<string, Kind>();
+    for (const { profile, settings } of profiles.value) {
+      if (profile.kind !== undefined) continue;
+      if (!serves(profile) && !(profile.group !== undefined && podGroups.has(profile.group))) {
+        continue;
+      }
+      const inferred = await this.#infer(settings);
+      if (!inferred.ok)
+        return { ok: false, error: `Profile \`${profile.name}\`: ${inferred.error}` };
+      kinds.set(profile.name, inferred.kind);
+    }
+    if (kinds.size === 0) return { ok: true, value: [...layers] };
+    const filled = withKinds(layers, kinds);
+    // The kinds bring their own checks, such as an OpenRouter generator outside its agent's group.
+    const checked = profileSettings(filled);
+    return checked.ok ? { ok: true, value: filled } : checked;
+  }
+
+  #infer(settings: Settings): Promise<Inference> {
+    const key = JSON.stringify([settings.provider, settings.engine ?? null, settings.model]);
+    const inference = this.#read.get(key) ?? inferKind(settings, this.#sources);
+    this.#read.set(key, inference);
+    return inference;
+  }
+}
+
+/**
  * The layers with the kind of every profile that declares none, inferred from its model; an
  * error, naming the profile, when one cannot be. A model is read once, whichever profiles name
  * it. The kinds then decide which profiles serve the agent and which its tools (`resolveRun`).
  */
-export async function inferKinds(
+export function inferKinds(
   layers: readonly SettingsLayer[],
   sources: KindSources,
 ): Promise<Parsed<SettingsLayer[]>> {
-  const profiles = profileSettings(layers);
-  if (!profiles.ok) return profiles;
-  const read = new Map<string, Promise<Inference>>();
-  const kinds = new Map<string, Kind>();
-  for (const { profile, settings } of profiles.value) {
-    if (profile.kind !== undefined) continue;
-    const key = JSON.stringify([settings.provider, settings.engine ?? null, settings.model]);
-    const inference = read.get(key) ?? inferKind(settings, sources);
-    read.set(key, inference);
-    const inferred = await inference;
-    if (!inferred.ok) return { ok: false, error: `Profile \`${profile.name}\`: ${inferred.error}` };
-    kinds.set(profile.name, inferred.kind);
-  }
-  const filled = withKinds(layers, kinds);
-  // The kinds bring their own checks, such as an OpenRouter generator outside its agent's group.
-  const checked = profileSettings(filled);
-  return checked.ok ? { ok: true, value: filled } : checked;
+  return new Kinds(sources).fill(layers);
 }
 
 /** Why OpenRouter's record gives no kind of a model that makes only audio (decision 13). */

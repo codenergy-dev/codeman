@@ -6,6 +6,7 @@ import { BOARD_TTL_MS, boardEntry, type Started } from "../board.ts";
 import { reservationMs } from "../budget.ts";
 import { decideNode, endClaim, skipNode } from "../claims.ts";
 import { inferenceChoice } from "../inference/index.ts";
+import { Kinds } from "../inference/kinds.ts";
 import { sourceText } from "../instructions.ts";
 import { type Flow, leg as legFrom, whenHolds } from "../pipeline.ts";
 import type { TaskRecord } from "../record.ts";
@@ -39,16 +40,18 @@ export async function start(services: Services): Promise<void> {
   const stage = runtime.input("stage", { required: true });
   if (!STAGE_NAME.test(stage)) throw new Error(`Input stage must be a stage's name, not ${stage}.`);
   const entry = parseEntry(runtime.input("task-entry"));
-  const base = readTask(runtime);
+  const read = readTask(runtime);
   const store = services.store();
   const repository = repositoryName(runtime.repository);
   const now = new Date();
   const line = `#${number}'s ${stage} node`;
 
   if (!whenHolds(runtime.input("when"))) {
-    await skip(services, base, number, stage);
+    await skip(services, read, number, stage);
     return;
   }
+  // Before the transaction: which profiles serve the node depends on their models' kinds.
+  const base = await withStageKinds(services, read, [stage]);
 
   let admission: (NodeAdmission & { offers: Offer[] }) | undefined;
   const decision = await decideNode(
@@ -117,6 +120,25 @@ export async function start(services: Services): Promise<void> {
   mkdirSync(dirname(taskFile(runtime, number)), { recursive: true });
   writeFileSync(taskFile(runtime, number), JSON.stringify(context, null, 2));
   for (const name of RUN_FIELDS) runtime.output(name, fields[name] ?? "");
+}
+
+/**
+ * `base`, with the kinds filled in of the profiles that may serve `stages` (`Kinds`), which its
+ * admission and its settings depend on; its node's other jobs then read them from its context.
+ * Throws, naming the profile, when a kind cannot be inferred.
+ */
+export async function withStageKinds(
+  services: Services,
+  base: TaskContext,
+  stages: readonly Stage[],
+): Promise<TaskContext> {
+  const admission = base.admission;
+  if (!admission) return base;
+  const kinds = new Kinds(services.kindSources());
+  const filled = await kinds.fill([admission.own, ...admission.inherited], stages);
+  if (!filled.ok) throw new Error(filled.error);
+  const [own = {}, ...inherited] = filled.value;
+  return { ...base, admission: { ...admission, own, inherited } };
 }
 
 /** The task's fields that a node's jobs read from its `start`, as `select` outputs them. */

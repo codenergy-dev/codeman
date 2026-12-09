@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { COMMIT_PLACEHOLDER } from "../action.ts";
 import type { ProviderAccounts } from "../inference/budget.ts";
+import type { KindSources } from "../inference/kinds.ts";
 import type { InferenceProvider } from "../inference/provider.ts";
 import { Ledger } from "../ledger.ts";
 import type { Conventions } from "../platform/conventions.ts";
@@ -37,7 +38,7 @@ import type { Services } from "../services.ts";
 import { OPT_IN_LABEL, STATES, type State, stateLabel } from "../state.ts";
 import { MemoryStore } from "../store/memory.ts";
 import type { Store } from "../store/store.ts";
-import { FakeAccounts, FakeInference } from "./fake-inference.ts";
+import { FakeAccounts, FakeInference, FakeKindSources } from "./fake-inference.ts";
 import { FakeRuntime } from "./fake-runtime.ts";
 
 /**
@@ -666,6 +667,7 @@ export function fakeServices(
   accounts: ProviderAccounts = new FakeAccounts(),
   store: Store = new MemoryStore(),
   attachments: Attachments = new FakeAttachments(),
+  kindSources: KindSources = new FakeKindSources(),
 ): Services {
   return {
     runtime,
@@ -677,11 +679,12 @@ export function fakeServices(
     attachments: () => attachments,
     inference: () => inference,
     accounts: () => accounts,
+    kindSources: () => kindSources,
     store: () => store,
     // No waits between attempts: a store that fails, fails at once.
     ledger: (job, pool) =>
       new Ledger(store, { runtime, job, pool }, { wait: async () => undefined }),
     withRuntime: (other) =>
-      fakeServices(platform, other, ci, inference, accounts, store, attachments),
+      fakeServices(platform, other, ci, inference, accounts, store, attachments, kindSources),
   };
 }

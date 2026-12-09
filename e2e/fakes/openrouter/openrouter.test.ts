@@ -297,3 +297,12 @@ test("the control API sets the account's credits until a reset, and spent credit
   const after = await call("/api/v1/credits", { token: MANAGEMENT });
   assert.equal(after.body.data.total_credits, 100);
 });
+
+test("a model's record is public, and every model is a language model", async () => {
+  const { status, body } = await call("/api/v1/model/deepseek/deepseek-v4.1-flash");
+  assert.equal(status, 200);
+  assert.deepEqual(
+    [body.data.architecture.output_modalities, body.data.endpoints],
+    [["text"], ["/api/v1/chat/completions"]],
+  );
+});

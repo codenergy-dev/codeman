@@ -222,7 +222,7 @@ On a pod, these counts also set the engine's [parallel requests](../glossary.md#
 ## Groups
 
 > [!NOTE]
-> Generators are being built by the [plan to generate images, video, audio and 3D](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md). The settings below are read and checked, but runs do not infer kinds yet: a profile without `kind` serves the agent, and no run serves a generator.
+> Generators are being built by the [plan to generate images, video, audio and 3D](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md). The settings below are read and checked, and runs infer kinds, but no run serves a generator yet.
 
 A profile's role comes from its model's kind:
 
@@ -239,6 +239,10 @@ A profile's role comes from its model's kind:
   - on `runpod-serverless`, always `text`.
 
   OpenRouter models that make audio only through chat completions are refused: music runs on pods.
+
+- **When kinds are read:** each job that resolves a stage's profiles (`select`, a node's `start`, a team's) reads the kinds of the profiles that may serve that stage, in the list's order, and on a pod the other profiles of their group. Each model is read once per job, from public sources without a key, each request within 10 seconds.
+  - **No request** for a profile with `kind`, a profile on `runpod-serverless`, or the top-level settings, which always serve the agent.
+  - **A lookup that fails** stops the run with an error that names the profile and asks for its `kind`. Codeman never guesses: a profile whose kind is not known never takes the agent's seat. Set `kind` on a profile whose source is slow or unreachable.
 
 `group: <name>` puts profiles on one [instance](../glossary.md#instance):
 

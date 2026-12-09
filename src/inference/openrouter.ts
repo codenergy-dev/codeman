@@ -246,9 +246,12 @@ export interface OpenRouterModels {
  */
 export class OpenRouterCatalog implements OpenRouterModels {
   readonly #fetch: Fetch;
+  readonly #timeoutMs: number;
 
-  constructor(fetchFn: Fetch = fetch) {
+  /** `timeoutMs` bounds each request: 30 seconds by default. */
+  constructor(fetchFn: Fetch = fetch, options: { timeoutMs?: number } = {}) {
     this.#fetch = fetchFn;
+    this.#timeoutMs = options.timeoutMs ?? 30_000;
   }
 
   async model(id: string): Promise<ModelRecord> {
@@ -258,7 +261,7 @@ export class OpenRouterCatalog implements OpenRouterModels {
     try {
       response = await this.#fetch(`${API}/model/${path}`, {
         headers: { Accept: "application/json" },
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(this.#timeoutMs),
       });
     } catch (error) {
       throw new Error(

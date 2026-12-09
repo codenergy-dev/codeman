@@ -1,6 +1,6 @@
 import { actionCommit, templateVersionProblem } from "./action.ts";
 import { E2E } from "./e2e.ts";
-import { inferenceProvider, providerAccounts } from "./inference/index.ts";
+import { inferenceProvider, kindSources, providerAccounts } from "./inference/index.ts";
 import type { InferenceProvider } from "./inference/provider.ts";
 import { Ledger } from "./ledger.ts";
 import { GitHubAttachments, renderedHtml } from "./platform/github/attachments.ts";
@@ -80,6 +80,7 @@ export function gitHubServices(runtime: Runtime, shared?: { store: () => Store }
       }),
     inference,
     accounts: () => providerAccounts(runtime),
+    kindSources,
     store: theStore,
     ledger: (job, pool) => new Ledger(theStore(), { runtime, job, pool }),
     withRuntime: (other) => gitHubServices(other, { store: theStore }),
