@@ -15,6 +15,7 @@ import {
   parseManifest,
 } from "../inference/generator-manifest.ts";
 import type { GeneratorKind } from "../kinds.ts";
+import type { FamilyCommand } from "./family.ts";
 import { generatorServerFiles } from "./server-code.ts";
 
 // The pod's third stage (step 7 of the plan to generate images, video, audio and 3D on pods):
@@ -512,6 +513,47 @@ export function nvidiaSmiOutput(): Promise<string> {
       ),
     );
   return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi"));
+}
+
+/**
+ * How the supervisor starts a family's generator server (docs/inference/generator-server.md):
+ * the family's Python, isolated, on a Unix socket in `sockets`, offline, with the code checked
+ * against the manifest, on the device of the pod's variant, in a bare environment.
+ */
+export function familyCommand(
+  prepared: PreparedGenerators,
+  family: string,
+  places: { home: string; sockets: string; outputs: string },
+): FamilyCommand {
+  const python = prepared.python[family];
+  if (!python) throw new Error(`The pod has no ${family} generators.`);
+  const socket = join(places.sockets, `${family}.sock`);
+  return {
+    command: python,
+    args: [
+      "-I",
+      prepared.server,
+      "--family",
+      family,
+      "--models",
+      prepared.models,
+      ...prepared.served
+        .filter((one) => one.family === family)
+        .flatMap((one) => ["--serve", `${one.kind}:${one.model}`]),
+      "--listen",
+      `unix:${socket}`,
+      "--code",
+      prepared.code,
+      "--manifest",
+      prepared.manifest,
+      "--device",
+      prepared.variant === "cu132" ? "cuda" : "cpu",
+      "--outputs",
+      places.outputs,
+    ],
+    env: bareEnvironment(places.home),
+    socket,
+  };
 }
 
 function gb(bytes: number): string {

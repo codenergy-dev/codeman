@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-09T11:30:00-03:00
+updated_at: 2026-12-09T11:40:00-03:00
 commit: ef8a9e6
 ---
 
@@ -330,14 +330,14 @@ The steps run through to the end without stopping between them, as the maintaine
    - Hosted as the gateway is: raw.githubusercontent.com at Codeman's commit, the SHA-256 from the action's checkout. No new storage or service. `CODEMAN_GENERATORS` carries the manifest's URL and SHA-256 and the served models; the manifest's SHA-256 is part of the pod settings, and the pod's `resolution` records it.
    - `open-key` reads each wheel's upload time and SHA-256 from PyPI's JSON API or PyTorch's index (`data-upload-time`), for both variants: the pod picks `cu132` or `cpu` (step 7). A SHA-256 its index does not serve, an index that does not answer, or another host blocks before OSV.dev. torch's builds go to OSV.dev as their release.
    - A family's helper model comes with it (BiRefNet with TripoSR). The weights and TripoSR's code are pinned by revision and SHA-256, not dated. `GENERATOR_EXCEPTIONS` is empty.
-7. **The pod's third stage:** the gateway downloads and checks Python, the wheels and the weights in the background, and serves the primary meanwhile. Done when gateway tests refuse a tampered file, and the pod still serves its primary. **Done** (this commit): [the third stage](../inference/pods.md#the-third-stage), `src/gateway/generators.ts`. Step 9 starts it in the gateway, with the supervisor that reports its state.
+7. **The pod's third stage:** the gateway downloads and checks Python, the wheels and the weights in the background, and serves the primary meanwhile. Done when gateway tests refuse a tampered file, and the pod still serves its primary. **Done** (this commit): [the third stage](../inference/pods.md#the-third-stage), `src/gateway/generators.ts`; the gateway starts it with step 9's supervisor, which reports its state.
    - **The variant** comes from `nvidia-smi`: `cu132` when the driver supports CUDA 13.0 or newer, `cpu` when the pod has none. An older driver fails the generators, rather than run them on the CPU unseen.
    - **Every file by its SHA-256:** the manifest against `CODEMAN_GENERATORS`, each lock against the manifest, then Python, the variant's wheels, the models' files and the families' code, hashed as they are written. A file that differs is refused at once, never tried again, and deleted; nothing downloaded runs before its check. pip installs each family offline: `--no-index --no-deps --require-hashes --only-binary=:all:`.
    - **The server's code travels inside the gateway's bundle** (`scripts/build.ts`), which the bootstrap checks: no other download, and no other digest in the manifest or the pod's environment.
    - **A bare environment** for Python, pip and the servers: `PATH`, `HOME`, the libraries' path and NVIDIA's variables, never the pod's own, such as Runpod's key.
    - **What `open-key` adds** (no new storage): `CODEMAN_GENERATORS_SWAP`, its answer to decision 6 for the gateway; and the pod's disk, which grows by the models' files and 16 GB per family for its wheels (`FAMILY_DISK_GB`, an estimate until step 13 measures them).
    - The manifest's types and parsers moved to `src/inference/generator-manifest.ts`, and the kinds to `src/kinds.ts`, so that the gateway, which imports only Node's modules, imports neither the settings nor the release policy.
-   - **Spot test** (Docker, `linux/amd64`, `node:24`, 4 CPUs, with real downloads for the tiny FLUX.2 klein): 85 files checked in 16 s, Python and the `diffusers` `cpu` lock installed offline in 62 s, 78 s in all.
+   - **Spot test** (Docker, `linux/amd64`, `node:24`, 4 CPUs, with real downloads for the tiny FLUX.2 klein): 85 files checked in 16 s, Python and the `diffusers` `cpu` lock installed offline in 62 s, 78 s in all, while the primary answered.
 8. **The generator server,** in Python, with an adapter per family: diffusers (image, edit, video, music) with VoxCPM2 (speech) in its environment, and TripoSR with [its patches](../development/dependencies.md#triposrs-patches). Jobs are submitted and polled, and outputs are encoded in the formats of decision 9, video and compressed audio with imageio-ffmpeg's FFmpeg as a separate process (decision 17). Its first test, decision 18's with Qwen3-TTS, failed on 2026-12-08; VoxCPM2 replaced it (decision 18, revised). Done when it generates on CPU with the tiny checkpoints, a tiny random VoxCPM2 and TripoSR in Docker, and its tests pass. **Done** (this commit): [the generator server](../inference/generator-server.md), its interface for steps 7 and 9, and [its tests](../development/generator-server.md).
    - **One environment for diffusers and VoxCPM2** (decision 18, revised): `voxcpm`'s list resolved to the same versions as diffusers' where they meet, so the `diffusers` lock holds both (`94da920`), and one process serves image, video, music and speech.
    - **The process:** one per family, started by the gateway with the family's Python; it listens on a Unix socket or the loopback address only, and has no authentication of its own, since the gateway authorizes each job with the run token. Jobs run one at a time, are polled, fetched by ID and deleted; decision 8's caps hold on the server too. Models load at their first job, or with `--preload`; `POST /unload` or stopping the process frees them, for decision 6's swap.
@@ -351,8 +351,16 @@ The steps run through to the end without stopping between them, as the maintaine
    - loading on demand, and coexisting or swapping by decision 6;
    - each job a request in the cost split.
 
-   Done when gateway tests cover a job, a swap, a refused token and the split.
-
+   Done when gateway tests cover a job, a swap, a refused token and the split. **Done** (this commit): [the supervisor](../inference/pods.md#the-supervisor), `src/gateway/supervisor.ts`, and its [routes](../inference/self-hosted.md#generator-routes).
+   - **Routes** under `/generators`, authorized as a run's completions: the state and models, a job's submission, its state, its output, and its deletion. Answers come at once; a job is polled.
+   - **Checked before queued:** the generator server gained `POST /validate`, which checks a job as `POST /jobs` would, so a bad parameter never waits for, nor costs, a swap.
+   - **The gateway keeps the outputs:** it copies a succeeded job's output, checks its size and SHA-256, and deletes it from the server. So a swap may stop a server, the surest way to free its GPU memory, without losing an output.
+   - **Swapping:** the gateway's queue holds completions; once none is at the engine, the primary unloads, the jobs run one at a time, oldest first, each family's server stopping before another's job and every server that ran a job stopping after the last, then the primary loads again. Ollama unloads with `keep_alive: 0`. **vLLM stops and restarts** with the context it fitted, without a new fit: the plan sets no interim mode before step 13, and stopping needs neither vLLM's development endpoints nor a change to how vLLM starts.
+   - **Coexisting:** each family's queue runs beside the primary; servers stay up.
+   - Jobs wait for the primary's first start, whose fit a generator would distort.
+   - **The split:** a job is a request of its run, processed from when it takes its place, its swap included, to its end; loading the primary again is idle time.
+   - **Caps:** 24 MiB a request, 64 MiB an output, 4 jobs queued or running per run, 16 waiting per pod, 16 finished jobs per run kept for an hour, and a job's `timeout` plus 20 minutes. A family whose server stops 3 times in 30 minutes serves no more jobs.
+   - **Spot test** (as step 7's): a 64 × 64 image through the routes on the real server, in a run whose services swap: succeeded in 7.4 s, model load included, its WebP checked by SHA-256. It found a race, fixed here: a swap stopped a server that had just started to check a job.
 10. **The tool:** the MCP server and its bridge, `HarnessOptions` with several MCP servers, the pod client, and files written as the agent under the stage's `changes`. Done when tests cover each tool, a path outside `changes`, a team agent with both servers, and a run token that never reaches the jail.
 11. **The tool's OpenRouter client** (decisions 8 and 14): image and speech jobs, videos, the catalog checks, polling with its caps, downloads, the origin check, the formats, and the errors. Done when unit tests, on the shapes of `docs/web/openrouter/`, cover each kind, a failed and an expired job, a `5xx` at submit that is not resubmitted, a spent key (`402` and `403`), a URL off OpenRouter's origin, and that no signed URL reaches the agent.
 12. **The stages:**

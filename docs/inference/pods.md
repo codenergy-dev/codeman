@@ -40,7 +40,7 @@ A profile of a [group](../settings/profiles.md#groups) on a pod gets the group's
   | A generator's peak alone exceeds the GPU's memory | No pod: `open-key` refuses the run | — |
 
 - **What it downloads**, resolved by `open-key` before any pod: Codeman's [generators manifest](../development/dependencies.md#re-lock-the-generators), `generators/manifest.json`, names Python, each family's wheel locks for `cpu` and `cu132`, and each model's files at a pinned revision, all by URL and SHA-256. The [release policy](../security/release-policy.md#a-groups-generators) checks the families' whole tree. The pod gets the manifest's URL at Codeman's commit and its SHA-256, and the models it serves, in `CODEMAN_GENERATORS`, within Salad's 1,000 characters per variable; the gateway downloads and checks the rest in its [third stage](#the-third-stage). The manifest's SHA-256 is part of the pod settings.
-- **What serves them:** Codeman's [generator server](generator-server.md), one process per family, which the gateway starts and alone reaches.
+- **What serves them:** Codeman's [generator server](generator-server.md), one process per family, which the gateway's [supervisor](#the-supervisor) starts and alone reaches.
 
 > [!NOTE]
 > The generators' peaks are measured by the live checks of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) (step 13). Until then, every group's pod swaps.
@@ -69,6 +69,7 @@ The gateway splits each second of the pod by what used it ([plan to count a pod'
 | Nobody uses or keeps the pod | No task | [Untracked time](../glossary.md#untracked-time) |
 
 - **A request is processed** from when the gateway forwards it to the engine to its end. Its time in [the gateway's queue](self-hosted.md#the-queue) before that, its [waiting time](../glossary.md#waiting-time), costs nothing.
+- **A generator's job is a request** of its run, processed from when it takes its place to its end ([generators on the pod](#generators-on-the-pod)).
 - **A request counts while its run is open.** One that still streams after its run ended or stopped costs nothing more.
 - **A team's agents** each have a run: each pays its own requests, and they share their task's part of an idle second.
 - **The parts add up.** Each second some run or keeper covers is split whole, so the runs' and keepers' parts add up to the pod's price over that time.
@@ -309,7 +310,7 @@ In the pod, the gateway starts the engine with the pod's settings, finds the lar
 
 ### Generators on the pod
 
-A [group's pod](#a-groups-pod) serves its generators beside its model, through its gateway ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), steps 7 and 9).
+A [group's pod](#a-groups-pod) serves its generators beside its model, through its gateway ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), steps 7 and 9). The agent's tool reaches them through the gateway's [generator routes](self-hosted.md#generator-routes).
 
 #### The third stage
 
@@ -324,14 +325,66 @@ After the bootstrap's two stages, the gateway prepares the generators ([`generat
 
 | Outcome | Then |
 | --- | --- |
-| Done | The gateway's supervisor serves jobs (step 9 of the plan) |
+| Done | The [supervisor](#the-supervisor) serves jobs |
 | A file whose SHA-256 differs | Refused at once and deleted, before anything downloaded runs; the generators fail |
 | A disk too small, a download that fails 3 times, or an install that fails | The generators fail |
 
 > [!IMPORTANT]
-> A failure fails the generators alone: the gateway goes on serving the primary.
+> A failure fails the generators alone. The gateway goes on serving the primary, reports the reason in `/admin/status` (`generators.failure`), and answers new jobs with `503` `generators_failed`.
 
 Python, pip and the generator servers run in a bare environment: `PATH`, `HOME`, the libraries' path and NVIDIA's variables. They never get the pod's own variables, such as Runpod's key.
+
+#### The supervisor
+
+The gateway's supervisor ([`supervisor.ts`](../../src/gateway/supervisor.ts)) runs the generators' jobs:
+
+- **On demand:** a family's [generator server](generator-server.md) starts when it first gets a job, on a Unix socket that only the gateway's user can open. It loads each model at its first job.
+- **Checked, then queued:** the family's server checks each job's parameters (`POST /validate`) before the job joins the queue, so a bad parameter never costs a swap.
+- **A queue per family,** first come, first served. A family runs one job at a time. Jobs wait for the primary's first start, whose [fit](../glossary.md#fit) a generator would distort.
+- **Outputs:** once a job succeeds, the gateway copies its output, checks its size and SHA-256 against the server's, deletes it from the server, and streams the copy to the caller.
+- **Cancellation:** deleting a job, or the end or stop of its run, cancels it on its server and deletes its output.
+- **A crash** fails the running job, with the server's last lines. The next job starts the server again. A family whose server stops 3 times in 30 minutes serves no more jobs.
+
+| Cap | Value |
+| --- | --- |
+| A job's request | 24 MiB, its images in base64 |
+| An output | 64 MiB |
+| A run's jobs queued or running | 4 |
+| Jobs waiting on the pod | 16 |
+| A run's finished jobs | 16, each kept for an hour |
+| A job's time | Its `timeout`, the task's cap by default ([a job](generator-server.md#a-job)), plus 20 minutes for its swap and its model's load |
+
+#### Swapping
+
+When the services swap (`CODEMAN_GENERATORS_SWAP` is `1`, or unset), the supervisor gives the GPU to the primary or to the generators, never both:
+
+```mermaid
+sequenceDiagram
+  participant Q as Gateway's queue
+  participant S as Supervisor
+  participant P as Primary
+  participant G as Generator server
+  S->>Q: hold: completions wait
+  Q-->>S: no completion at the engine
+  S->>P: unload
+  loop Each waiting job, oldest first
+    S->>G: run the job, and copy its output
+  end
+  S->>G: stop the servers that ran a job
+  S->>P: load again
+  S->>Q: release: completions go on
+```
+
+- **Unloading:** Ollama with `keep_alive: 0`, until `/api/ps` no longer lists the model ([generate a response](../web/ollama/generate-a-response.md)); vLLM stops.
+- **Loading again:** Ollama with `keep_alive: -1`, at the context it was fitted with; vLLM starts with the context it fitted, without a new fit.
+- **Between families,** a family's server stops before another family's job runs: a process that ran a job holds GPU memory until it exits. A server that only checked jobs holds none, and stays up.
+
+> [!NOTE]
+> vLLM stops and starts again until the live checks choose between that and its [sleep mode](../web/vllm/sleep-mode.md) (decision 6 of the plan for generators, step 13).
+
+When the services coexist (`0`), jobs run beside the primary, each family's queue at once, and the servers stay up.
+
+**Cost:** each job is a request of its run ([splitting](#splitting)). It is processed from when it takes its place, its swap included, to its end; its time in the queue costs nothing. Loading the primary again after the jobs is idle time.
 
 ### Closing a run
 

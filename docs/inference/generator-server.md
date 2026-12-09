@@ -13,6 +13,8 @@ One process per family, each with its family's Python environment from Codeman's
 
 ## Starting and stopping
 
+The gateway installs each family's environment in the pod's [third stage](pods.md#the-third-stage), then starts a family's server when it first needs it ([the supervisor](pods.md#the-supervisor)), with a command such as:
+
 ```sh
 <venv>/bin/python -I generators/server/main.py --family diffusers \
   --models /weights --serve image:black-forest-labs/FLUX.2-klein-4B \
@@ -45,6 +47,7 @@ The body of every request and answer is JSON, except a job's output.
 | --- | --- |
 | `GET /health` | `200`: `family`, `device`, `models` (each with `kind` and `state`: `unloaded`, `loading`, `loaded` or `failed`) and `jobs` (`queued`, `running`) |
 | `POST /jobs` | `202` and the job, with `Location: /jobs/<id>`; `400` for a bad parameter, `404` for a model not served, `413` above 24 MiB, `415` without JSON, `429` when 8 jobs wait |
+| `POST /validate` | `200` and the job's `model`, `task` and `params`, its defaults filled in, without queueing it; otherwise as `POST /jobs`. The gateway checks each job this way before it queues it, so a bad parameter never waits for a swap |
 | `GET /jobs/<id>` | `200` and the job; `404` when unknown, deleted or expired |
 | `GET /jobs/<id>/output` | `200` and the file, with its media type; `409` before the job succeeds |
 | `DELETE /jobs/<id>` | `200`: cancels the job if it has not finished, and deletes it and its output |
@@ -111,6 +114,7 @@ Decision 9's formats:
 - No request names a file: inputs come in the body, outputs are named after the job's random ID, and the server checks that an adapter wrote only that file.
 - Requests are capped before they are read (24 MiB), and input images before they are decoded.
 - Code it imports from the downloads is checked against the manifest's SHA-256 when it starts with `--manifest`.
+- Its own code travels inside the gateway's bundle, which the [bootstrap](pods.md#starting) checks by SHA-256: a pod runs the server of the gateway's commit, with no other download.
 
 ## Tests
 

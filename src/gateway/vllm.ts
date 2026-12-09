@@ -310,7 +310,6 @@ export async function prepareVllm(
 ): Promise<VllmFitReport> {
   const fetchFn = server.fetch ?? fetch;
   const now = server.now ?? Date.now;
-  const wait = server.wait ?? ((ms) => new Promise<void>((done) => setTimeout(done, ms)));
   const n = options.maxNumSeqs;
   let loads = 0;
 
@@ -329,15 +328,7 @@ export async function prepareVllm(
         : `Starting vLLM for ${model}, with a context of ${context} tokens.`,
     );
     await server.start(context);
-    for (;;) {
-      const reason = server.stopped();
-      if (reason !== undefined) throw new VllmStopped(reason);
-      const healthy = await fetchFn(`${server.url}/health`)
-        .then((response) => response.ok)
-        .catch(() => false);
-      if (healthy) break;
-      await wait(2_000);
-    }
+    await untilVllmServes(server);
     const contextLength = servedContext(await (await get("/v1/models")).json(), model);
     const capacity = cacheCapacity(await (await get("/metrics")).text());
     if (contextLength === undefined || capacity === undefined) {
@@ -413,6 +404,21 @@ export async function prepareVllm(
     loads,
     toolCallParser: options.toolCallParser,
   };
+}
+
+/** Waits until vLLM's `/health` answers; throws `VllmStopped` when it stops first. */
+export async function untilVllmServes(server: VllmServer): Promise<void> {
+  const fetchFn = server.fetch ?? fetch;
+  const wait = server.wait ?? ((ms) => new Promise<void>((done) => setTimeout(done, ms)));
+  for (;;) {
+    const reason = server.stopped();
+    if (reason !== undefined) throw new VllmStopped(reason);
+    const healthy = await fetchFn(`${server.url}/health`)
+      .then((response) => response.ok)
+      .catch(() => false);
+    if (healthy) return;
+    await wait(2_000);
+  }
 }
 
 /** Tries of the probe before it fails the start. */

@@ -16,6 +16,7 @@ import {
   searchContext,
 } from "./fit.ts";
 import type { RootsEnvironment } from "./roots.ts";
+import type { Primary } from "./supervisor.ts";
 
 /** The port a pod exposes, to the gateway; Ollama's own port stays on the pod's loopback. */
 export const GATEWAY_PORT = 8080;
@@ -459,4 +460,50 @@ async function untilUp(server: OllamaServer): Promise<void> {
     await wait(1_000);
   }
   throw new Error("Ollama did not start.");
+}
+
+/**
+ * The pod's Ollama model, as the generators' supervisor swaps it (decision 6 of the plan for
+ * generators): unloaded with `keep_alive: 0`, which frees its GPU memory once `/api/ps` no longer
+ * lists it, and loaded again, kept loaded, with the context Ollama runs with
+ * (docs/web/ollama/generate-a-response.md).
+ */
+export function ollamaPrimary(
+  server: Pick<OllamaServer, "url" | "fetch" | "wait">,
+  model: string,
+  log: (message: string) => void,
+): Primary {
+  const fetchFn = server.fetch ?? fetch;
+  const wait = server.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const generate = async (keepAlive: number) => {
+    const response = await fetchFn(`${server.url}/api/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, keep_alive: keepAlive }),
+    });
+    if (!response.ok) throw new Error(`Ollama /api/generate answered ${response.status}.`);
+    await response.text();
+  };
+  const loaded = async (): Promise<Placement | undefined> => {
+    const response = await fetchFn(`${server.url}/api/ps`);
+    if (!response.ok) throw new Error(`Ollama /api/ps answered ${response.status}.`);
+    return placementOf(await response.json(), model, undefined);
+  };
+  return {
+    unload: async () => {
+      await generate(0);
+      for (let attempt = 0; attempt < 120; attempt++) {
+        if (!(await loaded())) return;
+        await wait(500);
+      }
+      throw new Error(`Ollama still holds ${model} a minute after it was asked to unload it.`);
+    },
+    load: async () => {
+      await generate(-1);
+      const placement = await loaded();
+      if (!onGpu(placement)) {
+        log(`Warning: ${model} loaded again, but not wholly on the GPU: its requests are slower.`);
+      }
+    },
+  };
 }

@@ -1,10 +1,24 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { rootCertificates } from "node:tls";
 import { fileURLToPath } from "node:url";
+import { E2E } from "../e2e.ts";
 import type { InferenceEngine } from "../inference/engine.ts";
 import { OLLAMA_URL, ollama } from "../inference/ollama.ts";
 import { VLLM_URL, vllm } from "../inference/vllm.ts";
+import { startFamily } from "./family.ts";
 import { Gateway, gatewayBuild } from "./gateway.ts";
+import {
+  familyCommand,
+  type GeneratorsVariable,
+  generatorsVariable,
+  generatorVariant,
+  nvidiaSmiOutput,
+  type PreparedGenerators,
+  prepareGenerators,
+  servicesSwap,
+} from "./generators.ts";
 import { findCommand, listenEverywhere, providerTermination } from "./host.ts";
 import {
   expiry,
@@ -12,16 +26,26 @@ import {
   type FitReport,
   fitOptions,
   GATEWAY_PORT,
+  ollamaPrimary,
   ollamaServeEnvironment,
   type PodSettings,
   podSettings,
   prepareOllama,
 } from "./pod.ts";
-import { type RootsEnvironment, replacedRoots, rootsDirectory, writeRoots } from "./roots.ts";
+import {
+  HOME_VARIABLE,
+  type RootsEnvironment,
+  replacedRoots,
+  rootsDirectory,
+  writeRoots,
+} from "./roots.ts";
+import { type Primary, Supervisor } from "./supervisor.ts";
 import {
   checkDriverCuda,
   prepareVllm,
+  untilVllmServes,
   type VllmFitReport,
+  type VllmServer,
   vllmError,
   vllmServeArguments,
   vllmServeEnvironment,
@@ -46,12 +70,14 @@ async function main(): Promise<void> {
   const settings = podSettings(process.env);
   const log = (message: string) => console.log(`[codeman] ${message}`);
   let engineProcess: ChildProcess | undefined;
+  let supervisor: Supervisor | undefined;
   const providerTerminate = providerTermination(process.env);
   const terminate = async (reason: string): Promise<never> => {
     log(`Terminating the pod: ${reason}.`);
     await providerTerminate?.().catch((error: unknown) => {
       log(`Could not terminate the pod: ${error instanceof Error ? error.message : error}`);
     });
+    await supervisor?.stop();
     await stop(engineProcess);
     // Should the provider not terminate it, or give it no way to, the container stops when its
     // main process exits.
@@ -73,6 +99,14 @@ async function main(): Promise<void> {
   if (!settings.vllm.ok) {
     await terminate(`its vLLM settings cannot be applied: ${settings.vllm.error}`);
   }
+  let generators: GeneratorsVariable | undefined;
+  try {
+    generators = generatorsVariable(process.env);
+  } catch (error) {
+    await terminate(
+      `its generators cannot be read: ${error instanceof Error ? error.message : error}`,
+    );
+  }
   const { engine, url, command } = served as NonNullable<typeof served>;
 
   const gateway = new Gateway({
@@ -85,6 +119,10 @@ async function main(): Promise<void> {
   });
   await listenEverywhere((host) => gateway.listen(host, GATEWAY_PORT));
   log(`Gateway listening on port ${GATEWAY_PORT}.`);
+  if (generators) {
+    // The third stage runs beside the primary's start, and never stops it (generators.ts).
+    supervisor = startGenerators(generators, gateway, log);
+  }
   setInterval(() => {
     // Spent or silent runs stop, alone or all together, and take no more of the pod's time. A
     // pod left without a run waits for the key jobs that end them and read their usage.
@@ -105,7 +143,7 @@ async function main(): Promise<void> {
     const replaced = replacedRoots(process.env, roots);
     if (replaced.length > 0) log(`The engine's roots replace the image's ${replaced.join(", ")}.`);
     log(`The engine trusts Node.js's ${rootCertificates.length} roots, in ${roots.SSL_CERT_FILE}.`);
-    const fit =
+    const { fit, primary } =
       settings.engine === "vllm"
         ? await serveVllm(settings, gateway, log, roots, (child) => {
             engineProcess = child;
@@ -120,6 +158,7 @@ async function main(): Promise<void> {
     gateway.parallel = fit.parallel;
     gateway.ready = true;
     gateway.lastActivity = Date.now();
+    if (supervisor) supervisor.primary = primary;
     log("Ready.");
   } catch (error) {
     // The key jobs read why from the gateway's status while they wait for the pod, then
@@ -133,6 +172,60 @@ async function main(): Promise<void> {
   }
 }
 
+/**
+ * Starts the pod's third stage in the background (generators.ts), and the supervisor that serves
+ * the generators once it is done (supervisor.ts). A failure fails the generators alone: the
+ * gateway reports it, and the primary goes on.
+ */
+function startGenerators(
+  variable: GeneratorsVariable,
+  gateway: Gateway,
+  log: (message: string) => void,
+): Supervisor {
+  const base = process.env[HOME_VARIABLE] || "/tmp/codeman";
+  const home = join(base, "generators");
+  const supervisor = new Supervisor({
+    swaps: servicesSwap(process.env),
+    outputs: join(base, "outputs"),
+    queue: gateway.primaryQueue,
+    log,
+  });
+  gateway.generators = supervisor;
+  const prepare = async (): Promise<PreparedGenerators> => {
+    const variant = await generatorVariant(nvidiaSmiOutput);
+    log(`Generators: installing ${variant} builds for ${variable.models.join(", ")}.`);
+    return prepareGenerators({
+      variable,
+      home,
+      variant,
+      // The e2e build's pods reach the fakes (src/e2e.ts); the published build, the internet.
+      fetch: E2E?.fetch ?? fetch,
+      log,
+      step: (text) => {
+        supervisor.step = text;
+      },
+    });
+  };
+  const started = Date.now();
+  prepare().then(
+    (prepared) => {
+      log(`Generators: ready after ${((Date.now() - started) / 60_000).toFixed(1)} minutes.`);
+      const places = {
+        home,
+        sockets: join(base, "sockets"),
+        outputs: join(base, "server-outputs"),
+      };
+      supervisor.ready(prepared.served, async (family) => {
+        await mkdir(places.sockets, { recursive: true, mode: 0o700 });
+        await mkdir(places.outputs, { recursive: true, mode: 0o700 });
+        return startFamily(family, familyCommand(prepared, family, places), { log });
+      });
+    },
+    (error: unknown) => supervisor.fail(error instanceof Error ? error.message : String(error)),
+  );
+  return supervisor;
+}
+
 /** Starts Ollama with the pod's settings, and fits the model to the GPU. */
 async function serveOllama(
   settings: PodSettings,
@@ -140,14 +233,14 @@ async function serveOllama(
   log: (message: string) => void,
   roots: RootsEnvironment,
   running: (child: ChildProcess) => void,
-): Promise<FitReport> {
+): Promise<{ fit: FitReport; primary: Primary }> {
   const variables = settings.ollama.ok ? settings.ollama.value : {};
   const names = Object.entries(variables).map(([name, value]) => `${name}=${value}`);
   if (names.length > 0) log(`Ollama settings: ${names.join(", ")}.`);
   gateway.ollama = variables;
   let child = serveOllamaProcess(variables, undefined, roots);
   running(child);
-  return prepareOllama(
+  const fit = await prepareOllama(
     {
       url: OLLAMA_URL,
       restart: async (contextLength) => {
@@ -160,6 +253,7 @@ async function serveOllama(
     log,
     fitOptions(variables, settings),
   );
+  return { fit, primary: ollamaPrimary({ url: OLLAMA_URL }, settings.model, log) };
 }
 
 /** Starts vLLM with the pod's settings, for the requests the pod serves at once. */
@@ -169,82 +263,76 @@ async function serveVllm(
   log: (message: string) => void,
   roots: RootsEnvironment,
   running: (child: ChildProcess) => void,
-): Promise<VllmFitReport> {
+): Promise<{ fit: VllmFitReport; primary: Primary }> {
   const values = settings.vllm.ok ? settings.vllm.value : {};
   const names = Object.entries(values).map(([key, value]) => `${key}=${value}`);
   log(`vLLM settings: ${names.join(", ")}.`);
   gateway.vllm = values;
   const toolCallParser = values["tool-call-parser"];
   if (!toolCallParser) throw new Error("CODEMAN_VLLM has no `tool-call-parser`.");
-  await checkDriverCuda(nvidiaSmi, log);
+  await checkDriverCuda(nvidiaSmiOutput, log);
   let child: ChildProcess | undefined;
   let lines: string[] = [];
   let stopped: string | undefined;
   const configured = Number(values["max-model-len"] ?? "") || undefined;
-  return prepareVllm(
-    {
-      url: VLLM_URL,
-      start: async (maxModelLen) => {
-        await stop(child);
-        lines = [];
-        stopped = undefined;
-        const started = spawn("vllm", vllmServeArguments(settings.model, values, maxModelLen), {
-          env: vllmServeEnvironment(process.env, roots),
-          stdio: ["ignore", "pipe", "pipe"],
-          // Its own process group, so stopping it stops the engine's processes too.
-          detached: true,
+  const server: VllmServer = {
+    url: VLLM_URL,
+    start: async (maxModelLen) => {
+      await stop(child);
+      lines = [];
+      stopped = undefined;
+      const started = spawn("vllm", vllmServeArguments(settings.model, values, maxModelLen), {
+        env: vllmServeEnvironment(process.env, roots),
+        stdio: ["ignore", "pipe", "pipe"],
+        // Its own process group, so stopping it stops the engine's processes too.
+        detached: true,
+      });
+      const keep = (stream: NodeJS.ReadableStream, out: NodeJS.WriteStream) => {
+        let rest = "";
+        stream.on("data", (chunk: Buffer) => {
+          out.write(chunk);
+          const text = rest + chunk.toString("utf8");
+          const parts = text.split("\n");
+          rest = parts.pop() ?? "";
+          lines.push(...parts);
+          if (lines.length > KEPT_LINES) lines = lines.slice(-KEPT_LINES);
         });
-        const keep = (stream: NodeJS.ReadableStream, out: NodeJS.WriteStream) => {
-          let rest = "";
-          stream.on("data", (chunk: Buffer) => {
-            out.write(chunk);
-            const text = rest + chunk.toString("utf8");
-            const parts = text.split("\n");
-            rest = parts.pop() ?? "";
-            lines.push(...parts);
-            if (lines.length > KEPT_LINES) lines = lines.slice(-KEPT_LINES);
-          });
-        };
-        keep(started.stdout, process.stdout);
-        keep(started.stderr, process.stderr);
-        started.once("exit", (code, signal) => {
-          // Its last lines may still be on their way through the pipes.
-          setTimeout(() => {
-            if (child !== started) return;
-            stopped = vllmError(lines, `it exited with ${signal ?? `code ${code}`}`);
-          }, 1_000);
-        });
-        started.once("error", (error) => {
-          if (child === started) stopped = `it could not start: ${error.message}`;
-        });
-        child = started;
-        running(started);
-      },
-      stopped: () => stopped,
-      output: () => lines,
+      };
+      keep(started.stdout, process.stdout);
+      keep(started.stderr, process.stderr);
+      started.once("exit", (code, signal) => {
+        // Its last lines may still be on their way through the pipes.
+        setTimeout(() => {
+          if (child !== started) return;
+          stopped = vllmError(lines, `it exited with ${signal ?? `code ${code}`}`);
+        }, 1_000);
+      });
+      started.once("error", (error) => {
+        if (child === started) stopped = `it could not start: ${error.message}`;
+      });
+      child = started;
+      running(started);
     },
-    settings.model,
-    log,
-    {
-      configured,
-      maxNumSeqs: Number(values["max-num-seqs"] ?? "") || 1,
-      hint: configured ? undefined : settings.contextHint,
-      toolCallParser,
+    stopped: () => stopped,
+    output: () => lines,
+  };
+  const fit = await prepareVllm(server, settings.model, log, {
+    configured,
+    maxNumSeqs: Number(values["max-num-seqs"] ?? "") || 1,
+    hint: configured ? undefined : settings.contextHint,
+    toolCallParser,
+  });
+  // Until the live checks decide between sleep mode and a restart (decision 6 of the plan for
+  // generators, step 13), a swap stops vLLM, which frees the GPU surely, and starts it again with
+  // the context it fitted.
+  const primary: Primary = {
+    unload: () => stop(child),
+    load: async () => {
+      await server.start(fit.contextLength);
+      await untilVllmServes(server);
     },
-  );
-}
-
-/**
- * `nvidia-smi`'s output. Under WSL2, as on Salad's hosts, it may be only in `/usr/lib/wsl/lib`.
- */
-async function nvidiaSmi(): Promise<string> {
-  const run = (file: string) =>
-    new Promise<string>((resolve, reject) =>
-      execFile(file, { timeout: 30_000 }, (error, stdout) =>
-        error ? reject(error) : resolve(stdout),
-      ),
-    );
-  return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi"));
+  };
+  return { fit, primary };
 }
 
 /** Starts `ollama serve` on the loopback, keeping models loaded, with the pod's Ollama settings. */

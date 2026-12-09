@@ -7,6 +7,7 @@ import {
   FitFailure,
   fitOptions,
   type OllamaServer,
+  ollamaPrimary,
   ollamaServeEnvironment,
   type PodPolicy,
   parseFitHint,
@@ -395,4 +396,42 @@ test("reads a cached fit and the GPU's memory from the pod's environment, ignori
   );
   assert.equal(fitOptions({}, settings).parallel, 1, "Ollama's default");
   assert.equal(fitOptions({ OLLAMA_CONTEXT_LENGTH: "65536" }, settings).configured, 65536);
+});
+
+test("a swap unloads Ollama's model with keep_alive 0, and loads it again kept", async () => {
+  const calls: unknown[] = [];
+  let loaded = true;
+  let polls = 0;
+  const fetchFn = (async (url: string, init?: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path === "/api/generate") {
+      const body = JSON.parse(String(init?.body)) as { keep_alive: number };
+      calls.push(body);
+      // Ollama unloads in the background: `/api/ps` lists the model a moment longer.
+      if (body.keep_alive === -1) loaded = true;
+      return new Response("{}");
+    }
+    if (path === "/api/ps") {
+      polls++;
+      if (polls === 2) loaded = false;
+      const size = 100;
+      return Response.json({
+        models: loaded ? [{ name: "qwen3:8b", size, size_vram: calls.length > 1 ? 90 : size }] : [],
+      });
+    }
+    return new Response("", { status: 404 });
+  }) as typeof fetch;
+  const log: string[] = [];
+  const primary = ollamaPrimary(
+    { url: "http://ollama", fetch: fetchFn, wait: async () => {} },
+    "qwen3:8b",
+    (line) => log.push(line),
+  );
+  await primary.unload();
+  assert.deepEqual(calls, [{ model: "qwen3:8b", keep_alive: 0 }]);
+  assert.equal(polls, 2);
+  await primary.load();
+  assert.deepEqual(calls.at(-1), { model: "qwen3:8b", keep_alive: -1 });
+  // Loaded again partly off the GPU: it serves, slower, and the log says so.
+  assert.match(log[0] ?? "", /not wholly on the GPU/);
 });

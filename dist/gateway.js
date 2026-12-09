@@ -1,10 +1,745 @@
 import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 
+// <define:__CODEMAN_GENERATOR_SERVER__>
+var define_CODEMAN_GENERATOR_SERVER_default = { "main.py": `"""Starts Codeman's generator server with a family's Python (docs/inference/generator-server.md):
+
+    python -I generators/server/main.py --family diffusers --models <dir> \\
+        --serve image:black-forest-labs/FLUX.2-klein-4B --listen unix:/run/codeman/diffusers.sock
+"""
+
+import os
+import sys
+
+# \`-I\` keeps the working directory and the environment's paths out of sys.path; the server's
+# own package is beside this file.
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from codeman_generators.server import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
+`, "codeman_generators/__init__.py": `"""Codeman's generator server (docs/inference/generator-server.md)."""
+`, "codeman_generators/diffusers_family.py": '"""The `diffusers` family: FLUX.2 klein (image and edit), Wan2.2 TI2V (video from text or an\nimage), ACE-Step 1.5 (music) and, in the same environment, VoxCPM2 (speech; decision 18, revised).\n\nEach adapter loads its pipeline from the model\'s local directory only, with safetensors, and\nimports torch, diffusers and voxcpm when it loads, so the server starts without them.\n"""\n\nimport gc\nimport io\nimport random\n\nfrom . import encode, tasks\nfrom .jobs import Output\n\n\ndef decode_image(data, mode="RGB"):\n    """An input image, refused above `tasks.MAX_IMAGE_PIXELS` before it is decoded."""\n    from PIL import Image\n\n    Image.MAX_IMAGE_PIXELS = tasks.MAX_IMAGE_PIXELS\n    try:\n        image = Image.open(io.BytesIO(data))\n        image.load()\n    except (Image.DecompressionBombError, OSError, ValueError) as error:\n        raise ValueError(f"the input image cannot be read: {error}") from None\n    return image if mode is None else image.convert(mode)\n\n\ndef seed_of(params):\n    return params["seed"] if params["seed"] is not None else random.randrange(2**32)\n\n\ndef free(device):\n    gc.collect()\n    if device == "cuda":\n        import torch\n\n        torch.cuda.empty_cache()\n\n\nclass Pipeline:\n    """A diffusers pipeline: bfloat16 with CPU offload on a GPU, float32 on a CPU."""\n\n    kind = None\n\n    def __init__(self, model, runtime):\n        self.model = model\n        self.runtime = runtime\n        self.directory = runtime.model_directory(model)\n        self.pipe = None\n\n    @property\n    def loaded(self):\n        return self.pipe is not None\n\n    def unload(self):\n        self.pipe = None\n        free(self.runtime.device)\n\n    def options(self):\n        import torch\n\n        return {\n            "dtype": torch.bfloat16 if self.runtime.device == "cuda" else torch.float32,\n            "local_files_only": True,\n            "use_safetensors": True,\n        }\n\n    def place(self, pipe):\n        pipe.set_progress_bar_config(disable=True)\n        if self.runtime.device == "cuda":\n            pipe.enable_model_cpu_offload()\n        else:\n            pipe.to("cpu")\n        return pipe\n\n    @staticmethod\n    def generator(seed):\n        import torch\n\n        return torch.Generator(device="cpu").manual_seed(seed)\n\n    @staticmethod\n    def callback(job, steps):\n        def on_step_end(pipe, step, timestep, tensors):\n            job.progress(step + 1, steps)\n            return tensors\n\n        return on_step_end\n\n\nclass FluxKlein(Pipeline):\n    """`image` from a prompt, and `edit` from a prompt and an image (Flux2KleinPipeline)."""\n\n    kind = "image"\n    SIZE = 1024\n\n    def load(self):\n        from diffusers import Flux2KleinPipeline\n\n        self.pipe = self.place(Flux2KleinPipeline.from_pretrained(self.directory, **self.options()))\n\n    def run(self, job):\n        params = job.params\n        source = decode_image(job.inputs["image"]) if job.task == "edit" else None\n        if source is not None and not (params["width"] and params["height"]):\n            width, height = tasks.fit(source.width, source.height, self.SIZE, 16)\n        else:\n            width, height = params["width"] or self.SIZE, params["height"] or self.SIZE\n        seed = seed_of(params)\n        result = self.pipe(\n            image=[source] if source is not None else None,\n            prompt=params["prompt"],\n            width=width,\n            height=height,\n            num_inference_steps=params["steps"],\n            guidance_scale=1.0,\n            generator=self.generator(seed),\n            callback_on_step_end=self.callback(job, params["steps"]),\n        )\n        image = result.images[0]\n        path = job.output_path(".webp")\n        image.save(path, "WEBP", quality=90, method=4)\n        return Output(path, "image/webp", {"width": image.width, "height": image.height, "seed": seed})\n\n\nclass Wan(Pipeline):\n    """`video` from a prompt, or from a prompt and its first frame: WanPipeline, and\n    WanImageToVideoPipeline on the same components with `expand_timesteps`, as Wan2.2 TI2V-5B\n    animates an image."""\n\n    kind = "video"\n    LONG, SHORT = 1280, 704\n\n    def load(self):\n        import torch\n        from diffusers import AutoencoderKLWan, WanImageToVideoPipeline, WanPipeline\n\n        options = self.options()\n        # The card keeps the VAE in float32.\n        vae = AutoencoderKLWan.from_pretrained(\n            self.directory, subfolder="vae", **{**options, "dtype": torch.float32}\n        )\n        text = WanPipeline.from_pretrained(self.directory, vae=vae, **options)\n        text.set_progress_bar_config(disable=True)\n        image = WanImageToVideoPipeline.from_pipe(text, expand_timesteps=True)\n        image.set_progress_bar_config(disable=True)\n        self.pipes = {"text": text, "image": image}\n        self.placed = None\n        self.pipe = text\n\n    def unload(self):\n        self.pipes = None\n        self.placed = None\n        super().unload()\n\n    def use(self, which):\n        pipe = self.pipes[which]\n        # Offload hooks follow one pipeline\'s order; place the one that runs.\n        if self.placed != which:\n            self.place(pipe)\n            self.placed = which\n        return pipe\n\n    def run(self, job):\n        import numpy as np\n\n        params = job.params\n        source = decode_image(job.inputs["image"]) if "image" in job.inputs else None\n        if params["width"] and params["height"]:\n            width, height = params["width"], params["height"]\n        elif source is not None and source.height > source.width:\n            width, height = self.SHORT, self.LONG\n        else:\n            width, height = self.LONG, self.SHORT\n        seed = seed_of(params)\n        arguments = {\n            "prompt": params["prompt"],\n            "width": width,\n            "height": height,\n            "num_frames": params["frames"],\n            "num_inference_steps": params["steps"],\n            "guidance_scale": 5.0,\n            "generator": self.generator(seed),\n            "output_type": "np",\n            "callback_on_step_end": self.callback(job, params["steps"]),\n        }\n        if source is not None:\n            pipe = self.use("image")\n            arguments["image"] = source\n        else:\n            pipe = self.use("text")\n        frames = pipe(**arguments).frames[0]\n        frames = (np.clip(frames, 0.0, 1.0) * 255.0).round().astype(np.uint8)\n        count, height, width = frames.shape[:3]\n        path = job.output_path(".mp4")\n        command = encode.video_command(self.runtime.ffmpeg(), width, height, params["fps"], path)\n        encode.pipe(command, encode.frames_in_chunks(frames.tobytes(), width * height * 3), job.check)\n        return Output(\n            path,\n            "video/mp4",\n            {\n                "width": width,\n                "height": height,\n                "frames": count,\n                "fps": params["fps"],\n                "seconds": round(count / params["fps"], 3),\n                "seed": seed,\n            },\n        )\n\n\nclass AceStep(Pipeline):\n    """`music` from a prompt and optional lyrics (AceStepPipeline, the turbo checkpoint)."""\n\n    kind = "music"\n\n    def load(self):\n        from diffusers import AceStepPipeline\n\n        self.pipe = self.place(AceStepPipeline.from_pretrained(self.directory, **self.options()))\n\n    def run(self, job):\n        params = job.params\n        seed = seed_of(params)\n        audio = self.pipe(\n            prompt=params["prompt"],\n            lyrics=params["lyrics"],\n            audio_duration=float(params["seconds"]),\n            num_inference_steps=params["steps"],\n            guidance_scale=1.0,\n            bpm=params["bpm"],\n            generator=self.generator(seed),\n            callback_on_step_end=self.callback(job, params["steps"]),\n        ).audios\n        samples = audio[0].float().cpu().numpy()\n        return write_audio(job, self.runtime, samples, int(self.pipe.sample_rate), {"seed": seed})\n\n\nclass VoxCPM2:\n    """`speech` from text, with an optional voice description (voxcpm\'s VoxCPM).\n\n    voxcpm builds the model in float32 before it casts it to the checkpoint\'s bfloat16, about\n    9 GB of host memory for VoxCPM2; torch\'s default dtype is bfloat16 while it builds.\n    """\n\n    kind = "speech"\n\n    def __init__(self, model, runtime):\n        self.model = model\n        self.runtime = runtime\n        self.directory = runtime.model_directory(model)\n        self.tts = None\n\n    @property\n    def loaded(self):\n        return self.tts is not None\n\n    def load(self):\n        import torch\n        from voxcpm import VoxCPM\n\n        default = torch.get_default_dtype()\n        torch.set_default_dtype(torch.bfloat16)\n        try:\n            self.tts = VoxCPM(\n                voxcpm_model_path=self.directory,\n                zipenhancer_model_path=None,\n                enable_denoiser=False,\n                optimize=False,\n                device=self.runtime.device,\n            )\n        finally:\n            torch.set_default_dtype(default)\n\n    def unload(self):\n        self.tts = None\n        free(self.runtime.device)\n\n    def run(self, job):\n        import numpy as np\n        import torch\n\n        params = job.params\n        seed = seed_of(params)\n        torch.manual_seed(seed)\n        text = f"({params[\'voice\']}){params[\'text\']}" if params["voice"] else params["text"]\n        job.check()\n        samples = self.tts.generate(\n            text=text,\n            cfg_value=2.0,\n            inference_timesteps=params["steps"],\n            max_len=tasks.speech_patches(params["max_seconds"]),\n            normalize=False,\n            denoise=False,\n            retry_badcase=True,\n            retry_badcase_max_times=2,\n        )\n        job.check()\n        samples = np.asarray(samples, dtype=np.float32).reshape(1, -1)\n        return write_audio(job, self.runtime, samples, int(self.tts.tts_model.sample_rate), {"seed": seed})\n\n\ndef write_audio(job, runtime, samples, rate, metadata):\n    """Encodes `samples`, channels first, as the job\'s format."""\n    import numpy as np\n\n    channels, count = samples.shape\n    interleaved = np.ascontiguousarray(np.clip(samples, -1.0, 1.0).T, dtype="<f4").tobytes()\n    extension, media_type = encode.AUDIO[job.params["format"]]\n    path = job.output_path(extension)\n    command = encode.audio_command(runtime.ffmpeg(), rate, channels, job.params["format"], path)\n    encode.pipe(command, encode.samples_in_chunks(interleaved), job.check)\n    return Output(\n        path,\n        media_type,\n        {"seconds": round(count / rate, 3), "sample_rate": rate, "channels": channels, **metadata},\n    )\n\n\nADAPTERS = {"image": FluxKlein, "video": Wan, "music": AceStep, "speech": VoxCPM2}\n', "codeman_generators/encode.py": '"""Encodes outputs in decision 9\'s formats.\n\nH.264 MP4, Opus and MP3 go through imageio-ffmpeg\'s FFmpeg, run as a separate process fed raw\nframes or samples through a pipe (decision 17): its GPL binary is never loaded into this\nprocess. WebP comes from Pillow and GLB from trimesh, in the adapters. Standard library only.\n"""\n\nimport os\nimport subprocess\nimport threading\n\n# FFmpeg may take this long after its input ends.\nFINISH_SECONDS = 300\nMAX_STDERR = 2000\n\n\nclass EncodeError(RuntimeError):\n    pass\n\n\ndef ffmpeg_path():\n    """imageio-ffmpeg\'s binary, from the wheel the family\'s lock installs."""\n    import imageio_ffmpeg\n\n    return imageio_ffmpeg.get_ffmpeg_exe()\n\n\ndef video_command(ffmpeg, width, height, fps, path):\n    """H.264 in MP4 from raw RGB frames on standard input, with yuv420p for players."""\n    return [\n        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",\n        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", str(fps), "-i", "pipe:0",\n        "-an", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",\n        "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",\n        "-movflags", "+faststart", "-f", "mp4", path,\n    ]\n\n\ndef audio_command(ffmpeg, rate, channels, audio_format, path):\n    """Opus in Ogg, or MP3, from raw 32-bit float samples, interleaved, on standard input."""\n    if audio_format == "opus":\n        codec = ["-c:a", "libopus", "-b:a", "128k", "-f", "ogg"]\n    elif audio_format == "mp3":\n        codec = ["-c:a", "libmp3lame", "-q:a", "2", "-f", "mp3"]\n    else:\n        raise ValueError(f"unknown audio format {audio_format}")\n    return [\n        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",\n        "-f", "f32le", "-ar", str(rate), "-ac", str(channels), "-i", "pipe:0",\n        "-vn", *codec, path,\n    ]\n\n\nAUDIO = {"opus": (".opus", "audio/ogg"), "mp3": (".mp3", "audio/mpeg")}\n\n\ndef pipe(command, chunks, check=None):\n    """Runs FFmpeg with `chunks` of bytes on its standard input.\n\n    `check` is called between chunks, so a cancelled job stops the encoder. FFmpeg gets no\n    environment but `PATH`, and no other file than its output.\n    """\n    process = subprocess.Popen(\n        command,\n        stdin=subprocess.PIPE,\n        stdout=subprocess.DEVNULL,\n        stderr=subprocess.PIPE,\n        env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},\n        close_fds=True,\n    )\n    errors = []\n    # Drained aside, so a talkative encoder never blocks on a full pipe.\n    reader = threading.Thread(target=lambda: errors.append(process.stderr.read()), daemon=True)\n    reader.start()\n    try:\n        try:\n            for chunk in chunks:\n                if check:\n                    check()\n                process.stdin.write(chunk)\n        except BrokenPipeError:\n            pass\n        finally:\n            try:\n                process.stdin.close()\n            except BrokenPipeError:\n                pass\n        process.wait(timeout=FINISH_SECONDS)\n    except BaseException:\n        process.kill()\n        process.wait()\n        raise\n    finally:\n        reader.join(FINISH_SECONDS)\n        process.stderr.close()\n    if process.returncode != 0:\n        message = b"".join(errors).decode("utf-8", "replace").strip()[-MAX_STDERR:]\n        raise EncodeError(f"FFmpeg exited with {process.returncode}: {message}")\n\n\ndef frames_in_chunks(frames, frame_bytes):\n    """Splits raw frames into one chunk per frame."""\n    view = memoryview(frames)\n    for start in range(0, len(view), frame_bytes):\n        yield view[start : start + frame_bytes]\n\n\ndef samples_in_chunks(samples, chunk=1 << 20):\n    view = memoryview(samples)\n    for start in range(0, len(view), chunk):\n        yield view[start : start + chunk]\n', "codeman_generators/fake.py": '"""The fake music generator of the CPU e2e suite (decision 11): ACE-Step has no tiny checkpoint.\n\nIt writes a chord, as long as asked, through the same encoder as the real one, so only the model\nis fake. Standard library only.\n"""\n\nimport array\nimport math\nimport random\n\nfrom . import encode\nfrom .jobs import Output\n\nRATE = 48000\nCHANNELS = 2\n\n\nclass FakeMusic:\n    kind = "music"\n\n    def __init__(self, model, runtime):\n        self.model = model\n        self.runtime = runtime\n        self.loaded = False\n\n    def load(self):\n        self.loaded = True\n\n    def unload(self):\n        self.loaded = False\n\n    def run(self, job):\n        params = job.params\n        seed = params["seed"] if params["seed"] is not None else random.randrange(2**32)\n        root = 196.0 * 2 ** ((seed % 12) / 12)\n        tones = [round(root), round(root * 5 / 4), round(root * 3 / 2)]\n        second = array.array("f")\n        for n in range(RATE):\n            value = sum(math.sin(2 * math.pi * tone * n / RATE) for tone in tones) / (2 * len(tones))\n            second.extend([value] * CHANNELS)\n        extension, media_type = encode.AUDIO[params["format"]]\n        path = job.output_path(extension)\n        seconds = params["seconds"]\n\n        def chunks():\n            for done in range(seconds):\n                job.progress(done + 1, seconds)\n                yield second.tobytes()\n\n        command = encode.audio_command(self.runtime.ffmpeg(), RATE, CHANNELS, params["format"], path)\n        encode.pipe(command, chunks(), job.check)\n        return Output(path, media_type, {"seconds": seconds, "sample_rate": RATE, "channels": CHANNELS, "seed": seed})\n', "codeman_generators/jobs.py": '"""Jobs: submitted, run one at a time in submission order, polled, then fetched and deleted.\n\nStandard library only. A job\'s output is a file in the server\'s own directory, named after the\njob\'s random ID; no request names a path.\n"""\n\nimport collections\nimport hashlib\nimport os\nimport secrets\nimport sys\nimport threading\nimport time\nimport traceback\n\nQUEUED, RUNNING, SUCCEEDED, FAILED, CANCELLED = "queued", "running", "succeeded", "failed", "cancelled"\nFINISHED = frozenset((SUCCEEDED, FAILED, CANCELLED))\n\n# Jobs waiting at most: the gateway keeps its own queue per service (plan step 9).\nMAX_QUEUED = 8\n# A finished job, and its output, is kept this long unless deleted first.\nKEEP_SECONDS = 3600\n# What a failed job\'s error may hold.\nMAX_ERROR = 500\n\n\nclass Busy(Exception):\n    """The queue is full."""\n\n\nclass Cancelled(Exception):\n    """The job was cancelled, or ran past its timeout."""\n\n\nclass Output:\n    """A job\'s result: its file, media type and metadata (width, seconds, vertices...)."""\n\n    def __init__(self, path, media_type, metadata=None):\n        self.path = path\n        self.media_type = media_type\n        self.metadata = dict(metadata or {})\n\n\nclass Job:\n    def __init__(self, model, task, params, inputs, clock):\n        self.id = secrets.token_hex(16)\n        self.model = model\n        self.task = task\n        self.params = params\n        self.inputs = inputs\n        self.state = QUEUED\n        self.error = None\n        self.output = None\n        self.size = None\n        self.sha256 = None\n        self.steps = None\n        self.created_at = clock()\n        self.started_at = None\n        self.finished_at = None\n        self._clock = clock\n        self._cancel = threading.Event()\n        self._timed_out = False\n        self.output_base = None\n\n    def progress(self, step, steps):\n        """Records the step a pipeline finished, and stops the job when cancelled or late.\n\n        Adapters call it between steps; it raises `Cancelled` to stop the pipeline.\n        """\n        self.steps = (step, steps)\n        self.check()\n\n    def check(self):\n        if self._cancel.is_set():\n            raise Cancelled("cancelled")\n        if self.started_at is not None and self._clock() - self.started_at > self.params["timeout"]:\n            self._timed_out = True\n            raise Cancelled(f"ran past its timeout of {self.params[\'timeout\']} seconds")\n\n    def output_path(self, extension):\n        """The path of this job\'s output file, with `extension` such as `.webp`."""\n        return f"{self.output_base}{extension}"\n\n    def describe(self):\n        return {\n            "id": self.id,\n            "model": self.model,\n            "task": self.task,\n            "state": self.state,\n            "created_at": _iso(self.created_at),\n            "started_at": _iso(self.started_at),\n            "finished_at": _iso(self.finished_at),\n            "progress": {"step": self.steps[0], "steps": self.steps[1]} if self.steps else None,\n            "error": self.error,\n            "output": (\n                {\n                    "media_type": self.output.media_type,\n                    "bytes": self.size,\n                    "sha256": self.sha256,\n                    **self.output.metadata,\n                }\n                if self.output\n                else None\n            ),\n        }\n\n\ndef _iso(seconds):\n    if seconds is None:\n        return None\n    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds)) + f".{int(seconds * 1000) % 1000:03d}Z"\n\n\nclass Jobs:\n    """The server\'s jobs, and the one worker thread that runs them.\n\n    `run(job)` loads the job\'s model if needed, generates, writes the output under\n    `job.output_base` and returns an `Output`. `outputs` is a directory the server owns.\n    """\n\n    def __init__(self, run, outputs, max_queued=MAX_QUEUED, keep_seconds=KEEP_SECONDS, clock=time.time, log=None):\n        self._run = run\n        self._outputs = os.path.realpath(outputs)\n        self._max_queued = max_queued\n        self._keep = keep_seconds\n        self._clock = clock\n        self._log = log or (lambda line: print(line, file=sys.stderr, flush=True))\n        self._jobs = {}\n        self._queue = collections.deque()\n        self._changed = threading.Condition()\n        # Held while a job runs, and while models are unloaded.\n        self.running = threading.Lock()\n        self._stopping = False\n        self._worker = threading.Thread(target=self._work, name="jobs", daemon=True)\n\n    def start(self):\n        self._worker.start()\n\n    def stop(self, wait=5.0):\n        """Cancels every job and stops the worker; outputs stay until `remove_outputs`."""\n        with self._changed:\n            self._stopping = True\n            for job in self._jobs.values():\n                job._cancel.set()\n            self._changed.notify_all()\n        if self._worker.is_alive():\n            self._worker.join(wait)\n\n    def submit(self, model, task, params, inputs):\n        with self._changed:\n            self._expire()\n            if self._stopping:\n                raise Busy("the server is stopping")\n            if len(self._queue) >= self._max_queued:\n                raise Busy(f"{len(self._queue)} jobs are already waiting")\n            job = Job(model, task, params, inputs, self._clock)\n            job.output_base = os.path.join(self._outputs, job.id)\n            self._jobs[job.id] = job\n            self._queue.append(job)\n            self._changed.notify_all()\n            return job.describe()\n\n    def describe(self, job_id):\n        with self._changed:\n            self._expire()\n            job = self._jobs.get(job_id)\n            return job.describe() if job else None\n\n    def output(self, job_id):\n        """The output\'s path and media type, when the job succeeded; else its state or None."""\n        with self._changed:\n            job = self._jobs.get(job_id)\n            if job is None:\n                return None\n            if job.state != SUCCEEDED:\n                return job.state\n            return job.output.path, job.output.media_type, job.size\n\n    def delete(self, job_id):\n        """Cancels the job if it has not finished, and deletes it and its output."""\n        with self._changed:\n            job = self._jobs.get(job_id)\n            if job is None:\n                return False\n            job._cancel.set()\n            if job.state == QUEUED:\n                self._queue.remove(job)\n                self._finish(job, CANCELLED, None)\n            if job.state in FINISHED:\n                self._forget(job)\n            # A running job is forgotten when it stops.\n            return True\n\n    def counts(self):\n        with self._changed:\n            running = sum(1 for job in self._jobs.values() if job.state == RUNNING)\n            return {"queued": len(self._queue), "running": running}\n\n    def remove_outputs(self):\n        with self._changed:\n            for job in list(self._jobs.values()):\n                self._remove_files(job)\n\n    def _work(self):\n        while True:\n            with self._changed:\n                while not self._queue and not self._stopping:\n                    self._changed.wait()\n                if self._stopping:\n                    return\n                job = self._queue.popleft()\n            with self.running:\n                with self._changed:\n                    if job.state != QUEUED:\n                        continue\n                    job.state = RUNNING\n                    job.started_at = self._clock()\n                result, error, state = None, None, SUCCEEDED\n                try:\n                    job.check()\n                    result = self._run(job)\n                    self._check_output(job, result)\n                except Cancelled as stop:\n                    state = FAILED if job._timed_out else CANCELLED\n                    error = f"The job {stop}." if job._timed_out else None\n                except Exception as failure:  # noqa: BLE001 - any failure ends the job, not the server\n                    state = FAILED\n                    error = f"{type(failure).__name__}: {failure}"[:MAX_ERROR]\n                    self._log(f"job {job.id} failed:\\n{traceback.format_exc()}")\n                size = sha256 = None\n                if state == SUCCEEDED:\n                    size, sha256 = _digest(result.path)\n            with self._changed:\n                job.size, job.sha256 = size, sha256\n                self._finish(job, state, error, result if state == SUCCEEDED else None)\n                if job._cancel.is_set():\n                    self._forget(job)\n                self._log(\n                    f"job {job.id} {job.task} on {job.model}: {job.state} in {job.finished_at - job.started_at:.1f} s"\n                )\n\n    def _check_output(self, job, output):\n        if not isinstance(output, Output):\n            raise TypeError("the adapter returned no output")\n        path = os.path.realpath(output.path)\n        if os.path.dirname(path) != self._outputs or not os.path.basename(path).startswith(job.id + "."):\n            raise ValueError("the adapter wrote its output outside the job\'s file")\n        if not os.path.isfile(path):\n            raise ValueError("the adapter wrote no output")\n        output.path = path\n\n    def _finish(self, job, state, error, output=None):\n        job.state = state\n        job.error = error\n        job.output = output\n        job.finished_at = self._clock()\n        job.inputs = {}\n        if state != SUCCEEDED:\n            self._remove_files(job)\n\n    def _forget(self, job):\n        self._jobs.pop(job.id, None)\n        self._remove_files(job)\n\n    def _remove_files(self, job):\n        for name in os.listdir(self._outputs):\n            if name.startswith(job.id + "."):\n                try:\n                    os.remove(os.path.join(self._outputs, name))\n                except FileNotFoundError:\n                    pass\n\n    def _expire(self):\n        now = self._clock()\n        for job in list(self._jobs.values()):\n            if job.state in FINISHED and now - job.finished_at > self._keep:\n                self._forget(job)\n\n\ndef _digest(path):\n    sha = hashlib.sha256()\n    size = 0\n    with open(path, "rb") as file:\n        for block in iter(lambda: file.read(1 << 20), b""):\n            sha.update(block)\n            size += len(block)\n    return size, sha.hexdigest()\n', "codeman_generators/server.py": `"""Codeman's generator server: one process per family, serving that family's models over HTTP on
+localhost or a Unix socket, to the pod's gateway only. Its interface is in
+docs/inference/generator-server.md.
+
+Standard library only; each family's adapters import their libraries when a model loads.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import socketserver
+import sys
+import tempfile
+import threading
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler
+
+from . import encode, tasks
+from .jobs import Busy, Jobs
+
+# No network at run time: the libraries read only the local directories they are given.
+OFFLINE = {
+    "HF_HUB_OFFLINE": "1",
+    "TRANSFORMERS_OFFLINE": "1",
+    "HF_DATASETS_OFFLINE": "1",
+    "HF_HUB_DISABLE_TELEMETRY": "1",
+    "HF_HUB_DISABLE_PROGRESS_BARS": "1",
+    "DO_NOT_TRACK": "1",
+    "TQDM_DISABLE": "1",
+}
+
+FAMILIES = {"diffusers": ("image", "video", "music", "speech"), "triposr": ("3d",)}
+# A family's helper model, which its adapter loads beside the served one.
+HELPERS = {"triposr": "ZhengPeng7/BiRefNet"}
+# Code a family imports from its downloads, checked against the manifest before it runs.
+HELPER_CODE = {"triposr": ("birefnet.py", "BiRefNet_config.py")}
+
+MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+JOB_ID = r"([0-9a-f]{32})"
+ROUTES = [
+    ("GET", re.compile(r"^/health$"), "health"),
+    ("POST", re.compile(r"^/jobs$"), "submit"),
+    ("POST", re.compile(r"^/validate$"), "validate"),
+    ("GET", re.compile(rf"^/jobs/{JOB_ID}$"), "describe"),
+    ("GET", re.compile(rf"^/jobs/{JOB_ID}/output$"), "output"),
+    ("DELETE", re.compile(rf"^/jobs/{JOB_ID}$"), "delete"),
+    ("POST", re.compile(r"^/unload$"), "unload"),
+]
+
+
+def log(line):
+    print(f"generators: {line}", file=sys.stderr, flush=True)
+
+
+class Runtime:
+    """Where a family's files are, and how it runs: the device and FFmpeg."""
+
+    def __init__(self, family, models, code=None, device="cpu", ffmpeg=None):
+        self.family = family
+        self.models = os.path.realpath(models)
+        self.code = os.path.realpath(code) if code else None
+        self.device = device
+        self._ffmpeg = ffmpeg
+
+    def model_directory(self, model):
+        if not MODEL_ID.match(model) or ".." in model:
+            raise ValueError(f"{model!r} is not a model ID.")
+        return os.path.join(self.models, model)
+
+    def code_directory(self, family):
+        if not self.code:
+            raise RuntimeError(f"The {family} family needs --code, the directory of its code.")
+        return os.path.join(self.code, family)
+
+    def helper(self, family):
+        return HELPERS[family]
+
+    def ffmpeg(self):
+        if self._ffmpeg is None:
+            self._ffmpeg = encode.ffmpeg_path()
+        return self._ffmpeg
+
+
+def check_code(runtime, manifest_path):
+    """Checks the SHA-256 of every source file the family imports from its downloads."""
+    with open(manifest_path, encoding="utf-8") as file:
+        manifest = json.load(file)
+    family = runtime.family
+    expected = []
+    for one in manifest["families"].get(family, {}).get("sources", []):
+        expected.append((os.path.join(runtime.code_directory(family), one["path"]), one["sha256"]))
+    helper = HELPERS.get(family)
+    if helper:
+        files = {one["path"]: one["sha256"] for one in manifest["models"][helper]["files"]}
+        for name in HELPER_CODE[family]:
+            expected.append((os.path.join(runtime.model_directory(helper), name), files[name]))
+    for path, sha256 in expected:
+        with open(path, "rb") as file:
+            if hashlib.sha256(file.read()).hexdigest() != sha256:
+                raise SystemExit(f"{path} does not match the manifest's SHA-256.")
+    return len(expected)
+
+
+def adapters_of(family):
+    if family == "diffusers":
+        from .diffusers_family import ADAPTERS
+    elif family == "triposr":
+        from .triposr_family import ADAPTERS
+    else:
+        raise ValueError(f"unknown family {family}")
+    return ADAPTERS
+
+
+class Models:
+    """The served models, each with its adapter, loaded on its first job."""
+
+    def __init__(self, runtime, served, fake=()):
+        self.runtime = runtime
+        self.adapters = {}
+        self.states = {}
+        self._lock = threading.Lock()
+        allowed = FAMILIES[runtime.family]
+        for kind, model in served:
+            if kind not in allowed:
+                raise ValueError(f"The {runtime.family} family serves {', '.join(allowed)}, not {kind}.")
+            if kind in fake:
+                from .fake import FakeMusic
+
+                adapter = FakeMusic(model, runtime)
+            else:
+                adapter = adapters_of(runtime.family)[kind](model, runtime)
+            self.adapters[model] = adapter
+            self.states[model] = "unloaded"
+
+    def kind(self, model):
+        adapter = self.adapters.get(model)
+        return adapter.kind if adapter else None
+
+    def describe(self):
+        with self._lock:
+            return {model: {"kind": adapter.kind, "state": self.states[model]} for model, adapter in self.adapters.items()}
+
+    def _state(self, model, state):
+        with self._lock:
+            self.states[model] = state
+
+    def ensure(self, model):
+        adapter = self.adapters[model]
+        if not adapter.loaded:
+            self._state(model, "loading")
+            try:
+                adapter.load()
+            except BaseException:
+                self._state(model, "failed")
+                raise
+            self._state(model, "loaded")
+        return adapter
+
+    def run(self, job):
+        return self.ensure(job.model).run(job)
+
+    def unload(self):
+        unloaded = []
+        for model, adapter in self.adapters.items():
+            if adapter.loaded:
+                adapter.unload()
+                unloaded.append(model)
+            self._state(model, "unloaded")
+        return unloaded
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "codeman-generators"
+    sys_version = ""
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format, *args):  # noqa: A002 - BaseHTTPRequestHandler's signature
+        pass
+
+    def do_GET(self):
+        self._route("GET")
+
+    def do_POST(self):
+        self._route("POST")
+
+    def do_DELETE(self):
+        self._route("DELETE")
+
+    def _route(self, method):
+        path = urllib.parse.urlsplit(self.path).path
+        allowed = []
+        for verb, pattern, name in ROUTES:
+            match = pattern.match(path)
+            if match:
+                if verb == method:
+                    if name not in ("submit", "validate"):
+                        self._discard()
+                    return getattr(self, name)(*match.groups())
+                allowed.append(verb)
+        self._discard()
+        if allowed:
+            return self._json(HTTPStatus.METHOD_NOT_ALLOWED, {"error": "method not allowed"}, {"Allow": ", ".join(allowed)})
+        return self._json(HTTPStatus.NOT_FOUND, {"error": "not found"})
+
+    def _json(self, status, body, headers=None):
+        data = json.dumps(body).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _discard(self):
+        """Reads a body the route does not take, so the connection stays in step."""
+        length = self.headers.get("Content-Length", "0")
+        if not length.isdigit() or int(length) > 65536:
+            self.close_connection = True
+        elif int(length):
+            self.rfile.read(int(length))
+
+    def _body(self):
+        length = self.headers.get("Content-Length")
+        if length is None or not length.isdigit():
+            self.close_connection = True
+            raise RequestError(HTTPStatus.LENGTH_REQUIRED, "Content-Length is required.")
+        if int(length) > tasks.MAX_BODY_BYTES:
+            self.close_connection = True
+            raise RequestError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"The body is larger than {tasks.MAX_BODY_BYTES} bytes.")
+        data = self.rfile.read(int(length))
+        if self.headers.get_content_type() != "application/json":
+            raise RequestError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "The body must be application/json.")
+        try:
+            body = json.loads(data)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise RequestError(HTTPStatus.BAD_REQUEST, "The body is not JSON.") from None
+        if not isinstance(body, dict):
+            raise RequestError(HTTPStatus.BAD_REQUEST, "The body must be a JSON object.")
+        return body
+
+    def health(self):
+        server = self.server
+        self._json(
+            HTTPStatus.OK,
+            {"status": "ok", "family": server.runtime.family, "device": server.runtime.device, "models": server.models.describe(), "jobs": server.jobs.counts()},
+        )
+
+    def _checked(self):
+        """The request's model, task, parameters and inputs, checked against the task's caps."""
+        body = self._body()
+        model = body.pop("model", None)
+        task = body.pop("task", None)
+        kind = self.server.models.kind(model) if isinstance(model, str) else None
+        if kind is None:
+            raise RequestError(HTTPStatus.NOT_FOUND, "\`model\` is not served here.")
+        if tasks.TASKS.get(task) != kind:
+            served = [name for name, of in tasks.TASKS.items() if of == kind]
+            raise RequestError(HTTPStatus.BAD_REQUEST, f"\`task\` must be {' or '.join(served)} for this model.")
+        params, inputs = tasks.validate(task, body)
+        return model, task, params, inputs
+
+    def validate(self):
+        """Checks a job as \`POST /jobs\` would, without queueing it: the gateway asks before it
+        queues a job that may wait for a swap, so a bad parameter never costs one."""
+        try:
+            model, task, params, _ = self._checked()
+        except RequestError as error:
+            return self._json(error.status, {"error": str(error)})
+        except tasks.Invalid as error:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+        self._json(HTTPStatus.OK, {"model": model, "task": task, "params": params})
+
+    def submit(self):
+        server = self.server
+        try:
+            model, task, params, inputs = self._checked()
+            job = server.jobs.submit(model, task, params, inputs)
+        except RequestError as error:
+            return self._json(error.status, {"error": str(error)})
+        except tasks.Invalid as error:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+        except Busy as error:
+            return self._json(HTTPStatus.TOO_MANY_REQUESTS, {"error": f"Busy: {error}."}, {"Retry-After": "10"})
+        self._json(HTTPStatus.ACCEPTED, job, {"Location": f"/jobs/{job['id']}"})
+
+    def describe(self, job_id):
+        job = self.server.jobs.describe(job_id)
+        if job is None:
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "no such job"})
+        self._json(HTTPStatus.OK, job)
+
+    def output(self, job_id):
+        found = self.server.jobs.output(job_id)
+        if found is None:
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "no such job"})
+        if isinstance(found, str):
+            return self._json(HTTPStatus.CONFLICT, {"error": f"the job is {found}"})
+        path, media_type, size = found
+        try:
+            file = open(path, "rb")
+        except FileNotFoundError:
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "the output was deleted"})
+        with file:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", media_type)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            shutil.copyfileobj(file, self.wfile, 1 << 20)
+
+    def delete(self, job_id):
+        if not self.server.jobs.delete(job_id):
+            return self._json(HTTPStatus.NOT_FOUND, {"error": "no such job"})
+        self._json(HTTPStatus.OK, {"deleted": job_id})
+
+    def unload(self):
+        server = self.server
+        if not server.jobs.running.acquire(blocking=False):
+            return self._json(HTTPStatus.CONFLICT, {"error": "a job is running"})
+        try:
+            unloaded = server.models.unload()
+        finally:
+            server.jobs.running.release()
+        self._json(HTTPStatus.OK, {"unloaded": unloaded})
+
+
+class RequestError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class ThreadingTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class ThreadingIPv6Server(ThreadingTCPServer):
+    address_family = socket.AF_INET6
+
+
+class ThreadingUnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+
+
+def listen(address):
+    """A server on \`unix:<path>\`, \`127.0.0.1:<port>\` or \`[::1]:<port>\`: nowhere else."""
+    if address.startswith("unix:"):
+        path = address[len("unix:") :]
+        if not os.path.isabs(path):
+            raise SystemExit("--listen unix: needs an absolute path.")
+        if os.path.exists(path):
+            raise SystemExit(f"{path} already exists.")
+        mask = os.umask(0o077)
+        try:
+            return ThreadingUnixServer(path, Handler)
+        finally:
+            os.umask(mask)
+    match = re.match(r"^(127\\.0\\.0\\.1|\\[::1\\]):(\\d{1,5})$", address)
+    if not match or int(match.group(2)) > 65535:
+        raise SystemExit("--listen must be unix:<path>, 127.0.0.1:<port> or [::1]:<port>.")
+    host, port = match.group(1), int(match.group(2))
+    if host == "[::1]":
+        return ThreadingIPv6Server(("::1", port), Handler)
+    return ThreadingTCPServer((host, port), Handler)
+
+
+def build(server, runtime, models, outputs, **jobs):
+    """Attaches the models and the jobs to a listening server."""
+    server.runtime = runtime
+    server.models = models
+    server.jobs = Jobs(models.run, outputs, log=log, **jobs)
+    server.jobs.start()
+    return server
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(prog="generators", description=__doc__.splitlines()[0])
+    parser.add_argument("--family", required=True, choices=sorted(FAMILIES))
+    parser.add_argument("--models", required=True, help="the directory of the weights, <models>/<model ID>/")
+    parser.add_argument("--serve", action="append", required=True, metavar="KIND:MODEL", help="a model to serve, and its kind")
+    parser.add_argument("--listen", required=True, help="unix:<path>, 127.0.0.1:<port> or [::1]:<port>")
+    parser.add_argument("--code", help="the directory of the families' code, <code>/<family>/")
+    parser.add_argument("--manifest", help="Codeman's generators manifest, to check the code it imports")
+    parser.add_argument("--outputs", help="where the server makes its own output directory")
+    parser.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda"))
+    parser.add_argument("--threads", type=int, help="torch's CPU threads")
+    parser.add_argument("--fake", action="append", default=[], choices=("music",), help="a kind served by a fake model, for the e2e suite")
+    parser.add_argument("--preload", action="store_true", help="load every model before the first job")
+    arguments = parser.parse_args(argv)
+    served = []
+    for one in arguments.serve:
+        kind, _, model = one.partition(":")
+        if kind not in tasks.KINDS or not MODEL_ID.match(model):
+            parser.error(f"--serve {one!r} is not KIND:MODEL.")
+        served.append((kind, model))
+    arguments.served = served
+    return arguments
+
+
+def device_of(requested):
+    if requested != "auto":
+        return requested
+    import torch
+
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def main(argv):
+    os.environ.update(OFFLINE)
+    arguments = parse(argv)
+    device = device_of(arguments.device)
+    if arguments.threads:
+        import torch
+
+        torch.set_num_threads(arguments.threads)
+    runtime = Runtime(arguments.family, arguments.models, arguments.code, device)
+    for kind, model in arguments.served:
+        if kind not in arguments.fake and not os.path.isdir(runtime.model_directory(model)):
+            raise SystemExit(f"{model} is not in {arguments.models}.")
+    if arguments.manifest:
+        log(f"checked {check_code(runtime, arguments.manifest)} source files against the manifest")
+    models = Models(runtime, arguments.served, fake=set(arguments.fake))
+    outputs = tempfile.mkdtemp(prefix="generators-", dir=arguments.outputs)
+    server = listen(arguments.listen)
+    build(server, runtime, models, outputs)
+    stopping = threading.Event()
+
+    def stop(signum, frame):
+        if not stopping.is_set():
+            stopping.set()
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    if arguments.preload:
+
+        def preload():
+            for model in models.adapters:
+                with server.jobs.running:
+                    try:
+                        models.ensure(model)
+                    except Exception as error:  # noqa: BLE001 - /health reports it as failed
+                        log(f"{model} failed to load: {type(error).__name__}: {error}")
+
+        threading.Thread(target=preload, name="preload", daemon=True).start()
+    log(f"{arguments.family} on {device}, listening on {arguments.listen}")
+    try:
+        server.serve_forever(poll_interval=0.5)
+    finally:
+        server.jobs.stop()
+        server.server_close()
+        if arguments.listen.startswith("unix:"):
+            try:
+                os.remove(arguments.listen[len("unix:") :])
+            except FileNotFoundError:
+                pass
+        shutil.rmtree(outputs, ignore_errors=True)
+    return 0
+`, "codeman_generators/tasks.py": '"""What a job may ask for: each task\'s parameters, their defaults and the server\'s caps.\n\nStandard library only. The tool caps each call too (decision 8 of the plan to generate images,\nvideo, audio and 3D on pods); these caps hold whatever the caller sends.\n"""\n\nimport base64\nimport binascii\nimport math\n\n# The kinds of the plan\'s decision 3, and the tasks each serves.\nTASKS = {\n    "image": "image",\n    "edit": "image",\n    "video": "video",\n    "speech": "speech",\n    "music": "music",\n    "3d": "3d",\n}\n\nKINDS = frozenset(TASKS.values())\n\n# Input images, decoded, and the request body that carries them in base64.\nMAX_IMAGE_BYTES = 16 * 1024 * 1024\nMAX_BODY_BYTES = 24 * 1024 * 1024\n# Pillow refuses a decoded image larger than this, before it allocates it.\nMAX_IMAGE_PIXELS = 4096 * 4096\n\nAUDIO_FORMATS = ("opus", "mp3")\n\n# How long a job may run, in seconds, by task: the default and the cap of `timeout`.\nTIMEOUTS = {\n    "image": 600,\n    "edit": 600,\n    "video": 3600,\n    "speech": 900,\n    "music": 1800,\n    "3d": 900,\n}\n\n# VoxCPM2\'s language model emits 6.25 latent patches a second of audio (its card\'s "LM token\n# rate"); `max_seconds` becomes its `max_len` in patches.\nSPEECH_PATCHES_PER_SECOND = 6.25\n\n\nclass Invalid(ValueError):\n    """A request the server refuses, with a message for the caller."""\n\n\ndef _text(body, key, limit, required=True, default=None):\n    value = body.pop(key, None)\n    if value is None:\n        if required:\n            raise Invalid(f"`{key}` is required.")\n        return default\n    if not isinstance(value, str):\n        raise Invalid(f"`{key}` must be a string.")\n    if required and not value.strip():\n        raise Invalid(f"`{key}` must not be empty.")\n    if len(value) > limit:\n        raise Invalid(f"`{key}` has {len(value)} characters; the limit is {limit}.")\n    return value\n\n\ndef _int(body, key, low, high, default=None, multiple=1):\n    value = body.pop(key, None)\n    if value is None:\n        return default\n    if isinstance(value, bool) or not isinstance(value, int):\n        raise Invalid(f"`{key}` must be an integer.")\n    if value < low or value > high:\n        raise Invalid(f"`{key}` must be between {low} and {high}.")\n    if value % multiple:\n        raise Invalid(f"`{key}` must be a multiple of {multiple}.")\n    return value\n\n\ndef _number(body, key, low, high, default):\n    value = body.pop(key, None)\n    if value is None:\n        return default\n    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):\n        raise Invalid(f"`{key}` must be a number.")\n    if value < low or value > high:\n        raise Invalid(f"`{key}` must be between {low} and {high}.")\n    return float(value)\n\n\ndef _choice(body, key, choices, default):\n    value = body.pop(key, None)\n    if value is None:\n        return default\n    if value not in choices:\n        raise Invalid(f"`{key}` must be one of {\', \'.join(choices)}.")\n    return value\n\n\ndef _image(body, required):\n    value = body.pop("image", None)\n    if value is None:\n        if required:\n            raise Invalid("`image` is required: the input image, in base64.")\n        return None\n    if not isinstance(value, str):\n        raise Invalid("`image` must be a base64 string.")\n    if len(value) > MAX_IMAGE_BYTES * 4 // 3 + 4:\n        raise Invalid(f"`image` is larger than {MAX_IMAGE_BYTES} bytes.")\n    try:\n        data = base64.b64decode(value, validate=True)\n    except (binascii.Error, ValueError):\n        raise Invalid("`image` is not valid base64.") from None\n    if not data:\n        raise Invalid("`image` is empty.")\n    return data\n\n\ndef validate(task, body):\n    """Checks a job\'s parameters against its task\'s caps.\n\n    `body` is the request\'s JSON object without `model` and `task`. Returns the parameters, with\n    their defaults filled in, and the inputs (`image`, as bytes). Unknown keys are refused.\n    """\n    if task not in TASKS:\n        raise Invalid(f"`task` must be one of {\', \'.join(TASKS)}.")\n    body = dict(body)\n    params = {\n        "seed": _int(body, "seed", 0, 2**32 - 1),\n        "timeout": _int(body, "timeout", 1, TIMEOUTS[task], TIMEOUTS[task]),\n    }\n    inputs = {}\n    if task in ("image", "edit"):\n        params["prompt"] = _text(body, "prompt", 4000)\n        params["width"] = _int(body, "width", 64, 2048, multiple=16)\n        params["height"] = _int(body, "height", 64, 2048, multiple=16)\n        params["steps"] = _int(body, "steps", 1, 50, 4)\n        inputs["image"] = _image(body, required=task == "edit")\n    elif task == "video":\n        params["prompt"] = _text(body, "prompt", 4000)\n        params["width"] = _int(body, "width", 64, 1280, multiple=32)\n        params["height"] = _int(body, "height", 64, 1280, multiple=32)\n        params["frames"] = _int(body, "frames", 5, 121, 121)\n        if (params["frames"] - 1) % 4:\n            raise Invalid("`frames` must be 4k + 1: 5, 9, ..., 121.")\n        params["fps"] = _int(body, "fps", 8, 30, 24)\n        params["steps"] = _int(body, "steps", 1, 50, 50)\n        inputs["image"] = _image(body, required=False)\n    elif task == "speech":\n        params["text"] = _text(body, "text", 2000)\n        params["voice"] = _text(body, "voice", 300, required=False)\n        params["max_seconds"] = _int(body, "max_seconds", 1, 120, 30)\n        params["steps"] = _int(body, "steps", 1, 30, 10)\n        params["format"] = _choice(body, "format", AUDIO_FORMATS, "opus")\n    elif task == "music":\n        params["prompt"] = _text(body, "prompt", 1000)\n        params["lyrics"] = _text(body, "lyrics", 4000, required=False, default="")\n        params["seconds"] = _int(body, "seconds", 10, 240, 30)\n        params["steps"] = _int(body, "steps", 1, 60, 8)\n        params["bpm"] = _int(body, "bpm", 30, 300)\n        params["format"] = _choice(body, "format", AUDIO_FORMATS, "opus")\n    else:\n        params["resolution"] = _int(body, "resolution", 32, 512, 256)\n        params["foreground_ratio"] = _number(body, "foreground_ratio", 0.5, 1.0, 0.85)\n        inputs["image"] = _image(body, required=True)\n    if body:\n        raise Invalid(f"Unknown parameters for {task}: {\', \'.join(sorted(map(str, body)))}.")\n    return params, {key: value for key, value in inputs.items() if value is not None}\n\n\ndef speech_patches(max_seconds):\n    """VoxCPM2\'s `max_len` for at most `max_seconds` of speech."""\n    return math.ceil(max_seconds * SPEECH_PATCHES_PER_SECOND)\n\n\ndef fit(width, height, limit, multiple):\n    """An input image\'s size, scaled within `limit` on its longer side and rounded down to\n    `multiple`, for a task that takes its size from the image."""\n    scale = min(1.0, limit / max(width, height))\n    return (\n        max(multiple, int(width * scale) // multiple * multiple),\n        max(multiple, int(height * scale) // multiple * multiple),\n    )\n', "codeman_generators/triposr_family.py": `"""The \`triposr\` family: TripoSR (3D from an image), with Codeman's patches, and BiRefNet to
+remove an image's background when it has no alpha channel.
+
+TripoSR's code (\`<code>/triposr/tsr/\`) and BiRefNet's (\`birefnet.py\`, beside its weights) are
+the files pinned by SHA-256 in Codeman's manifest. They are imported as they are; the patches of
+docs/development/dependencies.md#triposrs-patches are applied around them, at run time:
+
+1. marching cubes from scikit-image, in place of \`torchmcubes\`;
+2. \`model.ckpt\` loaded with \`weights_only=True\`, its ViT keys renamed for transformers 5;
+3. the ViT-B/16 configuration built here, not downloaded from the Hub;
+4. no \`rembg\`: BiRefNet, or the image's own alpha channel;
+5. no texture baking: vertex colours;
+6. GLB written with trimesh.
+"""
+
+import json
+import os
+import re
+import sys
+import tempfile
+import types
+
+from .diffusers_family import decode_image, free, seed_of
+from .jobs import Output
+
+# facebook/dino-vitb16's architecture, which DINOSingleImageTokenizer would download; its
+# weights are TripoSR's own, in model.ckpt.
+DINO_VITB16 = {
+    "architectures": ["ViTModel"],
+    "model_type": "vit",
+    "hidden_size": 768,
+    "num_hidden_layers": 12,
+    "num_attention_heads": 12,
+    "intermediate_size": 3072,
+    "hidden_act": "gelu",
+    "hidden_dropout_prob": 0.0,
+    "attention_probs_dropout_prob": 0.0,
+    "initializer_range": 0.02,
+    "layer_norm_eps": 1e-12,
+    "image_size": 224,
+    "patch_size": 16,
+    "num_channels": 3,
+    "qkv_bias": True,
+}
+
+# transformers 4.x's ViT names in model.ckpt, and transformers 5's, in this order.
+VIT_RENAMES = [
+    (re.compile(r"^(image_tokenizer\\.model\\.)encoder\\.layer\\.(\\d+)\\."), r"\\1layers.\\2."),
+    (re.compile(r"(\\.layers\\.\\d+\\.attention\\.)attention\\.query\\."), r"\\1q_proj."),
+    (re.compile(r"(\\.layers\\.\\d+\\.attention\\.)attention\\.key\\."), r"\\1k_proj."),
+    (re.compile(r"(\\.layers\\.\\d+\\.attention\\.)attention\\.value\\."), r"\\1v_proj."),
+    (re.compile(r"(\\.layers\\.\\d+\\.attention\\.)output\\.dense\\."), r"\\1o_proj."),
+    (re.compile(r"(\\.layers\\.\\d+\\.)intermediate\\.dense\\."), r"\\1mlp.fc1."),
+    (re.compile(r"(\\.layers\\.\\d+\\.)output\\.dense\\."), r"\\1mlp.fc2."),
+]
+
+BIREFNET_SIZE = 1024
+CHUNK_SIZE = 8192
+# TripoSR's density threshold for the surface (its run.py's default).
+THRESHOLD = 25.0
+
+
+def rename_vit_keys(state):
+    """model.ckpt's state dict, with its image encoder's keys in transformers 5's names."""
+    renamed = {}
+    for key, value in state.items():
+        for pattern, replacement in VIT_RENAMES:
+            key = pattern.sub(replacement, key)
+        renamed[key] = value
+    return renamed
+
+
+def marching_cubes(volume, threshold):
+    """\`torchmcubes.marching_cubes\` on scikit-image: vertices in (x, y, z) for a volume indexed
+    [z, y, x], which TripoSR's helper reorders, and faces wound so that they face outwards once
+    it has: reversing the axes mirrors the mesh, so scikit-image's winding is reversed too."""
+    import numpy as np
+    import torch
+    from skimage import measure
+
+    values = volume.detach().to(torch.float32).cpu().numpy()
+    if not values.min() < threshold < values.max():
+        raise ValueError("TripoSR found no surface in this image.")
+    vertices, faces, _, _ = measure.marching_cubes(values, level=threshold)
+    vertices = np.ascontiguousarray(vertices[:, ::-1], dtype=np.float32)
+    faces = np.ascontiguousarray(faces[:, ::-1], dtype=np.int64)
+    return torch.from_numpy(vertices), torch.from_numpy(faces)
+
+
+def _refuse(*args, **kwargs):
+    raise RuntimeError("rembg is not installed: Codeman removes backgrounds with BiRefNet.")
+
+
+def install_patches(code):
+    """Makes TripoSR's package importable from \`code\` with the patches' stand-ins."""
+    torchmcubes = types.ModuleType("torchmcubes")
+    torchmcubes.marching_cubes = marching_cubes
+    sys.modules["torchmcubes"] = torchmcubes
+    rembg = types.ModuleType("rembg")
+    rembg.remove = rembg.new_session = _refuse
+    sys.modules["rembg"] = rembg
+    if code not in sys.path:
+        sys.path.insert(0, code)
+
+
+def import_birefnet(directory):
+    """BiRefNet's \`birefnet.py\` from its weights' directory, as a package of its own, without
+    transformers' \`trust_remote_code\`: the same pinned file, imported by Codeman."""
+    import importlib
+
+    name = "codeman_birefnet"
+    if name not in sys.modules:
+        package = types.ModuleType(name)
+        package.__path__ = [directory]
+        sys.modules[name] = package
+    sys.dont_write_bytecode = True
+    return importlib.import_module(f"{name}.birefnet")
+
+
+class TripoSR:
+    kind = "3d"
+
+    def __init__(self, model, runtime):
+        self.model = model
+        self.runtime = runtime
+        self.directory = runtime.model_directory(model)
+        self.helper = runtime.model_directory(runtime.helper("triposr"))
+        self.tsr = None
+        self.birefnet = None
+
+    @property
+    def loaded(self):
+        return self.tsr is not None
+
+    def load(self):
+        import torch
+        from omegaconf import OmegaConf
+
+        install_patches(self.runtime.code_directory("triposr"))
+        import tsr.models.tokenizers.image as image_tokenizer
+        from tsr.system import TSR
+
+        with tempfile.TemporaryDirectory() as folder:
+            config = os.path.join(folder, "config.json")
+            with open(config, "w", encoding="utf-8") as file:
+                json.dump(DINO_VITB16, file)
+
+            def vit_config(repo_id, filename, **kwargs):
+                if (repo_id, filename) != ("facebook/dino-vitb16", "config.json"):
+                    raise RuntimeError(f"TripoSR asked the Hub for {repo_id}/{filename}.")
+                return config
+
+            image_tokenizer.hf_hub_download = vit_config
+            settings = OmegaConf.load(os.path.join(self.directory, "config.yaml"))
+            OmegaConf.resolve(settings)
+            model = TSR(settings)
+        state = torch.load(
+            os.path.join(self.directory, "model.ckpt"), map_location="cpu", weights_only=True
+        )
+        model.load_state_dict(rename_vit_keys(state))
+        model.renderer.set_chunk_size(CHUNK_SIZE)
+        self.tsr = model.to(self.runtime.device).eval()
+
+    def load_birefnet(self):
+        from safetensors.torch import load_file
+
+        module = import_birefnet(self.helper)
+        net = module.BiRefNet(bb_pretrained=False)
+        net.load_state_dict(load_file(os.path.join(self.helper, "model.safetensors")))
+        self.birefnet = net.to(self.runtime.device).eval()
+        if self.runtime.device == "cuda":
+            self.birefnet = self.birefnet.half()
+
+    def unload(self):
+        self.tsr = None
+        self.birefnet = None
+        free(self.runtime.device)
+
+    def foreground(self, image):
+        """The image in RGBA: its own alpha when it has a transparent pixel, else BiRefNet's."""
+        from PIL import Image
+
+        if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
+            rgba = image.convert("RGBA")
+            if rgba.getchannel("A").getextrema()[0] < 255:
+                return rgba
+        rgb = image.convert("RGB")
+        if self.birefnet is None:
+            self.load_birefnet()
+        mask = self.mask(rgb)
+        rgba = rgb.copy()
+        rgba.putalpha(mask.resize(rgb.size, Image.BILINEAR))
+        return rgba
+
+    def mask(self, rgb):
+        import numpy as np
+        import torch
+        from PIL import Image
+
+        scaled = np.asarray(rgb.resize((BIREFNET_SIZE, BIREFNET_SIZE), Image.BILINEAR), dtype=np.float32) / 255.0
+        scaled = (scaled - np.array([0.485, 0.456, 0.406], dtype=np.float32)) / np.array(
+            [0.229, 0.224, 0.225], dtype=np.float32
+        )
+        batch = torch.from_numpy(scaled.transpose(2, 0, 1)).unsqueeze(0).to(self.runtime.device)
+        if self.runtime.device == "cuda":
+            batch = batch.half()
+        with torch.no_grad():
+            prediction = self.birefnet(batch)[-1].sigmoid()[0, 0].float().cpu().numpy()
+        return Image.fromarray((prediction * 255.0).round().astype(np.uint8), mode="L")
+
+    def run(self, job):
+        import numpy as np
+        import torch
+        from PIL import Image
+        from tsr.utils import resize_foreground
+
+        params = job.params
+        seed = seed_of(params)
+        torch.manual_seed(seed)
+        image = decode_image(job.inputs["image"], mode=None)
+        image = resize_foreground(self.foreground(image), params["foreground_ratio"])
+        job.progress(1, 3)
+        pixels = np.asarray(image).astype(np.float32) / 255.0
+        pixels = pixels[:, :, :3] * pixels[:, :, 3:4] + (1 - pixels[:, :, 3:4]) * 0.5
+        image = Image.fromarray((pixels * 255.0).astype(np.uint8))
+        with torch.no_grad():
+            codes = self.tsr([image], device=self.runtime.device)
+        job.progress(2, 3)
+        mesh = self.tsr.extract_mesh(codes, True, resolution=params["resolution"], threshold=THRESHOLD)[0]
+        job.progress(3, 3)
+        path = job.output_path(".glb")
+        mesh.export(path, file_type="glb")
+        return Output(
+            path,
+            "model/gltf-binary",
+            {"vertices": int(len(mesh.vertices)), "faces": int(len(mesh.faces)), "seed": seed},
+        )
+
+
+ADAPTERS = {"3d": TripoSR}
+` };
+
 // src/gateway/main.ts
-import { execFile, spawn } from "node:child_process";
+import { spawn as spawn3 } from "node:child_process";
+import { mkdir as mkdir4 } from "node:fs/promises";
+import { join as join6 } from "node:path";
 import { rootCertificates as rootCertificates2 } from "node:tls";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+
+// src/e2e.ts
+var PODS = { runpod: "runpodPods", salad: "saladPods" };
+var PODS_KEYS = Object.values(PODS);
+var E2E = false ? redirects(process.env) : void 0;
 
 // src/inference/engine.ts
 function openAiUsage(body, cachedApart = false) {
@@ -71,7 +806,7 @@ function keyOf(written) {
   return written.toLowerCase().replace(/^ollama_/, "").replaceAll("_", "-");
 }
 function ollamaSetting(key, text) {
-  const fail = (error2) => ({ ok: false, error: error2 });
+  const fail = (error3) => ({ ok: false, error: error3 });
   const setting = OLLAMA_SETTINGS[key];
   if (!setting) {
     const kebab = keyOf(key);
@@ -358,7 +1093,7 @@ function keyOf2(written) {
 }
 var FRACTION = /^(?:0?\.[0-9]+|0|1|[01]\.[0-9]+)$/;
 function vllmSetting(key, text) {
-  const fail = (error2) => ({ ok: false, error: error2 });
+  const fail = (error3) => ({ ok: false, error: error3 });
   const setting = VLLM_SETTINGS[key];
   if (!setting) {
     const kebab = keyOf2(key);
@@ -473,10 +1208,10 @@ function parseVllmSettings(text) {
     const problem = vllmBlockProblem(value);
     if (problem) return { ok: false, error: `CODEMAN_VLLM: ${problem}` };
     return { ok: true, value };
-  } catch (error2) {
+  } catch (error3) {
     return {
       ok: false,
-      error: `CODEMAN_VLLM: ${error2 instanceof Error ? error2.message : String(error2)}`
+      error: `CODEMAN_VLLM: ${error3 instanceof Error ? error3.message : String(error3)}`
     };
   }
 }
@@ -484,12 +1219,126 @@ function list2(items) {
   return items.length < 2 ? items[0] ?? "" : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
 
+// src/gateway/family.ts
+import { spawn } from "node:child_process";
+import { rm } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
+function socketRequest(socketPath, method, path, body, signal) {
+  return new Promise((resolve, reject) => {
+    const outgoing = httpRequest({
+      socketPath,
+      path,
+      method,
+      headers: {
+        Host: "localhost",
+        ...body === void 0 ? {} : { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
+      },
+      ...signal ? { signal } : {}
+    });
+    outgoing.on("response", resolve);
+    outgoing.on("error", reject);
+    outgoing.end(body);
+  });
+}
+async function readJson(response) {
+  const chunks = [];
+  for await (const chunk of response) chunks.push(chunk);
+  const text = Buffer.concat(chunks).toString("utf8");
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    value = text;
+  }
+  return { status: response.statusCode ?? 502, value };
+}
+var START_MS = 12e4;
+var KEPT_LINES = 40;
+async function startFamily(family, command, options) {
+  await rm(command.socket, { force: true });
+  const child = spawn(command.command, command.args, {
+    env: command.env,
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true
+  });
+  let lines = [];
+  const keep = (stream) => {
+    let rest = "";
+    stream?.on("data", (chunk) => {
+      process.stdout.write(chunk);
+      const parts = (rest + chunk.toString("utf8")).split("\n");
+      rest = parts.pop() ?? "";
+      lines.push(...parts);
+      if (lines.length > KEPT_LINES) lines = lines.slice(-KEPT_LINES);
+    });
+  };
+  keep(child.stdout);
+  keep(child.stderr);
+  let stopping = false;
+  const exited = new Promise((resolve) => {
+    child.once("error", (error3) => resolve(`it could not start: ${error3.message}`));
+    child.once("exit", (code, signal) => {
+      setTimeout(() => {
+        const last = lines.filter((line) => line.trim() !== "").slice(-3).join(" / ");
+        resolve(
+          `${stopping ? "it was stopped" : `it exited with ${signal ?? `code ${code}`}`}${last ? `: ${last}` : ""}`
+        );
+      }, 200);
+    });
+  });
+  let ended;
+  void exited.then((reason) => {
+    ended = reason;
+  });
+  const group = (signal) => {
+    try {
+      process.kill(-child.pid, signal);
+    } catch {
+      child.kill(signal);
+    }
+  };
+  const process_ = {
+    family,
+    request: (method, path, body, signal) => socketRequest(command.socket, method, path, body, signal),
+    exited,
+    stop: async () => {
+      if (ended !== void 0 || !child.pid) return;
+      stopping = true;
+      group("SIGTERM");
+      const killed = setTimeout(() => group("SIGKILL"), 3e4);
+      await exited;
+      clearTimeout(killed);
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+      }
+    }
+  };
+  const wait = options.wait ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+  const deadline = Date.now() + (options.startMs ?? START_MS);
+  for (; ; ) {
+    if (ended !== void 0) throw new Error(`The ${family} generator server stopped: ${ended}`);
+    const healthy = await process_.request("GET", "/health").then(async (response) => (await readJson(response)).status === 200).catch(() => false);
+    if (healthy) {
+      options.log(`The ${family} generator server is up.`);
+      return process_;
+    }
+    if (Date.now() >= deadline) {
+      await process_.stop();
+      throw new Error(
+        `The ${family} generator server did not answer within ${(options.startMs ?? START_MS) / 1e3} s.`
+      );
+    }
+    await wait(250);
+  }
+}
+
 // src/gateway/gateway.ts
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   createServer,
-  request as httpRequest
+  request as httpRequest2
 } from "node:http";
 import { request as httpsRequest } from "node:https";
 
@@ -713,6 +1562,7 @@ var EventReader = class {
 var ROUTES = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models"]);
 var COMPLETIONS = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/completions"]);
 var RUN_ROUTE = "/run";
+var GENERATORS = /^\/generators(?:\/|$)/;
 var TASK = /^\d{1,12}$/;
 var GROUP = /^[\w.-]{1,100}$/;
 var AGENT = /^[a-z][a-z0-9-]{0,63}$/;
@@ -739,8 +1589,8 @@ var SPENT = {
   code: "budget_exceeded",
   message: "This run's budget is spent."
 };
-function otherStop(message) {
-  return { status: 503, code: "run_stopped", message };
+function otherStop(message3) {
+  return { status: 503, code: "run_stopped", message: message3 };
 }
 var RunStopped = class extends Error {
   stop;
@@ -763,6 +1613,13 @@ var Gateway = class {
   /** The requests waiting for a place, first come, first served. */
   #queue = [];
   #parallel;
+  /**
+   * The supervisor's hold on the engine while the generators have the GPU: completions wait in
+   * the queue from its request on, and it is granted once none is at the engine.
+   */
+  #hold;
+  /** The supervisor of a group's pod's generators; none on other pods. */
+  generators;
   /** The group of runs that share the pod, as the last run that named one gave it. */
   group;
   /** The last time a request arrived or a run started or ended. */
@@ -834,10 +1691,36 @@ var Gateway = class {
   /** Frees a place at the engine, and gives it to the first request waiting. */
   #leave() {
     this.#atEngine--;
+    this.#grantHold();
     this.#drain();
   }
   #free() {
+    if (this.#hold) return false;
     return this.#parallel === void 0 || this.#atEngine < this.#parallel;
+  }
+  /**
+   * The queue as the supervisor holds it while the generators have the GPU (decision 6 of the
+   * plan for generators): `hold` resolves once no completion is at the engine, and completions
+   * wait from its call on; `release` lets them go to the engine again.
+   */
+  primaryQueue = {
+    hold: () => {
+      if (this.#hold) return Promise.reject(new Error("The engine is already held."));
+      return new Promise((resolve) => {
+        this.#hold = { granted: false, grant: resolve };
+        this.#grantHold();
+      });
+    },
+    release: () => {
+      this.#hold = void 0;
+      this.#drain();
+    }
+  };
+  #grantHold() {
+    if (this.#hold && !this.#hold.granted && this.#atEngine === 0) {
+      this.#hold.granted = true;
+      this.#hold.grant();
+    }
   }
   #drain() {
     while (this.#queue.length > 0 && this.#free()) this.#queue.shift().grant();
@@ -913,6 +1796,7 @@ var Gateway = class {
     run.active = false;
     run.end ??= now;
     this.lastActivity = now;
+    this.generators?.endRun(run.id);
   }
   /**
    * Ends a run, by its token's hash, or the last one: its token stops working. With `keep`, its
@@ -1063,6 +1947,8 @@ var Gateway = class {
       vllm: this.vllm,
       fit: this.fit,
       failure: this.failure,
+      // Optional: a group's pod's generators (supervisor.ts).
+      ...this.generators ? { generators: this.generators.status() } : {},
       serving: this.serving,
       deadline: this.deadline,
       // Optional too: the queue's width and its length now.
@@ -1077,8 +1963,8 @@ var Gateway = class {
   /** Listens on `host` (the loopback by default) and a free port unless one is given. */
   async listen(host = "127.0.0.1", port = 0) {
     const server = createServer((request, response) => {
-      this.handle(request, response).catch((error2) => {
-        this.#log(`Request failed: ${error2 instanceof Error ? error2.message : String(error2)}`);
+      this.handle(request, response).catch((error3) => {
+        this.#log(`Request failed: ${error3 instanceof Error ? error3.message : String(error3)}`);
         if (!response.headersSent) send(response, 500, { error: { message: "Gateway error." } });
         else response.end();
       });
@@ -1102,13 +1988,29 @@ var Gateway = class {
     if (path.startsWith("/admin/") || path === "/usage")
       return this.#admin(route, request, response);
     if (route === `GET ${RUN_ROUTE}`) return this.#spend(request, response);
-    if (!ROUTES.has(route)) return send(response, 404, error("Not found."));
+    const generators = GENERATORS.test(path);
+    if (!ROUTES.has(route) && !(generators && this.generators)) {
+      return send(response, 404, error("Not found."));
+    }
     const token = bearer(request);
     const run = this.#runs.findLast((one) => matches(token, one.tokenSha256));
     if (run?.stopped) return answer(response, run.stopped);
     if (!run?.active) return send(response, 401, error("Invalid token."));
     this.lastActivity = run.lastActivity = this.#now();
     if (!this.#withinBudget(run)) return answer(response, SPENT);
+    if (generators && this.generators) {
+      const caller = {
+        run: run.id,
+        record: () => {
+          const record = { start: this.#now() };
+          run.records.push(record);
+          return record;
+        }
+      };
+      await this.generators.handle(caller, request, response, path);
+      this.lastActivity = run.lastActivity = this.#now();
+      return;
+    }
     if (!this.ready) return send(response, 503, error("The model is not loaded yet."));
     await this.#forward(run, request, response, path);
   }
@@ -1174,7 +2076,7 @@ var Gateway = class {
     const record = { start: this.#now(), streamed: stream };
     run.records.push(record);
     const queued = COMPLETIONS.has(`${request.method} ${path}`);
-    let placed = false;
+    let placed2 = false;
     const abort = new AbortController();
     run.open.add(abort);
     response.on("close", () => {
@@ -1197,7 +2099,7 @@ var Gateway = class {
     try {
       if (queued) {
         await this.#take(abort.signal);
-        placed = true;
+        placed2 = true;
         if (!run.active) {
           record.end = this.#now();
           const stop2 = run.stopped;
@@ -1274,7 +2176,7 @@ var Gateway = class {
 
 `);
     } finally {
-      if (placed) this.#leave();
+      if (placed2) this.#leave();
       run.open.delete(abort);
       clearInterval(keepAlive);
       this.lastActivity = run.lastActivity = this.#now();
@@ -1297,12 +2199,12 @@ var Gateway = class {
       body: response
     };
   };
-  #log(message) {
-    this.#options.log?.(message);
+  #log(message3) {
+    this.#options.log?.(message3);
   }
 };
 function forward(url, options) {
-  const request = url.startsWith("https:") ? httpsRequest : httpRequest;
+  const request = url.startsWith("https:") ? httpsRequest : httpRequest2;
   return new Promise((resolve, reject) => {
     const outgoing = request(url, {
       method: options.method,
@@ -1322,8 +2224,8 @@ var SSE_HEADERS = {
   "Cache-Control": "no-cache",
   Connection: "keep-alive"
 };
-function error(message, code) {
-  return { error: { message: `Codeman gateway: ${message}`, ...code ? { code } : {} } };
+function error(message3, code) {
+  return { error: { message: `Codeman gateway: ${message3}`, ...code ? { code } : {} } };
 }
 function answer(response, stop2) {
   send(response, stop2.status, error(stop2.message, stop2.code));
@@ -1384,15 +2286,473 @@ function runSettings(body) {
   };
 }
 
+// src/gateway/generators.ts
+import { execFile, spawn as spawn2 } from "node:child_process";
+import { createHash as createHash2, randomBytes } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { mkdir, readFile, rename, rm as rm2, statfs, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join as join2, normalize, sep } from "node:path";
+
+// src/kinds.ts
+var KINDS = ["text", "image", "video", "speech", "music", "3d"];
+function isKind(text) {
+  return KINDS.includes(text);
+}
+
+// src/inference/generator-manifest.ts
+var GENERATORS_MANIFEST = "generators/manifest.json";
+var GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
+var GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
+var SHA256 = /^[0-9a-f]{64}$/;
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isFile(value) {
+  return isObject(value) && typeof value.path === "string" && typeof value.url === "string" && typeof value.sha256 === "string" && SHA256.test(value.sha256);
+}
+function parseManifest(value) {
+  const bad = (what) => new Error(`${GENERATORS_MANIFEST} is not valid: ${what}.`);
+  if (!isObject(value) || value.version !== 1) throw bad("its version is not 1");
+  const { python, families, models } = value;
+  if (!isObject(python) || typeof python.release !== "string" || typeof python.publishedAt !== "string" || typeof python.url !== "string" || typeof python.sha256 !== "string" || !SHA256.test(python.sha256)) {
+    throw bad("`python` needs a release, its date, a URL and a SHA-256");
+  }
+  if (!isObject(families) || !isObject(models)) throw bad("it needs `families` and `models`");
+  for (const [name, family] of Object.entries(families)) {
+    if (!isObject(family) || !isObject(family.locks)) throw bad(`family ${name} has no locks`);
+    for (const lock of Object.values(family.locks)) {
+      if (!isObject(lock) || typeof lock.path !== "string" || typeof lock.sha256 !== "string") {
+        throw bad(`a lock of ${name} needs a path and a SHA-256`);
+      }
+    }
+    if (family.sources !== void 0 && !(Array.isArray(family.sources) && family.sources.every(isFile))) {
+      throw bad(`family ${name}'s sources need a path, a URL and a SHA-256 each`);
+    }
+  }
+  for (const [id, model] of Object.entries(models)) {
+    if (!isObject(model) || typeof model.family !== "string" || !isObject(families[model.family]) || typeof model.revision !== "string" || !Array.isArray(model.files) || !model.files.every(isFile) || model.kind !== void 0 && (typeof model.kind !== "string" || !isKind(model.kind) || model.kind === "text")) {
+      throw bad(
+        `model ${id} needs a known family, a revision and its files, and a generator's kind`
+      );
+    }
+  }
+  return value;
+}
+function parseLock(value) {
+  if (!isObject(value) || value.version !== 1 || !Array.isArray(value.packages) || !value.packages.every(
+    (one) => isObject(one) && typeof one.name === "string" && typeof one.version === "string" && typeof one.url === "string" && typeof one.sha256 === "string" && SHA256.test(one.sha256)
+  )) {
+    throw new Error(
+      "A generator lock is not valid: each package needs a name, a version, a URL and a SHA-256."
+    );
+  }
+  return value;
+}
+
+// src/gateway/server-code.ts
+import { readdirSync, readFileSync as readFileSync2 } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+function serverSourcePaths(root) {
+  const package_ = readdirSync(join(root, "codeman_generators")).filter((name) => name.endsWith(".py")).sort().map((name) => `codeman_generators/${name}`);
+  return ["main.py", ...package_];
+}
+function generatorServerFiles() {
+  if (typeof define_CODEMAN_GENERATOR_SERVER_default !== "undefined") return define_CODEMAN_GENERATOR_SERVER_default;
+  return readServerSources(fileURLToPath(new URL("../../generators/server/", import.meta.url)));
+}
+function readServerSources(root) {
+  return Object.fromEntries(
+    serverSourcePaths(root).map((path) => [path, readFileSync2(join(root, path), "utf8")])
+  );
+}
+
+// src/gateway/generators.ts
+var SWAP_VARIABLE = GENERATORS_SWAP_VARIABLE;
+var SHA2562 = /^[0-9a-f]{64}$/;
+var MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+function generatorsVariable(env) {
+  const text = env[GENERATORS_VARIABLE];
+  if (!text) return void 0;
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error(`${GENERATORS_VARIABLE} is not JSON.`);
+  }
+  const { manifest, models } = value ?? {};
+  const { url, sha256: sha2562 } = manifest ?? {};
+  if (typeof url !== "string" || !/^https?:\/\//.test(url) || !url.endsWith(`/${GENERATORS_MANIFEST}`) || typeof sha2562 !== "string" || !SHA2562.test(sha2562) || !Array.isArray(models) || models.length === 0 || !models.every((model) => typeof model === "string" && MODEL_ID.test(model))) {
+    throw new Error(
+      `${GENERATORS_VARIABLE} needs the manifest's URL, ending in ${GENERATORS_MANIFEST}, its SHA-256, and the models.`
+    );
+  }
+  return { manifest: { url, sha256: sha2562 }, models: [...new Set(models)] };
+}
+function servicesSwap(env) {
+  return env[SWAP_VARIABLE] !== "0";
+}
+function servedGenerators(manifest, models) {
+  const served = [];
+  for (const model of models) {
+    const entry = manifest.models[model];
+    if (!entry) throw new Error(`${model} is not in Codeman's generators manifest.`);
+    if (entry.kind !== void 0) served.push({ model, kind: entry.kind, family: entry.family });
+  }
+  if (served.length === 0) throw new Error(`${GENERATORS_VARIABLE} names no generator.`);
+  return served;
+}
+var TamperedFile = class extends Error {
+};
+var DiskFull = class extends Error {
+};
+var RESERVE_BYTES = 2 * 2 ** 30;
+var TRIES = 3;
+var STALL_MS = 12e4;
+async function prepareGenerators(options) {
+  const { variable, home, variant, log } = options;
+  const step = (text) => {
+    options.step?.(text);
+    log(`Generators: ${text}.`);
+  };
+  const fetchFn = options.fetch ?? fetch;
+  const run = options.run ?? spawnRun(log);
+  const free = options.free ?? freeBytes;
+  const downloads = join2(home, "downloads");
+  await rm2(home, { recursive: true, force: true });
+  await mkdir(downloads, { recursive: true, mode: 448 });
+  step("downloading the manifest");
+  const manifestFile = join2(home, "manifest.json");
+  await download(fetchFn, variable.manifest.url, variable.manifest.sha256, manifestFile, options);
+  const manifestBytes = await readText(manifestFile);
+  const manifest = parseManifest(JSON.parse(manifestBytes));
+  const served = servedGenerators(manifest, variable.models);
+  for (const model of variable.models) {
+    if (!manifest.models[model]) throw new Error(`${model} is not in the manifest.`);
+  }
+  const families = [...new Set(variable.models.map((model) => manifest.models[model]?.family))].filter((family) => family !== void 0).sort();
+  const base = variable.manifest.url.slice(0, -GENERATORS_MANIFEST.length);
+  step(`downloading the ${variant} locks of ${families.join(", ")}`);
+  const locks = /* @__PURE__ */ new Map();
+  for (const family of families) {
+    const entry = manifest.families[family]?.locks[variant];
+    if (!entry || !SHA2562.test(entry.sha256)) {
+      throw new Error(`The manifest has no ${variant} lock for ${family}.`);
+    }
+    const file = join2(downloads, `${family}-${variant}.json`);
+    await download(fetchFn, `${base}${checkedPath(entry.path)}`, entry.sha256, file, options);
+    const lock = parseLock(JSON.parse(await readText(file)));
+    if (lock.family !== family || lock.variant !== variant) {
+      throw new TamperedFile(`${entry.path} is not the ${variant} lock of ${family}.`);
+    }
+    locks.set(family, lock);
+  }
+  const weights = join2(home, "models");
+  const code = join2(home, "code");
+  const wheels = join2(downloads, "wheels");
+  const files = [];
+  const python = join2(downloads, "python.tar.gz");
+  files.push({ url: manifest.python.url, sha256: manifest.python.sha256, file: python });
+  const wheelFiles = /* @__PURE__ */ new Map();
+  for (const lock of locks.values()) {
+    for (const one of lock.packages) {
+      if (wheelFiles.has(one.sha256)) continue;
+      const name = decodeURIComponent(new URL(one.url).pathname.split("/").pop() ?? "");
+      if (!/^[\w.+-]+\.whl$/.test(name)) throw new Error(`${one.url} does not name a wheel.`);
+      const file = join2(wheels, one.sha256.slice(0, 16), name);
+      wheelFiles.set(one.sha256, file);
+      files.push({ url: one.url, sha256: one.sha256, file });
+    }
+  }
+  for (const model of variable.models) {
+    const entry = manifest.models[model];
+    for (const one of entry.files) files.push(placed(one, join2(weights, model)));
+  }
+  for (const family of families) {
+    for (const one of manifest.families[family]?.sources ?? []) {
+      files.push(placed(one, join2(code, family)));
+    }
+  }
+  const known = files.reduce((total, one) => total + (one.size ?? 0), 0);
+  const available = await free(home);
+  if (known + RESERVE_BYTES > available) {
+    throw new DiskFull(
+      `The models' files take ${gb(known)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`
+    );
+  }
+  step(`downloading ${files.length} files`);
+  let done = 0;
+  await inParallel(files, options.parallel ?? 4, async (one) => {
+    await download(fetchFn, one.url, one.sha256, one.file, options);
+    done++;
+    if (done % 25 === 0) options.step?.(`downloaded ${done} of ${files.length} files`);
+  });
+  log(`Generators: checked the SHA-256 of ${files.length} files.`);
+  step("installing Python");
+  const runtime = join2(home, "python");
+  await mkdir(runtime, { recursive: true });
+  await run("tar", ["-xzf", python, "-C", home, "--no-same-owner"], bareEnvironment(home));
+  await rm2(python);
+  const interpreter = join2(runtime, "bin", "python3");
+  const pythons = {};
+  for (const family of families) {
+    step(`installing the ${variant} wheels of ${family}`);
+    const venv = join2(home, "venv", family);
+    await run(interpreter, ["-I", "-m", "venv", venv], bareEnvironment(home));
+    const lock = locks.get(family);
+    const requirements = join2(downloads, `${family}-requirements.txt`);
+    await writeFile(
+      requirements,
+      lock.packages.map((one) => `${wheelFiles.get(one.sha256)} --hash=sha256:${one.sha256}
+`).join("")
+    );
+    await run(
+      join2(venv, "bin", "python"),
+      [
+        "-I",
+        "-m",
+        "pip",
+        "install",
+        "--no-index",
+        "--no-deps",
+        "--require-hashes",
+        "--only-binary=:all:",
+        "--no-cache-dir",
+        "--disable-pip-version-check",
+        "--no-input",
+        "-q",
+        "-r",
+        requirements
+      ],
+      bareEnvironment(home)
+    );
+    pythons[family] = join2(venv, "bin", "python");
+  }
+  await rm2(downloads, { recursive: true, force: true });
+  const server = join2(home, "server");
+  for (const [path, content] of Object.entries(generatorServerFiles())) {
+    const file = join2(server, checkedPath(path));
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, content, { mode: 420 });
+  }
+  step("ready");
+  return {
+    variant,
+    python: pythons,
+    server: join2(server, "main.py"),
+    models: weights,
+    code,
+    manifest: manifestFile,
+    served
+  };
+}
+function checkedPath(path) {
+  const clean = normalize(path);
+  if (isAbsolute(clean) || clean === ".." || clean.startsWith(`..${sep}`) || clean !== path) {
+    throw new Error(`The manifest names a path outside its directory: ${path}.`);
+  }
+  return clean;
+}
+function placed(one, directory) {
+  return {
+    url: one.url,
+    sha256: one.sha256,
+    file: join2(directory, checkedPath(one.path)),
+    size: one.size
+  };
+}
+async function download(fetchFn, url, sha2562, file, options) {
+  const free = options.free ?? freeBytes;
+  await mkdir(dirname(file), { recursive: true, mode: 448 });
+  const partial = `${file}.${randomBytes(4).toString("hex")}.part`;
+  let lastError;
+  for (let attempt = 1; attempt <= TRIES; attempt++) {
+    const stall = new AbortController();
+    let timer = setTimeout(() => stall.abort(), STALL_MS);
+    try {
+      const response = await fetchFn(url, { redirect: "follow", signal: stall.signal });
+      if (!response.ok || !response.body) throw new Error(`it answered ${response.status}`);
+      const length = Number(response.headers.get("content-length") ?? "");
+      if (Number.isFinite(length) && length > 0) {
+        const available = await free(dirname(file));
+        if (length + RESERVE_BYTES > available) {
+          await response.body.cancel().catch(() => {
+          });
+          throw new DiskFull(
+            `${url} takes ${gb(length)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`
+          );
+        }
+      }
+      const hash = createHash2("sha256");
+      const out = createWriteStream(partial, { mode: 384 });
+      const closed = new Promise((resolve, reject) => {
+        out.once("close", resolve);
+        out.once("error", reject);
+      });
+      try {
+        for await (const chunk of response.body) {
+          clearTimeout(timer);
+          timer = setTimeout(() => stall.abort(), STALL_MS);
+          hash.update(chunk);
+          if (!out.write(chunk))
+            await new Promise((resolve) => out.once("drain", () => resolve()));
+        }
+      } finally {
+        out.end();
+        await closed;
+      }
+      const actual = hash.digest("hex");
+      if (actual !== sha2562) {
+        await rm2(partial, { force: true });
+        throw new TamperedFile(`Refused ${url}: its SHA-256 is ${actual}, not ${sha2562}.`);
+      }
+      await rename(partial, file);
+      return;
+    } catch (error3) {
+      await rm2(partial, { force: true });
+      if (error3 instanceof TamperedFile || error3 instanceof DiskFull) throw error3;
+      lastError = stall.signal.aborted ? new Error("it stalled") : error3;
+      if (attempt < TRIES) {
+        options.log(`Generators: downloading ${url} failed (${message(lastError)}); trying again.`);
+        await new Promise((resolve) => setTimeout(resolve, (options.retryMs ?? 5e3) * attempt));
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(`Could not download ${url}: ${message(lastError)}.`);
+}
+async function inParallel(items, parallel, task) {
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const item = items[next++];
+      try {
+        await task(item);
+      } catch (error3) {
+        failed = true;
+        throw error3;
+      }
+    }
+  };
+  const results = await Promise.allSettled(
+    Array.from({ length: Math.min(parallel, items.length) }, worker)
+  );
+  const rejected = results.find((result) => result.status === "rejected");
+  if (rejected) throw rejected.reason;
+}
+async function freeBytes(directory) {
+  const stats = await statfs(directory);
+  return stats.bavail * stats.bsize;
+}
+function readText(file) {
+  return readFile(file, "utf8");
+}
+function bareEnvironment(home, base = process.env) {
+  const kept = ["PATH", "LANG", "LC_ALL", "TZ", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES"];
+  const env = { HOME: home, PYTHONDONTWRITEBYTECODE: "1" };
+  for (const name of kept) {
+    const value = base[name];
+    if (value) env[name] = value;
+  }
+  for (const [name, value] of Object.entries(base)) {
+    if (value && name.startsWith("NVIDIA_")) env[name] = value;
+  }
+  env.PATH ??= "/usr/local/bin:/usr/bin:/bin";
+  return env;
+}
+function spawnRun(log) {
+  return (command, args, env) => new Promise((resolve, reject) => {
+    const child = spawn2(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    let tail = "";
+    const keep = (chunk) => {
+      process.stdout.write(chunk);
+      tail = (tail + chunk.toString("utf8")).slice(-2e3);
+    };
+    child.stdout.on("data", keep);
+    child.stderr.on("data", keep);
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      if (code === 0) resolve();
+      else {
+        const last = tail.trim().split("\n").slice(-5).join(" / ");
+        log(`Generators: ${command} failed.`);
+        reject(
+          new Error(
+            `${command.split("/").pop()} exited with ${signal ?? `code ${code}`}: ${last}`
+          )
+        );
+      }
+    });
+  });
+}
+async function generatorVariant(read) {
+  let output;
+  try {
+    output = await read();
+  } catch {
+    return "cpu";
+  }
+  const version = /CUDA Version:\s*(\d+)\.(\d+)/.exec(output);
+  if (!version) return "cu132";
+  if (Number(version[1]) < 13) {
+    throw new Error(
+      `The GPU's driver supports CUDA ${version[1]}.${version[2]}, older than the 13.0 that the generators' torch needs.`
+    );
+  }
+  return "cu132";
+}
+function nvidiaSmiOutput() {
+  const run = (file) => new Promise(
+    (resolve, reject) => execFile(
+      file,
+      { timeout: 3e4 },
+      (error3, stdout) => error3 ? reject(error3) : resolve(stdout)
+    )
+  );
+  return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi"));
+}
+function familyCommand(prepared, family, places) {
+  const python = prepared.python[family];
+  if (!python) throw new Error(`The pod has no ${family} generators.`);
+  const socket = join2(places.sockets, `${family}.sock`);
+  return {
+    command: python,
+    args: [
+      "-I",
+      prepared.server,
+      "--family",
+      family,
+      "--models",
+      prepared.models,
+      ...prepared.served.filter((one) => one.family === family).flatMap((one) => ["--serve", `${one.kind}:${one.model}`]),
+      "--listen",
+      `unix:${socket}`,
+      "--code",
+      prepared.code,
+      "--manifest",
+      prepared.manifest,
+      "--device",
+      prepared.variant === "cu132" ? "cuda" : "cpu",
+      "--outputs",
+      places.outputs
+    ],
+    env: bareEnvironment(places.home),
+    socket
+  };
+}
+function gb(bytes) {
+  return (bytes / 1e9).toFixed(1);
+}
+function message(error3) {
+  return error3 instanceof Error ? error3.message : String(error3);
+}
+
 // src/gateway/host.ts
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
-import { delimiter, join } from "node:path";
-
-// src/e2e.ts
-var PODS = { runpod: "runpodPods", salad: "saladPods" };
-var PODS_KEYS = Object.values(PODS);
-var E2E = false ? redirects(process.env) : void 0;
+import { delimiter, join as join3 } from "node:path";
 
 // src/inference/gpu.ts
 var DEFAULT_HOSTS = ["secure"];
@@ -1538,12 +2898,12 @@ var Runpod = class {
     const create = async (host) => {
       try {
         return await this.#createOn(spec, host);
-      } catch (error2) {
-        if (hosts.length === 1 && !(error2 instanceof RunpodError && error2.status === 400)) {
-          throw error2;
+      } catch (error3) {
+        if (hosts.length === 1 && !(error3 instanceof RunpodError && error3.status === 400)) {
+          throw error3;
         }
-        full ||= error2 instanceof RunpodError && error2.status === 400;
-        problems.push(`${CLOUD_NAMES[host]}: ${error2 instanceof Error ? error2.message : error2}`);
+        full ||= error3 instanceof RunpodError && error3.status === 400;
+        problems.push(`${CLOUD_NAMES[host]}: ${error3 instanceof Error ? error3.message : error3}`);
         return void 0;
       }
     };
@@ -1566,8 +2926,8 @@ var Runpod = class {
         if (pod) return pod;
       }
     }
-    const message = `Runpod created no pod with ${spec.gpuType}${spec.minCudaVersion ? ` and CUDA ${spec.minCudaVersion} or newer` : ""}: ${problems.join("; ")}.`;
-    throw full ? new PodUnavailable(message) : new Error(message);
+    const message3 = `Runpod created no pod with ${spec.gpuType}${spec.minCudaVersion ? ` and CUDA ${spec.minCudaVersion} or newer` : ""}: ${problems.join("; ")}.`;
+    throw full ? new PodUnavailable(message3) : new Error(message3);
   }
   async #createOn(spec, host) {
     const pod = await this.#request("/pods", "POST", {
@@ -1686,8 +3046,8 @@ var Runpod = class {
 };
 var RunpodError = class extends Error {
   status;
-  constructor(message, status) {
-    super(message);
+  constructor(message3, status) {
+    super(message3);
     this.status = status;
   }
 };
@@ -1732,7 +3092,7 @@ function validationErrors(errors) {
   if (Array.isArray(errors)) return errors;
   if (typeof errors !== "object" || errors === null) return [];
   return Object.entries(errors).flatMap(
-    ([field, messages]) => (Array.isArray(messages) ? messages : [messages]).filter((message) => typeof message === "string").map((message) => field ? `${field}: ${message}` : message)
+    ([field, messages]) => (Array.isArray(messages) ? messages : [messages]).filter((message3) => typeof message3 === "string").map((message3) => field ? `${field}: ${message3}` : message3)
   );
 }
 function amount(value) {
@@ -1752,15 +3112,15 @@ function providerTermination(env, runpod = (key) => (
 async function listenEverywhere(listen) {
   try {
     return await listen("::");
-  } catch (error2) {
-    if (error2.code !== "EAFNOSUPPORT") throw error2;
+  } catch (error3) {
+    if (error3.code !== "EAFNOSUPPORT") throw error3;
     return listen("0.0.0.0");
   }
 }
 async function findCommand(name, env) {
   for (const directory of (env.PATH ?? "").split(delimiter)) {
     if (directory === "") continue;
-    const file = join(directory, name);
+    const file = join3(directory, name);
     if (await access(file, constants.X_OK).then(
       () => true,
       () => false
@@ -1858,16 +3218,16 @@ function onGpu(placement) {
 function requests(parallel) {
   return `${parallel} parallel request${parallel === 1 ? "" : "s"}`;
 }
-function where(placement, error2) {
-  if (!placement) return `Ollama could not load it${error2 ? ` (${error2})` : ""}`;
-  const gb = (bytes) => (bytes / 1e9).toFixed(1);
-  return `Ollama put ${gb(placement.size - placement.sizeVram)} of its ${gb(placement.size)} GB off the GPU, which runs much slower`;
+function where(placement, error3) {
+  if (!placement) return `Ollama could not load it${error3 ? ` (${error3})` : ""}`;
+  const gb2 = (bytes) => (bytes / 1e9).toFixed(1);
+  return `Ollama put ${gb2(placement.size - placement.sizeVram)} of its ${gb2(placement.size)} GB off the GPU, which runs much slower`;
 }
-function explicitMessage(model, parallel, context, placement, error2) {
-  return `\`${model}\` does not fit the GPU with ${requests(parallel)} and a context of ${context} tokens: ${where(placement, error2)}. Lower \`context-length\` or \`num-parallel\` in the \`ollama\` settings, set \`kv-cache-type: q8_0\`, or use a GPU with more memory.`;
+function explicitMessage(model, parallel, context, placement, error3) {
+  return `\`${model}\` does not fit the GPU with ${requests(parallel)} and a context of ${context} tokens: ${where(placement, error3)}. Lower \`context-length\` or \`num-parallel\` in the \`ollama\` settings, set \`kv-cache-type: q8_0\`, or use a GPU with more memory.`;
 }
-function floorMessage(model, parallel, context, placement, error2) {
-  return `\`${model}\` does not fit the GPU with ${requests(parallel)} and a context of ${context} tokens, the least Codeman gives an agent: ${where(placement, error2)}. Give the profile fewer tasks (\`tasks\` or \`max-tasks\`) or set a smaller \`num-parallel\`, set \`kv-cache-type: q8_0\` in the \`ollama\` settings, or use a GPU with more memory.`;
+function floorMessage(model, parallel, context, placement, error3) {
+  return `\`${model}\` does not fit the GPU with ${requests(parallel)} and a context of ${context} tokens, the least Codeman gives an agent: ${where(placement, error3)}. Give the profile fewer tasks (\`tasks\` or \`max-tasks\`) or set a smaller \`num-parallel\`, set \`kv-cache-type: q8_0\` in the \`ollama\` settings, or use a GPU with more memory.`;
 }
 
 // src/gateway/pod.ts
@@ -1954,8 +3314,8 @@ async function prepareOllama(server, model, log, options = { parallel: 1 }) {
     });
     if (!response.ok) {
       const text = await response.text().catch(() => "");
-      const error2 = /"error"\s*:\s*"([^"]*)"/.exec(text)?.[1];
-      throw new Error(`Ollama ${path} failed with ${response.status}${error2 ? `: ${error2}` : ""}.`);
+      const error3 = /"error"\s*:\s*"([^"]*)"/.exec(text)?.[1];
+      throw new Error(`Ollama ${path} failed with ${response.status}${error3 ? `: ${error3}` : ""}.`);
     }
     return response.json();
   };
@@ -1983,16 +3343,16 @@ async function prepareOllama(server, model, log, options = { parallel: 1 }) {
       await untilUp(server);
     }
     loads++;
-    let error2;
+    let error3;
     try {
       await call("/api/generate", { model, keep_alive: -1 });
     } catch (failure) {
-      error2 = failure instanceof Error ? failure.message : String(failure);
+      error3 = failure instanceof Error ? failure.message : String(failure);
     }
-    const placement2 = error2 === void 0 ? placementOf(await call("/api/ps"), model, listed.digest) : void 0;
-    placements.set(context, { placement: placement2, ...error2 ? { error: error2 } : {} });
+    const placement2 = error3 === void 0 ? placementOf(await call("/api/ps"), model, listed.digest) : void 0;
+    placements.set(context, { placement: placement2, ...error3 ? { error: error3 } : {} });
     const off = placement2 ? placement2.size - placement2.sizeVram : 0;
-    const outcome = !placement2 ? `not loaded${error2 ? ` (${error2})` : ""}` : onGpu(placement2) ? "wholly on the GPU" : `${(off / 1e9).toFixed(1)} GB off the GPU`;
+    const outcome = !placement2 ? `not loaded${error3 ? ` (${error3})` : ""}` : onGpu(placement2) ? "wholly on the GPU" : `${(off / 1e9).toFixed(1)} GB off the GPU`;
     log(
       `Loaded ${model} with ${parallel} parallel request(s) and a context of ${context} tokens: ${outcome}.`
     );
@@ -2015,8 +3375,8 @@ async function prepareOllama(server, model, log, options = { parallel: 1 }) {
     const context = options.configured;
     const placement2 = await load(context);
     if (!onGpu(placement2)) {
-      const { error: error2 } = placements.get(context) ?? {};
-      throw new FitFailure(explicitMessage(model, parallel, context, placement2, error2));
+      const { error: error3 } = placements.get(context) ?? {};
+      throw new FitFailure(explicitMessage(model, parallel, context, placement2, error3));
     }
     log(`Serving ${model} with a context length of ${context}, from the pod's settings.`);
     return report(context, placement2, "settings");
@@ -2044,13 +3404,13 @@ async function prepareOllama(server, model, log, options = { parallel: 1 }) {
   );
   if (best === void 0) {
     const floor = candidates[0];
-    const { placement: placement2, error: error2 } = placements.get(floor) ?? { placement: void 0 };
-    throw new FitFailure(floorMessage(model, parallel, floor, placement2, error2));
+    const { placement: placement2, error: error3 } = placements.get(floor) ?? { placement: void 0 };
+    throw new FitFailure(floorMessage(model, parallel, floor, placement2, error3));
   }
   const placement = current === best ? placements.get(best)?.placement : await load(best);
   if (!onGpu(placement)) {
-    const { error: error2 } = placements.get(best) ?? {};
-    throw new FitFailure(explicitMessage(model, parallel, best, placement, error2));
+    const { error: error3 } = placements.get(best) ?? {};
+    throw new FitFailure(explicitMessage(model, parallel, best, placement, error3));
   }
   log(`Serving ${model} with a context length of ${best}.`);
   return report(best, placement, cached === best && loads === 1 ? "cache" : "search");
@@ -2101,10 +3461,45 @@ async function untilUp(server) {
   }
   throw new Error("Ollama did not start.");
 }
+function ollamaPrimary(server, model, log) {
+  const fetchFn = server.fetch ?? fetch;
+  const wait = server.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const generate = async (keepAlive) => {
+    const response = await fetchFn(`${server.url}/api/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, keep_alive: keepAlive })
+    });
+    if (!response.ok) throw new Error(`Ollama /api/generate answered ${response.status}.`);
+    await response.text();
+  };
+  const loaded = async () => {
+    const response = await fetchFn(`${server.url}/api/ps`);
+    if (!response.ok) throw new Error(`Ollama /api/ps answered ${response.status}.`);
+    return placementOf(await response.json(), model, void 0);
+  };
+  return {
+    unload: async () => {
+      await generate(0);
+      for (let attempt = 0; attempt < 120; attempt++) {
+        if (!await loaded()) return;
+        await wait(500);
+      }
+      throw new Error(`Ollama still holds ${model} a minute after it was asked to unload it.`);
+    },
+    load: async () => {
+      await generate(-1);
+      const placement = await loaded();
+      if (!onGpu(placement)) {
+        log(`Warning: ${model} loaded again, but not wholly on the GPU: its requests are slower.`);
+      }
+    }
+  };
+}
 
 // src/gateway/roots.ts
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { join as join2 } from "node:path";
+import { mkdir as mkdir2, rm as rm3, writeFile as writeFile2 } from "node:fs/promises";
+import { join as join4 } from "node:path";
 import { rootCertificates } from "node:tls";
 var ROOTS_VARIABLES = [
   "SSL_CERT_FILE",
@@ -2118,13 +3513,13 @@ function rootsPem(roots = rootCertificates) {
 }
 var HOME_VARIABLE = "CODEMAN_BOOTSTRAP_HOME";
 function rootsDirectory(env) {
-  return join2(env[HOME_VARIABLE] || "/tmp/codeman", "roots");
+  return join4(env[HOME_VARIABLE] || "/tmp/codeman", "roots");
 }
 async function writeRoots(directory, roots = rootCertificates) {
-  await rm(directory, { recursive: true, force: true });
-  await mkdir(directory, { recursive: true, mode: 493 });
-  const file = join2(directory, "roots.pem");
-  await writeFile(file, rootsPem(roots), { mode: 420 });
+  await rm3(directory, { recursive: true, force: true });
+  await mkdir2(directory, { recursive: true, mode: 493 });
+  const file = join4(directory, "roots.pem");
+  await writeFile2(file, rootsPem(roots), { mode: 420 });
   return {
     SSL_CERT_FILE: file,
     SSL_CERT_DIR: directory,
@@ -2136,6 +3531,661 @@ function replacedRoots(base, roots) {
   return ROOTS_VARIABLES.filter((name) => base[name] && base[name] !== roots[name]).map(
     (name) => `${name}=${base[name]}`
   );
+}
+
+// src/gateway/supervisor.ts
+import { createHash as createHash3, randomBytes as randomBytes2 } from "node:crypto";
+import { createReadStream, createWriteStream as createWriteStream2 } from "node:fs";
+import { mkdir as mkdir3, rm as rm4, stat } from "node:fs/promises";
+import { join as join5 } from "node:path";
+var TASKS = {
+  image: "image",
+  edit: "image",
+  video: "video",
+  speech: "speech",
+  music: "music",
+  "3d": "3d"
+};
+var TIMEOUTS = {
+  image: 600,
+  edit: 600,
+  video: 3600,
+  speech: 900,
+  music: 1800,
+  "3d": 900
+};
+var MAX_BODY_BYTES2 = 24 * 1024 * 1024;
+var MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+var RUN_PENDING = 4;
+var MAX_QUEUED = 16;
+var RUN_KEPT = 16;
+var KEEP_MS = 60 * 6e4;
+var LOAD_GRACE_MS = 20 * 6e4;
+var CRASHES = 3;
+var CRASH_WINDOW_MS = 30 * 6e4;
+var POLL_FAILURES = 5;
+var JOB_PATH = /^\/generators\/jobs\/([0-9a-f]{32})(\/output)?$/;
+var FINAL = /* @__PURE__ */ new Set(["succeeded", "failed", "cancelled"]);
+var Supervisor = class {
+  #options;
+  #now;
+  #state = "preparing";
+  #step = "starting";
+  #failure;
+  #served = [];
+  #launch;
+  #primary;
+  /** Who has the GPU, when the services swap. */
+  #gpu = "primary";
+  #jobs = /* @__PURE__ */ new Map();
+  /** The jobs waiting, oldest first; each family takes its own in order. */
+  #queue = [];
+  #processes = /* @__PURE__ */ new Map();
+  #stopped = /* @__PURE__ */ new WeakSet();
+  /**
+   * The servers that ran a job, and so may hold GPU memory until they exit; one started only to
+   * check jobs holds none, and a swap leaves it up.
+   */
+  #used = /* @__PURE__ */ new WeakSet();
+  #crashes = /* @__PURE__ */ new Map();
+  #failedFamilies = /* @__PURE__ */ new Map();
+  /** The families running a job, or, when the services swap, `*` while one does. */
+  #working = /* @__PURE__ */ new Set();
+  constructor(options) {
+    this.#options = options;
+    this.#now = options.now ?? Date.now;
+  }
+  /** What the third stage is doing, for the status. */
+  set step(text) {
+    this.#step = text;
+  }
+  /** The third stage is done: the families can start. */
+  ready(served, launch) {
+    this.#served = [...served];
+    this.#launch = launch;
+    this.#state = "ready";
+    this.#step = "ready";
+    this.#pump();
+  }
+  /** The third stage failed: the generators never serve, and the primary goes on. */
+  fail(reason) {
+    this.#state = "failed";
+    this.#failure = reason;
+    this.#options.log(`The generators will not serve: ${reason}`);
+    for (const job of [...this.#queue]) this.#finish(job, "failed", reason);
+  }
+  /** The primary serves: jobs may run, and swap it out when the services swap. */
+  set primary(primary) {
+    this.#primary = primary;
+    this.#pump();
+  }
+  /** The supervisor's state, for `/admin/status`. */
+  status() {
+    const jobs = [...this.#jobs.values()];
+    return {
+      state: this.#state,
+      step: this.#step,
+      ...this.#failure ? { failure: this.#failure } : {},
+      swaps: this.#options.swaps,
+      ...this.#options.swaps ? { gpu: this.#gpu } : {},
+      models: this.#served.map(({ model, kind, family }) => ({ model, kind, family })),
+      families: [...this.#processes.keys()],
+      ...this.#failedFamilies.size > 0 ? { failedFamilies: Object.fromEntries(this.#failedFamilies) } : {},
+      queued: this.#queue.length,
+      running: jobs.filter((job) => job.state === "running").length
+    };
+  }
+  /** Stops every family's server, as when the pod terminates. */
+  async stop() {
+    for (const job of [...this.#jobs.values()]) this.#delete(job);
+    await Promise.all([...this.#processes.keys()].map((family) => this.#stopFamily(family)));
+  }
+  /** Cancels and deletes the jobs of a run that ended or stopped: its token opens nothing now. */
+  endRun(run) {
+    for (const job of [...this.#jobs.values()]) if (job.run === run) this.#delete(job);
+  }
+  /**
+   * Serves a generators route for an authorized run:
+   *
+   * - `GET /generators`: the state and the models served;
+   * - `POST /generators/jobs`: a job, checked by the family's server, then queued;
+   * - `GET /generators/jobs/<id>` and `DELETE /generators/jobs/<id>`;
+   * - `GET /generators/jobs/<id>/output`: the output, streamed from the gateway's copy.
+   */
+  async handle(caller, request, response, path) {
+    this.#sweep();
+    const method = request.method ?? "GET";
+    if (path === "/generators" && method === "GET") {
+      return send2(response, 200, {
+        state: this.#state,
+        ...this.#state === "ready" ? {} : { step: this.#step },
+        ...this.#failure ? { failure: this.#failure } : {},
+        swaps: this.#options.swaps,
+        models: this.#served.map(({ model, kind }) => ({ model, kind }))
+      });
+    }
+    if (path === "/generators/jobs" && method === "POST")
+      return this.#submit(caller, request, response);
+    const match = JOB_PATH.exec(path);
+    const job = match ? this.#jobs.get(match[1]) : void 0;
+    if (!match) return send2(response, 404, error2("Not found."));
+    if (!job || job.run !== caller.run) return send2(response, 404, error2("No such job."));
+    if (match[2]) {
+      if (method !== "GET") return send2(response, 405, error2("Method not allowed."));
+      return this.#output(job, response);
+    }
+    if (method === "GET") return send2(response, 200, describe(job));
+    if (method === "DELETE") {
+      this.#delete(job);
+      return send2(response, 200, { deleted: job.id });
+    }
+    return send2(response, 405, error2("Method not allowed."));
+  }
+  async #submit(caller, request, response) {
+    if (this.#state !== "ready") {
+      const preparing = this.#state === "preparing";
+      return send2(
+        response,
+        503,
+        error2(
+          preparing ? `The generators are not ready yet: ${this.#step}.` : `The generators failed: ${this.#failure}`,
+          preparing ? "generators_preparing" : "generators_failed"
+        )
+      );
+    }
+    const text = await readBody2(request, MAX_BODY_BYTES2);
+    if (text === void 0) {
+      return send2(response, 413, error2(`The body is larger than ${MAX_BODY_BYTES2} bytes.`));
+    }
+    let body;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = void 0;
+    }
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      return send2(response, 400, error2("The body must be a JSON object."));
+    }
+    const { model, task, timeout } = body;
+    const served = this.#served.find((one) => one.model === model);
+    if (!served) {
+      const names = this.#served.map((one) => one.model).join(", ");
+      return send2(response, 404, error2(`\`model\` is not served here; it serves ${names}.`));
+    }
+    if (typeof task !== "string" || TASKS[task] !== served.kind) {
+      const tasks = Object.keys(TASKS).filter((one) => TASKS[one] === served.kind);
+      return send2(response, 400, error2(`\`task\` must be ${tasks.join(" or ")} for this model.`));
+    }
+    const failed = this.#failedFamilies.get(served.family);
+    if (failed)
+      return send2(response, 503, error2(`The ${served.family} generators failed: ${failed}`));
+    const pending = [...this.#jobs.values()].filter(
+      (job2) => job2.run === caller.run && !FINAL.has(job2.state)
+    );
+    if (pending.length >= RUN_PENDING) {
+      return send2(
+        response,
+        429,
+        error2(`This run has ${RUN_PENDING} jobs queued or running already.`)
+      );
+    }
+    if (this.#queue.length >= MAX_QUEUED) {
+      return send2(response, 429, error2(`${MAX_QUEUED} jobs wait already; try again later.`));
+    }
+    let checked;
+    for (let attempt = 1; !checked; attempt++) {
+      try {
+        const server = await this.#process(served.family);
+        checked = await readJson(await server.request("POST", "/validate", text));
+      } catch (failure) {
+        if (attempt < 2) continue;
+        return send2(
+          response,
+          503,
+          error2(
+            `The ${served.family} generator server could not check the job: ${message2(failure)}`
+          )
+        );
+      }
+    }
+    if (checked.status !== 200) {
+      const reason = checked.value?.error;
+      return send2(
+        response,
+        checked.status >= 400 && checked.status < 500 ? checked.status : 502,
+        error2(typeof reason === "string" ? reason : "The generator server refused the job.")
+      );
+    }
+    const now = this.#now();
+    const record = caller.record();
+    record.start = now;
+    const job = {
+      id: randomBytes2(16).toString("hex"),
+      run: caller.run,
+      model: served.model,
+      task,
+      family: served.family,
+      body: text,
+      timeout: typeof timeout === "number" ? timeout : TIMEOUTS[task] ?? 600,
+      state: "queued",
+      created: now,
+      record,
+      cancel: new AbortController(),
+      deleted: false
+    };
+    this.#jobs.set(job.id, job);
+    this.#queue.push(job);
+    this.#pump();
+    response.writeHead(202, {
+      "Content-Type": "application/json",
+      Location: `/generators/jobs/${job.id}`
+    });
+    response.end(JSON.stringify(describe(job)));
+  }
+  /** Streams a succeeded job's output from the gateway's copy. */
+  async #output(job, response) {
+    if (job.state !== "succeeded" || !job.file) {
+      return send2(response, 409, error2(`The job is ${job.state}.`));
+    }
+    const size = (await stat(job.file)).size;
+    response.writeHead(200, {
+      "Content-Type": String(job.output?.media_type ?? "application/octet-stream"),
+      "Content-Length": String(size),
+      "Cache-Control": "no-store"
+    });
+    await new Promise((resolve, reject) => {
+      const stream = createReadStream(job.file);
+      stream.once("error", reject);
+      response.once("close", resolve);
+      stream.pipe(response);
+    });
+  }
+  /** Starts the jobs that can run now: one per family, or one in all when the services swap. */
+  #pump() {
+    if (this.#state !== "ready" || !this.#primary) return;
+    if (this.#options.swaps) {
+      void this.#swapWorker();
+      return;
+    }
+    for (const family of new Set(this.#queue.map((job) => job.family))) {
+      void this.#laneWorker(family);
+    }
+  }
+  /** Runs a family's jobs in order, beside the primary. */
+  async #laneWorker(family) {
+    if (this.#working.has(family)) return;
+    this.#working.add(family);
+    try {
+      for (let job = this.#take(family); job; job = this.#take(family)) await this.#run(job);
+    } finally {
+      this.#working.delete(family);
+    }
+  }
+  /**
+   * Runs the jobs one at a time, the oldest first, with the GPU to themselves: the primary
+   * unloads before the first, each family's server stops before another's job and after the
+   * last, and the primary loads again once none waits.
+   */
+  async #swapWorker() {
+    if (this.#working.has("*")) return;
+    this.#working.add("*");
+    try {
+      for (let job = this.#take(); job; job = this.#take()) {
+        job.record.forwarded ??= this.#now();
+        if (this.#gpu === "primary") await this.#toGenerators();
+        for (const family of [...this.#processes.keys()]) {
+          if (family !== job.family) await this.#stopFamily(family, true);
+        }
+        await this.#run(job);
+        if (this.#queue[0]?.family !== job.family) await this.#stopFamily(job.family, true);
+      }
+      if (this.#gpu === "generators") await this.#toPrimary();
+    } finally {
+      this.#working.delete("*");
+    }
+    if (this.#queue.length > 0) this.#pump();
+  }
+  #take(family) {
+    const index = this.#queue.findIndex((job) => family === void 0 || job.family === family);
+    return index < 0 ? void 0 : this.#queue.splice(index, 1)[0];
+  }
+  async #toGenerators() {
+    const started = this.#now();
+    await this.#options.queue.hold();
+    this.#gpu = "generators";
+    try {
+      await this.#primary?.unload();
+      this.#options.log(
+        `Unloaded the primary for the generators in ${((this.#now() - started) / 1e3).toFixed(0)} s.`
+      );
+    } catch (failure) {
+      this.#options.log(
+        `Could not unload the primary: ${message2(failure)}; the generators run anyway.`
+      );
+    }
+  }
+  async #toPrimary() {
+    await Promise.all([...this.#processes.keys()].map((family) => this.#stopFamily(family, true)));
+    const started = this.#now();
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await this.#primary?.load();
+        this.#options.log(
+          `Loaded the primary again in ${((this.#now() - started) / 1e3).toFixed(0)} s.`
+        );
+        break;
+      } catch (failure) {
+        this.#options.log(`Could not load the primary again (try ${attempt}): ${message2(failure)}`);
+      }
+    }
+    this.#gpu = "primary";
+    this.#options.queue.release();
+  }
+  /** A family's server, started when it is not running. */
+  #process(family) {
+    let started = this.#processes.get(family);
+    if (started) return started;
+    const launch = this.#launch;
+    if (!launch) return Promise.reject(new Error("the generators are not ready"));
+    started = launch(family);
+    this.#processes.set(family, started);
+    started.then(
+      (server) => {
+        void server.exited.then((reason) => this.#exited(family, server, reason));
+      },
+      (failure) => {
+        if (this.#processes.get(family) === started) this.#processes.delete(family);
+        this.#crashed(family, message2(failure));
+      }
+    );
+    return started;
+  }
+  #exited(family, server, reason) {
+    const current = this.#processes.get(family);
+    void current?.then((one) => {
+      if (one === server && this.#processes.get(family) === current) this.#processes.delete(family);
+    });
+    if (this.#stopped.has(server)) return;
+    this.#options.log(`The ${family} generator server stopped: ${reason}`);
+    this.#crashed(family, reason);
+  }
+  /** Counts a server's unexpected end; too many in a while fail the family's jobs. */
+  #crashed(family, reason) {
+    const now = this.#now();
+    const recent = [...this.#crashes.get(family) ?? [], now].filter(
+      (at) => now - at < CRASH_WINDOW_MS
+    );
+    this.#crashes.set(family, recent);
+    if (recent.length < CRASHES) return;
+    const failure = `its server stopped ${recent.length} times in ${CRASH_WINDOW_MS / 6e4} minutes, the last: ${reason}`;
+    this.#failedFamilies.set(family, failure);
+    this.#options.log(`The ${family} generators serve no more jobs: ${failure}`);
+    for (const job of this.#queue.filter((one) => one.family === family)) {
+      this.#queue.splice(this.#queue.indexOf(job), 1);
+      this.#finish(job, "failed", `The ${family} generators failed: ${failure}`);
+    }
+  }
+  /** Stops a family's server; with `used`, only one that ran a job, which may hold the GPU. */
+  async #stopFamily(family, used = false) {
+    const started = this.#processes.get(family);
+    if (!started) return;
+    const server = await started.catch(() => void 0);
+    if (!server || used && !this.#used.has(server)) return;
+    if (this.#processes.get(family) === started) this.#processes.delete(family);
+    this.#stopped.add(server);
+    await server.stop();
+  }
+  /** Runs a job on its family's server, from its submission to its output, or its end. */
+  async #run(job) {
+    const signal = job.cancel.signal;
+    if (signal.aborted) return this.#finish(job, "cancelled");
+    if (this.#failedFamilies.has(job.family)) {
+      return this.#finish(
+        job,
+        "failed",
+        `The ${job.family} generators failed: ${this.#failedFamilies.get(job.family)}`
+      );
+    }
+    job.record.forwarded ??= this.#now();
+    let server;
+    try {
+      server = await this.#process(job.family);
+      this.#used.add(server);
+    } catch (failure) {
+      return this.#finish(
+        job,
+        "failed",
+        `The ${job.family} generator server did not start: ${message2(failure)}`
+      );
+    }
+    let ended;
+    void server.exited.then((reason) => {
+      ended = reason;
+    });
+    let id;
+    try {
+      const submitted = await readJson(await server.request("POST", "/jobs", job.body));
+      const value = submitted.value;
+      if (submitted.status !== 202 || typeof value?.id !== "string") {
+        const reason = typeof value?.error === "string" ? value.error : `it answered ${submitted.status}`;
+        return this.#finish(job, "failed", `The generator server refused the job: ${reason}`);
+      }
+      id = value.id;
+    } catch (failure) {
+      const stopped = await stoppedReason(server);
+      return this.#finish(
+        job,
+        "failed",
+        stopped ? `The ${job.family} generator server stopped: ${stopped}` : `The generator server did not take the job: ${message2(failure)}`
+      );
+    }
+    job.state = "running";
+    job.started = this.#now();
+    const deadline = job.started + job.timeout * 1e3 + LOAD_GRACE_MS;
+    const forget = () => server.request("DELETE", `/jobs/${id}`).then(readJson).catch(() => void 0);
+    let failures = 0;
+    for (; ; ) {
+      if (ended !== void 0) {
+        return this.#finish(job, "failed", `The ${job.family} generator server stopped: ${ended}`);
+      }
+      if (signal.aborted) {
+        await forget();
+        return this.#finish(job, "cancelled");
+      }
+      if (this.#now() > deadline) {
+        await forget();
+        return this.#finish(
+          job,
+          "failed",
+          `The job ran past its ${job.timeout} s and the load's grace.`
+        );
+      }
+      let polled;
+      try {
+        const answer2 = await readJson(await server.request("GET", `/jobs/${id}`));
+        if (answer2.status !== 200) throw new Error(`it answered ${answer2.status}`);
+        polled = answer2.value;
+        failures = 0;
+      } catch (failure) {
+        if (++failures >= POLL_FAILURES && ended === void 0) {
+          const stopped = await stoppedReason(server);
+          if (stopped) {
+            return this.#finish(
+              job,
+              "failed",
+              `The ${job.family} generator server stopped: ${stopped}`
+            );
+          }
+          await forget();
+          return this.#finish(
+            job,
+            "failed",
+            `The generator server did not answer: ${message2(failure)}`
+          );
+        }
+      }
+      if (polled) {
+        job.progress = polled.progress;
+        const state = polled.state;
+        if (state === "succeeded") {
+          try {
+            await this.#keep(job, server, id, polled.output);
+          } catch (failure) {
+            await forget();
+            return this.#finish(job, "failed", `Its output could not be kept: ${message2(failure)}`);
+          }
+          await forget();
+          return this.#finish(job, "succeeded");
+        }
+        if (state === "failed" || state === "cancelled") {
+          await forget();
+          const reason = typeof polled.error === "string" ? polled.error : void 0;
+          return this.#finish(job, state, reason);
+        }
+      }
+      await this.#wait(this.#options.pollMs ?? 1e3, signal, server);
+    }
+  }
+  /** Waits between polls, waking at once when the job is cancelled or its server stops. */
+  async #wait(ms, signal, server) {
+    const wait = this.#options.wait ?? ((delay, abort) => new Promise((resolve) => {
+      const timer = setTimeout(resolve, delay);
+      abort?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    }));
+    await Promise.race([wait(ms, signal), server.exited]);
+  }
+  /** Copies a succeeded job's output from its server, checking its size and SHA-256. */
+  async #keep(job, server, id, output) {
+    const bytes = Number(output?.bytes);
+    if (!Number.isSafeInteger(bytes) || bytes > MAX_OUTPUT_BYTES) {
+      throw new Error(`it has ${output?.bytes} bytes, more than ${MAX_OUTPUT_BYTES}`);
+    }
+    const answer2 = await server.request("GET", `/jobs/${id}/output`);
+    if (answer2.statusCode !== 200) {
+      answer2.resume();
+      throw new Error(`the server answered ${answer2.statusCode}`);
+    }
+    await mkdir3(this.#options.outputs, { recursive: true, mode: 448 });
+    const file = join5(this.#options.outputs, job.id);
+    const hash = createHash3("sha256");
+    let size = 0;
+    const out = createWriteStream2(file, { mode: 384 });
+    const closed = new Promise((resolve, reject) => {
+      out.once("close", resolve);
+      out.once("error", reject);
+    });
+    try {
+      for await (const chunk of answer2) {
+        size += chunk.length;
+        if (size > MAX_OUTPUT_BYTES) throw new Error(`it is larger than ${MAX_OUTPUT_BYTES} bytes`);
+        hash.update(chunk);
+        if (!out.write(chunk))
+          await new Promise((resolve) => out.once("drain", () => resolve()));
+      }
+    } catch (failure) {
+      answer2.destroy();
+      out.end();
+      await closed.catch(() => {
+      });
+      await rm4(file, { force: true });
+      throw failure;
+    }
+    out.end();
+    await closed;
+    if (size !== bytes || hash.digest("hex") !== output.sha256) {
+      await rm4(file, { force: true });
+      throw new Error("its bytes are not the ones the server described");
+    }
+    job.file = file;
+    job.output = output;
+  }
+  #finish(job, state, reason) {
+    if (FINAL.has(job.state)) return;
+    job.state = state;
+    job.error = state === "failed" ? (reason ?? "The job failed.").slice(0, 500) : void 0;
+    job.finished = this.#now();
+    job.record.end ??= job.finished;
+    if (state === "failed") this.#options.log(`Job ${job.id} of ${job.model} failed: ${job.error}`);
+    if (job.deleted) void this.#discard(job);
+  }
+  /** Deletes a job: no route finds it again; it is cancelled if it has not ended. */
+  #delete(job) {
+    job.deleted = true;
+    this.#jobs.delete(job.id);
+    const queued = this.#queue.indexOf(job);
+    if (queued >= 0) {
+      this.#queue.splice(queued, 1);
+      this.#finish(job, "cancelled");
+    } else if (!FINAL.has(job.state)) {
+      job.cancel.abort();
+    } else {
+      void this.#discard(job);
+    }
+  }
+  async #discard(job) {
+    if (job.file) await rm4(job.file, { force: true });
+    job.file = void 0;
+  }
+  /** Deletes the finished jobs past their hour, and those beyond each run's count. */
+  #sweep() {
+    const now = this.#now();
+    const finished = [...this.#jobs.values()].filter((job) => FINAL.has(job.state));
+    const byRun = /* @__PURE__ */ new Map();
+    for (const job of finished) {
+      if (now - (job.finished ?? now) >= KEEP_MS) this.#delete(job);
+      else byRun.set(job.run, [...byRun.get(job.run) ?? [], job]);
+    }
+    for (const jobs of byRun.values()) {
+      for (const job of jobs.slice(0, Math.max(0, jobs.length - RUN_KEPT))) this.#delete(job);
+    }
+  }
+};
+function describe(job) {
+  const at = (time) => time === void 0 ? null : new Date(time).toISOString();
+  return {
+    id: job.id,
+    model: job.model,
+    task: job.task,
+    state: job.state,
+    created_at: at(job.created),
+    started_at: at(job.started),
+    finished_at: at(job.finished),
+    progress: job.progress ?? null,
+    error: job.error ?? null,
+    output: job.state === "succeeded" ? job.output ?? null : null
+  };
+}
+async function readBody2(request, max) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > 2 * max) {
+      request.destroy();
+      return void 0;
+    }
+    if (size <= max) chunks.push(chunk);
+  }
+  return size > max ? void 0 : Buffer.concat(chunks).toString("utf8");
+}
+function stoppedReason(server) {
+  return Promise.race([
+    server.exited,
+    new Promise((resolve) => setTimeout(() => resolve(void 0), 1e3).unref())
+  ]);
+}
+function send2(response, status, body) {
+  response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  response.end(JSON.stringify(body));
+}
+function error2(text, code) {
+  return { error: { message: `Codeman gateway: ${text}`, ...code ? { code } : {} } };
+}
+function message2(failure) {
+  return failure instanceof Error ? failure.message : String(failure);
 }
 
 // src/gateway/vllm.ts
@@ -2201,16 +4251,16 @@ function autoFitModelContext(lines) {
 }
 function vllmError(lines, exit) {
   const errors = lines.filter((line) => /\b[A-Za-z]*(Error|Exception):/.test(line)).map((line) => line.replace(/^.*?\b([A-Za-z]*(Error|Exception):)/, "$1").trim());
-  const text = errors.findLast((error2) => !/root cause above|initialization failed/i.test(error2)) ?? errors.at(-1);
+  const text = errors.findLast((error3) => !/root cause above|initialization failed/i.test(error3)) ?? errors.at(-1);
   return text ? text.length > 600 ? `${text.slice(0, 599)}\u2026` : text : exit;
 }
 function driverCudaVersion(output) {
   return /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
 }
 async function checkDriverCuda(read, log) {
-  const output = await read().catch((error2) => {
+  const output = await read().catch((error3) => {
     log(
-      `Could not read the driver's CUDA version (${error2 instanceof Error ? error2.message : error2}); starting vLLM anyway.`
+      `Could not read the driver's CUDA version (${error3 instanceof Error ? error3.message : error3}); starting vLLM anyway.`
     );
     return void 0;
   });
@@ -2268,7 +4318,6 @@ function vllmProbeMessage(model, parser, detail) {
 async function prepareVllm(server, model, log, options) {
   const fetchFn = server.fetch ?? fetch;
   const now = server.now ?? Date.now;
-  const wait = server.wait ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
   const n = options.maxNumSeqs;
   let loads = 0;
   const get = async (path) => {
@@ -2283,13 +4332,7 @@ async function prepareVllm(server, model, log, options) {
       context === "auto" ? `Starting vLLM for ${model}, with the largest context that fits the GPU for one request.` : `Starting vLLM for ${model}, with a context of ${context} tokens.`
     );
     await server.start(context);
-    for (; ; ) {
-      const reason = server.stopped();
-      if (reason !== void 0) throw new VllmStopped(reason);
-      const healthy = await fetchFn(`${server.url}/health`).then((response) => response.ok).catch(() => false);
-      if (healthy) break;
-      await wait(2e3);
-    }
+    await untilVllmServes(server);
     const contextLength = servedContext(await (await get("/v1/models")).json(), model);
     const capacity = cacheCapacity(await (await get("/metrics")).text());
     if (contextLength === void 0 || capacity === void 0) {
@@ -2301,18 +4344,18 @@ async function prepareVllm(server, model, log, options) {
     );
     return measure2;
   };
-  const failed = (error2, context, explicit) => {
-    if (error2 instanceof VllmStopped) {
-      throw new VllmFitFailure(vllmStartMessage(model, context, error2.message, explicit));
+  const failed = (error3, context, explicit) => {
+    if (error3 instanceof VllmStopped) {
+      throw new VllmFitFailure(vllmStartMessage(model, context, error3.message, explicit));
     }
-    throw error2;
+    throw error3;
   };
   let measure;
   let source;
   let modelContext;
   if (options.configured) {
     const context = options.configured;
-    measure = await launch(context).catch((error2) => failed(error2, context, true));
+    measure = await launch(context).catch((error3) => failed(error3, context, true));
     if (measure.concurrency < n) throw new VllmFitFailure(vllmExplicitMessage(model, n, measure));
     source = "settings";
   } else {
@@ -2322,13 +4365,13 @@ async function prepareVllm(server, model, log, options) {
       log(`Trying the context that fitted these settings before: ${hint} tokens.`);
       try {
         measures.push(await launch(hint));
-      } catch (error2) {
-        if (!(error2 instanceof VllmStopped)) throw error2;
-        log(`vLLM did not start with the cached context (${error2.message}); fitting again.`);
+      } catch (error3) {
+        if (!(error3 instanceof VllmStopped)) throw error3;
+        log(`vLLM did not start with the cached context (${error3.message}); fitting again.`);
       }
     }
     if (measures.length === 0) {
-      measures.push(await launch("auto").catch((error2) => failed(error2, "auto", false)));
+      measures.push(await launch("auto").catch((error3) => failed(error3, "auto", false)));
       modelContext = autoFitModelContext(server.output());
     }
     measure = measures.at(-1);
@@ -2343,7 +4386,7 @@ async function prepareVllm(server, model, log, options) {
       log(
         `vLLM's cache holds ${measure.concurrency.toFixed(2)} requests of ${measure.contextLength} tokens, fewer than ${n}: restarting it with ${target}.`
       );
-      measure = await launch(target).catch((error2) => failed(error2, target, false));
+      measure = await launch(target).catch((error3) => failed(error3, target, false));
       measures.push(measure);
       source = "search";
     }
@@ -2364,6 +4407,17 @@ async function prepareVllm(server, model, log, options) {
     loads,
     toolCallParser: options.toolCallParser
   };
+}
+async function untilVllmServes(server) {
+  const fetchFn = server.fetch ?? fetch;
+  const wait = server.wait ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
+  for (; ; ) {
+    const reason = server.stopped();
+    if (reason !== void 0) throw new VllmStopped(reason);
+    const healthy = await fetchFn(`${server.url}/health`).then((response) => response.ok).catch(() => false);
+    if (healthy) return;
+    await wait(2e3);
+  }
 }
 var PROBE_TRIES = 2;
 var PROBE_TRY_MS = 10 * 6e4;
@@ -2418,8 +4472,8 @@ async function probe(server, model, parser, log, contextLength) {
         return;
       }
       detail = response.ok ? "it answered without a parsed tool call" : `it answered ${response.status}${text.trim() ? `: ${text.trim().slice(0, 300)}` : ""}`;
-    } catch (error2) {
-      detail = error2 instanceof Error ? error2.message : String(error2);
+    } catch (error3) {
+      detail = error3 instanceof Error ? error3.message : String(error3);
     }
     log(`The probe of tool calls failed (try ${attempt} of ${PROBE_TRIES}): ${detail}.`);
   }
@@ -2431,17 +4485,19 @@ var ENGINES = {
   ollama: { engine: ollama, url: OLLAMA_URL, command: "ollama" },
   vllm: { engine: vllm, url: VLLM_URL, command: "vllm" }
 };
-var KEPT_LINES = 400;
+var KEPT_LINES2 = 400;
 async function main() {
   const settings = podSettings(process.env);
-  const log = (message) => console.log(`[codeman] ${message}`);
+  const log = (message3) => console.log(`[codeman] ${message3}`);
   let engineProcess;
+  let supervisor;
   const providerTerminate = providerTermination(process.env);
   const terminate = async (reason) => {
     log(`Terminating the pod: ${reason}.`);
-    await providerTerminate?.().catch((error2) => {
-      log(`Could not terminate the pod: ${error2 instanceof Error ? error2.message : error2}`);
+    await providerTerminate?.().catch((error3) => {
+      log(`Could not terminate the pod: ${error3 instanceof Error ? error3.message : error3}`);
     });
+    await supervisor?.stop();
     await stop(engineProcess);
     process.exit(0);
   };
@@ -2458,17 +4514,28 @@ async function main() {
   if (!settings.vllm.ok) {
     await terminate(`its vLLM settings cannot be applied: ${settings.vllm.error}`);
   }
+  let generators;
+  try {
+    generators = generatorsVariable(process.env);
+  } catch (error3) {
+    await terminate(
+      `its generators cannot be read: ${error3 instanceof Error ? error3.message : error3}`
+    );
+  }
   const { engine, url, command } = served;
   const gateway = new Gateway({
     upstream: `${url}/v1`,
     engine,
     adminSha256: settings.adminSha256,
     // The bundle's own file: the bootstrap runs it as `node <file>`, which is this module's URL.
-    build: gatewayBuild(fileURLToPath(import.meta.url)),
+    build: gatewayBuild(fileURLToPath2(import.meta.url)),
     log
   });
   await listenEverywhere((host) => gateway.listen(host, GATEWAY_PORT));
   log(`Gateway listening on port ${GATEWAY_PORT}.`);
+  if (generators) {
+    supervisor = startGenerators(generators, gateway, log);
+  }
   setInterval(() => {
     gateway.expireRuns(settings.policy.runIdleMs);
     const reason = expiry(gateway, settings.policy, Date.now());
@@ -2484,7 +4551,7 @@ async function main() {
     const replaced = replacedRoots(process.env, roots);
     if (replaced.length > 0) log(`The engine's roots replace the image's ${replaced.join(", ")}.`);
     log(`The engine trusts Node.js's ${rootCertificates2.length} roots, in ${roots.SSL_CERT_FILE}.`);
-    const fit = settings.engine === "vllm" ? await serveVllm(settings, gateway, log, roots, (child) => {
+    const { fit, primary } = settings.engine === "vllm" ? await serveVllm(settings, gateway, log, roots, (child) => {
       engineProcess = child;
     }) : await serveOllama(settings, gateway, log, roots, (child) => {
       engineProcess = child;
@@ -2494,15 +4561,60 @@ async function main() {
     gateway.parallel = fit.parallel;
     gateway.ready = true;
     gateway.lastActivity = Date.now();
+    if (supervisor) supervisor.primary = primary;
     log("Ready.");
-  } catch (error2) {
-    const message = error2 instanceof Error ? error2.message : String(error2);
-    const reason = `the model could not be served: ${message}`;
-    gateway.failure = message;
-    log(`Not serving ${settings.model}: ${message}`);
+  } catch (error3) {
+    const message3 = error3 instanceof Error ? error3.message : String(error3);
+    const reason = `the model could not be served: ${message3}`;
+    gateway.failure = message3;
+    log(`Not serving ${settings.model}: ${message3}`);
     await new Promise((resolve) => setTimeout(resolve, FAILURE_GRACE_MS));
     await terminate(reason);
   }
+}
+function startGenerators(variable, gateway, log) {
+  const base = process.env[HOME_VARIABLE] || "/tmp/codeman";
+  const home = join6(base, "generators");
+  const supervisor = new Supervisor({
+    swaps: servicesSwap(process.env),
+    outputs: join6(base, "outputs"),
+    queue: gateway.primaryQueue,
+    log
+  });
+  gateway.generators = supervisor;
+  const prepare = async () => {
+    const variant = await generatorVariant(nvidiaSmiOutput);
+    log(`Generators: installing ${variant} builds for ${variable.models.join(", ")}.`);
+    return prepareGenerators({
+      variable,
+      home,
+      variant,
+      // The e2e build's pods reach the fakes (src/e2e.ts); the published build, the internet.
+      fetch: E2E?.fetch ?? fetch,
+      log,
+      step: (text) => {
+        supervisor.step = text;
+      }
+    });
+  };
+  const started = Date.now();
+  prepare().then(
+    (prepared) => {
+      log(`Generators: ready after ${((Date.now() - started) / 6e4).toFixed(1)} minutes.`);
+      const places = {
+        home,
+        sockets: join6(base, "sockets"),
+        outputs: join6(base, "server-outputs")
+      };
+      supervisor.ready(prepared.served, async (family) => {
+        await mkdir4(places.sockets, { recursive: true, mode: 448 });
+        await mkdir4(places.outputs, { recursive: true, mode: 448 });
+        return startFamily(family, familyCommand(prepared, family, places), { log });
+      });
+    },
+    (error3) => supervisor.fail(error3 instanceof Error ? error3.message : String(error3))
+  );
+  return supervisor;
 }
 async function serveOllama(settings, gateway, log, roots, running) {
   const variables = settings.ollama.ok ? settings.ollama.value : {};
@@ -2511,7 +4623,7 @@ async function serveOllama(settings, gateway, log, roots, running) {
   gateway.ollama = variables;
   let child = serveOllamaProcess(variables, void 0, roots);
   running(child);
-  return prepareOllama(
+  const fit = await prepareOllama(
     {
       url: OLLAMA_URL,
       restart: async (contextLength) => {
@@ -2524,6 +4636,7 @@ async function serveOllama(settings, gateway, log, roots, running) {
     log,
     fitOptions(variables, settings)
   );
+  return { fit, primary: ollamaPrimary({ url: OLLAMA_URL }, settings.model, log) };
 }
 async function serveVllm(settings, gateway, log, roots, running) {
   const values = settings.vllm.ok ? settings.vllm.value : {};
@@ -2532,78 +4645,72 @@ async function serveVllm(settings, gateway, log, roots, running) {
   gateway.vllm = values;
   const toolCallParser = values["tool-call-parser"];
   if (!toolCallParser) throw new Error("CODEMAN_VLLM has no `tool-call-parser`.");
-  await checkDriverCuda(nvidiaSmi, log);
+  await checkDriverCuda(nvidiaSmiOutput, log);
   let child;
   let lines = [];
   let stopped;
   const configured = Number(values["max-model-len"] ?? "") || void 0;
-  return prepareVllm(
-    {
-      url: VLLM_URL,
-      start: async (maxModelLen) => {
-        await stop(child);
-        lines = [];
-        stopped = void 0;
-        const started = spawn("vllm", vllmServeArguments(settings.model, values, maxModelLen), {
-          env: vllmServeEnvironment(process.env, roots),
-          stdio: ["ignore", "pipe", "pipe"],
-          // Its own process group, so stopping it stops the engine's processes too.
-          detached: true
+  const server = {
+    url: VLLM_URL,
+    start: async (maxModelLen) => {
+      await stop(child);
+      lines = [];
+      stopped = void 0;
+      const started = spawn3("vllm", vllmServeArguments(settings.model, values, maxModelLen), {
+        env: vllmServeEnvironment(process.env, roots),
+        stdio: ["ignore", "pipe", "pipe"],
+        // Its own process group, so stopping it stops the engine's processes too.
+        detached: true
+      });
+      const keep = (stream, out) => {
+        let rest = "";
+        stream.on("data", (chunk) => {
+          out.write(chunk);
+          const text = rest + chunk.toString("utf8");
+          const parts = text.split("\n");
+          rest = parts.pop() ?? "";
+          lines.push(...parts);
+          if (lines.length > KEPT_LINES2) lines = lines.slice(-KEPT_LINES2);
         });
-        const keep = (stream, out) => {
-          let rest = "";
-          stream.on("data", (chunk) => {
-            out.write(chunk);
-            const text = rest + chunk.toString("utf8");
-            const parts = text.split("\n");
-            rest = parts.pop() ?? "";
-            lines.push(...parts);
-            if (lines.length > KEPT_LINES) lines = lines.slice(-KEPT_LINES);
-          });
-        };
-        keep(started.stdout, process.stdout);
-        keep(started.stderr, process.stderr);
-        started.once("exit", (code, signal) => {
-          setTimeout(() => {
-            if (child !== started) return;
-            stopped = vllmError(lines, `it exited with ${signal ?? `code ${code}`}`);
-          }, 1e3);
-        });
-        started.once("error", (error2) => {
-          if (child === started) stopped = `it could not start: ${error2.message}`;
-        });
-        child = started;
-        running(started);
-      },
-      stopped: () => stopped,
-      output: () => lines
+      };
+      keep(started.stdout, process.stdout);
+      keep(started.stderr, process.stderr);
+      started.once("exit", (code, signal) => {
+        setTimeout(() => {
+          if (child !== started) return;
+          stopped = vllmError(lines, `it exited with ${signal ?? `code ${code}`}`);
+        }, 1e3);
+      });
+      started.once("error", (error3) => {
+        if (child === started) stopped = `it could not start: ${error3.message}`;
+      });
+      child = started;
+      running(started);
     },
-    settings.model,
-    log,
-    {
-      configured,
-      maxNumSeqs: Number(values["max-num-seqs"] ?? "") || 1,
-      hint: configured ? void 0 : settings.contextHint,
-      toolCallParser
+    stopped: () => stopped,
+    output: () => lines
+  };
+  const fit = await prepareVllm(server, settings.model, log, {
+    configured,
+    maxNumSeqs: Number(values["max-num-seqs"] ?? "") || 1,
+    hint: configured ? void 0 : settings.contextHint,
+    toolCallParser
+  });
+  const primary = {
+    unload: () => stop(child),
+    load: async () => {
+      await server.start(fit.contextLength);
+      await untilVllmServes(server);
     }
-  );
-}
-async function nvidiaSmi() {
-  const run = (file) => new Promise(
-    (resolve, reject) => execFile(
-      file,
-      { timeout: 3e4 },
-      (error2, stdout) => error2 ? reject(error2) : resolve(stdout)
-    )
-  );
-  return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi"));
+  };
+  return { fit, primary };
 }
 function serveOllamaProcess(variables, contextLength, roots) {
-  const child = spawn("ollama", ["serve"], {
+  const child = spawn3("ollama", ["serve"], {
     stdio: "inherit",
     env: ollamaServeEnvironment(process.env, variables, contextLength, roots)
   });
-  child.once("error", (error2) => console.log(`[codeman] Ollama could not start: ${error2.message}`));
+  child.once("error", (error3) => console.log(`[codeman] Ollama could not start: ${error3.message}`));
   return child;
 }
 async function stop(child) {

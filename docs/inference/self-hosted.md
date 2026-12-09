@@ -76,6 +76,23 @@ The [gateway](../glossary.md#gateway) serves several [gateway runs](../glossary.
 - `GET /run` takes a run's token, and reports what its run spent of its limit, in USD, and whether the gateway refuses the run's requests for its budget: `{ cost, limit, spent }`. It is how the agent job [watches](../runs/agent.md#the-watch) a run. It counts as no request of the agent, and reaches no engine. An ended run's token gets `401`, and a gateway from before it `404`.
 - `GET /usage` and the `/admin/` routes take an admin token ([the admin token](#the-admin-token)). The `/admin/` routes start, end and release runs, and report the gateway's state, with its API `version`: 2 serves several runs.
 - A pod's gateway also reports, in `/admin/status`, the Node.js it runs on (`node`, such as `v24.22.1`) and the SHA-256 of its own file (`gatewaySha256`), hashed once at its start. They show what the pod's [bootstrap](pods.md#starting) checked. Codeman's jobs do not read them, so gateways without them work as before.
+- A group's pod's gateway reports its generators in `/admin/status` too (`generators`): the [third stage's](pods.md#the-third-stage) step or failure, whether the services swap and who has the GPU, the models, and the jobs queued and running.
+
+#### Generator routes
+
+On a [group's pod](pods.md#a-groups-pod), the gateway also serves its generators' jobs, under the run's token, as a run's other requests ([the supervisor](pods.md#the-supervisor)). A gateway without generators answers them `404`.
+
+| Route | Answer |
+| --- | --- |
+| `GET /generators` | `200`: `state` (`preparing`, with its `step`; `ready`; or `failed`, with its `failure`), `swaps`, and the `models` served, each with its `kind` |
+| `POST /generators/jobs` | `202` and the job, with `Location: /generators/jobs/<id>`. The body is the [generator server's](generator-server.md#a-job): `model`, `task` and its parameters. `400` or `404` when the server refuses it, `413` above 24 MiB, `429` beyond the [caps](pods.md#the-supervisor), `503` `generators_preparing` or `generators_failed` |
+| `GET /generators/jobs/<id>` | `200` and the job: `state` (`queued`, `running`, `succeeded`, `failed` or `cancelled`), `progress`, `error`, and its `output`'s media type, size, SHA-256 and metadata |
+| `GET /generators/jobs/<id>/output` | `200` and the file, streamed, with its media type; `409` before the job succeeds |
+| `DELETE /generators/jobs/<id>` | `200`: cancels the job if it has not ended, and deletes it and its output |
+
+- A job is submitted, then polled: each answer comes at once, within the 100 seconds of [the provider's proxy](#through-runpods-proxy).
+- A token sees only its own run's jobs: another's are `404`. Its run's end or stop deletes them.
+- Each job counts as a request of its run ([splitting](pods.md#splitting)), and its routes as the agent's activity. A spent run gets `402`, as its completions do.
 
 #### The queue
 
@@ -87,6 +104,7 @@ A pod's gateway forwards at most the engine's [parallel requests](../settings/po
 - **A streamed request** gets its answer's headers at once, and SSE comments while it waits ([through the provider's proxy](#through-runpods-proxy)).
 - **A request leaves the queue** when its agent stops waiting, or its run stops or ends: it never reaches the engine, and gets its run's answer ([the budget cut-off](#the-budget-cut-off)).
 - **The engine's own waits stay unseen.** vLLM may still hold a request when its K/V cache is full ([preemption](../web/vllm/optimization-and-tuning.md)); that time counts as processing.
+- **Held for the generators:** on a group's pod whose services swap, completions wait while the generators have the GPU ([swapping](pods.md#swapping)).
 - **Serverless** has no queue in its gateway: Runpod's job queue holds its requests ([Serverless](serverless.md)).
 
 `/admin/status` reports the queue's width and length, as `parallel` and `queued`.

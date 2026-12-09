@@ -117,6 +117,18 @@ class Server(unittest.TestCase):
         too_large = {"Content-Length": str(30 * 1024 * 1024)}
         self.assertEqual(self.request("POST", "/jobs", raw=b"", headers=too_large)[0], 413)
 
+    def test_validate_checks_a_job_without_queueing_it(self):
+        status, answer, _ = self.request("POST", "/validate", {"model": "org/painter", "task": "image", "prompt": "a fox"})
+        self.assertEqual(status, 200)
+        self.assertEqual((answer["model"], answer["task"], answer["params"]["steps"]), ("org/painter", "image", 4))
+        self.assertEqual(self.request("GET", "/health")[1]["jobs"], {"queued": 0, "running": 0})
+        for body, code in [
+            ({"model": "org/painter", "task": "image", "prompt": "a", "width": 8192}, 400),
+            ({"model": "org/other", "task": "image", "prompt": "a"}, 404),
+        ]:
+            with self.subTest(body=body):
+                self.assertEqual(self.request("POST", "/validate", body)[0], code)
+
     def test_routes_take_no_paths(self):
         for method, path, status in [
             ("GET", "/", 404),

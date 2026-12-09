@@ -46,6 +46,7 @@ JOB_ID = r"([0-9a-f]{32})"
 ROUTES = [
     ("GET", re.compile(r"^/health$"), "health"),
     ("POST", re.compile(r"^/jobs$"), "submit"),
+    ("POST", re.compile(r"^/validate$"), "validate"),
     ("GET", re.compile(rf"^/jobs/{JOB_ID}$"), "describe"),
     ("GET", re.compile(rf"^/jobs/{JOB_ID}/output$"), "output"),
     ("DELETE", re.compile(rf"^/jobs/{JOB_ID}$"), "delete"),
@@ -198,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
             match = pattern.match(path)
             if match:
                 if verb == method:
-                    if name != "submit":
+                    if name not in ("submit", "validate"):
                         self._discard()
                     return getattr(self, name)(*match.groups())
                 allowed.append(verb)
@@ -252,19 +253,35 @@ class Handler(BaseHTTPRequestHandler):
             {"status": "ok", "family": server.runtime.family, "device": server.runtime.device, "models": server.models.describe(), "jobs": server.jobs.counts()},
         )
 
+    def _checked(self):
+        """The request's model, task, parameters and inputs, checked against the task's caps."""
+        body = self._body()
+        model = body.pop("model", None)
+        task = body.pop("task", None)
+        kind = self.server.models.kind(model) if isinstance(model, str) else None
+        if kind is None:
+            raise RequestError(HTTPStatus.NOT_FOUND, "`model` is not served here.")
+        if tasks.TASKS.get(task) != kind:
+            served = [name for name, of in tasks.TASKS.items() if of == kind]
+            raise RequestError(HTTPStatus.BAD_REQUEST, f"`task` must be {' or '.join(served)} for this model.")
+        params, inputs = tasks.validate(task, body)
+        return model, task, params, inputs
+
+    def validate(self):
+        """Checks a job as `POST /jobs` would, without queueing it: the gateway asks before it
+        queues a job that may wait for a swap, so a bad parameter never costs one."""
+        try:
+            model, task, params, _ = self._checked()
+        except RequestError as error:
+            return self._json(error.status, {"error": str(error)})
+        except tasks.Invalid as error:
+            return self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+        self._json(HTTPStatus.OK, {"model": model, "task": task, "params": params})
+
     def submit(self):
         server = self.server
         try:
-            body = self._body()
-            model = body.pop("model", None)
-            task = body.pop("task", None)
-            kind = server.models.kind(model) if isinstance(model, str) else None
-            if kind is None:
-                raise RequestError(HTTPStatus.NOT_FOUND, "`model` is not served here.")
-            if tasks.TASKS.get(task) != kind:
-                served = [name for name, of in tasks.TASKS.items() if of == kind]
-                raise RequestError(HTTPStatus.BAD_REQUEST, f"`task` must be {' or '.join(served)} for this model.")
-            params, inputs = tasks.validate(task, body)
+            model, task, params, inputs = self._checked()
             job = server.jobs.submit(model, task, params, inputs)
         except RequestError as error:
             return self._json(error.status, {"error": str(error)})

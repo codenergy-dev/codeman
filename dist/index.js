@@ -26952,6 +26952,7 @@ var EventReader = class {
 var ROUTES = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/completions", "GET /v1/models"]);
 var COMPLETIONS = /* @__PURE__ */ new Set(["POST /v1/chat/completions", "POST /v1/completions"]);
 var RUN_ROUTE = "/run";
+var GENERATORS = /^\/generators(?:\/|$)/;
 var TASK = /^\d{1,12}$/;
 var GROUP = /^[\w.-]{1,100}$/;
 var AGENT = /^[a-z][a-z0-9-]{0,63}$/;
@@ -26995,6 +26996,13 @@ var Gateway = class {
   /** The requests waiting for a place, first come, first served. */
   #queue = [];
   #parallel;
+  /**
+   * The supervisor's hold on the engine while the generators have the GPU: completions wait in
+   * the queue from its request on, and it is granted once none is at the engine.
+   */
+  #hold;
+  /** The supervisor of a group's pod's generators; none on other pods. */
+  generators;
   /** The group of runs that share the pod, as the last run that named one gave it. */
   group;
   /** The last time a request arrived or a run started or ended. */
@@ -27066,10 +27074,36 @@ var Gateway = class {
   /** Frees a place at the engine, and gives it to the first request waiting. */
   #leave() {
     this.#atEngine--;
+    this.#grantHold();
     this.#drain();
   }
   #free() {
+    if (this.#hold) return false;
     return this.#parallel === void 0 || this.#atEngine < this.#parallel;
+  }
+  /**
+   * The queue as the supervisor holds it while the generators have the GPU (decision 6 of the
+   * plan for generators): `hold` resolves once no completion is at the engine, and completions
+   * wait from its call on; `release` lets them go to the engine again.
+   */
+  primaryQueue = {
+    hold: () => {
+      if (this.#hold) return Promise.reject(new Error("The engine is already held."));
+      return new Promise((resolve2) => {
+        this.#hold = { granted: false, grant: resolve2 };
+        this.#grantHold();
+      });
+    },
+    release: () => {
+      this.#hold = void 0;
+      this.#drain();
+    }
+  };
+  #grantHold() {
+    if (this.#hold && !this.#hold.granted && this.#atEngine === 0) {
+      this.#hold.granted = true;
+      this.#hold.grant();
+    }
   }
   #drain() {
     while (this.#queue.length > 0 && this.#free()) this.#queue.shift().grant();
@@ -27145,6 +27179,7 @@ var Gateway = class {
     run3.active = false;
     run3.end ??= now;
     this.lastActivity = now;
+    this.generators?.endRun(run3.id);
   }
   /**
    * Ends a run, by its token's hash, or the last one: its token stops working. With `keep`, its
@@ -27295,6 +27330,8 @@ var Gateway = class {
       vllm: this.vllm,
       fit: this.fit,
       failure: this.failure,
+      // Optional: a group's pod's generators (supervisor.ts).
+      ...this.generators ? { generators: this.generators.status() } : {},
       serving: this.serving,
       deadline: this.deadline,
       // Optional too: the queue's width and its length now.
@@ -27334,13 +27371,29 @@ var Gateway = class {
     if (path.startsWith("/admin/") || path === "/usage")
       return this.#admin(route, request2, response);
     if (route === `GET ${RUN_ROUTE}`) return this.#spend(request2, response);
-    if (!ROUTES.has(route)) return send(response, 404, error("Not found."));
+    const generators = GENERATORS.test(path);
+    if (!ROUTES.has(route) && !(generators && this.generators)) {
+      return send(response, 404, error("Not found."));
+    }
     const token = bearer(request2);
     const run3 = this.#runs.findLast((one) => matches2(token, one.tokenSha256));
     if (run3?.stopped) return answer(response, run3.stopped);
     if (!run3?.active) return send(response, 401, error("Invalid token."));
     this.lastActivity = run3.lastActivity = this.#now();
     if (!this.#withinBudget(run3)) return answer(response, SPENT);
+    if (generators && this.generators) {
+      const caller = {
+        run: run3.id,
+        record: () => {
+          const record = { start: this.#now() };
+          run3.records.push(record);
+          return record;
+        }
+      };
+      await this.generators.handle(caller, request2, response, path);
+      this.lastActivity = run3.lastActivity = this.#now();
+      return;
+    }
     if (!this.ready) return send(response, 503, error("The model is not loaded yet."));
     await this.#forward(run3, request2, response, path);
   }

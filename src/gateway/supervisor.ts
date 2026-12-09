@@ -1,0 +1,815 @@
+import { createHash, randomBytes } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdir, rm, stat } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { join } from "node:path";
+import type { GeneratorKind } from "../kinds.ts";
+import { type FamilyProcess, type Launch, readJson } from "./family.ts";
+import type { ServedGenerator } from "./generators.ts";
+import type { RequestRecord } from "./usage.ts";
+
+// Step 9 of the plan to generate images, video, audio and 3D on pods: the supervisor in the
+// gateway. It takes the generators' jobs under the run token, holds them in a queue per family,
+// starts each family's generator server on demand, and, when the pod's services swap, unloads the
+// primary engine while a generator runs (decision 6). Each job is a request of its run, which the
+// pod's split prices as today. See docs/inference/pods.md#generators-on-the-pod.
+
+/** The pod's primary engine, as the supervisor swaps it out and back in. */
+export interface Primary {
+  /** Frees the GPU: Ollama unloads its model, vLLM stops. */
+  unload(): Promise<void>;
+  /** Serves the model again, as it did before. */
+  load(): Promise<void>;
+}
+
+/** The gateway's queue of completions, which waits while the generators have the GPU. */
+export interface PrimaryQueue {
+  /** Resolves once no completion is at the engine; completions wait from the call on. */
+  hold(): Promise<void>;
+  /** Completions go to the engine again. */
+  release(): void;
+}
+
+/** The run a job's request came with, as the gateway authorized it. */
+export interface GeneratorCaller {
+  run: number;
+  /** A new request record of the run, which the job's times fill in for the pod's split. */
+  record(): RequestRecord;
+}
+
+/** The generator server's tasks, by the kind of model that serves each. */
+const TASKS: Readonly<Record<string, GeneratorKind>> = {
+  image: "image",
+  edit: "image",
+  video: "video",
+  speech: "speech",
+  music: "music",
+  "3d": "3d",
+};
+
+/** The generator server's cap of each task's `timeout`, in seconds (its `tasks.TIMEOUTS`). */
+const TIMEOUTS: Readonly<Record<string, number>> = {
+  image: 600,
+  edit: 600,
+  video: 3600,
+  speech: 900,
+  music: 1800,
+  "3d": 900,
+};
+
+/** The generator server's cap of a request, with its images in base64. */
+const MAX_BODY_BYTES = 24 * 1024 * 1024;
+/** The largest output the gateway keeps: a stage contract's `max-file-bytes` cap (decision 9). */
+export const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+/** Jobs of one run that may be queued or running at once. */
+export const RUN_PENDING = 4;
+/** Jobs that may wait across the pod. */
+export const MAX_QUEUED = 16;
+/** Finished jobs a run keeps, its oldest deleted first, and how long each is kept. */
+export const RUN_KEPT = 16;
+export const KEEP_MS = 60 * 60_000;
+/** Beyond its own timeout, the time a job's swap and its model's load may take. */
+const LOAD_GRACE_MS = 20 * 60_000;
+/** A family whose server stops this many times in `CRASH_WINDOW_MS` serves no more jobs. */
+const CRASHES = 3;
+const CRASH_WINDOW_MS = 30 * 60_000;
+/** Polls of a running job that may fail in a row before the job fails. */
+const POLL_FAILURES = 5;
+
+const JOB_PATH = /^\/generators\/jobs\/([0-9a-f]{32})(\/output)?$/;
+
+type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+const FINAL = new Set<JobState>(["succeeded", "failed", "cancelled"]);
+
+interface Job {
+  id: string;
+  run: number;
+  model: string;
+  task: string;
+  family: string;
+  /** The request's JSON, as the generator server validated it. */
+  body: string;
+  /** Its `timeout`, in seconds, as asked or the task's cap. */
+  timeout: number;
+  state: JobState;
+  created: number;
+  started?: number | undefined;
+  finished?: number | undefined;
+  progress?: unknown;
+  error?: string | undefined;
+  output?: Record<string, unknown> | undefined;
+  /** Where the gateway keeps its output, once it succeeded. */
+  file?: string | undefined;
+  record: RequestRecord;
+  /** Aborted when it is deleted, or its run ends. */
+  cancel: AbortController;
+  /** Deleted: no route finds it, and its output goes once it ends. */
+  deleted: boolean;
+}
+
+export interface SupervisorOptions {
+  /** Whether the services swap: the primary unloads while a generator runs (decision 6). */
+  swaps: boolean;
+  /** Where the gateway keeps the jobs' outputs. */
+  outputs: string;
+  queue: PrimaryQueue;
+  log: (message: string) => void;
+  now?: () => number;
+  pollMs?: number;
+  wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+/** The generators' supervisor: see the comment at the top of this module. */
+export class Supervisor {
+  readonly #options: SupervisorOptions;
+  readonly #now: () => number;
+  #state: "preparing" | "ready" | "failed" = "preparing";
+  #step = "starting";
+  #failure: string | undefined;
+  #served: ServedGenerator[] = [];
+  #launch: Launch | undefined;
+  #primary: Primary | undefined;
+  /** Who has the GPU, when the services swap. */
+  #gpu: "primary" | "generators" = "primary";
+  readonly #jobs = new Map<string, Job>();
+  /** The jobs waiting, oldest first; each family takes its own in order. */
+  readonly #queue: Job[] = [];
+  readonly #processes = new Map<string, Promise<FamilyProcess>>();
+  readonly #stopped = new WeakSet<FamilyProcess>();
+  /**
+   * The servers that ran a job, and so may hold GPU memory until they exit; one started only to
+   * check jobs holds none, and a swap leaves it up.
+   */
+  readonly #used = new WeakSet<FamilyProcess>();
+  readonly #crashes = new Map<string, number[]>();
+  readonly #failedFamilies = new Map<string, string>();
+  /** The families running a job, or, when the services swap, `*` while one does. */
+  readonly #working = new Set<string>();
+
+  constructor(options: SupervisorOptions) {
+    this.#options = options;
+    this.#now = options.now ?? Date.now;
+  }
+
+  /** What the third stage is doing, for the status. */
+  set step(text: string) {
+    this.#step = text;
+  }
+
+  /** The third stage is done: the families can start. */
+  ready(served: readonly ServedGenerator[], launch: Launch): void {
+    this.#served = [...served];
+    this.#launch = launch;
+    this.#state = "ready";
+    this.#step = "ready";
+    this.#pump();
+  }
+
+  /** The third stage failed: the generators never serve, and the primary goes on. */
+  fail(reason: string): void {
+    this.#state = "failed";
+    this.#failure = reason;
+    this.#options.log(`The generators will not serve: ${reason}`);
+    for (const job of [...this.#queue]) this.#finish(job, "failed", reason);
+  }
+
+  /** The primary serves: jobs may run, and swap it out when the services swap. */
+  set primary(primary: Primary) {
+    this.#primary = primary;
+    this.#pump();
+  }
+
+  /** The supervisor's state, for `/admin/status`. */
+  status(): Record<string, unknown> {
+    const jobs = [...this.#jobs.values()];
+    return {
+      state: this.#state,
+      step: this.#step,
+      ...(this.#failure ? { failure: this.#failure } : {}),
+      swaps: this.#options.swaps,
+      ...(this.#options.swaps ? { gpu: this.#gpu } : {}),
+      models: this.#served.map(({ model, kind, family }) => ({ model, kind, family })),
+      families: [...this.#processes.keys()],
+      ...(this.#failedFamilies.size > 0
+        ? { failedFamilies: Object.fromEntries(this.#failedFamilies) }
+        : {}),
+      queued: this.#queue.length,
+      running: jobs.filter((job) => job.state === "running").length,
+    };
+  }
+
+  /** Stops every family's server, as when the pod terminates. */
+  async stop(): Promise<void> {
+    for (const job of [...this.#jobs.values()]) this.#delete(job);
+    await Promise.all([...this.#processes.keys()].map((family) => this.#stopFamily(family)));
+  }
+
+  /** Cancels and deletes the jobs of a run that ended or stopped: its token opens nothing now. */
+  endRun(run: number): void {
+    for (const job of [...this.#jobs.values()]) if (job.run === run) this.#delete(job);
+  }
+
+  /**
+   * Serves a generators route for an authorized run:
+   *
+   * - `GET /generators`: the state and the models served;
+   * - `POST /generators/jobs`: a job, checked by the family's server, then queued;
+   * - `GET /generators/jobs/<id>` and `DELETE /generators/jobs/<id>`;
+   * - `GET /generators/jobs/<id>/output`: the output, streamed from the gateway's copy.
+   */
+  async handle(
+    caller: GeneratorCaller,
+    request: IncomingMessage,
+    response: ServerResponse,
+    path: string,
+  ): Promise<void> {
+    this.#sweep();
+    const method = request.method ?? "GET";
+    if (path === "/generators" && method === "GET") {
+      return send(response, 200, {
+        state: this.#state,
+        ...(this.#state === "ready" ? {} : { step: this.#step }),
+        ...(this.#failure ? { failure: this.#failure } : {}),
+        swaps: this.#options.swaps,
+        models: this.#served.map(({ model, kind }) => ({ model, kind })),
+      });
+    }
+    if (path === "/generators/jobs" && method === "POST")
+      return this.#submit(caller, request, response);
+    const match = JOB_PATH.exec(path);
+    const job = match ? this.#jobs.get(match[1] as string) : undefined;
+    if (!match) return send(response, 404, error("Not found."));
+    if (!job || job.run !== caller.run) return send(response, 404, error("No such job."));
+    if (match[2]) {
+      if (method !== "GET") return send(response, 405, error("Method not allowed."));
+      return this.#output(job, response);
+    }
+    if (method === "GET") return send(response, 200, describe(job));
+    if (method === "DELETE") {
+      this.#delete(job);
+      return send(response, 200, { deleted: job.id });
+    }
+    return send(response, 405, error("Method not allowed."));
+  }
+
+  async #submit(
+    caller: GeneratorCaller,
+    request: IncomingMessage,
+    response: ServerResponse,
+  ): Promise<void> {
+    if (this.#state !== "ready") {
+      const preparing = this.#state === "preparing";
+      return send(
+        response,
+        503,
+        error(
+          preparing
+            ? `The generators are not ready yet: ${this.#step}.`
+            : `The generators failed: ${this.#failure}`,
+          preparing ? "generators_preparing" : "generators_failed",
+        ),
+      );
+    }
+    const text = await readBody(request, MAX_BODY_BYTES);
+    if (text === undefined) {
+      return send(response, 413, error(`The body is larger than ${MAX_BODY_BYTES} bytes.`));
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = undefined;
+    }
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      return send(response, 400, error("The body must be a JSON object."));
+    }
+    const { model, task, timeout } = body as Record<string, unknown>;
+    const served = this.#served.find((one) => one.model === model);
+    if (!served) {
+      const names = this.#served.map((one) => one.model).join(", ");
+      return send(response, 404, error(`\`model\` is not served here; it serves ${names}.`));
+    }
+    if (typeof task !== "string" || TASKS[task] !== served.kind) {
+      const tasks = Object.keys(TASKS).filter((one) => TASKS[one] === served.kind);
+      return send(response, 400, error(`\`task\` must be ${tasks.join(" or ")} for this model.`));
+    }
+    const failed = this.#failedFamilies.get(served.family);
+    if (failed)
+      return send(response, 503, error(`The ${served.family} generators failed: ${failed}`));
+    const pending = [...this.#jobs.values()].filter(
+      (job) => job.run === caller.run && !FINAL.has(job.state),
+    );
+    if (pending.length >= RUN_PENDING) {
+      return send(
+        response,
+        429,
+        error(`This run has ${RUN_PENDING} jobs queued or running already.`),
+      );
+    }
+    if (this.#queue.length >= MAX_QUEUED) {
+      return send(response, 429, error(`${MAX_QUEUED} jobs wait already; try again later.`));
+    }
+    // The family's server checks the parameters now, so a bad one never waits for a swap.
+    let checked: { status: number; value: unknown } | undefined;
+    // Twice: a swap may stop the server between its start and the check.
+    for (let attempt = 1; !checked; attempt++) {
+      try {
+        const server = await this.#process(served.family);
+        checked = await readJson(await server.request("POST", "/validate", text));
+      } catch (failure) {
+        if (attempt < 2) continue;
+        return send(
+          response,
+          503,
+          error(
+            `The ${served.family} generator server could not check the job: ${message(failure)}`,
+          ),
+        );
+      }
+    }
+    if (checked.status !== 200) {
+      const reason = (checked.value as { error?: unknown } | null)?.error;
+      return send(
+        response,
+        checked.status >= 400 && checked.status < 500 ? checked.status : 502,
+        error(typeof reason === "string" ? reason : "The generator server refused the job."),
+      );
+    }
+    const now = this.#now();
+    const record = caller.record();
+    record.start = now;
+    const job: Job = {
+      id: randomBytes(16).toString("hex"),
+      run: caller.run,
+      model: served.model,
+      task,
+      family: served.family,
+      body: text,
+      timeout: typeof timeout === "number" ? timeout : (TIMEOUTS[task] ?? 600),
+      state: "queued",
+      created: now,
+      record,
+      cancel: new AbortController(),
+      deleted: false,
+    };
+    this.#jobs.set(job.id, job);
+    this.#queue.push(job);
+    this.#pump();
+    response.writeHead(202, {
+      "Content-Type": "application/json",
+      Location: `/generators/jobs/${job.id}`,
+    });
+    response.end(JSON.stringify(describe(job)));
+  }
+
+  /** Streams a succeeded job's output from the gateway's copy. */
+  async #output(job: Job, response: ServerResponse): Promise<void> {
+    if (job.state !== "succeeded" || !job.file) {
+      return send(response, 409, error(`The job is ${job.state}.`));
+    }
+    const size = (await stat(job.file)).size;
+    response.writeHead(200, {
+      "Content-Type": String(job.output?.media_type ?? "application/octet-stream"),
+      "Content-Length": String(size),
+      "Cache-Control": "no-store",
+    });
+    await new Promise<void>((resolve, reject) => {
+      const stream = createReadStream(job.file as string);
+      stream.once("error", reject);
+      response.once("close", resolve);
+      stream.pipe(response);
+    });
+  }
+
+  /** Starts the jobs that can run now: one per family, or one in all when the services swap. */
+  #pump(): void {
+    if (this.#state !== "ready" || !this.#primary) return;
+    if (this.#options.swaps) {
+      void this.#swapWorker();
+      return;
+    }
+    for (const family of new Set(this.#queue.map((job) => job.family))) {
+      void this.#laneWorker(family);
+    }
+  }
+
+  /** Runs a family's jobs in order, beside the primary. */
+  async #laneWorker(family: string): Promise<void> {
+    if (this.#working.has(family)) return;
+    this.#working.add(family);
+    try {
+      for (let job = this.#take(family); job; job = this.#take(family)) await this.#run(job);
+    } finally {
+      this.#working.delete(family);
+    }
+  }
+
+  /**
+   * Runs the jobs one at a time, the oldest first, with the GPU to themselves: the primary
+   * unloads before the first, each family's server stops before another's job and after the
+   * last, and the primary loads again once none waits.
+   */
+  async #swapWorker(): Promise<void> {
+    if (this.#working.has("*")) return;
+    this.#working.add("*");
+    try {
+      for (let job = this.#take(); job; job = this.#take()) {
+        // The job that needs the GPU pays for the swap.
+        job.record.forwarded ??= this.#now();
+        if (this.#gpu === "primary") await this.#toGenerators();
+        for (const family of [...this.#processes.keys()]) {
+          if (family !== job.family) await this.#stopFamily(family, true);
+        }
+        await this.#run(job);
+        if (this.#queue[0]?.family !== job.family) await this.#stopFamily(job.family, true);
+      }
+      if (this.#gpu === "generators") await this.#toPrimary();
+    } finally {
+      this.#working.delete("*");
+    }
+    // A job that came while the primary loaded again.
+    if (this.#queue.length > 0) this.#pump();
+  }
+
+  #take(family?: string): Job | undefined {
+    const index = this.#queue.findIndex((job) => family === undefined || job.family === family);
+    return index < 0 ? undefined : this.#queue.splice(index, 1)[0];
+  }
+
+  async #toGenerators(): Promise<void> {
+    const started = this.#now();
+    await this.#options.queue.hold();
+    this.#gpu = "generators";
+    try {
+      await this.#primary?.unload();
+      this.#options.log(
+        `Unloaded the primary for the generators in ${((this.#now() - started) / 1000).toFixed(0)} s.`,
+      );
+    } catch (failure) {
+      this.#options.log(
+        `Could not unload the primary: ${message(failure)}; the generators run anyway.`,
+      );
+    }
+  }
+
+  async #toPrimary(): Promise<void> {
+    await Promise.all([...this.#processes.keys()].map((family) => this.#stopFamily(family, true)));
+    const started = this.#now();
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        await this.#primary?.load();
+        this.#options.log(
+          `Loaded the primary again in ${((this.#now() - started) / 1000).toFixed(0)} s.`,
+        );
+        break;
+      } catch (failure) {
+        this.#options.log(`Could not load the primary again (try ${attempt}): ${message(failure)}`);
+      }
+    }
+    this.#gpu = "primary";
+    this.#options.queue.release();
+  }
+
+  /** A family's server, started when it is not running. */
+  #process(family: string): Promise<FamilyProcess> {
+    let started = this.#processes.get(family);
+    if (started) return started;
+    const launch = this.#launch;
+    if (!launch) return Promise.reject(new Error("the generators are not ready"));
+    started = launch(family);
+    this.#processes.set(family, started);
+    started.then(
+      (server) => {
+        void server.exited.then((reason) => this.#exited(family, server, reason));
+      },
+      (failure: unknown) => {
+        if (this.#processes.get(family) === started) this.#processes.delete(family);
+        this.#crashed(family, message(failure));
+      },
+    );
+    return started;
+  }
+
+  #exited(family: string, server: FamilyProcess, reason: string): void {
+    const current = this.#processes.get(family);
+    void current?.then((one) => {
+      if (one === server && this.#processes.get(family) === current) this.#processes.delete(family);
+    });
+    if (this.#stopped.has(server)) return;
+    this.#options.log(`The ${family} generator server stopped: ${reason}`);
+    this.#crashed(family, reason);
+  }
+
+  /** Counts a server's unexpected end; too many in a while fail the family's jobs. */
+  #crashed(family: string, reason: string): void {
+    const now = this.#now();
+    const recent = [...(this.#crashes.get(family) ?? []), now].filter(
+      (at) => now - at < CRASH_WINDOW_MS,
+    );
+    this.#crashes.set(family, recent);
+    if (recent.length < CRASHES) return;
+    const failure = `its server stopped ${recent.length} times in ${CRASH_WINDOW_MS / 60_000} minutes, the last: ${reason}`;
+    this.#failedFamilies.set(family, failure);
+    this.#options.log(`The ${family} generators serve no more jobs: ${failure}`);
+    for (const job of this.#queue.filter((one) => one.family === family)) {
+      this.#queue.splice(this.#queue.indexOf(job), 1);
+      this.#finish(job, "failed", `The ${family} generators failed: ${failure}`);
+    }
+  }
+
+  /** Stops a family's server; with `used`, only one that ran a job, which may hold the GPU. */
+  async #stopFamily(family: string, used = false): Promise<void> {
+    const started = this.#processes.get(family);
+    if (!started) return;
+    const server = await started.catch(() => undefined);
+    if (!server || (used && !this.#used.has(server))) return;
+    if (this.#processes.get(family) === started) this.#processes.delete(family);
+    this.#stopped.add(server);
+    await server.stop();
+  }
+
+  /** Runs a job on its family's server, from its submission to its output, or its end. */
+  async #run(job: Job): Promise<void> {
+    const signal = job.cancel.signal;
+    if (signal.aborted) return this.#finish(job, "cancelled");
+    if (this.#failedFamilies.has(job.family)) {
+      return this.#finish(
+        job,
+        "failed",
+        `The ${job.family} generators failed: ${this.#failedFamilies.get(job.family)}`,
+      );
+    }
+    job.record.forwarded ??= this.#now();
+    let server: FamilyProcess;
+    try {
+      server = await this.#process(job.family);
+      this.#used.add(server);
+    } catch (failure) {
+      return this.#finish(
+        job,
+        "failed",
+        `The ${job.family} generator server did not start: ${message(failure)}`,
+      );
+    }
+    let ended: string | undefined;
+    void server.exited.then((reason) => {
+      ended = reason;
+    });
+    let id: string;
+    try {
+      const submitted = await readJson(await server.request("POST", "/jobs", job.body));
+      const value = submitted.value as { id?: unknown; error?: unknown } | null;
+      if (submitted.status !== 202 || typeof value?.id !== "string") {
+        const reason =
+          typeof value?.error === "string" ? value.error : `it answered ${submitted.status}`;
+        return this.#finish(job, "failed", `The generator server refused the job: ${reason}`);
+      }
+      id = value.id;
+    } catch (failure) {
+      const stopped = await stoppedReason(server);
+      return this.#finish(
+        job,
+        "failed",
+        stopped
+          ? `The ${job.family} generator server stopped: ${stopped}`
+          : `The generator server did not take the job: ${message(failure)}`,
+      );
+    }
+    job.state = "running";
+    job.started = this.#now();
+    const deadline = job.started + job.timeout * 1000 + LOAD_GRACE_MS;
+    const forget = () =>
+      server
+        .request("DELETE", `/jobs/${id}`)
+        .then(readJson)
+        .catch(() => undefined);
+    let failures = 0;
+    for (;;) {
+      if (ended !== undefined) {
+        return this.#finish(job, "failed", `The ${job.family} generator server stopped: ${ended}`);
+      }
+      if (signal.aborted) {
+        await forget();
+        return this.#finish(job, "cancelled");
+      }
+      if (this.#now() > deadline) {
+        await forget();
+        return this.#finish(
+          job,
+          "failed",
+          `The job ran past its ${job.timeout} s and the load's grace.`,
+        );
+      }
+      let polled: Record<string, unknown> | undefined;
+      try {
+        const answer = await readJson(await server.request("GET", `/jobs/${id}`));
+        if (answer.status !== 200) throw new Error(`it answered ${answer.status}`);
+        polled = answer.value as Record<string, unknown>;
+        failures = 0;
+      } catch (failure) {
+        if (++failures >= POLL_FAILURES && ended === undefined) {
+          const stopped = await stoppedReason(server);
+          if (stopped) {
+            return this.#finish(
+              job,
+              "failed",
+              `The ${job.family} generator server stopped: ${stopped}`,
+            );
+          }
+          await forget();
+          return this.#finish(
+            job,
+            "failed",
+            `The generator server did not answer: ${message(failure)}`,
+          );
+        }
+      }
+      if (polled) {
+        job.progress = polled.progress;
+        const state = polled.state;
+        if (state === "succeeded") {
+          try {
+            await this.#keep(job, server, id, polled.output as Record<string, unknown>);
+          } catch (failure) {
+            await forget();
+            return this.#finish(job, "failed", `Its output could not be kept: ${message(failure)}`);
+          }
+          await forget();
+          return this.#finish(job, "succeeded");
+        }
+        if (state === "failed" || state === "cancelled") {
+          await forget();
+          const reason = typeof polled.error === "string" ? polled.error : undefined;
+          return this.#finish(job, state, reason);
+        }
+      }
+      await this.#wait(this.#options.pollMs ?? 1_000, signal, server);
+    }
+  }
+
+  /** Waits between polls, waking at once when the job is cancelled or its server stops. */
+  async #wait(ms: number, signal: AbortSignal, server: FamilyProcess): Promise<void> {
+    const wait =
+      this.#options.wait ??
+      ((delay: number, abort?: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delay);
+          abort?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        }));
+    await Promise.race([wait(ms, signal), server.exited]);
+  }
+
+  /** Copies a succeeded job's output from its server, checking its size and SHA-256. */
+  async #keep(
+    job: Job,
+    server: FamilyProcess,
+    id: string,
+    output: Record<string, unknown>,
+  ): Promise<void> {
+    const bytes = Number(output?.bytes);
+    if (!Number.isSafeInteger(bytes) || bytes > MAX_OUTPUT_BYTES) {
+      throw new Error(`it has ${output?.bytes} bytes, more than ${MAX_OUTPUT_BYTES}`);
+    }
+    const answer = await server.request("GET", `/jobs/${id}/output`);
+    if (answer.statusCode !== 200) {
+      answer.resume();
+      throw new Error(`the server answered ${answer.statusCode}`);
+    }
+    await mkdir(this.#options.outputs, { recursive: true, mode: 0o700 });
+    const file = join(this.#options.outputs, job.id);
+    const hash = createHash("sha256");
+    let size = 0;
+    const out = createWriteStream(file, { mode: 0o600 });
+    const closed = new Promise<void>((resolve, reject) => {
+      out.once("close", resolve);
+      out.once("error", reject);
+    });
+    try {
+      for await (const chunk of answer as AsyncIterable<Buffer>) {
+        size += chunk.length;
+        if (size > MAX_OUTPUT_BYTES) throw new Error(`it is larger than ${MAX_OUTPUT_BYTES} bytes`);
+        hash.update(chunk);
+        if (!out.write(chunk))
+          await new Promise<void>((resolve) => out.once("drain", () => resolve()));
+      }
+    } catch (failure) {
+      answer.destroy();
+      out.end();
+      await closed.catch(() => {});
+      await rm(file, { force: true });
+      throw failure;
+    }
+    out.end();
+    await closed;
+    if (size !== bytes || hash.digest("hex") !== output.sha256) {
+      await rm(file, { force: true });
+      throw new Error("its bytes are not the ones the server described");
+    }
+    job.file = file;
+    job.output = output;
+  }
+
+  #finish(job: Job, state: JobState, reason?: string | undefined): void {
+    if (FINAL.has(job.state)) return;
+    job.state = state;
+    job.error = state === "failed" ? (reason ?? "The job failed.").slice(0, 500) : undefined;
+    job.finished = this.#now();
+    job.record.end ??= job.finished;
+    if (state === "failed") this.#options.log(`Job ${job.id} of ${job.model} failed: ${job.error}`);
+    if (job.deleted) void this.#discard(job);
+  }
+
+  /** Deletes a job: no route finds it again; it is cancelled if it has not ended. */
+  #delete(job: Job): void {
+    job.deleted = true;
+    this.#jobs.delete(job.id);
+    const queued = this.#queue.indexOf(job);
+    if (queued >= 0) {
+      this.#queue.splice(queued, 1);
+      this.#finish(job, "cancelled");
+    } else if (!FINAL.has(job.state)) {
+      job.cancel.abort();
+    } else {
+      void this.#discard(job);
+    }
+  }
+
+  async #discard(job: Job): Promise<void> {
+    if (job.file) await rm(job.file, { force: true });
+    job.file = undefined;
+  }
+
+  /** Deletes the finished jobs past their hour, and those beyond each run's count. */
+  #sweep(): void {
+    const now = this.#now();
+    const finished = [...this.#jobs.values()].filter((job) => FINAL.has(job.state));
+    const byRun = new Map<number, Job[]>();
+    for (const job of finished) {
+      if (now - (job.finished ?? now) >= KEEP_MS) this.#delete(job);
+      else byRun.set(job.run, [...(byRun.get(job.run) ?? []), job]);
+    }
+    for (const jobs of byRun.values()) {
+      for (const job of jobs.slice(0, Math.max(0, jobs.length - RUN_KEPT))) this.#delete(job);
+    }
+  }
+}
+
+/** A job as its routes answer it, in the generator server's shape. */
+function describe(job: Job): Record<string, unknown> {
+  const at = (time: number | undefined) =>
+    time === undefined ? null : new Date(time).toISOString();
+  return {
+    id: job.id,
+    model: job.model,
+    task: job.task,
+    state: job.state,
+    created_at: at(job.created),
+    started_at: at(job.started),
+    finished_at: at(job.finished),
+    progress: job.progress ?? null,
+    error: job.error ?? null,
+    output: job.state === "succeeded" ? (job.output ?? null) : null,
+  };
+}
+
+/**
+ * The request's body, or undefined when it is larger than `max`: the rest is read and dropped up
+ * to twice `max`, so that the caller gets its 413, and the connection is cut beyond.
+ */
+async function readBody(request: IncomingMessage, max: number): Promise<string | undefined> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > 2 * max) {
+      request.destroy();
+      return undefined;
+    }
+    if (size <= max) chunks.push(chunk);
+  }
+  return size > max ? undefined : Buffer.concat(chunks).toString("utf8");
+}
+
+/** Why a server stopped, when it ends within a second, as after a failed request. */
+function stoppedReason(server: FamilyProcess): Promise<string | undefined> {
+  return Promise.race([
+    server.exited,
+    new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1_000).unref()),
+  ]);
+}
+
+function send(response: ServerResponse, status: number, body: unknown): void {
+  response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+  response.end(JSON.stringify(body));
+}
+
+function error(text: string, code?: string): { error: { message: string; code?: string } } {
+  return { error: { message: `Codeman gateway: ${text}`, ...(code ? { code } : {}) } };
+}
+
+function message(failure: unknown): string {
+  return failure instanceof Error ? failure.message : String(failure);
+}

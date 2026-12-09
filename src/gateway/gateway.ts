@@ -11,6 +11,7 @@ import { request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
 import type { InferenceEngine } from "../inference/engine.ts";
 import type { FitReport } from "./pod.ts";
+import type { PrimaryQueue, Supervisor } from "./supervisor.ts";
 import {
   EventReader,
   type GatewayUsage,
@@ -38,6 +39,11 @@ const COMPLETIONS = new Set(["POST /v1/chat/completions", "POST /v1/completions"
  * watches. Gateways from before it answer 404.
  */
 export const RUN_ROUTE = "/run";
+/**
+ * The generators' routes, under a run's token, which the supervisor serves on a group's pod
+ * (supervisor.ts); a pod without generators answers 404.
+ */
+const GENERATORS = /^\/generators(?:\/|$)/;
 /** A task's issue number, as runs and releases name it. */
 const TASK = /^\d{1,12}$/;
 /** A group of runs that share a pod: the workflow run's ID and a hash of their settings. */
@@ -249,6 +255,13 @@ export class Gateway {
   /** The requests waiting for a place, first come, first served. */
   readonly #queue: Waiter[] = [];
   #parallel: number | undefined;
+  /**
+   * The supervisor's hold on the engine while the generators have the GPU: completions wait in
+   * the queue from its request on, and it is granted once none is at the engine.
+   */
+  #hold: { granted: boolean; grant: () => void } | undefined;
+  /** The supervisor of a group's pod's generators; none on other pods. */
+  generators: Supervisor | undefined;
   /** The group of runs that share the pod, as the last run that named one gave it. */
   group: string | undefined;
   /** The last time a request arrived or a run started or ended. */
@@ -326,11 +339,39 @@ export class Gateway {
   /** Frees a place at the engine, and gives it to the first request waiting. */
   #leave(): void {
     this.#atEngine--;
+    this.#grantHold();
     this.#drain();
   }
 
   #free(): boolean {
+    if (this.#hold) return false;
     return this.#parallel === undefined || this.#atEngine < this.#parallel;
+  }
+
+  /**
+   * The queue as the supervisor holds it while the generators have the GPU (decision 6 of the
+   * plan for generators): `hold` resolves once no completion is at the engine, and completions
+   * wait from its call on; `release` lets them go to the engine again.
+   */
+  readonly primaryQueue: PrimaryQueue = {
+    hold: () => {
+      if (this.#hold) return Promise.reject(new Error("The engine is already held."));
+      return new Promise<void>((resolve) => {
+        this.#hold = { granted: false, grant: resolve };
+        this.#grantHold();
+      });
+    },
+    release: () => {
+      this.#hold = undefined;
+      this.#drain();
+    },
+  };
+
+  #grantHold(): void {
+    if (this.#hold && !this.#hold.granted && this.#atEngine === 0) {
+      this.#hold.granted = true;
+      this.#hold.grant();
+    }
   }
 
   #drain(): void {
@@ -415,6 +456,8 @@ export class Gateway {
     run.active = false;
     run.end ??= now;
     this.lastActivity = now;
+    // Its jobs stop, and their outputs go: its token opens nothing now.
+    this.generators?.endRun(run.id);
   }
 
   /**
@@ -585,6 +628,8 @@ export class Gateway {
       vllm: this.vllm,
       fit: this.fit,
       failure: this.failure,
+      // Optional: a group's pod's generators (supervisor.ts).
+      ...(this.generators ? { generators: this.generators.status() } : {}),
       serving: this.serving,
       deadline: this.deadline,
       // Optional too: the queue's width and its length now.
@@ -626,7 +671,10 @@ export class Gateway {
     if (path.startsWith("/admin/") || path === "/usage")
       return this.#admin(route, request, response);
     if (route === `GET ${RUN_ROUTE}`) return this.#spend(request, response);
-    if (!ROUTES.has(route)) return send(response, 404, error("Not found."));
+    const generators = GENERATORS.test(path);
+    if (!ROUTES.has(route) && !(generators && this.generators)) {
+      return send(response, 404, error("Not found."));
+    }
 
     // Each token opens only its own run, the last one it was given to.
     const token = bearer(request);
@@ -635,6 +683,20 @@ export class Gateway {
     if (!run?.active) return send(response, 401, error("Invalid token."));
     this.lastActivity = run.lastActivity = this.#now();
     if (!this.#withinBudget(run)) return answer(response, SPENT);
+    if (generators && this.generators) {
+      // Each job is a request of its run, which the pod's split prices as a completion.
+      const caller = {
+        run: run.id,
+        record: () => {
+          const record: RequestRecord = { start: this.#now() };
+          run.records.push(record);
+          return record;
+        },
+      };
+      await this.generators.handle(caller, request, response, path);
+      this.lastActivity = run.lastActivity = this.#now();
+      return;
+    }
     if (!this.ready) return send(response, 503, error("The model is not loaded yet."));
     await this.#forward(run, request, response, path);
   }
