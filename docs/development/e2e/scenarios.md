@@ -65,7 +65,7 @@ actions:
 | `name` | Yes | What the scenario shows, in one line | |
 | `tags` | No | Words that select it on the command line: lowercase letters, digits and `-`. `known-bug` marks a scenario that reproduces a bug of Codeman not fixed yet ([known bugs](suite.md#known-bugs)) | None |
 | `runner` | No | `simulator`, `act`, or a list of both, such as `[simulator, act]`: the file then makes one scenario per runner ([under act](suite.md#under-act)) | `simulator` |
-| `profiles` | No | The Compose profiles it needs: `ollama`, `vllm` ([memory](suite.md#profiles-and-memory)) | None |
+| `profiles` | No | The Compose profiles it needs: `ollama`, `vllm`, `generators` ([memory](suite.md#profiles-and-memory)) | None |
 | `timeout` | No | The whole scenario's time limit | `15m` |
 | `world` | Yes | The users, organizations and repositories; see [the world](#the-world) | |
 | `agent` | No | The scripted agent's replies; see [the agent's script](#the-agents-script) | None |
@@ -131,7 +131,7 @@ A repository whose owner is no organization of the world belongs to a user accou
 
 ## The agent's script
 
-`agent` holds, per issue ref, per [stage](../../glossary.md#stage), a list of rounds. Round *n* answers the stage's *n*-th run on that issue. The stages are `plan`, `route`, `web`, `design`, `code`, `test` and `review`.
+`agent` holds, per issue ref, per [stage](../../glossary.md#stage), a list of rounds. Round *n* answers the stage's *n*-th run on that issue. The stages are `plan`, `route`, `web`, `design`, `code`, `test` and `review`, the other built-in stages, such as `image`, and a repository's own.
 
 ```yaml
 agent:
@@ -160,7 +160,7 @@ agent:
 | `edit` | `{ path, old, new, all }` | `edit` |
 | `bash` | A command, or `{ command, timeout, workdir }` | `bash` |
 | `read` | A path, or `{ path, offset, limit }` | `read` |
-| `mcp` | `{ tool, input }`, such as `{ tool: team_post, input: { text: Hello. } }` | The tool of an MCP server that OpenCode started, by the name it offers it under, `<server>_<tool>`: a [team's chat](../../tasks/teams.md#the-chat)'s, `team_post`, `team_read`, `team_wait`, `team_status` or `team_resolve` |
+| `mcp` | `{ tool, input, retry }`, such as `{ tool: team_post, input: { text: Hello. } }` | The tool of an MCP server that OpenCode started, by the name it offers it under, `<server>_<tool>`: a [team's chat](../../tasks/teams.md#the-chat)'s, `team_post`, `team_read`, `team_wait`, `team_status` or `team_resolve`; or a [generator's](../../tasks/generator-tools.md), such as `media_generate_image`. `retry: { while, times, every }` calls it again, `every` milliseconds later, at most `times` more, while its result holds the text `while` |
 | `output` | The stage's output, as a mapping | `.codeman/output.json`, written as JSON |
 | `raw` | Text | `.codeman/output.json`, written as is: an invalid output |
 | `hang` | The bare word | A reply that starts and never ends |
@@ -169,6 +169,9 @@ agent:
 | `usage` | `{ prompt, completion, cached }` | Sets the next turn's usage |
 
 `delay` and `usage` apply to the turn after them; after the last step, to the final reply.
+
+> [!NOTE]
+> A pod's generators are ready minutes after its gateway: its tools answer that the pod is still preparing them until then. The `generators` scenarios' first call to a pod's tool retries `while: still preparing`, 40 times every 30 seconds.
 
 > [!NOTE]
 > `delay` takes a number of milliseconds, not a duration such as `2s`.
@@ -303,7 +306,7 @@ Every scenario also ends with an implicit `violations: none`.
 | `openrouter` | `keys`, `generations`, `jobs`, `requests` |
 | `runpod` | `jobs`, `requests` |
 | `salad` | `groups`, `requests` |
-| `google`, `npm`, `huggingface`, `osv`, `nodejs` | `requests` |
+| `google`, `npm`, `huggingface`, `osv`, `nodejs`, `mirror` | `requests` |
 | `llm` | `turns`, `violations`, `requests` |
 
 What each list holds is in [the e2e fakes](fakes.md#control-routes).

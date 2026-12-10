@@ -44,8 +44,17 @@ export type Action =
   | { kind: "edit"; path: string; old: string; new: string; all?: boolean }
   | { kind: "bash"; command: string; timeout?: number; workdir?: string }
   | { kind: "read"; path: string; offset?: number; limit?: number }
-  /** A tool of an MCP server OpenCode started, by the name it offers: `<server>_<tool>`. */
-  | { kind: "mcp"; tool: string; input: Record<string, unknown> }
+  /**
+   * A tool of an MCP server OpenCode started, by the name it offers: `<server>_<tool>`. With
+   * `retry`, the same call again while its result holds `while`, after `everyMs`, at most `times`
+   * more, as an agent waits for a pod that still prepares its generators.
+   */
+  | {
+      kind: "mcp";
+      tool: string;
+      input: Record<string, unknown>;
+      retry?: { while: string; times: number; everyMs: number };
+    }
   /** `.codeman/output.json`, written as JSON: the stage's output, in the shape Codeman parses. */
   | { kind: "output"; value: unknown }
   /** `.codeman/output.json`, written as this text: an invalid output. */
@@ -285,13 +294,27 @@ function actionOf(kind: string, body: unknown, path: string): Action {
       };
     }
     case "mcp": {
-      const fields = record(body, path, ["tool", "input"]);
+      const fields = record(body, path, ["tool", "input", "retry"]);
       const tool = string(fields.tool, `${path}.tool`);
       if (!/^[A-Za-z0-9_-]+$/.test(tool)) fail(`${path}.tool`, "a tool's name: `<server>_<tool>`");
+      let retry: { while: string; times: number; everyMs: number } | undefined;
+      if (fields.retry !== undefined) {
+        const given = record(fields.retry, `${path}.retry`, ["while", "times", "every"]);
+        const everyMs = given.every ?? 0;
+        if (typeof everyMs !== "number" || !(everyMs >= 0)) {
+          fail(`${path}.retry.every`, "milliseconds");
+        }
+        retry = {
+          while: string(given.while, `${path}.retry.while`),
+          times: positive(given.times, `${path}.retry.times`),
+          everyMs: everyMs as number,
+        };
+      }
       return {
         kind,
         tool,
         input: fields.input === undefined ? {} : record(fields.input, `${path}.input`),
+        ...(retry ? { retry } : {}),
       };
     }
     case "output":

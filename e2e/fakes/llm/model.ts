@@ -181,8 +181,16 @@ export class ScriptedModel {
     }
     // In a new session, turn 0 read the task file, so step i is turn i + 1; a resumed one goes on.
     const at = goesOn ? found.mainTurn : found.turn;
-    const index = goesOn || found.readsTaskFile ? at - 1 : at;
-    const turn: Turn | undefined = turns[index];
+    // A step that retries takes a turn per call: the results say which step comes next.
+    const { index, retrying } = goesOn
+      ? { index: at - 1, retrying: false }
+      : stepOf(turns, found.results.slice(found.readsTaskFile ? 1 : 0));
+    const scriptedTurn: Turn | undefined = turns[index];
+    const retry = scriptedTurn?.action.kind === "mcp" ? scriptedTurn.action.retry : undefined;
+    const turn: Turn | undefined =
+      scriptedTurn && retrying && retry
+        ? { ...scriptedTurn, delayMs: retry.everyMs }
+        : scriptedTurn;
     if (turn) {
       log.kind = "step";
       log.step = turn.action.kind;
@@ -426,4 +434,28 @@ function defined<T extends Record<string, unknown>>(fields: T): Partial<T> {
   return Object.fromEntries(
     Object.entries(fields).filter(([, value]) => value !== undefined),
   ) as Partial<T>;
+}
+
+/**
+ * The step a phase's next turn plays, from what its calls returned: each result moves to the next
+ * step, unless its step retries while the result holds its text and has tries left. `retrying`
+ * says the step's call comes again.
+ */
+export function stepOf(
+  turns: readonly Turn[],
+  results: readonly string[],
+): { index: number; retrying: boolean } {
+  let index = 0;
+  let tries = 0;
+  for (const result of results) {
+    const action = turns[index]?.action;
+    const retry = action?.kind === "mcp" ? action.retry : undefined;
+    if (retry && tries < retry.times && result.includes(retry.while)) {
+      tries++;
+      continue;
+    }
+    index++;
+    tries = 0;
+  }
+  return { index, retrying: tries > 0 };
 }

@@ -154,6 +154,8 @@ export class Session {
   readonly messages: ChatMessage[];
   readonly calls: ToolCall[] = [];
   readonly replies: Received[] = [];
+  /** A tool's result, such as an MCP tool's; undefined for the default. */
+  answer: ((call: ToolCall) => string | undefined) | undefined;
   readonly #file: string;
   readonly #tools: ReturnType<typeof tools>;
 
@@ -208,6 +210,8 @@ export class Session {
   }
 
   #result(call: ToolCall): string {
+    const answered = this.answer?.(call);
+    if (answered !== undefined) return answered;
     const args = JSON.parse(call.function.arguments) as { filePath?: string };
     if (call.function.name === "read" && args.filePath === `${WORKDIR}/${TASK_FILE}`) {
       return readResult(args.filePath, this.#file);

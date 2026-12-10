@@ -79,6 +79,35 @@ test("an mcp step calls an MCP server's tool, by the name OpenCode offers it und
   ]);
   rejects({ i1: { merge: [{ steps: [{ mcp: { tool: "a b" } }] }] } }, /mcp\.tool/);
   rejects({ i1: { merge: [{ steps: [{ mcp: { tool: "x", input: [] } }] }] } }, /mcp\.input/);
+  const retried = scriptOf({
+    i1: {
+      image: [
+        {
+          steps: [
+            {
+              mcp: {
+                tool: "media_generate_image",
+                retry: { while: "still", times: 3, every: 30000 },
+              },
+            },
+          ],
+        },
+      ],
+    },
+  });
+  assert.deepEqual(retried.i1?.image?.[0]?.steps[0]?.action, {
+    kind: "mcp",
+    tool: "media_generate_image",
+    input: {},
+    retry: { while: "still", times: 3, everyMs: 30000 },
+  });
+  const retry = (value: unknown) => ({
+    i1: { merge: [{ steps: [{ mcp: { tool: "x", retry: value } }] }] },
+  });
+  rejects(retry({ while: "still", times: 0 }), /mcp\.retry\.times/);
+  rejects(retry({ times: 2 }), /mcp\.retry\.while/);
+  rejects(retry({ while: "still", times: 2, every: -1 }), /mcp\.retry\.every/);
+  rejects(retry({ while: "still", times: 2, until: "x" }), /mcp\.retry/);
 });
 
 test("an invalid script names the field at fault", () => {

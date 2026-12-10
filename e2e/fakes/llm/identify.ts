@@ -50,6 +50,8 @@ export type Identified =
       workdir: string | undefined;
       /** What the last tool call returned, for the log. */
       lastResult: string | undefined;
+      /** What each tool call since the last user message returned, the task file's read included. */
+      results: string[];
     }
   /** OpenCode's title request: no tools, and its own prompt. */
   | { kind: "title" }
@@ -155,6 +157,7 @@ export function identify(request: ChatRequest): Identified {
     mainTurn: mainTurn(messages),
     workdir,
     lastResult: results.length > 0 ? textOf(results.at(-1)) : undefined,
+    results: results.map(textOf),
   };
 }
 
