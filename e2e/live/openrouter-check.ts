@@ -101,7 +101,7 @@ interface KeyState {
 export async function openRouterCheck(options: OpenRouterCheckOptions): Promise<number> {
   const { env } = options;
   const report = new Report(options.write, env.GITHUB_ACTIONS === "true", "openrouter-check");
-  const key = env.CODEMAN_OPENROUTER_CHECK_KEY?.trim() ?? "";
+  const key = env.CODEMAN_OPENROUTER_API_KEY?.trim() ?? "";
   // Masked before anything else, though GitHub masks a secret already.
   report.hide(key || undefined);
   const parsed = parseOpenRouterInputs(options.argv, env);
@@ -112,7 +112,7 @@ export async function openRouterCheck(options: OpenRouterCheckOptions): Promise<
   if (!API_KEY.test(key)) {
     report.line("inputs", {
       result: "fail",
-      reason: "CODEMAN_OPENROUTER_CHECK_KEY must hold an OpenRouter API key.",
+      reason: "CODEMAN_OPENROUTER_API_KEY must hold an OpenRouter API key.",
     });
     return 2;
   }

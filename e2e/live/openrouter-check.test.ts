@@ -167,7 +167,7 @@ async function run(argv: string[], options: FakeOptions = {}, env: Record<string
   const fake = fakeOpenRouter(options);
   const code = await openRouterCheck({
     argv,
-    env: { CODEMAN_OPENROUTER_CHECK_KEY: KEY, GITHUB_ACTIONS: "true", ...env },
+    env: { CODEMAN_OPENROUTER_API_KEY: KEY, GITHUB_ACTIONS: "true", ...env },
     write: (line) => lines.push(line),
     fetch: fake.fetch,
     wait: async () => {},
@@ -254,7 +254,7 @@ describe("the OpenRouter check", () => {
     const wrong = await run(["--kinds=music"]);
     assert.equal(wrong.code, 2);
     assert.match(line(wrong.lines, "inputs"), /result=fail reason="The kinds must be a list/);
-    const missing = await run([], {}, { CODEMAN_OPENROUTER_CHECK_KEY: "" });
+    const missing = await run([], {}, { CODEMAN_OPENROUTER_API_KEY: "" });
     assert.equal(missing.code, 2);
     assert.equal(missing.seen.length, 0);
   });

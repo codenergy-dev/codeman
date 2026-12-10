@@ -2,7 +2,7 @@ import { openRouterCheck } from "./openrouter-check.ts";
 
 /**
  * `node e2e/live/openrouter.ts [--kinds=image,video,speech]`, with an OpenRouter API key whose
- * remaining limit is at most 1 USD in `CODEMAN_OPENROUTER_CHECK_KEY`: generates real media, which
+ * remaining limit is at most 1 USD in `CODEMAN_OPENROUTER_API_KEY`: generates real media, which
  * costs money. The kinds may come from `CODEMAN_OPENROUTER_CHECK_KINDS` instead. See
  * docs/development/e2e/openrouter-check.md.
  *

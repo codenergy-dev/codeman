@@ -27,7 +27,7 @@ The suite's fake OpenRouter follows OpenRouter's pages. The OpenRouter check cal
 2. Put it in the environment, without it reaching the shell's history:
 
    ```sh
-   read -rs CODEMAN_OPENROUTER_CHECK_KEY && export CODEMAN_OPENROUTER_CHECK_KEY
+   read -rs CODEMAN_OPENROUTER_API_KEY && export CODEMAN_OPENROUTER_API_KEY
    ```
 
 3. Run it:
@@ -44,7 +44,7 @@ The suite's fake OpenRouter follows OpenRouter's pages. The OpenRouter check cal
 gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=openrouter -f openrouter-kinds=image,video,speech
 ```
 
-- **The key:** the secret `CODEMAN_OPENROUTER_CHECK_KEY` of the `E2E` environment. Only the `openrouter` job names the environment, and only its step that runs the check gets the key; `npm ci` runs before, without it. The job never gets the management key.
+- **The key:** the secret `CODEMAN_OPENROUTER_API_KEY` of the `E2E` environment, a regular OpenRouter API key, used only by Codeman's code outside the jail. The check's refusal of a management key, or of more than 1 USD left, is its own rule. Only the `openrouter` job names the environment, and only its step that runs the check gets the key; `npm ci` runs before, without it. The job never gets the management key.
 - **One at a time:** the job's `concurrency` group is `openrouter-check`.
 - **Output:** only allowlisted lines, as the [pod check's](suite.md#what-it-prints), prefixed `[openrouter-check]`, and no artifact. [`e2e/workflow.test.ts`](../../../e2e/workflow.test.ts) holds these rules.
 

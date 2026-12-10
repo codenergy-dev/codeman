@@ -1,7 +1,7 @@
 ---
 status: pending
 created_at: 2026-12-10T02:44:50-03:00
-updated_at: 2026-12-10T02:44:50-03:00
+updated_at: 2026-12-10T02:57:29-03:00
 commit: 7d3beb2
 ---
 
@@ -24,7 +24,7 @@ Codeman reaches OpenRouter with a regular API key, `CODEMAN_OPENROUTER_API_KEY`,
 
 - **The Serverless gateway** already runs in the `agent` job, on the loopback, holds a long-lived key the agent never sees, and gives the agent a random run token ([Serverless](../inference/serverless.md#the-gateway-in-the-agent-job), [`src/inference/access.ts`](../../src/inference/access.ts)). Its `Gateway` ([`src/gateway/`](../../src/gateway/)) serves several runs, each with its token's hash, limit, meter and `GET /run`, answers `402` once spent ([the budget cut-off](../inference/self-hosted.md#the-budget-cut-off)), and hands its usage to `close-key` as `gateway-usage`.
 - **OpenRouter's usage:** every chat completion carries `usage.cost`, in the response or in the stream's last chunk ([usage accounting](../web/openrouter/usage-accounting.md), [streaming](../web/openrouter/streaming.md)). `GET /api/v1/generation?id=` reads a request's `total_cost` with an API key ([get generation](../web/openrouter/get-request-usage-metadata-for-a-generation.md), recorded with this plan).
-- **The 2026-12-08 plan** ([generators](2026-12-08-generate-images-video-audio-and-3d-on-pods.md), steps 11 and 13) added the OpenRouter tools and a live check. That check reads its own API key, `CODEMAN_OPENROUTER_CHECK_KEY`, in Codeman's `E2E` environment, and refuses one with more than US$ 1 left ([OpenRouter check](../development/e2e/openrouter-check.md)). It is Codeman's CI secret, not the new one.
+- **The 2026-12-08 plan** ([generators](2026-12-08-generate-images-video-audio-and-3d-on-pods.md), steps 11 and 13) added the OpenRouter tools and a live check. That check already reads `CODEMAN_OPENROUTER_API_KEY`, from Codeman's `E2E` environment ([OpenRouter check](../development/e2e/openrouter-check.md)): the secret this plan extends, which the maintainer defined on 2026-12-10 as a regular OpenRouter API key, used only by Codeman's code outside the jail. The check refuses a management key, or one with more than US$ 1 left: that is the check's own rule, not the secret's.
 
 ### How the media jobs report their cost
 
@@ -99,7 +99,7 @@ Prices for an estimate before submitting: video `pricing_skus`, image endpoints'
    - (c) Count nothing, with a warning: unbounded.
    - **Recommendation:** (a), falling back to (b) when the model's price is unknown.
 10. **A live check of the proxy.** CI, and money.
-    - (a) The dispatch-only OpenRouter check also sends a streamed and a plain chat request through the proxy with `CODEMAN_OPENROUTER_CHECK_KEY`, and reads `GET /generation` for them and its media jobs, answering unknowns 1 to 4.
+    - (a) The dispatch-only OpenRouter check also sends a streamed and a plain chat request through the proxy with `CODEMAN_OPENROUTER_API_KEY`, and reads `GET /generation` for them and its media jobs, answering unknowns 1 to 4.
     - (b) Fakes only.
     - **Recommendation:** (a), under the check's US$ 1 cap.
 11. **Where it is implemented.**

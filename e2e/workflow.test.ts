@@ -78,10 +78,10 @@ test("only the live jobs name the environment, and only their calling steps get 
   assert.equal(openrouter.environment, "E2E");
   assert.equal(openrouter.if, "inputs.check == 'openrouter'");
   assert.ok(!text.includes("MANAGEMENT_KEY"));
-  const checking = openrouter.steps.filter((step) => step.env?.CODEMAN_OPENROUTER_CHECK_KEY);
+  const checking = openrouter.steps.filter((step) => step.env?.CODEMAN_OPENROUTER_API_KEY);
   assert.deepEqual(
-    checking.map((step) => [step.run, step.env?.CODEMAN_OPENROUTER_CHECK_KEY]),
-    [["node e2e/live/openrouter.ts", `\${{ secrets.CODEMAN_OPENROUTER_CHECK_KEY }}`]],
+    checking.map((step) => [step.run, step.env?.CODEMAN_OPENROUTER_API_KEY]),
+    [["node e2e/live/openrouter.ts", `\${{ secrets.CODEMAN_OPENROUTER_API_KEY }}`]],
   );
   assert.ok(!openrouter.steps.some((step) => step.uses?.startsWith("actions/upload-artifact@")));
   const keyed = pod.steps.filter((step) => names.some((name) => step.env?.[name] !== undefined));

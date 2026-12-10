@@ -5,8 +5,9 @@
 #   `E2E` environment, and only its two steps that call the provider get its key, and only the
 #   chosen provider's.
 # - `openrouter`: real media on OpenRouter (e2e/live/openrouter.ts), which costs money. Its job
-#   names the `E2E` environment, and only its step that calls OpenRouter gets the check's key, an
-#   API key whose limit caps what it spends; never the management key.
+#   names the `E2E` environment, and only its step that calls OpenRouter gets
+#   CODEMAN_OPENROUTER_API_KEY, a regular API key whose limit caps what it spends; never the
+#   management key.
 # See docs/development/e2e/suite.md#on-github-actions.
 name: E2E
 
@@ -227,6 +228,6 @@ jobs:
       - name: Run the OpenRouter check
         timeout-minutes: 50
         env:
-          CODEMAN_OPENROUTER_CHECK_KEY: ${{ secrets.CODEMAN_OPENROUTER_CHECK_KEY }}
+          CODEMAN_OPENROUTER_API_KEY: ${{ secrets.CODEMAN_OPENROUTER_API_KEY }}
           CODEMAN_OPENROUTER_CHECK_KINDS: ${{ inputs.openrouter-kinds }}
         run: node e2e/live/openrouter.ts

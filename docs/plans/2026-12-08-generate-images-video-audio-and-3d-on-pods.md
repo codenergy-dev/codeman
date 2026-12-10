@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-10T02:51:10-03:00
+updated_at: 2026-12-10T02:57:29-03:00
 commit: ef8a9e6
 ---
 
@@ -247,6 +247,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
       - (b) The fake only.
     - **Recommendation:** (a). The fake follows the pages; only a real call shows where they are wrong.
     - **Answer (2026-12-08):** (a).
+    - **Its secret, renamed on 2026-12-10:** `CODEMAN_OPENROUTER_API_KEY`, which the maintainer defined as a regular OpenRouter API key, used only by Codeman's code outside the jail; it was `CODEMAN_OPENROUTER_CHECK_KEY`. For now only this check reads it; the [API key plan](2026-12-10-reach-openrouter-with-an-api-key.md) extends its use. Refusing a management key, or a key with more than US$ 1 left, is the check's own rule, not the secret's.
 
 16. **TripoSG's license.** Found by step 2's audit. `triposg/LICENSE` is Tencent's FlashVDM community license, and the transformer is based on HunyuanDiT under Tencent's: neither is licensed in the EU, the UK or South Korea ([the audit](../development/dependencies.md#finding-triposgs-model-code-is-under-tencents-licenses)).
     - **Options:** (a) no 3D on pods for now, decision 1's (b); (b) accept Tencent's terms; (c) a time-boxed search for an image-to-3D model whose weights and code are MIT or Apache-2.0, then (a) or that model.
@@ -397,7 +398,7 @@ The steps run through to the end without stopping between them, as the maintaine
     - **Measures:** the supervisor records each job's wait for the primary's unload, its family's server's start, its model's load (the generator server's `load_seconds`), its run, and the GPU's memory before it and at its peak, read with `nvidia-smi`; and the last swap's unload and load, with the memory after each. `/admin/status` lists them under `generators.measured`.
     - **vLLM's modes:** a pod setting no settings file names, `vllmSwap: "sleep"`, gives the pod `CODEMAN_VLLM_SWAP=sleep`; vLLM then starts with `--enable-sleep-mode` and `VLLM_SERVER_DEV_MODE=1`, and swaps with `/sleep?level=1` and `/wake_up` on the loopback. Without it, vLLM stops and starts again, as before.
     - **`generate`,** on Runpod only and on its 24 GB GPUs: one group's vLLM pod with the manifest's model of each kind asked (`generate-kinds`), in the swap mode asked (`vllm-swap`); one file per kind through the tools' pod client at cheap settings, its format checked from its bytes, then a chat that waits for vLLM. The maintainer dispatches it once per mode to compare them.
-    - **The OpenRouter check** takes an API key with a limit, `CODEMAN_OPENROUTER_CHECK_KEY` in the `E2E` environment, not the management key: OpenRouter's limit then holds the US$ 1 cap, and the job holds no key that can create keys. It refuses a key whose remaining limit is above US$ 1. It reports each job's cost and whether the key's usage moved, and the codecs of the video's tracks.
+    - **The OpenRouter check** takes `CODEMAN_OPENROUTER_API_KEY` in the `E2E` environment (decision 15), an API key with a limit, not the management key: OpenRouter's limit then holds the US$ 1 cap, and the job holds no key that can create keys. It refuses a key whose remaining limit is above US$ 1. It reports each job's cost and whether the key's usage moved, and the codecs of the video's tracks.
     - **The workflow** gains `check=openrouter` and its job, and the inputs `generate-kinds`, `vllm-swap` and `openrouter-kinds`.
 14. **The fake OpenRouter's generators** in `e2e/fakes/openrouter/`: **Done** (this commit): [the fake's generators](../development/e2e/fakes.md#the-services).
     - the model record, `GET /api/v1/model/{author}/{slug}`, and the catalogs the tool reads;
