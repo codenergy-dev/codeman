@@ -13,7 +13,7 @@ world:
       settings:
         task-budget: 3
         profiles:
-          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: planner, stages: [plan, review], model: deepseek/deepseek-v4.1-flash }
           - { name: director, stages: [image], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b, group: studio }
           - { name: painter, stages: [image], model: optimum-intel-internal-testing/tiny-random-flux.2-klein, kind: image, group: studio }
   repositories:
@@ -37,6 +37,8 @@ agent:
               status: done
               summary: "![The hero image](assets/hero.webp)\n\n![At dawn](assets/hero-dawn.webp)"
               commitMessage: Draw the hero image
+    review:
+      - steps: [{ output: { status: done, summary: The media match the plan. } }]
 actions:
   - push:
       as: alice
@@ -81,6 +83,14 @@ actions:
                 task: ${{ inputs.task }}
                 stage: image
                 entry: decisions fix changes
+              secrets: *codeman
+            review:
+              needs: image
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
               secrets: *codeman
   - open-issue: { ref: i1, as: alice, title: Draw the hero image, labels: [codeman] }
   - run: { event: issues.labeled, max-runs: 20 }

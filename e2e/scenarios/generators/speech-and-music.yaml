@@ -12,7 +12,7 @@ world:
       settings:
         task-budget: 3
         profiles:
-          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: planner, stages: [plan, review], model: deepseek/deepseek-v4.1-flash }
           - { name: director, stages: [audio], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b, group: studio }
           - { name: speaker, stages: [audio], model: codeman-e2e/tiny-random-voxcpm2, kind: speech, group: studio }
           - { name: composer, stages: [audio], model: codeman-e2e/fake-music, kind: music, group: studio }
@@ -37,6 +37,8 @@ agent:
               status: done
               summary: "assets/welcome.opus says welcome; assets/theme.mp3 is the theme."
               commitMessage: Add the welcome sound and theme
+    review:
+      - steps: [{ output: { status: done, summary: The media match the plan. } }]
 actions:
   - push:
       as: alice
@@ -81,6 +83,14 @@ actions:
                 task: ${{ inputs.task }}
                 stage: audio
                 entry: decisions fix changes
+              secrets: *codeman
+            review:
+              needs: audio
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
               secrets: *codeman
   - open-issue: { ref: i1, as: alice, title: Add a welcome sound, labels: [codeman] }
   - run: { event: issues.labeled, max-runs: 20 }

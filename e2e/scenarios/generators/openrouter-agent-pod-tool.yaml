@@ -14,7 +14,7 @@ world:
       settings:
         task-budget: 3
         profiles:
-          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: planner, stages: [plan, review], model: deepseek/deepseek-v4.1-flash }
           - { name: writer, stages: [media-kit], model: deepseek/deepseek-v4.1-flash }
           - { name: painter, stages: [media-kit], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: optimum-intel-internal-testing/tiny-random-flux.2-klein, kind: image }
   repositories:
@@ -35,6 +35,8 @@ agent:
               status: done
               summary: "![The banner](assets/banner.webp)"
               commitMessage: Draw the banner
+    review:
+      - steps: [{ output: { status: done, summary: The media match the plan. } }]
 actions:
   - push:
       as: alice
@@ -85,6 +87,14 @@ actions:
                 task: ${{ inputs.task }}
                 stage: media-kit
                 entry: decisions fix changes
+              secrets: *codeman
+            review:
+              needs: media-kit
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
               secrets: *codeman
   - open-issue: { ref: i1, as: alice, title: Draw the banner, labels: [codeman] }
   - run: { event: issues.labeled, max-runs: 20 }

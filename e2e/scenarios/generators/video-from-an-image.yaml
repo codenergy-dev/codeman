@@ -11,7 +11,7 @@ world:
       settings:
         task-budget: 3
         profiles:
-          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: planner, stages: [plan, review], model: deepseek/deepseek-v4.1-flash }
           - { name: director, stages: [video], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b, group: studio }
           - { name: painter, stages: [video], model: optimum-intel-internal-testing/tiny-random-flux.2-klein, kind: image, group: studio }
           - { name: filmmaker, stages: [video], model: Erland/tiny-wan2.1-t2v-debug, kind: video, group: studio }
@@ -36,6 +36,8 @@ agent:
               status: done
               summary: "The logo spins once: assets/logo.mp4, from assets/logo.webp."
               commitMessage: Animate the logo
+    review:
+      - steps: [{ output: { status: done, summary: The media match the plan. } }]
 actions:
   - push:
       as: alice
@@ -80,6 +82,14 @@ actions:
                 task: ${{ inputs.task }}
                 stage: video
                 entry: decisions fix changes
+              secrets: *codeman
+            review:
+              needs: video
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
               secrets: *codeman
   - open-issue: { ref: i1, as: alice, title: Animate the logo, labels: [codeman] }
   - run: { event: issues.labeled, max-runs: 20 }

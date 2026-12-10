@@ -39392,6 +39392,20 @@ function checkStages(graph, nodes, stages) {
   }
   return errors;
 }
+async function resolvePipeline(text2, file, commit, readers) {
+  const read2 = readPipeline(text2, file, commit);
+  if (!read2.ok) return read2;
+  const { nodes, checks: _checks, ...graph } = read2.value;
+  const stages = await resolveStages(nodes, readers);
+  if (!stages.ok) return stages;
+  const errors = checkStages(graph, nodes, stages.value);
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: { ...graph, stages: stages.value },
+    warnings: [...read2.warnings, ...stages.warnings]
+  };
+}
 function leg(flow, from) {
   return [from, ...flow.after[from] ?? []];
 }
@@ -45997,21 +46011,11 @@ async function readTaskPipeline(repo, conventions, defaultBranch, commit) {
       ]
     };
   }
-  const read2 = readPipeline(source, name2, commit);
-  if (!read2.ok) return read2;
-  const { nodes, checks: _checks, ...graph } = read2.value;
-  const stages = await resolveStages(nodes, {
+  const flow = await resolvePipeline(source, name2, commit, {
     repository: (path) => repo.readFile(defaultBranch, path),
     public: (owner, name3, ref, path) => repo.readPublicFile(owner, name3, ref, path)
   });
-  if (!stages.ok) return stages;
-  const errors = checkStages(graph, nodes, stages.value);
-  if (errors.length > 0) return { ok: false, errors };
-  return {
-    ok: true,
-    value: { ...graph, stages: stages.value },
-    warnings: [...call.warnings, ...read2.warnings, ...stages.warnings]
-  };
+  return flow.ok ? { ...flow, warnings: [...call.warnings, ...flow.warnings] } : flow;
 }
 function inputSettings(runtime2) {
   const settings = {};

@@ -2,7 +2,9 @@ import {
   builtInStages,
   commits,
   type NodeInstructions,
+  resolveStages,
   type StageInstructions,
+  type StageReaders,
 } from "./instructions.ts";
 import {
   DOCS_STAGE,
@@ -583,6 +585,31 @@ export function checkStages(
     }
   }
   return errors;
+}
+
+/**
+ * The pipeline `text`, as `select` reads it: read and checked (`readPipeline`), each node's
+ * instructions resolved through `readers`, and their contracts checked against the graph
+ * (`checkStages`).
+ */
+export async function resolvePipeline(
+  text: string,
+  file: string,
+  commit: string | undefined,
+  readers: StageReaders,
+): Promise<Read<Flow>> {
+  const read = readPipeline(text, file, commit);
+  if (!read.ok) return read;
+  const { nodes, checks: _checks, ...graph } = read.value;
+  const stages = await resolveStages(nodes, readers);
+  if (!stages.ok) return stages;
+  const errors = checkStages(graph, nodes, stages.value);
+  if (errors.length > 0) return { ok: false, errors };
+  return {
+    ok: true,
+    value: { ...graph, stages: stages.value },
+    warnings: [...read.warnings, ...stages.warnings],
+  };
 }
 
 /** A leg: the node `from` and the nodes after it, in order. */

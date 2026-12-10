@@ -11,7 +11,7 @@ world:
       settings:
         task-budget: 3
         profiles:
-          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: planner, stages: [plan, review], model: deepseek/deepseek-v4.1-flash }
           - { name: director, stages: [model-3d], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b, group: studio }
           - { name: sculptor, stages: [model-3d], model: stabilityai/TripoSR, kind: 3d, group: studio }
   repositories:
@@ -33,6 +33,8 @@ agent:
               status: done
               summary: "assets/ball.glb, from assets/ball.png."
               commitMessage: Model the ball
+    review:
+      - steps: [{ output: { status: done, summary: The media match the plan. } }]
 actions:
   - push:
       as: alice
@@ -77,6 +79,14 @@ actions:
                 task: ${{ inputs.task }}
                 stage: model-3d
                 entry: decisions fix changes
+              secrets: *codeman
+            review:
+              needs: model-3d
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
               secrets: *codeman
   - open-issue: { ref: i1, as: alice, title: Model the ball, labels: [codeman] }
   - run: { event: issues.labeled, max-runs: 20 }

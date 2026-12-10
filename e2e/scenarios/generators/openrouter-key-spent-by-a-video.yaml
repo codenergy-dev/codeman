@@ -13,7 +13,7 @@ world:
       settings:
         task-budget: 3
         profiles:
-          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: planner, stages: [plan, review], model: deepseek/deepseek-v4.1-flash }
           - { name: writer, stages: [media-kit], model: deepseek/deepseek-v4.1-flash, group: atelier }
           - { name: director, stages: [media-kit], model: e2e/director, kind: video, group: atelier }
           - { name: narrator, stages: [media-kit], model: e2e/narrator, kind: speech, group: atelier }
@@ -90,6 +90,14 @@ actions:
                 task: ${{ inputs.task }}
                 stage: media-kit
                 entry: decisions fix changes
+              secrets: *codeman
+            review:
+              needs: media-kit
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
               secrets: *codeman
   - open-issue: { ref: i1, as: alice, title: Make the launch video, labels: [codeman] }
   - run: { event: issues.labeled, max-runs: 20 }

@@ -14,7 +14,7 @@ world:
       settings:
         task-budget: 3
         profiles:
-          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: planner, stages: [plan, review], model: deepseek/deepseek-v4.1-flash }
           - { name: writer, stages: [media-kit], model: deepseek/deepseek-v4.1-flash, group: atelier }
           - { name: painter, stages: [media-kit], model: e2e/painter, kind: image, group: atelier }
           - { name: director, stages: [media-kit], model: e2e/director, kind: video, group: atelier }
@@ -45,6 +45,8 @@ agent:
               status: done
               summary: "The launch media: assets/rocket.webp, assets/rocket-smoke.webp, assets/launch.mp4 and assets/launch.mp3."
               commitMessage: Add the launch media
+    review:
+      - steps: [{ output: { status: done, summary: The media match the plan. } }]
 actions:
   - push:
       as: alice
@@ -96,6 +98,14 @@ actions:
                 stage: media-kit
                 entry: decisions fix changes
               secrets: *codeman
+            review:
+              needs: media-kit
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: review
+              secrets: *codeman
   - open-issue: { ref: i1, as: alice, title: Make the launch media, labels: [codeman] }
   - run: { event: issues.labeled, max-runs: 20 }
   - expect:
@@ -107,7 +117,7 @@ actions:
           jobs:
             where: { status: completed, billed: true }
             count: 4
-      # The plan's run and the media stage's: one key each, the tools on the agent's.
+      # The plan's, the media stage's and review's runs: one key each, the tools on the agent's.
       store:
         - { collection: organizations/acme/runs, where: { stage: media-kit, provider: openrouter, status: closed, cost: { at-least: 0.4 } }, count: 1 }
       violations: none

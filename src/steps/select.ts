@@ -10,15 +10,14 @@ import { descriptionCommands } from "../commands.ts";
 import { type Messages, messages, taskLanguage } from "../i18n/index.ts";
 import { inferenceChoice } from "../inference/index.ts";
 import { Kinds } from "../inference/kinds.ts";
-import { resolveStages, sourceText } from "../instructions.ts";
+import { sourceText } from "../instructions.ts";
 import {
-  checkStages,
   type Flow,
   legOf,
   type PipelineCall,
   pipelineCall,
   type Read,
-  readPipeline,
+  resolvePipeline,
   type Trigger,
   teamOf,
 } from "../pipeline.ts";
@@ -1381,22 +1380,12 @@ async function readTaskPipeline(
       ],
     };
   }
-  const read = readPipeline(source, name, commit);
-  if (!read.ok) return read;
   // Each node's instructions, from the default branch, or the repositories its nodes name.
-  const { nodes, checks: _checks, ...graph } = read.value;
-  const stages = await resolveStages(nodes, {
+  const flow = await resolvePipeline(source, name, commit, {
     repository: (path) => repo.readFile(defaultBranch, path),
     public: (owner, name, ref, path) => repo.readPublicFile(owner, name, ref, path),
   });
-  if (!stages.ok) return stages;
-  const errors = checkStages(graph, nodes, stages.value);
-  if (errors.length > 0) return { ok: false, errors };
-  return {
-    ok: true,
-    value: { ...graph, stages: stages.value },
-    warnings: [...call.warnings, ...read.warnings, ...stages.warnings],
-  };
+  return flow.ok ? { ...flow, warnings: [...call.warnings, ...flow.warnings] } : flow;
 }
 
 /** Settings given as workflow inputs. Empty inputs fall back to the settings file. */
