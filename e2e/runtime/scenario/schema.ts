@@ -36,7 +36,7 @@ export interface Scenario {
 export const RUNNERS = ["simulator", "act"] as const;
 export type Runner = (typeof RUNNERS)[number];
 
-export const PROFILES = ["ollama", "vllm"] as const;
+export const PROFILES = ["ollama", "vllm", "generators"] as const;
 export type Profile = (typeof PROFILES)[number];
 
 // The world
@@ -378,6 +378,7 @@ export const FAKES = [
   "huggingface",
   "osv",
   "nodejs",
+  "mirror",
 ] as const;
 export type FakeName = (typeof FAKES)[number];
 
@@ -562,6 +563,7 @@ export const FAKE_LISTS: Readonly<Record<FakeName, readonly string[]>> = {
   huggingface: ["requests"],
   osv: ["requests"],
   nodejs: ["requests"],
+  mirror: ["requests"],
 };
 
 export interface FakeMatch {

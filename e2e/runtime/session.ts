@@ -33,11 +33,18 @@ import { buildWorld, OIDC_REQUEST_URL, PROVIDER_KEYS } from "./world.ts";
 export const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export const OUT = join(ROOT, "e2e", ".out");
 export const BUILD = join(ROOT, "e2e", ".build");
+/**
+ * The generators' manifest and locks of Codeman's checkout and of its commit on the fake GitHub:
+ * the e2e manifest the `generators` profile's seed wrote, else Codeman's own.
+ */
+const GENERATORS = join(OUT, "generators");
 const COMPOSE_FILE = join(ROOT, "e2e", "infra", "compose.yaml");
 const RUNNER_IMAGE = "codeman-e2e-runner:local";
 const POD_IMAGES: Record<Profile, { service: string; image: string }> = {
   ollama: { service: "pod-ollama", image: "codeman-e2e-pod-ollama:local" },
   vllm: { service: "pod-vllm", image: "codeman-e2e-pod-vllm:local" },
+  // A group's pod runs the Ollama image, with or without a language model.
+  generators: { service: "pod-ollama", image: "codeman-e2e-pod-ollama:local" },
 };
 const JOBS_NETWORK = "codeman-e2e-jobs";
 const SESSION_LABEL = "codeman-e2e.session";
@@ -132,6 +139,7 @@ export class Session {
     // image behind.
     const missing: string[] = [];
     for (const { service, image } of images) {
+      if (missing.includes(service)) continue;
       if (options.build || !(await imageExists(image))) missing.push(service);
     }
     if (missing.length > 0) {
@@ -156,6 +164,7 @@ export class Session {
       "/ca/ca.crt",
     ]);
     writeFileSync(caFile, ca);
+    await writeGenerators(options.profiles.includes("generators"));
     const client = async (name: string, port: number, https = false) =>
       new FakeClient(name, `${https ? "https" : "http"}://${await compose.port(name, port)}`, {
         token: secrets.controlToken,
@@ -172,6 +181,7 @@ export class Session {
       huggingface: await client("huggingface", 8080),
       osv: await client("osv", 8080),
       nodejs: await client("nodejs", 443, true),
+      mirror: await client("mirror", 8080),
       firestore: `http://${await compose.port("firestore", 8080)}`,
     };
     const github = new RemoteGitHub(fakes.github, { server: INTERNAL.github, caFile });
@@ -301,6 +311,7 @@ export class Session {
               rules: join(ROOT, "AGENTS.md"),
               tools: join(ROOT, "docs", "web", "tools"),
               stages: join(ROOT, "stages"),
+              generators: GENERATORS,
             },
             env: jobEnv,
             labels,
@@ -439,6 +450,7 @@ export class Session {
       huggingface: ["requests"],
       osv: ["requests"],
       nodejs: ["requests"],
+      mirror: ["requests"],
     };
     for (const [fake, names] of Object.entries(lists)) {
       fakes[fake] = {};
@@ -658,7 +670,49 @@ export function bundleBuilt(): boolean {
  * from its own checkout's copy of the same file (src/action.ts, `gatewayArtifact`).
  */
 function codemanGateway(): Record<string, string> {
-  return { "dist/gateway.js": readFileSync(join(BUILD, "gateway.js"), "utf8") };
+  const locks = join(GENERATORS, "locks");
+  return {
+    "dist/gateway.js": readFileSync(join(BUILD, "gateway.js"), "utf8"),
+    // The generators' manifest and locks, which a group's pod downloads beside its gateway.
+    "generators/manifest.json": readFileSync(join(GENERATORS, "manifest.json"), "utf8"),
+    ...Object.fromEntries(
+      readdirSync(locks)
+        .filter((name) => name.endsWith(".json"))
+        .map((name) => [`generators/locks/${name}`, readFileSync(join(locks, name), "utf8")]),
+    ),
+  };
+}
+
+/**
+ * Writes the generators' manifest and locks of Codeman's checkout: with the `generators` profile,
+ * the e2e manifest from its volume (e2e/fakes/mirror/), which names the tiny generators; else
+ * Codeman's own, whose models no scenario serves. The locks are Codeman's either way.
+ */
+async function writeGenerators(seeded: boolean): Promise<void> {
+  rmSync(GENERATORS, { recursive: true, force: true });
+  mkdirSync(join(GENERATORS, "locks"), { recursive: true });
+  const manifest = seeded
+    ? await dockerOk([
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--volume",
+        "codeman-e2e-generators:/generators:ro",
+        "--entrypoint",
+        "cat",
+        "codeman-e2e-fakes:local",
+        "/generators/manifest.json",
+      ])
+    : readFileSync(join(ROOT, "generators", "manifest.json"), "utf8");
+  writeFileSync(join(GENERATORS, "manifest.json"), manifest);
+  for (const name of readdirSync(join(ROOT, "generators", "locks"))) {
+    if (!name.endsWith(".json")) continue;
+    writeFileSync(
+      join(GENERATORS, "locks", name),
+      readFileSync(join(ROOT, "generators", "locks", name)),
+    );
+  }
 }
 
 /**

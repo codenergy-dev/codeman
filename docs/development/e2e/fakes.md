@@ -18,9 +18,14 @@ The Compose file, [`e2e/infra/compose.yaml`](../../../e2e/infra/compose.yaml), r
 | `huggingface` | Hugging Face's Hub, for the model information and `config.json` only | `http://huggingface:8080` |
 | `osv` | OSV.dev's API, for `open-key`'s release policy | `http://osv:8080` |
 | `nodejs` | nodejs.org's download server, for the Node.js a pod's bootstrap downloads | `https://nodejs.org` |
+| `mirror` | PyPI's JSON API, PyTorch's index, files.pythonhosted.org, download-r2.pytorch.org and github.com's downloads; for pods, huggingface.co's files: what a group's pod downloads for its generators, and what `open-key` reads of their wheels | `http://mirror:8080`, through the e2e build's redirects |
 | `firestore` | Firestore, as Google's emulator with Codeman's rules | `http://firestore:8080` |
 
 - **The fake Hub** serves `GET /api/models/{namespace}/{name}`, which Codeman calls before it creates a vLLM pod, and a model's `config.json` at `main`, which gives a profile's kind ([`huggingface.ts`](../../../e2e/fakes/huggingface/huggingface.ts)). Its models come from the `codeman-e2e-hf` volume, mounted read-only, in [the client's cache layout](../../web/hugging-face/understand-caching.md): each file's size and hash from its blob. Without the `vllm` profile the volume is empty, and every model answers 401, as the Hub does for a missing one. Its unit tests use `models.json`, the pinned model as the seeded volume gives it.
+- **The mirror** ([`mirror.ts`](../../../e2e/fakes/mirror/mirror.ts)) serves the `codeman-e2e-generators` volume, read-only: each file by its URL's path, a PyPI release as `GET /pypi/{name}/{version}/json` with its locked files only, and a page of PyTorch's index as `GET /whl/{variant}/{name}/`, each with the SHA-256 and upload time the real index gave. Without the `generators` profile the volume is empty, and every path answers 404.
+  - **`seed-generators`** fills it once from the real hosts, on the egress network ([`seed.ts`](../../../e2e/fakes/mirror/seed.ts)): Python, both families' `cpu` wheels, the e2e models' files, VoxCPM2's configuration and tokenizer, and TripoSR's sources, each kept only when its SHA-256 is the one of Codeman's manifest or lock; and the indexes' pages of every locked wheel, of both variants, since `open-key` checks both. Nothing it downloads runs, and a filled volume makes no request.
+  - **`seed-tiny-voxcpm2`** then runs without a network: it installs the diffusers family's `cpu` wheels offline by their SHA-256, makes the tiny random VoxCPM2 with `generators/server/tiny_voxcpm2.py` and seed 0, and writes the **e2e manifest**: Codeman's Python and families, TripoSR's sources on github.com's paths, and the e2e generators, the tiny FLUX.2 klein and Wan, `codeman-e2e/tiny-random-voxcpm2`, `codeman-e2e/fake-music` (no files: the server's `--fake music`), TripoSR and BiRefNet.
+  - **The session** puts the e2e manifest and Codeman's locks in Codeman's checkout and in its repository on the fake GitHub, so `open-key` and the pod read the same files.
 - **Kinds in the e2e build:** the fake OpenRouter's record of a model of its generators' catalogs gives that kind's API in `endpoints`; of every other model, a language model's, on chat completions. Without a fake of Ollama's registry, every Ollama model is a language model.
 - **The fake OpenRouter's generators** ([`generators.ts`](../../../e2e/fakes/openrouter/generators.ts)) serve what the [tools](../../tasks/generator-tools.md) call, in the shapes of `docs/web/openrouter/`:
 
@@ -66,7 +71,7 @@ flowchart LR
 | --- | --- | --- |
 | `codeman-e2e-jobs`, internal | Jobs, pods, the fakes, the emulator | Only each other: no internet |
 | `codeman-e2e-control` | The fakes, the emulator | Their ports, published on `127.0.0.1` for the runtime |
-| `codeman-e2e-egress` | The seed services | The registries, once |
+| `codeman-e2e-egress` | The seed services, but `seed-tiny-voxcpm2`, which has no network | The registries, once; for `seed-generators`, pypi.org, files.pythonhosted.org, download.pytorch.org, download-r2.pytorch.org, github.com and its release downloads, raw.githubusercontent.com, and huggingface.co with its file storage |
 
 ## Control API
 

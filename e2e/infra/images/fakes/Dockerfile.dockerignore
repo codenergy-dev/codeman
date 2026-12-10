@@ -6,5 +6,8 @@
 !src/
 !e2e/fakes/
 !e2e/infra/certificates.ts
+!generators/manifest.json
+!generators/locks/
+!generators/server/tiny_voxcpm2.py
 **/*.test.ts
 src/testing/

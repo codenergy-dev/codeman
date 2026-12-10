@@ -1,0 +1,113 @@
+# An OpenRouter group (decisions 4, 8 and 12): the agent's stage, a media stage of the
+# repository's own, gets the group's image, video and speech tools, which run on the run's one task
+# key against the fake OpenRouter's generators (e2e/fakes/openrouter/). Each job is billed to that
+# key: the image twice, the video from the image, and the speech.
+name: An OpenRouter group's agent makes an image, edits it, animates it and speaks, on its task key
+tags: [generators, openrouter]
+runner: simulator
+# The `generators` group runs the OpenRouter generators' scenarios too (decision 11).
+profiles: [generators]
+timeout: 20m
+world:
+  organizations:
+    - name: acme
+      settings:
+        task-budget: 3
+        profiles:
+          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: writer, stages: [media-kit], model: deepseek/deepseek-v4.1-flash, group: atelier }
+          - { name: painter, stages: [media-kit], model: e2e/painter, kind: image, group: atelier }
+          - { name: director, stages: [media-kit], model: e2e/director, kind: video, group: atelier }
+          - { name: narrator, stages: [media-kit], model: e2e/narrator, kind: speech, group: atelier }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Make the launch media\n' > "$plan"
+          - output: { summary: Make the launch media., decisions: [] }
+    media-kit:
+      - steps:
+          - mcp:
+              tool: media_generate_image
+              input: { prompt: A rocket on a launch pad., path: assets/rocket.webp }
+          - mcp:
+              tool: media_edit_image
+              input: { source: assets/rocket.webp, prompt: Add smoke at the base., path: assets/rocket-smoke.webp }
+          - mcp:
+              tool: media_generate_video
+              input: { prompt: The rocket lifts off., image: assets/rocket-smoke.webp, path: assets/launch.mp4 }
+          - mcp:
+              tool: media_generate_speech
+              input: { text: Lift off., path: assets/launch.mp3 }
+          - output:
+              status: done
+              summary: "The launch media: assets/rocket.webp, assets/rocket-smoke.webp, assets/launch.mp4 and assets/launch.mp3."
+              commitMessage: Add the launch media
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Add a media stage of the repository's own after the plan
+      files:
+        .codeman/stages/media-kit.md: |
+          ---
+          changes:
+            - "assets/**"
+          ---
+          Make the media the plan asks for with your generators' tools, in `assets/`.
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            media-kit:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: media-kit
+                entry: decisions fix changes
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Make the launch media, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 20 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { files: [assets/launch.mp3, assets/launch.mp4, assets/rocket-smoke.webp, assets/rocket.webp] }
+      fakes:
+        openrouter:
+          jobs:
+            where: { status: completed, billed: true }
+            count: 4
+      # The plan's run and the media stage's: one key each, the tools on the agent's.
+      store:
+        - { collection: organizations/acme/runs, where: { stage: media-kit, provider: openrouter, status: closed, cost: { at-least: 0.4 } }, count: 1 }
+      violations: none

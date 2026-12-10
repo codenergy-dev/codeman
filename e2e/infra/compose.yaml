@@ -1,7 +1,7 @@
 # The e2e suite's infrastructure (docs/plans/2026-10-20-end-to-end-test-suite.md, steps 3.2-3.3):
 # the fakes, Firestore's emulator and the session's test CA by default; the models' seeds in the
-# `ollama` and `vllm` profiles; the job and pod images in the `images` profile, built but never
-# started.
+# `ollama`, `vllm` and `generators` profiles; the job and pod images in the `images` profile, built
+# but never started.
 #
 #   docker compose -f e2e/infra/compose.yaml --profile images build    # the job and pod images
 #   docker compose -f e2e/infra/compose.yaml up --wait                 # the default profile
@@ -157,6 +157,7 @@ services:
       llm: { condition: service_healthy }
       seed-ollama: { condition: service_completed_successfully, required: false }
       seed-hf: { condition: service_completed_successfully, required: false }
+      seed-tiny-voxcpm2: { condition: service_completed_successfully, required: false }
 
   # Salad's API and Container Gateway; its groups' containers start through the same launcher.
   salad:
@@ -224,11 +225,54 @@ services:
       control: {}
     ports: ["127.0.0.1::443"]
 
+  # The generators' downloads (e2e/fakes/mirror/): Python, the wheels and the models' files a
+  # group's pod downloads, and the wheels' indexes `open-key` reads, from the `generators` volume,
+  # read-only. Without the `generators` profile the volume is empty, and every path answers 404.
+  mirror:
+    <<: *fake
+    command: [node, e2e/fakes/main.ts, mirror]
+    environment:
+      <<: *fake-environment
+      FAKE_MIRROR_DIR: /e2e/generators
+    volumes: [generators:/e2e/generators:ro]
+    depends_on:
+      seed-tiny-voxcpm2: { condition: service_completed_successfully, required: false }
+
+  # The mirror's files from PyPI, PyTorch's index, GitHub and Hugging Face, each checked by its
+  # SHA-256 against Codeman's manifest and locks, and the indexes' pages of every locked wheel
+  # (e2e/fakes/mirror/fill.ts), about 3.5 GB. It runs nothing it downloads; a filled volume
+  # downloads nothing.
+  seed-generators:
+    <<: *fakes-image
+    profiles: [generators]
+    command: [node, e2e/fakes/mirror/fill.ts, /e2e/generators]
+    volumes: [generators:/e2e/generators]
+    networks: [egress]
+    restart: "no"
+    mem_limit: 768m
+    memswap_limit: 768m
+
+  # The tiny random VoxCPM2 from VoxCPM2's pinned configuration with a fixed seed, and the e2e
+  # manifest (e2e/fakes/mirror/tiny-voxcpm2.ts), without a network: the diffusers family's `cpu`
+  # wheels, from the volume, installed offline by their SHA-256. Python and the wheels are for
+  # x86-64 Linux, so the `generators` profile needs a linux/amd64 Docker host.
+  seed-tiny-voxcpm2:
+    <<: *fakes-image
+    profiles: [generators]
+    command: [node, e2e/fakes/mirror/tiny-voxcpm2.ts, /e2e/generators]
+    volumes: [generators:/e2e/generators]
+    network_mode: none
+    depends_on:
+      seed-generators: { condition: service_completed_successfully }
+    restart: "no"
+    mem_limit: 3g
+    memswap_limit: 3g
+
   # NODE_RELEASE's tarball (src/inference/images.ts), checked against its pinned SHA-256
   # (e2e/fakes/nodejs/fill.ts), for the pod profiles: a filled volume makes no request.
   seed-node:
     <<: *fakes-image
-    profiles: [ollama, vllm]
+    profiles: [ollama, vllm, generators]
     command: [node, e2e/fakes/nodejs/fill.ts, /e2e/node]
     volumes: [node:/e2e/node]
     networks: [egress]
@@ -270,7 +314,7 @@ services:
   # qwen2.5:0.5b in the Ollama models volume, checked by its manifest's digest (seeds/ollama.sh).
   seed-ollama:
     <<: *hardening
-    profiles: [ollama]
+    profiles: [ollama, generators]
     image: ollama/ollama:0.40.10@sha256:4c5b27871a3239a717048f9b93057680a51b60c8119a7016aebb57f938e25e35
     entrypoint: [/bin/sh, /seeds/ollama.sh]
     command: []
@@ -369,3 +413,5 @@ volumes:
     name: codeman-e2e-hf
   node:
     name: codeman-e2e-node
+  generators:
+    name: codeman-e2e-generators

@@ -152,6 +152,7 @@ export interface Fakes {
   huggingface: FakeClient;
   osv: FakeClient;
   nodejs: FakeClient;
+  mirror: FakeClient;
   /** The emulator's origin from the host, such as `http://127.0.0.1:41234`. */
   firestore: string;
 }
@@ -167,6 +168,7 @@ export const FAKE_NAMES: readonly FakeName[] = [
   "huggingface",
   "osv",
   "nodejs",
+  "mirror",
 ];
 
 /** The services' origins as jobs and pods reach them on the jobs network (compose.yaml). */
@@ -181,6 +183,7 @@ export const INTERNAL = {
   huggingface: "http://huggingface:8080",
   osv: "http://osv:8080",
   nodejs: "https://nodejs.org",
+  mirror: "http://mirror:8080",
   firestore: "http://firestore:8080",
 } as const;
 
@@ -199,6 +202,12 @@ export function bundleEndpoints(internal: typeof INTERNAL = INTERNAL): Record<st
     npm: internal.npm,
     huggingFace: internal.huggingface,
     osv: internal.osv,
+    // The wheels' indexes, which `open-key` reads; a pod's downloads go there too (pod images).
+    pypi: internal.mirror,
+    pytorch: internal.mirror,
+    pythonFiles: internal.mirror,
+    pytorchFiles: internal.mirror,
+    githubDownloads: internal.mirror,
     googleSts: internal.google,
     googleIamCredentials: internal.google,
     firestore: internal.firestore,

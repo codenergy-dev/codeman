@@ -34,8 +34,11 @@ export interface DockerExecutorOptions {
   network: string;
   /** The volume of the session's CA: `codeman-e2e-ca`. */
   caVolume: string;
-  /** Host paths: the e2e bundle's directory, AGENTS.md, docs/web/tools/ and stages/. */
-  bundle: { dir: string; rules: string; tools: string; stages: string };
+  /**
+   * Host paths: the e2e bundle's directory, AGENTS.md, docs/web/tools/ and stages/, and the
+   * generators' manifest and locks (`generators/manifest.json`, `generators/locks/`).
+   */
+  bundle: { dir: string; rules: string; tools: string; stages: string; generators: string };
   /** Every job's machine environment, such as `CODEMAN_E2E_ENDPOINTS` and `GH_HOST`. */
   env: Record<string, string>;
   /** Labels on each container, so a scenario's end removes them. */
@@ -90,6 +93,8 @@ export class DockerExecutor implements JobExecutor {
       `${options.bundle.tools}:${BUNDLE_ROOT}/docs/web/tools:ro`,
       "--volume",
       `${options.bundle.stages}:${BUNDLE_ROOT}/stages:ro`,
+      "--volume",
+      `${options.bundle.generators}:${BUNDLE_ROOT}/generators:ro`,
       "--entrypoint",
       "sleep",
       options.image,
@@ -282,19 +287,22 @@ const POLL_MS = 250;
  * Codeman's action: its bundles copied into the job's checkout of Codeman (`GITHUB_ACTION_PATH`),
  * as `actions/checkout` of Codeman leaves it there on GitHub, then run with the runner's Node.
  * `dist/gateway.js` is the file whose SHA-256 a pod checks, and the fake GitHub serves the same
- * file at the checkout's commit, whose `.git/HEAD` the emulated checkout wrote.
+ * file at the checkout's commit, whose `.git/HEAD` the emulated checkout wrote; so are
+ * `generators/manifest.json` and its locks, which `open-key` reads for a group's pod.
  */
 export function actionArgv(actionPath: string | undefined): string[] {
   if (!actionPath) return [ACTION_NODE, `${BUNDLE_ROOT}/dist/index.js`];
   const script = [
     "set -e",
     'a="$1"',
-    'mkdir -p "$a/dist" "$a/docs/web/tools" "$a/stages"',
+    'mkdir -p "$a/dist" "$a/docs/web/tools" "$a/stages" "$a/generators/locks"',
     `cp ${BUNDLE_ROOT}/dist/index.js "$a/dist/index.js"`,
     `cp ${BUNDLE_ROOT}/dist/gateway.js "$a/dist/gateway.js"`,
     `cp ${BUNDLE_ROOT}/AGENTS.md "$a/AGENTS.md"`,
     `cp ${BUNDLE_ROOT}/docs/web/tools/fetch-markdown.md "$a/docs/web/tools/fetch-markdown.md"`,
     `cp ${BUNDLE_ROOT}/stages/*.md "$a/stages/"`,
+    `cp ${BUNDLE_ROOT}/generators/manifest.json "$a/generators/manifest.json"`,
+    `cp ${BUNDLE_ROOT}/generators/locks/*.json "$a/generators/locks/"`,
     `exec ${ACTION_NODE} "$a/dist/index.js"`,
   ].join("\n");
   return ["bash", "-c", script, "codeman-action", posix.normalize(actionPath)];

@@ -1,0 +1,112 @@
+# A run whose task key a video spends (decision 8): the fake bills the video what remains of the
+# key's limit, and holds it while the video runs. The agent's next turn, on the same key, gets
+# OpenRouter's 402: the run ends there, before its speech, and the stage is not done.
+name: A video that spends the run's task key leaves the agent's next turn refused
+tags: [generators, openrouter]
+runner: simulator
+# The `generators` group runs the OpenRouter generators' scenarios too (decision 11).
+profiles: [generators]
+timeout: 20m
+world:
+  organizations:
+    - name: acme
+      settings:
+        task-budget: 3
+        profiles:
+          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: writer, stages: [media-kit], model: deepseek/deepseek-v4.1-flash, group: atelier }
+          - { name: director, stages: [media-kit], model: e2e/director, kind: video, group: atelier }
+          - { name: narrator, stages: [media-kit], model: e2e/narrator, kind: speech, group: atelier }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+  openrouter:
+    jobs:
+      video: { outcome: completed, polls: 2, cost: remaining }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Make the launch video\n' > "$plan"
+          - output: { summary: Make the launch video., decisions: [] }
+    media-kit:
+      - steps:
+          - mcp:
+              tool: media_generate_video
+              input: { prompt: A rocket lifts off., path: assets/launch.mp4 }
+          - mcp:
+              tool: media_generate_speech
+              input: { text: Lift off., path: assets/launch.mp3 }
+          - output:
+              status: done
+              summary: Not reached.
+              commitMessage: Add the launch media
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Add a media stage of the repository's own after the plan
+      files:
+        .codeman/stages/media-kit.md: |
+          ---
+          changes:
+            - "assets/**"
+          ---
+          Make the media the plan asks for with your generators' tools, in `assets/`.
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            media-kit:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: media-kit
+                entry: decisions fix changes
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Make the launch video, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 20 }
+  - expect:
+      issue: i1
+      no-labels: [codeman:done]
+      fakes:
+        openrouter:
+          jobs: { where: { kind: video, status: completed, billed: true }, count: 1 }
+      store:
+        - { collection: organizations/acme/runs, where: { stage: media-kit, provider: openrouter, status: closed }, count: 1 }
+  - expect:
+      fakes:
+        openrouter:
+          # No speech job: the agent's turn after the video was refused.
+          jobs: { where: { kind: speech }, count: 0 }
+          requests:
+            where: { method: POST, path: /api/v1/chat/completions, status: 402 }
+            count: { at-least: 1 }
+      violations: none

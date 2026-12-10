@@ -4,7 +4,7 @@ This page is for whoever changes Codeman and wants to see a [task](../../glossar
 
 ## What it covers
 
-Codeman's bundles of the [e2e build](../guide.md#the-e2e-build) run the jobs of the templates and of Codeman's workflows, one container per job, against local fakes of GitHub, OpenRouter, Runpod, Salad, Google, Hugging Face's Hub, OSV.dev and nodejs.org. The bugs it is for showed only on real repositories; the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#context) lists them.
+Codeman's bundles of the [e2e build](../guide.md#the-e2e-build) run the jobs of the templates and of Codeman's workflows, one container per job, against local fakes of GitHub, OpenRouter, Runpod, Salad, Google, Hugging Face's Hub, OSV.dev and nodejs.org, and a mirror of the generators' downloads. The bugs it is for showed only on real repositories; the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#context) lists them.
 
 - **The workflows:** the job order, `if:` rules, matrices, the reusable workflows and the concurrency groups of runs and of jobs, read from `templates/codeman.yml` and `codeman-task.yml`, pinned to Codeman's repository on the fake, which holds `.github/workflows/select.yml` and `stage.yml` of the working tree. Each job gets its own workflow's identity in `job.workflow_*` and in its OIDC token's `job_workflow_ref`. Real outputs and artifacts cross the jobs. The fake GitHub lists the jobs that hold or wait for a group, as `gh api .../concurrency_groups/<group>` reads them.
 - **The jobs:** in the local runner image, plus `gh`, with the agent's [jail](../../runs/agent.md#the-jail).
@@ -12,9 +12,10 @@ Codeman's bundles of the [e2e build](../guide.md#the-e2e-build) run the jobs of 
 - **GitHub:** every App token's permissions and every user's collaborator role, enforced. A token the fake did not give fails the scenario. The fake lists each token with the job that asked for it, as `<workflow file>/<job>`, such as `stage.yml/apply`, so a scenario checks that each job's token holds only what its workflow declares (`security/token-permissions`).
 - **Google:** the OIDC, STS and IAM Credentials path, with its signature, audience and [attribute condition](../../glossary.md#attribute-condition). Firestore's emulator runs Codeman's security rules.
 - **Pods:** the engines' official images, Ollama 0.40.10's and vLLM 0.32.0's CPU image, started by Codeman's bootstrap as on a real pod: it downloads Node.js and the e2e [gateway](../../glossary.md#gateway) from the fakes, checks their SHA-256, and runs the gateway, in front of the real engine on the CPU, with the same tiny model on both.
+- **Generators:** in the `generators` profile, a group's pod runs the real [generator server](../../inference/generator-server.md) on the CPU, which its gateway downloads, checks and installs as on a real pod: the tiny FLUX.2 klein and Wan, a tiny random VoxCPM2, the real TripoSR at resolution 64, and the server's fake music ([decision 11](../../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)). The same group runs the OpenRouter generators' scenarios against the fake OpenRouter.
 - **The release policy:** `open-key` checks the pinned releases against the fake OSV.dev before any pod, with the catalog's exceptions; `failures/release-blocked` adds an advisory that blocks.
 
-Each scenario is a YAML file under [`e2e/scenarios/`](../../../e2e/scenarios/happy-path/openrouter-plan-only.yaml), by subject: `happy-path/`, `pods/`, `serverless/`, `parallel/`, `pools/`, `budgets/`, `failures/`, `commands/`, `profiles/`, `security/`, `pipeline/`, `checks/` and `team/` today. The catalogue is phase 5 of the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#phase-5-the-scenario-catalogue).
+Each scenario is a YAML file under [`e2e/scenarios/`](../../../e2e/scenarios/happy-path/openrouter-plan-only.yaml), by subject: `happy-path/`, `pods/`, `serverless/`, `parallel/`, `pools/`, `budgets/`, `failures/`, `commands/`, `profiles/`, `security/`, `pipeline/`, `checks/`, `team/` and `generators/` today. The catalogue is phase 5 of the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#phase-5-the-scenario-catalogue).
 
 ## What it does not cover
 
@@ -35,6 +36,8 @@ The suite replaces some parts of the real path. What each replacement hides, no 
 | --- | --- | --- |
 | The [e2e build's](../guide.md#the-e2e-build) redirects | The hosts of OpenRouter, Runpod, Salad, Google's STS, IAM Credentials and Firestore, Hugging Face's Hub, npm and OSV.dev, by the fakes' origins | The real services' TLS, DNS and behavior: the fakes follow `docs/web/`, which does not prove the services agree. The published `dist/` differs from the e2e bundle in its wiring |
 | The fake Hub | Hugging Face's model information, from the `vllm` profile's model volume | Other models, and private, gated or disabled ones: the fake serves only what the volume holds, as public |
+| The mirror | PyPI's JSON API, PyTorch's index, the wheels' hosts, GitHub's downloads, and for pods Hugging Face's files, from the `generators` profile's volume | Releases and files since the volume was filled: the indexes' upload times and SHA-256 are those of the fill. A tiny VoxCPM2 made in the fill stands for VoxCPM2's weights |
+| Kinds on pods | Ollama's registry, which the e2e build does not reach: an Ollama model is a language model | A pod generator's inferred kind: the scenarios declare `kind` |
 | The fake GitHub | GitHub's API, under `/api/v3` and `/api/graphql` as on GitHub Enterprise Server | github.com's own behavior where it differs from the fake |
 | The simulator's emulated actions | `actions/checkout`, `create-github-app-token`, `upload-artifact` and `download-artifact` | The actions' own code, and GitHub's runner. An input the emulation lacks stops the run, such as `sparse-checkout`: no scenario names a [setup action](../../runs/agent.md#the-repositorys-setup-action), whose wiring `src/templates.test.ts` checks |
 | act, for the scenarios [under act](#under-act) | GitHub's runner, with the actions' own code | What [act's limits](#acts-limits) list |
@@ -49,7 +52,7 @@ The suite replaces some parts of the real path. What each replacement hides, no 
 
 You need:
 
-- an x86_64 machine: vLLM's CPU image is `linux/amd64` only;
+- an x86_64 machine: vLLM's CPU image is `linux/amd64` only, and so are the generators' Python and wheels;
 - Docker with Compose, such as Docker Desktop;
 - Node.js 24 and `npm ci` ([setup](../guide.md#setup));
 - the disk and memory below.
@@ -64,6 +67,7 @@ The first run with both profiles downloads about 6.4 GB and stores about 17 GB o
 | `ollama/ollama:0.40.10` and `qwen2.5:0.5b` | The `ollama` profile | 3.37 GB of image (0.35.1's was 9.37 GB, 35 minutes to pull); 398 MB of model |
 | Node.js 24.22.1's linux-x64 tarball | Both pod profiles | 58 MB, from nodejs.org, checked against `NODE_RELEASE`'s SHA-256 |
 | `vllm/vllm-openai-cpu:v0.32.0` and `Qwen/Qwen2.5-0.5B-Instruct` | The `vllm` profile | v0.31.0's image: 6.73 GB, 25 minutes to pull (v0.32.0 is 1.72 GB compressed, against 1.57 GB); 1.0 GB of model |
+| Python, both families' `cpu` wheels, the tiny models, TripoSR, BiRefNet, VoxCPM2's configuration, TripoSR's sources, and the indexes' pages | The `generators` profile, with Ollama's | Not measured yet; about 3.5 GB by the manifest, of which TripoSR's 1.7 GB and BiRefNet's 0.4 GB. Each file is checked against Codeman's manifest and locks |
 
 > [!NOTE]
 > Large pulls can fail midway, with `unexpected EOF`. Run the command again: the seeds retry and resume, and Docker keeps the layers it has.
@@ -79,6 +83,9 @@ A scenario's `profiles` field names the pods it needs. The runtime starts the pr
 | None, the default | The fakes, Firestore's emulator, and jobs | 2.5 GiB |
 | `ollama` | Also Ollama's model seed, and Ollama pods | 4 GiB |
 | `vllm` | Also vLLM's model seed, and a vLLM pod | 8 GiB |
+| `generators` | Also Ollama's seed and the generators' two seeds, and a group's pod | 9 GiB |
+
+A group's pod in the `generators` profile downloads and installs its families from the mirror on each start, as on a real pod: about 2 GB of wheels unpacked per family, plus TripoSR's and BiRefNet's weights for a 3D model, in its container. TripoSR peaked at 4.7 GB of memory at resolution 64 ([decision 11](../../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)). The agent's first call retries while the pod still prepares its generators ([scenarios](scenarios.md#the-agents-script)).
 
 A vLLM pod peaks at about 5.5 GiB. Docker Desktop's default of 8 GB shows about 7.8 GB, which is short of what `vllm` requires. Two scenarios need `vllm`: `failures/fit-vllm-explicit` runs one vLLM pod and no agent; `parallel/vllm-two-seats`, the largest, peaked at 6.3 to 7.0 GiB of containers on a VM of 9.7 GiB: the pod at 4.5 to 5.2 GiB, two agent jobs at about 0.65 GiB each, the emulator and the fakes.
 
@@ -99,7 +106,7 @@ A vLLM pod takes about 7.5 minutes to serve on a CPU: about 1.5 to start, and ab
 
    The runtime builds the e2e bundle, builds the images it lacks, starts the services with Compose, and runs the scenario. It prints `[e2e] PASS happy-path/openrouter-plan-only` with its time (34 to 39 s on the plan's machine), then a summary that ends with `1 passed, 0 failed.` With the images built and the services down, the whole command takes about a minute.
 2. Run more: name tags, directories or files, or nothing for every scenario.
-3. Stop the services with your last run's `--down`, or `docker compose -f e2e/infra/compose.yaml --profile ollama --profile vllm down`. The named volumes stay, with the models.
+3. Stop the services with your last run's `--down`, or `docker compose -f e2e/infra/compose.yaml --profile ollama --profile vllm --profile generators down`. The named volumes stay, with the models.
 
 The command exits 1 when a scenario fails or is not run, or when a [known bug's](#known-bugs) scenario passes, and 2 on an unknown option. Ctrl-C makes the scenario running now the last.
 
@@ -108,7 +115,7 @@ The command exits 1 when a scenario fails or is not run, or when a [known bug's]
 | None | Every scenario |
 | A bare word, such as `happy-path` | The scenarios with that tag, and those under `e2e/scenarios/<word>/` |
 | A path | That file or directory, from the working directory, else from `e2e/scenarios/`; or a scenario's ID, its path there without `.yaml` |
-| `--profile=<group>` | Of those, the scenarios of one [profile](#profiles-and-memory): `ollama`, `vllm`, or `none` for those that name no profile |
+| `--profile=<group>` | Of those, the scenarios of one [profile](#profiles-and-memory): `ollama`, `vllm`, `generators`, or `none` for those that name no profile |
 | `--down` | Stops the services after the run |
 | `--no-build` | Starts Compose without rebuilding; builds only the missing images |
 
@@ -131,7 +138,10 @@ The maintainer starts the suite by hand, on GitHub's standard runners, with [`.g
   ```sh
   gh workflow run e2e.yml
   gh workflow run e2e.yml -f selectors="pods/ollama-keep-and-release budgets"
+  gh workflow run e2e.yml -f selectors=generators
   ```
+
+  Locally, `npm run test:e2e -- --profile=generators` runs the `generators` group, and `npm run test:e2e -- generators` the scenarios tagged so.
 
 - **What runs:** with no selectors, one job per `--profile=` group, so no runner holds both profiles' images, and one group's failure does not stop the others. With selectors, those scenarios in one job. Each job downloads its images and models again: there is no cache.
 - **What it costs:** nothing on a public repository, whose [standard runners are free](../../web/github/github-hosted-runners-reference.md#standard-github-hosted-runners-for-public-repositories).
@@ -279,7 +289,7 @@ What the maintainer's dispatches took, as the [plan](../../plans/2026-11-04-run-
 
 | Check | Inputs | Time | Cost |
 | --- | --- | --- | --- |
-| The suite, every group | `check=suite` | `none` 54 min, `ollama` 24 min, `vllm` 8 min, in parallel jobs | Nothing: a public repository's standard runners are free |
+| The suite, every group | `check=suite` | `none` 54 min, `ollama` 24 min, `vllm` 8 min, `generators` not run yet, in parallel jobs | Nothing: a public repository's standard runners are free |
 | `ollama` on Runpod | `check=pod pod-checks=ollama` | 1.5 min | $0.021, RTX 4090 on Secure Cloud |
 | `vllm` on Runpod | `pod-checks=vllm` | 8 min to serve | $0.035, RTX A5000 on Secure Cloud |
 | `unfit`, on either | `pod-checks=unfit` | Seconds | Nothing: refused before any pod. Before the estimate, its pod failed after 19 minutes, about $0.08 on Runpod's RTX A4000 |

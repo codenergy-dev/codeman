@@ -79,7 +79,7 @@ jobs:
       matrix:
         # One group per job, since a runner's disk is short of both profiles' images. A new profile
         # in e2e/runtime/scenario/schema.ts needs its group here.
-        group: ${{ fromJSON(inputs.selectors == '' && '["none","ollama","vllm"]' || '["selected"]') }}
+        group: ${{ fromJSON(inputs.selectors == '' && '["none","ollama","vllm","generators"]' || '["selected"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

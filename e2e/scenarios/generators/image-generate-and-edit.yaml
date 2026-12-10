@@ -1,0 +1,104 @@
+# The image stage on a group's pod (decisions 4, 5 and 11 of the plan for generators): the agent,
+# Ollama's on the pod, draws an image with the tiny FLUX.2 klein on CPU, then edits it. The pod's
+# third stage downloads Python, the wheels and the model from the mirror and installs them while
+# the agent starts, so the first call retries while the pod still prepares its generators.
+name: The image stage generates an image on its group's pod, then edits it
+tags: [generators, pods, ollama]
+runner: simulator
+profiles: [generators]
+timeout: 45m
+world:
+  organizations:
+    - name: acme
+      settings:
+        task-budget: 3
+        profiles:
+          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: director, stages: [image], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b, group: studio }
+          - { name: painter, stages: [image], model: optimum-intel-internal-testing/tiny-random-flux.2-klein, kind: image, group: studio }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Draw the hero image\n' > "$plan"
+          - output: { summary: Draw the hero image., decisions: [] }
+    image:
+      - steps:
+          - mcp:
+              tool: media_generate_image
+              input: { prompt: A city at night in flat colours., path: assets/hero.webp, width: 64, height: 64, steps: 2, seed: 1 }
+              retry: { while: still preparing, times: 40, every: 30000 }
+          - mcp:
+              tool: media_edit_image
+              input: { source: assets/hero.webp, prompt: Make the sky dawn., path: assets/hero-dawn.webp, width: 64, height: 64, steps: 2, seed: 1 }
+          - output:
+              status: done
+              summary: "![The hero image](assets/hero.webp)\n\n![At dawn](assets/hero-dawn.webp)"
+              commitMessage: Draw the hero image
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Add Codeman's image stage after the plan
+      files:
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            image:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: image
+                entry: decisions fix changes
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Draw the hero image, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 20 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { files: [assets/hero-dawn.webp, assets/hero.webp] }
+      # The group's one pod: Ollama's model, with the image generator beside it.
+      pods:
+        - ref: p1
+          where: { env: { CODEMAN_MODEL: qwen2.5:0.5b, CODEMAN_ENGINE: ollama } }
+        - { where: { env: { CODEMAN_MODEL: { not: qwen2.5:0.5b } } }, count: 0 }
+  - expect:
+      engine:
+        pod: p1
+        gateway:
+          generators:
+            state: ready
+            models: [{ model: optimum-intel-internal-testing/tiny-random-flux.2-klein, kind: image, family: diffusers }]
+            measured: { jobs: { at-least: 2 } }
+      violations: none

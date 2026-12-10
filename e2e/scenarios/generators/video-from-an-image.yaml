@@ -1,0 +1,90 @@
+# The video stage on a group's pod: the agent draws the first frame with the tiny FLUX.2 klein,
+# then makes a video from it with the tiny Wan, both in the diffusers family's server on CPU.
+name: The video stage makes a video from an image it drew, on its group's pod
+tags: [generators, pods, ollama]
+runner: simulator
+profiles: [generators]
+timeout: 45m
+world:
+  organizations:
+    - name: acme
+      settings:
+        task-budget: 3
+        profiles:
+          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: director, stages: [video], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b, group: studio }
+          - { name: painter, stages: [video], model: optimum-intel-internal-testing/tiny-random-flux.2-klein, kind: image, group: studio }
+          - { name: filmmaker, stages: [video], model: Erland/tiny-wan2.1-t2v-debug, kind: video, group: studio }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Animate the logo\n' > "$plan"
+          - output: { summary: Animate the logo., decisions: [] }
+    video:
+      - steps:
+          - mcp:
+              tool: media_generate_image
+              input: { prompt: A round red logo on white., path: assets/logo.webp, width: 64, height: 64, steps: 2, seed: 1 }
+              retry: { while: still preparing, times: 40, every: 30000 }
+          - mcp:
+              tool: media_generate_video
+              input: { prompt: The logo spins once., image: assets/logo.webp, path: assets/logo.mp4, width: 64, height: 64, frames: 9, fps: 8, steps: 2, seed: 1 }
+          - output:
+              status: done
+              summary: "The logo spins once: assets/logo.mp4, from assets/logo.webp."
+              commitMessage: Animate the logo
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Add Codeman's video stage after the plan
+      files:
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            video:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: video
+                entry: decisions fix changes
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Animate the logo, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 20 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { files: [assets/logo.mp4, assets/logo.webp] }
+      violations: none

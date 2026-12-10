@@ -65,6 +65,7 @@ before(async () => {
     huggingface: await listen("huggingface", new FakeServer("huggingface")),
     osv: await listen("osv", new OsvFake().server),
     nodejs: await listen("nodejs", new FakeServer("nodejs")),
+    mirror: await listen("mirror", new FakeServer("mirror")),
     firestore: "http://127.0.0.1:1",
   };
   github = new RemoteGitHub(fakes.github, { server: fakes.github.origin });

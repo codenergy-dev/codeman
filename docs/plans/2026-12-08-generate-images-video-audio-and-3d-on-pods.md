@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-09T16:41:32-03:00
+updated_at: 2026-12-10T02:51:10-03:00
 commit: ef8a9e6
 ---
 
@@ -409,16 +409,26 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The holds** count against the key's limit for every request of the key, chat included; a spent key's job answers `403`, a video whose hold the limit cannot cover `402` ("Errors from `POST /api/v1/videos`").
     - **Signed links** are on `https://openrouter.ai/signed/`, the one origin the e2e build sends to the fake.
     - **Scenarios** set each kind's plan with `world.openrouter.jobs`; a cost of `remaining` spends the key, for step 15's spent key.
-15. **The CPU e2e suite** (decision 11): the `generators` profile, its seed, its pod image and allowlist, and the workflow's matrix. Scenarios:
+15. **The CPU e2e suite** (decision 11): the `generators` profile, its seed, its pod image and allowlist, and the workflow's matrix. **Written; runs when the maintainer decides** (this commit). Scenarios:
     - an image stage that generates and edits;
     - a video from an image;
     - speech, with the tiny random VoxCPM2 generated in the build, and music;
     - a mesh, with the real TripoSR on CPU;
     - a group that swaps;
     - an OpenRouter group whose agent generates and edits an image, a video and speech on its one task key;
-    - an OpenRouter run whose key is spent during a video.
+    - an OpenRouter run whose key is spent during a video;
+    - from step 10b, an agent on OpenRouter using a generator on a pod of its own.
 
     Done when the scenarios pass locally, when the maintainer has them run.
+    - **The downloads** go to a mirror fake, `e2e/fakes/mirror/`, which the e2e build reaches for PyPI's JSON API, PyTorch's index, the wheels' hosts and GitHub's downloads, and pods also for Hugging Face's files. Its volume holds pinned copies, each checked against the manifest and locks, and the indexes' pages as the real ones gave them. The jobs and pods still reach only fakes.
+    - **New hosts for the suite's seeds only,** on the egress network: pypi.org, files.pythonhosted.org, download.pytorch.org, download-r2.pytorch.org, github.com with its release downloads, raw.githubusercontent.com, and huggingface.co with its file storage.
+    - **The tiny random VoxCPM2** is made by a seed service without a network, `seed-tiny-voxcpm2`, not while an image is built: it needs the wheels the first seed downloads. It writes the e2e manifest, which the session puts in Codeman's checkout and on the fake GitHub.
+    - **Music** is the server's `--fake music`, which the e2e pod images ask for through `CODEMAN_E2E_FAKE_GENERATORS`; the published build cannot.
+    - **Ollama's registry** stays without a fake: an Ollama model is a language model in the e2e build, and the scenarios declare a pod generator's `kind`.
+    - **Waiting for the third stage:** the scripted model's `mcp` step retries while the tool says the pod still prepares its generators.
+    - **The OpenRouter scenarios** use a stage of the repository's own whose changes take images, video and speech, so one run's key serves the three tools.
+    - **The host** must be linux/amd64: the generators' Python and wheels are x86-64 Linux's. Run it with `npm run test:e2e -- --profile=generators`, or on GitHub with `gh workflow run e2e.yml --ref features/multi-service-supervisor -f selectors=generators`; with no selectors, `generators` is one of the matrix's groups.
+    - **The gateway's start for generators only** (`CODEMAN_ENGINE=none`) moved to `src/gateway/pod.ts`, with its unit tests.
 16. **Security:** [secrets](../security/secrets.md) and [risks](../security/risks.md) say that the tool holds the task key outside the jail, sends it only to OpenRouter's origin, and keeps signed URLs from the agent. Done when the docs tests pass.
 17. **The docs:**
     - [profiles](../settings/profiles.md), [providers](../settings/providers.md), [pod engines](../settings/pod-engines.md) and [reference](../settings/reference.md);

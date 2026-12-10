@@ -14,12 +14,15 @@ const GIB = 2 ** 30;
 /**
  * What Docker's VM needs, in bytes, for each profile beyond the default one (decision 7 and
  * spike 0.1 of the e2e plan): the fakes and the emulator take about 1.5 GiB at most, an agent job
- * with OpenCode about 1 GiB, an Ollama pod 1.5 GiB, a vLLM pod about 5.5 GiB.
+ * with OpenCode about 1 GiB, an Ollama pod 1.5 GiB, a vLLM pod about 5.5 GiB. A group's pod with
+ * generators on CPU about 6.5 GiB: Ollama's, and TripoSR's peak of 4.7 GiB at resolution 64
+ * (decision 11 of the plan for generators), with its installs.
  */
 export const MEMORY: Readonly<Record<"base" | Profile, number>> = {
   base: 2.5 * GIB,
   ollama: 1.5 * GIB,
   vllm: 5.5 * GIB,
+  generators: 6.5 * GIB,
 };
 
 /** What Docker's VM needs, in bytes, for a scenario with these profiles. */

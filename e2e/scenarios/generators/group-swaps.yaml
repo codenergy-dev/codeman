@@ -1,0 +1,99 @@
+# A group's pod whose services swap (decision 6): its generators have no measured peaks, so
+# Ollama's model unloads while the image job runs, and loads again for the agent's next turn,
+# which reaches the engine through the gateway as before. The supervisor reports the swap.
+name: A group's pod swaps Ollama's model out for a generator, then back in
+tags: [generators, pods, ollama]
+runner: simulator
+profiles: [generators]
+timeout: 45m
+world:
+  organizations:
+    - name: acme
+      settings:
+        task-budget: 3
+        profiles:
+          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: director, stages: [image], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b, group: studio }
+          - { name: painter, stages: [image], model: optimum-intel-internal-testing/tiny-random-flux.2-klein, kind: image, group: studio }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Draw an icon\n' > "$plan"
+          - output: { summary: Draw an icon., decisions: [] }
+    image:
+      - steps:
+          - bash: ls
+          - mcp:
+              tool: media_generate_image
+              input: { prompt: A green leaf icon., path: assets/leaf.webp, width: 64, height: 64, steps: 2, seed: 1 }
+              retry: { while: still preparing, times: 40, every: 30000 }
+          - bash: ls assets
+          - output:
+              status: done
+              summary: "![The leaf icon](assets/leaf.webp)"
+              commitMessage: Draw the leaf icon
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Add Codeman's image stage after the plan
+      files:
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            image:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: image
+                entry: decisions fix changes
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Draw an icon, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 20 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { files: [assets/leaf.webp] }
+      pods: [{ ref: p1, where: { env: { CODEMAN_MODEL: qwen2.5:0.5b } } }]
+  # Ollama's model went out for the image job and came back for the agent's next turn.
+  - expect:
+      engine:
+        pod: p1
+        gateway:
+          generators:
+            state: ready
+            swaps: true
+            measured: { swap: { unload_s: { at-least: 0 }, load_s: { at-least: 0 } } }
+      violations: none

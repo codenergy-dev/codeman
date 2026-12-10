@@ -1,0 +1,91 @@
+# The audio stage on a group's pod: speech with the tiny random VoxCPM2, which the
+# `generators` profile's seed made from VoxCPM2's pinned configuration with a fixed seed, and
+# music with the generator server's fake model (`--fake music`), which has no tiny checkpoint.
+name: The audio stage speaks a line and composes a theme on its group's pod
+tags: [generators, pods, ollama]
+runner: simulator
+profiles: [generators]
+timeout: 45m
+world:
+  organizations:
+    - name: acme
+      settings:
+        task-budget: 3
+        profiles:
+          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: director, stages: [audio], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b, group: studio }
+          - { name: speaker, stages: [audio], model: codeman-e2e/tiny-random-voxcpm2, kind: speech, group: studio }
+          - { name: composer, stages: [audio], model: codeman-e2e/fake-music, kind: music, group: studio }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a welcome sound\n' > "$plan"
+          - output: { summary: Add a welcome sound., decisions: [] }
+    audio:
+      - steps:
+          - mcp:
+              tool: media_generate_speech
+              input: { text: Welcome back., voice: A calm voice., path: assets/welcome.opus, max_seconds: 2, steps: 2, seed: 1 }
+              retry: { while: still preparing, times: 40, every: 30000 }
+          - mcp:
+              tool: media_generate_music
+              input: { prompt: A short calm piano theme., seconds: 10, path: assets/theme.mp3, seed: 1 }
+          - output:
+              status: done
+              summary: "assets/welcome.opus says welcome; assets/theme.mp3 is the theme."
+              commitMessage: Add the welcome sound and theme
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Add Codeman's audio stage after the plan
+      files:
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            audio:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: audio
+                entry: decisions fix changes
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Add a welcome sound, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 20 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { files: [assets/theme.mp3, assets/welcome.opus] }
+      violations: none

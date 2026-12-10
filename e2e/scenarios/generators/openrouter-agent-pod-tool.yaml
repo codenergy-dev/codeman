@@ -1,0 +1,105 @@
+# A tool outside its agent's instance (step 10b): the agent runs on OpenRouter, and its image
+# tool on a pod of generators only, which `open-key` creates with no engine (`CODEMAN_ENGINE=none`)
+# and opens a run on, passed to the agent job encrypted. The pod serves once its generators do, so
+# the first call retries while it prepares them; `close-key` ends that run.
+name: An agent on OpenRouter draws with an image generator on a pod of its own
+tags: [generators, openrouter]
+runner: simulator
+# The `generators` group runs the OpenRouter generators' scenarios too (decision 11).
+profiles: [generators]
+timeout: 45m
+world:
+  organizations:
+    - name: acme
+      settings:
+        task-budget: 3
+        profiles:
+          - { name: planner, stages: [plan], model: deepseek/deepseek-v4.1-flash }
+          - { name: writer, stages: [media-kit], model: deepseek/deepseek-v4.1-flash }
+          - { name: painter, stages: [media-kit], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: optimum-intel-internal-testing/tiny-random-flux.2-klein, kind: image }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice] }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Draw the banner\n' > "$plan"
+          - output: { summary: Draw the banner., decisions: [] }
+    media-kit:
+      - steps:
+          - mcp:
+              tool: media_generate_image
+              input: { prompt: A banner of mountains., path: assets/banner.webp, width: 128, height: 64, steps: 2, seed: 1 }
+              retry: { while: still preparing, times: 40, every: 30000 }
+          - output:
+              status: done
+              summary: "![The banner](assets/banner.webp)"
+              commitMessage: Draw the banner
+actions:
+  - push:
+      as: alice
+      repo: acme/app
+      branch: main
+      message: Add a media stage of the repository's own after the plan
+      files:
+        .codeman/stages/media-kit.md: |
+          ---
+          changes:
+            - "assets/**"
+          ---
+          Make the media the plan asks for with your generators' tools, in `assets/`.
+        .github/workflows/codeman-task.yml: |
+          name: Codeman task
+          on:
+            workflow_call:
+              inputs:
+                task:
+                  type: string
+                  required: true
+          permissions: {}
+          jobs:
+            plan:
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: &permissions
+                contents: read
+                actions: write
+                issues: read
+                pull-requests: read
+                id-token: write
+              with:
+                task: ${{ inputs.task }}
+                stage: plan
+                entry: new replan
+              secrets: &codeman
+                CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+                CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+                CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+                CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+                CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+                CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+            media-kit:
+              needs: plan
+              uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+              permissions: *permissions
+              with:
+                task: ${{ inputs.task }}
+                stage: media-kit
+                entry: decisions fix changes
+              secrets: *codeman
+  - open-issue: { ref: i1, as: alice, title: Draw the banner, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 20 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { files: [assets/banner.webp] }
+      pods:
+        - ref: p1
+          where: { env: { CODEMAN_ENGINE: none, CODEMAN_MODEL: optimum-intel-internal-testing/tiny-random-flux.2-klein } }
+      store:
+        - { collection: organizations/acme/runs, where: { stage: media-kit, provider: openrouter, status: closed }, count: 1 }
+  - expect:
+      engine:
+        pod: p1
+        gateway:
+          generators: { state: ready, measured: { jobs: { at-least: 1 } } }
+      violations: none

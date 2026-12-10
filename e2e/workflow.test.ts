@@ -10,6 +10,7 @@ import {
   VLLM_SWAPS,
 } from "./live/check.ts";
 import { OPENROUTER_KINDS } from "./live/openrouter-check.ts";
+import { PROFILE_GROUPS } from "./runtime/scenario/filter.ts";
 
 /**
  * The rules of the e2e workflow (docs/plans/2026-11-04-run-e2e-on-github-runners.md, "Secrets and
@@ -27,6 +28,7 @@ interface Step {
 }
 interface Job {
   if?: string;
+  strategy?: { matrix?: { group?: string } };
   environment?: string;
   steps: Step[];
 }
@@ -122,4 +124,11 @@ test("the workflow's generate kinds, vLLM swaps and OpenRouter kinds are the che
   assert.equal(inputs["openrouter-kinds"]?.default, OPENROUTER_KINDS.join(","));
   // GitHub takes at most 10 inputs on a dispatch.
   assert.ok(Object.keys(inputs).length <= 10);
+});
+
+test("the suite's matrix runs one job per profile group, every group of the runtime", () => {
+  const group = workflow.jobs.suite?.strategy?.matrix?.group ?? "";
+  const listed = /'(\[[^']*\])'/.exec(group)?.[1];
+  assert.ok(listed, group);
+  assert.deepEqual(JSON.parse(listed), [...PROFILE_GROUPS]);
 });
