@@ -15,7 +15,7 @@ The suite's fake OpenRouter follows OpenRouter's pages. The OpenRouter check cal
 
 | Kind | Model | Asked |
 | --- | --- | --- |
-| `image` | `black-forest-labs/flux.2-klein-4b` | One square WebP |
+| `image` | `black-forest-labs/flux.2-klein-4b` | One square PNG: one of its two providers does not write WebP (2026-12-10) |
 | `video` | `alibaba/wan-3.0` | 2 seconds at 480p, 0.05 USD a second in its catalog on 2026-12-09 |
 | `speech` | `hexgrad/kokoro-82m` | One sentence, as MP3 |
 
@@ -23,7 +23,7 @@ The suite's fake OpenRouter follows OpenRouter's pages. The OpenRouter check cal
 
 ## Run it
 
-1. Create an OpenRouter API key, not a management key, with a limit that leaves at most 1 USD, such as 1 USD a day.
+1. Create an OpenRouter API key, not a management key, with a limit that leaves at most 1 USD, such as 1 USD a day. The account must not require zero data retention: OpenRouter refuses every generation then ([OpenRouter](../../inference/openrouter.md#their-output)).
 2. Put it in the environment, without it reaching the shell's history:
 
    ```sh
@@ -55,7 +55,7 @@ Never the key, a job's ID or a URL: the key is masked first, and the signed URLs
 ```text
 [openrouter-check] inputs result=pass openrouter_kinds=image,video,speech
 [openrouter-check] key result=pass limit_remaining_usd=1 usage_micro_usd=0
-[openrouter-check] image result=pass kind=image model=black-forest-labs/flux.2-klein-4b format=webp bytes=48210 generate_s=6.2 cost_micro_usd=14000 usage_before_micro_usd=0 usage_after_micro_usd=14000 counted=true
+[openrouter-check] image result=pass kind=image model=black-forest-labs/flux.2-klein-4b format=png bytes=48210 generate_s=6.2 cost_micro_usd=14000 usage_before_micro_usd=0 usage_after_micro_usd=14000 counted=true
 [openrouter-check] video result=pass kind=video model=alibaba/wan-3.0 format=mp4 bytes=812345 generate_s=95.4 duration_s=2 resolution_p=480 codecs=avc1,mp4a cost_micro_usd=100000 usage_before_micro_usd=14000 usage_after_micro_usd=114000 counted=true
 [openrouter-check] speech result=pass kind=speech model=hexgrad/kokoro-82m format=mp3 bytes=20480 generate_s=3.1 cost_micro_usd=120 usage_before_micro_usd=114000 usage_after_micro_usd=114120 counted=true
 [openrouter-check] done result=pass total_s=150.2 spent_micro_usd=114120

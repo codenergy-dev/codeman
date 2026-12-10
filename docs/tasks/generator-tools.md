@@ -15,7 +15,7 @@ Each tool is offered only when a generator profile of its kind serves the stage.
 | `generate_music` | `music` | `prompt`; on a pod `lyrics`, `seconds`, `bpm`, `steps`, `seed`. Pods only | Opus or MP3, as the path's extension says |
 | `generate_3d` | `3d` | `image`, an image of the work tree; on a pod `resolution`, `foreground_ratio`, `seed`. Pods only | GLB |
 
-- **Caps.** On a pod, each parameter has the [generator server's](../inference/generator-server.md#a-job) range, and each call waits at most 20 minutes (30 for music, 60 for video), then cancels its job. On OpenRouter, each parameter takes the values of the model's catalog entry, a video at most 20 seconds and 1080p, an image at most the `2K` tier; a call waits at most 20 minutes (30 for video).
+- **Caps.** On a pod, each parameter has the [generator server's](../inference/generator-server.md#a-job) range, and each call waits at most 20 minutes (30 for music, 60 for video), then cancels its job. On OpenRouter, each parameter takes the values every one of the model's providers takes ([providers](../inference/openrouter.md#their-output)), a video at most 20 seconds and 1080p, an image at most the `2K` tier; a call waits at most 20 minutes (30 for video).
 - **Answers.** A call answers the path it wrote and the file's metadata: media type, size, SHA-256, and what the generator reports, such as its size or seed. Never the media, a URL or a credential.
 - **At once.** An agent runs at most 4 generations at a time.
 
@@ -49,7 +49,7 @@ On OpenRouter ([plan for generators](../plans/2026-12-08-generate-images-video-a
 - **Signed URLs**, which open the media without a key, are downloaded without one, and never reach the agent or the log.
 - **No second submission:** a `5xx`, or no answer, at submit fails the call, since the job may have started and may bill.
 - **A spent key**, `402` or `403` with `openrouter_key_limit`, ends the call with "the run's budget is spent", as a pod's `402` does.
-- **Formats:** WebP, MP3 or the path's choice where the model takes it, else what it returns among PNG, JPEG, WebP, MP4, MP3 and WAV. A model that returns none of them, such as SVG or raw PCM only, serves no tool.
+- **Formats:** WebP, MP3 or the path's choice where every provider of the model writes it, else what it returns among PNG, JPEG, WebP, MP4, MP3 and WAV. A model that returns none of them, such as SVG or raw PCM only, serves no tool.
 - **No music or 3D:** OpenRouter has no API for them ([decision 13](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)).
 
 A stage goes on without a tool that could not start, or whose pod could not open, with a warning in its log. A tool's pod at its profile's [concurrency](../settings/profiles.md#concurrency) does not open: `select` admits a task by its agent's seats only, a known limitation. A [media stage](media-stages.md#when-its-agent-does-not-run) does not: without a tool of its kind, its run ends before the agent starts.

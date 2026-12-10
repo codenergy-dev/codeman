@@ -5,7 +5,12 @@ import { test } from "node:test";
 import type { GeneratorKind } from "../kinds.ts";
 import { quiet, SAMPLES, tempFiles } from "../testing/fake-tools.ts";
 import { BUDGET_SPENT, GenerationError, type GeneratorBackend, Generators } from "./generators.ts";
-import { type OpenRouterAccess, onOrigin, openRouterBackend } from "./openrouter.ts";
+import {
+  commonParameters,
+  type OpenRouterAccess,
+  onOrigin,
+  openRouterBackend,
+} from "./openrouter.ts";
 
 const KEY = "sk-or-v1-task-key";
 const API = "https://openrouter.ai/api/v1";
@@ -31,6 +36,16 @@ const CATALOGS: Record<string, unknown[]> = {
       supported_parameters: {
         output_format: { type: "enum", values: ["png"] },
         input_references: { type: "range", min: 1, max: 2 },
+      },
+    },
+    {
+      // As FLUX.2 [klein] 4B on 2026-12-10: the model lists what either provider takes.
+      id: "acme/split",
+      supported_parameters: {
+        aspect_ratio: { type: "enum", values: ["1:1", "16:9", "auto"] },
+        output_format: { type: "enum", values: ["png", "jpeg", "webp"] },
+        seed: { type: "boolean" },
+        input_references: { type: "range", min: 0, max: 4 },
       },
     },
     {
@@ -62,6 +77,36 @@ const CATALOGS: Record<string, unknown[]> = {
             response_format: { type: "enum", values: ["mp3", "pcm"] },
             speed: { type: "range", min: 0.5, max: 2 },
           },
+        },
+      ],
+    },
+    {
+      // The model lists MP3, which one of its providers does not return.
+      id: "acme/mixed",
+      output_modalities: [
+        {
+          type: "speech",
+          supported_parameters: { response_format: { type: "enum", values: ["mp3", "pcm"] } },
+        },
+      ],
+      endpoints: [
+        {
+          provider_name: "Both",
+          output_modalities: [
+            {
+              type: "speech",
+              supported_parameters: { response_format: { type: "enum", values: ["mp3", "pcm"] } },
+            },
+          ],
+        },
+        {
+          provider_name: "Raw only",
+          output_modalities: [
+            {
+              type: "speech",
+              supported_parameters: { response_format: { type: "enum", values: ["pcm"] } },
+            },
+          ],
         },
       ],
     },
@@ -265,6 +310,81 @@ test("an edit sends its source as a data URL, and takes the format the model ret
   });
 });
 
+test("an image model's tools take only what every one of its providers takes", async () => {
+  const access = fakeOpenRouter({
+    [`GET ${API}/images/models/acme/split/endpoints`]: [
+      () =>
+        json(200, {
+          id: "acme/split",
+          endpoints: [
+            {
+              provider_name: "Retains nothing",
+              supported_parameters: {
+                aspect_ratio: { type: "enum", values: ["1:1", "16:9", "auto"] },
+                output_format: { type: "enum", values: ["png", "jpeg", "webp"] },
+                seed: { type: "boolean" },
+                input_references: { type: "range", min: 0, max: 4 },
+              },
+            },
+            {
+              provider_name: "Keeps its output",
+              supported_parameters: {
+                aspect_ratio: { type: "enum", values: ["1:1", "16:9"] },
+                output_format: { type: "enum", values: ["png", "jpeg"] },
+                input_references: { type: "range", min: 0, max: 2 },
+              },
+            },
+          ],
+        }),
+    ],
+    [`POST ${API}/images/jobs`]: [submitted("img-3", "images/jobs")],
+    [`GET ${API}/images/jobs/img-3`]: [
+      () => json(200, { id: "img-3", status: "completed", urls: [SIGNED] }),
+    ],
+    [`GET ${SIGNED}`]: [() => new Response(SAMPLES.png)],
+  });
+  const split = await backend(access, "image", "acme/split");
+  const [generate] = split.tools;
+  assert.deepEqual(generate?.formats, ["png", "jpeg"], "no WebP: one provider does not write it");
+  assert.deepEqual(generate?.properties.aspect_ratio, {
+    type: "string",
+    enum: ["1:1", "16:9"],
+    description: "The image's aspect ratio.",
+  });
+  assert.equal(generate?.properties.seed, undefined, "one provider takes no seed");
+  const endpoints = access.seen.find(({ url }) => url.endsWith("/endpoints"));
+  assert.equal(endpoints?.authorization, null, "the endpoints' record is public");
+  const { generators } = tools([split]);
+  const answer = await generators.call("generate_image", { path: "art/cat.png", prompt: "a cat" });
+  assert.equal(answer.isError, undefined, answer.content[0]?.text);
+  const body = access.seen.find(({ method }) => method === "POST")?.body;
+  assert.deepEqual(body, { model: "acme/split", prompt: "a cat", output_format: "png" });
+});
+
+test("what every provider takes: enums meet, ranges narrow, a missing one drops", () => {
+  assert.deepEqual(
+    commonParameters([
+      {
+        response_format: { type: "enum", values: ["mp3", "pcm", "wav"] },
+        speed: { type: "range", min: 0.25, max: 4 },
+        instructions: { type: "boolean" },
+        voice: { type: "enum", values: ["a", "b"] },
+      },
+      {
+        response_format: { type: "enum", values: ["pcm", "mp3"] },
+        speed: { type: "range", min: 0.5, max: 2 },
+        voice: { type: "enum", values: ["b", "c"] },
+      },
+    ]),
+    {
+      response_format: { type: "enum", values: ["mp3", "pcm"] },
+      speed: { type: "range", min: 0.5, max: 2 },
+      voice: { type: "enum", values: ["b"] },
+    },
+  );
+  assert.deepEqual(commonParameters([]), {});
+});
+
 test("a video from its first frame, downloaded from its unsigned URL with the key", async () => {
   const unsigned = `${API}/videos/vid-1/content?index=0`;
   const access = fakeOpenRouter({
@@ -356,6 +476,7 @@ test("models the tools cannot serve get no tool", async () => {
     ["image", "acme/unlisted"],
     ["video", "acme/long"],
     ["speech", "acme/raw"],
+    ["speech", "acme/mixed"],
     ["music", "google/lyria"],
     ["3d", "acme/mesh"],
   ] as const) {
@@ -367,6 +488,7 @@ test("models the tools cannot serve get no tool", async () => {
       "it returns only svg Codeman does not write.",
       "OpenRouter's image catalog does not list it.",
       "it makes no video within 20 seconds and 1080p.",
+      "it returns neither MP3 nor WAV.",
       "it returns neither MP3 nor WAV.",
       "OpenRouter has no music generator Codeman uses: `google/lyria` serves no tool.",
       "OpenRouter has no 3d generator Codeman uses: `acme/mesh` serves no tool.",

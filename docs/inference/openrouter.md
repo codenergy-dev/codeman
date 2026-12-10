@@ -45,7 +45,8 @@ The tools use the run's task key, the agent's own. So every generation counts ag
 > What OpenRouter's generators make is subject to OpenRouter's terms and to the model provider's. Codeman's rule that pods run only models licensed MIT or Apache-2.0 does not cover them: read a model's terms before you name it.
 
 - **Storage:** OpenRouter keeps the generated media in its storage for up to 24 hours, readable through signed URLs ([image job](../web/openrouter/create-an-image-generation-job.md), [speech job](../web/openrouter/create-a-speech-generation-job.md)). The tools download it at once, and never give the agent or a log those URLs.
-- **Zero data retention:** video is not eligible for it ([video generation](../web/openrouter/video-generation.md#lifecycle)). Image and speech jobs never route to such endpoints, and OpenRouter refuses them when the request or account requires it.
+- **Zero data retention:** video is not eligible for it ([video generation](../web/openrouter/video-generation.md#lifecycle)). Image and speech jobs never route to such endpoints, and OpenRouter refuses them when the request or account requires it. An account that requires it gets no generation: turn it off in OpenRouter's settings to use the generators.
+- **Providers:** a model's catalog entry joins its providers' parameters, and a job may not reach each provider. The tools take only what every provider takes: an image model's from its endpoints' record ([image generation](../web/openrouter/image-generation.md#models)), a speech model's from the endpoints its entry lists. FLUX.2 [klein] 4B lists WebP, which only one of its providers writes, so its tools write PNG or JPEG.
 - **The prompts and source images** go to OpenRouter and the model's provider, as the agent's requests do ([risk 6](../security/risks.md#6-the-agents-output-and-the-repositorys-code-leave-the-repository)).
 
 ## How it works

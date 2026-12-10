@@ -169,7 +169,11 @@ test("a tool of the agent's OpenRouter group runs on its task key, from the mode
     backends.flatMap(({ where, tools }) => tools.map(({ name }) => `${where} ${name}`)),
     ["OpenRouter generate_image", "OpenRouter edit_image"],
   );
-  assert.deepEqual(seen, ["https://openrouter.ai/api/v1/images/models"]);
+  // The catalog, then the model's endpoints' record, both public.
+  assert.deepEqual(seen, [
+    "https://openrouter.ai/api/v1/images/models",
+    "https://openrouter.ai/api/v1/images/models/org/image/endpoints",
+  ]);
 });
 
 test("a media stage without its tool ends before its agent starts; other stages go without", () => {

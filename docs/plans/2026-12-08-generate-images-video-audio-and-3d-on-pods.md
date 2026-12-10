@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-10T11:08:03-03:00
+updated_at: 2026-12-10T15:19:29-03:00
 commit: ef8a9e6
 ---
 
@@ -457,6 +457,18 @@ The steps run through to the end without stopping between them, as the maintaine
 - The `generators` group runs on linux/amd64 only. It needs about 9 GiB of Docker memory and 20 GB of disk, and downloads about 3.5 GB in its seed: estimates, not measurements.
 - Decision 6's measurements take one `generate` dispatch per `vllm-swap` mode, and video one of its own, since it alone takes about 10 to 15 minutes and 35 GB.
 - Step 13's measurements are recorded here when the maintainer dispatches the checks.
+
+### What the checks measured
+
+**The OpenRouter check, 2026-12-10,** dispatched by the maintainer with `openrouter-kinds=image,video,speech`:
+
+| Kind | Result | What it showed |
+| --- | --- | --- |
+| `image` | Failed | FLUX.2 [klein] 4B's catalog entry lists WebP, PNG and JPEG, but it joins its two providers': only AkashML writes WebP, and the job found no provider for it, since Black Forest Labs takes PNG and JPEG only. The tools now take what every provider takes, from the model's endpoints record (decision 14's "where the model takes it"); the check asks for PNG. Not run again yet. |
+| `video` | Passed | Wan 3.0, 2 seconds at 480p: MP4 with H.264 and AAC (`avc1`, `mp4a`), 0.06 USD, which counted against the key's limit; 50 seconds. |
+| `speech` | Passed | Kokoro 82M: MP3, 0.000036 USD, which counted against the key's limit (decision 15's question: it does); 11 seconds. |
+
+- **Zero data retention:** the maintainer had to turn it off on the account. OpenRouter refuses image and speech jobs when the account requires it, and video is not eligible ([image job](../web/openrouter/create-an-image-generation-job.md), [video generation](../web/openrouter/video-generation.md#lifecycle)). The [OpenRouter page](../inference/openrouter.md#their-output) says so.
 
 ## Out of scope
 

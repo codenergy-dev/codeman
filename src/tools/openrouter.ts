@@ -357,6 +357,109 @@ function speechTools(entry: Record<string, unknown>): Built {
   };
 }
 
+/**
+ * The descriptors every one of a model's providers takes, from each provider's
+ * `supported_parameters` ("Per-Endpoint Records"). A model's own descriptors join its providers',
+ * and a job may not route to each of them (an image or speech job never goes to a
+ * zero-data-retention endpoint), so a value only one provider takes can find none to serve it:
+ * FLUX.2 [klein] 4B lists WebP, which only one of its two providers writes.
+ */
+export function commonParameters(
+  providers: readonly Record<string, unknown>[],
+): Record<string, unknown> {
+  const [first, ...rest] = providers;
+  const common: Record<string, unknown> = {};
+  for (const [name, descriptor] of Object.entries(first ?? {})) {
+    const others = rest.map((one) => one[name]);
+    if (others.some((one) => one === undefined || one === null)) continue;
+    const values = enumOf(descriptor);
+    if (values) {
+      common[name] = {
+        ...(descriptor as object),
+        values: values.filter((value) =>
+          others.every((other) => enumOf(other)?.includes(value) ?? true),
+        ),
+      };
+      continue;
+    }
+    const bounds = [descriptor, ...others].map(rangeOf);
+    const mins = bounds.flatMap((one) => (one?.min === undefined ? [] : [one.min]));
+    const maxes = bounds.flatMap((one) => (one?.max === undefined ? [] : [one.max]));
+    common[name] = {
+      ...(descriptor as object),
+      ...(mins.length > 0 ? { min: Math.max(...mins) } : {}),
+      ...(maxes.length > 0 ? { max: Math.min(...maxes) } : {}),
+    };
+  }
+  return common;
+}
+
+/** Each provider's speech descriptors, from an entry of the speech catalog. */
+function speechParameters(holder: Record<string, unknown>): Record<string, unknown> | undefined {
+  const outputs = Array.isArray(holder.output_modalities) ? holder.output_modalities : [];
+  const speech = outputs.find(
+    (one) =>
+      typeof one === "object" && one !== null && (one as { type?: unknown }).type === "speech",
+  ) as { supported_parameters?: unknown } | undefined;
+  const params = speech?.supported_parameters;
+  return typeof params === "object" && params !== null
+    ? (params as Record<string, unknown>)
+    : undefined;
+}
+
+/**
+ * The entry with its descriptors narrowed to what every provider takes: an image model's from its
+ * endpoints' record, read once more from the public catalog; a speech model's from the endpoints
+ * its entry holds. The entry as it is when there are none, or the record cannot be read.
+ */
+async function narrowed(
+  access: OpenRouterAccess,
+  kind: ApiKind,
+  entry: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (kind === "speech") {
+    const endpoints = Array.isArray(entry.endpoints) ? (entry.endpoints as unknown[]) : [];
+    const providers = endpoints.flatMap((one) =>
+      typeof one === "object" && one !== null
+        ? [speechParameters(one as Record<string, unknown>) ?? {}]
+        : [],
+    );
+    if (providers.length === 0) return entry;
+    return {
+      ...entry,
+      output_modalities: [{ type: "speech", supported_parameters: commonParameters(providers) }],
+    };
+  }
+  if (kind !== "image" || typeof entry.id !== "string") return entry;
+  const path = entry.id.split("/").map(encodeURIComponent).join("/");
+  let value: unknown;
+  try {
+    // Public, as the catalog: no key goes with it.
+    const response = await access.fetch(
+      `${OPENROUTER_ORIGIN}${APIS.image.catalog}/${path}/endpoints`,
+      { redirect: "error", signal: AbortSignal.timeout(REQUEST_MS) },
+    );
+    if (!response.ok) return entry;
+    value = await response.json();
+  } catch {
+    return entry;
+  }
+  const record = (value as { data?: unknown } | undefined)?.data ?? value;
+  const endpoints = (record as { endpoints?: unknown } | undefined)?.endpoints;
+  const providers = Array.isArray(endpoints)
+    ? endpoints.flatMap((one) => {
+        const params = (one as { supported_parameters?: unknown } | undefined)
+          ?.supported_parameters;
+        return typeof params === "object" && params !== null
+          ? [params as Record<string, unknown>]
+          : [];
+      })
+    : [];
+  return providers.length === 0
+    ? entry
+    : { ...entry, supported_parameters: commonParameters(providers) };
+}
+
 function imageReference(bytes: Buffer): { type: "image_url"; image_url: { url: string } } {
   const format = sniff(bytes) ?? "png";
   return {
@@ -379,11 +482,12 @@ export async function openRouterBackend(
     log.warning(`OpenRouter has no ${kind} generator Codeman uses: \`${model}\` serves no tool.`);
     return undefined;
   }
-  const entry = await catalogEntry(access, kind, model);
-  if (typeof entry === "string") {
-    log.warning(`\`${model}\` serves no ${kind} tool: ${entry}.`);
+  const listed = await catalogEntry(access, kind, model);
+  if (typeof listed === "string") {
+    log.warning(`\`${model}\` serves no ${kind} tool: ${listed}.`);
     return undefined;
   }
+  const entry = await narrowed(access, kind, listed);
   const built =
     kind === "image"
       ? imageTools(entry)

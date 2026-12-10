@@ -649,6 +649,24 @@ export class OpenRouterFake {
   #generatorRoutes(server: FakeServer, kind: GeneratorKind): void {
     const paths = GENERATOR_PATHS[kind];
     server.route("GET", `${API}${paths.catalog}`, () => json({ data: CATALOGS[kind] }));
+    if (kind === "image") {
+      // "Per-Endpoint Records", public: one provider, which takes what the model lists.
+      server.route("GET", `${API}${paths.catalog}/{author}/{slug}/endpoints`, (request) => {
+        const id = `${request.params.author}/${request.params.slug}`;
+        const found = catalogEntry(id);
+        if (found?.kind !== "image") throw orError(404, `Unknown image model: ${id}.`);
+        return json({
+          id,
+          endpoints: [
+            {
+              provider_name: "E2E",
+              provider_slug: "e2e",
+              supported_parameters: found.entry.supported_parameters,
+            },
+          ],
+        });
+      });
+    }
     server.route("POST", `${API}${paths.jobs}`, (request) => this.#submit(request, kind));
     server.route("GET", `${API}${paths.jobs}/{id}`, (request) => this.#poll(request, kind));
     if (kind === "video") {

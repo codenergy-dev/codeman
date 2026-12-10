@@ -97,6 +97,14 @@ test("the catalogs are public and the tool builds each kind's tools from them", 
   for (const path of ["/api/v1/images/models", "/api/v1/videos/models"]) {
     assert.equal((await call(path)).status, 200);
   }
+  const endpoints = await call(`/api/v1/images/models/${E2E_MODELS.image}/endpoints`);
+  assert.equal(endpoints.status, 200);
+  assert.deepEqual(endpoints.body.endpoints[0].supported_parameters.output_format.values, [
+    "png",
+    "jpeg",
+    "webp",
+  ]);
+  assert.equal((await call("/api/v1/images/models/e2e/unknown/endpoints")).status, 404);
 });
 
 test("a model's record gives its kind's endpoint, and any other model is a language model", async () => {

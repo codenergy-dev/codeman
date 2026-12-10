@@ -32,7 +32,7 @@ const MP4 = Buffer.concat([
   box("ftyp", Buffer.from("isom\0\0\0\0isom", "latin1")),
   box("moov", track("avc1"), track("mp4a")),
 ]);
-const WEBP = Buffer.concat([Buffer.from("RIFF\x10\0\0\0WEBPVP8 ", "latin1"), Buffer.alloc(32)]);
+const PNG = Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.alloc(32)]);
 const MP3 = Buffer.concat([Buffer.from("ID3\x04\0\0", "latin1"), Buffer.alloc(32)]);
 
 /** The public catalogs' entries of the check's models, trimmed to what the tools read. */
@@ -76,6 +76,31 @@ const CATALOGS: Record<string, unknown[]> = {
   ],
 };
 
+/**
+ * FLUX.2 [klein] 4B's providers on 2026-12-10, trimmed: the model's catalog entry joins them, and
+ * only AkashML writes WebP.
+ */
+const IMAGE_ENDPOINTS = [
+  {
+    provider_name: "AkashML",
+    supported_parameters: {
+      aspect_ratio: { type: "enum", values: ["1:1", "4:3", "16:9"] },
+      output_format: { type: "enum", values: ["png", "jpeg", "webp"] },
+      input_references: { type: "range", min: 0, max: 4 },
+      seed: { type: "boolean" },
+    },
+  },
+  {
+    provider_name: "Black Forest Labs",
+    supported_parameters: {
+      aspect_ratio: { type: "enum", values: ["1:1", "4:3", "16:9"] },
+      output_format: { type: "enum", values: ["png", "jpeg"] },
+      input_references: { type: "range", min: 0, max: 4 },
+      seed: { type: "boolean" },
+    },
+  },
+];
+
 interface FakeOptions {
   /** The key's state: its remaining limit, and whether it is a management key. */
   limitRemaining?: number | null;
@@ -99,9 +124,12 @@ function fakeOpenRouter(options: FakeOptions = {}) {
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     seen.push({ method, url, authorization, body });
     const path = URL.parse(url)?.pathname ?? "";
-    if (url === SIGNED) return new Response(jobs.last === "image" ? WEBP : MP3);
+    if (url === SIGNED) return new Response(jobs.last === "image" ? PNG : MP3);
     if (!url.startsWith("https://openrouter.ai")) return json(404, {});
     if (method === "GET" && CATALOGS[path]) return json(200, { data: CATALOGS[path] });
+    if (method === "GET" && path === `/api/v1/images/models/${OPENROUTER_MODELS.image}/endpoints`) {
+      return json(200, { id: OPENROUTER_MODELS.image, endpoints: IMAGE_ENDPOINTS });
+    }
     if (path === "/api/v1/key") {
       if (authorization !== `Bearer ${KEY}`) return json(401, {});
       const remaining =
@@ -123,6 +151,10 @@ function fakeOpenRouter(options: FakeOptions = {}) {
     };
     if (method === "POST" && submit[path]) {
       const kind = submit[path] as string;
+      // As on 2026-12-10: a job finds no provider for WebP, which only AkashML writes.
+      if (kind === "image" && body?.output_format === "webp") {
+        return json(400, { error: { code: 400, message: "No provider supports output_format." } });
+      }
       jobs[`job-${kind}`] = kind;
       return json(202, { id: `job-${kind}`, status: "pending" });
     }
@@ -194,7 +226,7 @@ describe("the OpenRouter check", () => {
     assert.match(line(lines, "key"), /result=pass limit_remaining_usd=0.5 usage_micro_usd=500000/);
     assert.match(
       line(lines, "image"),
-      /result=pass kind=image model=black-forest-labs\/flux.2-klein-4b format=webp bytes=\d+ generate_s=[\d.]+ cost_micro_usd=14000 usage_before_micro_usd=500000 usage_after_micro_usd=514000 counted=true/,
+      /result=pass kind=image model=black-forest-labs\/flux.2-klein-4b format=png bytes=\d+ generate_s=[\d.]+ cost_micro_usd=14000 usage_before_micro_usd=500000 usage_after_micro_usd=514000 counted=true/,
     );
     assert.match(
       line(lines, "video"),

@@ -42149,6 +42149,74 @@ function speechTools(entry2) {
     }
   };
 }
+function commonParameters(providers) {
+  const [first, ...rest] = providers;
+  const common = {};
+  for (const [name2, descriptor] of Object.entries(first ?? {})) {
+    const others = rest.map((one) => one[name2]);
+    if (others.some((one) => one === void 0 || one === null)) continue;
+    const values = enumOf(descriptor);
+    if (values) {
+      common[name2] = {
+        ...descriptor,
+        values: values.filter(
+          (value) => others.every((other) => enumOf(other)?.includes(value) ?? true)
+        )
+      };
+      continue;
+    }
+    const bounds = [descriptor, ...others].map(rangeOf);
+    const mins = bounds.flatMap((one) => one?.min === void 0 ? [] : [one.min]);
+    const maxes = bounds.flatMap((one) => one?.max === void 0 ? [] : [one.max]);
+    common[name2] = {
+      ...descriptor,
+      ...mins.length > 0 ? { min: Math.max(...mins) } : {},
+      ...maxes.length > 0 ? { max: Math.min(...maxes) } : {}
+    };
+  }
+  return common;
+}
+function speechParameters(holder) {
+  const outputs = Array.isArray(holder.output_modalities) ? holder.output_modalities : [];
+  const speech = outputs.find(
+    (one) => typeof one === "object" && one !== null && one.type === "speech"
+  );
+  const params = speech?.supported_parameters;
+  return typeof params === "object" && params !== null ? params : void 0;
+}
+async function narrowed(access2, kind, entry2) {
+  if (kind === "speech") {
+    const endpoints2 = Array.isArray(entry2.endpoints) ? entry2.endpoints : [];
+    const providers2 = endpoints2.flatMap(
+      (one) => typeof one === "object" && one !== null ? [speechParameters(one) ?? {}] : []
+    );
+    if (providers2.length === 0) return entry2;
+    return {
+      ...entry2,
+      output_modalities: [{ type: "speech", supported_parameters: commonParameters(providers2) }]
+    };
+  }
+  if (kind !== "image" || typeof entry2.id !== "string") return entry2;
+  const path = entry2.id.split("/").map(encodeURIComponent).join("/");
+  let value;
+  try {
+    const response = await access2.fetch(
+      `${OPENROUTER_ORIGIN}${APIS.image.catalog}/${path}/endpoints`,
+      { redirect: "error", signal: AbortSignal.timeout(REQUEST_MS2) }
+    );
+    if (!response.ok) return entry2;
+    value = await response.json();
+  } catch {
+    return entry2;
+  }
+  const record = value?.data ?? value;
+  const endpoints = record?.endpoints;
+  const providers = Array.isArray(endpoints) ? endpoints.flatMap((one) => {
+    const params = one?.supported_parameters;
+    return typeof params === "object" && params !== null ? [params] : [];
+  }) : [];
+  return providers.length === 0 ? entry2 : { ...entry2, supported_parameters: commonParameters(providers) };
+}
 function imageReference(bytes) {
   const format = sniff(bytes) ?? "png";
   return {
@@ -42161,11 +42229,12 @@ async function openRouterBackend(access2, kind, model, log) {
     log.warning(`OpenRouter has no ${kind} generator Codeman uses: \`${model}\` serves no tool.`);
     return void 0;
   }
-  const entry2 = await catalogEntry(access2, kind, model);
-  if (typeof entry2 === "string") {
-    log.warning(`\`${model}\` serves no ${kind} tool: ${entry2}.`);
+  const listed = await catalogEntry(access2, kind, model);
+  if (typeof listed === "string") {
+    log.warning(`\`${model}\` serves no ${kind} tool: ${listed}.`);
     return void 0;
   }
+  const entry2 = await narrowed(access2, kind, listed);
   const built = kind === "image" ? imageTools(entry2) : kind === "video" ? videoTools(entry2) : speechTools(entry2);
   if (built.tools.length === 0) {
     log.warning(`\`${model}\` serves no ${kind} tool: ${built.why ?? "none fits"}.`);
