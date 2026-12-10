@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-10T03:07:57-03:00
+updated_at: 2026-12-10T03:11:29-03:00
 commit: ef8a9e6
 ---
 
@@ -443,7 +443,20 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The media stages** keep one shared page, [media stages](../tasks/media-stages.md): the four share their rules, links and failures, so a page per stage would repeat them; each stage's own text is its `stages/<stage>.md`.
     - **Per provider:** [providers](../settings/providers.md#generators-on-pods) lists the pods' models, licences, patches, disk and start; [OpenRouter](../inference/openrouter.md#generators) its kinds, cost, terms and retention. The glossary gained group, kind, generator, generator server, tool's pod and media stage; [upgrading](../installation/upgrading.md#generators-and-media-stages) an entry.
     - **Known limitations written down:** a tool's pod at its profile's `concurrency` refuses its tool, since `select` admits a task on the agent's seats only ([concurrency](../settings/profiles.md#concurrency)); an Ollama group's pod asks for no CUDA version, so on a host older than CUDA 13.0 its generators fail; a pod of generators only must have them ready within the 25 minutes a pod has to start, which a video's 34 GB may not leave on a slow host.
-18. **Checks and handover:** `npm run check` passes and `dist/` is current. This plan lists the E2E workflow's parameters for the suite and the live checks. Done when both are written here.
+18. **Checks and handover:** `npm run check` passes and `dist/` is current. This plan lists the E2E workflow's parameters for the suite and the live checks. Done when both are written here. **Done** (this commit): `npm run check` passed on 2026-12-10 at `7ef2c03`, with `dist/` unchanged.
+
+### The E2E workflow's parameters
+
+| Run | Inputs of `e2e.yml` | Secrets and variables, in the `E2E` environment | Cost |
+| --- | --- | --- | --- |
+| The CPU suite, every group | `check=suite`, `selectors` empty: one job per Docker profile, `generators` among them | None: every key is a fake's | Runner minutes |
+| The `generators` group alone | `check=suite`, `selectors=generators` | None | Runner minutes |
+| The pod's `generate` check | `check=pod`, `provider=runpod`, `pod-checks=generate`, `generate-kinds` from `image,video,speech,music,3d`, `vllm-swap` `restart` or `sleep`, `gpu=auto`, `community` | `CODEMAN_RUNPOD_API_KEY`, as for the other pod checks | Up to US$ 1 per dispatch |
+| The OpenRouter check | `check=openrouter`, `openrouter-kinds` from `image,video,speech` | `CODEMAN_OPENROUTER_API_KEY`, new: a regular OpenRouter API key, not the management key, whose remaining limit is at most US$ 1 | Up to US$ 1 per dispatch |
+
+- The `generators` group runs on linux/amd64 only. It needs about 9 GiB of Docker memory and 20 GB of disk, and downloads about 3.5 GB in its seed: estimates, not measurements.
+- Decision 6's measurements take one `generate` dispatch per `vllm-swap` mode, and video one of its own, since it alone takes about 10 to 15 minutes and 35 GB.
+- Step 15 is done when the maintainer's run of the `generators` group passes; step 13's measurements are recorded here when the maintainer dispatches the checks.
 
 ## Out of scope
 
