@@ -469,6 +469,7 @@ export async function fakeList(fakes: Fakes, fake: string, list: string): Promis
     "github.tokens": "/github/tokens",
     "openrouter.keys": "/openrouter/keys",
     "openrouter.generations": "/openrouter/generations",
+    "openrouter.jobs": "/openrouter/jobs",
     "runpod.jobs": "/runpod/jobs",
     "runpod.pods": "/runpod/pods",
     "salad.groups": "/salad/groups",

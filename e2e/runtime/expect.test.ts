@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MemoryStore } from "../../src/store/memory.ts";
-import { type CheckContext, check, matches, teeStatus, vllmMetrics } from "./expect.ts";
-import type { Expectation } from "./scenario/schema.ts";
+import { type CheckContext, check, fakeList, matches, teeStatus, vllmMetrics } from "./expect.ts";
+import type { Fakes } from "./fakes.ts";
+import { type Expectation, FAKE_LISTS } from "./scenario/schema.ts";
 
 /** The ledger's Serverless split check, on a store in memory: it reads no fake. */
 
@@ -233,4 +234,23 @@ test("the pod split holds when each run costs its share of the pod's time", asyn
   // Shares beyond the pod's time, or below the time when both ran.
   assert.match((await podLedger({ a: 0.035, b: 0.035 }))[0] ?? "", /above the pod's time/);
   assert.match((await podLedger({ a: 0.01, b: 0.01 }))[0] ?? "", /below the pod's time/);
+});
+
+test("every list a scenario may check is read from its fake's control API", async () => {
+  const read: string[] = [];
+  const client = {
+    requests: async () => [],
+    json: async (method: string, path: string) => {
+      read.push(`${method} ${path}`);
+      return [];
+    },
+  };
+  const fakes = Object.fromEntries(Object.keys(FAKE_LISTS).map((fake) => [fake, client]));
+  for (const [fake, lists] of Object.entries(FAKE_LISTS)) {
+    for (const list of lists.filter((one) => one !== "requests")) {
+      read.length = 0;
+      assert.deepEqual(await fakeList(fakes as unknown as Fakes, fake, list), []);
+      assert.deepEqual(read, [`GET /${fake}/${list}`]);
+    }
+  }
 });
