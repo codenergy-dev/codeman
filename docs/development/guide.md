@@ -40,9 +40,11 @@ The [end-to-end suite](e2e/suite.md) runs the bundles of `npm run build:e2e`, wh
 | `huggingFace` | `https://huggingface.co`: the model's information, checked before a vLLM pod |
 | `ollamaRegistry` | `https://registry.ollama.ai`, read for the estimate of an Ollama pod's fit. The suite has no fake of it yet: without this key, the e2e build tries no estimate for Ollama |
 | `npm` | `https://registry.npmjs.org`, where OpenCode is downloaded; its pinned integrity is still checked |
+| `pypi`, `pytorch` | `https://pypi.org` and `https://download.pytorch.org`: the wheels' indexes, which `open-key` reads for their upload times |
+| `pythonFiles`, `pytorchFiles`, `githubDownloads` | `https://files.pythonhosted.org`, `https://download-r2.pytorch.org` and `https://github.com`: the wheels and Python a group's pod downloads, each still checked by its SHA-256 |
 | `googleSts`, `googleIamCredentials`, `firestore` | Google's STS, IAM Credentials and Firestore |
 
-The e2e pod images run the gateway's e2e bundle, `e2e/.build/gateway.js`, so a pod that terminates itself reaches the fake Runpod through `runpod` ([decision 11](../plans/2026-10-20-end-to-end-test-suite.md#answered-after-the-spikes)). Like `e2e/.build/index.js`, it refuses to start without `CODEMAN_E2E_ENDPOINTS`; the images set it to the fake Runpod's origin on the suite's network.
+The e2e pod images run the gateway's e2e bundle, `e2e/.build/gateway.js`, so a pod that terminates itself reaches the fake Runpod through `runpod` ([decision 11](../plans/2026-10-20-end-to-end-test-suite.md#answered-after-the-spikes)). Like `e2e/.build/index.js`, it refuses to start without `CODEMAN_E2E_ENDPOINTS`; the images set it to the fake Runpod's origin on the suite's network, and the generators' downloads to [the mirror](e2e/fakes.md#the-services). `CODEMAN_E2E_FAKE_GENERATORS`, kinds separated by commas, makes a pod's generator server serve them with its fake model (`--fake`): the images set it to `music`, which has no tiny checkpoint.
 
 > [!IMPORTANT]
 > The published `dist/` never redirects: `npm run build` sets `__CODEMAN_E2E__` to `false`, so esbuild drops the code that reads the variable, and the build fails if `dist/` names `CODEMAN_E2E`.

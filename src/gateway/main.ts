@@ -237,7 +237,9 @@ function startGenerators(
       supervisor.ready(prepared.served, async (family) => {
         await mkdir(places.sockets, { recursive: true, mode: 0o700 });
         await mkdir(places.outputs, { recursive: true, mode: 0o700 });
-        return startFamily(family, familyCommand(prepared, family, places), { log });
+        return startFamily(family, familyCommand(prepared, family, places, E2E?.fakeGenerators), {
+          log,
+        });
       });
     },
     (error: unknown) => {

@@ -2737,10 +2737,12 @@ function nvidiaSmiOutput() {
   );
   return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi"));
 }
-function familyCommand(prepared, family, places) {
+function familyCommand(prepared, family, places, fakes = []) {
   const python = prepared.python[family];
   if (!python) throw new Error(`The pod has no ${family} generators.`);
   const socket = join2(places.sockets, `${family}.sock`);
+  const served = prepared.served.filter((one) => one.family === family);
+  const faked = fakes.filter((kind) => served.some((one) => one.kind === kind));
   return {
     command: python,
     args: [
@@ -2750,7 +2752,8 @@ function familyCommand(prepared, family, places) {
       family,
       "--models",
       prepared.models,
-      ...prepared.served.filter((one) => one.family === family).flatMap((one) => ["--serve", `${one.kind}:${one.model}`]),
+      ...served.flatMap((one) => ["--serve", `${one.kind}:${one.model}`]),
+      ...faked.flatMap((kind) => ["--fake", kind]),
       "--listen",
       `unix:${socket}`,
       "--code",
@@ -4716,7 +4719,9 @@ function startGenerators(variable, gateway, log) {
       supervisor.ready(prepared.served, async (family) => {
         await mkdir4(places.sockets, { recursive: true, mode: 448 });
         await mkdir4(places.outputs, { recursive: true, mode: 448 });
-        return startFamily(family, familyCommand(prepared, family, places), { log });
+        return startFamily(family, familyCommand(prepared, family, places, E2E?.fakeGenerators), {
+          log
+        });
       });
     },
     (error3) => {

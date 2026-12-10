@@ -552,10 +552,14 @@ export function familyCommand(
   prepared: PreparedGenerators,
   family: string,
   places: { home: string; sockets: string; outputs: string },
+  /** Kinds the server serves with its fake model: the e2e build's music only (src/e2e.ts). */
+  fakes: readonly string[] = [],
 ): FamilyCommand {
   const python = prepared.python[family];
   if (!python) throw new Error(`The pod has no ${family} generators.`);
   const socket = join(places.sockets, `${family}.sock`);
+  const served = prepared.served.filter((one) => one.family === family);
+  const faked = fakes.filter((kind) => served.some((one) => one.kind === kind));
   return {
     command: python,
     args: [
@@ -565,9 +569,8 @@ export function familyCommand(
       family,
       "--models",
       prepared.models,
-      ...prepared.served
-        .filter((one) => one.family === family)
-        .flatMap((one) => ["--serve", `${one.kind}:${one.model}`]),
+      ...served.flatMap((one) => ["--serve", `${one.kind}:${one.model}`]),
+      ...faked.flatMap((kind) => ["--fake", kind]),
       "--listen",
       `unix:${socket}`,
       "--code",

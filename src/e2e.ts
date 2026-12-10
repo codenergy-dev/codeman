@@ -20,7 +20,18 @@ const ORIGINS = {
   firestore: "https://firestore.googleapis.com",
   osv: "https://api.osv.dev",
   ollamaRegistry: "https://registry.ollama.ai",
+  // A group's pod downloads its generators from these, and `open-key` reads the wheels' indexes
+  // (src/gateway/generators.ts, src/inference/generator-releases.ts).
+  pypi: "https://pypi.org",
+  pythonFiles: "https://files.pythonhosted.org",
+  pytorch: "https://download.pytorch.org",
+  pytorchFiles: "https://download-r2.pytorch.org",
+  githubDownloads: "https://github.com",
 } as const;
+
+/** The kinds an e2e pod's generator server serves with a fake model: music, which has no tiny one. */
+const FAKE_KINDS = ["music"] as const;
+export type FakeGeneratorKind = (typeof FAKE_KINDS)[number];
 
 /**
  * The keys of each GPU provider's pod URLs, by its name: a template with `{id}` and `{port}` in
@@ -45,6 +56,11 @@ export interface Redirects {
    * fakes. Its pods may run any image: the e2e pods run local images built from the sources.
    */
   gpu<T extends GpuProvider>(provider: T): T;
+  /**
+   * The kinds a pod's generator server serves with its fake model (`--fake`), from
+   * `CODEMAN_E2E_FAKE_GENERATORS`, separated by commas; none by default.
+   */
+  fakeGenerators: readonly FakeGeneratorKind[];
 }
 
 /**
@@ -75,6 +91,7 @@ export function redirects(env: NodeJS.ProcessEnv, fetchFn: Fetch = fetch): Redir
     );
   return {
     endpoints,
+    fakeGenerators: parseFakeKinds(env.CODEMAN_E2E_FAKE_GENERATORS),
     fetch: redirected,
     gpu: (provider) => {
       const key = PODS[provider.name as keyof typeof PODS] as PodsKey | undefined;
@@ -127,6 +144,21 @@ function parseEndpoints(text: string | undefined): Endpoints {
     endpoints[key as Origin | PodsKey] = url;
   }
   return endpoints;
+}
+
+function parseFakeKinds(text: string | undefined): FakeGeneratorKind[] {
+  const kinds = (text ?? "")
+    .split(",")
+    .map((kind) => kind.trim())
+    .filter(Boolean);
+  for (const kind of kinds) {
+    if (!(FAKE_KINDS as readonly string[]).includes(kind)) {
+      throw new Error(
+        `CODEMAN_E2E_FAKE_GENERATORS has an unknown kind "${kind}"; fakes serve ${FAKE_KINDS.join(", ")}.`,
+      );
+    }
+  }
+  return [...new Set(kinds)] as FakeGeneratorKind[];
 }
 
 /** An http(s) origin as `URL` writes it: no credentials, path, query or trailing slash. */

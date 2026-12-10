@@ -11,6 +11,7 @@ import { GENERATORS_MANIFEST, GENERATORS_VARIABLE } from "../inference/generator
 import {
   bareEnvironment,
   DiskFull,
+  familyCommand,
   generatorsVariable,
   generatorVariant,
   gpuMemoryUsed,
@@ -332,4 +333,31 @@ test("the gateway carries the generator server's sources, as the build bundles t
   assert.ok(!paths.some((path) => path.includes("tests") || path.includes("spot")));
   assert.deepEqual(generatorServerFiles(), readServerSources(root));
   assert.ok(existsSync(join(root, "main.py")));
+});
+
+test("a family's server serves its own generators, and fakes only the kinds it is asked to", () => {
+  const prepared = {
+    variant: "cpu" as const,
+    python: { diffusers: "/g/venv/diffusers/bin/python", triposr: "/g/venv/triposr/bin/python" },
+    server: "/g/server/main.py",
+    models: "/g/models",
+    code: "/g/code",
+    manifest: "/g/manifest.json",
+    served: [
+      { model: "a/image", kind: "image" as const, family: "diffusers" },
+      { model: "a/music", kind: "music" as const, family: "diffusers" },
+      { model: "a/mesh", kind: "3d" as const, family: "triposr" },
+    ],
+  };
+  const places = { home: "/g", sockets: "/s", outputs: "/o" };
+  const args = (family: string, fakes?: string[]) =>
+    familyCommand(prepared, family, places, fakes).args.join(" ");
+  assert.equal(
+    args("diffusers"),
+    "-I /g/server/main.py --family diffusers --models /g/models --serve image:a/image --serve music:a/music --listen unix:/s/diffusers.sock --code /g/code --manifest /g/manifest.json --device cpu --outputs /o",
+  );
+  assert.match(args("diffusers", ["music"]), / --serve music:a\/music --fake music --listen /);
+  // A family that serves no music fakes none.
+  assert.doesNotMatch(args("triposr", ["music"]), /--fake/);
+  assert.throws(() => familyCommand(prepared, "other", places), /has no other generators/);
 });

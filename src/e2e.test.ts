@@ -81,6 +81,49 @@ test("Salad's API and Container Gateway go to the fakes, and its pods take the l
   assert.equal(salad.pods.unservedImages, undefined);
 });
 
+test("a pod's generators download from the fakes, and its indexes too", async () => {
+  const { fetch: fetchFn, urls } = recording();
+  const mirror = "http://mirror:8080";
+  const { fetch: redirected } = redirects(
+    env({
+      pypi: mirror,
+      pythonFiles: mirror,
+      pytorch: mirror,
+      pytorchFiles: mirror,
+      githubDownloads: mirror,
+    }),
+    fetchFn,
+  );
+  await redirected("https://pypi.org/pypi/diffusers/0.38.0/json");
+  await redirected(
+    "https://files.pythonhosted.org/packages/ab/cd/diffusers-0.38.0-py3-none-any.whl",
+  );
+  await redirected("https://download.pytorch.org/whl/cpu/torch/");
+  await redirected("https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312.whl");
+  await redirected(
+    "https://github.com/astral-sh/python-build-standalone/releases/download/1/a.tar.gz",
+  );
+  assert.deepEqual(urls, [
+    `${mirror}/pypi/diffusers/0.38.0/json`,
+    `${mirror}/packages/ab/cd/diffusers-0.38.0-py3-none-any.whl`,
+    `${mirror}/whl/cpu/torch/`,
+    `${mirror}/whl/cpu/torch-2.15.0%2Bcpu-cp312.whl`,
+    `${mirror}/astral-sh/python-build-standalone/releases/download/1/a.tar.gz`,
+  ]);
+});
+
+test("a pod's generator server fakes only the kinds the variable names, music alone", () => {
+  assert.deepEqual(redirects(env({})).fakeGenerators, []);
+  assert.deepEqual(
+    redirects({ ...env({}), CODEMAN_E2E_FAKE_GENERATORS: "music, music" }).fakeGenerators,
+    ["music"],
+  );
+  assert.throws(
+    () => redirects({ ...env({}), CODEMAN_E2E_FAKE_GENERATORS: "image" }),
+    /unknown kind "image"; fakes serve music/,
+  );
+});
+
 test("without an override, a service keeps its production URL", async () => {
   const e2e = redirects(env({ runpod: "http://runpod:9000" }));
   const runpod = e2e.gpu(new Runpod("key", e2e.fetch));
