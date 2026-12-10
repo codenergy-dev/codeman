@@ -141,9 +141,11 @@ actions:
       fakes:
         runpod:
           requests: { where: { method: POST, path: /v2/pods }, count: 1 }
-        # open-key's check of the model, by the task that created the pod.
+        # Two reads of the model: select's, which infers the kind of `two-seats`, a profile
+        # without `kind` (each job reads a model once), and open-key's check, by the task that
+        # created the pod. The task that joins the pod reads it no more.
         huggingface:
-          requests: { where: { method: GET, path: /api/models/Qwen/Qwen2.5-0.5B-Instruct }, count: 1 }
+          requests: { where: { method: GET, path: /api/models/Qwen/Qwen2.5-0.5B-Instruct }, count: 2 }
       # Each run's cost is its share of the pod's time, at the RTX 4090's Secure 0.69 USD an hour.
       ledger: { runs: 2, split-pod: p1, cost-at-least: 0.0001, cost-at-most: 0.3 }
       violations: none
