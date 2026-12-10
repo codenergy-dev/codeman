@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-10T03:11:29-03:00
+updated_at: 2026-12-10T11:08:03-03:00
 commit: ef8a9e6
 ---
 
@@ -410,7 +410,7 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The holds** count against the key's limit for every request of the key, chat included; a spent key's job answers `403`, a video whose hold the limit cannot cover `402` ("Errors from `POST /api/v1/videos`").
     - **Signed links** are on `https://openrouter.ai/signed/`, the one origin the e2e build sends to the fake.
     - **Scenarios** set each kind's plan with `world.openrouter.jobs`; a cost of `remaining` spends the key, for step 15's spent key.
-15. **The CPU e2e suite** (decision 11): the `generators` profile, its seed, its pod image and allowlist, and the workflow's matrix. **Written; runs when the maintainer decides** (this commit). Scenarios:
+15. **The CPU e2e suite** (decision 11): the `generators` profile, its seed, its pod image and allowlist, and the workflow's matrix. **Done** (`954387f`, fixed in `b3e0ad8` and `05ebd2c`): the first run on GitHub Actions stopped every scenario at `select`, for a pipeline without a review node; after the fixes, the maintainer had the group run locally on 2026-12-10, where its 8 scenarios passed in 3 to 6 minutes each, about 40 in all. Scenarios:
     - an image stage that generates and edits;
     - a video from an image;
     - speech, with the tiny random VoxCPM2 generated in the build, and music;
@@ -456,7 +456,7 @@ The steps run through to the end without stopping between them, as the maintaine
 
 - The `generators` group runs on linux/amd64 only. It needs about 9 GiB of Docker memory and 20 GB of disk, and downloads about 3.5 GB in its seed: estimates, not measurements.
 - Decision 6's measurements take one `generate` dispatch per `vllm-swap` mode, and video one of its own, since it alone takes about 10 to 15 minutes and 35 GB.
-- Step 15 is done when the maintainer's run of the `generators` group passes; step 13's measurements are recorded here when the maintainer dispatches the checks.
+- Step 13's measurements are recorded here when the maintainer dispatches the checks.
 
 ## Out of scope
 
