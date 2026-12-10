@@ -178,6 +178,14 @@ Codeman's program in front of a self-hosted engine: it holds the runs' tokens an
 
 A run as the gateway serves it: one task's token, limit and request records. On a pod, each task has its own, named by its seat. See [the gateway](inference/self-hosted.md#the-gateway).
 
+### Generator
+
+A model that makes media instead of text: an image, a video, speech, music or a 3D mesh, by its [kind](#kind). A generator [profile](#profile) serves no agent: it gives the agent of its stages a generator tool, which runs the model and writes the result in the agent's work tree. See [generator tools](tasks/generator-tools.md).
+
+### Generator server
+
+Codeman's Python program that runs a pod's generators, one process per family of models, which the pod's [gateway](#gateway) starts and alone reaches. See [the generator server](inference/generator-server.md).
+
 ### GitHub App
 
 The App that a maintainer registers for Codeman, under the owner that runs it. Codeman's jobs act as it, with [App tokens](#app-token), rather than with the workflow's `GITHUB_TOKEN`. Its private key is the `CODEMAN_GITHUB_APP_PRIVATE_KEY` secret. See [installation](installation/setup.md#1-register-the-github-app).
@@ -185,6 +193,10 @@ The App that a maintainer registers for Codeman, under the owner that runs it. C
 ### GPU account
 
 The account that rents Codeman its GPUs: the Runpod account that the [Runpod API key](#runpod-api-key) opens, or the Salad organization and project that the [Salad API key](#salad-api-key) reaches. Pods run there, and the organization's [month](#month) reads Runpod's billing. A [pool of organizations](#pool-of-organizations) shares one. See [accounts](settings/providers.md#accounts).
+
+### Group
+
+Profiles that share one [instance](#instance), with the same `group` setting: one pod for a language model and its generators on `runpod-pod` and `salad-pod`, or one [task key](#task-key) per run for the agent and its tools on `openrouter`. See [groups](settings/profiles.md#groups).
 
 ## H
 
@@ -224,7 +236,7 @@ A second of a [pod](#pod) when it processes requests, from each one's forward to
 
 ### Instance
 
-What serves one batch of a profile: a pod on `runpod-pod` or `salad-pod`, or as many tasks with an open run as the profile's most tasks on OpenRouter and Serverless. `concurrency` caps how many run at once. See [concurrency](settings/profiles.md#concurrency).
+What serves one batch of a profile: a pod on `runpod-pod` or `salad-pod`, or as many tasks with an open run as the profile's most tasks on OpenRouter and Serverless. The profiles of a [group](#group) share one. `concurrency` caps how many run at once. See [concurrency](settings/profiles.md#concurrency).
 
 ## K
 
@@ -239,6 +251,10 @@ A second of a shared pod with no run open or waiting for its start, which goes t
 ### Key jobs
 
 `open-key`, `close-key` and `release-pod`: the jobs that open and end runs' access to their models, and the only ones that hold OpenRouter's management key and the GPU account's key. See [jobs](runs/runs-and-jobs.md#jobs).
+
+### Kind
+
+What a profile's model makes: `text` for a language model, which serves the agent, or `image`, `video`, `speech`, `music` or `3d` for a [generator](#generator). Codeman infers it from the model, or reads the profile's `kind`. Not the kinds of [hosts](#hosts). See [groups](settings/profiles.md#groups).
 
 ### K/V cache
 
@@ -271,6 +287,10 @@ The nodes a trigger starts: its [entry](#entry) node, then the nodes after it in
 ### Maintainer
 
 A user with admin or write permission on the repository; GitHub reports maintain as write. Only maintainers' issues are tasks, and only their comments count. See [commands](tasks/commands.md).
+
+### Media stage
+
+One of the stages Codeman publishes to make media with the generator tools: `image`, `video`, `audio` and `model-3d`. Its run ends before its agent starts when no tool of its kinds serves it. See [media stages](tasks/media-stages.md).
 
 ### Member
 
@@ -341,7 +361,7 @@ The pool's documents of its pods in the backend: each pod's settings, capacity, 
 
 ### Pod settings
 
-The hash of what a pod serves: its model, GPU type, image and `pod-reuse`, its `hosts`, `priority` and `fit-margin` when not the provider's defaults, its engine's settings with their derived values, and what its [bootstrap](#bootstrap) downloads. Tasks share a pod only when their pod settings are the same. See [pods](inference/pods.md).
+The hash of what a pod serves: its model, GPU type, image and `pod-reuse`, its `hosts`, `priority` and `fit-margin` when not the provider's defaults, its engine's settings with their derived values, its [group's](#group) generators and their manifest, and what its [bootstrap](#bootstrap) downloads. Tasks share a pod only when their pod settings are the same. See [pods](inference/pods.md).
 
 ### Pool
 
@@ -500,6 +520,10 @@ A [node](#node) that calls Codeman's `team.yml`: several stages at once, its [me
 ### Template version
 
 The version of the workflow templates a repository copied, which they pass to Codeman's workflows, and those to every Codeman step, as `template-version`. A Codeman commit that expects another version fails at its first job. See [template version](development/guide.md#template-version).
+
+### Tool's pod
+
+A pod that serves a generator outside the agent's [instance](#instance): its [group's](#group) pod, or a pod of generators only. `open-key` opens a run on it beside the agent's, with its own token and limit. See [a tool's pod](inference/pods.md#a-tools-pod).
 
 ### Top level
 

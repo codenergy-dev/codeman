@@ -120,7 +120,7 @@ Only a refresh of an OpenRouter run's cost from its key writes `expired`. Other 
 | `claimedAt`, `claimedBy`, `creatingUntil` | The creation lease |
 | `leases` | Each with `holder` (`owner/name#task`, or `pool` for a [pool keep lease](../inference/pods.md#leases)), `run`, `kind` (`run` or `keep`) and `until` |
 | `seats` | The holders, by [seat](../glossary.md#seat) |
-| `manifest` | A [group's pod](../inference/pods.md#a-groups-pod): `generators`, each with `kind` and `model`, and `swaps`, whether they swap with its model. Absent from a pod without generators. No job reads it back |
+| `manifest` | A pod with [generators](../glossary.md#generator), a [group's](../inference/pods.md#a-groups-pod) or a [tool's](../inference/pods.md#a-tools-pod): `generators`, each with `kind` and `model`, and `swaps`, whether they swap with its model, or among themselves on a pod of generators only. Absent from a pod without generators. No job reads it back |
 | `resolution` | What the pod runs and the release policy's check of it, written with the creation lease; see [below](#resolution). Absent from older pods |
 | `pod`, `createdAt`, `pricePerSecond` | Once the pod exists |
 | `endedAt`, `reason` | Once it ends. For a failed start, `its start failed: ` and the gateway's reason, which the tasks that joined the pod fail with. For a provider without room, `unavailable: ` and why: `select` creates no pod of its `key` for 15 minutes after `endedAt` ([no room](../inference/pods.md#no-room)) |
@@ -139,7 +139,7 @@ The `resolution` of a pod's document records, for audits, what its [bootstrap](.
 | `node` | `url` and `sha256` of Node.js's tarball |
 | `image`, `node` when checked | `name`, `version`, `publishedAt`, `ageDays`, `verdict`; `advisories`, each with `id`, `aliases`, `summary`, `severity`, `severityFrom`, `fixed` and, when an exception accepted it, `acceptedBecause`; `exceptions` used, each with `id` and `reason`; `bypass`, when the security fix bypass admitted a young release; `provenance` |
 | `gateway` | `url` (raw.githubusercontent.com at the action's commit), `sha256`, `commit` |
-| `generators` | A [group's pod](../inference/pods.md#a-groups-pod) only: `manifest` (`url` and `sha256`), the `models` it downloads, their `families`, and how many `releases` the policy checked |
+| `generators` | A pod with generators only: `manifest` (`url` and `sha256`), the `models` it downloads, their `families`, and how many `releases` the policy checked |
 | `reasons` | The policy's reasons, each with `level` (`warning` or `note`) and `text` |
 
 ### Board

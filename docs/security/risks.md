@@ -139,6 +139,16 @@ A manipulated agent can send the key out, and spend it until the run ends and `c
 
 On Serverless, the gateway listens only on the runner's loopback.
 
+### Generator tools
+
+The [generator tools](../tasks/generator-tools.md) run outside the jail, in Codeman's step, and the agent reaches them only through a Unix socket.
+
+- **The agent's own credential.** On the agent's instance, the tools use the task key or run token the agent already holds, so they expose nothing new. A manipulated agent can spend the run's budget through them, as through its own requests, up to the same limit. A video costs far more than a chat request.
+- **A [tool's pod's](../inference/pods.md#a-tools-pod) run token** is new, and never enters the jail: `open-key` passes it encrypted, and the agent job masks it and gives it only to the tools' server ([secrets](secrets.md#a-tools-pods-run-token)).
+- **The origin check.** On OpenRouter, the tools send the task key only over HTTPS to `openrouter.ai` or a subdomain. A polling or download URL elsewhere fails the call, and a redirect elsewhere is followed without the key.
+- **Signed URLs** open OpenRouter's media without a key. The tools download them themselves, and no answer to the agent and no log line carries them.
+- **Files.** A tool writes only where `apply` would keep the change, as the agent, in a jail of its own, without following a link at the path. It reads its source images as the agent too.
+
 ### How to protect (risk 4)
 
 Keep `task-budget` and `monthly-budget` low. [Roadmap](overview.md#roadmap) item 1 would close the channel.
@@ -165,6 +175,8 @@ The agent job logs what the agent does, and run logs are public on public reposi
 
 The repository's code, issues and comments go to the model provider through OpenRouter, or, with self-hosted inference, to a container on Runpod or Salad.
 
+The [generator tools'](../tasks/generator-tools.md) prompts and source images go to their generator. On OpenRouter, the media it makes stays in OpenRouter's storage for up to 24 hours, and video is not eligible for zero data retention ([OpenRouter's generators](../inference/openrouter.md#their-output)).
+
 ### Self-hosted inference
 
 - Codeman creates pods only on the [kinds of host](../settings/providers.md#hosts) that `hosts` allows: by default `secure`, Runpod's certified data centers. A Serverless endpoint runs where the maintainer who created it chose.
@@ -180,6 +192,7 @@ The repository's code, issues and comments go to the model provider through Open
 
 - Keep secrets out of the repository, as you would anyway.
 - On private repositories, choose a model and provider whose data policy you accept. OpenRouter's privacy settings can restrict providers.
+- Name an OpenRouter generator only after reading its terms: its output is subject to OpenRouter's and the model provider's.
 - With Serverless, choose Secure Cloud data centers.
 - Leave `hosts` at its default, `[secure]`, on private repositories, unless their code may go to third parties' machines.
 
@@ -196,6 +209,7 @@ The workflow runs Codeman, third-party actions and the OpenCode [harness](../glo
 - OpenCode is pinned to a version, and checked against its npm integrity hash.
 - Each engine's official image is pinned by digest, and Node.js for pods by SHA-256.
 - `open-key` checks the engine's and Node.js's releases on every run on a pod, and a block stops the run ([release policy](release-policy.md)).
+- A pod's [generators](../glossary.md#generator) are pinned by SHA-256 in Codeman's manifest and locks: Python, every wheel, the weights and TripoSR's code. `open-key` checks the wheels' whole tree with the release policy ([a group's generators](release-policy.md#a-groups-generators)).
 
 See [dependencies](../development/dependencies.md).
 
@@ -209,11 +223,26 @@ A pod starts from its engine's official image, then downloads what Codeman adds 
 | The pod's bootstrap | `nodejs.org` | Node.js's linux-x64 tarball | Its SHA-256, pinned in the catalog |
 | The pod's bootstrap | `raw.githubusercontent.com` | `dist/gateway.js` at the action's commit | Its SHA-256, computed by `open-key` from its own copy |
 | `open-key` | `api.osv.dev` | The releases' advisories | It sends only package names, versions and advisory IDs, with no key |
+| `open-key`, for a pod with generators | `pypi.org`, `download.pytorch.org` | Each wheel's upload time and SHA-256 | It sends only package names and versions, with no key |
+| The pod's gateway, for its generators | `raw.githubusercontent.com` | Codeman's generators manifest and locks, at the action's commit, and TripoSR's code | The manifest's SHA-256, in the pod's environment; every other file's, in the manifest or a lock |
+| The pod's gateway, for its generators | `github.com` | Python, from python-build-standalone | Its SHA-256, in the manifest |
+| The pod's gateway, for its generators | `files.pythonhosted.org`, `download-r2.pytorch.org` | The families' wheels | Their SHA-256, in the locks |
+| The pod's gateway, for its generators | `huggingface.co`, and the storage it redirects to | The weights, and BiRefNet's code | Their SHA-256, in the manifest |
 
 - **Nothing runs unchecked.** A failed download or a SHA-256 that differs exits before anything downloaded runs. The SHA-256, not TLS, is what makes each file trusted.
 - **What the images hold.** An engine's image is its publisher's: Codeman scans it when pinning, and accepts some findings with their reasons ([audit log](../development/dependencies.md#audit-log)). A later finding in its packages shows only at the next scan.
 - **An outage can stop runs.** Without OSV.dev, and with no passing check of the last 24 hours, runs on pods stop, at no cost ([release policy](release-policy.md#when-osvdev-does-not-answer)).
 - **A `pod-image` is yours.** The release policy does not check an image that input names ([an image of your own](../settings/pod-engines.md#an-image-of-your-own)).
+
+### What runs the generators
+
+A pod's [generator server](../inference/generator-server.md#security) runs code from the downloads above, so:
+
+- **Offline.** It makes no network request: models load from the pod's disk, with safetensors, or with `weights_only=True` for the pickles of TripoSR and VoxCPM2.
+- **No remote code.** TripoSR's package and BiRefNet's `birefnet.py` are imported as Codeman's own modules, after a check of their SHA-256 against the manifest, never with `trust_remote_code`.
+- **FFmpeg apart.** The H.264, Opus and MP3 encoder, imageio-ffmpeg's GPL program, runs as a separate process fed through a pipe, with no environment but `PATH`. The server never loads it.
+- **Reached by the gateway alone.** The server has no authentication of its own. It listens on a Unix socket only its user can open, and the gateway authorizes each job with the run's token.
+- **A bare environment.** Python, pip and the servers get `PATH`, `HOME`, the libraries' path and NVIDIA's variables, never the pod's own, such as Runpod's key.
 
 ### The commit check
 

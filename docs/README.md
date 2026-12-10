@@ -39,8 +39,8 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | Page | Read it to … |
 | --- | --- |
 | [Settings](settings/reference.md) | Find every setting, its layers, and the file's format |
-| [Providers](settings/providers.md) | Choose a provider, with its settings, secrets and cost |
-| [Profiles](settings/profiles.md) | Give some agent runs another provider, model or settings |
+| [Providers](settings/providers.md) | Choose a provider, with its settings, secrets, cost and generators |
+| [Profiles](settings/profiles.md) | Give some agent runs another provider, model or settings, and their agents generator tools, with groups |
 | [Provider settings across layers](settings/provider-settings-across-layers.md) | Know what a change of provider keeps |
 | [Pod engines](settings/pod-engines.md) | Choose Ollama or vLLM, and tune what both share |
 | [Ollama settings](settings/ollama.md) | Tune a pod's Ollama server, and its GPU fit |
@@ -78,7 +78,7 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [Batches across repositories](runs/batches.md) | See how several repositories' tasks share one pod |
 | [The agent](runs/agent.md) | Know the agent's sandbox, rules and output |
 | [What the agent may change](runs/changes.md) | Know which changes Codeman commits, and how workflows land |
-| [OpenRouter](inference/openrouter.md) | See how each agent run gets its own capped key |
+| [OpenRouter](inference/openrouter.md) | See how each agent run gets its own capped key, and what OpenRouter's generators cost and keep |
 | [Self-hosted inference](inference/self-hosted.md) | Compare pods and Serverless, and meet the gateway |
 | [Pods](inference/pods.md) | See how pods are shared, held and ended |
 | [The generator server](inference/generator-server.md) | Know how a pod serves its generators: the server's families, routes, jobs and limits |

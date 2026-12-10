@@ -33,7 +33,7 @@ A profile's [conditions](../glossary.md#profile-condition) sit at its first leve
 
 | Condition | Holds when | Without it |
 | --- | --- | --- |
-| `stages` | The run's [stage](../tasks/stages.md) is one of the list: `plan` (planning), `route` (routing), `web`, `design`, `code`, `test`, `review`, or a [stage of the repository's own](../tasks/stage-instructions.md#new-stages). Each is a [node](../tasks/pipeline.md#nodes) of the pipeline, named by its stage, so a profile serves a node by its stage's name | Every stage |
+| `stages` | The run's [stage](../tasks/stages.md) is one of the list: `plan` (planning), `route` (routing), `web`, `design`, `code`, `test`, `review`, one Codeman publishes besides them, such as `preview` or the [media stages](../tasks/media-stages.md), or a [stage of the repository's own](../tasks/stage-instructions.md#new-stages). Each is a [node](../tasks/pipeline.md#nodes) of the pipeline, named by its stage, so a profile serves a node by its stage's name | Every stage |
 | `tasks` | The batch's count is exactly this, from 1 to 10 | Any count |
 | `min-tasks` | The batch's count is at least this, from 1 to 10 | No lower bound |
 | `max-tasks` | The batch's count is at most this, from 1 to 10 | No upper bound |
@@ -221,15 +221,14 @@ On a pod, these counts also set the engine's [parallel requests](../glossary.md#
 
 ## Groups
 
-> [!NOTE]
-> Generators are being built by the [plan to generate images, video, audio and 3D](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md). The settings below are read and checked, and runs infer kinds, but no run serves a generator yet.
-
-A profile's role comes from its model's kind:
+A profile's role comes from its model's [kind](../glossary.md#kind):
 
 | Kind | The profile serves |
 | --- | --- |
 | `text`, a language model | The agent of the stages its conditions hold for, as above |
-| `image`, `video`, `speech`, `music`, `3d`, a generator | The agent's tool of that kind, in the same stages |
+| `image`, `video`, `speech`, `music`, `3d`, a [generator](../glossary.md#generator) | The agent's [tool](../tasks/generator-tools.md) of that kind, in the same stages |
+
+Which generators each provider serves, and their models, are in [providers](providers.md#at-a-glance).
 
 - **A generator never serves the agent.** Its counts do not change how many tasks a run takes.
 - **One tool per kind:** the first generator profile of that kind, in the list's order, whose conditions hold for the run.
@@ -254,21 +253,35 @@ A profile's role comes from its model's kind:
 
 - **A group's profiles share its first profile's provider**, and on a pod its `gpu`, `hosts`, `priority`, `pod-reuse` and `fit-margin`: a profile of the group takes them when it does not set them, and another value stops the run with an error.
 - **Model, engine and conditions** may differ within a group, but a pod has one language model, its primary engine's: a group's profiles that serve the agent on a pod name the same `model` and `engine`.
-- **A generator on a pod outside any group** gets a [pod of its own](../inference/pods.md#a-tools-pod), which `open-key` opens beside the agent's instance, wherever the agent runs.
+- **A generator on a pod outside the agent's group** gets a [tool's pod](../inference/pods.md#a-tools-pod), its group's or its own, which `open-key` opens beside the agent's instance, wherever the agent runs.
 
 ```yaml
 profiles:
-  - name: director          # the agent, on the group's pod
-    stages: [image, preview]
+  - name: director          # the agent of two media stages and the preview, on the group's pod
+    stages: [image, audio, preview]
     provider: runpod-pod
     gpu: NVIDIA RTX 4090
     model: qwen3-coder:30b
     group: studio
-  - name: painter           # its image tool, on the same pod
+  - name: painter           # their image tool, on the same pod: it takes the group's provider and gpu
     stages: [image, preview]
     model: black-forest-labs/FLUX.2-klein-4B
     group: studio
+  - name: narrator          # the audio stage's speech tool, on the same pod
+    stages: [audio]
+    model: openbmb/VoxCPM2
+    group: studio
+  - name: writer            # on OpenRouter, the design stage's agent
+    stages: [design]
+    model: deepseek/deepseek-v4.1-flash
+    group: atelier
+  - name: illustrator       # its image tool, under the writer's task key
+    stages: [design]
+    model: bytedance-seed/seedream-4.5
+    group: atelier
 ```
+
+Here one pod serves `qwen3-coder:30b`, FLUX.2 klein and VoxCPM2, and a design run's task key pays for the writer's tokens and the illustrator's images. A media stage that no tool of its kind serves ends its run before the agent starts ([media stages](../tasks/media-stages.md#when-its-agent-does-not-run)).
 
 ## Concurrency
 
@@ -296,6 +309,7 @@ profiles:
 - **What counts together:** the instances of the same profile with the same resolved settings, its batch key ([batches](../runs/batches.md#terms)). A task's `/codeman set model` or `gpu` makes other settings, with their own count.
 - **What counts as busy:** a pod being created, serving, or abandoned, which still bills; a task with a run whose [budget reservation](../budget/budget.md#reservations) is open and not expired. A task counts once: a [team's](../tasks/teams.md#seats-keys-and-time) agents share its seat.
 - **A kept pod** has all its seats free, so the next batch takes it ([keeping](../inference/pods.md#keeping)).
+- **A [tool's pod](../inference/pods.md#a-tools-pod)** counts against its generator profile's `concurrency`. But `select` admits a task by its agent's seats only, so a tool's pod at its cap is a known limitation: `open-key` refuses that pod's run, the agent goes without the tool, and a [media stage](../tasks/media-stages.md#when-its-agent-does-not-run) that needs it fails.
 - **Lowering it** terminates nothing: it takes effect as pods end and runs close.
 
 > [!NOTE]
@@ -384,4 +398,5 @@ With other settings:
 - Counts as batches: the [plan for GPU batches across repositories](../plans/2026-10-13-gpu-batches-across-repositories.md).
 - Concurrency: the [plan for limiting concurrent instances of a profile](../plans/2026-10-29-limit-concurrent-instances-of-a-profile.md).
 - The stages at once: the [plan for profiles by team size](../plans/2026-12-07-profiles-by-team-size.md).
+- Groups, kinds and generators: the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), decisions 3, 4, 12 and step 10b.
 - The list's order and the fallback: the [plan for falling back to the next profile](../plans/2026-10-29-fall-back-to-the-next-profile.md).

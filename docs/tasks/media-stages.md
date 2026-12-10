@@ -18,7 +18,7 @@ Codeman publishes four media [stages](stages.md): `image`, `video`, `audio` and 
 
 ## Add one to the pipeline
 
-1. Add a generator profile of the stage's kind whose `stages` names the stage, in the [group](../settings/profiles.md#groups) of the profile that serves the stage's agent.
+1. Add a generator profile of the stage's kind whose `stages` names the stage, in the [group](../settings/profiles.md#groups) of the profile that serves the stage's agent. On OpenRouter it must be; on a pod, outside that group, it gets a [pod of its own](../inference/pods.md#a-tools-pod). The [profiles' example](../settings/profiles.md#groups) has one.
 2. Add the node to `.github/workflows/codeman-task.yml`, before review, so review sees the files:
 
    ```yaml
@@ -44,7 +44,7 @@ A media stage's agent has no other way to make its files. Its run ends before th
 | Cause | Error |
 | --- | --- |
 | No generator profile of the stage's kinds serves the stage | `` The image stage makes its files with a generator's tool, and no generator profile of kind `image` serves it: … `` |
-| Its profile is on a [pod of its own](../inference/pods.md#a-tools-pod), which could not open: `open-key` fails, after ending the runs it opened | `` The stage makes its files with a tool of kind `image`, whose pod could not open: see the warnings above. The agent does not run. `` |
+| Its profile is on a [pod of its own](../inference/pods.md#a-tools-pod), which could not open, such as at its profile's [concurrency](../settings/profiles.md#concurrency), which `select` does not check: `open-key` fails, after ending the runs it opened | `` The stage makes its files with a tool of kind `image`, whose pod could not open: see the warnings above. The agent does not run. `` |
 | The agent job got no run on that pod, such as from an older workflow file | `` … runs on a pod of its own, which open-key did not open for this run: see its log. The agent did not run. `` |
 | The tools' server could not start, or no backend offers the tool, such as an OpenRouter model whose outputs are on no allowed format | `` … no tool of kind `image` could start: see the warnings above. The agent did not run. `` |
 

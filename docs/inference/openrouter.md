@@ -17,6 +17,37 @@ With `provider: openrouter`, the default, each [agent run](../glossary.md#agent-
 
 The agent reads images when OpenCode's model catalog says the model does: Codeman registers OpenRouter's models without capabilities of its own, so the catalog's apply ([provider.ts](../web/opencode/opencode-packages-opencode-src-provider-provider-ts-at-545f51d.md#a-model-from-the-configuration)).
 
+## Generators
+
+A [generator](../glossary.md#generator) profile on `openrouter` gives the agent of its stage a [generator tool](../tasks/generator-tools.md) that calls OpenRouter's generation APIs ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), decisions 8, 12 to 14).
+
+| [Kind](../glossary.md#kind) | Tools | OpenRouter's API |
+| --- | --- | --- |
+| `image` | `generate_image`, `edit_image` | Image jobs ([image generation](../web/openrouter/image-generation.md)) |
+| `video` | `generate_video` | The Videos API ([video generation](../web/openrouter/video-generation.md)) |
+| `speech` | `generate_speech` | Speech jobs ([text-to-speech](../web/openrouter/text-to-speech.md)) |
+
+- **No music and no 3D:** OpenRouter has no API for either. A model that makes audio only through chat completions is refused as a generator; music and 3D run on [pods](pods.md#a-groups-pod).
+- **One group:** a generator on `openrouter` must share a [group](../settings/profiles.md#groups) with the profiles that serve its stage's agent, and serves only their runs.
+- **The kind** comes from the model's public record: the API paths it is served by ([groups](../settings/profiles.md#groups)).
+
+### Their cost
+
+The tools use the run's task key, the agent's own. So every generation counts against the key's limit, with the agent's tokens, and the run's cost stays exact: what the key used.
+
+- A running video holds its estimated cost against the key's limit until it ends ([video generation](../web/openrouter/video-generation.md#lifecycle)).
+- A spent key ends a call with "the run's budget is spent"; no call is submitted twice, since a job that may have started may bill.
+- One generation can cost much more than the agent's tokens: a video is priced by the second. Keep `task-budget` at what a task may spend on its media.
+
+### Their output
+
+> [!WARNING]
+> What OpenRouter's generators make is subject to OpenRouter's terms and to the model provider's. Codeman's rule that pods run only models licensed MIT or Apache-2.0 does not cover them: read a model's terms before you name it.
+
+- **Storage:** OpenRouter keeps the generated media in its storage for up to 24 hours, readable through signed URLs ([image job](../web/openrouter/create-an-image-generation-job.md), [speech job](../web/openrouter/create-a-speech-generation-job.md)). The tools download it at once, and never give the agent or a log those URLs.
+- **Zero data retention:** video is not eligible for it ([video generation](../web/openrouter/video-generation.md#lifecycle)). Image and speech jobs never route to such endpoints, and OpenRouter refuses them when the request or account requires it.
+- **The prompts and source images** go to OpenRouter and the model's provider, as the agent's requests do ([risk 6](../security/risks.md#6-the-agents-output-and-the-repositorys-code-leave-the-repository)).
+
 ## How it works
 
 ### Closing a run

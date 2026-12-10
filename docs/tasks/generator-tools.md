@@ -41,6 +41,8 @@ The tools are a local MCP server of Codeman's, outside every jail, as [a team's 
 > [!IMPORTANT]
 > The credential stays in the tools' server, outside the jail. The jail gets only the bridge and a socket.
 
+On a pod, the generators are ready some minutes after the pod's model ([the third stage](../inference/pods.md#the-third-stage)). Until then, a call answers that the pod is still preparing them, and the agent does other work and tries again.
+
 On OpenRouter ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), decisions 8, 13 and 14):
 
 - **The key goes only to OpenRouter's origin:** HTTPS on `openrouter.ai` or a subdomain, such as a job's regional host. A polling or download URL elsewhere fails the call, without the key; a redirect elsewhere is followed without it.
@@ -50,4 +52,4 @@ On OpenRouter ([plan for generators](../plans/2026-12-08-generate-images-video-a
 - **Formats:** WebP, MP3 or the path's choice where the model takes it, else what it returns among PNG, JPEG, WebP, MP4, MP3 and WAV. A model that returns none of them, such as SVG or raw PCM only, serves no tool.
 - **No music or 3D:** OpenRouter has no API for them ([decision 13](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)).
 
-A stage goes on without a tool that could not start, or whose pod could not open, with a warning in its log. A [media stage](media-stages.md#when-its-agent-does-not-run) does not: without a tool of its kind, its run ends before the agent starts.
+A stage goes on without a tool that could not start, or whose pod could not open, with a warning in its log. A tool's pod at its profile's [concurrency](../settings/profiles.md#concurrency) does not open: `select` admits a task by its agent's seats only, a known limitation. A [media stage](media-stages.md#when-its-agent-does-not-run) does not: without a tool of its kind, its run ends before the agent starts.

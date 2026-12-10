@@ -107,6 +107,8 @@ No setting is required. A provider may require some of its own settings ([provid
 | `hosts` | List of kinds | `[secure]` | `secure`, `community`, each once, by preference | The [kinds of host](providers.md#hosts) a pod may run on, on `runpod-pod` and `salad-pod`. Only the settings files set it |
 | `priority` | Choice | The provider's highest | The provider's: `on-demand` on Runpod; `high`, `medium`, `low`, `batch` on Salad | A pod's [priority](providers.md#priority), on `runpod-pod` and `salad-pod` |
 | `fit-margin` | Whole number, percent | `10` | `0`, or 1 to 50 | How far below a context from the cache of fits that the GPU's memory bounded a pod starts, on `runpod-pod` and `salad-pod`. `0` turns it off. See [the margin](pod-engines.md#the-margin) |
+| `group` | Name | None | 1 to 64 letters, digits, `.`, `_` or `-`; in a profile only | The [group](profiles.md#groups) whose profiles share one [instance](../glossary.md#instance): one pod on `runpod-pod` and `salad-pod`, one task key per run on `openrouter`. [Profiles](profiles.md#groups) has an example |
+| `kind` | Choice | Inferred from the model | `text`, `image`, `video`, `speech`, `music`, `3d`; in a profile only | The model's [kind](../glossary.md#kind): `text` serves the agent, any other the agent's [tool](../tasks/generator-tools.md) of that kind. Needed only when Codeman cannot infer it ([groups](profiles.md#groups)) |
 | `profiles` | List of profiles | None | See [profiles](profiles.md) | A provider, a model and that provider's settings for some agent runs, with conditions: the [stages](../glossary.md#stage) and the [batch's](../glossary.md#batch) [count](../glossary.md#count) of tasks. The counts also decide how many tasks a workflow run takes, one without them |
 | `pool` | List of logins | None: the organization alone | 1 to 10 logins, each once in any case, this organization included | The organizations whose repositories batch tasks on shared pods, such as `[organization-a, organization-b]`. Only the organization's settings set it. See [pools](../runs/batches.md#pools) |
 | `warm-pods` | Choice | `first` | `first`, `in-order` | `first`: a later profile's live pod with a free seat serves a task before a new pod of an earlier profile. `in-order`: the profiles' order holds. Only the organization's settings set it. See [fallback](profiles.md#warm-pods-first) |
@@ -125,7 +127,7 @@ No setting is required. A provider may require some of its own settings ([provid
 | --- | --- | --- | --- | --- |
 | `max-runs` | Whole number | `3` | 1 or more | The runs in a row of one node that do not finish it, before the task is blocked, below |
 | `max-files` | Whole number | `300` | 1 or more | Files one agent run may change |
-| `max-file-bytes` | Whole number, bytes | `1048576` (1 MiB) | 1 or more | Size limit of each changed file, unless the stage's [contract](../tasks/stage-instructions.md#the-contract) sets its own |
+| `max-file-bytes` | Whole number, bytes | `1048576` (1 MiB) | 1 or more | Size limit of each changed file, unless the stage's [contract](../tasks/stage-instructions.md#the-contract) sets its own, up to 64 MiB, as the [media stages](../tasks/media-stages.md#the-stages) do |
 
 `max-runs` bounds each [node's](../glossary.md#node) count of [runs in a row](../tasks/stages.md#runs-in-a-row), and blocks the task when one reaches it: by default, at the 3rd.
 
@@ -199,6 +201,7 @@ These limits are what the agent is told: the characters as targets, the decision
 | `organization-monthly-budget`, `pool`, `warm-pods` | Yes | Error | Error | No | No |
 | `language` | Yes | Yes | Error | No | Yes |
 | `agent-minutes`, `wrap-up-minutes`, `budget-reserve`, `concurrency` | Yes | Yes | Yes | No | No |
+| `group`, `kind` | In a profile only | In a profile only | Yes | No | No |
 | `max-files`, `max-file-bytes`, the attachment limits, the agent output limits | Yes | Yes | Error | No | No |
 
 - **Error:** setting it there stops the run with an error.

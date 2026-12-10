@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-10T02:57:29-03:00
+updated_at: 2026-12-10T03:07:57-03:00
 commit: ef8a9e6
 ---
 
@@ -430,7 +430,7 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The OpenRouter scenarios** use a stage of the repository's own whose changes take images, video and speech, so one run's key serves the three tools.
     - **The host** must be linux/amd64: the generators' Python and wheels are x86-64 Linux's. Run it with `npm run test:e2e -- --profile=generators`, or on GitHub with `gh workflow run e2e.yml --ref features/multi-service-supervisor -f selectors=generators`; with no selectors, `generators` is one of the matrix's groups.
     - **The gateway's start for generators only** (`CODEMAN_ENGINE=none`) moved to `src/gateway/pod.ts`, with its unit tests.
-16. **Security:** [secrets](../security/secrets.md) and [risks](../security/risks.md) say that the tool holds the task key outside the jail, sends it only to OpenRouter's origin, and keeps signed URLs from the agent. Done when the docs tests pass.
+16. **Security:** [secrets](../security/secrets.md) and [risks](../security/risks.md) say that the tool holds the task key outside the jail, sends it only to OpenRouter's origin, and keeps signed URLs from the agent. Done when the docs tests pass. **Done** (this commit): [risk 4's generator tools](../security/risks.md#generator-tools), [what runs the generators](../security/risks.md#what-runs-the-generators) and the generators' hosts under risk 7, OpenRouter's storage under risk 6, and the tools in the [overview's](../security/overview.md#trust-boundaries) boundaries.
 17. **The docs:**
     - [profiles](../settings/profiles.md), [providers](../settings/providers.md), [pod engines](../settings/pod-engines.md) and [reference](../settings/reference.md);
     - [pods](../inference/pods.md), [self-hosted](../inference/self-hosted.md) and [OpenRouter](../inference/openrouter.md): its generators, their cost on the task key, and that their output is subject to OpenRouter's and the model provider's terms, and kept in OpenRouter's storage up to 24 hours;
@@ -439,7 +439,10 @@ The steps run through to the end without stopping between them, as the maintaine
     - [changes](../runs/changes.md), the [release policy](../security/release-policy.md), the [security overview](../security/overview.md), the [data layout](../backend/data-layout.md), the [glossary](../glossary.md) (group, kind, generator) and [upgrading](../installation/upgrading.md);
     - the e2e pages, and [docs/README.md](../README.md).
 
-    Done when the docs tests pass.
+    Done when the docs tests pass. **Done** (this commit).
+    - **The media stages** keep one shared page, [media stages](../tasks/media-stages.md): the four share their rules, links and failures, so a page per stage would repeat them; each stage's own text is its `stages/<stage>.md`.
+    - **Per provider:** [providers](../settings/providers.md#generators-on-pods) lists the pods' models, licences, patches, disk and start; [OpenRouter](../inference/openrouter.md#generators) its kinds, cost, terms and retention. The glossary gained group, kind, generator, generator server, tool's pod and media stage; [upgrading](../installation/upgrading.md#generators-and-media-stages) an entry.
+    - **Known limitations written down:** a tool's pod at its profile's `concurrency` refuses its tool, since `select` admits a task on the agent's seats only ([concurrency](../settings/profiles.md#concurrency)); an Ollama group's pod asks for no CUDA version, so on a host older than CUDA 13.0 its generators fail; a pod of generators only must have them ready within the 25 minutes a pod has to start, which a video's 34 GB may not leave on a slow host.
 18. **Checks and handover:** `npm run check` passes and `dist/` is current. This plan lists the E2E workflow's parameters for the suite and the live checks. Done when both are written here.
 
 ## Out of scope

@@ -19,6 +19,8 @@ A [pod](../glossary.md#pod) serves its model with an [engine](../glossary.md#eng
 
 Choose vLLM when several tasks share a pod and the model belongs to a family that Ollama serves one request at a time ([Ollama's parallel requests](ollama.md#parallel-requests)). Choose Ollama for faster starts and any host. [Self-hosted inference](../inference/self-hosted.md#choosing) compares pods with OpenRouter and Serverless.
 
+A [group's pod](../inference/pods.md#a-groups-pod) also serves [generators](../glossary.md#generator) beside the engine's model, with Codeman's [generator server](../inference/generator-server.md), not the engine. Its disk grows by their files and 16 GB per family, and they are ready some minutes after the model ([generators on pods](providers.md#generators-on-pods)).
+
 ## The block
 
 The engine's block, `ollama:` or `vllm:`, tunes the engine. Each key becomes one of the engine's environment variables or arguments.

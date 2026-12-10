@@ -74,7 +74,7 @@ The `pod-image` input chooses an Ollama image, which the policy does not check: 
 
 ### A group's generators
 
-A [group's pod](../inference/pods.md#a-groups-pod) also runs generators, installed by package: the check covers their whole tree, in the same verdict as the engine and Node.js.
+A [group's pod](../inference/pods.md#a-groups-pod), or a [tool's pod](../inference/pods.md#a-tools-pod), also runs generators, installed by package: the check covers their whole tree, in the same verdict as the engine and Node.js. It reads two indexes besides OSV.dev, each without a key and with only package names and versions: PyPI's JSON API (`pypi.org`) and PyTorch's index (`download.pytorch.org`).
 
 | Release | Its date | Its advisories |
 | --- | --- | --- |

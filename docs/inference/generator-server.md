@@ -113,7 +113,7 @@ Decision 9's formats:
 - It listens only on a Unix socket, created readable by its user only, or on the loopback address. A pod's port maps to the gateway alone.
 - No request names a file: inputs come in the body, outputs are named after the job's random ID, and the server checks that an adapter wrote only that file.
 - Requests are capped before they are read (24 MiB), and input images before they are decoded.
-- Code it imports from the downloads is checked against the manifest's SHA-256 when it starts with `--manifest`.
+- Code it imports from the downloads is checked against the manifest's SHA-256 when it starts with `--manifest`, and imported as a module of its own: BiRefNet's `birefnet.py` never through `trust_remote_code`.
 - Its own code travels inside the gateway's bundle, which the [bootstrap](pods.md#starting) checks by SHA-256: a pod runs the server of the gateway's commit, with no other download.
 
 ## Tests

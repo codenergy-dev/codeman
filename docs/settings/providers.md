@@ -4,12 +4,14 @@
 
 ## At a glance
 
-| Provider | Serves the model with | Settings besides `model` | Model ID | Account |
-| --- | --- | --- | --- | --- |
-| `openrouter` (the default) | OpenRouter | None | OpenRouter's | `openrouter` |
-| `runpod-pod` | A [pod](../glossary.md#pod) Codeman creates on Runpod, running Ollama or vLLM | `gpu` (required), `pod-reuse`, `hosts`, `priority`, `fit-margin`, `engine`, `ollama`, `vllm` | Ollama's, or a Hugging Face ID with vLLM | `runpod` |
-| `runpod-serverless` | A Serverless endpoint a maintainer created, running Runpod's vLLM worker | `endpoint` (required), `engine` | A Hugging Face ID | `runpod` |
-| `salad-pod` | A pod Codeman creates on Salad, a one-replica container group, running Ollama or vLLM | `gpu` (required), `pod-reuse`, `hosts`, `priority`, `fit-margin`, `engine`, `ollama`, `vllm` | Ollama's, or a Hugging Face ID with vLLM | `salad` |
+| Provider | Serves the model with | Settings besides `model` | Model ID | Account | [Generators](../glossary.md#generator) |
+| --- | --- | --- | --- | --- | --- |
+| `openrouter` (the default) | OpenRouter | None | OpenRouter's | `openrouter` | `image`, `video`, `speech` |
+| `runpod-pod` | A [pod](../glossary.md#pod) Codeman creates on Runpod, running Ollama or vLLM | `gpu` (required), `pod-reuse`, `hosts`, `priority`, `fit-margin`, `engine`, `ollama`, `vllm` | Ollama's, or a Hugging Face ID with vLLM | `runpod` | `image`, `video`, `speech`, `music`, `3d` |
+| `runpod-serverless` | A Serverless endpoint a maintainer created, running Runpod's vLLM worker | `endpoint` (required), `engine` | A Hugging Face ID | `runpod` | None |
+| `salad-pod` | A pod Codeman creates on Salad, a one-replica container group, running Ollama or vLLM | `gpu` (required), `pod-reuse`, `hosts`, `priority`, `fit-margin`, `engine`, `ollama`, `vllm` | Ollama's, or a Hugging Face ID with vLLM | `salad` | As `runpod-pod` |
+
+A profile serves the agent or, with a generator's model, the agent's tool of that [kind](../glossary.md#kind) ([groups](profiles.md#groups)).
 
 ## How settings are checked
 
@@ -35,6 +37,7 @@ The default. It accepts no setting beside `model`.
 - **Model ID:** OpenRouter's, such as `deepseek/deepseek-v4.1-flash`.
 - **Secrets:** `CODEMAN_OPENROUTER_MANAGEMENT_KEY`, in the [key jobs](../glossary.md#key-jobs).
 - **Cost:** what the run's key used, exact, from OpenRouter.
+- **Generators:** image, video and speech models of OpenRouter's, in the agent's [group](profiles.md#groups), on the run's own key. Their output is subject to OpenRouter's and the model provider's terms, and stays in OpenRouter's storage for up to 24 hours ([OpenRouter's generators](../inference/openrouter.md#generators)).
 
 ## `runpod-pod`
 
@@ -63,6 +66,26 @@ The model ID depends on the engine:
 - **Secrets:** `CODEMAN_RUNPOD_API_KEY`, in the key jobs.
 - **Cost:** the pod's time at its price, split among the runs on it ([spend](../budget/spend.md#self-hosted-runs)).
 - **Pod image:** the official image of the `engine`, pinned by digest ([pod images](pod-engines.md#pod-images)). `open-key` checks its release first, and a block stops the run ([release policy](../security/release-policy.md)). A run with Ollama settings on an older image that cannot apply them stops before any pod is created ([Ollama settings](ollama.md#pod-images)).
+- **Generators:** the models Codeman locks for pods, below, on the agent's [group's pod](../inference/pods.md#a-groups-pod) or a [pod of their own](../inference/pods.md#a-tools-pod).
+
+### Generators on pods
+
+A generator profile on a pod names one of the models Codeman locks in [`generators/manifest.json`](../../generators/manifest.json); any other model stops the run before any pod. Each was chosen as recent, of high quality, and licensed MIT or Apache-2.0, weights and code ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#the-models-found-for-pods), decision 1).
+
+| Kind | `model` | Licence | Download |
+| --- | --- | --- | --- |
+| `image`, generating and editing | `black-forest-labs/FLUX.2-klein-4B` | Apache-2.0 | 16.0 GB |
+| `video`, from text or a first frame | `Wan-AI/Wan2.2-TI2V-5B-Diffusers` | Apache-2.0 | 34.2 GB |
+| `speech`, 30 languages, a voice described in words | `openbmb/VoxCPM2` | Apache-2.0 | 5.0 GB |
+| `music`, with lyrics | `ACE-Music/acestep-v15-xl-turbo-diffusers` | MIT | 11.1 GB |
+| `3d`, a mesh with vertex colours from one image | `stabilityai/TripoSR`, with `ZhengPeng7/BiRefNet` to remove backgrounds | MIT, both | 2.1 GB |
+
+- **Patches:** Codeman runs TripoSR's code as downloaded, with [its patches](../development/dependencies.md#triposrs-patches) applied at run time: `scikit-image`'s marching cubes instead of `torchmcubes`, BiRefNet instead of `rembg`, no texture baking, GLB written with `trimesh`, and Codeman's own list of requirements.
+- **Disk:** the pod's disk grows by its generators' files and 16 GB per family for its wheels: `diffusers` for image, video, speech and music, `triposr` for 3D ([the generator server](../inference/generator-server.md#families)).
+- **Start:** the pod serves its model while its gateway downloads and installs the generators, by SHA-256 ([the third stage](../inference/pods.md#the-third-stage)). Until they are ready, a tool answers that the pod is still preparing them. Codeman's estimate, not yet measured, is 10 to 20 minutes for every kind on one pod; a pod downloads only the generators its group serves.
+- **A pod of generators only** has no model to serve meanwhile: it must have its generators ready within the [25 minutes](../inference/pods.md#self-termination) a pod has to start.
+- **CUDA:** the generators need a driver with CUDA 13.0 or newer. A vLLM pod asks for one; an Ollama pod does not, so on an older host its generators fail and it serves its model alone.
+- **GPU memory:** a group's services swap, the model unloading while a generator runs, until each generator's peak is measured ([a group's pod](../inference/pods.md#a-groups-pod)).
 
 ## `runpod-serverless`
 
@@ -76,6 +99,7 @@ The workers of a Serverless endpoint a maintainer created, running Runpod's vLLM
 - **Model ID:** what the worker serves, its Hugging Face ID, such as `Qwen/Qwen3-Coder-30B-A3B-Instruct`.
 - **Secrets:** `CODEMAN_RUNPOD_API_KEY`, in the key jobs; `CODEMAN_RUNPOD_SERVERLESS_KEY`, the endpoint's key, in the agent job.
 - **Cost:** an estimate of the time Runpod bills the endpoint's worker for the run, split with the runs that used it at the same times ([Serverless](../inference/serverless.md)).
+- **Generators:** none. A group on `runpod-serverless` has one model ([groups](profiles.md#groups)).
 
 ## `salad-pod`
 
@@ -98,6 +122,7 @@ The model ID depends on the engine, as on `runpod-pod`.
 - **Variables:** `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT`, in the key jobs: where Codeman creates its container groups.
 - **Cost:** an estimate: the pod's time at the listed price of its GPU class and priority, from when Salad began billing it, after its allocation and image download, or from its creation when Codeman cannot tell ([spend](../budget/spend.md#the-months)). It is split among the runs on the pod as on Runpod, and never reconciled, since Salad has no billing API ([spend](../budget/spend.md#self-hosted-runs)).
 - **Pod image:** as on `runpod-pod`. A run on an older image whose gateway cannot serve on Salad stops before any group is created ([Salad's pod images](../installation/salad.md#pod-images)).
+- **Generators:** as on `runpod-pod` ([generators on pods](#generators-on-pods)). Salad cannot pick hosts by CUDA version, so a host's driver decides whether the generators run.
 
 ## Hosts
 
