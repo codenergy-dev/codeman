@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-10T15:19:29-03:00
+updated_at: 2026-12-10T17:40:00-03:00
 commit: ef8a9e6
 ---
 
@@ -464,11 +464,31 @@ The steps run through to the end without stopping between them, as the maintaine
 
 | Kind | Result | What it showed |
 | --- | --- | --- |
-| `image` | Failed | FLUX.2 [klein] 4B's catalog entry lists WebP, PNG and JPEG, but it joins its two providers': only AkashML writes WebP, and the job found no provider for it, since Black Forest Labs takes PNG and JPEG only. The tools now take what every provider takes, from the model's endpoints record (decision 14's "where the model takes it"); the check asks for PNG. Not run again yet. |
+| `image` | Failed | FLUX.2 [klein] 4B's catalog entry lists WebP, PNG and JPEG, but it joins its two providers': only AkashML writes WebP, and the job found no provider for it, since Black Forest Labs takes PNG and JPEG only. The tools now take what every provider takes, from the model's endpoints record (decision 14's "where the model takes it"); the check asks for PNG. Run again with `openrouter-kinds=image` at `6756802`: passed, a PNG of 663,211 bytes, 0.014 USD, counted against the key's limit; 12 seconds. |
 | `video` | Passed | Wan 3.0, 2 seconds at 480p: MP4 with H.264 and AAC (`avc1`, `mp4a`), 0.06 USD, which counted against the key's limit; 50 seconds. |
 | `speech` | Passed | Kokoro 82M: MP3, 0.000036 USD, which counted against the key's limit (decision 15's question: it does); 11 seconds. |
 
 - **Zero data retention:** the maintainer had to turn it off on the account. OpenRouter refuses image and speech jobs when the account requires it, and video is not eligible ([image job](../web/openrouter/create-an-image-generation-job.md), [video generation](../web/openrouter/video-generation.md#lifecycle)). The [OpenRouter page](../inference/openrouter.md#their-output) says so.
+
+**The pod's `generate` check, 2026-12-10,** at `6756802`, every kind (`generate-kinds=image,video,speech,music,3d`), on Runpod's NVIDIA L4 (24 GB) of Secure Cloud at 0.69 USD an hour, once per `vllm-swap` mode. Every kind passed in both. A third dispatch, `sleep` on a Community Cloud RTX 4090, failed before any generator: vLLM did not start, with "CUDA unknown error", a fault of that host; the same mode passed on Secure Cloud.
+
+| Kind | Model | Peak over the GPU's memory before the job | Load | Run |
+| --- | --- | --- | --- | --- |
+| `image`, 512 × 512, 4 steps | FLUX.2 [klein] 4B | 8,262 to 8,264 MiB | 5.4 to 7.2 s | 23 to 28 s |
+| `video`, 640 × 352, 25 frames, 20 steps | Wan2.2 TI2V-5B | 22,224 MiB | 33 to 40 s | 158 to 167 s |
+| `speech`, 10 seconds | VoxCPM2 | 6,056 to 6,058 MiB | 18 to 24 s | 25 to 33 s |
+| `music`, 10 seconds | ACE-Step 1.5 XL turbo | 8,280 MiB | 5.7 to 7.6 s | 19 to 23 s |
+| `3d`, resolution 128 | TripoSR | 4,980 to 4,982 MiB | 8.6 to 9.7 s | 14 to 15 s |
+
+| vLLM's swap | Unload | Load after each job | The chat after it | The GPU while vLLM is out | Whole check |
+| --- | --- | --- | --- | --- | --- |
+| `restart` | 0.7 to 0.8 s | 38 to 42 s | 30 to 40 s | 0 MiB | 1,226 s, 0.234 USD |
+| `sleep` | 0.1 to 1.2 s | 0.6 s | 0.2 to 1.2 s | 316 MiB | 761 s, 0.145 USD |
+
+- **The peaks were measured at the check's cheap settings,** not at the server's defaults or caps: a video at its default 1,280 × 704 and 121 frames needs more than it took at 640 × 352 and 25 frames, when the GPU reached 22,540 MiB of the L4's 24 GB.
+- **vLLM took about 20.4 GiB after each load** (20,700 to 20,888 MiB), its share of the GPU.
+- **The third stage took 276 to 398 seconds** to download and install every kind's generators; vLLM's first start took 452 seconds on the `restart` pod and 91 on the `sleep` pod.
+- **Not covered:** an Ollama group pod on a GPU, and Salad: the check runs vLLM on Runpod only. The [CPU suite](../development/e2e/suite.md) covers Ollama's swap with tiny models.
 
 ## Out of scope
 
