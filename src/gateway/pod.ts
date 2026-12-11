@@ -193,8 +193,9 @@ export function ollamaBeside(
 }
 
 /**
- * The environment of `ollama serve`: the gateway's, then the variables of the pod's Ollama
- * settings, then those the gateway sets itself, which always win: Ollama on the pod's loopback,
+ * The environment of `ollama serve`: the gateway's without the pod's Runpod key, which only the
+ * gateway uses, as vLLM's (`vllmServeEnvironment`); then the variables of the pod's Ollama
+ * settings; then those the gateway sets itself, which always win: Ollama on the pod's loopback,
  * the model kept loaded, the context length it was restarted with, and the gateway's roots for
  * the registry's TLS (roots.ts).
  */
@@ -204,8 +205,9 @@ export function ollamaServeEnvironment(
   contextLength: number | undefined,
   roots: RootsEnvironment,
 ): Record<string, string | undefined> {
+  const { RUNPOD_API_KEY: _, ...rest } = base;
   return {
-    ...base,
+    ...rest,
     ...variables,
     OLLAMA_HOST: "127.0.0.1:11434",
     OLLAMA_KEEP_ALIVE: "-1",

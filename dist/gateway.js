@@ -3717,8 +3717,9 @@ function ollamaBeside(variables, peakBytes) {
   return { ...variables, OLLAMA_GPU_OVERHEAD: String(own + peakBytes) };
 }
 function ollamaServeEnvironment(base, variables, contextLength, roots) {
+  const { RUNPOD_API_KEY: _, ...rest } = base;
   return {
-    ...base,
+    ...rest,
     ...variables,
     OLLAMA_HOST: "127.0.0.1:11434",
     OLLAMA_KEEP_ALIVE: "-1",

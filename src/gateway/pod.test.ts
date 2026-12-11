@@ -91,11 +91,12 @@ test("reads the pod's Ollama settings, and never lets one replace the gateway's 
     error: "CODEMAN_OLLAMA sets `OLLAMA_KEEP_ALIVE`, which Codeman does not.",
   });
   const serve = ollamaServeEnvironment(
-    { PATH: "/bin", OLLAMA_HOST: "0.0.0.0:11434" },
+    { PATH: "/bin", OLLAMA_HOST: "0.0.0.0:11434", RUNPOD_API_KEY: "pod-scoped-key" },
     { OLLAMA_NUM_PARALLEL: "4", OLLAMA_KEEP_ALIVE: "5m", OLLAMA_CONTEXT_LENGTH: "65536" },
     undefined,
     ROOTS,
   );
+  // The pod's Runpod key stays with the gateway.
   assert.deepEqual(serve, {
     PATH: "/bin",
     OLLAMA_HOST: "127.0.0.1:11434",
