@@ -3,7 +3,8 @@
 #   names no environment, so it reads no secret, and must stay so.
 # - `pod`: real pods on Runpod or Salad (e2e/live/pod.ts), which cost money. Its job names the
 #   `E2E` environment, and only its two steps that call the provider get its key, and only the
-#   chosen provider's.
+#   chosen provider's. Each pod's log, scrubbed by its gateway and by the check, is uploaded as an
+#   artifact kept 1 day.
 # - `openrouter`: real media on OpenRouter (e2e/live/openrouter.ts), which costs money. Its job
 #   names the `E2E` environment, and only its step that calls OpenRouter gets
 #   CODEMAN_OPENROUTER_API_KEY, a regular API key whose limit caps what it spends; never the
@@ -210,6 +211,8 @@ jobs:
           CODEMAN_POD_CHECK_GENERATE_ENGINE: ${{ inputs.generate-engine }}
           CODEMAN_POD_CHECK_GENERATE_SETTINGS: ${{ inputs.generate-settings }}
           CODEMAN_POD_CHECK_MAX_USD: ${{ inputs.max-usd }}
+          # Each pod's log, fetched before the pod ends; the job's log shows only a line per file.
+          CODEMAN_POD_CHECK_LOGS_DIR: ${{ runner.temp }}/pod-logs
         run: node e2e/live/pod.ts
       # Terminates every pod the check tagged on the provider, whatever happened above.
       - name: Terminate the check's pods
@@ -222,6 +225,16 @@ jobs:
           CODEMAN_SALAD_PROJECT: ${{ inputs.provider == 'salad' && vars.CODEMAN_SALAD_PROJECT || '' }}
           CODEMAN_POD_CHECK_PROVIDER: ${{ inputs.provider }}
         run: node e2e/live/pod.ts --cleanup
+      # The pods' logs, after the pods are gone, even when the check failed. Public to anyone
+      # signed in to GitHub: the gateway replaced the secrets it holds, and the check the run's
+      # keys, tokens, pods' IDs, addresses and nonces (docs/development/e2e/suite.md).
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: pod-logs-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pod-logs/
+          if-no-files-found: ignore
+          retention-days: 1
 
   openrouter:
     name: OpenRouter check

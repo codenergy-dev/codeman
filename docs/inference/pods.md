@@ -329,6 +329,31 @@ In the pod, the gateway starts the engine with the pod's settings, finds the lar
 
 `open-key` logs the fit and gives the agent its context length, and whether its model reads images ([images](../settings/pod-engines.md#images)). For a pod the task created after a search, it records the fit in the cache of fits. A start that fails is reported in the status for 2 minutes, then the pod terminates itself.
 
+#### The pod's log
+
+Everything the pod prints goes to its container's output, which the provider's console shows while it runs: the gateway's `[codeman]` lines, and the engine's and the generator servers' own, which the gateway passes on. The gateway also keeps the last of these lines in memory ([`log.ts`](../../src/gateway/log.ts)), and serves them on `GET /admin/log` to the [admin token](self-hosted.md#the-admin-token), as `/admin/status` ([decision 26 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)).
+
+| Bound | Value |
+| --- | --- |
+| Lines | The last 5,000 |
+| Size | 4 MiB in UTF-8; the oldest lines go first |
+| A line | 8,192 characters, then ` [cut]`; the rest of a line still being written is skipped |
+| A progress bar | Its last state: the text after its last carriage return |
+
+Each line starts with its time, in ISO 8601. Before a line is kept, the gateway replaces with `[redacted]` each value it holds as a secret:
+
+- `RUNPOD_API_KEY`, the pod-scoped key Runpod gives the pod;
+- `CODEMAN_ADMIN_SHA256` and `CODEMAN_NONCE`, the admin token's hash and nonce;
+- any variable of the pod's environment named as a key, a token, a password, a secret or credentials, such as `HF_TOKEN` or `RUNPOD_SECRET_*`;
+- each run token's hash, from the run's start, and each token, admin or run, once it matched a request. A token that matched nothing is never learned, so a caller cannot hide the log's words.
+
+Values under 8 characters are never replaced. The lines are replaced again when served, with every secret known then.
+
+> [!NOTE]
+> The gateway reads its own standard output and error: the bootstrap's `[bootstrap]` lines, printed before the gateway runs, are not kept. Lines that several processes write at once may interleave, as in the provider's console.
+
+The [pod check](../development/e2e/suite.md#the-pods-logs) fetches it before each pod ends. Codeman's jobs do not read it.
+
 ### Generators on the pod
 
 A [group's pod](#a-groups-pod) serves its generators beside its model, through its gateway ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), steps 7 and 9). The agent's tool reaches them through the gateway's [generator routes](self-hosted.md#generator-routes).

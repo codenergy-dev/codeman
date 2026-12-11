@@ -27314,6 +27314,7 @@ var Gateway = class {
    */
   startRun(settings) {
     const now = this.#now();
+    this.#options.podLog?.addSecret(settings.tokenSha256);
     const task = settings.task ?? "";
     const replaces = (run3) => task === "" || run3.task === task && (settings.agent === void 0 || run3.agent === void 0 || run3.agent === settings.agent);
     for (const run3 of this.#runs) {
@@ -27577,6 +27578,7 @@ var Gateway = class {
     }
     const token = bearer(request2);
     const run3 = this.#runs.findLast((one) => matches2(token, one.tokenSha256));
+    if (run3) this.#options.podLog?.addSecret(token);
     if (run3?.stopped) return answer(response, run3.stopped);
     if (!run3?.active) return send(response, 401, error("Invalid token."));
     this.lastActivity = run3.lastActivity = this.#now();
@@ -27604,6 +27606,7 @@ var Gateway = class {
   #spend(request2, response) {
     const token = bearer(request2);
     const run3 = this.#runs.findLast((one) => matches2(token, one.tokenSha256));
+    if (run3) this.#options.podLog?.addSecret(token);
     if (!run3 || run3.closed) {
       send(response, 401, error("Invalid token."));
       return;
@@ -27613,11 +27616,23 @@ var Gateway = class {
     send(response, 200, { cost, limit: run3.limit, spent });
   }
   async #admin(route, request2, response) {
-    if (!matches2(bearer(request2), this.#options.adminSha256)) {
+    const token = bearer(request2);
+    if (!matches2(token, this.#options.adminSha256)) {
       return send(response, 401, error("Invalid token."));
     }
+    const { podLog } = this.#options;
+    podLog?.addSecret(token);
     if (route === "GET /usage") return send(response, 200, this.usage() ?? null);
     if (route === "GET /admin/status") return send(response, 200, this.status());
+    if (route === "GET /admin/log" && podLog) {
+      response.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff"
+      });
+      response.end(podLog.text());
+      return;
+    }
     if (route === "POST /admin/run") {
       const body = parseJson(await readBody(request2, 64 * 1024));
       const run3 = runSettings(body);

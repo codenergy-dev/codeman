@@ -10,6 +10,7 @@ import {
 import { request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
 import type { InferenceEngine } from "../inference/engine.ts";
+import type { PodLog } from "./log.ts";
 import type { FitReport } from "./pod.ts";
 import type { PrimaryQueue, Supervisor } from "./supervisor.ts";
 import {
@@ -150,6 +151,11 @@ export interface GatewayOptions {
   now?: () => number;
   keepAliveMs?: number;
   log?: (message: string) => void;
+  /**
+   * The pod's log, which `GET /admin/log` serves to the admin credential (log.ts); none outside a
+   * pod, where the route answers 404. Each token the gateway matches is added to its secrets.
+   */
+  podLog?: Pick<PodLog, "text" | "addSecret"> | undefined;
 }
 
 /** How the gateway answers the requests of a run it stopped, from its stop on. */
@@ -391,6 +397,7 @@ export class Gateway {
    */
   startRun(settings: RunSettings): void {
     const now = this.#now();
+    this.#options.podLog?.addSecret(settings.tokenSha256);
     const task = settings.task ?? "";
     const replaces = (run: Run) =>
       task === "" ||
@@ -686,6 +693,8 @@ export class Gateway {
     // Each token opens only its own run, the last one it was given to.
     const token = bearer(request);
     const run = this.#runs.findLast((one) => matches(token, one.tokenSha256));
+    // Only a token that matched: any other would let a caller hide words of the pod's log.
+    if (run) this.#options.podLog?.addSecret(token);
     if (run?.stopped) return answer(response, run.stopped);
     if (!run?.active) return send(response, 401, error("Invalid token."));
     this.lastActivity = run.lastActivity = this.#now();
@@ -715,6 +724,7 @@ export class Gateway {
   #spend(request: IncomingMessage, response: ServerResponse): void {
     const token = bearer(request);
     const run = this.#runs.findLast((one) => matches(token, one.tokenSha256));
+    if (run) this.#options.podLog?.addSecret(token);
     if (!run || run.closed) {
       send(response, 401, error("Invalid token."));
       return;
@@ -725,11 +735,23 @@ export class Gateway {
   }
 
   async #admin(route: string, request: IncomingMessage, response: ServerResponse): Promise<void> {
-    if (!matches(bearer(request), this.#options.adminSha256)) {
+    const token = bearer(request);
+    if (!matches(token, this.#options.adminSha256)) {
       return send(response, 401, error("Invalid token."));
     }
+    const { podLog } = this.#options;
+    podLog?.addSecret(token);
     if (route === "GET /usage") return send(response, 200, this.usage() ?? null);
     if (route === "GET /admin/status") return send(response, 200, this.status());
+    if (route === "GET /admin/log" && podLog) {
+      response.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      });
+      response.end(podLog.text());
+      return;
+    }
     if (route === "POST /admin/run") {
       const body = parseJson(await readBody(request, 64 * 1024));
       const run = runSettings(body);

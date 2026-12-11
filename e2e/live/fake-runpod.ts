@@ -161,6 +161,12 @@ export interface FakeOptions {
     /** The GPU's total memory the supervisor reports, in MiB; none by default. */
     gpuTotalMib?: number;
   };
+  /**
+   * The gateway's `GET /admin/log`: by default, lines that hold what the check must scrub, the
+   * pod's ID, address and nonce and every bearer token seen so far; or this `text`, this `status`,
+   * or a request that fails before any answer (`unreachable`).
+   */
+  podLog?: { text?: (pod: FakePod) => string; status?: number; unreachable?: boolean };
 }
 
 /** A file of each task's format, as the generator server writes it: only its signature matters. */
@@ -259,6 +265,9 @@ export class FakeRunpod {
     if (url.hostname === "api.salad.com") return this.#salad(method, url.pathname, body);
     const gateway = /^(.+)\.salad\.cloud$/.exec(url.hostname);
     if (gateway) return this.#gateway(gateway[1] as string, method, url.pathname, auth, body);
+    if (url.pathname === "/admin/log" && this.options.podLog?.unreachable) {
+      throw new TypeError(`fetch failed for ${url.href}`);
+    }
     const proxy = /^(.+)-8080\.proxy\.runpod\.net$/.exec(url.hostname);
     if (proxy) return this.#gateway(proxy[1] as string, method, url.pathname, auth, body);
     if (url.hostname === "api.osv.dev") return this.#osv(url.pathname, body);
@@ -503,6 +512,30 @@ export class FakeRunpod {
     };
   }
 
+  /** A pod's log, which the gateway replaced none of the check's secrets in. */
+  #podLog(pod: FakePod): Response {
+    const options = this.options.podLog ?? {};
+    if (options.status !== undefined && options.status !== 200) {
+      return json(options.status, { error: { message: `secret body of ${pod.id}` } });
+    }
+    const address = pod.salad
+      ? `https://${pod.id}.salad.cloud`
+      : `https://${pod.id}-8080.proxy.runpod.net`;
+    const text =
+      options.text?.(pod) ??
+      [
+        "2026-12-11T22:40:00.000Z [codeman] Gateway listening on port 8080.",
+        `2026-12-11T22:40:01.000Z [codeman] Pod ${pod.id} at ${address}, nonce ${pod.env.CODEMAN_NONCE}.`,
+        ...this.bearers.map((bearer) => `2026-12-11T22:40:02.000Z Bearer ${bearer.token} ✓`),
+        "2026-12-11T22:40:03.000Z [codeman] Ready.",
+        "",
+      ].join("\n");
+    return new Response(text, {
+      status: 200,
+      headers: { "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
+
   #machine(): string {
     return `machine-${String(this.#next++).padStart(4, "0")}-x9k`;
   }
@@ -538,6 +571,7 @@ export class FakeRunpod {
       if (path === "/admin/end") {
         return json(200, { cost: 0.0123, inputTokens: 20, outputTokens: 2, requests: 1 });
       }
+      if (path === "/admin/log") return this.#podLog(pod);
       const engine = pod.env.CODEMAN_ENGINE;
       return json(200, {
         version: 2,

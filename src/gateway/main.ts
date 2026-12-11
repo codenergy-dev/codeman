@@ -38,6 +38,7 @@ import {
   oomKills,
   providerTermination,
 } from "./host.ts";
+import { captureOutput, PodLog, podSecrets } from "./log.ts";
 import {
   engineRefusal,
   expiry,
@@ -92,6 +93,10 @@ const KEPT_LINES = 400;
  * `node gateway.js`, started by the pod's bootstrap (bootstrap.ts) or by Codeman's older images.
  */
 async function main(): Promise<void> {
+  // First, so that the pod's log keeps every line, each secret of its environment replaced.
+  const podLog = new PodLog(podSecrets(process.env));
+  captureOutput(podLog, process.stdout, "stdout");
+  captureOutput(podLog, process.stderr, "stderr");
   const settings = podSettings(process.env);
   const log = (message: string) => console.log(`[codeman] ${message}`);
   let engineProcess: ChildProcess | undefined;
@@ -140,6 +145,7 @@ async function main(): Promise<void> {
     // The bundle's own file: the bootstrap runs it as `node <file>`, which is this module's URL.
     build: gatewayBuild(fileURLToPath(import.meta.url)),
     log,
+    podLog,
   });
   await listenEverywhere((host) => gateway.listen(host, GATEWAY_PORT));
   log(`Gateway listening on port ${GATEWAY_PORT}.`);
@@ -480,9 +486,12 @@ function serveOllamaProcess(
   roots: RootsEnvironment,
 ): ChildProcess {
   const child = spawn("ollama", ["serve"], {
-    stdio: "inherit",
+    // Passed on to the gateway's own output, which the pod's log keeps (log.ts).
+    stdio: ["ignore", "pipe", "pipe"],
     env: ollamaServeEnvironment(process.env, variables, contextLength, roots),
   });
+  child.stdout?.on("data", (chunk: Buffer) => process.stdout.write(chunk));
+  child.stderr?.on("data", (chunk: Buffer) => process.stderr.write(chunk));
   // Unhandled, a failed spawn would stop the gateway; Ollama's start then times out with a reason.
   child.once("error", (error) => console.log(`[codeman] Ollama could not start: ${error.message}`));
   return child;

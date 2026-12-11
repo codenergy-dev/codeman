@@ -27,6 +27,7 @@ import { PROFILE_GROUPS } from "./runtime/scenario/filter.ts";
 const text = readFileSync(".github/workflows/e2e.yml", "utf8");
 interface Step {
   uses?: string;
+  if?: string;
   run?: string;
   env?: Record<string, string>;
   with?: Record<string, unknown>;
@@ -108,7 +109,40 @@ test("only the live jobs name the environment, and only their calling steps get 
   for (const job of Object.values(workflow.jobs)) {
     for (const step of job.steps) assert.ok(!step.run?.includes("${{"), step.run);
   }
-  assert.ok(!pod.steps.some((step) => step.uses?.startsWith("actions/upload-artifact@")));
+});
+
+test("the pod job uploads its pods' logs, after the cleanup, whatever happened, kept 1 day", () => {
+  const pod = workflow.jobs.pod as Job;
+  const directory = `\${{ runner.temp }}/pod-logs`;
+  const check = pod.steps.find((step) => step.run === "node e2e/live/pod.ts");
+  assert.equal(check?.env?.CODEMAN_POD_CHECK_LOGS_DIR, directory);
+  // Only the check's step names the directory: the cleanup fetches no log.
+  const naming = pod.steps.filter((step) => step.env?.CODEMAN_POD_CHECK_LOGS_DIR !== undefined);
+  assert.equal(naming.length, 1);
+  const uploads = pod.steps.filter((step) => step.uses?.startsWith("actions/upload-artifact@"));
+  assert.equal(uploads.length, 1);
+  const [upload] = uploads as [Step];
+  // The same pin as Codeman's other workflows' (docs/web/github/upload-artifact-readme-md-at-043fb46.md).
+  assert.equal(upload.uses, "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a");
+  assert.match(
+    text,
+    /actions\/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7\.0\.1/,
+  );
+  assert.equal(upload.if, "always()");
+  assert.deepEqual(upload.with, {
+    name: `pod-logs-attempt-\${{ github.run_attempt }}`,
+    path: `${directory}/`,
+    "if-no-files-found": "ignore",
+    "retention-days": 1,
+  });
+  assert.equal(upload.env, undefined, "the upload gets no key");
+  const cleanup = pod.steps.findIndex((step) => step.run === "node e2e/live/pod.ts --cleanup");
+  assert.equal(pod.steps.indexOf(upload), cleanup + 1, "after the pods are gone");
+  assert.equal(pod.steps.at(-1), upload);
+  // The suite's report uploads only on failure; the OpenRouter job uploads nothing.
+  assert.ok(
+    !workflow.jobs.openrouter?.steps.some((step) => step.uses?.includes("upload-artifact")),
+  );
 });
 
 test("the workflow's providers and GPU types are the pod check's, after auto", () => {

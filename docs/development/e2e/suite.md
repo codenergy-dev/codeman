@@ -161,7 +161,7 @@ The suite runs no engine on a GPU. The pod check does: [`e2e/live/pod.ts`](../..
 2. Checks the gateway the pods will download: `dist/gateway.js` on raw.githubusercontent.com at the run's commit must have the checkout's SHA-256. The commit is `GITHUB_SHA` in GitHub Actions, the one `actions/checkout` checks out and so the one `open-key` gives pods; else `git rev-parse HEAD`. It must be pushed.
 3. For each check that creates a pod, [chooses its GPU](#how-it-chooses-the-gpu): the cheapest with room, under the run's cost cap, 2 USD unless `max-usd` raises it.
 4. Runs each check with Codeman's own path: `PodInference`, the real `Runpod` or `Salad`, the real release policy with OSV.dev, and a pod registry in memory. Its pods carry `CODEMAN_ORGANIZATION=codeman-pod-check`, and a pool of their own run.
-5. Terminates every pod it created, and any other of its pool, then checks with the provider that each is gone: on success, on a failure, at its max minutes, and on SIGINT or SIGTERM.
+5. Terminates every pod it created, and any other of its pool, then checks with the provider that each is gone: on success, on a failure, at its max minutes, and on SIGINT or SIGTERM. Before each of its pods ends, it [keeps the pod's log](#the-pods-logs), when given a directory.
 
 | Check | Starts | Passes when |
 | --- | --- | --- |
@@ -291,6 +291,7 @@ With `--provider=salad`, the check runs the same checks, `generate` included, on
 | `--generate-engine=<engine>` | `CODEMAN_POD_CHECK_GENERATE_ENGINE` | `vllm`. Or `ollama`, for the `generate` check |
 | `--generate-settings=<settings>` | `CODEMAN_POD_CHECK_GENERATE_SETTINGS` | `cheap`. Or `default`, the generator server's, for the `generate` check |
 | `--vllm-swap=<mode>` | `CODEMAN_POD_CHECK_VLLM_SWAP` | `sleep`, Codeman's default. Or `restart`, for the `generate` check on vLLM; ignored on Ollama |
+| `--logs-dir=<path>` | `CODEMAN_POD_CHECK_LOGS_DIR` | None: no log is kept. A path of letters, digits, `.`, `_`, `-` and `/`, without `..`, where [the pods' logs](#the-pods-logs) go |
 | `--cleanup` | – | Off. Only terminates every pod that carries `CODEMAN_ORGANIZATION=codeman-pod-check` on the provider, as a workflow's last step would |
 
 It exits 0 when every check and the cleanup pass, 1 otherwise, and 2 on a wrong input.
@@ -312,8 +313,20 @@ gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f 
 - **Inputs:** `provider`, `runpod` by default, or `salad`; `gpu`, `auto` by default, or on Runpod one of the IDs in `GPU_TYPES`; `community`, true by default, and required on Salad; `pod-checks`, `ollama` by default; for the `generate` check, `generate-kinds`, `image` by default, `generate-engine`, `vllm` or `ollama`, `generate-settings`, `cheap` or `default`, and `vllm-swap`, `sleep` or `restart`. The models and the max minutes keep the script's defaults.
 - **The account:** in the `E2E` environment, which admits only `main`, `features/*` and `fixes/*`: the secret `CODEMAN_RUNPOD_API_KEY`, or the secret `CODEMAN_SALAD_API_KEY` with the variables `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT`. Only the pod job names the environment, and only its two steps that call the provider get the chosen provider's account, the other's values being empty; `npm ci` runs before, without them.
 - **One at a time:** the job's `concurrency` group is `pod-check`, and a second run waits.
-- **Cleanup:** a last step, `if: always()`, runs `--cleanup`. The job stops at 75 minutes, after the script's own 60.
-- **Output:** only the [allowlisted lines](#what-it-prints), and no artifact. [`e2e/workflow.test.ts`](../../../e2e/workflow.test.ts) holds these rules.
+- **Cleanup:** a step, `if: always()`, runs `--cleanup`. The job stops at 75 minutes, after the script's own 60.
+- **Output:** only the [allowlisted lines](#what-it-prints) in the job's log. [The pods' logs](#the-pods-logs) go to `$RUNNER_TEMP/pod-logs`, which a last step, `if: always()`, uploads as the artifact `pod-logs-attempt-<attempt>`, kept 1 day (`retention-days: 1`, as the organization's own setting), with `actions/upload-artifact` at `043fb46` (v7.0.1), as Codeman's other workflows pin it. [`e2e/workflow.test.ts`](../../../e2e/workflow.test.ts) holds these rules.
+
+#### The pods' logs
+
+What a pod printed explains what happened on it, which the check's lines only measure. With a logs directory, before the check terminates each pod it created, on success, on a failure, at a failed start, or in the cleanup:
+
+1. It fetches the gateway's [log](../../inference/pods.md#the-pods-log) with `GET /admin/log` and the pod's admin token, within 20 seconds, once per pod.
+2. It replaces again, with `[hidden]`, every value the run hides: the providers' keys, Salad's organization and project, any variable of its environment named as a key, a token, a password, a secret or credentials, each admin token and nonce, the run's token, and each pod's ID and address. The gateway already replaced the secrets it holds, which the check does not know, such as Runpod's pod-scoped key.
+3. It writes `<check>-<n>.log`, `n` the pod's rank in the run, readable by its owner only. A pod's ID never names the file. A log it cannot fetch writes one line that says why, cleaned as a message, and the check goes on.
+4. It prints one line, `<check>.log`, with the file's name and its count of lines, or `result=unavailable` and the gateway's HTTP status. The job's log never shows a pod's lines.
+
+> [!WARNING]
+> The artifact is public to anyone signed in to GitHub for its day, as the job's log is. Both sides scrub what they know as secret, and tests check that no file shows a secret of the fakes. A secret printed by an engine that neither side knows, such as a header of a request, would still show.
 
 ### What each check costs
 

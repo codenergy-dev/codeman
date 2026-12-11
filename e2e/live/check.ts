@@ -1,4 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import {
   ACTION_ROOT,
@@ -9,7 +11,7 @@ import {
 import { BOOTSTRAP_VARIABLES, bootstrapCommand } from "../../src/gateway/bootstrap.ts";
 import { GATEWAY_VERSION } from "../../src/gateway/gateway.ts";
 import { HOST_CUDA, HOST_GPU, HOST_MEMORY } from "../../src/gateway/host.ts";
-import type { FitReport } from "../../src/gateway/pod.ts";
+import { type FitReport, GATEWAY_PORT } from "../../src/gateway/pod.ts";
 import type { VllmFitReport } from "../../src/gateway/vllm.ts";
 import type { InferenceEngine } from "../../src/inference/engine.ts";
 import { ENGINES } from "../../src/inference/engines.ts";
@@ -251,6 +253,13 @@ const OLLAMA_MODEL =
 const FULL_SHA = /^[0-9a-f]{40}$/;
 /** A Runpod or Salad API key, as far as the check needs to tell: printable, without spaces. */
 const API_KEY = /^[\x21-\x7e]{16,512}$/;
+/** The directory of the pods' logs, such as the runner's temporary directory's. */
+const LOGS_DIR = /^[A-Za-z0-9._/-]{1,200}$/;
+/**
+ * The variables of the check's environment whose values are secret beside the providers' keys,
+ * such as a token the runner adds: hidden too, so that no line and no pod's log shows one.
+ */
+const SECRET_NAME = /(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?)(?:_|$)/i;
 
 /** Each option, as `--<name>=<value>` or in its environment variable; the argument wins. */
 const OPTIONS = {
@@ -266,6 +275,7 @@ const OPTIONS = {
   "vllm-swap": "CODEMAN_POD_CHECK_VLLM_SWAP",
   "generate-engine": "CODEMAN_POD_CHECK_GENERATE_ENGINE",
   "generate-settings": "CODEMAN_POD_CHECK_GENERATE_SETTINGS",
+  "logs-dir": "CODEMAN_POD_CHECK_LOGS_DIR",
 } as const;
 type Option = keyof typeof OPTIONS;
 
@@ -289,6 +299,11 @@ export interface Inputs {
   generateEngine: GenerateEngine;
   generateSettings: GenerateSettings;
   vllmSwap: VllmSwap;
+  /**
+   * Where each pod's log goes, one file per pod, fetched before the pod ends (decision 26 of the
+   * plan for generators); none writes no file.
+   */
+  logsDir?: string | undefined;
   /** Only terminate every pod that names `OWNER`, as a workflow's last step does. */
   cleanup: boolean;
 }
@@ -398,6 +413,13 @@ export function parseInputs(
       problem: `The max minutes must be a whole number from ${MIN_MINUTES} to ${DEFAULT_MINUTES}.`,
     };
   }
+  const logsDir = value("logs-dir");
+  if (logsDir !== undefined && (!LOGS_DIR.test(logsDir) || logsDir.split("/").includes(".."))) {
+    return {
+      problem:
+        "The logs directory must be a path of letters, digits, dots, hyphens, underscores and slashes, without `..`.",
+    };
+  }
   const usd = value("max-usd") ?? String(MAX_RUN_USD);
   const maxUsd = Number(usd);
   if (!/^\d(\.\d{1,2})?$/.test(usd) || maxUsd <= 0 || maxUsd > MAX_RUN_USD_CEILING) {
@@ -419,6 +441,7 @@ export function parseInputs(
       generateEngine: generateEngine as GenerateEngine,
       generateSettings: generateSettings as GenerateSettings,
       vllmSwap: vllmSwap as VllmSwap,
+      ...(logsDir !== undefined ? { logsDir } : {}),
       cleanup,
     },
   };
@@ -544,6 +567,9 @@ export async function podCheck(options: CheckOptions): Promise<number> {
   ]) {
     report.hide(env[name]?.trim() || undefined);
   }
+  for (const [name, value] of Object.entries(env)) {
+    if (SECRET_NAME.test(name)) report.hide(value?.trim() || undefined);
+  }
   const parsed = parseInputs(options.argv, env);
   if ("problem" in parsed) {
     report.line("inputs", { result: "fail", reason: parsed.problem });
@@ -598,7 +624,10 @@ export async function podCheck(options: CheckOptions): Promise<number> {
     ? AbortSignal.any([options.signal, deadline.signal])
     : deadline.signal;
   const tag = runTag(env);
-  const pods = new TrackedPods(provider, report, signal, now, wait);
+  const pods = new TrackedPods(provider, report, signal, now, wait, {
+    fetch: fetchFn,
+    dir: inputs.logsDir,
+  });
   const context: Context = {
     report,
     say: (event, fields) => {
@@ -630,6 +659,7 @@ export async function podCheck(options: CheckOptions): Promise<number> {
   try {
     for (const check of inputs.checks) {
       if (signal.aborted) break;
+      pods.check = check;
       try {
         results.push(await untilStopped(runCheck(context, check), signal));
       } catch (error) {
@@ -2101,16 +2131,24 @@ async function servedGateway(
   return { ok: true, artifact };
 }
 
+/** How long the check waits for a pod's log before it terminates the pod all the same. */
+const LOG_FETCH_MS = 20_000;
+/** The most characters of a pod's log the check writes: the gateway keeps about 4 MiB. */
+const LOG_FILE_CHARS = 8 * 2 ** 20;
+
 /**
  * The provider's pods, as the check gives them to Codeman: it records every pod created, with the
  * spec it was created with, refuses to create one outside a check that may, and registers each
  * pod's ID, URL, nonce and admin token as hidden as soon as it exists. Each read of a pod's state
- * also lets the provider see its node (`observe`).
+ * also lets the provider see its node (`observe`). Before a pod of the run is terminated, its log
+ * is fetched and written, scrubbed, in the logs directory, if the run has one.
  */
 class TrackedPods {
   readonly provider: GpuProvider;
   /** Whether a check may create a pod now. */
   allowCreate = false;
+  /** The check running, which names the files of the pods it creates. */
+  check = "pod";
   /** The listed price of the GPU the next pod is created on, in USD per hour. */
   pendingHourly = 0;
   /** The most disk the next pod's GPU allows, in GB, when its provider bounds it. */
@@ -2123,8 +2161,13 @@ class TrackedPods {
   readonly #signal: AbortSignal;
   readonly #now: () => Date;
   readonly #wait: (ms: number) => Promise<void>;
-  /** The pods this run created, and when, by nonce. */
-  readonly #created = new Map<string, { id: string; at: number }>();
+  /** The pods this run created, when, and by which check, by nonce. */
+  readonly #created = new Map<string, { id: string; at: number; check: string }>();
+  /** Each pod's gateway's URL, once read. */
+  readonly #urls = new Map<string, string>();
+  /** The pods whose log was fetched or tried. */
+  readonly #logged = new Set<string>();
+  readonly #logs: { fetch: typeof fetch; dir: string | undefined };
   readonly #specs = new Map<string, PodSpec>();
   /** Pods Codeman terminated that this run did not create: earlier runs' leftovers. */
   readonly #leftovers = new Set<string>();
@@ -2136,8 +2179,10 @@ class TrackedPods {
     signal: AbortSignal,
     now: () => Date,
     wait: (ms: number) => Promise<void>,
+    logs: { fetch: typeof fetch; dir?: string | undefined } = { fetch },
   ) {
     const { host } = provider;
+    this.#logs = { fetch: logs.fetch, dir: logs.dir };
     this.#host = host;
     this.#report = report;
     this.#key = provider.account.key;
@@ -2162,6 +2207,7 @@ class TrackedPods {
         url: async (id, port) => {
           const url = await host.url(id, port);
           this.#report.hide(url);
+          if (port === GATEWAY_PORT) this.#urls.set(id, url);
           return url;
         },
       },
@@ -2223,8 +2269,10 @@ class TrackedPods {
       from,
     });
     this.#report.hide(pod.id);
-    this.#created.set(nonce, { id: pod.id, at: this.#now().getTime() });
+    this.#created.set(nonce, { id: pod.id, at: this.#now().getTime(), check: this.check });
     if (this.#closed || this.#signal.aborted) {
+      // Just created, it has no log yet.
+      this.#logged.add(pod.id);
       await this.#terminate(pod.id).catch(() => undefined);
       throw new Error("The pod check stopped.");
     }
@@ -2273,11 +2321,78 @@ class TrackedPods {
     return hourly;
   }
 
-  /** Terminates a pod, and stops counting its cost. */
+  /** Terminates a pod, after keeping its log, and stops counting its cost. */
   async #terminate(id: string): Promise<void> {
+    // A log never keeps a pod from its end.
+    await this.#keepLog(id).catch(() => undefined);
     await this.#host.terminate(id);
     const cost = this.#costs.get(id);
     if (cost && cost.to === undefined) cost.to = this.#now().getTime();
+  }
+
+  /**
+   * Fetches a pod's log from its gateway's `GET /admin/log`, once, and writes it as
+   * `<check>-<n>.log`, `n` the pod's rank in the run, with every value the report hides replaced
+   * again: the gateway replaced its own secrets, and the run's tokens, keys, pods' IDs, URLs and
+   * nonces are the check's. A log it cannot fetch writes why. Only a line with the file's name and
+   * its count of lines is printed: the job's log never shows the pod's. Nothing without a logs
+   * directory, nor for a pod this run did not create.
+   */
+  async #keepLog(id: string): Promise<void> {
+    const { dir, fetch: fetchFn } = this.#logs;
+    if (dir === undefined || this.#logged.has(id)) return;
+    const created = [...this.#created.entries()];
+    const rank = created.findIndex(([, pod]) => pod.id === id);
+    const found = created[rank];
+    if (!found) return;
+    this.#logged.add(id);
+    const [nonce, { check }] = found;
+    const file = `${check}-${rank + 1}.log`;
+    let text: string;
+    let status: number | undefined;
+    let fetched = false;
+    try {
+      let url = this.#urls.get(id);
+      if (url === undefined) {
+        url = await this.#host.url(id, GATEWAY_PORT);
+        this.#report.hide(url);
+      }
+      const response = await fetchFn(`${url}/admin/log`, {
+        headers: { Authorization: `Bearer ${adminToken(this.#key, nonce)}` },
+        signal: AbortSignal.timeout(LOG_FETCH_MS),
+      });
+      status = response.status;
+      if (response.ok) {
+        text = await response.text();
+        if (text.length > LOG_FILE_CHARS) text = text.slice(-LOG_FILE_CHARS);
+        fetched = true;
+      } else {
+        await response.body?.cancel().catch(() => undefined);
+        text = `The pod check could not fetch this pod's log: its gateway answered ${status}.\n`;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      text = `The pod check could not fetch this pod's log: ${this.#report.cleanMessage(message)}\n`;
+    }
+    const clean = this.#report.scrub(text);
+    const lines = clean.split("\n").filter((line) => line !== "").length;
+    try {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, file), clean, { mode: 0o600 });
+    } catch {
+      this.#report.line(`${check}.log`, {
+        result: "fail",
+        file,
+        reason: "The log could not be written.",
+      });
+      return;
+    }
+    this.#report.line(`${check}.log`, {
+      result: fetched ? "pass" : "unavailable",
+      file,
+      lines: fetched ? lines : undefined,
+      http_status: fetched ? undefined : status,
+    });
   }
 
   /**

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
 import { adminToken } from "../../src/inference/selfhosted.ts";
 import { fakeGeneratorFiles } from "../../src/testing/fake-generators.ts";
@@ -28,7 +31,35 @@ import { NodeWatch } from "./salad.ts";
 
 const KEY = "rpa_TESTKEY0123456789abcdefghijklmnop";
 
-/** Runs the check against a fake Runpod, and gives what it printed and the fake. */
+/** A new directory for a run's pods' logs. */
+function logsDir(): string {
+  return mkdtempSync(join(tmpdir(), "codeman-pod-logs-"));
+}
+
+/** The pods' logs a run wrote, by file name, each written for the owner alone. */
+function readLogs(dir: string | undefined): Map<string, string> {
+  const logs = new Map<string, string>();
+  if (dir === undefined) return logs;
+  for (const name of readdirSync(dir).sort()) {
+    assert.equal(statSync(join(dir, name)).mode & 0o777, 0o600, `${name} is readable by others.`);
+    logs.set(name, readFileSync(join(dir, name), "utf8"));
+  }
+  return logs;
+}
+
+/** Checks that no pod's log shows a secret. */
+function assertLogsClean(logs: ReadonlyMap<string, string>, hidden: readonly string[]): void {
+  for (const [name, text] of logs) {
+    for (const secret of hidden) {
+      assert.ok(!text.includes(secret), `The log ${name} shows a secret: ${text}`);
+    }
+  }
+}
+
+/**
+ * Runs the check against a fake Runpod, with a logs directory unless `logs` is false, and gives
+ * what it printed, the fake, and the pods' logs it wrote, which must show no secret.
+ */
 async function run(
   argv: string[],
   fake: FakeOptions = {},
@@ -37,19 +68,23 @@ async function run(
     env?: Record<string, string>;
     /** Sees each request the check sends, before the fake answers it. */
     observe?: (url: URL, method: string) => void;
+    logs?: boolean;
   } = {},
 ) {
   const lines: string[] = [];
   const runpod = new FakeRunpod(lines, fake);
-  const { observe, ...rest } = more;
-  const code = await podCheck({
-    argv,
-    env: {
+  const { observe, logs: keep, ...rest } = more;
+  const dir = keep === false ? undefined : logsDir();
+  const env = {
+    ...(rest.env ?? {
       CODEMAN_RUNPOD_API_KEY: KEY,
       GITHUB_SHA: TEST_COMMIT,
       ...(more.actions === false ? {} : { GITHUB_ACTIONS: "true" }),
-      ...more.env,
-    },
+    }),
+    ...(dir ? { CODEMAN_POD_CHECK_LOGS_DIR: dir } : {}),
+  };
+  const code = await podCheck({
+    argv,
     write: (line) => lines.push(line),
     git: () => {
       throw new Error("No git in tests.");
@@ -65,8 +100,11 @@ async function run(
       : runpod.fetch,
     wait: async () => {},
     ...rest,
+    env,
   });
-  return { code, lines, runpod };
+  const logs = readLogs(dir);
+  assertLogsClean(logs, secrets(runpod));
+  return { code, lines, runpod, logs };
 }
 
 /** Every value the output must never show: pods' IDs, URLs and nonces, tokens, and the key. */
@@ -200,6 +238,102 @@ describe("the pod check", () => {
     assert.equal(runpod.pods.size, 1);
     assertAllTerminated(runpod);
     assertNothingLeaks(lines, runpod);
+  });
+
+  test("keeps each pod's log before it ends, scrubbed again, and prints only its file's line", async () => {
+    const requests: string[] = [];
+    const { code, lines, runpod, logs } = await run(
+      ["--gpu=NVIDIA RTX A5000"],
+      {},
+      { observe: (url) => requests.push(url.pathname) },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assertNothingLeaks(lines, runpod);
+    assert.deepEqual([...logs.keys()], ["ollama-1.log", "vllm-2.log"]);
+    // One fetch per pod, before its termination, though the cleanup terminates it again.
+    assert.equal(requests.filter((path) => path === "/admin/log").length, 2);
+    for (const [engine, file] of [
+      ["ollama", "ollama-1.log"],
+      ["vllm", "vllm-2.log"],
+    ] as const) {
+      const text = logs.get(file) as string;
+      assert.match(text, /\[codeman\] Gateway listening on port 8080\.\n/);
+      assert.match(text, /\[codeman\] Pod \[hidden\] at \[hidden\], nonce \[hidden\]\.\n/);
+      // Runpod's key, the admin token and the run's credential, which the fake gateway left there.
+      assert.ok((text.match(/Bearer \[hidden\] ✓/g) ?? []).length >= 3, text);
+      const count = text.split("\n").filter((one) => one !== "").length;
+      assert.equal(
+        line(lines, `${engine}.log`),
+        `[pod-check] ${engine}.log result=pass file=${file} lines=${count}`,
+      );
+      assert.ok(
+        lines.indexOf(line(lines, `${engine}.log`)) < lines.indexOf(line(lines, `${engine}.end`)),
+      );
+    }
+    // The job's log shows none of the pods' lines.
+    assert.ok(!lines.some((one) => one.includes("Gateway listening") || one.includes("Bearer")));
+  });
+
+  test("scrubs a secret the gateway's log holds, though the gateway did not", async () => {
+    const { code, lines, runpod, logs } = await run(["--checks=ollama"], {
+      podLog: {
+        text: (pod) =>
+          `run ${pod.env.CODEMAN_NONCE} key ${KEY} admin ${adminToken(KEY, pod.env.CODEMAN_NONCE ?? "")}\n`,
+      },
+    });
+    assert.equal(code, 0, lines.join("\n"));
+    assertNothingLeaks(lines, runpod);
+    assert.equal(logs.get("ollama-1.log"), "run [hidden] key [hidden] admin [hidden]\n");
+  });
+
+  test("writes no log without a logs directory, and asks for none", async () => {
+    const requests: string[] = [];
+    const { code, lines, logs } = await run(
+      ["--checks=ollama"],
+      {},
+      { logs: false, observe: (url) => requests.push(url.pathname) },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assert.equal(logs.size, 0);
+    assert.ok(!requests.includes("/admin/log"));
+    assert.ok(!lines.some((one) => one.includes(".log ")));
+  });
+
+  test("a log it cannot fetch writes why, and the check goes on", async () => {
+    const refused = await run(["--checks=ollama"], { podLog: { status: 500 } });
+    assert.equal(refused.code, 0, refused.lines.join("\n"));
+    assertNothingLeaks(refused.lines, refused.runpod);
+    assert.equal(
+      refused.logs.get("ollama-1.log"),
+      "The pod check could not fetch this pod's log: its gateway answered 500.\n",
+    );
+    assert.equal(
+      line(refused.lines, "ollama.log"),
+      "[pod-check] ollama.log result=unavailable file=ollama-1.log http_status=500",
+    );
+    const lost = await run(["--checks=ollama"], { podLog: { unreachable: true } });
+    assert.equal(lost.code, 0, lost.lines.join("\n"));
+    assertNothingLeaks(lost.lines, lost.runpod);
+    assert.equal(
+      lost.logs.get("ollama-1.log"),
+      "The pod check could not fetch this pod's log: fetch failed for [url]\n",
+    );
+    assert.equal(
+      line(lost.lines, "ollama.log"),
+      "[pod-check] ollama.log result=unavailable file=ollama-1.log",
+    );
+  });
+
+  test("keeps the log of a pod whose start failed, which explains why", async () => {
+    const { code, lines, runpod, logs } = await run(["--checks=vllm"], {
+      startFailure: "`Qwen/Qwen2.5-0.5B-Instruct` does not fit the GPU.",
+    });
+    assert.equal(code, 1);
+    assertAllTerminated(runpod);
+    assertNothingLeaks(lines, runpod);
+    assert.deepEqual([...logs.keys()], ["vllm-1.log"]);
+    assert.match(logs.get("vllm-1.log") as string, /\[codeman\] Ready\./);
+    assert.match(line(lines, "vllm.log"), /result=pass file=vllm-1.log lines=\d+/);
   });
 
   test("prints the GPU it chose, and the catalog's availability, before each pod", async () => {
@@ -539,11 +673,17 @@ async function saladRun(
 ) {
   const lines: string[] = [];
   const salad = new FakeRunpod(lines, fake);
+  const dir = logsDir();
   const code = await podCheck({
     ...more,
     ...(now ? { now } : {}),
     argv: ["--provider=salad", ...argv],
-    env: { ...SALAD_ENV, GITHUB_SHA: TEST_COMMIT, GITHUB_ACTIONS: "true" },
+    env: {
+      ...SALAD_ENV,
+      GITHUB_SHA: TEST_COMMIT,
+      GITHUB_ACTIONS: "true",
+      CODEMAN_POD_CHECK_LOGS_DIR: dir,
+    },
     write: (line) => lines.push(line),
     git: () => {
       throw new Error("No git in tests.");
@@ -551,7 +691,25 @@ async function saladRun(
     fetch: salad.fetch,
     wait: async () => {},
   });
-  return { code, lines, salad };
+  const logs = readLogs(dir);
+  assertLogsClean(logs, saladHidden(salad));
+  return { code, lines, salad, logs };
+}
+
+/** What no line and no pod's log may show on Salad. */
+function saladHidden(salad: FakeRunpod): string[] {
+  return [
+    SALAD_KEY,
+    SALAD_ORGANIZATION,
+    SALAD_PROJECT,
+    ...[...salad.pods.values()].flatMap((pod) => [
+      pod.id,
+      `${pod.id}.salad.cloud`,
+      pod.env.CODEMAN_NONCE ?? "",
+      pod.env.CODEMAN_NONCE ? adminToken(SALAD_KEY, pod.env.CODEMAN_NONCE) : "",
+    ]),
+    ...salad.bearers.map((bearer) => bearer.token),
+  ].filter((value) => value !== "");
 }
 
 /**
@@ -1123,6 +1281,13 @@ describe("the generate check", () => {
     assert.deepEqual(generationParams("3d", "cheap"), { resolution: 128, seed: 1 });
   });
 
+  test("keeps the group's pod's log", async () => {
+    const { code, lines, logs } = await run(["--checks=generate"], {}, { generatorFiles: files });
+    assert.equal(code, 0, lines.join("\n"));
+    assert.deepEqual([...logs.keys()], ["generate-1.log"]);
+    assert.match(line(lines, "generate.log"), /result=pass file=generate-1.log lines=\d+/);
+  });
+
   test("its own source image for the 3D model is a PNG", () => {
     assert.equal(sniff(objectPng()), "png");
   });
@@ -1159,6 +1324,18 @@ describe("the pod check on Salad", () => {
       /result=pass total_s=\S+ cost_usd=\S+ cost_basis=billed pods_cost_usd=/,
     );
     assert.match(line(lines, "ollama.end"), / cost_usd=\S+ cost_basis=billed estimate_usd=\S+ /);
+  });
+
+  test("keeps each pod's log, with Salad's key, names and addresses scrubbed", async () => {
+    const { code, lines, salad, logs } = await saladRun([]);
+    assert.equal(code, 0, lines.join("\n"));
+    assertNothingLeaksOnSalad(lines, salad);
+    assert.deepEqual([...logs.keys()], ["ollama-1.log", "vllm-2.log"]);
+    for (const text of logs.values()) {
+      assert.match(text, /\[codeman\] Pod \[hidden\] at \[hidden\], nonce \[hidden\]\.\n/);
+      assert.ok(!text.includes(SALAD_KEY) && !text.includes(SALAD_ORGANIZATION));
+    }
+    assert.match(line(lines, "vllm.log"), /result=pass file=vllm-2.log lines=\d+/);
   });
 
   test("counts only the time Salad's instance runs, which Salad bills", async () => {
@@ -1723,9 +1900,27 @@ describe("parseInputs", () => {
       ["--generate-engine=VLLM"],
       ["--generate-settings=max"],
       ["--generate-settings=cheap,default"],
+      ["--logs-dir=../pod-logs"],
+      ["--logs-dir=/tmp/a/../b"],
+      ["--logs-dir=/tmp/pod logs"],
+      ["--logs-dir=/tmp/$HOME"],
     ]) {
       assert.ok("problem" in parseInputs(argv, {}), argv.join(" "));
     }
+  });
+
+  test("takes the logs directory from its argument or its variable, and none by default", () => {
+    const parsed = (argv: string[], env: Record<string, string> = {}) => {
+      const result = parseInputs(argv, env);
+      assert.ok("inputs" in result);
+      return result.inputs.logsDir;
+    };
+    assert.equal(parsed([]), undefined);
+    assert.equal(
+      parsed([], { CODEMAN_POD_CHECK_LOGS_DIR: "/home/runner/work/_temp/pod-logs" }),
+      "/home/runner/work/_temp/pod-logs",
+    );
+    assert.equal(parsed(["--logs-dir=pod-logs"], { CODEMAN_POD_CHECK_LOGS_DIR: "x" }), "pod-logs");
   });
 });
 

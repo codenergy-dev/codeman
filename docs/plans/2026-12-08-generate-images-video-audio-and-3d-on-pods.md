@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-11T22:30:00-03:00
+updated_at: 2026-12-11T23:30:00-03:00
 commit: ef8a9e6
 ---
 
@@ -509,6 +509,7 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The check:** before each pod ends, every live pod check fetches its log, replaces the run's own secrets again, and writes one file per pod under a directory the workflow names; a log it cannot fetch writes why. The job's log keeps only the result lines.
     - **The workflow:** `e2e.yml` uploads the directory with `actions/upload-artifact` at `043fb46`, `retention-days: 1`, even when the check fails, and only for the pod checks.
     - Done when unit tests cover the buffer's bounds, the scrubbing on both sides, the route's credential, the check's file, and the workflow's step, and the docs say so.
+    - **Done** (this commit): [the pod's log](../inference/pods.md#the-pods-log) and [the pods' logs](../development/e2e/suite.md#the-pods-logs). `PodLog` in `src/gateway/log.ts` wraps the gateway's `process.stdout` and `process.stderr` writes, the one place its own lines and those of vLLM, the generator servers and pip pass through; Ollama, started with `stdio: "inherit"` before, now gets pipes passed on the same way. It keeps the last 5,000 lines, 4 MiB, 8,192 characters a line, a progress bar's last state, each line with its time, and replaces with `[redacted]` the pod's `RUNPOD_API_KEY`, `CODEMAN_ADMIN_SHA256`, `CODEMAN_NONCE`, any variable named as a key, token, password, secret or credentials, each run token's hash at its start, and each admin or run token once it matched a request, before a line is kept and again when served; a line cut while being written never keeps part of a secret. `GET /admin/log` serves it as `text/plain; charset=utf-8` after the admin credential's check, as `/admin/status`, and `404` outside a pod. The check's `--logs-dir` (`CODEMAN_POD_CHECK_LOGS_DIR`) makes `TrackedPods` fetch each of its pods' log once, before its termination, whichever path terminates it, scrub it with `Report.scrub` (every hidden value, now with any variable of the check's environment named as a secret), and write `<check>-<rank>.log`, mode 600, or one line saying why; it prints only `<check>.log` with the file and its line count. The tests run every Runpod and Salad case with a logs directory and check that no file shows a fake's secret. `e2e.yml` sets the directory in `$RUNNER_TEMP` for the check's step and uploads it after the cleanup, `if: always()`, as `pod-logs-attempt-<attempt>`, `retention-days: 1`. Unconfirmed on a pod: that nothing the engines print bypasses the gateway's output, such as a library writing to the file descriptor directly; how large a real log grows within its bounds; and the upload's behaviour on a cancelled run.
 
 ### The E2E workflow's parameters
 

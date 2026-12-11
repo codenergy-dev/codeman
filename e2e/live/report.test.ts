@@ -62,4 +62,22 @@ describe("Report", () => {
     );
     assert.equal(out.cleanMessage("a".repeat(500)).length, 400);
   });
+
+  test("scrubs a text of hidden values, the longest first, and keeps the rest as it is", () => {
+    const { report: out } = report(false);
+    out.hide("podid12345");
+    out.hide("https://podid12345-8080.proxy.runpod.net");
+    const text = "GET https://podid12345-8080.proxy.runpod.net/x from podid12345 ✓\n".repeat(2);
+    assert.equal(out.scrub(text), "GET [hidden]/x from [hidden] ✓\n".repeat(2));
+  });
+
+  test("prints a pod's log's file name, and no other", () => {
+    const { lines, report: out } = report(false);
+    out.line("ollama.log", { result: "pass", file: "ollama-1.log", lines: 3 });
+    out.line("vllm.log", { result: "pass", file: "../vllm 2.log" });
+    assert.deepEqual(lines, [
+      "[pod-check] ollama.log result=pass file=ollama-1.log lines=3",
+      "[pod-check] vllm.log result=pass file=withheld",
+    ]);
+  });
 });

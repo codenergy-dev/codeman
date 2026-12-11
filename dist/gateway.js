@@ -1951,6 +1951,7 @@ var Gateway = class {
    */
   startRun(settings) {
     const now = this.#now();
+    this.#options.podLog?.addSecret(settings.tokenSha256);
     const task = settings.task ?? "";
     const replaces = (run) => task === "" || run.task === task && (settings.agent === void 0 || run.agent === void 0 || run.agent === settings.agent);
     for (const run of this.#runs) {
@@ -2214,6 +2215,7 @@ var Gateway = class {
     }
     const token = bearer(request);
     const run = this.#runs.findLast((one) => matches(token, one.tokenSha256));
+    if (run) this.#options.podLog?.addSecret(token);
     if (run?.stopped) return answer(response, run.stopped);
     if (!run?.active) return send(response, 401, error("Invalid token."));
     this.lastActivity = run.lastActivity = this.#now();
@@ -2241,6 +2243,7 @@ var Gateway = class {
   #spend(request, response) {
     const token = bearer(request);
     const run = this.#runs.findLast((one) => matches(token, one.tokenSha256));
+    if (run) this.#options.podLog?.addSecret(token);
     if (!run || run.closed) {
       send(response, 401, error("Invalid token."));
       return;
@@ -2250,11 +2253,23 @@ var Gateway = class {
     send(response, 200, { cost, limit: run.limit, spent });
   }
   async #admin(route, request, response) {
-    if (!matches(bearer(request), this.#options.adminSha256)) {
+    const token = bearer(request);
+    if (!matches(token, this.#options.adminSha256)) {
       return send(response, 401, error("Invalid token."));
     }
+    const { podLog } = this.#options;
+    podLog?.addSecret(token);
     if (route === "GET /usage") return send(response, 200, this.usage() ?? null);
     if (route === "GET /admin/status") return send(response, 200, this.status());
+    if (route === "GET /admin/log" && podLog) {
+      response.writeHead(200, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff"
+      });
+      response.end(podLog.text());
+      return;
+    }
     if (route === "POST /admin/run") {
       const body = parseJson(await readBody(request, 64 * 1024));
       const run = runSettings(body);
@@ -3483,6 +3498,155 @@ function gb(bytes) {
 }
 function message(error3) {
   return error3 instanceof Error ? error3.message : String(error3);
+}
+
+// src/gateway/log.ts
+import { StringDecoder } from "node:string_decoder";
+var LOG_LINES = 5e3;
+var LOG_BYTES = 4 * 2 ** 20;
+var LOG_LINE_CHARS = 8192;
+var REDACTED = "[redacted]";
+var CUT = " [cut]";
+var MIN_SECRET = 8;
+var SECRET_VARIABLES = ["RUNPOD_API_KEY", "CODEMAN_ADMIN_SHA256", "CODEMAN_NONCE"];
+var SECRET_NAME = /(?:^|_)(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|AUTH)(?:_|$)|^RUNPOD_SECRET_/i;
+function podSecrets(env) {
+  const values = /* @__PURE__ */ new Set();
+  for (const [name, value] of Object.entries(env)) {
+    if (value && (SECRET_VARIABLES.includes(name) || SECRET_NAME.test(name))) values.add(value);
+  }
+  return [...values];
+}
+var PodLog = class {
+  #maxLines;
+  #maxBytes;
+  #maxLineChars;
+  #now;
+  /** Longest first, so that a secret holding another is replaced whole. */
+  #secrets = [];
+  #lines = [];
+  #bytes = 0;
+  #pending = /* @__PURE__ */ new Map();
+  constructor(secrets = [], options = {}) {
+    this.#maxLines = options.maxLines ?? LOG_LINES;
+    this.#maxBytes = options.maxBytes ?? LOG_BYTES;
+    this.#maxLineChars = options.maxLineChars ?? LOG_LINE_CHARS;
+    this.#now = options.now ?? (() => /* @__PURE__ */ new Date());
+    for (const secret of secrets) this.addSecret(secret);
+  }
+  /** Replaces `value` in every line kept from now on; a short one is ignored. */
+  addSecret(value) {
+    if (!value || value.length < MIN_SECRET || this.#secrets.includes(value)) return;
+    this.#secrets = [...this.#secrets, value].sort((a, b) => b.length - a.length);
+  }
+  /** What a stream wrote, as many lines as it ends; the rest waits for its line break. */
+  write(stream, chunk, encoding) {
+    let pending = this.#pending.get(stream);
+    if (!pending) {
+      pending = { decoder: new StringDecoder("utf8"), text: "", skipping: false };
+      this.#pending.set(stream, pending);
+    }
+    const text = typeof chunk === "string" ? encoding && encoding !== "utf8" && encoding !== "utf-8" ? Buffer.from(chunk, encoding).toString("utf8") : chunk : pending.decoder.write(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+    let rest = pending.text + text;
+    let end = rest.indexOf("\n");
+    while (end >= 0) {
+      const line = rest.slice(0, end);
+      rest = rest.slice(end + 1);
+      if (pending.skipping) pending.skipping = false;
+      else this.#keep(line);
+      end = rest.indexOf("\n");
+    }
+    if (pending.skipping) {
+      pending.text = "";
+      return;
+    }
+    const longest = this.#secrets[0]?.length ?? 0;
+    if (rest.length > this.#maxLineChars + longest) {
+      const redrawn = rest.lastIndexOf("\r");
+      if (redrawn >= 0) rest = rest.slice(redrawn + 1);
+    }
+    if (rest.length > this.#maxLineChars + longest) {
+      this.#keep(this.#safeStart(rest), true);
+      pending.skipping = true;
+      rest = "";
+    }
+    pending.text = rest;
+  }
+  /**
+   * The lines kept, each ended by a line break, scrubbed again with every secret known now, such
+   * as a token first matched after a line was kept.
+   */
+  text() {
+    return this.scrub(this.#lines.map((line) => `${line}
+`).join(""));
+  }
+  /** How many lines are kept. */
+  get size() {
+    return this.#lines.length;
+  }
+  /** `text` with each secret replaced. */
+  scrub(text) {
+    let clean = text;
+    for (const secret of this.#secrets) clean = clean.split(secret).join(REDACTED);
+    return clean;
+  }
+  /**
+   * The start of a line still being written, without a secret it may end with: `text` holds more
+   * than the longest secret after the cut, so a secret that starts before the cut ends within it,
+   * and the cut moves before it.
+   */
+  #safeStart(text) {
+    const longest = this.#secrets[0]?.length ?? 0;
+    let cut = text.length - longest;
+    let moved = true;
+    while (moved) {
+      moved = false;
+      for (const secret of this.#secrets) {
+        let at = cut > 0 ? text.lastIndexOf(secret, cut - 1) : -1;
+        while (at >= 0 && at < cut && at + secret.length > cut) {
+          cut = at;
+          moved = true;
+          at = text.lastIndexOf(secret, cut - 1);
+        }
+      }
+    }
+    return text.slice(0, cut);
+  }
+  /** Keeps a line: its last state after a carriage return, scrubbed, cut, then bounded. */
+  #keep(raw, cut = false) {
+    let line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    const redrawn = line.lastIndexOf("\r");
+    if (redrawn >= 0) line = line.slice(redrawn + 1);
+    line = this.scrub(line);
+    if (cut || line.length > this.#maxLineChars)
+      line = `${line.slice(0, this.#maxLineChars)}${CUT}`;
+    line = `${this.#now().toISOString()} ${line}`;
+    const bytes = Buffer.byteLength(line, "utf8") + 1;
+    if (bytes > this.#maxBytes) return;
+    this.#lines.push(line);
+    this.#bytes += bytes;
+    while (this.#lines.length > this.#maxLines || this.#bytes > this.#maxBytes) {
+      const first = this.#lines.shift();
+      this.#bytes -= Buffer.byteLength(first, "utf8") + 1;
+    }
+  }
+};
+function captureOutput(log, stream, name) {
+  const write = stream.write.bind(stream);
+  stream.write = ((...args) => {
+    const [chunk, encoding] = args;
+    try {
+      if (typeof chunk === "string" || chunk instanceof Uint8Array) {
+        log.write(
+          name,
+          chunk,
+          typeof encoding === "string" ? encoding : void 0
+        );
+      }
+    } catch {
+    }
+    return write(...args);
+  });
 }
 
 // src/gateway/pod.ts
@@ -5056,6 +5220,9 @@ var ENGINES = {
 };
 var KEPT_LINES2 = 400;
 async function main() {
+  const podLog = new PodLog(podSecrets(process.env));
+  captureOutput(podLog, process.stdout, "stdout");
+  captureOutput(podLog, process.stderr, "stderr");
   const settings = podSettings(process.env);
   const log = (message3) => console.log(`[codeman] ${message3}`);
   let engineProcess;
@@ -5096,7 +5263,8 @@ async function main() {
     adminSha256: settings.adminSha256,
     // The bundle's own file: the bootstrap runs it as `node <file>`, which is this module's URL.
     build: gatewayBuild(fileURLToPath2(import.meta.url)),
-    log
+    log,
+    podLog
   });
   await listenEverywhere((host) => gateway.listen(host, GATEWAY_PORT));
   log(`Gateway listening on port ${GATEWAY_PORT}.`);
@@ -5358,9 +5526,12 @@ async function serveVllm(settings, gateway, log, roots, running, group, peakByte
 }
 function serveOllamaProcess(variables, contextLength, roots) {
   const child = spawn3("ollama", ["serve"], {
-    stdio: "inherit",
+    // Passed on to the gateway's own output, which the pod's log keeps (log.ts).
+    stdio: ["ignore", "pipe", "pipe"],
     env: ollamaServeEnvironment(process.env, variables, contextLength, roots)
   });
+  child.stdout?.on("data", (chunk) => process.stdout.write(chunk));
+  child.stderr?.on("data", (chunk) => process.stderr.write(chunk));
   child.once("error", (error3) => console.log(`[codeman] Ollama could not start: ${error3.message}`));
   return child;
 }

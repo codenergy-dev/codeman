@@ -184,6 +184,7 @@ The [generator tools'](../tasks/generator-tools.md) prompts and source images go
 - Only the settings files set `hosts`, so a task's command cannot widen where the code goes.
 - A pod's gateway is public behind Runpod's proxy or Salad's Container Gateway, and serves only whoever holds the run's token. Ollama's and vLLM's own ports stay inside the pod.
 - A pod's environment holds no secret: hashes and public values. A Salad pod holds no key at all, since Salad's only key reaches its user's whole account; it ends by exiting.
+- A pod's gateway keeps the last lines the pod printed, which the provider's console also shows, and serves them only to the admin token, with each secret it holds replaced ([the pod's log](../inference/pods.md#the-pods-log)). Codeman's jobs never fetch them. Only Codeman's own [pod check](../development/e2e/suite.md#the-pods-logs) does, on its own pods, and uploads them, scrubbed again, as an artifact of its public run, kept 1 day.
 - A pod downloads Node.js and its gateway at start, each checked by its SHA-256 ([what a pod starts from](#what-a-pod-starts-from)).
 - A vLLM pod downloads its model from Hugging Face. Before creating it, Codeman asks Hugging Face's API whether the model is public, without a token; the request carries only the model's ID.
 - vLLM's usage statistics are turned off. Its arguments that run a model repository's code (`trust-remote-code`), load plugins, or send the cache, traces or requests elsewhere are refused ([vLLM settings](../settings/vllm.md#refused-keys)).

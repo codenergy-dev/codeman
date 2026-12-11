@@ -73,6 +73,8 @@ const TEXT_FIELDS: Readonly<Record<string, RegExp>> = {
     /^[a-z0-9]{1,20}(-[a-z0-9]{1,20}){0,3}(,[a-z0-9]{1,20}(-[a-z0-9]{1,20}){0,3}){0,19}$/,
   /** A size Salad's limit lies in, as `<taken>-<refused>`. */
   limit: /^\d{1,6}-\d{1,6}$/,
+  /** A pod's log's file, in the logs directory: `<check>-<rank of the pod in the run>.log`. */
+  file: /^[a-z]{1,20}-\d{1,3}\.log$/,
   /** The check's own sentences, from its code. */
   reason: /^[A-Za-z][A-Za-z0-9 ,.;:()`'_/-]{0,300}$/,
 };
@@ -124,6 +126,18 @@ export class Report {
     if (/[^\x20-\x7e]/.test(text)) return false;
     for (const value of this.#hidden) if (text.includes(value)) return false;
     return true;
+  }
+
+  /**
+   * A text that is not printed, such as a pod's log written to a file, with every hidden value
+   * replaced by `[hidden]`, the longest first so that a value holding another goes whole. Unlike
+   * `cleanMessage`, it keeps the text's URLs, characters and length.
+   */
+  scrub(text: string): string {
+    let clean = text;
+    const values = [...this.#hidden].sort((a, b) => b.length - a.length);
+    for (const value of values) clean = clean.split(value).join("[hidden]");
+    return clean;
   }
 
   /**

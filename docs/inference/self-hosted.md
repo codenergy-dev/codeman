@@ -76,6 +76,7 @@ The [gateway](../glossary.md#gateway) serves several [gateway runs](../glossary.
 - `GET /run` takes a run's token, and reports what its run spent of its limit, in USD, and whether the gateway refuses the run's requests for its budget: `{ cost, limit, spent }`. It is how the agent job [watches](../runs/agent.md#the-watch) a run. It counts as no request of the agent, and reaches no engine. An ended run's token gets `401`, and a gateway from before it `404`.
 - `GET /usage` and the `/admin/` routes take an admin token ([the admin token](#the-admin-token)). The `/admin/` routes start, end and release runs, and report the gateway's state, with its API `version`: 2 serves several runs.
 - A pod's gateway also reports, in `/admin/status`, the Node.js it runs on (`node`, such as `v24.22.1`) and the SHA-256 of its own file (`gatewaySha256`), hashed once at its start. They show what the pod's [bootstrap](pods.md#starting) checked. Codeman's jobs do not read them, so gateways without them work as before.
+- A pod's gateway serves its [log](pods.md#the-pods-log) on `GET /admin/log`, as `text/plain`: the last lines the gateway, the engine and the generator servers printed, each secret it holds replaced. Outside a pod, the route answers `404`.
 - A group's pod's gateway reports its generators in `/admin/status` too (`generators`): the [third stage's](pods.md#the-third-stage) step or failure, whether the services swap and who has the GPU, the models, the jobs queued and running, and the [measures](pods.md#swapping) of the last jobs and swap.
 
 #### Generator routes
