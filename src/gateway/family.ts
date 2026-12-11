@@ -17,8 +17,42 @@ export interface FamilyProcess {
   ): Promise<IncomingMessage>;
   /** Settles with why the process ended, whether stopped or not. */
   exited: Promise<string>;
+  /** Settles with how the process ended, as `exited` says it. */
+  ended: Promise<FamilyEnd>;
   /** Stops it with SIGTERM, then SIGKILL, and waits for its end. */
   stop(): Promise<void>;
+}
+
+/** How a family's server ended. */
+export interface FamilyEnd {
+  /** The signal that ended it, else null. */
+  signal: NodeJS.Signals | null;
+  /** Its exit code, else null, as when a signal ended it or it could not start. */
+  code: number | null;
+  /** Whether the gateway stopped it. */
+  stopped: boolean;
+  /** Its last lines of output that are not empty, the newest last. */
+  lines: string[];
+  /** The whole reason, as `exited` gives it. */
+  reason: string;
+}
+
+/**
+ * Whether a server was killed without the gateway asking: by `SIGKILL`, or with code 137, as a
+ * shell reports its child's `SIGKILL`. The kernel's OOM killer kills so.
+ */
+export function killed(end: FamilyEnd): boolean {
+  return !end.stopped && (end.signal === "SIGKILL" || end.code === 137);
+}
+
+/**
+ * A short excerpt of a server's last output, for a reason that leads with its cause: its last
+ * line, past any carriage return of a progress bar, cut to `most` characters.
+ */
+export function lastOutput(lines: readonly string[], most = 160): string | undefined {
+  const last = lines.at(-1)?.split("\r").at(-1)?.trim();
+  if (!last) return undefined;
+  return last.length > most ? `${last.slice(0, most - 1)}…` : last;
 }
 
 /** Starts a family's server; resolves once its `/health` answers. */
@@ -114,24 +148,35 @@ export async function startFamily(
   keep(child.stdout);
   keep(child.stderr);
   let stopping = false;
-  const exited = new Promise<string>((resolve) => {
-    child.once("error", (error) => resolve(`it could not start: ${error.message}`));
+  const ended = new Promise<FamilyEnd>((resolve) => {
+    child.once("error", (error) =>
+      resolve({
+        signal: null,
+        code: null,
+        stopped: stopping,
+        lines: [],
+        reason: `it could not start: ${error.message}`,
+      }),
+    );
     child.once("exit", (code, signal) => {
       // Its last lines may still be on their way through the pipes.
       setTimeout(() => {
-        const last = lines
-          .filter((line) => line.trim() !== "")
-          .slice(-3)
-          .join(" / ");
-        resolve(
-          `${stopping ? "it was stopped" : `it exited with ${signal ?? `code ${code}`}`}${last ? `: ${last}` : ""}`,
-        );
+        const kept = lines.filter((line) => line.trim() !== "");
+        const last = kept.slice(-3).join(" / ");
+        resolve({
+          signal,
+          code,
+          stopped: stopping,
+          lines: kept,
+          reason: `${stopping ? "it was stopped" : `it exited with ${signal ?? `code ${code}`}`}${last ? `: ${last}` : ""}`,
+        });
       }, 200);
     });
   });
-  let ended: string | undefined;
+  const exited = ended.then(({ reason }) => reason);
+  let gone: string | undefined;
   void exited.then((reason) => {
-    ended = reason;
+    gone = reason;
   });
   const group = (signal: NodeJS.Signals) => {
     try {
@@ -145,13 +190,14 @@ export async function startFamily(
     request: (method, path, body, signal) =>
       socketRequest(command.socket, method, path, body, signal),
     exited,
+    ended,
     stop: async () => {
-      if (ended !== undefined || !child.pid) return;
+      if (gone !== undefined || !child.pid) return;
       stopping = true;
       group("SIGTERM");
-      const killed = setTimeout(() => group("SIGKILL"), 30_000);
+      const kill = setTimeout(() => group("SIGKILL"), 30_000);
       await exited;
-      clearTimeout(killed);
+      clearTimeout(kill);
       // What is left of its group, such as FFmpeg, still holds memory.
       try {
         process.kill(-(child.pid as number), "SIGKILL");
@@ -163,7 +209,7 @@ export async function startFamily(
   const wait = options.wait ?? ((ms) => new Promise<void>((done) => setTimeout(done, ms)));
   const deadline = Date.now() + (options.startMs ?? START_MS);
   for (;;) {
-    if (ended !== undefined) throw new Error(`The ${family} generator server stopped: ${ended}`);
+    if (gone !== undefined) throw new Error(`The ${family} generator server stopped: ${gone}`);
     const healthy = await process_
       .request("GET", "/health")
       .then(async (response) => (await readJson(response)).status === 200)

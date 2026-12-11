@@ -61,6 +61,12 @@ export interface PodSpec {
   /** The lowest CUDA version its host must offer, as `major.minor`; any when undefined. */
   minCudaVersion?: string | undefined;
   /**
+   * The host memory it needs, in GB (10^9 bytes), for a group's pod's generators (step 29 of the
+   * plan for generators): on Runpod, the least memory per GPU of the host it is placed on
+   * (`minRamPerGpu`); on Salad, the least memory of its container. Any when undefined.
+   */
+  hostMemoryGb?: number | undefined;
+  /**
    * The kinds of host it may run on, by preference: it runs on the first whose hosts have room.
    * `DEFAULT_HOSTS` when undefined.
    */
@@ -124,6 +130,18 @@ export interface PodHost {
    * (`secure` by default), each with whether one has room now; empty when none does.
    */
   cudaVersions?(gpuType: string, min: string, host?: HostKind): Promise<CudaVersion[]>;
+  /**
+   * Whether a host of a GPU type with `hostMemoryGb` of memory per GPU, and CUDA `minCuda` or
+   * newer when given, has room for a pod now, on a kind of host (`secure` by default): false too
+   * when the provider does not offer the GPU type there. For a provider that places pods by their
+   * host's memory, as Runpod.
+   */
+  hostMemoryRoom?(
+    gpuType: string,
+    hostMemoryGb: number,
+    host?: HostKind,
+    minCuda?: string,
+  ): Promise<boolean>;
   create(spec: PodSpec): Promise<Pod>;
   /** The pod, or undefined when it does not exist (terminated pods included). */
   get(id: string): Promise<Pod | undefined>;

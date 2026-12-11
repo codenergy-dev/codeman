@@ -12,6 +12,7 @@ import {
   type GeneratorLock,
   type GeneratorManifest,
   type GeneratorVariant,
+  generatorBytes,
   type ModelFile,
   parseLock,
   parseManifest,
@@ -205,18 +206,12 @@ export function servedGenerators(
   models: readonly string[],
 ): ServedGenerator[] {
   const served: ServedGenerator[] = [];
-  const size = (model: string) =>
-    (manifest.models[model]?.files ?? []).reduce((total, one) => total + (one.size ?? 0), 0);
+  const sizes = generatorBytes(manifest, models);
   for (const model of models) {
     const entry = manifest.models[model];
     if (!entry) throw new Error(`${model} is not in Codeman's generators manifest.`);
     if (entry.kind === undefined) continue;
-    const helpers = models.filter(
-      (one) =>
-        manifest.models[one]?.kind === undefined && manifest.models[one]?.family === entry.family,
-    );
-    const bytes = [model, ...helpers].reduce((total, one) => total + size(one), 0);
-    served.push({ model, kind: entry.kind, family: entry.family, bytes });
+    served.push({ model, kind: entry.kind, family: entry.family, bytes: sizes.get(model) });
   }
   if (served.length === 0) throw new Error(`${GENERATORS_VARIABLE} names no generator.`);
   return served;

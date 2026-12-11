@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Fetch } from "../budget.ts";
 import { podBootstrap } from "../gateway/bootstrap.ts";
 import { TEST_BOOTSTRAP } from "../testing/fake-releases.ts";
-import { memoryGb, Salad } from "./salad.ts";
+import { containerMemoryMb, memoryGb, Salad } from "./salad.ts";
 
 function near(actual: number | undefined, expected: number): void {
   assert.ok(actual !== undefined && Math.abs(actual - expected) < 1e-12, `${actual} ≉ ${expected}`);
@@ -145,6 +145,36 @@ test("creates at the settings' priority, with the shared memory vLLM asks for", 
   assert.equal(body.container.priority, "batch");
   assert.equal(body.container.resources.shm_size, 8192);
   near(created.pricePerSecond, 0.16 / 3600);
+});
+
+test("a group's pod gets the host memory its generators need, within its class's bounds", async () => {
+  // 37 GB, in Salad's MB (MiB), above the 32 GB a pod gets by default.
+  const { fetch, calls } = fakeFetch([classes, group]);
+  const salad = new Salad(ACCOUNT, fetch);
+  await salad.pods.create({
+    ...spec,
+    gpuType: "RTX PRO 6000 (96 GB)",
+    hosts: ["secure"],
+    hostMemoryGb: 37,
+  });
+  assert.equal(JSON.parse(String(calls[1]?.[1]?.body)).container.resources.memory, 35_286);
+  // A need below the default keeps it; a class's floor still holds.
+  assert.equal(containerMemoryMb({ hostMemoryGb: 8 }, { name: "A" }), 32_768);
+  assert.equal(containerMemoryMb({}, { name: "A", min_ram: 40_960 }), 40_960);
+  // Without a class's bound, Salad's 60 GB.
+  assert.throws(
+    () => containerMemoryMb({ hostMemoryGb: 70 }, { name: "RTX PRO 6000 (96 GB)" }),
+    /60 GB of memory at most, and this pod.s generators need 70 GB/,
+  );
+});
+
+test("refuses a class that cannot give the pod's host memory, before creating anything", async () => {
+  const { fetch, calls } = fakeFetch([classes]);
+  await assert.rejects(new Salad(ACCOUNT, fetch).pods.create({ ...spec, hostMemoryGb: 37 }), {
+    message:
+      "Salad gives a container of RTX 4090 (24 GB) 30 GB of memory at most, and this pod's generators need 37 GB (35286 MB), so no pod was created: use another GPU class, or fewer or smaller generators.",
+  });
+  assert.equal(calls.length, 1, "the classes' read only");
 });
 
 test("refuses a class on hosts that `hosts` does not allow, before creating anything", async () => {

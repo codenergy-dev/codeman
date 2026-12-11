@@ -181,6 +181,17 @@ test("a spent run, generators still preparing or on a host too old, and a full q
       /^The pod's host cannot run the generators: .*CUDA 12\.8, older than the 13\.0 .* go on without this tool; another run may get a host that fits\.$/,
       false,
     ],
+    [
+      json(503, {
+        error: {
+          message:
+            "Codeman gateway: The diffusers generators failed: its server stopped 3 times in 30 minutes, the last: The host ran out of memory (its limit: 31.5 GiB) while m loaded or ran.",
+          code: "host_memory",
+        },
+      }),
+      /^The pod's host has too little memory for this generator: .* No job of it on this pod can succeed: go on without this tool; another run may get a host with more memory\.$/,
+      false,
+    ],
     [json(429, { error: { message: "4 jobs" } }), /too many jobs: 4 jobs/, false],
     [json(401, { error: { message: "Invalid token." } }), /the run ended/, false],
     [json(500, {}), /answered 500/, false],
@@ -208,6 +219,30 @@ test("a failed job, one past its wait, and a mismatched output fail, and the job
     message: "The job failed on the pod: RuntimeError: out of memory at [a URL]",
   });
   assert.equal(failed.seen.at(-1)?.method, "DELETE");
+
+  // The host's memory, not the job (decision 23 of the plan for generators): marked for the
+  // check, and the agent is told not to insist.
+  const host = fakeGateway([
+    () => json(202, { id: ID, state: "queued" }),
+    () =>
+      json(200, {
+        id: ID,
+        state: "failed",
+        error:
+          "The host ran out of memory (its limit: 31.5 GiB) while m loaded or ran: a fault of this host, so another attempt may land on a host with more memory.",
+        error_code: "host-memory",
+      }),
+  ]);
+  const killed = await podBackend(host.access, "image", "m")
+    .generate(generation())
+    .catch((caught: unknown) => caught);
+  assert.ok(killed instanceof GenerationError);
+  assert.equal(killed.code, "host-memory");
+  assert.match(
+    killed.message,
+    /^The job failed on the pod: its host ran out of memory\. The host ran out of memory \(its limit: 31\.5 GiB\) .* go on without it, or ask for a smaller one; another run may get a host with more memory\.$/,
+  );
+  assert.equal(host.seen.at(-1)?.method, "DELETE");
 
   let now = 0;
   const slow = fakeGateway([

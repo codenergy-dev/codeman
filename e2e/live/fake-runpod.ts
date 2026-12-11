@@ -37,6 +37,8 @@ export interface FakePod {
   env: Record<string, string>;
   status: "RUNNING" | "TERMINATED";
   createdAt: string;
+  /** The host memory per GPU a Runpod pod asked for (`gpu.minRamPerGpu`). */
+  minRamPerGpu?: number;
   /**
    * A Salad container group's: its priority, the machines its instance ran on, in order, and
    * whether it started when created.
@@ -52,6 +54,8 @@ export interface FakeGpuClass {
   prices: { priority: string; price: string }[];
   /** The most disk a container on it may ask, in bytes. */
   max_storage?: number;
+  /** The most memory a container on it may ask, in MB (MiB). */
+  max_ram?: number;
 }
 
 /** The Salad account the fake answers for. */
@@ -128,6 +132,11 @@ export interface FakeOptions {
   hourly?: number;
   /** The default catalog's availability, `HIGH`. */
   availability?: string;
+  /**
+   * The most memory per GPU of Runpod's hosts, in GB: a catalog read with a larger `minRamPerGpu`
+   * finds no room. Any by default.
+   */
+  hostMemoryGb?: number;
   /** Runpod refuses a creation with this status and problem `detail`, made from the request. */
   createError?: (spec: {
     env: Record<string, string>;
@@ -147,6 +156,8 @@ export interface FakeOptions {
     failure?: string;
     failureCode?: string;
     failJobs?: boolean;
+    /** Jobs fail for the host's memory, with `error_code: host-memory`. */
+    hostMemoryJobs?: boolean;
     /** The GPU's total memory the supervisor reports, in MiB; none by default. */
     gpuTotalMib?: number;
   };
@@ -193,6 +204,8 @@ export class FakeRunpod {
   readonly catalogReads: string[] = [];
   /** Each catalog read's `minCudaVersion`, or null without one, in the same order. */
   readonly catalogCudas: (string | null)[] = [];
+  /** Each catalog read's `minRamPerGpu`, or null without one, in the same order. */
+  readonly catalogRams: (string | null)[] = [];
   /** Each Salad availability read, by class ID. */
   readonly availabilityReads: string[] = [];
   /** Each body of a Salad container group's creation, in order. */
@@ -264,9 +277,12 @@ export class FakeRunpod {
       if (!gpu) return json(404, { title: "Not Found", status: 404, detail: "No such GPU type." });
       const cloud = (url.searchParams.get("cloud") ?? "SECURE").toLowerCase() as Cloud;
       const offer = gpu[cloud];
-      const level = offer?.availability ?? "NONE";
+      const ram = url.searchParams.get("minRamPerGpu");
+      const roomy = ram === null || Number(ram) <= (this.options.hostMemoryGb ?? Infinity);
+      const level = roomy ? (offer?.availability ?? "NONE") : "NONE";
       this.catalogReads.push(`${id} ${cloud}`);
       this.catalogCudas.push(url.searchParams.get("minCudaVersion"));
+      this.catalogRams.push(ram);
       return json(200, {
         id,
         memory: gpu.memory ?? 24,
@@ -295,7 +311,7 @@ export class FakeRunpod {
     if (method === "POST" && path === "/pods") {
       const spec = body as { image: string; entrypoint: string[]; cmd: string[] } & {
         env: Record<string, string>;
-        gpu: { id: string };
+        gpu: { id: string; minRamPerGpu?: number };
         cloud: string;
       };
       const gpu = spec.gpu.id;
@@ -317,6 +333,7 @@ export class FakeRunpod {
         env: spec.env,
         status: "RUNNING",
         createdAt: new Date().toISOString(),
+        ...(spec.gpu.minRamPerGpu ? { minRamPerGpu: spec.gpu.minRamPerGpu } : {}),
       };
       this.pods.set(pod.id, pod);
       this.options.onCreate?.(pod);
@@ -655,6 +672,14 @@ export class FakeRunpod {
     if (!match || !job || job.pod !== pod) return json(404, {});
     if (method === "DELETE") return json(200, {});
     if (match[2]) return new Response(job.bytes, { status: 200 });
+    if (this.options.generators?.hostMemoryJobs) {
+      return json(200, {
+        id: match[1],
+        state: "failed",
+        error: `The host ran out of memory (its limit: 31.5 GiB) while ${job.model} loaded or ran: a fault of this host, so another attempt may land on a host with more memory.`,
+        error_code: "host-memory",
+      });
+    }
     if (this.options.generators?.failJobs) {
       return json(200, { id: match[1], state: "failed", error: "The pipeline ran out of memory." });
     }

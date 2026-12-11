@@ -39,6 +39,8 @@ export class FakeGpu implements GpuProvider {
   readonly cuda: Record<string, CudaVersion[]> = {};
   /** The CUDA version hosts report for the pods they run. */
   cudaVersion = "13.0";
+  /** The most memory a host of each GPU type has, in GB; types not listed have any. */
+  readonly hostMemories: Record<string, number> = {};
   /** What each pod was billed, by ID, terminated pods included. */
   readonly billed: Record<string, number> = {};
   readonly endpoints = new Map<string, Endpoint>();
@@ -98,6 +100,8 @@ export class FakeGpu implements GpuProvider {
         (this.cuda[gpuType] ?? [{ version: "13.0", available: true }]).filter(
           ({ version }) => Number(version) >= Number(min),
         ),
+      hostMemoryRoom: async (gpuType, hostMemoryGb) =>
+        hostMemoryGb <= (this.hostMemories[gpuType] ?? Infinity),
       create: async (spec) => {
         if (this.full) throw new PodUnavailable(`No ${spec.gpuType} has room.`);
         this.created.push(spec);

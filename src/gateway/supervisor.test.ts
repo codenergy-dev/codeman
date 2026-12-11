@@ -10,7 +10,7 @@ import { fakeEngine } from "../testing/fake-gpu.ts";
 import { readJson, socketRequest, startFamily } from "./family.ts";
 import { Gateway, sha256 } from "./gateway.ts";
 import type { ServedGenerator } from "./generators.ts";
-import { type Primary, RUN_PENDING, Supervisor } from "./supervisor.ts";
+import { type HostMemoryReaders, type Primary, RUN_PENDING, Supervisor } from "./supervisor.ts";
 
 const FAKE = fileURLToPath(new URL("../testing/fake-generator-server.ts", import.meta.url));
 const SERVED: ServedGenerator[] = [
@@ -78,6 +78,7 @@ async function setup(
     ready?: boolean;
     clock?: boolean;
     gpuMemory?: () => Promise<number | undefined>;
+    hostMemory?: HostMemoryReaders;
     /** The primary, instead of one that records its unloads and loads in `primary`. */
     primary?: Primary;
   } = {},
@@ -105,6 +106,7 @@ async function setup(
     now,
     pollMs: 20,
     ...(options.gpuMemory ? { gpuMemory: options.gpuMemory } : {}),
+    ...(options.hostMemory ? { hostMemory: options.hostMemory } : {}),
   });
   supervisors.push(supervisor);
   gateway.generators = supervisor;
@@ -339,6 +341,84 @@ test("a family whose server crashes fails the job, and starts again for the next
   const plain = await post("fail");
   const answer = await finished(url, "alpha", plain.json.id as string);
   assert.deepEqual([answer.state, answer.error], ["failed", "RuntimeError: the fake failed"]);
+});
+
+test("a server the OOM killer killed fails its job as the host's memory, with its limit", async () => {
+  // The cgroup's OOM kills: 4 before the server starts, 5 once the kernel killed it.
+  let kills = 4;
+  const { url, gateway, log } = await setup({
+    hostMemory: { kills: async () => kills, limit: async () => 31.5 * 2 ** 30 },
+  });
+  startRun(gateway, "alpha", "1");
+  const posted = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/painter",
+    task: "image",
+    prompt: "kill",
+  });
+  kills = 5;
+  const failed = await finished(url, "alpha", posted.json.id as string);
+  assert.equal(failed.state, "failed");
+  assert.equal(
+    failed.error,
+    "The host ran out of memory (its limit: 31.5 GiB) while org/painter loaded or ran: a fault of this host, so another attempt may land on a host with more memory.",
+  );
+  assert.equal(failed.error_code, "host-memory");
+  assert.ok(log.some((line) => line.startsWith("The host ran out of memory (its limit: 31.5")));
+});
+
+test("a server killed without an OOM kill, or when the count cannot be read, names its signal first", async () => {
+  for (const kills of [async () => 7, async () => undefined]) {
+    const { url, gateway } = await setup({
+      hostMemory: { kills, limit: async () => 2 ** 30 },
+    });
+    startRun(gateway, "alpha", "1");
+    const posted = await call(url, "alpha", "POST", "/generators/jobs", {
+      model: "org/painter",
+      task: "image",
+      prompt: "kill",
+    });
+    const failed = await finished(url, "alpha", posted.json.id as string);
+    assert.equal(failed.state, "failed");
+    // The signal first, and the server's last line, not its noisy last lines.
+    assert.match(
+      failed.error as string,
+      /^The diffusers generator server was killed with SIGKILL while org\/painter loaded or ran; its last output: Loading pipeline components\.\.\.: 40%/,
+    );
+    assert.equal(failed.error_code, undefined);
+  }
+});
+
+test("a family the host's memory failed 3 times answers new jobs with 503 host_memory", async () => {
+  let kills = 0;
+  const { url, gateway } = await setup({
+    hostMemory: { kills: async () => kills, limit: async () => 2 ** 30 },
+  });
+  startRun(gateway, "alpha", "1");
+  for (let crash = 1; crash <= 3; crash++) {
+    const posted = await call(url, "alpha", "POST", "/generators/jobs", {
+      model: "org/painter",
+      task: "image",
+      prompt: "kill",
+    });
+    kills++;
+    assert.equal(
+      (await finished(url, "alpha", posted.json.id as string)).error_code,
+      "host-memory",
+    );
+  }
+  const refused = await until(async () => {
+    const answer = await call(url, "alpha", "POST", "/generators/jobs", {
+      model: "org/painter",
+      task: "image",
+      prompt: "after",
+    });
+    return answer.status === 503 ? answer : undefined;
+  });
+  assert.equal((refused.json.error as { code?: string }).code, "host_memory");
+  assert.match(
+    (refused.json.error as { message: string }).message,
+    /The diffusers generators failed: its server stopped 3 times in 30 minutes, the last: The host ran out of memory/,
+  );
 });
 
 test("swapping: the primary unloads once its completions end, and loads again after the jobs", async () => {

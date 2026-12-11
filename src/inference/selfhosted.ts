@@ -24,6 +24,8 @@ import {
   GENERATORS_PEAK_VARIABLE,
   GENERATORS_SWAP_VARIABLE,
   GENERATORS_VARIABLE,
+  HOST_MEMORY_MARGIN_BYTES,
+  hostMemoryGb,
   VLLM_SWAP_VARIABLE,
   VLLM_WEIGHTS_VARIABLE,
 } from "./generator-manifest.ts";
@@ -444,6 +446,29 @@ export function podSettingsKey(
     ...(coexistPeakBytes !== undefined ? [`generators-peak ${coexistPeakBytes}`] : []),
   ];
   return sha256(parts.join("\n")).slice(0, 16);
+}
+
+/**
+ * The host memory a group's pod asks for, in GB (`hostMemoryGb`), and what it holds, for the log:
+ * its largest generator's files, plus vLLM's weights when vLLM sleeps beside its generators, which
+ * keeps them in the host's memory: vLLM is its engine (`vllmWeightsBytes` is given), its services
+ * swap, and `vllmSwap` is not `restart`.
+ */
+export function podHostMemory(
+  largestGeneratorBytes: number,
+  vllmWeightsBytes: number | undefined,
+  pod: { swaps: boolean; vllmSwap?: string | undefined },
+): { gb: number; why: string } {
+  const sleeps = vllmWeightsBytes !== undefined && pod.swaps && pod.vllmSwap !== "restart";
+  const gb = (bytes: number) => (bytes / 1e9).toFixed(1);
+  return {
+    gb: hostMemoryGb(largestGeneratorBytes, sleeps ? vllmWeightsBytes : 0),
+    why: [
+      `its largest generator's files (${gb(largestGeneratorBytes)} GB)`,
+      ...(sleeps ? [`vLLM's weights while it sleeps (${gb(vllmWeightsBytes)} GB)`] : []),
+      `a margin of ${HOST_MEMORY_MARGIN_BYTES / 2 ** 30} GiB`,
+    ].join(", "),
+  };
 }
 
 /**
@@ -1447,6 +1472,16 @@ export class PodInference implements InferenceProvider {
     // A pod of generators only starts no engine: nothing of the engine's is fitted.
     const vllm =
       onVllm(this.#settings) && !generatorsOnly ? await this.#prepareVllm(log) : undefined;
+    const hostMemory = resolution.generators
+      ? podHostMemory(resolution.generators.largestGeneratorBytes, vllm?.weightsBytes, {
+          swaps,
+          vllmSwap: this.#settings.vllmSwap,
+        })
+      : undefined;
+    if (hostMemory) {
+      log.info(`The pod asks for a host with ${hostMemory.gb} GB of memory: ${hostMemory.why}.`);
+      await this.#checkHostMemory(hostMemory.gb, minCuda);
+    }
     const fits = !vllm && !generatorsOnly && fitsTheGpu(image);
     const gpuMemory =
       vllm || fits ? await this.#host.memory?.(gpuType).catch(() => undefined) : undefined;
@@ -1498,6 +1533,7 @@ export class PodInference implements InferenceProvider {
       gpuType,
       diskGb: (vllm?.diskGb ?? DISK_GB) + generatorsDiskGb(resolution.generators),
       ...(minCuda ? { minCudaVersion: minCuda } : {}),
+      ...(hostMemory ? { hostMemoryGb: hostMemory.gb } : {}),
       ...(vllm ? { sharedMemoryGb: VLLM_SHARED_MEMORY_GB } : {}),
       ...(this.#settings.hosts ? { hosts } : {}),
       ...(priority ? { priority } : {}),
@@ -1569,6 +1605,26 @@ export class PodInference implements InferenceProvider {
     }
     throw new PodUnavailable(
       `No host${on} with ${gpuType} and CUDA ${version} or newer has room now (${provider} offers ${versions.join(", ")}), ${needs}, so no pod was created: try again later, or use another GPU type.`,
+    );
+  }
+
+  /**
+   * Before creating a group's pod, at no cost, on a provider that places pods by their host's
+   * memory: a host of the GPU type with `gb` of memory, and CUDA `minCuda` or newer, must have
+   * room now, on a kind of host the pod may run on (decision 23 of the plan for generators).
+   * Otherwise the profile is unavailable, as for no room.
+   */
+  async #checkHostMemory(gb: number, minCuda: string | undefined): Promise<void> {
+    if (!this.#host.hostMemoryRoom) return;
+    const { gpuType } = this.#settings;
+    const found = await Promise.all(
+      this.#hosts.map((host) => this.#host.hostMemoryRoom?.(gpuType, gb, host, minCuda) ?? false),
+    );
+    if (found.some(Boolean)) return;
+    const on = this.#hosts.length > 1 ? ` on ${this.#hosts.join(" or ")} hosts` : "";
+    const cuda = minCuda ? `, CUDA ${minCuda} or newer` : "";
+    throw new PodUnavailable(
+      `No host${on} with ${gpuType}${cuda} and ${gb} GB of memory has room now on ${displayName(this.#options.gpu.name)}, which the pod's generators need, so no pod was created: try again later, or use another GPU type.`,
     );
   }
 

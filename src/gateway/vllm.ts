@@ -4,6 +4,7 @@
  * start rather than put the model or its cache off the GPU, and reports how many requests of its
  * context its cache holds (docs/web/vllm/). See docs/settings/vllm.md#memory.
  */
+import { HOST_MEMORY_MARGIN_BYTES } from "../inference/generator-manifest.ts";
 import { VLLM_MIN_CUDA, vllmArguments } from "../inference/vllm.ts";
 import { CONTEXT_STEP, floorContext } from "./fit.ts";
 import { forward } from "./gateway.ts";
@@ -586,12 +587,6 @@ export async function vllmControl(server: Pick<VllmServer, "url" | "fetch">, pat
   if (!response.ok) throw new Error(`vLLM answered ${response.status} to ${path}`);
 }
 
-/**
- * Room kept in the host's memory beyond vLLM's weights and the generator's files before vLLM
- * sleeps: for the generator server's Python, torch and its buffers, which the files do not count.
- */
-export const SLEEP_MARGIN_BYTES = 2 * 2 ** 30;
-
 export interface VllmPrimaryOptions {
   server: VllmServer;
   /** The context vLLM was fitted with, which a restart serves again without a new fit. */
@@ -614,9 +609,9 @@ function gib(bytes: number): string {
 /**
  * vLLM as the supervisor swaps it (step 19 of the plan for generators). With sleep mode, each
  * unload sleeps at level 1, its weights kept in the host's memory, when that memory holds them
- * beside the generator's files and `SLEEP_MARGIN_BYTES`; otherwise it stops vLLM, and says why.
- * A failed sleep stops it too; a failed wake-up, or vLLM's exit while asleep, starts it again
- * with its fitted context. Each swap's outcome names its way, and the reason of a restart.
+ * beside the generator's files and `HOST_MEMORY_MARGIN_BYTES`; otherwise it stops vLLM, and says
+ * why. A failed sleep stops it too; a failed wake-up, or vLLM's exit while asleep, starts it
+ * again with its fitted context. Each swap's outcome names its way, and the reason of a restart.
  */
 export function vllmPrimary(options: VllmPrimaryOptions): Primary {
   const { server, log } = options;
@@ -632,11 +627,11 @@ export function vllmPrimary(options: VllmPrimaryOptions): Primary {
     if (!room) return "the host's free memory could not be read";
     const files = next?.bytes ?? 0;
     // Asleep, its weights are in the host's memory already, so the room counts them.
-    const need = (state === "asleep" ? 0 : weights) + files + SLEEP_MARGIN_BYTES;
+    const need = (state === "asleep" ? 0 : weights) + files + HOST_MEMORY_MARGIN_BYTES;
     const parts = [
       ...(state === "asleep" ? [] : [`vLLM's weights (${gib(weights)} GiB)`]),
       `${next ? `${next.model}'s files` : "the generator's files"} (${gib(files)} GiB)`,
-      `a margin of ${gib(SLEEP_MARGIN_BYTES)} GiB`,
+      `a margin of ${gib(HOST_MEMORY_MARGIN_BYTES)} GiB`,
     ];
     const bounds = [
       ...(room.available === undefined ? [] : [`MemAvailable ${gib(room.available)} GiB`]),

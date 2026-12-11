@@ -4,6 +4,7 @@ import { type GpuAccount, isHostKind } from "../../src/inference/gpu.ts";
 import {
   type BilledSpan,
   containerGroupRequest,
+  containerMemoryMb,
   memoryGb,
   NodeWatch,
   parseInstances,
@@ -56,6 +57,8 @@ interface GpuClass {
   prices?: { priority?: unknown; price?: unknown }[] | null;
   /** In bytes. */
   max_storage?: unknown;
+  /** In Salad's MB (MiB). */
+  max_ram?: unknown;
 }
 
 /** The check's view of Salad, for `podCheck`. */
@@ -93,7 +96,7 @@ export function saladProvider(
     priority: SALAD_PRIORITY,
     // Salad's hosts are community ones: its secure hosts need a contract (decision 12).
     cloud: "community",
-    async read(check): Promise<(Candidate | undefined)[]> {
+    async read(check, _engine, hostMemoryGb): Promise<(Candidate | undefined)[]> {
       const [least, most] =
         check === "generate" ? [SALAD_GENERATE_MIN_GB, Infinity] : [SALAD_MIN_GB, SALAD_MAX_GB];
       const listed = (await request(`${organization}/gpu-classes`)) as { items?: GpuClass[] };
@@ -115,6 +118,17 @@ export function saladProvider(
             gpu.prices?.find((entry) => entry.priority === SALAD_PRIORITY)?.price,
           );
           if (!(hourly > 0)) return undefined;
+          // A class that cannot give the pod's host memory creates no pod (`containerMemoryMb`
+          // in src/inference/salad.ts): it has no room for it.
+          let memory = true;
+          try {
+            containerMemoryMb(
+              { hostMemoryGb },
+              { name, ...(typeof gpu.max_ram === "number" ? { max_ram: gpu.max_ram } : {}) },
+            );
+          } catch {
+            memory = false;
+          }
           let available: number | undefined;
           try {
             const room = (await request(
@@ -135,7 +149,7 @@ export function saladProvider(
                 : "community",
             hourly,
             memoryGb: memoryGb(name),
-            room: (available ?? 0) > 0,
+            room: memory && (available ?? 0) > 0,
             roomFields: { available_nodes: available },
             ...(typeof gpu.max_storage === "number" && gpu.max_storage > 0
               ? { maxDiskGb: Math.floor(gpu.max_storage / GIB) }

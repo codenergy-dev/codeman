@@ -88,6 +88,48 @@ test("a pod may require a CUDA floor of its host, and reports the host's version
   assert.equal((await runpod.pods.get("abc123"))?.cudaVersion, "13.1");
 });
 
+test("a group's pod asks for its host memory per GPU, a placement filter", async () => {
+  const { fetch, calls } = fakeFetch([pod]);
+  await new Runpod("rk", fetch).pods.create({
+    name: "n",
+    image: "i",
+    env: {},
+    port: 8080,
+    gpuType: "NVIDIA RTX A6000",
+    diskGb: 80,
+    minCudaVersion: "13.0",
+    hostMemoryGb: 37,
+  });
+  assert.deepEqual(JSON.parse(String(calls[0]?.[1].body)).gpu, {
+    id: "NVIDIA RTX A6000",
+    count: 1,
+    minCudaVersion: "13.0",
+    minRamPerGpu: 37,
+  });
+});
+
+test("reads whether hosts with a pod's memory and CUDA have room, on each cloud", async () => {
+  const gpu = { id: "NVIDIA GeForce RTX 3090", secure: true, community: true };
+  const { fetch, calls } = fakeFetch([
+    { ...gpu, availability: "LOW", minRam: 64 },
+    { ...gpu, availability: "NONE" },
+    { ...gpu, community: false },
+    new Response('{"title":"Not Found","status":404}', { status: 404 }),
+  ]);
+  const runpod = new Runpod("rk", fetch);
+  const id = "NVIDIA GeForce RTX 3090";
+  assert.equal(await runpod.pods.hostMemoryRoom(id, 37, "secure", "13.0"), true);
+  assert.equal(
+    calls[0]?.[0],
+    "https://api.runpod.io/v2/catalog/gpus/NVIDIA%20GeForce%20RTX%203090?include=AVAILABILITY&product=POD&cloud=SECURE&minCudaVersion=13.0&minRamPerGpu=37",
+  );
+  assert.equal(await runpod.pods.hostMemoryRoom(id, 37, "community", "13.0"), false, "no room");
+  assert.match(calls[1]?.[0] ?? "", /cloud=COMMUNITY&minCudaVersion=13\.0&minRamPerGpu=37$/);
+  assert.equal(await runpod.pods.hostMemoryRoom(id, 37, "community"), false, "not offered");
+  assert.match(calls[2]?.[0] ?? "", /cloud=COMMUNITY&minRamPerGpu=37$/);
+  assert.equal(await runpod.pods.hostMemoryRoom("gone", 37), false);
+});
+
 test("reads which CUDA versions a GPU type's hosts offer pods, from a floor", async () => {
   const { fetch, calls } = fakeFetch([
     {
@@ -351,6 +393,28 @@ test("creates a pod on the first kind of host with room, in the hosts' order", a
   );
   assert.equal(JSON.parse(String(calls[2]?.[1].body)).cloud, "COMMUNITY");
   assert.equal(created.host, "community");
+});
+
+test("on several kinds of host, only those with the pod's host memory count as room", async () => {
+  const gpu = { id: "NVIDIA RTX A6000", secure: true, community: true, availability: "NONE" };
+  const { fetch, calls } = fakeFetch([gpu, gpu]);
+  await assert.rejects(
+    new Runpod("rk", fetch).pods.create({
+      ...spec,
+      hosts: ["secure", "community"],
+      minCudaVersion: "13.0",
+      hostMemoryGb: 37,
+    }),
+    (error) => {
+      assert.ok(error instanceof PodUnavailable);
+      assert.equal(
+        error.message,
+        "Runpod created no pod with NVIDIA RTX A6000 and CUDA 13.0 or newer and 37 GB of host memory: Secure Cloud has no room; Community Cloud has no room.",
+      );
+      return true;
+    },
+  );
+  for (const [url] of calls) assert.match(url, /&minCudaVersion=13\.0&minRamPerGpu=37$/);
 });
 
 test("moves on to the next kind of host when a creation fails, and names each one tried", async () => {

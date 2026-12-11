@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
+import { HOST_MEMORY_MARGIN_BYTES } from "../inference/generator-manifest.ts";
 import { startBeside } from "./generators.ts";
 import { HostCudaTooOld, type MemoryRoom } from "./host.ts";
 import { podSettings } from "./pod.ts";
@@ -14,7 +15,6 @@ import {
   nextContext,
   prepareVllm,
   probe,
-  SLEEP_MARGIN_BYTES,
   servedContext,
   VllmFitFailure,
   type VllmServer,
@@ -574,7 +574,7 @@ test("vLLM sleeps when the host's memory holds its weights, the generator's file
   assert.deepEqual(vllm.calls, ["/sleep?level=1", "/wake_up", "/health"]);
   // 10 + 25 + 2 GiB fit the 40 the pod may use.
   assert.match(vllm.logs.join("\n"), /vLLM may sleep: .*take 37\.0 GiB, and the pod may use 40\.0/);
-  assert.equal(SLEEP_MARGIN_BYTES, 2 * GIB);
+  assert.equal(HOST_MEMORY_MARGIN_BYTES, 2 * GIB);
 });
 
 test("vLLM stops instead of sleeping when the host's memory does not hold it, and says why", async () => {

@@ -20970,6 +20970,10 @@ var Runpod = class {
         return typeof memory === "number" && memory > 0 ? memory : void 0;
       },
       cudaVersions: (gpuType, min, host) => this.#cudaVersions(gpuType, min, host),
+      hostMemoryRoom: async (gpuType, hostMemoryGb2, host = "secure", minCuda) => {
+        const gpu = await this.#availability(gpuType, host, minCuda, hostMemoryGb2);
+        return !!gpu && gpu[host] !== false && hasRoom(gpu);
+      },
       create: (spec) => this.#createPod(spec),
       get: (id) => this.#getPod(id),
       list: (env) => this.#listPods(env),
@@ -21029,11 +21033,16 @@ var Runpod = class {
     return hourly / 3600;
   }
   /**
-   * `GET /v2/catalog/gpus/{id}` with the pods' availability on a cloud, from a CUDA version when
-   * one is given (docs/web/runpod/get-a-gpu-type.md); undefined when Runpod has no such GPU type.
+   * `GET /v2/catalog/gpus/{id}` with the pods' availability on a cloud, from a CUDA version and on
+   * hosts with at least `minRamPerGpu` GB of memory per GPU when given
+   * (docs/web/runpod/get-a-gpu-type.md); undefined when Runpod has no such GPU type.
    */
-  #availability(gpuType, host, minCudaVersion) {
-    const query = `include=AVAILABILITY&product=POD&cloud=${CLOUDS[host]}${minCudaVersion ? `&minCudaVersion=${encodeURIComponent(minCudaVersion)}` : ""}`;
+  #availability(gpuType, host, minCudaVersion, minRamPerGpu) {
+    const query = [
+      `include=AVAILABILITY&product=POD&cloud=${CLOUDS[host]}`,
+      ...minCudaVersion ? [`minCudaVersion=${encodeURIComponent(minCudaVersion)}`] : [],
+      ...minRamPerGpu ? [`minRamPerGpu=${minRamPerGpu}`] : []
+    ].join("&");
     return this.#request(
       `/catalog/gpus/${encodeURIComponent(gpuType)}?${query}`,
       "GET",
@@ -21083,12 +21092,17 @@ var Runpod = class {
       if (pod) return pod;
     } else {
       for (const host of hosts) {
-        const gpu = await this.#availability(spec.gpuType, host, spec.minCudaVersion);
+        const gpu = await this.#availability(
+          spec.gpuType,
+          host,
+          spec.minCudaVersion,
+          spec.hostMemoryGb
+        );
         if (!gpu || gpu[host] === false) {
           problems.push(`${CLOUD_NAMES[host]} does not offer it`);
           continue;
         }
-        if (!gpu.availability || gpu.availability === "NONE") {
+        if (!hasRoom(gpu)) {
           full = true;
           problems.push(`${CLOUD_NAMES[host]} has no room`);
           continue;
@@ -21097,7 +21111,11 @@ var Runpod = class {
         if (pod) return pod;
       }
     }
-    const message = `Runpod created no pod with ${spec.gpuType}${spec.minCudaVersion ? ` and CUDA ${spec.minCudaVersion} or newer` : ""}: ${problems.join("; ")}.`;
+    const wants = [
+      ...spec.minCudaVersion ? [`CUDA ${spec.minCudaVersion} or newer`] : [],
+      ...spec.hostMemoryGb ? [`${spec.hostMemoryGb} GB of host memory`] : []
+    ];
+    const message = `Runpod created no pod with ${spec.gpuType}${wants.length > 0 ? ` and ${wants.join(" and ")}` : ""}: ${problems.join("; ")}.`;
     throw full ? new PodUnavailable(message) : new Error(message);
   }
   async #createOn(spec, host) {
@@ -21110,7 +21128,10 @@ var Runpod = class {
       gpu: {
         id: spec.gpuType,
         count: 1,
-        ...spec.minCudaVersion ? { minCudaVersion: spec.minCudaVersion } : {}
+        ...spec.minCudaVersion ? { minCudaVersion: spec.minCudaVersion } : {},
+        // A placement filter: a host with at least this much memory per GPU
+        // (docs/web/runpod/create-a-pod.md#the-hosts-memory).
+        ...spec.hostMemoryGb ? { minRamPerGpu: spec.hostMemoryGb } : {}
       },
       // Secure Cloud unless the settings' `hosts` allow Community Cloud (decision 1 of the plan
       // for Salad pods, which made decision 6 of the self-hosted inference plan a default).
@@ -21222,6 +21243,9 @@ var RunpodError = class extends Error {
     this.status = status2;
   }
 };
+function hasRoom(gpu) {
+  return !!gpu.availability && gpu.availability !== "NONE";
+}
 function toPod(pod) {
   return {
     id: pod.id,
@@ -21276,6 +21300,7 @@ var GB = 1024 ** 3;
 var SALAD_PRIORITIES = ["high", "medium", "low", "batch"];
 var VCPU = 8;
 var MEMORY_MB = 32 * 1024;
+var MAX_MEMORY_MB = 60 * 1024;
 var MAX_DISK_GB = 250;
 var STATUS2 = {
   pending: "starting",
@@ -21499,6 +21524,7 @@ function containerGroupRequest(spec, gpu, name2) {
       `A Salad container has ${MAX_DISK_GB} GB of disk at most, and this pod needs ${spec.diskGb} GB.`
     );
   }
+  const memory = containerMemoryMb(spec, gpu);
   return {
     name: name2,
     display_name: displayName(spec.name),
@@ -21509,7 +21535,7 @@ function containerGroupRequest(spec, gpu, name2) {
       priority,
       resources: {
         cpu: within(VCPU, gpu.min_vcpu, gpu.max_vcpu),
-        memory: within(MEMORY_MB, gpu.min_ram, gpu.max_ram),
+        memory,
         gpu_classes: [gpu.id],
         storage_amount: within(spec.diskGb * GB, gpu.min_storage, gpu.max_storage),
         ...spec.sharedMemoryGb ? { shm_size: spec.sharedMemoryGb * 1024 } : {}
@@ -21531,6 +21557,16 @@ function containerGroupRequest(spec, gpu, name2) {
       server_response_timeout: 1e5
     }
   };
+}
+function containerMemoryMb(spec, gpu) {
+  const needMb = spec.hostMemoryGb ? Math.ceil(spec.hostMemoryGb * 1e9 / 2 ** 20) : 0;
+  const most = typeof gpu.max_ram === "number" && gpu.max_ram > 0 ? gpu.max_ram : MAX_MEMORY_MB;
+  if (needMb > most) {
+    throw new Error(
+      `Salad gives a container of ${gpu.name} ${(most / 1024).toFixed(0)} GB of memory at most, and this pod's generators need ${spec.hostMemoryGb} GB (${needMb} MB), so no pod was created: use another GPU class, or fewer or smaller generators.`
+    );
+  }
+  return within(Math.max(MEMORY_MB, needMb), gpu.min_ram, most);
 }
 function hostOf(gpu) {
   return gpu.gpu_class_type && isHostKind(gpu.gpu_class_type) ? gpu.gpu_class_type : "community";
@@ -25720,6 +25756,31 @@ var VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
 var GENERATORS_MIN_CUDA = "13.0";
 var FAMILY_DISK_GB = 16;
 var GENERATOR_VARIANTS = ["cpu", "cu132"];
+var HOST_MEMORY_MARGIN_BYTES = 2 * 2 ** 30;
+function withHelpers(manifest, served) {
+  const families = new Set(served.map((model) => manifest.models[model]?.family));
+  const helpers = Object.entries(manifest.models).filter(([, one]) => one.kind === void 0 && families.has(one.family)).map(([id]) => id);
+  return [.../* @__PURE__ */ new Set([...served, ...helpers])].sort();
+}
+function generatorBytes(manifest, models) {
+  const size = (model) => (manifest.models[model]?.files ?? []).reduce((total, one) => total + (one.size ?? 0), 0);
+  const bytes = /* @__PURE__ */ new Map();
+  for (const model of models) {
+    const entry2 = manifest.models[model];
+    if (!entry2 || entry2.kind === void 0) continue;
+    const helpers = models.filter(
+      (one) => manifest.models[one]?.kind === void 0 && manifest.models[one]?.family === entry2.family
+    );
+    bytes.set(
+      model,
+      [model, ...helpers].reduce((total, one) => total + size(one), 0)
+    );
+  }
+  return bytes;
+}
+function hostMemoryGb(largestGeneratorBytes, vllmWeightsBytes = 0) {
+  return Math.ceil((largestGeneratorBytes + vllmWeightsBytes + HOST_MEMORY_MARGIN_BYTES) / 1e9);
+}
 var SHA256 = /^[0-9a-f]{64}$/;
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -25793,8 +25854,7 @@ async function resolveGenerators(generators, files) {
     served.push(model);
   }
   const families = [...new Set(served.map((model) => manifest.models[model]?.family ?? ""))].sort();
-  const helpers = Object.entries(manifest.models).filter(([, one]) => one.kind === void 0 && families.includes(one.family)).map(([id]) => id);
-  const models = [.../* @__PURE__ */ new Set([...served, ...helpers])].sort();
+  const models = withHelpers(manifest, served);
   const packages = /* @__PURE__ */ new Map();
   for (const family of families) {
     const locks = manifest.families[family]?.locks ?? {};
@@ -25858,6 +25918,7 @@ async function resolveGenerators(generators, files) {
     families,
     variable,
     modelBytes,
+    largestGeneratorBytes: Math.max(0, ...generatorBytes(manifest, models).values()),
     artifacts: [...unique.values()],
     problems
   };
@@ -28645,7 +28706,7 @@ var PodRegistry = class {
             { field: "live", op: "==", value: true }
           ]
         })).map(registered).filter((pod2) => sameAccount(pod2.account, description.account)).sort(byAge);
-        const hasRoom = async (pod2) => {
+        const hasRoom2 = async (pod2) => {
           if (pod2.capacity === void 0 || pod2.seats.includes(holder)) return true;
           if (description.batch !== void 0 && pod2.batch === description.batch) return true;
           const document = pod2.batch ? await tx.get(LAYOUT.batch(this.#pool, pod2.batch)) : void 0;
@@ -28669,7 +28730,7 @@ var PodRegistry = class {
         }
         let serving2;
         for (const pod2 of pods) {
-          if (pod2.status === "serving" && await hasRoom(pod2)) {
+          if (pod2.status === "serving" && await hasRoom2(pod2)) {
             serving2 = pod2;
             break;
           }
@@ -28696,7 +28757,7 @@ var PodRegistry = class {
         }
         for (const pod2 of pods) {
           if (pod2.status !== "creating" || (pod2.creatingUntil ?? now) <= now) continue;
-          if (await hasRoom(pod2)) return { kind: "wait", pod: pod2 };
+          if (await hasRoom2(pod2)) return { kind: "wait", pod: pod2 };
         }
         if (instances !== void 0 && description.key !== void 0) {
           const ofKey = (await tx.query(LAYOUT.pods(this.#pool), {
@@ -29110,6 +29171,18 @@ function podSettingsKey(settings, holder, coexistPeakBytes) {
     ...coexistPeakBytes !== void 0 ? [`generators-peak ${coexistPeakBytes}`] : []
   ];
   return sha2562(parts.join("\n")).slice(0, 16);
+}
+function podHostMemory(largestGeneratorBytes, vllmWeightsBytes, pod) {
+  const sleeps = vllmWeightsBytes !== void 0 && pod.swaps && pod.vllmSwap !== "restart";
+  const gb = (bytes) => (bytes / 1e9).toFixed(1);
+  return {
+    gb: hostMemoryGb(largestGeneratorBytes, sleeps ? vllmWeightsBytes : 0),
+    why: [
+      `its largest generator's files (${gb(largestGeneratorBytes)} GB)`,
+      ...sleeps ? [`vLLM's weights while it sleeps (${gb(vllmWeightsBytes)} GB)`] : [],
+      `a margin of ${HOST_MEMORY_MARGIN_BYTES / 2 ** 30} GiB`
+    ].join(", ")
+  };
 }
 function generatorsDiskGb(generators) {
   if (!generators) return 0;
@@ -29836,6 +29909,14 @@ var PodInference = class {
         needsCuda.map(({ what }) => what)
       );
     const vllm2 = onVllm(this.#settings) && !generatorsOnly ? await this.#prepareVllm(log) : void 0;
+    const hostMemory = resolution.generators ? podHostMemory(resolution.generators.largestGeneratorBytes, vllm2?.weightsBytes, {
+      swaps,
+      vllmSwap: this.#settings.vllmSwap
+    }) : void 0;
+    if (hostMemory) {
+      log.info(`The pod asks for a host with ${hostMemory.gb} GB of memory: ${hostMemory.why}.`);
+      await this.#checkHostMemory(hostMemory.gb, minCuda);
+    }
     const fits = !vllm2 && !generatorsOnly && fitsTheGpu(image2);
     const gpuMemory = vllm2 || fits ? await this.#host.memory?.(gpuType).catch(() => void 0) : void 0;
     const memory = fits ? gpuMemory : void 0;
@@ -29878,6 +29959,7 @@ var PodInference = class {
       gpuType,
       diskGb: (vllm2?.diskGb ?? DISK_GB) + generatorsDiskGb(resolution.generators),
       ...minCuda ? { minCudaVersion: minCuda } : {},
+      ...hostMemory ? { hostMemoryGb: hostMemory.gb } : {},
       ...vllm2 ? { sharedMemoryGb: VLLM_SHARED_MEMORY_GB } : {},
       ...this.#settings.hosts ? { hosts } : {},
       ...priority ? { priority } : {}
@@ -29937,6 +30019,25 @@ var PodInference = class {
     }
     throw new PodUnavailable(
       `No host${on} with ${gpuType} and CUDA ${version} or newer has room now (${provider} offers ${versions.join(", ")}), ${needs}, so no pod was created: try again later, or use another GPU type.`
+    );
+  }
+  /**
+   * Before creating a group's pod, at no cost, on a provider that places pods by their host's
+   * memory: a host of the GPU type with `gb` of memory, and CUDA `minCuda` or newer, must have
+   * room now, on a kind of host the pod may run on (decision 23 of the plan for generators).
+   * Otherwise the profile is unavailable, as for no room.
+   */
+  async #checkHostMemory(gb, minCuda) {
+    if (!this.#host.hostMemoryRoom) return;
+    const { gpuType } = this.#settings;
+    const found = await Promise.all(
+      this.#hosts.map((host) => this.#host.hostMemoryRoom?.(gpuType, gb, host, minCuda) ?? false)
+    );
+    if (found.some(Boolean)) return;
+    const on = this.#hosts.length > 1 ? ` on ${this.#hosts.join(" or ")} hosts` : "";
+    const cuda = minCuda ? `, CUDA ${minCuda} or newer` : "";
+    throw new PodUnavailable(
+      `No host${on} with ${gpuType}${cuda} and ${gb} GB of memory has room now on ${displayName2(this.#options.gpu.name)}, which the pod's generators need, so no pod was created: try again later, or use another GPU type.`
     );
   }
   /**
@@ -41342,11 +41443,14 @@ var MAX_CALLS = 4;
 var MAX_PATH_CHARS = 300;
 var GenerationError = class extends Error {
   budget;
-  constructor(message, budget = false) {
+  code;
+  constructor(message, budget = false, code) {
     super(message);
     this.budget = budget;
+    this.code = code;
   }
 };
+var HOST_MEMORY_CODE = "host-memory";
 var BUDGET_SPENT = "The run's budget is spent: no generation can run any more. Finish with what you have.";
 function pathProblem(path) {
   if (path === "" || path.length > MAX_PATH_CHARS) {
@@ -41873,6 +41977,14 @@ var PodJob = class {
       failures = 0;
       const job = answer3.value;
       if (job.state === "succeeded") return job;
+      if (job.state === "failed" && job.error_code === HOST_MEMORY_CODE) {
+        const reason = typeof job.error === "string" ? ` ${providerText(job.error)}` : "";
+        throw new GenerationError(
+          `The job failed on the pod: its host ran out of memory.${reason} The same job on this pod would likely fail again: go on without it, or ask for a smaller one; another run may get a host with more memory.`,
+          false,
+          HOST_MEMORY_CODE
+        );
+      }
       if (job.state === "failed" || job.state === "cancelled") {
         const reason = typeof job.error === "string" ? `: ${providerText(job.error)}` : ".";
         throw new GenerationError(`The job ${job.state} on the pod${reason}`);
@@ -41917,6 +42029,13 @@ var PodJob = class {
     if (status2 === 503 && error4?.code === "host_cuda") {
       return new GenerationError(
         `The pod's host cannot run the generators${said} No job on this pod can succeed: go on without this tool; another run may get a host that fits.`
+      );
+    }
+    if (status2 === 503 && error4?.code === "host_memory") {
+      return new GenerationError(
+        `The pod's host has too little memory for this generator${said} No job of it on this pod can succeed: go on without this tool; another run may get a host with more memory.`,
+        false,
+        HOST_MEMORY_CODE
       );
     }
     if (when === "submit" && (status2 === 400 || status2 === 404 || status2 === 413)) {

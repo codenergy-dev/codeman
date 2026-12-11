@@ -31,7 +31,9 @@ import {
   findCommand,
   HostCudaTooOld,
   listenEverywhere,
+  memoryLimit,
   memoryRoom,
+  oomKills,
   providerTermination,
 } from "./host.ts";
 import {
@@ -234,6 +236,8 @@ function startGenerators(
   const supervisor = new Supervisor({
     swaps: servicesSwap(process.env),
     gpuMemory,
+    // The cgroup's OOM kills tell a server the host's memory killed (decision 23).
+    hostMemory: { kills: () => oomKills(), limit: () => memoryLimit() },
     outputs: join(base, "outputs"),
     queue: gateway.primaryQueue,
     log,

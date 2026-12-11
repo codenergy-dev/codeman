@@ -10,6 +10,7 @@ import { createServer, type ServerResponse } from "node:http";
  *
  * - `fail`: the job fails;
  * - `crash`: the process exits with code 3 when the job runs;
+ * - `kill`: the process kills itself with `SIGKILL` when the job runs, as the OOM killer would;
  * - `hold`: the job runs until `POST /release`, which is not the real server's.
  *
  * Each job's start and end, and the process's start, go to the events file, one per line.
@@ -64,6 +65,11 @@ function main(argv: string[]): void {
     job.state = "running";
     event(`start ${job.prompt}`);
     if (job.prompt === "crash") process.exit(3);
+    if (job.prompt === "kill") {
+      console.log("Loading pipeline components...: 40%|████      | 2/5 [00:30<00:45, 15.0s/it]");
+      setTimeout(() => process.kill(process.pid, "SIGKILL"), 50);
+      return;
+    }
     if (job.prompt === "hold") await new Promise<void>((resolve) => (release = resolve));
     await new Promise((resolve) => setTimeout(resolve, 20));
     if (job.state === "running") {

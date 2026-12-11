@@ -6,8 +6,11 @@ import { test } from "node:test";
 import {
   cudaRefusal,
   findCommand,
+  hostMemoryText,
   listenEverywhere,
+  memoryLimit,
   memoryRoom,
+  oomKills,
   providerTermination,
 } from "./host.ts";
 
@@ -125,4 +128,60 @@ test("a host's CUDA is refused when older than needed, naming both versions", ()
     /CUDA 12\.10, older than the 13\.0 that x needs/,
   );
   assert.equal(cudaRefusal("12.10", "12.2", "x"), undefined, "12.10 is above 12.2");
+});
+
+test("the OOM kills of the pod's cgroup, from cgroup v2, else v1, else unknown", async () => {
+  const v2 = "low 0\nhigh 0\nmax 12\noom 3\noom_kill 2\noom_group_kill 0\n";
+  assert.equal(await oomKills(files({ "/sys/fs/cgroup/memory.events": v2 })), 2);
+  const v1 = "oom_kill_disable 0\nunder_oom 0\noom_kill 5\n";
+  assert.equal(await oomKills(files({ "/sys/fs/cgroup/memory/memory.oom_control": v1 })), 5);
+  assert.equal(await oomKills(files({})), undefined);
+  // A kernel older than the counter writes no `oom_kill` line.
+  assert.equal(
+    await oomKills(
+      files({ "/sys/fs/cgroup/memory/memory.oom_control": "oom_kill_disable 0\nunder_oom 0\n" }),
+    ),
+    undefined,
+  );
+});
+
+test("the pod's memory limit: its cgroup's, else the host's total", async () => {
+  const gib = 2 ** 30;
+  assert.equal(
+    await memoryLimit(files({ "/sys/fs/cgroup/memory.max": `${46 * gib}\n` })),
+    46 * gib,
+  );
+  const meminfo = "MemTotal:       65536000 kB\nMemAvailable:   1000 kB\n";
+  assert.equal(
+    await memoryLimit(files({ "/sys/fs/cgroup/memory.max": "max\n", "/proc/meminfo": meminfo })),
+    65_536_000 * 1024,
+  );
+  assert.equal(
+    await memoryLimit(
+      files({
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes": `${32 * gib}`,
+        "/proc/meminfo": meminfo,
+      }),
+    ),
+    32 * gib,
+  );
+  // cgroup v1's "no limit" is a huge number.
+  assert.equal(
+    await memoryLimit(
+      files({
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes": "9223372036854771712",
+        "/proc/meminfo": meminfo,
+      }),
+    ),
+    65_536_000 * 1024,
+  );
+  assert.equal(await memoryLimit(files({})), undefined);
+});
+
+test("a generator the host's memory killed names the limit, and blames the host", () => {
+  assert.equal(
+    hostMemoryText("Wan-AI/Wan2.2-TI2V-5B-Diffusers", 31.5 * 2 ** 30),
+    "The host ran out of memory (its limit: 31.5 GiB) while Wan-AI/Wan2.2-TI2V-5B-Diffusers loaded or ran: a fault of this host, so another attempt may land on a host with more memory.",
+  );
+  assert.match(hostMemoryText("x", undefined), /\(its limit unknown\) while x loaded or ran/);
 });

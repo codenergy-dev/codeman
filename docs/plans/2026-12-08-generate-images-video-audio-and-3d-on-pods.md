@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-11T18:30:00-03:00
+updated_at: 2026-12-11T18:45:00-03:00
 commit: ef8a9e6
 ---
 
@@ -488,6 +488,7 @@ The steps run through to the end without stopping between them, as the maintaine
     - **Salad:** the container group's memory is at least the need, within the class's limits; a class that cannot give it is skipped.
     - **The cause:** when a generator server dies by `SIGKILL` and the cgroup's `oom_kill` count rose, its jobs fail with "the host ran out of memory (its limit) while loading the model", code `host-memory`, the host's fault; the check ends such a line as `infrastructure`.
     - Done when unit tests cover the need, both providers' requests and filters, and the message, and the docs say so.
+    - **Done** (this commit): [the host's memory](../inference/pods.md#the-hosts-memory). `hostMemoryGb` and `HOST_MEMORY_MARGIN_BYTES` (2 GiB, vLLM's sleep margin renamed) in `src/inference/generator-manifest.ts`, `podHostMemory` in `open-key`, which logs the need's parts; the settings' hash does not change, since the need derives from what it names. On Runpod, `gpu.minRamPerGpu` on creation, and `hostMemoryRoom` reads `availability` with `minRamPerGpu` and the CUDA floor before it, a profile unavailable without room; `cudaVersions` was not used, since the OpenAPI says the filter scopes the availability, not that it scopes `cudaVersions`. On Salad, `containerMemoryMb`: the container's memory is the need when above 32 GB, within `min_ram`/`max_ram` or 60 GB. The gateway reads `oom_kill` from cgroup v2's `memory.events`, else v1's `memory.oom_control`, before each generator server starts and after a `SIGKILL` or code 137: risen, the job fails with `hostMemoryText` and `error_code: host-memory`, and a family failed so answers `503` `host_memory`; otherwise the message leads with the signal and the server's last line. The check reads its GPU types with `minRamPerGpu` (or Salad's `max_ram`), counts those without room in `no_room`, prints `host_memory_gb` on `generate.gpu` and `generate.start`, and ends a `host-memory` job's line as `infrastructure` (`error=HostMemory`, `host_memory_limit_gib`). Unconfirmed on a pod: whether Runpod's `GB` is 10^9 or 2^30 bytes (asking in 10^9 is the safe side either way), and whether a Community Cloud host's container sees the OOM kill in its own cgroup's counter.
 
 ### The E2E workflow's parameters
 

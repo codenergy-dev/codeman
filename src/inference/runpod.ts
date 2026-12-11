@@ -101,6 +101,10 @@ export class Runpod implements GpuProvider {
         return typeof memory === "number" && memory > 0 ? memory : undefined;
       },
       cudaVersions: (gpuType, min, host) => this.#cudaVersions(gpuType, min, host),
+      hostMemoryRoom: async (gpuType, hostMemoryGb, host = "secure", minCuda) => {
+        const gpu = await this.#availability(gpuType, host, minCuda, hostMemoryGb);
+        return !!gpu && gpu[host] !== false && hasRoom(gpu);
+      },
       create: (spec) => this.#createPod(spec),
       get: (id) => this.#getPod(id),
       list: (env) => this.#listPods(env),
@@ -167,15 +171,21 @@ export class Runpod implements GpuProvider {
   }
 
   /**
-   * `GET /v2/catalog/gpus/{id}` with the pods' availability on a cloud, from a CUDA version when
-   * one is given (docs/web/runpod/get-a-gpu-type.md); undefined when Runpod has no such GPU type.
+   * `GET /v2/catalog/gpus/{id}` with the pods' availability on a cloud, from a CUDA version and on
+   * hosts with at least `minRamPerGpu` GB of memory per GPU when given
+   * (docs/web/runpod/get-a-gpu-type.md); undefined when Runpod has no such GPU type.
    */
   #availability(
     gpuType: string,
     host: HostKind,
     minCudaVersion?: string,
+    minRamPerGpu?: number,
   ): Promise<RunpodGpu | undefined> {
-    const query = `include=AVAILABILITY&product=POD&cloud=${CLOUDS[host]}${minCudaVersion ? `&minCudaVersion=${encodeURIComponent(minCudaVersion)}` : ""}`;
+    const query = [
+      `include=AVAILABILITY&product=POD&cloud=${CLOUDS[host]}`,
+      ...(minCudaVersion ? [`minCudaVersion=${encodeURIComponent(minCudaVersion)}`] : []),
+      ...(minRamPerGpu ? [`minRamPerGpu=${minRamPerGpu}`] : []),
+    ].join("&");
     return this.#request(
       `/catalog/gpus/${encodeURIComponent(gpuType)}?${query}`,
       "GET",
@@ -231,12 +241,17 @@ export class Runpod implements GpuProvider {
       if (pod) return pod;
     } else {
       for (const host of hosts) {
-        const gpu = await this.#availability(spec.gpuType, host, spec.minCudaVersion);
+        const gpu = await this.#availability(
+          spec.gpuType,
+          host,
+          spec.minCudaVersion,
+          spec.hostMemoryGb,
+        );
         if (!gpu || gpu[host] === false) {
           problems.push(`${CLOUD_NAMES[host]} does not offer it`);
           continue;
         }
-        if (!gpu.availability || gpu.availability === "NONE") {
+        if (!hasRoom(gpu)) {
           full = true;
           problems.push(`${CLOUD_NAMES[host]} has no room`);
           continue;
@@ -245,7 +260,11 @@ export class Runpod implements GpuProvider {
         if (pod) return pod;
       }
     }
-    const message = `Runpod created no pod with ${spec.gpuType}${spec.minCudaVersion ? ` and CUDA ${spec.minCudaVersion} or newer` : ""}: ${problems.join("; ")}.`;
+    const wants = [
+      ...(spec.minCudaVersion ? [`CUDA ${spec.minCudaVersion} or newer`] : []),
+      ...(spec.hostMemoryGb ? [`${spec.hostMemoryGb} GB of host memory`] : []),
+    ];
+    const message = `Runpod created no pod with ${spec.gpuType}${wants.length > 0 ? ` and ${wants.join(" and ")}` : ""}: ${problems.join("; ")}.`;
     throw full ? new PodUnavailable(message) : new Error(message);
   }
 
@@ -260,6 +279,9 @@ export class Runpod implements GpuProvider {
         id: spec.gpuType,
         count: 1,
         ...(spec.minCudaVersion ? { minCudaVersion: spec.minCudaVersion } : {}),
+        // A placement filter: a host with at least this much memory per GPU
+        // (docs/web/runpod/create-a-pod.md#the-hosts-memory).
+        ...(spec.hostMemoryGb ? { minRamPerGpu: spec.hostMemoryGb } : {}),
       },
       // Secure Cloud unless the settings' `hosts` allow Community Cloud (decision 1 of the plan
       // for Salad pods, which made decision 6 of the self-hosted inference plan a default).
@@ -396,6 +418,11 @@ class RunpodError extends Error {
     super(message);
     this.status = status;
   }
+}
+
+/** Whether the catalog lists room for a pod: an availability of `LOW` or more. */
+function hasRoom(gpu: RunpodGpu): boolean {
+  return !!gpu.availability && gpu.availability !== "NONE";
 }
 
 function toPod(pod: RunpodPod): Pod {

@@ -8,6 +8,7 @@ import {
   type Generation,
   GenerationError,
   type GeneratorBackend,
+  HOST_MEMORY_CODE,
   MAX_GENERATED_BYTES,
   type ToolSpec,
 } from "./generators.ts";
@@ -254,6 +255,8 @@ interface JobState {
   id?: unknown;
   state?: unknown;
   error?: unknown;
+  /** `host-memory` when the host's memory, not the job, failed it. */
+  error_code?: unknown;
   output?: Record<string, unknown> | null;
 }
 
@@ -336,6 +339,15 @@ class PodJob {
       failures = 0;
       const job = answer.value as JobState;
       if (job.state === "succeeded") return job;
+      if (job.state === "failed" && job.error_code === HOST_MEMORY_CODE) {
+        // The host, not the request (decision 23 of the plan for generators).
+        const reason = typeof job.error === "string" ? ` ${providerText(job.error)}` : "";
+        throw new GenerationError(
+          `The job failed on the pod: its host ran out of memory.${reason} The same job on this pod would likely fail again: go on without it, or ask for a smaller one; another run may get a host with more memory.`,
+          false,
+          HOST_MEMORY_CODE,
+        );
+      }
       if (job.state === "failed" || job.state === "cancelled") {
         const reason = typeof job.error === "string" ? `: ${providerText(job.error)}` : ".";
         throw new GenerationError(`The job ${job.state} on the pod${reason}`);
@@ -386,6 +398,14 @@ class PodJob {
       // The host's driver, not the request (decision 20 of the plan for generators).
       return new GenerationError(
         `The pod's host cannot run the generators${said} No job on this pod can succeed: go on without this tool; another run may get a host that fits.`,
+      );
+    }
+    if (status === 503 && error?.code === "host_memory") {
+      // The host's memory killed this model's server again and again (decision 23).
+      return new GenerationError(
+        `The pod's host has too little memory for this generator${said} No job of it on this pod can succeed: go on without this tool; another run may get a host with more memory.`,
+        false,
+        HOST_MEMORY_CODE,
       );
     }
     if (when === "submit" && (status === 400 || status === 404 || status === 413)) {

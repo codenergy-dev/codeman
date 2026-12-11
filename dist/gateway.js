@@ -760,6 +760,23 @@ var GENERATORS_PEAK_VARIABLE = "CODEMAN_GENERATORS_PEAK_BYTES";
 var VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
 var VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
 var GENERATORS_MIN_CUDA = "13.0";
+var HOST_MEMORY_MARGIN_BYTES = 2 * 2 ** 30;
+function generatorBytes(manifest, models) {
+  const size = (model) => (manifest.models[model]?.files ?? []).reduce((total, one) => total + (one.size ?? 0), 0);
+  const bytes = /* @__PURE__ */ new Map();
+  for (const model of models) {
+    const entry = manifest.models[model];
+    if (!entry || entry.kind === void 0) continue;
+    const helpers = models.filter(
+      (one) => manifest.models[one]?.kind === void 0 && manifest.models[one]?.family === entry.family
+    );
+    bytes.set(
+      model,
+      [model, ...helpers].reduce((total, one) => total + size(one), 0)
+    );
+  }
+  return bytes;
+}
 var SHA256 = /^[0-9a-f]{64}$/;
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -1392,6 +1409,14 @@ var VLLM_GPU_MEMORY_UTILIZATION = 0.92;
 import { spawn } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
+function killed(end) {
+  return !end.stopped && (end.signal === "SIGKILL" || end.code === 137);
+}
+function lastOutput(lines, most = 160) {
+  const last = lines.at(-1)?.split("\r").at(-1)?.trim();
+  if (!last) return void 0;
+  return last.length > most ? `${last.slice(0, most - 1)}\u2026` : last;
+}
 function socketRequest(socketPath, method, path, body, signal) {
   return new Promise((resolve, reject) => {
     const outgoing = httpRequest({
@@ -1444,20 +1469,35 @@ async function startFamily(family, command, options) {
   keep(child.stdout);
   keep(child.stderr);
   let stopping = false;
-  const exited = new Promise((resolve) => {
-    child.once("error", (error3) => resolve(`it could not start: ${error3.message}`));
+  const ended = new Promise((resolve) => {
+    child.once(
+      "error",
+      (error3) => resolve({
+        signal: null,
+        code: null,
+        stopped: stopping,
+        lines: [],
+        reason: `it could not start: ${error3.message}`
+      })
+    );
     child.once("exit", (code, signal) => {
       setTimeout(() => {
-        const last = lines.filter((line) => line.trim() !== "").slice(-3).join(" / ");
-        resolve(
-          `${stopping ? "it was stopped" : `it exited with ${signal ?? `code ${code}`}`}${last ? `: ${last}` : ""}`
-        );
+        const kept = lines.filter((line) => line.trim() !== "");
+        const last = kept.slice(-3).join(" / ");
+        resolve({
+          signal,
+          code,
+          stopped: stopping,
+          lines: kept,
+          reason: `${stopping ? "it was stopped" : `it exited with ${signal ?? `code ${code}`}`}${last ? `: ${last}` : ""}`
+        });
       }, 200);
     });
   });
-  let ended;
+  const exited = ended.then(({ reason }) => reason);
+  let gone;
   void exited.then((reason) => {
-    ended = reason;
+    gone = reason;
   });
   const group = (signal) => {
     try {
@@ -1470,13 +1510,14 @@ async function startFamily(family, command, options) {
     family,
     request: (method, path, body, signal) => socketRequest(command.socket, method, path, body, signal),
     exited,
+    ended,
     stop: async () => {
-      if (ended !== void 0 || !child.pid) return;
+      if (gone !== void 0 || !child.pid) return;
       stopping = true;
       group("SIGTERM");
-      const killed = setTimeout(() => group("SIGKILL"), 3e4);
+      const kill = setTimeout(() => group("SIGKILL"), 3e4);
       await exited;
-      clearTimeout(killed);
+      clearTimeout(kill);
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {
@@ -1486,7 +1527,7 @@ async function startFamily(family, command, options) {
   const wait = options.wait ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
   const deadline = Date.now() + (options.startMs ?? START_MS);
   for (; ; ) {
-    if (ended !== void 0) throw new Error(`The ${family} generator server stopped: ${ended}`);
+    if (gone !== void 0) throw new Error(`The ${family} generator server stopped: ${gone}`);
     const healthy = await process_.request("GET", "/health").then(async (response) => (await readJson(response)).status === 200).catch(() => false);
     if (healthy) {
       options.log(`The ${family} generator server is up.`);
@@ -2521,6 +2562,10 @@ var Runpod = class {
         return typeof memory === "number" && memory > 0 ? memory : void 0;
       },
       cudaVersions: (gpuType, min, host) => this.#cudaVersions(gpuType, min, host),
+      hostMemoryRoom: async (gpuType, hostMemoryGb, host = "secure", minCuda) => {
+        const gpu = await this.#availability(gpuType, host, minCuda, hostMemoryGb);
+        return !!gpu && gpu[host] !== false && hasRoom(gpu);
+      },
       create: (spec) => this.#createPod(spec),
       get: (id) => this.#getPod(id),
       list: (env) => this.#listPods(env),
@@ -2580,11 +2625,16 @@ var Runpod = class {
     return hourly / 3600;
   }
   /**
-   * `GET /v2/catalog/gpus/{id}` with the pods' availability on a cloud, from a CUDA version when
-   * one is given (docs/web/runpod/get-a-gpu-type.md); undefined when Runpod has no such GPU type.
+   * `GET /v2/catalog/gpus/{id}` with the pods' availability on a cloud, from a CUDA version and on
+   * hosts with at least `minRamPerGpu` GB of memory per GPU when given
+   * (docs/web/runpod/get-a-gpu-type.md); undefined when Runpod has no such GPU type.
    */
-  #availability(gpuType, host, minCudaVersion) {
-    const query = `include=AVAILABILITY&product=POD&cloud=${CLOUDS[host]}${minCudaVersion ? `&minCudaVersion=${encodeURIComponent(minCudaVersion)}` : ""}`;
+  #availability(gpuType, host, minCudaVersion, minRamPerGpu) {
+    const query = [
+      `include=AVAILABILITY&product=POD&cloud=${CLOUDS[host]}`,
+      ...minCudaVersion ? [`minCudaVersion=${encodeURIComponent(minCudaVersion)}`] : [],
+      ...minRamPerGpu ? [`minRamPerGpu=${minRamPerGpu}`] : []
+    ].join("&");
     return this.#request(
       `/catalog/gpus/${encodeURIComponent(gpuType)}?${query}`,
       "GET",
@@ -2634,12 +2684,17 @@ var Runpod = class {
       if (pod) return pod;
     } else {
       for (const host of hosts) {
-        const gpu = await this.#availability(spec.gpuType, host, spec.minCudaVersion);
+        const gpu = await this.#availability(
+          spec.gpuType,
+          host,
+          spec.minCudaVersion,
+          spec.hostMemoryGb
+        );
         if (!gpu || gpu[host] === false) {
           problems.push(`${CLOUD_NAMES[host]} does not offer it`);
           continue;
         }
-        if (!gpu.availability || gpu.availability === "NONE") {
+        if (!hasRoom(gpu)) {
           full = true;
           problems.push(`${CLOUD_NAMES[host]} has no room`);
           continue;
@@ -2648,7 +2703,11 @@ var Runpod = class {
         if (pod) return pod;
       }
     }
-    const message3 = `Runpod created no pod with ${spec.gpuType}${spec.minCudaVersion ? ` and CUDA ${spec.minCudaVersion} or newer` : ""}: ${problems.join("; ")}.`;
+    const wants = [
+      ...spec.minCudaVersion ? [`CUDA ${spec.minCudaVersion} or newer`] : [],
+      ...spec.hostMemoryGb ? [`${spec.hostMemoryGb} GB of host memory`] : []
+    ];
+    const message3 = `Runpod created no pod with ${spec.gpuType}${wants.length > 0 ? ` and ${wants.join(" and ")}` : ""}: ${problems.join("; ")}.`;
     throw full ? new PodUnavailable(message3) : new Error(message3);
   }
   async #createOn(spec, host) {
@@ -2661,7 +2720,10 @@ var Runpod = class {
       gpu: {
         id: spec.gpuType,
         count: 1,
-        ...spec.minCudaVersion ? { minCudaVersion: spec.minCudaVersion } : {}
+        ...spec.minCudaVersion ? { minCudaVersion: spec.minCudaVersion } : {},
+        // A placement filter: a host with at least this much memory per GPU
+        // (docs/web/runpod/create-a-pod.md#the-hosts-memory).
+        ...spec.hostMemoryGb ? { minRamPerGpu: spec.hostMemoryGb } : {}
       },
       // Secure Cloud unless the settings' `hosts` allow Community Cloud (decision 1 of the plan
       // for Salad pods, which made decision 6 of the self-hosted inference plan a default).
@@ -2773,6 +2835,9 @@ var RunpodError = class extends Error {
     this.status = status;
   }
 };
+function hasRoom(gpu) {
+  return !!gpu.availability && gpu.availability !== "NONE";
+}
 function toPod(pod) {
   return {
     id: pod.id,
@@ -2888,6 +2953,34 @@ async function memoryRoom(read = (path) => readFile(path, "utf8")) {
   if (bounds.length === 0) return void 0;
   return { bytes: Math.min(...bounds), available, cgroup };
 }
+var HOST_MEMORY = "host-memory";
+async function oomKills(read = (path) => readFile(path, "utf8")) {
+  for (const path of ["/sys/fs/cgroup/memory.events", "/sys/fs/cgroup/memory/memory.oom_control"]) {
+    const text = await read(path).catch(() => void 0);
+    const count2 = text && /^oom_kill (\d+)$/m.exec(text)?.[1];
+    if (count2) return Number(count2);
+  }
+  return void 0;
+}
+async function memoryLimit(read = (path) => readFile(path, "utf8")) {
+  const text = (path) => read(path).then(
+    (one) => one.trim(),
+    () => void 0
+  );
+  const max = await text("/sys/fs/cgroup/memory.max");
+  if (max !== void 0 && max !== "max" && Number(max) > 0) return Number(max);
+  const limit = Number(await text("/sys/fs/cgroup/memory/memory.limit_in_bytes"));
+  if (limit > 0 && limit < CGROUP_V1_UNLIMITED) return limit;
+  const kib = /^MemTotal:\s+(\d+)\s*kB/m.exec(await text("/proc/meminfo") ?? "")?.[1];
+  return kib ? Number(kib) * 1024 : void 0;
+}
+function hostMemoryText(what, limitBytes) {
+  const limit = limitBytes === void 0 ? "its limit unknown" : `its limit: ${gibText(limitBytes)} GiB`;
+  return `The host ran out of memory (${limit}) while ${what} loaded or ran: a fault of this host, so another attempt may land on a host with more memory.`;
+}
+function gibText(bytes) {
+  return (bytes / 2 ** 30).toFixed(1);
+}
 
 // src/gateway/server-code.ts
 import { readdirSync, readFileSync as readFileSync2 } from "node:fs";
@@ -2980,16 +3073,12 @@ function gpuQuery(field) {
 }
 function servedGenerators(manifest, models) {
   const served = [];
-  const size = (model) => (manifest.models[model]?.files ?? []).reduce((total, one) => total + (one.size ?? 0), 0);
+  const sizes = generatorBytes(manifest, models);
   for (const model of models) {
     const entry = manifest.models[model];
     if (!entry) throw new Error(`${model} is not in Codeman's generators manifest.`);
     if (entry.kind === void 0) continue;
-    const helpers = models.filter(
-      (one) => manifest.models[one]?.kind === void 0 && manifest.models[one]?.family === entry.family
-    );
-    const bytes = [model, ...helpers].reduce((total, one) => total + size(one), 0);
-    served.push({ model, kind: entry.kind, family: entry.family, bytes });
+    served.push({ model, kind: entry.kind, family: entry.family, bytes: sizes.get(model) });
   }
   if (served.length === 0) throw new Error(`${GENERATORS_VARIABLE} names no generator.`);
   return served;
@@ -3742,6 +3831,13 @@ var Supervisor = class {
   #used = /* @__PURE__ */ new WeakSet();
   #crashes = /* @__PURE__ */ new Map();
   #failedFamilies = /* @__PURE__ */ new Map();
+  /** The cause's marker of a family's failure, when known: `host-memory`. */
+  #failedCodes = /* @__PURE__ */ new Map();
+  /** Each server's OOM kills before it started, and the model of its last job. */
+  #oomBefore = /* @__PURE__ */ new WeakMap();
+  #serving = /* @__PURE__ */ new WeakMap();
+  /** Why each server stopped, worked out once. */
+  #whyStopped = /* @__PURE__ */ new WeakMap();
   /** The families running a job, or, when the services swap, `*` while one does. */
   #working = /* @__PURE__ */ new Set();
   /** The jobs measured, the newest last, and the last swap's measures. */
@@ -3902,8 +3998,16 @@ var Supervisor = class {
       return send2(response, 400, error2(`\`task\` must be ${tasks.join(" or ")} for this model.`));
     }
     const failed = this.#failedFamilies.get(served.family);
-    if (failed)
-      return send2(response, 503, error2(`The ${served.family} generators failed: ${failed}`));
+    if (failed) {
+      return send2(
+        response,
+        503,
+        error2(
+          `The ${served.family} generators failed: ${failed}`,
+          this.#failedCodes.get(served.family) === HOST_MEMORY ? "host_memory" : void 0
+        )
+      );
+    }
     const pending = [...this.#jobs.values()].filter(
       (job2) => job2.run === caller.run && !FINAL.has(job2.state)
     );
@@ -4120,11 +4224,13 @@ var Supervisor = class {
     if (started) return started;
     const launch = this.#launch;
     if (!launch) return Promise.reject(new Error("the generators are not ready"));
+    const before = this.#options.hostMemory?.kills().catch(() => void 0);
     started = launch(family);
     this.#processes.set(family, started);
     started.then(
       (server) => {
-        void server.exited.then((reason) => this.#exited(family, server, reason));
+        if (before) this.#oomBefore.set(server, before);
+        void server.exited.then(async () => this.#exited(family, server, await this.#why(server)));
       },
       (failure) => {
         if (this.#processes.get(family) === started) this.#processes.delete(family);
@@ -4133,17 +4239,51 @@ var Supervisor = class {
     );
     return started;
   }
-  #exited(family, server, reason) {
+  #exited(family, server, why) {
     const current = this.#processes.get(family);
     void current?.then((one) => {
       if (one === server && this.#processes.get(family) === current) this.#processes.delete(family);
     });
     if (this.#stopped.has(server)) return;
-    this.#options.log(`The ${family} generator server stopped: ${reason}`);
-    this.#crashed(family, reason);
+    this.#options.log(why.text);
+    this.#crashed(family, why.text, why.code);
+  }
+  /**
+   * Why a server stopped, once it did: when it was killed (`killed` in family.ts) and the cgroup's
+   * OOM kills rose since it started, the host's memory, marked `HOST_MEMORY` (decision 23 of the
+   * plan for generators). Otherwise its end, its signal first and, when killed, a short excerpt
+   * of its output rather than its last lines, which loading fills with progress bars.
+   */
+  #why(server) {
+    let why = this.#whyStopped.get(server);
+    if (!why) {
+      why = (async () => {
+        const end = await server.ended;
+        const { family } = server;
+        if (!killed(end)) return { text: `The ${family} generator server stopped: ${end.reason}` };
+        const model = this.#serving.get(server);
+        const readers = this.#options.hostMemory;
+        const before = await this.#oomBefore.get(server);
+        const after = await readers?.kills().catch(() => void 0);
+        if (before !== void 0 && after !== void 0 && after > before) {
+          const limit = await readers?.limit().catch(() => void 0);
+          return {
+            text: hostMemoryText(model ?? `the ${family} generators`, limit),
+            code: HOST_MEMORY
+          };
+        }
+        const how = end.signal ?? `code ${end.code}`;
+        const output = lastOutput(end.lines);
+        return {
+          text: `The ${family} generator server was killed with ${how}${model ? ` while ${model} loaded or ran` : ""}${output ? `; its last output: ${output}` : "."}`
+        };
+      })();
+      this.#whyStopped.set(server, why);
+    }
+    return why;
   }
   /** Counts a server's unexpected end; too many in a while fail the family's jobs. */
-  #crashed(family, reason) {
+  #crashed(family, reason, code) {
     const now = this.#now();
     const recent = [...this.#crashes.get(family) ?? [], now].filter(
       (at) => now - at < CRASH_WINDOW_MS
@@ -4152,10 +4292,11 @@ var Supervisor = class {
     if (recent.length < CRASHES) return;
     const failure = `its server stopped ${recent.length} times in ${CRASH_WINDOW_MS / 6e4} minutes, the last: ${reason}`;
     this.#failedFamilies.set(family, failure);
+    if (code) this.#failedCodes.set(family, code);
     this.#options.log(`The ${family} generators serve no more jobs: ${failure}`);
     for (const job of this.#queue.filter((one) => one.family === family)) {
       this.#queue.splice(this.#queue.indexOf(job), 1);
-      this.#finish(job, "failed", `The ${family} generators failed: ${failure}`);
+      this.#finish(job, "failed", `The ${family} generators failed: ${failure}`, code);
     }
   }
   /** Stops a family's server; with `used`, only one that ran a job, which may hold the GPU. */
@@ -4176,7 +4317,8 @@ var Supervisor = class {
       return this.#finish(
         job,
         "failed",
-        `The ${job.family} generators failed: ${this.#failedFamilies.get(job.family)}`
+        `The ${job.family} generators failed: ${this.#failedFamilies.get(job.family)}`,
+        this.#failedCodes.get(job.family)
       );
     }
     job.record.forwarded ??= this.#now();
@@ -4194,9 +4336,10 @@ var Supervisor = class {
       );
     }
     let ended;
-    void server.exited.then((reason) => {
-      ended = reason;
+    void server.exited.then(async () => {
+      ended = await this.#why(server);
     });
+    this.#serving.set(server, job.model);
     let id;
     try {
       const submitted = await readJson(await server.request("POST", "/jobs", job.body));
@@ -4207,11 +4350,11 @@ var Supervisor = class {
       }
       id = value.id;
     } catch (failure) {
-      const stopped = await stoppedReason(server);
-      return this.#finish(
+      const stopped = await this.#stoppedSoon(server);
+      return stopped ? this.#finish(job, "failed", stopped.text, stopped.code) : this.#finish(
         job,
         "failed",
-        stopped ? `The ${job.family} generator server stopped: ${stopped}` : `The generator server did not take the job: ${message2(failure)}`
+        `The generator server did not take the job: ${message2(failure)}`
       );
     }
     job.state = "running";
@@ -4222,9 +4365,7 @@ var Supervisor = class {
     const forget = () => server.request("DELETE", `/jobs/${id}`).then(readJson).catch(() => void 0);
     let failures = 0;
     for (; ; ) {
-      if (ended !== void 0) {
-        return this.#finish(job, "failed", `The ${job.family} generator server stopped: ${ended}`);
-      }
+      if (ended !== void 0) return this.#finish(job, "failed", ended.text, ended.code);
       if (signal.aborted) {
         await forget();
         return this.#finish(job, "cancelled");
@@ -4245,14 +4386,8 @@ var Supervisor = class {
         failures = 0;
       } catch (failure) {
         if (++failures >= POLL_FAILURES && ended === void 0) {
-          const stopped = await stoppedReason(server);
-          if (stopped) {
-            return this.#finish(
-              job,
-              "failed",
-              `The ${job.family} generator server stopped: ${stopped}`
-            );
-          }
+          const stopped = await this.#stoppedSoon(server);
+          if (stopped) return this.#finish(job, "failed", stopped.text, stopped.code);
           await forget();
           return this.#finish(
             job,
@@ -4287,6 +4422,14 @@ var Supervisor = class {
       }
       await this.#wait(this.#options.pollMs ?? 1e3, signal, server);
     }
+  }
+  /** Why a server stopped, when it ends within a second, as after a failed request. */
+  async #stoppedSoon(server) {
+    const ended = await Promise.race([
+      server.exited.then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), 1e3).unref())
+    ]);
+    return ended ? this.#why(server) : void 0;
   }
   /** Waits between polls, waking at once when the job is cancelled or its server stops. */
   async #wait(ms, signal, server) {
@@ -4344,10 +4487,11 @@ var Supervisor = class {
     job.file = file;
     job.output = output;
   }
-  #finish(job, state, reason) {
+  #finish(job, state, reason, code) {
     if (FINAL.has(job.state)) return;
     job.state = state;
     job.error = state === "failed" ? (reason ?? "The job failed.").slice(0, 500) : void 0;
+    job.errorCode = state === "failed" ? code : void 0;
     job.finished = this.#now();
     job.record.end ??= job.finished;
     if (job.started !== void 0) {
@@ -4402,6 +4546,8 @@ function describe(job) {
     finished_at: at(job.finished),
     progress: job.progress ?? null,
     error: job.error ?? null,
+    // The host's memory, not the job, when `host-memory` (decision 23 of the plan for generators).
+    ...job.errorCode ? { error_code: job.errorCode } : {},
     output: job.state === "succeeded" ? job.output ?? null : null
   };
 }
@@ -4417,12 +4563,6 @@ async function readBody2(request, max) {
     if (size <= max) chunks.push(chunk);
   }
   return size > max ? void 0 : Buffer.concat(chunks).toString("utf8");
-}
-function stoppedReason(server) {
-  return Promise.race([
-    server.exited,
-    new Promise((resolve) => setTimeout(() => resolve(void 0), 1e3).unref())
-  ]);
 }
 function send2(response, status, body) {
   response.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -4756,7 +4896,6 @@ async function vllmControl(server, path) {
   await response.body?.cancel();
   if (!response.ok) throw new Error(`vLLM answered ${response.status} to ${path}`);
 }
-var SLEEP_MARGIN_BYTES = 2 * 2 ** 30;
 function gib(bytes) {
   return (bytes / 2 ** 30).toFixed(1);
 }
@@ -4770,11 +4909,11 @@ function vllmPrimary(options) {
     const room = await options.room().catch(() => void 0);
     if (!room) return "the host's free memory could not be read";
     const files = next?.bytes ?? 0;
-    const need = (state === "asleep" ? 0 : weights) + files + SLEEP_MARGIN_BYTES;
+    const need = (state === "asleep" ? 0 : weights) + files + HOST_MEMORY_MARGIN_BYTES;
     const parts = [
       ...state === "asleep" ? [] : [`vLLM's weights (${gib(weights)} GiB)`],
       `${next ? `${next.model}'s files` : "the generator's files"} (${gib(files)} GiB)`,
-      `a margin of ${gib(SLEEP_MARGIN_BYTES)} GiB`
+      `a margin of ${gib(HOST_MEMORY_MARGIN_BYTES)} GiB`
     ];
     const bounds = [
       ...room.available === void 0 ? [] : [`MemAvailable ${gib(room.available)} GiB`],
@@ -4961,6 +5100,8 @@ function startGenerators(variable, gateway, log) {
   const supervisor = new Supervisor({
     swaps: servicesSwap(process.env),
     gpuMemory,
+    // The cgroup's OOM kills tell a server the host's memory killed (decision 23).
+    hostMemory: { kills: () => oomKills(), limit: () => memoryLimit() },
     outputs: join6(base, "outputs"),
     queue: gateway.primaryQueue,
     log
@@ -5167,9 +5308,9 @@ async function stop(child) {
   };
   const exited = new Promise((resolve) => child.once("exit", () => resolve()));
   group("SIGTERM");
-  const killed = setTimeout(() => group("SIGKILL"), 3e4);
+  const killed2 = setTimeout(() => group("SIGKILL"), 3e4);
   await exited;
-  clearTimeout(killed);
+  clearTimeout(killed2);
   try {
     process.kill(-child.pid, "SIGKILL");
     await new Promise((resolve) => setTimeout(resolve, 2e3));

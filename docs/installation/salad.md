@@ -80,6 +80,8 @@ The official images get that gateway through the [bootstrap](../glossary.md#boot
 | "The host's driver supports CUDA …, older than the 13.0 that vLLM's image needs: a fault of this host …" | A vLLM pod landed on a host with an older driver | Try again, which may land on another node, or use `engine: ollama` |
 | "… older than the 13.0 that the generators' torch needs: a fault of this host …", in a generator tool's answer | A group's pod landed on a host with an older driver | Try again, which may land on another node |
 | "`<model>` does not fit the GPU …" | The model and its cache do not fit wholly on the GPU | Fewer parallel requests, a quantized cache, or a class with more memory ([context and the GPU](../settings/pod-engines.md#context-and-the-gpu)) |
+| "Salad gives a container of `<class>` … GB of memory at most, and this pod's generators need … GB …" | A group's generators need more host memory than the class gives a container ([the host's memory](../inference/pods.md#the-hosts-memory)) | Use another class, or move the largest generator, such as video, to a group of its own |
+| A generator's job fails with "The host ran out of memory (its limit: … GiB) …" | The container had less memory than the generator loads | Try again, which may land on another node |
 | A pod takes long to start | The node downloads the image over a slow connection | Wait: the model must be served within 25 minutes of the group's creation ([timers](../inference/pods.md#timers)) |
 | A task fails mid-run on a pod below `high` | Another workload took the node | Use `priority: high` |
 | Every pod stops | The organization's balance reached US$ 0 | Add credits |

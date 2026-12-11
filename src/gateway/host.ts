@@ -137,3 +137,58 @@ export async function memoryRoom(
   if (bounds.length === 0) return undefined;
   return { bytes: Math.min(...bounds), available, cgroup };
 }
+
+/** The marker of a generator server the host's memory killed, in its jobs and their answers. */
+export const HOST_MEMORY = "host-memory";
+
+/**
+ * The processes the kernel's OOM killer killed in the pod's cgroup, of any kind of OOM: cgroup
+ * v2's `memory.events`, else cgroup v1's `memory.oom_control`, each its `oom_kill` line (decision
+ * 23 of the plan for generators). Undefined when neither can be read. `read` reads a file; tests
+ * give their own.
+ */
+export async function oomKills(
+  read: (path: string) => Promise<string> = (path) => readFile(path, "utf8"),
+): Promise<number | undefined> {
+  for (const path of ["/sys/fs/cgroup/memory.events", "/sys/fs/cgroup/memory/memory.oom_control"]) {
+    const text = await read(path).catch(() => undefined);
+    const count = text && /^oom_kill (\d+)$/m.exec(text)?.[1];
+    if (count) return Number(count);
+  }
+  return undefined;
+}
+
+/**
+ * The memory the pod's processes may use, in bytes: its cgroup's limit (v2 or v1) when it has
+ * one, else `/proc/meminfo`'s `MemTotal`. Undefined when none can be read.
+ */
+export async function memoryLimit(
+  read: (path: string) => Promise<string> = (path) => readFile(path, "utf8"),
+): Promise<number | undefined> {
+  const text = (path: string) =>
+    read(path).then(
+      (one) => one.trim(),
+      () => undefined,
+    );
+  const max = await text("/sys/fs/cgroup/memory.max");
+  if (max !== undefined && max !== "max" && Number(max) > 0) return Number(max);
+  const limit = Number(await text("/sys/fs/cgroup/memory/memory.limit_in_bytes"));
+  if (limit > 0 && limit < CGROUP_V1_UNLIMITED) return limit;
+  const kib = /^MemTotal:\s+(\d+)\s*kB/m.exec((await text("/proc/meminfo")) ?? "")?.[1];
+  return kib ? Number(kib) * 1024 : undefined;
+}
+
+/**
+ * Why a generator server the OOM killer killed failed its jobs: the host's memory, a fault of the
+ * host, not of the settings (decision 23 of the plan for generators). `what` names what loaded
+ * or ran, such as the job's model.
+ */
+export function hostMemoryText(what: string, limitBytes: number | undefined): string {
+  const limit =
+    limitBytes === undefined ? "its limit unknown" : `its limit: ${gibText(limitBytes)} GiB`;
+  return `The host ran out of memory (${limit}) while ${what} loaded or ran: a fault of this host, so another attempt may land on a host with more memory.`;
+}
+
+function gibText(bytes: number): string {
+  return (bytes / 2 ** 30).toFixed(1);
+}

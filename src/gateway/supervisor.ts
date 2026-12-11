@@ -4,8 +4,9 @@ import { mkdir, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import type { GeneratorKind } from "../kinds.ts";
-import { type FamilyProcess, type Launch, readJson } from "./family.ts";
+import { type FamilyProcess, killed, type Launch, lastOutput, readJson } from "./family.ts";
 import type { ServedGenerator } from "./generators.ts";
+import { HOST_MEMORY, hostMemoryText } from "./host.ts";
 import type { RequestRecord } from "./usage.ts";
 
 // Step 9 of the plan to generate images, video, audio and 3D on pods: the supervisor in the
@@ -111,6 +112,8 @@ interface Job {
   /** Its `timeout`, in seconds, as asked or the task's cap. */
   timeout: number;
   state: JobState;
+  /** A marker of its failure's cause: `host-memory` when the host's memory killed its server. */
+  errorCode?: string | undefined;
   created: number;
   started?: number | undefined;
   finished?: number | undefined;
@@ -159,9 +162,27 @@ export interface SwapMeasures {
 /** The measured jobs `/admin/status` lists, the newest last. */
 const MEASURED_JOBS = 16;
 
+/**
+ * What tells a generator server killed for the host's memory (decision 23 of the plan for
+ * generators): the cgroup's OOM kills (`oomKills` in host.ts), read before each server starts
+ * and after it is killed, and the pod's memory limit (`memoryLimit`), which the jobs' error names.
+ */
+export interface HostMemoryReaders {
+  kills: () => Promise<number | undefined>;
+  limit: () => Promise<number | undefined>;
+}
+
+/** Why a server stopped, for its jobs and its family, and the cause's marker when one is known. */
+interface Stopped {
+  text: string;
+  code?: string | undefined;
+}
+
 export interface SupervisorOptions {
   /** Whether the services swap: the primary unloads while a generator runs (decision 6). */
   swaps: boolean;
+  /** How the supervisor tells that the host's memory killed a server; it cannot without. */
+  hostMemory?: HostMemoryReaders | undefined;
   /** The GPU's memory in use, in MiB; undefined when it cannot be read, as without a GPU. */
   gpuMemory?: () => Promise<number | undefined>;
   /** Where the gateway keeps the jobs' outputs. */
@@ -203,6 +224,13 @@ export class Supervisor {
   readonly #used = new WeakSet<FamilyProcess>();
   readonly #crashes = new Map<string, number[]>();
   readonly #failedFamilies = new Map<string, string>();
+  /** The cause's marker of a family's failure, when known: `host-memory`. */
+  readonly #failedCodes = new Map<string, string>();
+  /** Each server's OOM kills before it started, and the model of its last job. */
+  readonly #oomBefore = new WeakMap<FamilyProcess, Promise<number | undefined>>();
+  readonly #serving = new WeakMap<FamilyProcess, string>();
+  /** Why each server stopped, worked out once. */
+  readonly #whyStopped = new WeakMap<FamilyProcess, Promise<Stopped>>();
   /** The families running a job, or, when the services swap, `*` while one does. */
   readonly #working = new Set<string>();
   /** The jobs measured, the newest last, and the last swap's measures. */
@@ -393,8 +421,16 @@ export class Supervisor {
       return send(response, 400, error(`\`task\` must be ${tasks.join(" or ")} for this model.`));
     }
     const failed = this.#failedFamilies.get(served.family);
-    if (failed)
-      return send(response, 503, error(`The ${served.family} generators failed: ${failed}`));
+    if (failed) {
+      return send(
+        response,
+        503,
+        error(
+          `The ${served.family} generators failed: ${failed}`,
+          this.#failedCodes.get(served.family) === HOST_MEMORY ? "host_memory" : undefined,
+        ),
+      );
+    }
     const pending = [...this.#jobs.values()].filter(
       (job) => job.run === caller.run && !FINAL.has(job.state),
     );
@@ -629,11 +665,14 @@ export class Supervisor {
     if (started) return started;
     const launch = this.#launch;
     if (!launch) return Promise.reject(new Error("the generators are not ready"));
+    // Read before the server starts: a count that rises by its end tells the OOM killer killed it.
+    const before = this.#options.hostMemory?.kills().catch(() => undefined);
     started = launch(family);
     this.#processes.set(family, started);
     started.then(
       (server) => {
-        void server.exited.then((reason) => this.#exited(family, server, reason));
+        if (before) this.#oomBefore.set(server, before);
+        void server.exited.then(async () => this.#exited(family, server, await this.#why(server)));
       },
       (failure: unknown) => {
         if (this.#processes.get(family) === started) this.#processes.delete(family);
@@ -643,18 +682,53 @@ export class Supervisor {
     return started;
   }
 
-  #exited(family: string, server: FamilyProcess, reason: string): void {
+  #exited(family: string, server: FamilyProcess, why: Stopped): void {
     const current = this.#processes.get(family);
     void current?.then((one) => {
       if (one === server && this.#processes.get(family) === current) this.#processes.delete(family);
     });
     if (this.#stopped.has(server)) return;
-    this.#options.log(`The ${family} generator server stopped: ${reason}`);
-    this.#crashed(family, reason);
+    this.#options.log(why.text);
+    this.#crashed(family, why.text, why.code);
+  }
+
+  /**
+   * Why a server stopped, once it did: when it was killed (`killed` in family.ts) and the cgroup's
+   * OOM kills rose since it started, the host's memory, marked `HOST_MEMORY` (decision 23 of the
+   * plan for generators). Otherwise its end, its signal first and, when killed, a short excerpt
+   * of its output rather than its last lines, which loading fills with progress bars.
+   */
+  #why(server: FamilyProcess): Promise<Stopped> {
+    let why = this.#whyStopped.get(server);
+    if (!why) {
+      why = (async (): Promise<Stopped> => {
+        const end = await server.ended;
+        const { family } = server;
+        if (!killed(end)) return { text: `The ${family} generator server stopped: ${end.reason}` };
+        const model = this.#serving.get(server);
+        const readers = this.#options.hostMemory;
+        const before = await this.#oomBefore.get(server);
+        const after = await readers?.kills().catch(() => undefined);
+        if (before !== undefined && after !== undefined && after > before) {
+          const limit = await readers?.limit().catch(() => undefined);
+          return {
+            text: hostMemoryText(model ?? `the ${family} generators`, limit),
+            code: HOST_MEMORY,
+          };
+        }
+        const how = end.signal ?? `code ${end.code}`;
+        const output = lastOutput(end.lines);
+        return {
+          text: `The ${family} generator server was killed with ${how}${model ? ` while ${model} loaded or ran` : ""}${output ? `; its last output: ${output}` : "."}`,
+        };
+      })();
+      this.#whyStopped.set(server, why);
+    }
+    return why;
   }
 
   /** Counts a server's unexpected end; too many in a while fail the family's jobs. */
-  #crashed(family: string, reason: string): void {
+  #crashed(family: string, reason: string, code?: string): void {
     const now = this.#now();
     const recent = [...(this.#crashes.get(family) ?? []), now].filter(
       (at) => now - at < CRASH_WINDOW_MS,
@@ -663,10 +737,11 @@ export class Supervisor {
     if (recent.length < CRASHES) return;
     const failure = `its server stopped ${recent.length} times in ${CRASH_WINDOW_MS / 60_000} minutes, the last: ${reason}`;
     this.#failedFamilies.set(family, failure);
+    if (code) this.#failedCodes.set(family, code);
     this.#options.log(`The ${family} generators serve no more jobs: ${failure}`);
     for (const job of this.#queue.filter((one) => one.family === family)) {
       this.#queue.splice(this.#queue.indexOf(job), 1);
-      this.#finish(job, "failed", `The ${family} generators failed: ${failure}`);
+      this.#finish(job, "failed", `The ${family} generators failed: ${failure}`, code);
     }
   }
 
@@ -690,6 +765,7 @@ export class Supervisor {
         job,
         "failed",
         `The ${job.family} generators failed: ${this.#failedFamilies.get(job.family)}`,
+        this.#failedCodes.get(job.family),
       );
     }
     job.record.forwarded ??= this.#now();
@@ -706,10 +782,12 @@ export class Supervisor {
         `The ${job.family} generator server did not start: ${message(failure)}`,
       );
     }
-    let ended: string | undefined;
-    void server.exited.then((reason) => {
-      ended = reason;
+    let ended: Stopped | undefined;
+    void server.exited.then(async () => {
+      ended = await this.#why(server);
     });
+    // What the server loads now, which its end names.
+    this.#serving.set(server, job.model);
     let id: string;
     try {
       const submitted = await readJson(await server.request("POST", "/jobs", job.body));
@@ -721,14 +799,14 @@ export class Supervisor {
       }
       id = value.id;
     } catch (failure) {
-      const stopped = await stoppedReason(server);
-      return this.#finish(
-        job,
-        "failed",
-        stopped
-          ? `The ${job.family} generator server stopped: ${stopped}`
-          : `The generator server did not take the job: ${message(failure)}`,
-      );
+      const stopped = await this.#stoppedSoon(server);
+      return stopped
+        ? this.#finish(job, "failed", stopped.text, stopped.code)
+        : this.#finish(
+            job,
+            "failed",
+            `The generator server did not take the job: ${message(failure)}`,
+          );
     }
     job.state = "running";
     job.started = this.#now();
@@ -742,9 +820,7 @@ export class Supervisor {
         .catch(() => undefined);
     let failures = 0;
     for (;;) {
-      if (ended !== undefined) {
-        return this.#finish(job, "failed", `The ${job.family} generator server stopped: ${ended}`);
-      }
+      if (ended !== undefined) return this.#finish(job, "failed", ended.text, ended.code);
       if (signal.aborted) {
         await forget();
         return this.#finish(job, "cancelled");
@@ -765,14 +841,8 @@ export class Supervisor {
         failures = 0;
       } catch (failure) {
         if (++failures >= POLL_FAILURES && ended === undefined) {
-          const stopped = await stoppedReason(server);
-          if (stopped) {
-            return this.#finish(
-              job,
-              "failed",
-              `The ${job.family} generator server stopped: ${stopped}`,
-            );
-          }
+          const stopped = await this.#stoppedSoon(server);
+          if (stopped) return this.#finish(job, "failed", stopped.text, stopped.code);
           await forget();
           return this.#finish(
             job,
@@ -807,6 +877,15 @@ export class Supervisor {
       }
       await this.#wait(this.#options.pollMs ?? 1_000, signal, server);
     }
+  }
+
+  /** Why a server stopped, when it ends within a second, as after a failed request. */
+  async #stoppedSoon(server: FamilyProcess): Promise<Stopped | undefined> {
+    const ended = await Promise.race([
+      server.exited.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), 1_000).unref()),
+    ]);
+    return ended ? this.#why(server) : undefined;
   }
 
   /** Waits between polls, waking at once when the job is cancelled or its server stops. */
@@ -874,10 +953,11 @@ export class Supervisor {
     job.output = output;
   }
 
-  #finish(job: Job, state: JobState, reason?: string | undefined): void {
+  #finish(job: Job, state: JobState, reason?: string | undefined, code?: string | undefined): void {
     if (FINAL.has(job.state)) return;
     job.state = state;
     job.error = state === "failed" ? (reason ?? "The job failed.").slice(0, 500) : undefined;
+    job.errorCode = state === "failed" ? code : undefined;
     job.finished = this.#now();
     job.record.end ??= job.finished;
     if (job.started !== undefined) {
@@ -938,6 +1018,8 @@ function describe(job: Job): Record<string, unknown> {
     finished_at: at(job.finished),
     progress: job.progress ?? null,
     error: job.error ?? null,
+    // The host's memory, not the job, when `host-memory` (decision 23 of the plan for generators).
+    ...(job.errorCode ? { error_code: job.errorCode } : {}),
     output: job.state === "succeeded" ? (job.output ?? null) : null,
   };
 }
@@ -958,14 +1040,6 @@ async function readBody(request: IncomingMessage, max: number): Promise<string |
     if (size <= max) chunks.push(chunk);
   }
   return size > max ? undefined : Buffer.concat(chunks).toString("utf8");
-}
-
-/** Why a server stopped, when it ends within a second, as after a failed request. */
-function stoppedReason(server: FamilyProcess): Promise<string | undefined> {
-  return Promise.race([
-    server.exited,
-    new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 1_000).unref()),
-  ]);
 }
 
 function send(response: ServerResponse, status: number, body: unknown): void {

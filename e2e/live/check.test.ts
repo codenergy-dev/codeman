@@ -681,6 +681,66 @@ describe("the generate check", () => {
     assert.match(line(lines, "done"), /result=pass/);
   });
 
+  test("asks hosts with the memory the generators need, and reads only GPU types that have them", async () => {
+    // Wan2.2's 34.2 GB of files, the fake Hugging Face's 0.99 GB of vLLM's weights while it
+    // sleeps, and 2 GiB: 37.34 GB, rounded up.
+    const sized = () =>
+      fakeGeneratorFiles({
+        models: { "Wan-AI/Wan2.2-TI2V-5B-Diffusers": { kind: "video", family: "diffusers" } },
+        sizes: { "Wan-AI/Wan2.2-TI2V-5B-Diffusers": 34_201_418_400 },
+      });
+    const { code, lines, runpod } = await run(
+      ["--checks=generate", "--generate-kinds=video"],
+      {},
+      { generatorFiles: sized },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assert.match(line(lines, "generate.gpu"), / host_memory_gb=38$/);
+    assert.match(line(lines, "generate.start"), / disk_gb=\d+ host_memory_gb=38 /);
+    assert.ok(
+      runpod.catalogRams.slice(0, CANDIDATES.generate.length * 2).every((ram) => ram === "38"),
+    );
+    assert.equal([...runpod.pods.values()][0]?.minRamPerGpu, 38);
+    // On Ollama, no vLLM sleeps: 36.35 GB.
+    const ollama = await run(
+      ["--checks=generate", "--generate-kinds=video", "--generate-engine=ollama"],
+      {},
+      { generatorFiles: sized },
+    );
+    assert.match(line(ollama.lines, "generate.gpu"), / host_memory_gb=37$/);
+
+    // No GPU type has hosts with that memory: no pod.
+    const short = await run(
+      ["--checks=generate", "--generate-kinds=video"],
+      { hostMemoryGb: 32 },
+      { generatorFiles: sized },
+    );
+    assert.equal(short.code, 1);
+    assert.equal(short.runpod.pods.size, 0);
+    assert.match(
+      line(short.lines, "generate.gpu"),
+      /result=unavailable candidates=\d+ eligible=0 no_room=(\d+) .*host_memory_gb=38 reason="No GPU type of the list has room now on hosts with 38 GB of memory."/,
+    );
+  });
+
+  test("a job the host's memory failed is the infrastructure's failure, naming the limit", async () => {
+    const { code, lines, runpod } = await run(
+      ["--checks=generate", "--generate-kinds=image,video"],
+      { generators: { hostMemoryJobs: true } },
+      { generatorFiles: files },
+    );
+    assert.equal(code, 1);
+    assertAllTerminated(runpod);
+    assertNothingLeaks(lines, runpod);
+    assert.match(
+      line(lines, "generate.video"),
+      /^\[pod-check\] generate.video result=infrastructure kind=video model=Wan-AI\/Wan2.2-TI2V-5B-Diffusers error=HostMemory host_memory_limit_gib=31.5 message="The job failed on the pod: its host ran out of memory. The host ran out of memory \(its limit: 31.5 GiB\) .*" generate_s=[\d.]+ swaps=true reason="The host ran out of memory while the generator loaded or ran: the host's fault, not Codeman's."$/,
+    );
+    // Each kind still runs.
+    assert.match(line(lines, "generate.image"), /result=infrastructure kind=image /);
+    assert.match(line(lines, "done"), /result=infrastructure/);
+  });
+
   test("restarts vLLM when asked, and fails when a job fails, terminating the pod", async () => {
     const { code, lines, runpod } = await run(
       ["--checks=generate", "--generate-kinds=3d", "--vllm-swap=restart"],
@@ -773,7 +833,10 @@ describe("the generate check", () => {
     const [pod] = runpod.pods.values();
     // At the same price as the 24 GB ones, preferred first.
     assert.equal(pod?.gpu, "NVIDIA GeForce RTX 5090");
-    assert.match(line(lines, "generate.gpu"), / memory_gb=32 .* preferred_memory_gb=32$/);
+    assert.match(
+      line(lines, "generate.gpu"),
+      / memory_gb=32 .* preferred_memory_gb=32 host_memory_gb=4$/,
+    );
     assert.match(line(lines, "inputs"), / settings=default /);
     assert.deepEqual(
       [...runpod.jobs.values()].map(({ body, image }) => [body, image]),
@@ -938,7 +1001,7 @@ describe("the generate check", () => {
     assert.equal(refused.code, 1);
     assert.match(
       line(refused.lines, "generate.gpu"),
-      /result=fail .*over_cap=1 reason="No GPU type with room fits the run's cost cap of 2 USD: lower the max minutes, or raise the max USD."/,
+      /result=fail .*over_cap=1 host_memory_gb=4 reason="No GPU type with room fits the run's cost cap of 2 USD: lower the max minutes, or raise the max USD."/,
     );
     assert.equal(refused.runpod.pods.size, 0, "no pod is created over the cap");
     const raised = await run([...argv, "--max-usd=3"], { hourly: 2.69 }, { generatorFiles: files });
@@ -1168,6 +1231,31 @@ describe("the pod check on Salad", () => {
     );
     assert.equal(video.code, 0, video.lines.join("\n"));
     assert.equal([...video.salad.pods.values()][0]?.gpu, "RTX 5090 (32 GB)");
+  });
+
+  test("generate: skips the classes whose containers cannot have the generators' host memory", async () => {
+    const files = () =>
+      fakeGeneratorFiles({
+        models: { "Wan-AI/Wan2.2-TI2V-5B-Diffusers": { kind: "video", family: "diffusers" } },
+        sizes: { "Wan-AI/Wan2.2-TI2V-5B-Diffusers": 34_201_418_400 },
+      });
+    // 30 GB at most on the 24 GB classes, Salad's 60 GB on the RTX 5090's.
+    const classes = SALAD_CLASSES.map((one) =>
+      one.name.includes("5090") ? one : { ...one, max_ram: 30 * 1024 },
+    );
+    const { code, lines, salad } = await saladRun(
+      ["--checks=generate", "--generate-kinds=video"],
+      { salad: { classes } },
+      undefined,
+      { generatorFiles: files },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assert.equal([...salad.pods.values()][0]?.gpu, "RTX 5090 (32 GB)");
+    assert.match(line(lines, "generate.gpu"), /eligible=1 no_room=2 .*host_memory_gb=38$/);
+    const body = salad.saladBodies[0] as { container: { resources: { memory: number } } };
+    // 38 GB, in Salad's MB.
+    assert.equal(body.container.resources.memory, 36_240);
+    assertNothingLeaksOnSalad(lines, salad);
   });
 
   test("generate: creates no pod on a class whose disk the generators exceed", async () => {

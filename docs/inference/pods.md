@@ -287,6 +287,8 @@ A vLLM pod also gets a container disk sized for its model, and `open-key` checks
 
 A refusal for the host's CUDA names the host's version and the one needed, and says that the host is at fault, so another attempt may land on a host that fits. The gateway's status marks it with `failureCode: host-cuda`, which `open-key` keeps on its start failure (`PodStartFailure.code`).
 
+A group's pod also asks for [the host's memory](#the-hosts-memory) its generators need.
+
 The run's cost starts with the pod, since Runpod bills the image and model pulls. Salad bills only once the container runs, so on Salad the run's cost and its gateway's limit start then, once `open-key` reads that time ([spend](../budget/spend.md#the-months)). `open-key` waits up to 25 minutes for the gateway to report the model served, and ends and terminates a pod that does not.
 
 A gateway that reports its start failed, such as for a model that does not fit the GPU, fails the run at once, with its reason. The tasks that waited for the pod fail with it rather than create another.
@@ -360,7 +362,7 @@ The gateway's supervisor ([`supervisor.ts`](../../src/gateway/supervisor.ts)) ru
 - **A queue per family,** first come, first served. A family runs one job at a time. Jobs wait for the primary's first start, whose [fit](../glossary.md#fit) a generator would distort.
 - **Outputs:** once a job succeeds, the gateway copies its output, checks its size and SHA-256 against the server's, deletes it from the server, and streams the copy to the caller.
 - **Cancellation:** deleting a job, or the end or stop of its run, cancels it on its server and deletes its output.
-- **A crash** fails the running job, with the server's last lines. The next job starts the server again. A family whose server stops 3 times in 30 minutes serves no more jobs.
+- **A crash** fails the running job, with the server's last lines. The next job starts the server again. A family whose server stops 3 times in 30 minutes serves no more jobs. A server killed for [the host's memory](#the-hosts-memory) says so instead.
 
 | Cap | Value |
 | --- | --- |
@@ -370,6 +372,34 @@ The gateway's supervisor ([`supervisor.ts`](../../src/gateway/supervisor.ts)) ru
 | Jobs waiting on the pod | 16 |
 | A run's finished jobs | 16, each kept for an hour |
 | A job's time | Its `timeout`, the task's cap by default ([a job](generator-server.md#a-job)), plus 20 minutes for its swap and its model's load |
+
+#### The host's memory
+
+diffusers runs its pipelines with CPU offload: a model's weights stay in the host's memory, and each part goes to the GPU when it runs. A Community Cloud RTX 3090 killed the video's server 75 seconds into loading Wan2.2's 34 GB of files, where Secure Cloud L4s passed (decision 23 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), step 29). So a group's pod asks for a host with enough memory, and a server killed for lack of it says so.
+
+**The need,** in GB (10^9 bytes), rounded up, is the sum of:
+
+| Part | From |
+| --- | --- |
+| The largest generator's files, with its family's helpers | The manifest's sizes, as [vLLM's sleep](#vllms-sleep) counts a generator's files |
+| vLLM's weights, when vLLM sleeps beside the generators | `CODEMAN_VLLM_WEIGHTS_BYTES`: on a pod whose services swap, unless `CODEMAN_VLLM_SWAP` is `restart` |
+| A margin of 2 GiB | `HOST_MEMORY_MARGIN_BYTES`, the same as vLLM's sleep keeps: the server's Python, torch and buffers |
+
+For example, Wan2.2 (34.2 GB of files) asks for 37 GB; beside a sleeping vLLM whose weights are 1 GB, 38 GB. `open-key` logs the need and its parts. It depends only on what the settings' hash already names, so the hash does not change.
+
+| Provider | What `open-key` does |
+| --- | --- |
+| Runpod | The pod's creation sends `gpu.minRamPerGpu`, a placement filter: a host with at least that memory per GPU ([create a pod](../web/runpod/create-a-pod.md#the-hosts-memory)). Before it, `open-key` reads the GPU type's availability with `minRamPerGpu` and the CUDA floor, on each kind of host the pod may run on ([get a GPU type](../web/runpod/get-a-gpu-type.md)). Without room, the profile is unavailable ([no room](#no-room)), with a message that names the memory asked |
+| Salad | The container asks for the need, when more than its default 32 GB, within the GPU class's `min_ram` and `max_ram`, or Salad's 60 GB without them ([create container group](../web/salad/create-container-group.md), [GPU classes](../web/salad/list-the-gpu-classes.md)). A class that cannot give it creates no pod, with a message that names both |
+
+**When the host runs out anyway,** the kernel's OOM killer ends the server with `SIGKILL`. The gateway reads the cgroup's OOM kills (v2's `memory.events`, else v1's `memory.oom_control`, each its `oom_kill`) before each server starts and once it is killed:
+
+| The count | The job's error |
+| --- | --- |
+| Rose | "The host ran out of memory (its limit: N GiB) while `<model>` loaded or ran: a fault of this host, so another attempt may land on a host with more memory.", with `error_code: host-memory`. N is the cgroup's limit, else the host's `MemTotal` |
+| Did not rise, or cannot be read | The signal first, the model, and the server's last line rather than its last three, which loading fills with progress bars |
+
+A family that the host's memory stopped 3 times answers new jobs with `503` `host_memory`. The tool tells the agent that the host lacked memory and not to ask the same job again on this pod.
 
 #### Swapping
 
@@ -431,7 +461,7 @@ On a group's pod whose services swap, vLLM starts with `--enable-sleep-mode` and
 - **The memory the pod may still use:** the lesser of `/proc/meminfo`'s `MemAvailable` and, when its cgroup (v2 or v1) has a limit, that limit less the cgroup's use without its inactive file cache, which the kernel reclaims first.
 - **vLLM's weights:** `CODEMAN_VLLM_WEIGHTS_BYTES`, the model's and its draft model's safetensors.
 - **The generator's files:** the largest generator waiting when the swap starts, with its family's helpers, from the manifest's sizes. A larger one that comes before vLLM wakes makes the gateway check again, without the weights it holds already, and stop vLLM when it does not fit.
-- **The margin** (`SLEEP_MARGIN_BYTES`): the generator server's Python, torch and buffers, which the files do not count.
+- **The margin** (`HOST_MEMORY_MARGIN_BYTES`): the generator server's Python, torch and buffers, which the files do not count. The [host memory](#the-hosts-memory) a group's pod asks for counts the same.
 
 | What fails | Then |
 | --- | --- |

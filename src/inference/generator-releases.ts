@@ -5,9 +5,11 @@ import {
   GENERATORS_MANIFEST,
   GENERATORS_VARIABLE,
   type GeneratorVariant,
+  generatorBytes,
   type LockedPackage,
   parseLock,
   parseManifest,
+  withHelpers,
 } from "./generator-manifest.ts";
 import type { PodGenerator } from "./generators.ts";
 import type { AdvisoryException, Reason, ReleaseArtifact } from "./release-policy.ts";
@@ -58,6 +60,11 @@ export interface GeneratorsResolution {
   variable: string;
   /** Bytes of the models' files and the families' code the pod downloads. */
   modelBytes: number;
+  /**
+   * The bytes of the largest generator's files and its family's helpers', which it may hold in
+   * the host's memory as it loads (`generatorBytes`): what the pod's host memory is sized by.
+   */
+  largestGeneratorBytes: number;
   /** What the release policy checks: Python, then every wheel of every variant. */
   artifacts: ReleaseArtifact[];
   /** Files whose digest or date could not be confirmed: each blocks the pod. */
@@ -103,10 +110,7 @@ export async function resolveGenerators(
     served.push(model);
   }
   const families = [...new Set(served.map((model) => manifest.models[model]?.family ?? ""))].sort();
-  const helpers = Object.entries(manifest.models)
-    .filter(([, one]) => one.kind === undefined && families.includes(one.family))
-    .map(([id]) => id);
-  const models = [...new Set([...served, ...helpers])].sort();
+  const models = withHelpers(manifest, served);
 
   const packages = new Map<string, LockedPackage & { variant: GeneratorVariant }>();
   for (const family of families) {
@@ -172,6 +176,7 @@ export async function resolveGenerators(
     families,
     variable,
     modelBytes,
+    largestGeneratorBytes: Math.max(0, ...generatorBytes(manifest, models).values()),
     artifacts: [...unique.values()],
     problems,
   };

@@ -8,12 +8,17 @@ import {
 } from "../../src/action.ts";
 import { BOOTSTRAP_VARIABLES, bootstrapCommand } from "../../src/gateway/bootstrap.ts";
 import { GATEWAY_VERSION } from "../../src/gateway/gateway.ts";
-import { HOST_CUDA } from "../../src/gateway/host.ts";
+import { HOST_CUDA, HOST_MEMORY } from "../../src/gateway/host.ts";
 import type { FitReport } from "../../src/gateway/pod.ts";
 import type { VllmFitReport } from "../../src/gateway/vllm.ts";
 import type { InferenceEngine } from "../../src/inference/engine.ts";
 import { ENGINES } from "../../src/inference/engines.ts";
-import { GENERATORS_MIN_CUDA } from "../../src/inference/generator-manifest.ts";
+import {
+  GENERATORS_MIN_CUDA,
+  type GeneratorManifest,
+  generatorBytes,
+  withHelpers,
+} from "../../src/inference/generator-manifest.ts";
 import {
   GENERATORS_MANIFEST,
   type GeneratorFiles,
@@ -30,6 +35,7 @@ import {
   PodStartFailure,
   PodUnavailable,
 } from "../../src/inference/gpu.ts";
+import { HuggingFace } from "../../src/inference/huggingface.ts";
 import { ENGINE_RELEASES, NODE_RELEASE, podImage } from "../../src/inference/images.ts";
 import { Osv } from "../../src/inference/osv.ts";
 import { type OpenedRun, OpenFailure, ProfileUnavailable } from "../../src/inference/provider.ts";
@@ -41,13 +47,18 @@ import {
   type PodHandle,
   PodInference,
   type PodSettings,
+  podHostMemory,
 } from "../../src/inference/selfhosted.ts";
 import { checkedVllm, isHuggingFaceId, VLLM_MIN_CUDA } from "../../src/inference/vllm.ts";
 import type { GeneratorKind } from "../../src/kinds.ts";
 import type { Pool } from "../../src/pool.ts";
 import type { Log } from "../../src/runtime/runtime.ts";
 import { MemoryStore } from "../../src/store/memory.ts";
-import type { Generation, GeneratorBackend } from "../../src/tools/generators.ts";
+import {
+  type Generation,
+  GenerationError,
+  type GeneratorBackend,
+} from "../../src/tools/generators.ts";
 import { sniff } from "../../src/tools/media.ts";
 import { podBackend } from "../../src/tools/pod.ts";
 import { type Fields, Report } from "./report.ts";
@@ -486,9 +497,15 @@ export interface CheckProvider {
   cloud: Cloud;
   /**
    * The GPU types a check may take, read now, each on each kind of host the inputs allow;
-   * undefined where the provider does not know or offer one, or could not be read.
+   * undefined where the provider does not know or offer one, or could not be read. With
+   * `hostMemoryGb`, the pod's host memory (step 29 of the plan for generators): a GPU type whose
+   * hosts cannot give it has no room.
    */
-  read(check: PodCheck, engine: "ollama" | "vllm"): Promise<(Candidate | undefined)[]>;
+  read(
+    check: PodCheck,
+    engine: "ollama" | "vllm",
+    hostMemoryGb?: number,
+  ): Promise<(Candidate | undefined)[]>;
   /** Records the node a pod's instance runs on, at each read of its state. */
   observe?(id: string): Promise<void>;
   /** Whether a pod moved to another node while the check watched it: the provider lost its node. */
@@ -692,7 +709,7 @@ function checkProvider(
     host: runpod.pods,
     account: { key },
     cloud: "secure",
-    read: async (check, engine) => {
+    read: async (check, engine, hostMemoryGb) => {
       const gpus = inputs.gpu === "auto" ? CANDIDATES[check] : [inputs.gpu];
       const clouds: Cloud[] = inputs.community ? ["secure", "community"] : ["secure"];
       const read: (Candidate | undefined)[] = [];
@@ -700,7 +717,9 @@ function checkProvider(
       const cuda =
         engine === "vllm" ? VLLM_MIN_CUDA : check === "generate" ? GENERATORS_MIN_CUDA : undefined;
       for (const gpu of gpus) {
-        for (const cloud of clouds) read.push(await catalogRead(fetchFn, key, gpu, cloud, cuda));
+        for (const cloud of clouds) {
+          read.push(await catalogRead(fetchFn, key, gpu, cloud, cuda, hostMemoryGb));
+        }
       }
       return read;
     },
@@ -1086,7 +1105,8 @@ const INSTALL_POLL_MS = 30_000;
  * the engine to come back; when they coexist, one chat while each job runs. Prints the
  * supervisor's measures: each generator's load, run and peak GPU memory, and the engine's unload
  * and load, in vLLM's swap mode asked, which answer decision 6. A host whose CUDA is too old for
- * vLLM or the generators ends it as `infrastructure`.
+ * vLLM or the generators, or whose memory ran out while a generator loaded or ran, ends it as
+ * `infrastructure`. Its GPU types are read on hosts with the memory the pod asks for (step 29).
  */
 async function generateCheck(context: Context): Promise<Outcome> {
   const { say, inputs } = context;
@@ -1099,6 +1119,10 @@ async function generateCheck(context: Context): Promise<Outcome> {
   const model = engine === "ollama" ? inputs.ollamaModel : inputs.vllmModel;
   const swap = engine === "vllm" ? { vllm_swap: inputs.vllmSwap } : {};
   const before = context.pods.count;
+  const hostMemoryGb = await generateHostMemory(
+    context,
+    generators.map(({ generator }) => generator.model),
+  );
   const started = await startPod(
     context,
     "generate",
@@ -1110,6 +1134,7 @@ async function generateCheck(context: Context): Promise<Outcome> {
         ? { vllmSwap: "restart" as const }
         : {}),
     },
+    hostMemoryGb,
   );
   if (started.kind === "none") return "fail";
   const { candidate, start, attempt } = started;
@@ -1143,8 +1168,9 @@ async function generateCheck(context: Context): Promise<Outcome> {
     ...swap,
     attempt,
     ...candidateFields(candidate),
-    // The pod's disk, which Codeman sizes for the generators asked.
+    // The pod's disk and host memory, which Codeman sizes for the generators asked.
     disk_gb: context.pods.spec(handle.nonce)?.diskGb,
+    host_memory_gb: context.pods.spec(handle.nonce)?.hostMemoryGb,
     create_s: seconds(start, created),
     serve_s: seconds(created, serving),
   });
@@ -1152,6 +1178,8 @@ async function generateCheck(context: Context): Promise<Outcome> {
   if (observe) await observe(handle.podId).catch(() => undefined);
   const results: boolean[] = [];
   let infrastructure = false;
+  /** A job the host's memory failed, which ends the check as `infrastructure` if all else passes. */
+  let hostMemory = false;
   try {
     const install = await untilInstalled(context, handle);
     say("generate.install", { ...install, install_s: seconds(serving, context.now().getTime()) });
@@ -1170,7 +1198,8 @@ async function generateCheck(context: Context): Promise<Outcome> {
         });
         if (kind === "image" && made.bytes) image = made.bytes;
         say(`generate.${kind}`, made.fields);
-        results.push(made.fields.result === "pass");
+        if (made.fields.result === "infrastructure") hostMemory = true;
+        else results.push(made.fields.result === "pass");
       }
     }
     // Before the pod ends, while the provider still lists its instance.
@@ -1198,8 +1227,45 @@ async function generateCheck(context: Context): Promise<Outcome> {
     }
   }
   if (infrastructure) return "infrastructure";
-  return results.every(Boolean) ? "pass" : "fail";
+  if (!results.every(Boolean)) return "fail";
+  return hostMemory ? "infrastructure" : "pass";
 }
+
+/**
+ * The host memory the `generate` check's pod asks for, in GB, as `open-key` sizes it
+ * (`podHostMemory` in src/inference/selfhosted.ts): the largest of the generators asked, with
+ * its family's helpers, plus vLLM's weights on Hugging Face when it sleeps beside them, plus the
+ * margin. The check reads the GPU types whose hosts give it. Undefined when the manifest cannot be
+ * read; without vLLM's weights when Hugging Face cannot be.
+ */
+async function generateHostMemory(
+  context: Context,
+  served: readonly string[],
+): Promise<number | undefined> {
+  let manifest: GeneratorManifest;
+  try {
+    const files = context.releases.generators?.();
+    if (!files) return undefined;
+    manifest = parseManifest(JSON.parse(files.read(GENERATORS_MANIFEST).toString("utf8")));
+  } catch {
+    return undefined;
+  }
+  const largest = Math.max(0, ...generatorBytes(manifest, withHelpers(manifest, served)).values());
+  const { inputs } = context;
+  const vllm = inputs.generateEngine === "vllm";
+  const weights = vllm
+    ? await new HuggingFace(context.fetch)
+        .model(inputs.vllmModel)
+        .then(({ weightsBytes }) => weightsBytes)
+        .catch(() => undefined)
+    : undefined;
+  // A group's pod swaps until the generators' peaks are measured; one that coexists keeps vLLM
+  // awake, which asks less.
+  return podHostMemory(largest, weights, { swaps: true, vllmSwap: inputs.vllmSwap }).gb;
+}
+
+/** The words of `hostMemoryText` (src/gateway/host.ts) that name the pod's memory limit. */
+const HOST_MEMORY_TEXT = /ran out of memory \(its limit: (\d{1,6}(?:\.\d)?) GiB\)/;
 
 /** The words of `HostCudaTooOld`'s message (src/gateway/host.ts) that name both versions. */
 const HOST_CUDA_TEXT = /supports CUDA (\d{1,3}\.\d{1,3}), older than the (\d{1,3}\.\d{1,3}) that/;
@@ -1368,6 +1434,25 @@ async function generateOne(
     bytes = (await backend.generate(generation)).bytes;
   } catch (error) {
     const { chatPassed: _, ...beside } = await duringFields();
+    // The host's memory killed the generator: the host's fault (decision 23 of the plan for
+    // generators), as a host's CUDA.
+    if (error instanceof GenerationError && error.code === HOST_MEMORY) {
+      const limit = Number(HOST_MEMORY_TEXT.exec(error.message)?.[1]);
+      return {
+        fields: {
+          result: "infrastructure",
+          kind,
+          model,
+          error: "HostMemory",
+          host_memory_limit_gib: Number.isFinite(limit) ? limit : undefined,
+          message: context.report.cleanMessage(error.message),
+          generate_s: seconds(start, context.now().getTime()),
+          ...beside,
+          reason:
+            "The host ran out of memory while the generator loaded or ran: the host's fault, not Codeman's.",
+        },
+      };
+    }
     return {
       fields: {
         result: "fail",
@@ -1638,9 +1723,10 @@ async function startPod(
   engine: "ollama" | "vllm",
   vllm: Record<string, string> = {},
   extra: Pick<PodSettings, "generators" | "vllmSwap"> = {},
+  hostMemoryGb?: number,
 ): Promise<Started> {
   const { say } = context;
-  const ranked = await rankedCandidates(context, check, engine);
+  const ranked = await rankedCandidates(context, check, engine, check, hostMemoryGb);
   const attempts = context.inputs.gpu === "auto" ? MAX_ATTEMPTS : 1;
   let attempt = 0;
   for (const candidate of ranked) {
@@ -1699,10 +1785,11 @@ async function rankedCandidates(
   check: PodCheck,
   engine: "ollama" | "vllm",
   label: string = check,
+  hostMemoryGb?: number,
 ): Promise<Candidate[]> {
   let read: (Candidate | undefined)[];
   try {
-    read = await context.provider.read(check, engine);
+    read = await context.provider.read(check, engine, hostMemoryGb);
   } catch (error) {
     context.say(`${label}.gpu`, { ...failure(context.report, error), result: "fail" });
     return [];
@@ -1736,11 +1823,13 @@ async function rankedCandidates(
     over_cap: overCap,
     too_large: check === "unfit" ? tooLarge : undefined,
     preferred_memory_gb: large ? VIDEO_DEFAULT_GB : undefined,
+    // The pod's host memory, which `no_room` counts the GPU types without hosts of.
+    host_memory_gb: hostMemoryGb,
     reason: first
       ? undefined
       : overCap > 0
         ? `No GPU type with room fits the run's cost cap of ${context.inputs.maxUsd} USD: lower the max minutes, or raise the max USD.`
-        : "No GPU type of the list has room now.",
+        : `No GPU type of the list has room now${hostMemoryGb ? ` on hosts with ${hostMemoryGb} GB of memory` : ""}.`,
   });
   return eligible;
 }
@@ -2258,10 +2347,11 @@ const AVAILABILITY = new Set(["NONE", "LOW", "MEDIUM", "HIGH"]);
 
 /**
  * A GPU type on a cloud, from Runpod's catalog: its price there, its memory and its room for one
- * pod now, on hosts with `minCuda` or newer when given. The request the adapter makes before a creation on
- * several clouds (`#availability` in src/inference/runpod.ts), private there, so repeated here
- * (docs/web/runpod/get-a-gpu-type.md). Undefined when the catalog does not know the GPU type
- * (404), does not offer it on that cloud, or cannot be read.
+ * pod now, on hosts with `minCuda` or newer and `minRamPerGpu` GB of memory when given. The request
+ * the adapter makes before a creation on several clouds (`#availability` in
+ * src/inference/runpod.ts), private there, so repeated here (docs/web/runpod/get-a-gpu-type.md).
+ * Undefined when the catalog does not know the GPU type (404), does not offer it on that cloud,
+ * or cannot be read.
  */
 async function catalogRead(
   fetchFn: typeof fetch,
@@ -2269,8 +2359,9 @@ async function catalogRead(
   gpu: string,
   cloud: Cloud,
   minCuda: string | undefined,
+  minRamPerGpu?: number,
 ): Promise<Candidate | undefined> {
-  const cuda = minCuda ? `&minCudaVersion=${encodeURIComponent(minCuda)}` : "";
+  const cuda = `${minCuda ? `&minCudaVersion=${encodeURIComponent(minCuda)}` : ""}${minRamPerGpu ? `&minRamPerGpu=${minRamPerGpu}` : ""}`;
   try {
     const response = await fetchFn(
       `${RUNPOD_API}/catalog/gpus/${encodeURIComponent(gpu)}?include=AVAILABILITY&product=POD&cloud=${cloud.toUpperCase()}${cuda}`,

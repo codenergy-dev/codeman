@@ -2,7 +2,7 @@
 title: Create a pod
 url: https://docs.runpod.io/api-reference-v2/pods/create-a-pod
 created_at: 2026-10-03T22:43:31-03:00
-updated_at: 2026-10-21T11:22:04-03:00
+updated_at: 2026-12-11T13:07:30-03:00
 tool: docs/web/tools/runpod.md
 ---
 
@@ -31,6 +31,15 @@ The call places one specific GPU type: it does not search for capacity or fall b
 - `minCudaVersion`: the lowest acceptable version, as `major.minor`, such as `"13.0"`, compared numerically (12.11 is above 12.2).
 - `allowedCudaVersions`: an exact set, such as `["12.8", "12.6"]`. Matching is exact: a version no machine reports gives a capacity error, not a fallback. Valid versions per GPU type come from `GET /v2/catalog/gpus?include=AVAILABILITY&product=POD` (`cudaVersions`).
 - A non-empty `allowedCudaVersions` and `minCudaVersion` together are refused with `400`; an empty `allowedCudaVersions` states no constraint and may go with a floor. Omitting both accepts any version.
+
+## The host's memory
+
+`gpu` also takes `minRamPerGpu`, an integer from 1 to 65,536: the least system memory, in GB, that the host machine must have for each GPU requested (schema `CreateGpuConfig`).
+
+- It is a placement filter, not a resource request: the pod's memory may be more than asked.
+- What the pod got is the created pod's `gpu.memory`, the system memory in GB across its GPUs (schema `GpuConfig`).
+- It is host memory, not the GPU's VRAM. `minVcpuCountPerGpu` is the same kind of filter for vCPUs.
+- Which GPU types have such hosts with room comes from the catalog's read with the same filter ([Get a GPU type](get-a-gpu-type.md)).
 
 ## Storage
 

@@ -119,6 +119,63 @@ export interface GeneratorManifest {
   >;
 }
 
+/**
+ * Room kept in the host's memory beyond the files a generator loads, and vLLM's weights while it
+ * sleeps: for the generator server's Python, torch and its buffers, which the files do not count.
+ * The gateway keeps it before vLLM sleeps (step 19 of the plan for generators), and `open-key`
+ * adds it to the host memory a group's pod asks for (step 29).
+ */
+export const HOST_MEMORY_MARGIN_BYTES = 2 * 2 ** 30;
+
+/**
+ * The models a pod downloads for the `served` generators: them, and their families' helpers,
+ * sorted, as `GENERATORS_VARIABLE` lists them.
+ */
+export function withHelpers(manifest: GeneratorManifest, served: readonly string[]): string[] {
+  const families = new Set(served.map((model) => manifest.models[model]?.family));
+  const helpers = Object.entries(manifest.models)
+    .filter(([, one]) => one.kind === undefined && families.has(one.family))
+    .map(([id]) => id);
+  return [...new Set([...served, ...helpers])].sort();
+}
+
+/**
+ * The bytes each generator of `models` may hold in the host's memory as it loads, from the
+ * manifest's sizes: its files and its family's helpers' among `models`. Helpers and models the
+ * manifest does not know are left out.
+ */
+export function generatorBytes(
+  manifest: GeneratorManifest,
+  models: readonly string[],
+): Map<string, number> {
+  const size = (model: string) =>
+    (manifest.models[model]?.files ?? []).reduce((total, one) => total + (one.size ?? 0), 0);
+  const bytes = new Map<string, number>();
+  for (const model of models) {
+    const entry = manifest.models[model];
+    if (!entry || entry.kind === undefined) continue;
+    const helpers = models.filter(
+      (one) =>
+        manifest.models[one]?.kind === undefined && manifest.models[one]?.family === entry.family,
+    );
+    bytes.set(
+      model,
+      [model, ...helpers].reduce((total, one) => total + size(one), 0),
+    );
+  }
+  return bytes;
+}
+
+/**
+ * The host memory a group's pod asks of its provider, in GB (10^9 bytes), rounded up (decision 23
+ * of the plan for generators, step 29): its largest generator's files, which diffusers' CPU
+ * offload keeps in the host's memory, plus vLLM's weights when vLLM sleeps beside it, plus
+ * `HOST_MEMORY_MARGIN_BYTES`.
+ */
+export function hostMemoryGb(largestGeneratorBytes: number, vllmWeightsBytes = 0): number {
+  return Math.ceil((largestGeneratorBytes + vllmWeightsBytes + HOST_MEMORY_MARGIN_BYTES) / 1e9);
+}
+
 const SHA256 = /^[0-9a-f]{64}$/;
 
 function isObject(value: unknown): value is Record<string, unknown> {

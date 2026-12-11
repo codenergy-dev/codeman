@@ -66,6 +66,8 @@ export interface FakeGeneratorOptions {
   down?: boolean;
   /** More models of the manifest, by Hub ID, each of a family it has, with test weights. */
   models?: Record<string, { kind: GeneratorManifest["models"][string]["kind"]; family: string }>;
+  /** The size the manifest gives each model's file, by Hub ID; none by default. */
+  sizes?: Record<string, number>;
 }
 
 /**
@@ -100,11 +102,12 @@ export function fakeGeneratorFiles(
       };
     }
   }
-  const weights = (id: string) => [
+  const weights = (id: string, model = id) => [
     {
       path: "model.safetensors",
       url: `https://huggingface.co/${id}/resolve/abc/model.safetensors`,
       sha256: "e".repeat(64),
+      ...(options.sizes?.[model] === undefined ? {} : { size: options.sizes[model] }),
     },
   ];
   const manifest: GeneratorManifest = {
@@ -122,21 +125,25 @@ export function fakeGeneratorFiles(
         kind: "image",
         family: "diffusers",
         revision: "abc",
-        files: weights("a"),
+        files: weights("a", "black-forest-labs/FLUX.2-klein-4B"),
       },
       "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice": {
         kind: "speech",
         family: "qwen-tts",
         revision: "abc",
-        files: weights("b"),
+        files: weights("b", "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"),
       },
       "stabilityai/TripoSR": {
         kind: "3d",
         family: "triposr",
         revision: "abc",
-        files: weights("c"),
+        files: weights("c", "stabilityai/TripoSR"),
       },
-      "ZhengPeng7/BiRefNet": { family: "triposr", revision: "abc", files: weights("d") },
+      "ZhengPeng7/BiRefNet": {
+        family: "triposr",
+        revision: "abc",
+        files: weights("d", "ZhengPeng7/BiRefNet"),
+      },
       ...Object.fromEntries(
         Object.entries(options.models ?? {}).map(([id, { kind, family }]) => [
           id,

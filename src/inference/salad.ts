@@ -27,6 +27,11 @@ export const SALAD_PRIORITIES = ["high", "medium", "low", "batch"] as const;
  */
 const VCPU = 8;
 const MEMORY_MB = 32 * 1024;
+/**
+ * The most memory a container may ask, in Salad's MB (MiB): 60 GB, when its GPU class lists no
+ * bound (docs/web/salad/container-groups.md, docs/web/salad/create-container-group.md).
+ */
+const MAX_MEMORY_MB = 60 * 1024;
 /** A container's disk, in GB (docs/web/salad/disk-space.md). */
 const MAX_DISK_GB = 250;
 
@@ -336,6 +341,7 @@ export function containerGroupRequest(
       `A Salad container has ${MAX_DISK_GB} GB of disk at most, and this pod needs ${spec.diskGb} GB.`,
     );
   }
+  const memory = containerMemoryMb(spec, gpu);
   return {
     name,
     display_name: displayName(spec.name),
@@ -346,7 +352,7 @@ export function containerGroupRequest(
       priority,
       resources: {
         cpu: within(VCPU, gpu.min_vcpu, gpu.max_vcpu),
-        memory: within(MEMORY_MB, gpu.min_ram, gpu.max_ram),
+        memory,
         gpu_classes: [gpu.id],
         storage_amount: within(spec.diskGb * GB, gpu.min_storage, gpu.max_storage),
         ...(spec.sharedMemoryGb ? { shm_size: spec.sharedMemoryGb * 1024 } : {}),
@@ -368,6 +374,25 @@ export function containerGroupRequest(
       server_response_timeout: 100_000,
     },
   };
+}
+
+/**
+ * A container's memory, in Salad's MB (MiB): `MEMORY_MB`, or the pod's host memory when it needs
+ * more (step 29 of the plan for generators), within the GPU class's bounds. Throws when the class
+ * cannot give the pod's need, before any group is created.
+ */
+export function containerMemoryMb(
+  spec: Pick<PodSpec, "hostMemoryGb">,
+  gpu: Pick<SaladGpuClass, "name" | "min_ram" | "max_ram">,
+): number {
+  const needMb = spec.hostMemoryGb ? Math.ceil((spec.hostMemoryGb * 1e9) / 2 ** 20) : 0;
+  const most = typeof gpu.max_ram === "number" && gpu.max_ram > 0 ? gpu.max_ram : MAX_MEMORY_MB;
+  if (needMb > most) {
+    throw new Error(
+      `Salad gives a container of ${gpu.name} ${(most / 1024).toFixed(0)} GB of memory at most, and this pod's generators need ${spec.hostMemoryGb} GB (${needMb} MB), so no pod was created: use another GPU class, or fewer or smaller generators.`,
+    );
+  }
+  return within(Math.max(MEMORY_MB, needMb), gpu.min_ram, most);
 }
 
 /** The kind of host of a GPU class; a class that does not say counts as community, the least trusted. */

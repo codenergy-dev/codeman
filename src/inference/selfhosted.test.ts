@@ -8,6 +8,7 @@ import { closeKey, openKey } from "../steps/keys.ts";
 import { LAYOUT } from "../store/layout.ts";
 import { MemoryStore } from "../store/memory.ts";
 import type { Fields } from "../store/store.ts";
+import { fakeGeneratorFiles } from "../testing/fake-generators.ts";
 import { FakeGateways, FakeGpu } from "../testing/fake-gpu.ts";
 import { FakePlatform, fakeServices } from "../testing/fake-platform.ts";
 import {
@@ -55,6 +56,7 @@ import {
   type PodSettings,
   type PodTakers,
   podCapacity,
+  podHostMemory,
   podSettingsKey,
   podVllm,
   releasePod,
@@ -1643,6 +1645,7 @@ test("a pod that gets no machine in time is deleted, and its creator and joiners
 function vllmSetup(
   models: Record<string, number | Error> = { "unsloth/Qwen3.8-27B-NVFP4": 23.4e9 },
   vision: Record<string, boolean | Error> = {},
+  more: Pick<Parameters<typeof setup>[0] & {}, "releases"> = {},
 ) {
   const asked: string[] = [];
   const configs: string[] = [];
@@ -1661,7 +1664,7 @@ function vllmSetup(
       return found;
     },
   };
-  return { ...setup({ real: true, image: VLLM_IMAGE, hub }), asked, configs };
+  return { ...setup({ real: true, image: VLLM_IMAGE, hub, ...more }), asked, configs };
 }
 const VLLM_IMAGE = "ghcr.io/o/codeman-vllm@sha256:2";
 const onVllm: Partial<PodSettings> = {
@@ -2837,6 +2840,72 @@ test("a group's pod asks for CUDA 13.0 whatever its engine, and stops before any
   const alone = vllmSetup();
   await alone.open("7", "300", onVllm);
   assert.equal(alone.gpu.created[0]?.env.CODEMAN_VLLM_WEIGHTS_BYTES, undefined);
+});
+
+test("a group's pod asks for the host memory its largest generator needs, and vLLM's weights while it sleeps", async () => {
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const video = { kind: "video" as const, model: "Wan-AI/Wan2.2-TI2V-5B-Diffusers" };
+  // The manifest's sizes of FLUX.2 klein's and Wan2.2's files.
+  const files = () =>
+    fakeGeneratorFiles({
+      models: { [video.model]: { kind: "video", family: "diffusers" } },
+      sizes: { [image.model]: 15_980_131_745, [video.model]: 34_201_418_400 },
+    });
+  const releases = () => fakeReleases({ generators: files });
+  // FLUX.2 klein's 15.98 GB of files and the margin of 2 GiB: 18.13 GB, rounded up.
+  const ollamaGroup = setup({ real: true, image: SHARED_IMAGE, releases: releases() });
+  const { runtime } = await ollamaGroup.open("7", "300", { generators: [image] });
+  assert.equal(ollamaGroup.gpu.created[0]?.hostMemoryGb, 19);
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "The pod asks for a host with 19 GB of memory: its largest generator's files (16.0 GB), a margin of 2 GiB.",
+      ),
+  );
+  // The largest of the group's: Wan2.2's 34.2 GB.
+  const both = setup({ real: true, image: SHARED_IMAGE, releases: releases() });
+  await both.open("7", "300", { generators: [image, video] });
+  assert.equal(both.gpu.created[0]?.hostMemoryGb, 37);
+  // vLLM sleeps beside the generators, its 23.4 GB of weights in the host's memory.
+  const sleeping = vllmSetup(undefined, undefined, { releases: releases() });
+  await sleeping.open("7", "300", { ...onVllm, generators: [image] });
+  assert.equal(sleeping.gpu.created[0]?.hostMemoryGb, 42);
+  const restarting = vllmSetup(undefined, undefined, { releases: releases() });
+  await restarting.open("7", "300", { ...onVllm, generators: [image], vllmSwap: "restart" });
+  assert.equal(restarting.gpu.created[0]?.hostMemoryGb, 19);
+  // A pod without generators asks for none, and keeps its hash.
+  const alone = vllmSetup();
+  await alone.open("7", "300", onVllm);
+  assert.equal(alone.gpu.created[0]?.hostMemoryGb, undefined);
+
+  // A GPU type whose hosts with that memory have no room creates no pod: the next profile serves.
+  const small = setup({ real: true, image: SHARED_IMAGE, releases: releases() });
+  small.gpu.hostMemories["GPU-A"] = 32;
+  await assert.rejects(small.open("7", "300", { generators: [image, video] }), (error: unknown) => {
+    assert.ok(error instanceof ProfileUnavailable);
+    assert.match(
+      String(error),
+      /No host with GPU-A, CUDA 13\.0 or newer and 37 GB of memory has room now on Fake, which the pod's generators need, so no pod was created/,
+    );
+    return true;
+  });
+  assert.deepEqual(small.gpu.created, []);
+});
+
+test("the host memory of a group's pod: the largest generator, vLLM's weights when it sleeps, a margin", () => {
+  const gb = (largest: number, weights: number | undefined, swaps: boolean, vllmSwap?: string) =>
+    podHostMemory(largest, weights, { swaps, vllmSwap }).gb;
+  // 30 GB of files, and 2 GiB (2.147 GB): 32.15 GB, rounded up.
+  assert.equal(gb(30e9, undefined, true), 33);
+  assert.equal(gb(30e9, 10e9, true), 43, "vLLM sleeps with its weights in the host's memory");
+  assert.equal(gb(30e9, 10e9, true, "restart"), 33, "vLLM stops instead");
+  assert.equal(gb(30e9, 10e9, false), 33, "vLLM stays on the GPU beside the generators");
+  assert.equal(gb(0, undefined, true), 3);
+  assert.match(
+    podHostMemory(30e9, 10e9, { swaps: true }).why,
+    /^its largest generator's files \(30\.0 GB\), vLLM's weights while it sleeps \(10\.0 GB\), a margin of 2 GiB$/,
+  );
 });
 
 test("a tool's pod of generators only starts no engine, takes its profile's tasks, and has a hash of its own", async () => {
