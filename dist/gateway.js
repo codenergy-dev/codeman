@@ -1386,6 +1386,9 @@ function placementOf(ps, model, digest) {
 function onGpu(placement) {
   return placement !== void 0 && placement.sizeVram > 0 && placement.sizeVram >= placement.size;
 }
+function offGpu(placement, gpuOverhead, gpuBytes) {
+  return placement !== void 0 && gpuBytes !== void 0 && placement.size > 0 && placement.sizeVram === 0 && placement.size + gpuOverhead < gpuBytes;
+}
 function requests(parallel) {
   return `${parallel} parallel request${parallel === 1 ? "" : "s"}`;
 }
@@ -1847,7 +1850,10 @@ var Gateway = class {
    * it failed, since it takes no token.
    */
   failure;
-  /** A marker of the failure's cause, which the status reports: `host-cuda` (decision 20). */
+  /**
+   * A marker of the failure's cause, which the status reports: `host-cuda` (decision 20) or
+   * `host-gpu` (decision 24 of the plan for generators).
+   */
   failureCode;
   constructor(options) {
     this.#options = options;
@@ -2159,7 +2165,7 @@ var Gateway = class {
       vllm: this.vllm,
       fit: this.fit,
       failure: this.failure,
-      // Optional: the host's driver failed the start (`HOST_CUDA` in host.ts).
+      // Optional: the host failed the start (`HOST_CUDA` or `HOST_GPU` in host.ts).
       ...this.failureCode ? { failureCode: this.failureCode } : {},
       // Optional: a group's pod's generators (supervisor.ts).
       ...this.generators ? { generators: this.generators.status() } : {},
@@ -2926,6 +2932,51 @@ function cudaRefusal(version, needed, what) {
     `The host's driver supports CUDA ${version}, older than the ${needed} that ${what} needs: a fault of this host, not of the settings, so another attempt may land on a host with a newer driver.`
   );
 }
+function driverCudaVersion(output) {
+  return /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
+}
+var HOST_GPU = "host-gpu";
+var HostGpuUnusable = class extends Error {
+  code = HOST_GPU;
+};
+function hostFaultCode(error3) {
+  return error3 instanceof HostCudaTooOld || error3 instanceof HostGpuUnusable ? error3.code : void 0;
+}
+var SAID_CHARS = 120;
+async function hostGpu(read, totalMib) {
+  const [output, mib] = await Promise.all([
+    read().then(
+      (text) => ({ text }),
+      (error3) => ({ error: error3 instanceof Error ? error3.message : String(error3) })
+    ),
+    totalMib().catch(() => void 0)
+  ]);
+  const totalBytes = mib === void 0 ? void 0 : mib * 2 ** 20;
+  const cut = (text) => {
+    const one = text.replace(/\s+/g, " ").trim();
+    return one.length > SAID_CHARS ? `${one.slice(0, SAID_CHARS - 1)}\u2026` : one;
+  };
+  if ("error" in output) return { totalBytes, said: `nvidia-smi failed: ${cut(output.error)}` };
+  const name = /^\|\s+0\s+(.+?)\s+(?:On|Off)\s+\|/m.exec(output.text)?.[1];
+  const driver = /Driver Version:\s*([\w.]+)/.exec(output.text)?.[1];
+  const cuda = driverCudaVersion(output.text);
+  const parts = [
+    name,
+    driver && `driver ${driver}`,
+    cuda && `CUDA ${cuda}`,
+    mib !== void 0 && `${mib} MiB`
+  ].filter((part) => typeof part === "string");
+  return {
+    totalBytes,
+    said: parts.length > 0 ? `nvidia-smi: ${cut(parts.join(", "))}` : `nvidia-smi said: ${cut(output.text) || "nothing"}`
+  };
+}
+function gpuRefusal(model, sizeBytes, gpuBytes, said) {
+  const gb2 = (bytes) => (bytes / 1e9).toFixed(1);
+  return new HostGpuUnusable(
+    `Ollama found no GPU it could use on this host and loaded \`${model}\` (${gb2(sizeBytes)} GB) in the host's memory instead, though the GPU has ${gb2(gpuBytes)} GB (${said}): a fault of this host, not of the settings, so another attempt may land on a working host.`
+  );
+}
 var CGROUP_V1_UNLIMITED = 2 ** 60;
 async function memoryRoom(read = (path) => readFile(path, "utf8")) {
   const text = (path) => read(path).catch(() => void 0);
@@ -3375,7 +3426,7 @@ async function generatorVariant(read) {
   } catch {
     return "cpu";
   }
-  const version = /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
+  const version = driverCudaVersion(output);
   if (!version) return "cu132";
   const refusal2 = cudaRefusal(version, GENERATORS_MIN_CUDA, "the generators' torch");
   if (refusal2) throw refusal2;
@@ -3389,7 +3440,11 @@ function nvidiaSmiOutput() {
       (error3, stdout) => error3 ? reject(error3) : resolve(stdout)
     )
   );
-  return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi"));
+  return run("nvidia-smi").catch(
+    (error3) => run("/usr/lib/wsl/lib/nvidia-smi").catch(() => {
+      throw error3;
+    })
+  );
 }
 function familyCommand(prepared, family, places, fakes = []) {
   const python = prepared.python[family];
@@ -3539,6 +3594,19 @@ async function prepareOllama(server, model, log, options = { parallel: 1 }) {
   }
   let current = options.configured;
   let loads = 0;
+  let gpu;
+  const checkGpu = async (placement2) => {
+    gpu ??= options.gpu?.() ?? Promise.resolve(void 0);
+    const read = await gpu;
+    const gpuBytes = read?.totalBytes ?? (options.gpuMemoryGb === void 0 ? void 0 : options.gpuMemoryGb * 1e9);
+    if (!offGpu(placement2, options.gpuOverhead ?? 0, gpuBytes)) return;
+    throw gpuRefusal(
+      model,
+      placement2.size,
+      gpuBytes,
+      read?.said ?? "nvidia-smi was not read"
+    );
+  };
   const placements = /* @__PURE__ */ new Map();
   const load = async (context) => {
     if (current !== context) {
@@ -3560,6 +3628,7 @@ async function prepareOllama(server, model, log, options = { parallel: 1 }) {
     log(
       `Loaded ${model} with ${parallel} parallel request(s) and a context of ${context} tokens: ${outcome}.`
     );
+    if (placement2?.sizeVram === 0 && placement2.size > 0) await checkGpu(placement2);
     return placement2;
   };
   const report = (context, placement2, source) => ({
@@ -4668,9 +4737,6 @@ function vllmError(lines, exit) {
   const text = errors.findLast((error3) => !/root cause above|initialization failed/i.test(error3)) ?? errors.at(-1);
   return text ? text.length > 600 ? `${text.slice(0, 599)}\u2026` : text : exit;
 }
-function driverCudaVersion(output) {
-  return /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
-}
 async function checkDriverCuda(read, log) {
   const output = await read().catch((error3) => {
     log(
@@ -5088,7 +5154,7 @@ async function main() {
     const message3 = error3 instanceof Error ? error3.message : String(error3);
     const reason = `the model could not be served: ${message3}`;
     gateway.failure = message3;
-    if (error3 instanceof HostCudaTooOld) gateway.failureCode = error3.code;
+    gateway.failureCode = hostFaultCode(error3);
     log(`Not serving ${settings.model}: ${message3}`);
     await new Promise((resolve) => setTimeout(resolve, FAILURE_GRACE_MS));
     await terminate(reason);
@@ -5180,7 +5246,8 @@ async function serveOllama(settings, gateway, log, roots, running, peakBytes) {
         },
         settings.model,
         log,
-        fitOptions(applied, settings)
+        // `nvidia-smi` says why, should Ollama put none of the model on the GPU (decision 24).
+        { ...fitOptions(applied, settings), gpu: () => hostGpu(nvidiaSmiOutput, gpuMemoryTotal) }
       );
     },
     fitFailure: (error3) => error3 instanceof FitFailure,

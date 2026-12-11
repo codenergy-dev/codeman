@@ -20,7 +20,7 @@ import {
 } from "../inference/generator-manifest.ts";
 import type { GeneratorKind } from "../kinds.ts";
 import type { FamilyCommand } from "./family.ts";
-import { cudaRefusal } from "./host.ts";
+import { cudaRefusal, driverCudaVersion } from "./host.ts";
 import { generatorServerFiles } from "./server-code.ts";
 
 // The pod's third stage (step 7 of the plan to generate images, video, audio and 3D on pods):
@@ -599,7 +599,7 @@ export async function generatorVariant(read: () => Promise<string>): Promise<Gen
   } catch {
     return "cpu";
   }
-  const version = /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
+  const version = driverCudaVersion(output);
   if (!version) return "cu132";
   const refusal = cudaRefusal(version, GENERATORS_MIN_CUDA, "the generators' torch");
   if (refusal) throw refusal;
@@ -614,7 +614,12 @@ export function nvidiaSmiOutput(): Promise<string> {
         error ? reject(error) : resolve(stdout),
       ),
     );
-  return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi"));
+  // A failed WSL fallback keeps the first error, which says why `nvidia-smi` failed.
+  return run("nvidia-smi").catch((error: unknown) =>
+    run("/usr/lib/wsl/lib/nvidia-smi").catch(() => {
+      throw error;
+    }),
+  );
 }
 
 /**

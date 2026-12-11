@@ -10,12 +10,13 @@ import {
   estimateContext,
   explicitMessage,
   floorMessage,
+  offGpu,
   onGpu,
   type Placement,
   placementOf,
   searchContext,
 } from "./fit.ts";
-import { HostCudaTooOld } from "./host.ts";
+import { gpuRefusal, HostCudaTooOld, type HostGpu } from "./host.ts";
 import type { RootsEnvironment } from "./roots.ts";
 import type { Primary } from "./supervisor.ts";
 
@@ -232,6 +233,11 @@ export interface FitOptions {
   gpuOverhead?: number | undefined;
   /** The GPU type's memory, as the provider gives it (`CODEMAN_GPU_MEMORY_GB`). */
   gpuMemoryGb?: number | undefined;
+  /**
+   * Reads what `nvidia-smi` says of the GPU (`hostGpu` in host.ts), once Ollama put none of the
+   * model on it; none in tests that do not ask.
+   */
+  gpu?: (() => Promise<HostGpu>) | undefined;
   /** A context that fitted the same settings before (`CODEMAN_FIT`), for the model's digest. */
   hint?: FitHint | undefined;
 }
@@ -281,7 +287,8 @@ export class FitFailure extends Error {}
  * `configured`, the `context-length` of the pod's settings, Ollama already started with it. Without
  * it, the gateway restarts Ollama with each context it tries: the cached one when its digest
  * matches, else the estimate, else the model's own; then, when that does not fit, smaller ones,
- * down to the floor (decision 3). Throws `FitFailure` when nothing fits. See docs/web/ollama/.
+ * down to the floor (decision 3). Throws `FitFailure` when nothing fits, and `HostGpuUnusable` when
+ * Ollama put none of the model on a GPU it fits (`offGpu`). See docs/web/ollama/.
  */
 export async function prepareOllama(
   server: OllamaServer,
@@ -325,6 +332,26 @@ export async function prepareOllama(
 
   let current = options.configured;
   let loads = 0;
+  let gpu: Promise<HostGpu | undefined> | undefined;
+  /**
+   * Fails the start as the host's fault when Ollama put none of the model on a GPU it fits
+   * (`offGpu`): no smaller context would help. The GPU's memory is `nvidia-smi`'s total, else the
+   * provider's in GB of 10^9 bytes, the lesser reading.
+   */
+  const checkGpu = async (placement: Placement): Promise<void> => {
+    gpu ??= options.gpu?.() ?? Promise.resolve(undefined);
+    const read = await gpu;
+    const gpuBytes =
+      read?.totalBytes ??
+      (options.gpuMemoryGb === undefined ? undefined : options.gpuMemoryGb * 1e9);
+    if (!offGpu(placement, options.gpuOverhead ?? 0, gpuBytes)) return;
+    throw gpuRefusal(
+      model,
+      placement.size,
+      gpuBytes as number,
+      read?.said ?? "nvidia-smi was not read",
+    );
+  };
   const placements = new Map<number, { placement: Placement | undefined; error?: string }>();
   /** Loads the model with a context, restarting Ollama when it runs with another. */
   const load = async (context: number): Promise<Placement | undefined> => {
@@ -352,6 +379,7 @@ export async function prepareOllama(
     log(
       `Loaded ${model} with ${parallel} parallel request(s) and a context of ${context} tokens: ${outcome}.`,
     );
+    if (placement?.sizeVram === 0 && placement.size > 0) await checkGpu(placement);
     return placement;
   };
   const report = (

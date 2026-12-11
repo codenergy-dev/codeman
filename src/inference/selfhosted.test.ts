@@ -1515,20 +1515,26 @@ test("a model that does not fit fails the run with the gateway's reason, and no 
   assert.equal(joining.gpu.created.length, 1);
 });
 
-test("a start failed for the host's CUDA keeps the gateway's marker", async () => {
-  const reason =
-    "The host's driver supports CUDA 12.8, older than the 13.0 that vLLM's image needs: a fault of this host, not of the settings, so another attempt may land on a host with a newer driver.";
-  const failing = setup({ real: true, image: SHARED_IMAGE });
-  failing.gateways.state("pod1").ready = false;
-  failing.gateways.state("pod1").failure = reason;
-  failing.gateways.state("pod1").failureCode = "host-cuda";
-  await assert.rejects(failing.open("7", "300"), (error: unknown) => {
-    const cause = error instanceof OpenFailure ? error.cause : error;
-    assert.ok(cause instanceof PodStartFailure);
-    assert.equal(cause.code, "host-cuda");
-    assert.equal(cause.message, `Pod pod1 did not serve qwen3-coder:30b: ${reason}`);
-    return true;
-  });
+test("a start failed for the host's CUDA or GPU keeps the gateway's marker", async () => {
+  const reasons = {
+    "host-cuda":
+      "The host's driver supports CUDA 12.8, older than the 13.0 that vLLM's image needs: a fault of this host, not of the settings, so another attempt may land on a host with a newer driver.",
+    "host-gpu":
+      "Ollama found no GPU it could use on this host and loaded `qwen3-coder:30b` (18.0 GB) in the host's memory instead, though the GPU has 51.5 GB (nvidia-smi failed: Failed to initialize NVML: Unknown Error): a fault of this host, not of the settings, so another attempt may land on a working host.",
+  };
+  for (const [code, reason] of Object.entries(reasons)) {
+    const failing = setup({ real: true, image: SHARED_IMAGE });
+    failing.gateways.state("pod1").ready = false;
+    failing.gateways.state("pod1").failure = reason;
+    failing.gateways.state("pod1").failureCode = code;
+    await assert.rejects(failing.open("7", "300"), (error: unknown) => {
+      const cause = error instanceof OpenFailure ? error.cause : error;
+      assert.ok(cause instanceof PodStartFailure);
+      assert.equal(cause.code, code);
+      assert.equal(cause.message, `Pod pod1 did not serve qwen3-coder:30b: ${reason}`);
+      return true;
+    });
+  }
 });
 
 test("a task that waits for a pod whose start fails fails with it, after its creator terminated it", async () => {

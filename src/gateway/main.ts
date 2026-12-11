@@ -30,6 +30,8 @@ import {
 import {
   findCommand,
   HostCudaTooOld,
+  hostFaultCode,
+  hostGpu,
   listenEverywhere,
   memoryLimit,
   memoryRoom,
@@ -214,7 +216,7 @@ async function main(): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     const reason = `the model could not be served: ${message}`;
     gateway.failure = message;
-    if (error instanceof HostCudaTooOld) gateway.failureCode = error.code;
+    gateway.failureCode = hostFaultCode(error);
     log(`Not serving ${settings.model}: ${message}`);
     await new Promise((resolve) => setTimeout(resolve, FAILURE_GRACE_MS));
     await terminate(reason);
@@ -335,7 +337,8 @@ async function serveOllama(
         },
         settings.model,
         log,
-        fitOptions(applied, settings),
+        // `nvidia-smi` says why, should Ollama put none of the model on the GPU (decision 24).
+        { ...fitOptions(applied, settings), gpu: () => hostGpu(nvidiaSmiOutput, gpuMemoryTotal) },
       );
     },
     fitFailure: (error) => error instanceof FitFailure,

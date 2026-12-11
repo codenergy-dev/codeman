@@ -287,6 +287,8 @@ A vLLM pod also gets a container disk sized for its model, and `open-key` checks
 
 A refusal for the host's CUDA names the host's version and the one needed, and says that the host is at fault, so another attempt may land on a host that fits. The gateway's status marks it with `failureCode: host-cuda`, which `open-key` keeps on its start failure (`PodStartFailure.code`).
 
+An Ollama pod whose model gets no byte of a GPU it fits fails its start the same way, as the host's fault: Ollama found no GPU it could use, and loaded the model in the host's memory. The message names the GPU as `nvidia-smi` describes it, or its error, and the status marks it with `failureCode: host-gpu` ([wholly on the GPU](../settings/ollama.md#wholly-on-the-gpu)).
+
 A group's pod also asks for [the host's memory](#the-hosts-memory) its generators need.
 
 The run's cost starts with the pod, since Runpod bills the image and model pulls. Salad bills only once the container runs, so on Salad the run's cost and its gateway's limit start then, once `open-key` reads that time ([spend](../budget/spend.md#the-months)). `open-key` waits up to 25 minutes for the gateway to report the model served, and ends and terminates a pod that does not.

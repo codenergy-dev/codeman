@@ -8,7 +8,7 @@ import { HOST_MEMORY_MARGIN_BYTES } from "../inference/generator-manifest.ts";
 import { VLLM_MIN_CUDA, vllmArguments } from "../inference/vllm.ts";
 import { CONTEXT_STEP, floorContext } from "./fit.ts";
 import { forward } from "./gateway.ts";
-import { cudaRefusal, type MemoryRoom } from "./host.ts";
+import { cudaRefusal, driverCudaVersion, type MemoryRoom } from "./host.ts";
 import type { RootsEnvironment } from "./roots.ts";
 import type { GeneratorNeed, Primary, SwapOutcome } from "./supervisor.ts";
 
@@ -219,11 +219,6 @@ export function vllmError(lines: readonly string[], exit: string): string {
     errors.findLast((error) => !/root cause above|initialization failed/i.test(error)) ??
     errors.at(-1);
   return text ? (text.length > 600 ? `${text.slice(0, 599)}…` : text) : exit;
-}
-
-/** The CUDA version the GPU's driver supports, from `nvidia-smi`'s header: `CUDA Version: 13.0`. */
-export function driverCudaVersion(output: string): string | undefined {
-  return /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
 }
 
 /**

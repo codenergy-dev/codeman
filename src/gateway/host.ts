@@ -86,6 +86,100 @@ export function cudaRefusal(
   );
 }
 
+/** The CUDA version the GPU's driver supports, from `nvidia-smi`'s header: `CUDA Version: 13.0`. */
+export function driverCudaVersion(output: string): string | undefined {
+  return /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
+}
+
+/** The marker of a GPU Ollama could not use, in the gateway's status and its errors. */
+export const HOST_GPU = "host-gpu";
+
+/**
+ * Ollama found no GPU it could use on the host, and loaded the model in the host's memory instead
+ * (decision 24 of the plan for generators): a fault of the host, such as its driver, not of the
+ * settings, so another attempt may land on a working one. `code` is `HOST_GPU`.
+ */
+export class HostGpuUnusable extends Error {
+  readonly code = HOST_GPU;
+}
+
+/**
+ * The marker of a fault of the host a start failed for, which the gateway's status reports as
+ * `failureCode`: `host-cuda` or `host-gpu`; undefined for any other error.
+ */
+export function hostFaultCode(error: unknown): string | undefined {
+  return error instanceof HostCudaTooOld || error instanceof HostGpuUnusable
+    ? error.code
+    : undefined;
+}
+
+/** What `nvidia-smi` says of the host's first GPU, for a fault Ollama does not report. */
+export interface HostGpu {
+  /** Its total memory, in bytes; undefined when `nvidia-smi` did not give it. */
+  totalBytes: number | undefined;
+  /** Its name, driver and CUDA version, or why `nvidia-smi` failed, for the message. */
+  said: string;
+}
+
+/** The most of `nvidia-smi`'s words a message quotes. */
+const SAID_CHARS = 120;
+
+/**
+ * What `nvidia-smi` says of the host's first GPU: `read` gives its whole output (`nvidiaSmiOutput`
+ * in generators.ts), whose header names the driver and its CUDA version and whose table the GPU's
+ * name; `totalMib`, its total memory (`gpuMemoryTotal`).
+ */
+export async function hostGpu(
+  read: () => Promise<string>,
+  totalMib: () => Promise<number | undefined>,
+): Promise<HostGpu> {
+  const [output, mib] = await Promise.all([
+    read().then(
+      (text) => ({ text }),
+      (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+    ),
+    totalMib().catch(() => undefined),
+  ]);
+  const totalBytes = mib === undefined ? undefined : mib * 2 ** 20;
+  const cut = (text: string) => {
+    const one = text.replace(/\s+/g, " ").trim();
+    return one.length > SAID_CHARS ? `${one.slice(0, SAID_CHARS - 1)}…` : one;
+  };
+  if ("error" in output) return { totalBytes, said: `nvidia-smi failed: ${cut(output.error)}` };
+  const name = /^\|\s+0\s+(.+?)\s+(?:On|Off)\s+\|/m.exec(output.text)?.[1];
+  const driver = /Driver Version:\s*([\w.]+)/.exec(output.text)?.[1];
+  const cuda = driverCudaVersion(output.text);
+  const parts = [
+    name,
+    driver && `driver ${driver}`,
+    cuda && `CUDA ${cuda}`,
+    mib !== undefined && `${mib} MiB`,
+  ].filter((part): part is string => typeof part === "string");
+  return {
+    totalBytes,
+    said:
+      parts.length > 0
+        ? `nvidia-smi: ${cut(parts.join(", "))}`
+        : `nvidia-smi said: ${cut(output.text) || "nothing"}`,
+  };
+}
+
+/**
+ * The refusal of a host whose GPU Ollama did not use: it put none of `model`'s `sizeBytes` on a
+ * GPU of `gpuBytes`, which `said` describes.
+ */
+export function gpuRefusal(
+  model: string,
+  sizeBytes: number,
+  gpuBytes: number,
+  said: string,
+): HostGpuUnusable {
+  const gb = (bytes: number) => (bytes / 1e9).toFixed(1);
+  return new HostGpuUnusable(
+    `Ollama found no GPU it could use on this host and loaded \`${model}\` (${gb(sizeBytes)} GB) in the host's memory instead, though the GPU has ${gb(gpuBytes)} GB (${said}): a fault of this host, not of the settings, so another attempt may land on a working host.`,
+  );
+}
+
 /**
  * What the pod's processes may still take of the host's memory, in bytes: the lesser of
  * `MemAvailable` and, when the pod's cgroup has a limit, the limit less its use without its

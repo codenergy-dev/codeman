@@ -4,14 +4,13 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { HOST_MEMORY_MARGIN_BYTES } from "../inference/generator-manifest.ts";
 import { startBeside } from "./generators.ts";
-import { HostCudaTooOld, type MemoryRoom } from "./host.ts";
+import { driverCudaVersion, HostCudaTooOld, type MemoryRoom } from "./host.ts";
 import { podSettings } from "./pod.ts";
 import type { RootsEnvironment } from "./roots.ts";
 import {
   autoFitModelContext,
   cacheCapacity,
   checkDriverCuda,
-  driverCudaVersion,
   nextContext,
   prepareVllm,
   probe,

@@ -195,6 +195,8 @@ The 3D model's source is the image made before, or the check's own PNG of a red 
 
 **A host whose CUDA is too old** for vLLM's image or the generators' torch ([CUDA](../../inference/pods.md#creating)) ends `generate.start` or `generate.install` with `result=infrastructure`, `error=HostCudaTooOld`, and the host's version and the one needed (`host_cuda`, `needed_cuda`): the host's fault, as Salad's [lost node](#on-salad). `done` then says `infrastructure` if no other check failed.
 
+**A GPU Ollama cannot use,** a model with no byte on a GPU it fits ([wholly on the GPU](../../settings/ollama.md#wholly-on-the-gpu)), ends `generate.start` with `result=infrastructure`, `error=HostGpuUnusable`, and the gateway's message, which names the GPU as `nvidia-smi` describes it. The `ollama` and `vllm` checks' `<engine>.start` end the same way for either fault of the host.
+
 **A host that runs out of memory** while a generator loads or runs, as the gateway tells from the cgroup's OOM kills ([the host's memory](../../inference/pods.md#the-hosts-memory)), ends that kind's `generate.<kind>` line with `result=infrastructure`, `error=HostMemory` and `host_memory_limit_gib`, the pod's memory limit. The other kinds still run; the check ends as `infrastructure` when no other line failed.
 
 Each `generate.<kind>` line gives what the maintainer records:

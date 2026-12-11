@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
-import { cudaRefusal } from "./host.ts";
+import { cudaRefusal, type HostGpu, HostGpuUnusable } from "./host.ts";
 import {
   engineRefusal,
   expiry,
@@ -130,13 +130,15 @@ const SIZE = 18_000_000_000;
 
 /**
  * Ollama for the gateway's start: it pulls, shows the model, lists it, and loads it with the
- * context it was restarted with, wholly on the GPU only when `fits` says so. `calls` lists the
- * routes it answered, and `restarts` each context the gateway restarted it with.
+ * context it was restarted with, wholly on the GPU only when `fits` says so, or wholly off it with
+ * `offGpu`, as when it finds no GPU it can use. `calls` lists the routes it answered, and
+ * `restarts` each context the gateway restarted it with.
  */
 async function fakeOllama(options: {
   fits: (context: number) => boolean;
   show?: unknown;
   configured?: number;
+  offGpu?: boolean;
 }) {
   const calls: string[] = [];
   const restarts: (number | undefined)[] = [];
@@ -169,7 +171,7 @@ async function fakeOllama(options: {
               model: MODEL,
               digest: DIGEST,
               size,
-              size_vram: fits ? size : size - 3_200_000_000,
+              size_vram: options.offGpu ? 0 : fits ? size : size - 3_200_000_000,
               context_length: context,
             },
           ]
@@ -303,6 +305,120 @@ test("when even the floor does not fit, the start fails saying what to change", 
   );
   fake.close();
   assert.deepEqual(fake.restarts, [64000], "the estimate is below the floor: one load");
+});
+
+/** What `nvidia-smi` says of a 48 GB GPU, and how many times the gateway asked. */
+function readGpu(
+  said = "nvidia-smi: NVIDIA RTX 6000 Ada Generation, driver 550.127.05, CUDA 12.4",
+) {
+  const reads: number[] = [];
+  const read = async (): Promise<HostGpu> => {
+    reads.push(1);
+    return { totalBytes: 49140 * 2 ** 20, said };
+  };
+  return { read, reads };
+}
+
+test("a model with no byte on a GPU it fits fails the start as the host's fault, at once", async () => {
+  // 18 GB of weights and 26.2 GB of cache: 44.2 GB, on a GPU of 51.5 GB.
+  const fake = await fakeOllama({ fits: () => true, configured: 65536, offGpu: true });
+  const gpu = readGpu();
+  const logs: string[] = [];
+  await assert.rejects(
+    prepareOllama(fake.ollama, MODEL, (message) => logs.push(message), {
+      configured: 65536,
+      parallel: 4,
+      gpuMemoryGb: 48,
+      gpuOverhead: 2 ** 30,
+      gpu: gpu.read,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof HostGpuUnusable);
+      assert.equal(error.code, "host-gpu");
+      assert.equal(
+        error.message,
+        "Ollama found no GPU it could use on this host and loaded `qwen3-coder:30b` (44.2 GB) in the host's memory instead, though the GPU has 51.5 GB (nvidia-smi: NVIDIA RTX 6000 Ada Generation, driver 550.127.05, CUDA 12.4): a fault of this host, not of the settings, so another attempt may land on a working host.",
+      );
+      return true;
+    },
+  );
+  fake.close();
+  assert.deepEqual(fake.restarts, [], "no other context is tried");
+  assert.equal(gpu.reads.length, 1);
+  assert.ok(logs.some((line) => line.endsWith("a context of 65536 tokens: 44.2 GB off the GPU.")));
+
+  // Searching, without nvidia-smi: the provider's GB, of 10^9 bytes. A context too large for the
+  // GPU is the fit's, and the search goes on; the first that fits fails as the host's.
+  const search = await fakeOllama({ fits: () => true, offGpu: true });
+  await assert.rejects(
+    prepareOllama(search.ollama, MODEL, () => undefined, { parallel: 4, gpuMemoryGb: 48 }),
+    (error: unknown) => {
+      assert.ok(error instanceof HostGpuUnusable);
+      assert.match(
+        error.message,
+        /\(45\.9 GB\) .* the GPU has 48\.0 GB \(nvidia-smi was not read\)/,
+      );
+      return true;
+    },
+  );
+  search.close();
+  assert.equal(search.restarts[0], 81920, "the estimate, 50.8 GB, is the fit's");
+  assert.equal(search.restarts.at(-1), 69632, "the first below 48 GB, 45.9 GB, is the host's");
+});
+
+test("a model partly off the GPU, or wholly off a GPU it does not fit, keeps the fit's message", async () => {
+  const partly = await fakeOllama({ fits: () => false, configured: 65536 });
+  const gpu = readGpu();
+  await assert.rejects(
+    prepareOllama(partly.ollama, MODEL, () => undefined, {
+      configured: 65536,
+      parallel: 4,
+      gpuMemoryGb: 48,
+      gpu: gpu.read,
+    }),
+    (error: unknown) =>
+      error instanceof FitFailure &&
+      /Ollama put 3\.2 of its 44\.2 GB off the GPU/.test(error.message),
+  );
+  partly.close();
+  assert.equal(gpu.reads.length, 0, "nvidia-smi is read only for a model wholly off the GPU");
+
+  // An overhead that leaves the model no room: the settings', or the generators' beside it.
+  const overhead = await fakeOllama({ fits: () => true, configured: 65536, offGpu: true });
+  await assert.rejects(
+    prepareOllama(overhead.ollama, MODEL, () => undefined, {
+      configured: 65536,
+      parallel: 4,
+      gpuMemoryGb: 48,
+      gpuOverhead: 10e9,
+      gpu: gpu.read,
+    }),
+    (error: unknown) =>
+      error instanceof FitFailure &&
+      /Ollama put 44\.2 of its 44\.2 GB off the GPU/.test(error.message),
+  );
+  overhead.close();
+
+  // nvidia-smi's total wins over the provider's: 40 GiB is less than the model.
+  const smaller = await fakeOllama({ fits: () => true, configured: 65536, offGpu: true });
+  await assert.rejects(
+    prepareOllama(smaller.ollama, MODEL, () => undefined, {
+      configured: 65536,
+      parallel: 4,
+      gpuMemoryGb: 96,
+      gpu: async () => ({ totalBytes: 40 * 2 ** 30, said: "nvidia-smi: a 40 GiB GPU" }),
+    }),
+    FitFailure,
+  );
+  smaller.close();
+
+  // The GPU's memory unknown: nothing says the host is at fault.
+  const unknown = await fakeOllama({ fits: () => true, configured: 65536, offGpu: true });
+  await assert.rejects(
+    prepareOllama(unknown.ollama, MODEL, () => undefined, { configured: 65536, parallel: 4 }),
+    FitFailure,
+  );
+  unknown.close();
 });
 
 test("a cached context is tried first when its model's digest matches", async () => {

@@ -7,6 +7,7 @@ import {
   FLOOR_CONTEXT,
   floorContext,
   kvBytesPerToken,
+  offGpu,
   onGpu,
   placementOf,
   searchContext,
@@ -141,4 +142,15 @@ test("where Ollama put the model, from /api/ps", () => {
   assert.equal(onGpu({ size: 100, sizeVram: 80, contextLength: undefined }), false);
   assert.equal(onGpu({ size: 0, sizeVram: 0, contextLength: undefined }), false, "nothing on it");
   assert.equal(onGpu(undefined), false);
+});
+
+test("a model wholly off a GPU it fits, with the overhead, is the host's fault", () => {
+  const off = { size: 900, sizeVram: 0, contextLength: undefined };
+  assert.equal(offGpu(off, 0, 24_000), true);
+  assert.equal(offGpu(off, 100, 1_000), false, "the overhead leaves no room");
+  assert.equal(offGpu(off, 0, 900), false, "no smaller than the GPU");
+  assert.equal(offGpu(off, 0, undefined), false, "the GPU's memory unknown");
+  assert.equal(offGpu({ ...off, sizeVram: 1 }, 0, 24_000), false, "partly on it");
+  assert.equal(offGpu({ ...off, size: 0 }, 0, 24_000), false, "nothing loaded");
+  assert.equal(offGpu(undefined, 0, 24_000), false);
 });

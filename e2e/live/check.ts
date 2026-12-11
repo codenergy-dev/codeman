@@ -8,7 +8,7 @@ import {
 } from "../../src/action.ts";
 import { BOOTSTRAP_VARIABLES, bootstrapCommand } from "../../src/gateway/bootstrap.ts";
 import { GATEWAY_VERSION } from "../../src/gateway/gateway.ts";
-import { HOST_CUDA, HOST_MEMORY } from "../../src/gateway/host.ts";
+import { HOST_CUDA, HOST_GPU, HOST_MEMORY } from "../../src/gateway/host.ts";
 import type { FitReport } from "../../src/gateway/pod.ts";
 import type { VllmFitReport } from "../../src/gateway/vllm.ts";
 import type { InferenceEngine } from "../../src/inference/engine.ts";
@@ -830,14 +830,16 @@ async function serveCheck(context: Context, engine: "ollama" | "vllm"): Promise<
   if (started.kind === "none") return "fail";
   const { candidate, start, attempt } = started;
   if (started.kind === "failed") {
+    const host = hostFault(context.report, started.error);
     say(`${engine}.start`, {
-      ...startFailure(context.report, started.error, candidate),
+      ...(host ?? startFailure(context.report, started.error, candidate)),
       engine,
       model,
       attempt,
       ...candidateFields(candidate),
       pods: context.pods.count,
     });
+    if (host) return "infrastructure";
     return interrupted(context, `${engine}.start`, context.pods.idsSince(before));
   }
   const { opened, inference } = started;
@@ -1139,9 +1141,9 @@ async function generateCheck(context: Context): Promise<Outcome> {
   if (started.kind === "none") return "fail";
   const { candidate, start, attempt } = started;
   if (started.kind === "failed") {
-    const cuda = hostCuda(context.report, started.error);
+    const host = hostFault(context.report, started.error);
     say("generate.start", {
-      ...(cuda ?? startFailure(context.report, started.error, candidate)),
+      ...(host ?? startFailure(context.report, started.error, candidate)),
       engine,
       model,
       settings: inputs.generateSettings,
@@ -1149,7 +1151,7 @@ async function generateCheck(context: Context): Promise<Outcome> {
       ...candidateFields(candidate),
       pods: context.pods.count,
     });
-    if (cuda) return "infrastructure";
+    if (host) return "infrastructure";
     return interrupted(context, "generate.start", context.pods.idsSince(before));
   }
   const { opened, inference } = started;
@@ -1303,6 +1305,26 @@ function hostCuda(
         : report.cleanMessage(message.replace(/^Pod \S+ did not serve \S+: /, "")),
     reason: `The host's driver supports CUDA ${host ?? "unknown"}, older than the ${needed ?? "unknown"} needed: the host's fault, not Codeman's.`,
   };
+}
+
+/**
+ * A GPU Ollama could not use (decision 24 of the plan for generators), from a pod's start failure
+ * with its code: `infrastructure`, the host's fault. Undefined for any other failure.
+ */
+function unusableGpu(report: Report, error: unknown): Fields | undefined {
+  const cause = causeOf(error);
+  if (!(cause instanceof PodStartFailure) || cause.code !== HOST_GPU) return undefined;
+  return {
+    result: "infrastructure",
+    error: "HostGpuUnusable",
+    message: report.cleanMessage(cause.message.replace(/^Pod \S+ did not serve \S+: /, "")),
+    reason: "Ollama found no GPU it could use on the host: the host's fault, not Codeman's.",
+  };
+}
+
+/** A pod's start failure for its host (`hostCuda`, `unusableGpu`); undefined for any other. */
+function hostFault(report: Report, error: unknown): Fields | undefined {
+  return hostCuda(report, error) ?? unusableGpu(report, error);
 }
 
 /** The manifest's model of each kind asked, the first it lists; or why one has none. */

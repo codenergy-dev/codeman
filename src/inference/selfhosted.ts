@@ -593,7 +593,10 @@ interface GatewayStatus {
   fit?: FitReport | VllmFitReport;
   /** Why the model could not be served. */
   failure?: string;
-  /** A marker of its cause: `host-cuda` when the host's driver is too old (decision 20). */
+  /**
+   * A marker of its cause: `host-cuda` when the host's driver is too old (decision 20), `host-gpu`
+   * when Ollama found no GPU it could use (decision 24).
+   */
   failureCode?: string;
 }
 

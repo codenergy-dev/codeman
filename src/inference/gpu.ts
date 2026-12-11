@@ -254,8 +254,9 @@ export function compareCuda(a: string, b: string): number {
  * A pod's gateway says its model could not be served, and why, such as a model that does not fit
  * the GPU: waiting longer would not help, and another pod of the same settings would fail the
  * same way. `code` marks a cause the gateway named: `host-cuda` when the host's driver is older
- * than the pod needs, a fault of that host, which another attempt may not meet (decision 20 of the
- * plan for generators).
+ * than the pod needs, `host-gpu` when Ollama found no GPU it could use on the host, each a fault
+ * of that host, which another attempt may not meet (decisions 20 and 24 of the plan for
+ * generators).
  */
 export class PodStartFailure extends Error {
   readonly code: string | undefined;

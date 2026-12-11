@@ -103,6 +103,12 @@ After each load, the gateway reads `GET /api/ps`. A model wholly on the GPU has 
 
 llama.cpp, which Ollama runs, leaves 1024 MiB of each GPU free when it decides what goes on it ([common/common.h](../web/llama-cpp/common-common-h-at-b11803.md)). A model wholly on the GPU therefore leaves that much for what grows while it runs.
 
+A model with no byte on the GPU (`size_vram` 0, "100% CPU" in the [FAQ](../web/ollama/faq.md#how-can-i-tell-if-my-model-was-loaded-onto-the-gpu)) is the host's fault when the model, with `gpu-overhead`, is smaller than the GPU's memory: llama.cpp moves layers to the CPU only for a model too large for the GPU ([llm/llama_server.go](../web/ollama/llm-llama-server-go-at-v0-40-10.md#how-llama-server-starts)), so Ollama found no GPU it could use, which it does not report.
+
+- **The GPU's memory** is `nvidia-smi`'s total, else the GPU type's memory read as GB of 10^9 bytes, the lesser reading. When neither is known, the fit's message stands.
+- **The start fails at once,** with no other context tried, naming the GPU as `nvidia-smi` describes it, or its error. The gateway's status marks it `failureCode: host-gpu` ([CUDA and the host](../inference/pods.md#creating)).
+- **A model partly on the GPU,** or one the overhead leaves no room for, is the fit's to change, as below.
+
 ### The computed context
 
 Without `context-length`, the gateway searches the candidates, from the floor up to the model's own, in multiples of 4096 ([context and the GPU](pod-engines.md#context-and-the-gpu)). When `/api/show` gives no context of the model's own, it tries 64000 only.
@@ -155,6 +161,7 @@ A start that fails stops the run with the gateway's message, in `open-key`'s log
 | --- | --- |
 | The explicit `context-length` does not fit | "`qwen3-coder:30b` does not fit the GPU with 4 parallel requests and a context of 262144 tokens: Ollama put 3.2 of its 122.9 GB off the GPU, which runs much slower. Lower `context-length` or `num-parallel` in the `ollama` settings, set `kv-cache-type: q8_0`, or use a GPU with more memory." |
 | Even the floor does not fit | "`qwen3-coder:30b` does not fit the GPU with 10 parallel requests and a context of 64000 tokens, the least Codeman gives an agent: Ollama put 3.2 of its 43.6 GB off the GPU, which runs much slower. Give the profile fewer tasks (`tasks` or `max-tasks`) or set a smaller `num-parallel`, set `kv-cache-type: q8_0` in the `ollama` settings, or use a GPU with more memory." |
+| Ollama found no GPU it could use ([wholly on the GPU](#wholly-on-the-gpu)) | "Ollama found no GPU it could use on this host and loaded `qwen2.5:0.5b` (0.9 GB) in the host's memory instead, though the GPU has 25.8 GB (nvidia-smi: NVIDIA GeForce RTX 4090, driver 550.127.05, CUDA 12.4, 24564 MiB): a fault of this host, not of the settings, so another attempt may land on a working host." |
 
 To serve a larger context, lower `num-parallel`, set `kv-cache-type: q8_0`, or use a GPU with more memory.
 

@@ -6,6 +6,10 @@ import { test } from "node:test";
 import {
   cudaRefusal,
   findCommand,
+  gpuRefusal,
+  HostGpuUnusable,
+  hostFaultCode,
+  hostGpu,
   hostMemoryText,
   listenEverywhere,
   memoryLimit,
@@ -128,6 +132,68 @@ test("a host's CUDA is refused when older than needed, naming both versions", ()
     /CUDA 12\.10, older than the 13\.0 that x needs/,
   );
   assert.equal(cudaRefusal("12.10", "12.2", "x"), undefined, "12.10 is above 12.2");
+});
+
+/** `nvidia-smi`'s output on a Runpod RTX 4090, cut to its header and first GPU. */
+const NVIDIA_SMI = `Thu Dec 11 21:02:13 2026
++-----------------------------------------------------------------------------------------+
+| NVIDIA-SMI 550.127.05             Driver Version: 550.127.05     CUDA Version: 12.4     |
+|-----------------------------------------+------------------------+----------------------+
+| GPU  Name                 Persistence-M | Bus-Id          Disp.A | Volatile Uncorr. ECC |
+| Fan  Temp   Perf          Pwr:Usage/Cap |           Memory-Usage | GPU-Util  Compute M. |
+|                                         |                        |               MIG M. |
+|=========================================+========================+======================|
+|   0  NVIDIA GeForce RTX 4090        On  |   00000000:81:00.0 Off |                  Off |
+|  0%   31C    P8             21W /  450W |       2MiB /  24564MiB |      0%      Default |
++-----------------------------------------+------------------------+----------------------+
+`;
+
+test("what nvidia-smi says of the host's GPU: its name, driver, CUDA and memory, or its error", async () => {
+  assert.deepEqual(
+    await hostGpu(
+      async () => NVIDIA_SMI,
+      async () => 24564,
+    ),
+    {
+      totalBytes: 24564 * 2 ** 20,
+      said: "nvidia-smi: NVIDIA GeForce RTX 4090, driver 550.127.05, CUDA 12.4, 24564 MiB",
+    },
+  );
+  const failed = await hostGpu(
+    async () => {
+      throw new Error(
+        `Command failed: nvidia-smi\nFailed to initialize NVML: Unknown Error\n${"x".repeat(200)}`,
+      );
+    },
+    async () => undefined,
+  );
+  assert.equal(failed.totalBytes, undefined);
+  assert.match(
+    failed.said,
+    /^nvidia-smi failed: Command failed: nvidia-smi Failed to initialize NVML: Unknown Error x+…$/,
+  );
+  assert.equal(failed.said.length, "nvidia-smi failed: ".length + 120);
+  assert.deepEqual(
+    await hostGpu(
+      async () => "No devices were found",
+      async () => {
+        throw new Error("no nvidia-smi");
+      },
+    ),
+    { totalBytes: undefined, said: "nvidia-smi said: No devices were found" },
+  );
+});
+
+test("a GPU Ollama cannot use is the host's fault, with its own marker", () => {
+  const refusal = gpuRefusal("qwen2.5:0.5b", 0.9e9, 24564 * 2 ** 20, "nvidia-smi: RTX 4090");
+  assert.ok(refusal instanceof HostGpuUnusable);
+  assert.equal(
+    refusal.message,
+    "Ollama found no GPU it could use on this host and loaded `qwen2.5:0.5b` (0.9 GB) in the host's memory instead, though the GPU has 25.8 GB (nvidia-smi: RTX 4090): a fault of this host, not of the settings, so another attempt may land on a working host.",
+  );
+  assert.equal(hostFaultCode(refusal), "host-gpu");
+  assert.equal(hostFaultCode(cudaRefusal("12.8", "13.0", "x")), "host-cuda");
+  assert.equal(hostFaultCode(new Error("the model does not fit")), undefined);
 });
 
 test("the OOM kills of the pod's cgroup, from cgroup v2, else v1, else unknown", async () => {

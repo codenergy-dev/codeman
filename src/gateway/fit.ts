@@ -185,6 +185,30 @@ export function onGpu(placement: Placement | undefined): placement is Placement 
   return placement !== undefined && placement.sizeVram > 0 && placement.sizeVram >= placement.size;
 }
 
+/**
+ * Whether Ollama put none of the model on a GPU it fits: no byte on the GPU (`size_vram` 0)
+ * though the model, with `OLLAMA_GPU_OVERHEAD`, is smaller than the GPU's memory (decision 24 of
+ * the plan for generators). Such a model is wholly in the host's memory ("100% CPU",
+ * docs/web/ollama/faq.md, "How can I tell if my model was loaded onto the GPU?"), and llama.cpp's
+ * fit moves layers to the CPU only for a model too large for the GPU
+ * (docs/web/ollama/llm-llama-server-go-at-v0-40-10.md#how-llama-server-starts): Ollama found no GPU it could use, which
+ * it does not report. False when the GPU's memory is unknown, or the model is partly on it: the
+ * fit's to change.
+ */
+export function offGpu(
+  placement: Placement | undefined,
+  gpuOverhead: number,
+  gpuBytes: number | undefined,
+): placement is Placement {
+  return (
+    placement !== undefined &&
+    gpuBytes !== undefined &&
+    placement.size > 0 &&
+    placement.sizeVram === 0 &&
+    placement.size + gpuOverhead < gpuBytes
+  );
+}
+
 /** "4 parallel requests", "1 parallel request". */
 function requests(parallel: number): string {
   return `${parallel} parallel request${parallel === 1 ? "" : "s"}`;

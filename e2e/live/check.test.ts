@@ -1067,6 +1067,45 @@ describe("the generate check", () => {
     assert.match(line(other.lines, "done"), /result=fail/);
   });
 
+  test("a GPU Ollama cannot use ends the check as infrastructure, not as a fit to change", async () => {
+    const failure =
+      "Ollama found no GPU it could use on this host and loaded `qwen2.5:0.5b` (0.9 GB) in the host's memory instead, though the GPU has 25.8 GB (nvidia-smi failed: Command failed: nvidia-smi Failed to initialize NVML: Unknown Error): a fault of this host, not of the settings, so another attempt may land on a working host.";
+    const reason =
+      "reason=\"Ollama found no GPU it could use on the host: the host's fault, not Codeman's.\"";
+    const generate = await run(
+      ["--checks=generate", "--generate-engine=ollama"],
+      { startFailure: failure, startFailureCode: "host-gpu" },
+      { generatorFiles: files },
+    );
+    assert.equal(generate.code, 1);
+    assertAllTerminated(generate.runpod);
+    assertNothingLeaks(generate.lines, generate.runpod);
+    assert.match(
+      line(generate.lines, "generate.start"),
+      new RegExp(
+        `^\\[pod-check\\] generate.start result=infrastructure error=HostGpuUnusable message="Ollama found no GPU it could use on this host and loaded \`qwen2.5:0.5b\` .*Failed to initialize NVML: Unknown Error\\): a fault of this host, .*" ${reason} engine=ollama `,
+      ),
+    );
+    assert.match(line(generate.lines, "done"), /result=infrastructure/);
+
+    // The pod check's own Ollama start says the same.
+    const served = await run(["--checks=ollama"], {
+      startFailure: failure,
+      startFailureCode: "host-gpu",
+    });
+    assert.equal(served.code, 1);
+    assertAllTerminated(served.runpod);
+    assert.match(
+      line(served.lines, "ollama.start"),
+      new RegExp(`result=infrastructure error=HostGpuUnusable .*${reason} engine=ollama `),
+    );
+    assert.match(line(served.lines, "done"), /result=infrastructure/);
+
+    // Without the marker, the same words stay a start failure of the settings.
+    const fit = await run(["--checks=ollama"], { startFailure: failure });
+    assert.match(line(fit.lines, "ollama.start"), /result=fail error=PodStartFailure /);
+  });
+
   test("generationParams: cheap settings, or only the required parameters", () => {
     assert.deepEqual(generationParams("video", "default"), {
       prompt: "A red apple rolls slowly across a white table, soft studio light.",
