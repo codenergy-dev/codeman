@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-11T22:10:00-03:00
+updated_at: 2026-12-11T22:30:00-03:00
 commit: ef8a9e6
 ---
 
@@ -292,6 +292,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (b) **The providers' log APIs.** Salad's API lists a container's logs; whether Runpod's public API serves a pod's logs is unknown, its console being the only place seen so far. Two integrations, and the text comes unscrubbed by the gateway.
      - (c) **Only in the job's log, without an artifact:** the check prints the gateway's lines at the end of a failed check. Nothing new in CI, but the run's log grows and is as public.
    - **Recommendation:** (a), with the artifact uploaded for every live pod check, and the job's log keeping only the result lines.
+   - **Answer (2026-12-11):** (a). The codenergy-dev organization already keeps its Actions' logs and artifacts 1 day; the upload says `retention-days: 1` too. `actions/upload-artifact` is already pinned at `043fb46` (v7.0.1) in Codeman's workflows: no new action (step 32).
 
 ### Changes that need approval
 
@@ -320,6 +321,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | The pod check's cap at US$ 2 a run, and `max-usd` up to US$ 5 per dispatch | CI, money | 22 | Approved 2026-12-11 |
 | vLLM's K/V cache capped in bytes on a pod whose services coexist | Pods' behavior | 21 | Approved 2026-12-11 |
 | A group pod's host memory asked of Runpod (`minRamPerGpu`) and Salad | Pods' behavior | 23 | Approved 2026-12-11 |
+| `GET /admin/log` on the pod's gateway, and the live pod checks' logs as an artifact kept 1 day | Public interface; CI; security | 26 | Approved 2026-12-11 |
 
 ## Steps
 
@@ -502,6 +504,11 @@ The steps run through to the end without stopping between them, as the maintaine
 30. **A GPU Ollama cannot use** (decision 24): when Ollama loads the model with no byte on the GPU (`size_vram` 0) although the model, with `OLLAMA_GPU_OVERHEAD`, is smaller than the GPU's memory, the pod's start fails as the host's fault, code `host-gpu`, naming the GPU and what `nvidia-smi` says of it, not as a fit to change. It reaches the gateway's status, `PodStartFailure.code` and the tool's answer as `host-cuda` does, and the check ends such a line as `infrastructure`. A model partly off the GPU keeps the fit's message. Done when unit tests cover both and the docs say so.
     - **Done** (this commit): [wholly on the GPU](../settings/ollama.md#wholly-on-the-gpu) and [CUDA and the host](../inference/pods.md#creating). After each load in `prepareOllama`, a placement with `size_vram` 0 and `size` above 0 reads the GPU once; `offGpu` in `src/gateway/fit.ts` finds the host at fault when `size` plus `OLLAMA_GPU_OVERHEAD` is below the GPU's memory: `nvidia-smi`'s total (`gpuMemoryTotal`), else `CODEMAN_GPU_MEMORY_GB` read as 10^9 bytes, the lesser reading; with neither, the fit's message stands. The start then fails at once with `HostGpuUnusable` (`HOST_GPU`, `host-gpu`) from `gpuRefusal` in `src/gateway/host.ts`, whose message names the model's size, the GPU's, and what `hostGpu` read of `nvidia-smi` (name, driver, CUDA, memory) or its error, cut to 120 characters; `nvidiaSmiOutput` now keeps the first error when the WSL fallback is absent, and `driverCudaVersion` moved to `host.ts`. `hostFaultCode` sets the gateway's `failureCode`, which `PodStartFailure.code` already carried whatever its value. The tool's answer is unchanged: as vLLM's `host-cuda`, `host-gpu` fails the primary's start, before any job, and the supervisor never sees it. The check ends `generate.start` as `infrastructure` with `error=HostGpuUnusable`, and so do the `ollama` and `vllm` checks' `<engine>.start` for either fault of the host, which they printed as `fail` before. Unconfirmed on a pod: what a faulty host's `nvidia-smi` says, since the dispatch of 2026-12-11 predates the read; when it gives no total, the provider's GB decide.
 31. **The engine's first prompt, measured** (decision 25): once the third stage is ready and before any job, the `generate` check sends one chat to the primary and prints `generate.warm` with its `chat_s`; it fails the check if the chat does. Done when unit tests cover it. **Done** (this commit): [the generate check](../development/e2e/suite.md#the-generate-check).
+32. **The pods' logs** (decision 26).
+    - **The gateway:** it keeps the last lines of its standard output and error in memory, its own and those of the processes it passes on, bounded in lines and bytes, each value it holds as a secret replaced before it is kept. `GET /admin/log`, behind the admin API's credential as `/admin/status`, serves them as text.
+    - **The check:** before each pod ends, every live pod check fetches its log, replaces the run's own secrets again, and writes one file per pod under a directory the workflow names; a log it cannot fetch writes why. The job's log keeps only the result lines.
+    - **The workflow:** `e2e.yml` uploads the directory with `actions/upload-artifact` at `043fb46`, `retention-days: 1`, even when the check fails, and only for the pod checks.
+    - Done when unit tests cover the buffer's bounds, the scrubbing on both sides, the route's credential, the check's file, and the workflow's step, and the docs say so.
 
 ### The E2E workflow's parameters
 
