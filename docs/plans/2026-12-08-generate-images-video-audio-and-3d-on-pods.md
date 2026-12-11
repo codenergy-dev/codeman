@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-10T23:48:00-03:00
+updated_at: 2026-12-11T11:20:00-03:00
 commit: ef8a9e6
 ---
 
@@ -274,8 +274,11 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (a) Leave the table empty: every group pod swaps, as today. Sleep mode makes a swap cost about a second.
      - (b) Fill it from step 21's measurements at the server's defaults, with a margin.
    - **Recommendation:** (a) for this branch; (b) later, if a pod on a large GPU is worth it.
-   - **Answer:** open.
+   - **Answer (2026-12-11):** (b), measured on the two Blackwell GPUs the maintainer uses most: the RTX 5090 (32 GB), cheap, often on Salad, and the RTX PRO 6000 (96 GB), dear, but able to serve several tasks, or a language model beside its generators, without swapping. Each model's peak is the higher of the two, with a margin (steps 24 and 25).
 20. **Hosts' CUDA,** from the maintainer on 2026-12-10: when a host's driver is older than an engine or the generators need, Codeman says so, naming the host's version and the one needed, so that the reason is clear and another attempt may land on a fitting host. On Runpod, a group pod with generators asks for a host with CUDA 13.0 or newer, Ollama's included (step 20).
+21. **Side by side, on vLLM,** found while answering decision 19: when a pod's services coexist, vLLM still starts with its 92% of the GPU and fills it with K/V cache, so a generator beside it would run out of memory. It never showed, the table being empty. vLLM 0.32 takes the K/V cache's size in bytes (`kv_cache_memory_bytes`, [cache config](../web/vllm/vllm-config-cache-py-at-v0-32-0.md)); Ollama takes only what its model and context need.
+   - **Answer (2026-12-11):** the gateway caps vLLM's K/V cache so the generators' peaks stay free when the services coexist (step 26), and the `generate` check proves it on an RTX PRO 6000 (step 27).
+22. **The pod check's cost cap,** from the maintainer on 2026-12-11: US$ 2 a run instead of 1, for the RTX PRO 6000. The OpenRouter check's US$ 1 stays.
 
 ### Changes that need approval
 
@@ -301,6 +304,8 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | `soxr` and libsndfile (LGPL), loaded as dynamic libraries through `librosa` and `soundfile` | Dependency, on pods | 18 | Approved 2026-12-08; still needed by `voxcpm` |
 | vLLM's sleep mode by default, with `VLLM_SERVER_DEV_MODE=1` on the pod's loopback | Security setting, on pods | 6 | Approved 2026-12-10 |
 | The `generate` check with Ollama, on Salad, at the server's defaults, and its new workflow inputs | CI, money | 10 | Approved 2026-12-10 |
+| The pod check's cap at US$ 2 a run | CI, money | 22 | Approved 2026-12-11 |
+| vLLM's K/V cache capped in bytes on a pod whose services coexist | Pods' behavior | 21 | Approved 2026-12-11 |
 
 ## Steps
 
@@ -464,6 +469,11 @@ The steps run through to the end without stopping between them, as the maintaine
     - Done when unit tests cover each input and the workflow's tests pass; the maintainer then dispatches it.
     - **Done** (this commit): [the generate check](../development/e2e/suite.md#the-generate-check), with `generate-engine` and `generate-settings` in `e2e.yml`, and `vllm-swap` now `sleep` by default, as Codeman's. `vllm-swap` is ignored on Ollama (`vllm_swap=ignored`), so the workflow's default never refuses an Ollama dispatch. On Salad, the classes of 24 GB or more; a class whose `max_storage` is below the pod's disk creates no pod. A video at `default` ranks GPUs of 32 GB first: Runpod's `NVIDIA GeForce RTX 5090` and `NVIDIA RTX 5000 Ada Generation`, IDs read on Runpod's GPU types page on 2026-12-10, not yet in `docs/web/runpod/gpu-types.md`; an explicit `--gpu` takes them too, on Runpod only. A `host-cuda` failure ends the line as `infrastructure` on both providers. The run's 60 minutes and 1 USD stay.
 22. **Docs and handover** for steps 19 to 21: the pages they change, and this plan's table of the workflow's parameters. **Done** (this commit): [the e2e suite's pod check](../development/e2e/suite.md#the-pod-check) and [the table below](#the-e2e-workflows-parameters), with the next dispatches.
+23. **The check's fields and cap.** `vllm_load_s` becomes `engine_load_s`, which names the primary's load after a job whatever its engine; the measures already recorded here keep their old name. The pod check's cap becomes US$ 2 (decision 22). The workflow's `gpu` offers the RTX PRO 6000's IDs, from [GPU types](../web/runpod/gpu-types.md), refreshed on 2026-12-11. Done when the check's and the workflow's tests pass.
+24. **The peaks at the server's defaults,** dispatched by the maintainer: every kind at `generate-settings=default`, on an RTX 5090 and on an RTX PRO 6000 Server Edition, the video in a dispatch of its own on each. Done when recorded in [What the checks measured](#what-the-checks-measured).
+25. **The table filled** (decision 19): `GENERATOR_PEAKS` takes, for each model, the higher of step 24's two peaks plus a margin of 10% or 1 GiB, whichever is larger. Done when unit tests cover a pod that coexists and one that swaps with the real figures.
+26. **vLLM's K/V cache when the services coexist** (decision 21): `open-key` gives the pod the generators' peaks' total, and the gateway starts vLLM with `--kv-cache-memory-bytes` set to its budget less its weights and that total, refusing the coexistence, and swapping instead, when that leaves less than the K/V cache's floor. Done when unit tests cover the arguments and the refusal, and the docs say so.
+27. **The side-by-side check:** when the `generate` check's pod coexists, each job runs while a chat is sent to the primary, and the line gives `swaps=false`, the chat's time during the job, and the GPU's peak against its memory. Dispatched by the maintainer on an RTX PRO 6000 after step 25. Done when unit tests cover it.
 
 ### The E2E workflow's parameters
 
