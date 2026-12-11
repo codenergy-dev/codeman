@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-11T16:00:00-03:00
+updated_at: 2026-12-11T18:30:00-03:00
 commit: ef8a9e6
 ---
 
@@ -280,6 +280,8 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
    - **Answer (2026-12-11):** the gateway caps vLLM's K/V cache so the generators' peaks stay free when the services coexist (step 26), and the `generate` check proves it on an RTX PRO 6000 (step 27).
 22. **The pod check's cost cap,** from the maintainer on 2026-12-11: US$ 2 a run instead of 1, for the RTX PRO 6000. The OpenRouter check's US$ 1 stays.
     - **Revised the same day:** the RTX PRO 6000 costs US$ 2.69 an hour on Secure Cloud. A cap of time alone would not bound a run's cost, so both stay: the workflow's `max-usd` sets one dispatch's cap, 2 by default and 5 at most (step 28).
+23. **The host's memory,** found by the Ollama `generate` dispatch of 2026-12-11: on a Community Cloud RTX 3090, the video's generator server was killed with `SIGKILL` 75 seconds into loading Wan2.2, most likely by the host's memory, since the generators keep their pipelines in it with CPU offload; the same video passed on Secure Cloud L4s. Codeman asks for no host memory, and its error quoted the server's last lines, not the cause.
+   - **Answer (2026-12-11):** a group pod asks for the host memory its generators need, and a generator server killed for lack of memory says so, as the host's fault (step 29).
 
 ### Changes that need approval
 
@@ -307,6 +309,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | The `generate` check with Ollama, on Salad, at the server's defaults, and its new workflow inputs | CI, money | 10 | Approved 2026-12-10 |
 | The pod check's cap at US$ 2 a run, and `max-usd` up to US$ 5 per dispatch | CI, money | 22 | Approved 2026-12-11 |
 | vLLM's K/V cache capped in bytes on a pod whose services coexist | Pods' behavior | 21 | Approved 2026-12-11 |
+| A group pod's host memory asked of Runpod (`minRamPerGpu`) and Salad | Pods' behavior | 23 | Approved 2026-12-11 |
 
 ## Steps
 
@@ -479,6 +482,12 @@ The steps run through to the end without stopping between them, as the maintaine
 27. **The side-by-side check:** when the `generate` check's pod coexists, each job runs while a chat is sent to the primary, and the line gives `swaps=false`, the chat's time during the job, and the GPU's peak against its memory. Dispatched by the maintainer on an RTX PRO 6000 after step 25. Done when unit tests cover it.
     - **Done** (this commit): [the generate check](../development/e2e/suite.md#the-generate-check) reads `generators.swaps` once the third stage is ready. When the services coexist, each job's line has `swaps=false`, `chat_during_job_s` and `chat_during_job_http_status`, for a chat sent once the gateway queued the job, and fails if it or the job does; when they swap, `swaps=true` and the chat after the job, as before. Both give `gpu_memory_mib`, the supervisor's `nvidia-smi` total (`generators.measured.gpu_total_mib`), else the catalog's. Unit tests run both on the fake Runpod, with test-only peaks.
 28. **`max-usd`** (decision 22, revised): the pod check's `--max-usd` and the workflow's `max-usd` set one run's cost cap, 2 USD by default, above 0 and at most 5. **Done** (this commit).
+29. **The host's memory** (decision 23).
+    - **The need:** the largest generator's files of the pod, from the manifest, plus vLLM's weights when vLLM sleeps beside it, plus a margin; in GB, rounded up.
+    - **Runpod:** the pod's creation sends `gpu.minRamPerGpu`, and Codeman's read of a GPU type's availability, and the check's, filter by `minRamPerGpu`, so that a GPU type without such hosts is skipped before a pod is created ([OpenAPI](../web/runpod/create-a-pod.md)).
+    - **Salad:** the container group's memory is at least the need, within the class's limits; a class that cannot give it is skipped.
+    - **The cause:** when a generator server dies by `SIGKILL` and the cgroup's `oom_kill` count rose, its jobs fail with "the host ran out of memory (its limit) while loading the model", code `host-memory`, the host's fault; the check ends such a line as `infrastructure`.
+    - Done when unit tests cover the need, both providers' requests and filters, and the message, and the docs say so.
 
 ### The E2E workflow's parameters
 
