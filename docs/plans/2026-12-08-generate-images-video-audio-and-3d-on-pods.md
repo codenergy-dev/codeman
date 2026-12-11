@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-10T17:40:00-03:00
+updated_at: 2026-12-10T18:30:00-03:00
 commit: ef8a9e6
 ---
 
@@ -178,6 +178,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
    - If a generator does not fit even alone, `open-key` refuses the run before the pod is created.
    - **Recommendation:** this rule.
    - **Answer (2026-12-08):** this rule; vLLM's mode at step 13.
+   - **Answer (2026-12-10),** from step 13's measurements: vLLM sleeps at level 1 by default, with `VLLM_SERVER_DEV_MODE=1`, whose routes stay on the pod's loopback. Before each swap, when the host's memory cannot hold vLLM's weights beside the generator's, it restarts instead; it also restarts when a sleep or a wake-up fails (step 19). Each generator's peak (the table) stays open: decision 19.
 7. **Stage names.** A stage's name is also a job ID in the pipeline, which must start with a letter.
    - **Options:**
      - (a) `image`, `video`, `audio` and `model-3d`; the kind stays `3d`.
@@ -268,6 +269,14 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
       - The generator server sets torch's default dtype to bfloat16 while it builds the model: the package builds it in float32 first, about 9 GB of host memory. `audiovae.pth` loads with `weights_only=True`.
       - The e2e suite uses a tiny random VoxCPM2 generated from the pinned `config.json` with a fixed seed while its image is built: no hosting, no new service (decision 11).
 
+19. **The table of generators' peaks.** Step 13 measured each generator's GPU memory at the check's cheap settings, not at the generator server's defaults or caps. A peak in the table lets a pod run vLLM or Ollama beside a generator instead of swapping, when both fit the GPU; a peak lower than the real one makes such a pod run out of memory.
+   - **Options:**
+     - (a) Leave the table empty: every group pod swaps, as today. Sleep mode makes a swap cost about a second.
+     - (b) Fill it from step 21's measurements at the server's defaults, with a margin.
+   - **Recommendation:** (a) for this branch; (b) later, if a pod on a large GPU is worth it.
+   - **Answer:** open.
+20. **Hosts' CUDA,** from the maintainer on 2026-12-10: when a host's driver is older than an engine or the generators need, Codeman says so, naming the host's version and the one needed, so that the reason is clear and another attempt may land on a fitting host. On Runpod, a group pod with generators asks for a host with CUDA 13.0 or newer, Ollama's included (step 20).
+
 ### Changes that need approval
 
 | Change | Kind | Decision | Status |
@@ -290,6 +299,8 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | `voxcpm` 2.0.3 and VoxCPM2's weights, without `voxcpm`'s declared tree, in diffusers' environment; a tiny random VoxCPM2 generated in the e2e build | Dependency, on pods; CI | 18, 11 | Approved 2026-12-09 |
 | `ftfy` 6.3.1, which diffusers' Wan image-to-video requires | Dependency, on pods | 2 | Approved 2026-12-08 |
 | `soxr` and libsndfile (LGPL), loaded as dynamic libraries through `librosa` and `soundfile` | Dependency, on pods | 18 | Approved 2026-12-08; still needed by `voxcpm` |
+| vLLM's sleep mode by default, with `VLLM_SERVER_DEV_MODE=1` on the pod's loopback | Security setting, on pods | 6 | Approved 2026-12-10 |
+| The `generate` check with Ollama, on Salad, at the server's defaults, and its new workflow inputs | CI, money | 10 | Approved 2026-12-10 |
 
 ## Steps
 
@@ -444,6 +455,14 @@ The steps run through to the end without stopping between them, as the maintaine
     - **Per provider:** [providers](../settings/providers.md#generators-on-pods) lists the pods' models, licences, patches, disk and start; [OpenRouter](../inference/openrouter.md#generators) its kinds, cost, terms and retention. The glossary gained group, kind, generator, generator server, tool's pod and media stage; [upgrading](../installation/upgrading.md#generators-and-media-stages) an entry.
     - **Known limitations written down:** a tool's pod at its profile's `concurrency` refuses its tool, since `select` admits a task on the agent's seats only ([concurrency](../settings/profiles.md#concurrency)); an Ollama group's pod asks for no CUDA version, so on a host older than CUDA 13.0 its generators fail; a pod of generators only must have them ready within the 25 minutes a pod has to start, which a video's 34 GB may not leave on a slow host.
 18. **Checks and handover:** `npm run check` passes and `dist/` is current. This plan lists the E2E workflow's parameters for the suite and the live checks. Done when both are written here. **Done** (this commit): `npm run check` passed on 2026-12-10 at `7ef2c03`, with `dist/` unchanged.
+19. **vLLM sleeps by default** (decision 6's answer of 2026-12-10). A vLLM pod with generators starts with `--enable-sleep-mode` and `VLLM_SERVER_DEV_MODE=1`; the pod setting `vllmSwap` takes `restart` to force the old way, for the check. Before each swap, the gateway compares the memory the pod may still use (the lesser of the cgroup's room and `MemAvailable`) with vLLM's weights plus the generator's files, from the manifest, and a margin: when they do not fit, it stops vLLM instead, and says why. A failed sleep, a failed wake-up, or vLLM exiting while asleep falls back to stopping and starting it. `generators.measured` names each swap's way. Done when unit tests cover both ways, the memory rule and each fallback, and the docs say so.
+20. **Hosts' CUDA** (decision 20): every refusal for a host's CUDA, vLLM's and the generators', names the host's version and the one needed, and reaches the run's log and the tool's answer as the host's fault. On Runpod, a group pod with generators asks for CUDA 13.0 or newer whatever its engine, which ends the limitation of Ollama group pods. Done when unit tests cover both engines and the docs drop the limitation.
+21. **The `generate` check, widened.**
+    - `--generate-engine=vllm|ollama` (`generate-engine` in `e2e.yml`): the group pod's primary, `Qwen/Qwen2.5-0.5B-Instruct` or `qwen2.5:0.5b`. Ollama swaps with `keep_alive: 0`, and `vllm-swap` applies to vLLM only.
+    - On Salad, through its adapter, on GPU classes of 24 GB or more. A host whose CUDA is too old ends the check as `infrastructure`, naming its version.
+    - `--generate-settings=cheap|default` (`generate-settings`): `default` sends only the required parameters, so each generator runs at the server's defaults, the measure decision 19 needs; video at its 1,280 × 704 and 121 frames may need a 32 GB GPU, such as the RTX 5090, through `gpu`.
+    - Done when unit tests cover each input and the workflow's tests pass; the maintainer then dispatches it.
+22. **Docs and handover** for steps 19 to 21: the pages they change, and this plan's table of the workflow's parameters.
 
 ### The E2E workflow's parameters
 
