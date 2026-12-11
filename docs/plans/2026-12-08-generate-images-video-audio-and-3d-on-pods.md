@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-11T23:55:00-03:00
+updated_at: 2026-12-11T18:28:44-03:00
 commit: ef8a9e6
 ---
 
@@ -294,6 +294,9 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
    - **Recommendation:** (a), with the artifact uploaded for every live pod check, and the job's log keeping only the result lines.
    - **Answer (2026-12-11):** (a). The codenergy-dev organization already keeps its Actions' logs and artifacts 1 day; the upload says `retention-days: 1` too. `actions/upload-artifact` is already pinned at `043fb46` (v7.0.1) in Codeman's workflows: no new action (step 32).
 
+27. **A Salad pod's way to running,** asked by the maintainer on 2026-12-11, during the second `generate` dispatch on Salad: its instance took 8 s to get a node, 10 min 16 s to download the image, and 1 min 40 s to start. Codeman waits 10 minutes for a node (`ALLOCATION_MINUTES`), after which the run falls back to the next profile; from `downloading` on, only the 25 minutes of `START_MINUTES` remain, for the image, the container, the gateway and the model, and their end says only that the pod was not ready. Salad lists each instance's state and, while it downloads, `pulling_progress` ([list instances](../web/salad/list-container-group-instances.md)), and bills only once it runs. A community node's network likely sets the download's pace.
+   - **Answer (2026-12-11):** measure first (step 33): Codeman logs each change of the instance's state and the image's progress, and the check prints each phase's length. The rule for giving up on a node, and whether to move the instance to another node or fall back to the next profile, waits for the measures.
+
 ### Changes that need approval
 
 | Change | Kind | Decision | Status |
@@ -512,6 +515,10 @@ The steps run through to the end without stopping between them, as the maintaine
     - Done when unit tests cover the buffer's bounds, the scrubbing on both sides, the route's credential, the check's file, and the workflow's step, and the docs say so.
     - **Done** (`db671e7`): [the pod's log](../inference/pods.md#the-pods-log) and [the pods' logs](../development/e2e/suite.md#the-pods-logs). `PodLog` in `src/gateway/log.ts` wraps the gateway's `process.stdout` and `process.stderr` writes, the one place its own lines and those of vLLM, the generator servers and pip pass through; Ollama, started with `stdio: "inherit"` before, now gets pipes passed on the same way. It keeps the last 5,000 lines, 4 MiB, 8,192 characters a line, a progress bar's last state, each line with its time, and replaces with `[redacted]` the pod's `RUNPOD_API_KEY`, `CODEMAN_ADMIN_SHA256`, `CODEMAN_NONCE`, any variable named as a key, token, password, secret or credentials, each run token's hash at its start, and each admin or run token once it matched a request, before a line is kept and again when served; a line cut while being written never keeps part of a secret. `GET /admin/log` serves it as `text/plain; charset=utf-8` after the admin credential's check, as `/admin/status`, and `404` outside a pod. The check's `--logs-dir` (`CODEMAN_POD_CHECK_LOGS_DIR`) makes `TrackedPods` fetch each of its pods' log once, before its termination, whichever path terminates it, scrub it with `Report.scrub` (every hidden value, now with any variable of the check's environment named as a secret), and write `<check>-<rank>.log`, mode 600, or one line saying why; it prints only `<check>.log` with the file and its line count. The tests run every Runpod and Salad case with a logs directory and check that no file shows a fake's secret. `e2e.yml` sets the directory in `$RUNNER_TEMP` for the check's step and uploads it after the cleanup, `if: always()`, as `pod-logs-attempt-<attempt>`, `retention-days: 1`. Unconfirmed on a pod: that nothing the engines print bypasses the gateway's output, such as a library writing to the file descriptor directly; how large a real log grows within its bounds; and the upload's behaviour on a cancelled run.
     - **Ollama without the pod's Runpod key,** asked by the maintainer on 2026-12-11: `ollamaServeEnvironment` drops `RUNPOD_API_KEY`, as `vllmServeEnvironment` does; the generators' servers already run with a bare environment. **Done** (this commit): [Ollama's settings](../settings/ollama.md).
+33. **A Salad pod's phases, measured** (decision 27).
+    - **Codeman:** while it waits for a Salad pod, it logs each change of its instance's state (`allocating`, `downloading`, `creating`, `running`, `stopping`) with the seconds since the group's creation, and the image's `pulling_progress` at each read while it downloads, at most once a minute or each 10 points. When the start fails, its message names the phase it ended in. No deadline or decision changes.
+    - **The check:** the start line of every pod check on Salad gives each phase's length: `allocating_s`, `downloading_s`, `creating_s` (to `running`), then `serve_s` as now; and the last `pulling_progress` seen when it failed while downloading.
+    - Done when unit tests cover the log, the fields and a failure in each phase, and the docs say so.
 
 ### The E2E workflow's parameters
 
