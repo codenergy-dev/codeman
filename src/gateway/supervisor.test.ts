@@ -552,3 +552,22 @@ test("generators that failed for the host's CUDA say so, with their marker", asy
   const status = gateway.status() as { generators: Record<string, unknown> };
   assert.equal(status.generators.failureCode, "host-cuda");
 });
+
+test("the gateway makes coexisting services swap before the primary serves, never after", () => {
+  const supervisor = new Supervisor({
+    swaps: false,
+    outputs: join(tmpdir(), "codeman-sup-unused"),
+    queue: { hold: async () => {}, release: () => {} },
+    log: () => {},
+  });
+  assert.equal(supervisor.status().swaps, false);
+  supervisor.swaps = true;
+  supervisor.gpuTotalMib = 97_887;
+  const status = supervisor.status();
+  assert.equal(status.swaps, true);
+  assert.equal((status.measured as { gpu_total_mib?: number }).gpu_total_mib, 97_887);
+  supervisor.primary = { unload: async () => {}, load: async () => {} };
+  assert.throws(() => {
+    supervisor.swaps = false;
+  }, /before the primary serves/);
+});

@@ -108,6 +108,15 @@ export const LARGE_GPU_MEMORY_GB: Readonly<Record<string, number>> = {
   "NVIDIA GeForce RTX 5090": 32,
   "NVIDIA RTX 5000 Ada Generation": 32,
 };
+/**
+ * The 96 GB GPU types, for the `generate` check only, by an explicit `--gpu`: never tried with
+ * `auto`, being dear. A pod there can run its engine beside its generators (decisions 19 and 21 of
+ * the plan for generators). IDs from docs/web/runpod/gpu-types.md, as refreshed on 2026-12-11.
+ */
+export const EXPLICIT_GPU_MEMORY_GB: Readonly<Record<string, number>> = {
+  "NVIDIA RTX PRO 6000 Blackwell Server Edition": 96,
+  "NVIDIA RTX PRO 6000 Blackwell Workstation Edition": 96,
+};
 /** The GPU memory `--generate-settings=default` prefers when it makes a video, in GB. */
 export const VIDEO_DEFAULT_GB = 32;
 /**
@@ -151,8 +160,13 @@ export const CANDIDATES: Readonly<Record<PodCheck, readonly string[]>> = {
 /** The checks that take a GPU type. */
 type PodCheck = "ollama" | "vllm" | "unfit" | "generate";
 
-/** The Runpod GPU types `--gpu=<id>` may name: those of the lists. On Salad, only `auto`. */
-export const GPU_TYPES: readonly string[] = [...new Set(Object.values(CANDIDATES).flat())];
+/**
+ * The Runpod GPU types `--gpu=<id>` may name: those of the lists, and the 96 GB ones. On Salad,
+ * only `auto`.
+ */
+export const GPU_TYPES: readonly string[] = [
+  ...new Set([...Object.values(CANDIDATES).flat(), ...Object.keys(EXPLICIT_GPU_MEMORY_GB)]),
+];
 export const DEFAULT_GPU = "auto";
 /** With `--gpu=auto`, the GPU types a check tries before it gives up for lack of room. */
 export const MAX_ATTEMPTS = 3;
@@ -162,9 +176,10 @@ const RUNPOD_API = "https://api.runpod.io/v2";
 
 /**
  * The most one run may cost, in USD: what its pods cost so far, and the GPUs' prices of the pods
- * running and the next one for the run's remaining time.
+ * running and the next one for the run's remaining time. US$ 2 since 2026-12-11, so that an
+ * RTX PRO 6000 fits an hour (decision 22 of the plan for generators).
  */
-export const MAX_RUN_USD = 1;
+export const MAX_RUN_USD = 2;
 /** The run's time bound, in minutes: when reached, it stops and terminates its pods. */
 export const DEFAULT_MINUTES = 60;
 const MIN_MINUTES = 15;
@@ -297,7 +312,10 @@ export function parseInputs(
   }
   const gpu = value("gpu") ?? DEFAULT_GPU;
   if (gpu !== "auto" && !GPU_TYPES.includes(gpu)) {
-    return { problem: `The GPU type must be auto, or one of: ${GPU_TYPES.join(", ")}.` };
+    // The IDs themselves no longer fit a reason's 300 characters.
+    return {
+      problem: "The GPU type must be auto, or one of the Runpod IDs of GPU_TYPES in check.ts.",
+    };
   }
   if (provider === "salad" && gpu !== "auto") {
     return { problem: "On Salad, the GPU type must be auto (decision 15)." };
@@ -420,6 +438,11 @@ export interface CheckOptions {
    * from the commit, by default.
    */
   generatorFiles?: () => GeneratorFiles;
+  /**
+   * For tests: each generator's peak GPU memory, by model, which `open-key` reads to decide
+   * whether a group's pod's services coexist; `GENERATOR_PEAKS` by default.
+   */
+  generatorPeaks?: Readonly<Record<string, number>>;
 }
 
 /** A GPU type on a cloud, as its provider lists it now. */
@@ -569,6 +592,7 @@ export async function podCheck(options: CheckOptions): Promise<number> {
     wait: options.wait,
     deadlineAt: started + inputs.maxMinutes * 60_000,
     runId: tag,
+    generatorPeaks: options.generatorPeaks,
   };
   const results: Outcome[] = [];
   try {
@@ -687,6 +711,7 @@ interface Context {
   /** When the run stops at its max minutes. */
   deadlineAt: number;
   runId: string;
+  generatorPeaks: Readonly<Record<string, number>> | undefined;
 }
 
 function runCheck(context: Context, check: CheckName): Promise<Outcome> {
@@ -753,6 +778,7 @@ function podInference(
     now: context.now,
     fetch: context.fetch,
     ...(context.wait ? { wait: context.wait } : {}),
+    ...(context.generatorPeaks ? { generatorPeaks: context.generatorPeaks } : {}),
     releases,
   });
 }
@@ -1038,13 +1064,14 @@ const MANIFEST_KINDS: Readonly<Record<GenerateKind, GeneratorKind>> = {
 const INSTALL_POLL_MS = 30_000;
 
 /**
- * A group's pod (steps 13 and 21 of the plan for generators): Codeman's vLLM or Ollama pod with
- * the manifest's model of each kind asked, whose services swap since no generator's peak is
- * measured yet. It waits for the third stage, then makes one file of each kind through the tools'
- * own pod client, checks its format from its bytes, and asks one chat after each, which waits for
- * the engine to come back. Prints the supervisor's measures: each generator's load, run and peak
- * GPU memory, and the engine's unload and load, in vLLM's swap mode asked, which answer decision 6.
- * A host whose CUDA is too old for vLLM or the generators ends it as `infrastructure`.
+ * A group's pod (steps 13, 21 and 27 of the plan for generators): Codeman's vLLM or Ollama pod
+ * with the manifest's model of each kind asked. It waits for the third stage, then makes one file
+ * of each kind through the tools' own pod client and checks its format from its bytes. When the
+ * pod's services swap, as the supervisor says, it asks one chat after each job, which waits for
+ * the engine to come back; when they coexist, one chat while each job runs. Prints the
+ * supervisor's measures: each generator's load, run and peak GPU memory, and the engine's unload
+ * and load, in vLLM's swap mode asked, which answer decision 6. A host whose CUDA is too old for
+ * vLLM or the generators ends it as `infrastructure`.
  */
 async function generateCheck(context: Context): Promise<Outcome> {
   const { say, inputs } = context;
@@ -1116,9 +1143,16 @@ async function generateCheck(context: Context): Promise<Outcome> {
     if (install.result === "infrastructure") infrastructure = true;
     else results.push(install.result === "pass");
     if (install.result === "pass") {
+      // The supervisor says whether the services swap: `open-key` decided, and the gateway swaps
+      // instead when its engine cannot start beside the generators (step 26).
+      const status = await adminStatus(context, handle).catch(() => undefined);
+      const swaps = status?.generators?.swaps !== false;
       let image: Buffer | undefined;
       for (const { kind, generator } of generators) {
-        const made = await generateOne(context, opened, handle, kind, generator.model, image);
+        const made = await generateOne(context, opened, handle, kind, generator.model, image, {
+          swaps,
+          memoryGb: candidate.memoryGb,
+        });
         if (kind === "image" && made.bytes) image = made.bytes;
         say(`generate.${kind}`, made.fields);
         results.push(made.fields.result === "pass");
@@ -1244,8 +1278,11 @@ async function untilInstalled(context: Context, handle: PodHandle): Promise<Fiel
 
 /**
  * One file of `kind`, through the tools' pod client with the run's token, its format checked from
- * its bytes; then one chat, which waits for the engine to load again; then the supervisor's
- * measures.
+ * its bytes; then the supervisor's measures. When the services swap, one chat after the job,
+ * which waits for the engine to load again. When they coexist (step 27 of the plan for
+ * generators), one chat sent as soon as the gateway queued the job, which runs beside it at once:
+ * the engine must answer while the generator loads and runs. `memoryGb`: the catalog's memory of
+ * the GPU, when the gateway does not report it.
  */
 async function generateOne(
   context: Context,
@@ -1254,13 +1291,32 @@ async function generateOne(
   kind: GenerateKind,
   model: string,
   image: Buffer | undefined,
+  pod: { swaps: boolean; memoryGb: number | undefined },
 ): Promise<{ fields: Fields; bytes?: Buffer }> {
   const wait = context.wait;
+  const { inputs } = context;
+  const primaryModel = inputs.generateEngine === "ollama" ? inputs.ollamaModel : inputs.vllmModel;
+  // Beside the job: the chat starts once the gateway answered its submission.
+  let during: Promise<Fields> | undefined;
+  const fetchFn: typeof fetch = async (input, init) => {
+    const response = await context.fetch(input, init);
+    const url = input instanceof Request ? input.url : String(input);
+    if (
+      !pod.swaps &&
+      during === undefined &&
+      (init?.method ?? "GET").toUpperCase() === "POST" &&
+      url.endsWith("/generators/jobs") &&
+      response.status === 202
+    ) {
+      during = chatFields(context, opened, primaryModel);
+    }
+    return response;
+  };
   const backend: GeneratorBackend = podBackend(
     {
       gateway: handle.url,
       token: opened.credential,
-      fetch: context.fetch,
+      fetch: fetchFn,
       ...(wait ? { wait: (ms: number) => wait(ms) } : {}),
     },
     MANIFEST_KINDS[kind],
@@ -1269,7 +1325,6 @@ async function generateOne(
   const [tool] = backend.tools;
   if (!tool) return { fields: { result: "fail", reason: "The pod client offers no tool." } };
   const { format } = GENERATIONS[kind];
-  const { inputs } = context;
   const generation: Generation = {
     tool: tool.name,
     params: generationParams(kind, inputs.generateSettings),
@@ -1279,10 +1334,25 @@ async function generateOne(
     signal: AbortSignal.timeout(Math.max(0, context.deadlineAt - context.now().getTime())),
   };
   const start = context.now().getTime();
+  // The chat beside the job, as the line gives it.
+  const duringFields = async (): Promise<Fields> => {
+    if (pod.swaps) return { swaps: true };
+    const chat: Fields = (await during) ?? {
+      result: "fail",
+      reason: "The gateway did not queue the job.",
+    };
+    return {
+      swaps: false,
+      chat_during_job_s: chat.chat_s,
+      chat_during_job_http_status: chat.http_status,
+      chatPassed: chat.result === "pass",
+    };
+  };
   let bytes: Buffer;
   try {
     bytes = (await backend.generate(generation)).bytes;
   } catch (error) {
+    const { chatPassed: _, ...beside } = await duringFields();
     return {
       fields: {
         result: "fail",
@@ -1294,16 +1364,16 @@ async function generateOne(
             : "Error",
         message: error instanceof Error ? context.report.cleanMessage(error.message) : undefined,
         generate_s: seconds(start, context.now().getTime()),
+        ...beside,
       },
     };
   }
   const generated = context.now().getTime();
   const found = sniff(bytes);
-  const chat = await chatFields(
-    context,
-    opened,
-    inputs.generateEngine === "ollama" ? inputs.ollamaModel : inputs.vllmModel,
-  );
+  const { chatPassed, ...beside } = await duringFields();
+  // When the services swap, a chat after the job waits for the engine to load again.
+  const after = pod.swaps ? await chatFields(context, opened, primaryModel) : undefined;
+  const chatted = pod.swaps ? after?.result === "pass" : chatPassed === true;
   const status = await adminStatus(context, handle).catch(() => undefined);
   const measured = status?.generators?.measured;
   const job = [...(measured?.jobs ?? [])].reverse().find((one) => one.model === model) ?? {};
@@ -1312,34 +1382,41 @@ async function generateOne(
   return {
     bytes,
     fields: {
-      result: found === format && chat.result === "pass" ? "pass" : "fail",
+      result: found === format && chatted ? "pass" : "fail",
       kind,
       model,
       format: found ?? "unknown",
       bytes: bytes.length,
       generate_s: seconds(start, generated),
+      ...beside,
       // The supervisor's measures of the job: the engine's unload it waited for, its family's server's
-      // start, its model's load, its run, and the GPU's memory before it and at its peak.
+      // start, its model's load, its run, and the GPU's memory before it and at its peak, against
+      // its total, as nvidia-smi gives it, else as the catalog lists it.
       unload_s: number(job.unload_s),
       server_start_s: number(job.server_start_s),
       load_s: number(job.load_s),
       run_s: number(job.run_s),
       gpu_before_mib: number(job.gpu_before_mib),
       gpu_peak_mib: number(job.gpu_peak_mib),
+      gpu_memory_mib:
+        number(measured?.gpu_total_mib) ??
+        (pod.memoryGb === undefined ? undefined : pod.memoryGb * 1024),
       // The engine's swap: vLLM's way (a sleep may turn into a restart), the GPU's memory once
       // it unloaded, its load again and the memory after.
       vllm_swap_way: swap.way === "sleep" || swap.way === "restart" ? swap.way : undefined,
       gpu_after_unload_mib: number(swap.gpu_after_unload_mib),
-      vllm_load_s: number(swap.load_s),
+      engine_load_s: number(swap.load_s),
       gpu_after_load_mib: number(swap.gpu_after_load_mib),
-      chat_http_status: chat.http_status,
-      chat_s: chat.chat_s,
+      chat_http_status: after?.http_status,
+      chat_s: after?.chat_s,
       reason:
         found !== format
           ? `The file is not ${format}.`
-          : chat.result !== "pass"
-            ? "The engine did not answer a chat after the job."
-            : undefined,
+          : chatted
+            ? undefined
+            : pod.swaps
+              ? "The engine did not answer a chat after the job."
+              : "The engine did not answer a chat during the job.",
     },
   };
 }
@@ -1679,7 +1756,9 @@ interface GatewayStatus {
     /** Why the third stage failed, and a marker of its cause: `host-cuda` (decision 20). */
     failure?: unknown;
     failureCode?: unknown;
-    measured?: { jobs?: MeasuredJob[]; swap?: Record<string, unknown> };
+    /** Whether the services swap, or coexist (step 26 of the plan for generators). */
+    swaps?: unknown;
+    measured?: { jobs?: MeasuredJob[]; swap?: Record<string, unknown>; gpu_total_mib?: unknown };
   };
 }
 

@@ -9,7 +9,7 @@ import {
   QWEN25_05B_INFO,
   QWEN25_05B_WEIGHTS,
 } from "../../src/testing/gguf.ts";
-import { type Cloud, GPU_TYPES, LARGE_GPU_MEMORY_GB } from "./check.ts";
+import { type Cloud, EXPLICIT_GPU_MEMORY_GB, GPU_TYPES, LARGE_GPU_MEMORY_GB } from "./check.ts";
 
 /**
  * Everything the pod check reaches, in memory, for its unit tests: Runpod's API and proxy, and
@@ -147,6 +147,8 @@ export interface FakeOptions {
     failure?: string;
     failureCode?: string;
     failJobs?: boolean;
+    /** The GPU's total memory the supervisor reports, in MiB; none by default. */
+    gpuTotalMib?: number;
   };
 }
 
@@ -496,8 +498,8 @@ export class FakeRunpod {
       price: this.options.hourly ?? 0.27,
       availability: this.options.availability ?? "HIGH",
     };
-    // 24 GB, as the catalog's default below, but for the 32 GB GPU types.
-    const memory = LARGE_GPU_MEMORY_GB[id];
+    // 24 GB, as the catalog's default below, but for the 32 and 96 GB GPU types.
+    const memory = LARGE_GPU_MEMORY_GB[id] ?? EXPLICIT_GPU_MEMORY_GB[id];
     return { ...(memory ? { memory } : {}), secure: offer, community: offer };
   }
 
@@ -529,7 +531,7 @@ export class FakeRunpod {
         failure,
         failureCode: failure ? this.options.startFailureCode : undefined,
         ...(pod.env.CODEMAN_GENERATORS
-          ? { generators: this.#generators(id, engine, pod.env.CODEMAN_VLLM_SWAP) }
+          ? { generators: this.#generators(id, engine, pod.env) }
           : {}),
         ollama: JSON.parse(pod.env.CODEMAN_OLLAMA ?? "{}"),
         vllm: pod.env.CODEMAN_VLLM ? JSON.parse(pod.env.CODEMAN_VLLM) : undefined,
@@ -583,28 +585,34 @@ export class FakeRunpod {
     return json(404, {});
   }
 
-  /** The supervisor's status on a group's pod, with measures of each job. */
-  #generators(pod: string, engine: string | undefined, vllmSwap: string | undefined) {
+  /**
+   * The supervisor's status on a group's pod, with measures of each job: its services swap unless
+   * `open-key` found that they coexist, as the gateway does.
+   */
+  #generators(pod: string, engine: string | undefined, env: Record<string, string>) {
     const jobs = [...this.jobs.values()].filter((job) => job.pod === pod);
-    const { failure, failureCode } = this.options.generators ?? {};
+    const { failure, failureCode, gpuTotalMib } = this.options.generators ?? {};
+    const swaps = env.CODEMAN_GENERATORS_SWAP !== "0";
+    const vllmSwap = env.CODEMAN_VLLM_SWAP;
     return {
       state: this.options.generators?.state ?? "ready",
       ...(failure ? { failure } : {}),
       ...(failureCode ? { failureCode } : {}),
-      swaps: true,
+      swaps,
       measured: {
         jobs: jobs.map(({ model, task }) => ({
           model,
           task,
-          unload_s: 4.2,
+          ...(swaps ? { unload_s: 4.2 } : {}),
           server_start_s: 21.5,
           load_s: 35.1,
           run_s: 12.3,
-          gpu_before_mib: 900,
-          gpu_peak_mib: 14_336,
+          gpu_before_mib: swaps ? 900 : 21_504,
+          gpu_peak_mib: swaps ? 14_336 : 35_840,
         })),
+        ...(gpuTotalMib === undefined ? {} : { gpu_total_mib: gpuTotalMib }),
         swap:
-          jobs.length > 0
+          swaps && jobs.length > 0
             ? {
                 // vLLM sleeps unless the pod asks for restarts, as the gateway's supervisor says;
                 // Ollama has one way, which it does not name.

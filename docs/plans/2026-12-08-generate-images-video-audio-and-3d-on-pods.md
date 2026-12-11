@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-11T11:20:00-03:00
+updated_at: 2026-12-11T11:21:00-03:00
 commit: ef8a9e6
 ---
 
@@ -470,10 +470,13 @@ The steps run through to the end without stopping between them, as the maintaine
     - **Done** (this commit): [the generate check](../development/e2e/suite.md#the-generate-check), with `generate-engine` and `generate-settings` in `e2e.yml`, and `vllm-swap` now `sleep` by default, as Codeman's. `vllm-swap` is ignored on Ollama (`vllm_swap=ignored`), so the workflow's default never refuses an Ollama dispatch. On Salad, the classes of 24 GB or more; a class whose `max_storage` is below the pod's disk creates no pod. A video at `default` ranks GPUs of 32 GB first: Runpod's `NVIDIA GeForce RTX 5090` and `NVIDIA RTX 5000 Ada Generation`, IDs read on Runpod's GPU types page on 2026-12-10, not yet in `docs/web/runpod/gpu-types.md`; an explicit `--gpu` takes them too, on Runpod only. A `host-cuda` failure ends the line as `infrastructure` on both providers. The run's 60 minutes and 1 USD stay.
 22. **Docs and handover** for steps 19 to 21: the pages they change, and this plan's table of the workflow's parameters. **Done** (this commit): [the e2e suite's pod check](../development/e2e/suite.md#the-pod-check) and [the table below](#the-e2e-workflows-parameters), with the next dispatches.
 23. **The check's fields and cap.** `vllm_load_s` becomes `engine_load_s`, which names the primary's load after a job whatever its engine; the measures already recorded here keep their old name. The pod check's cap becomes US$ 2 (decision 22). The workflow's `gpu` offers the RTX PRO 6000's IDs, from [GPU types](../web/runpod/gpu-types.md), refreshed on 2026-12-11. Done when the check's and the workflow's tests pass.
+    - **Done** (this commit): `engine_load_s` in `e2e/live/check.ts` and [the generate check](../development/e2e/suite.md#the-generate-check); `MAX_RUN_USD` is 2 there, and the OpenRouter check's stays 1. `NVIDIA RTX PRO 6000 Blackwell Server Edition` and `Workstation Edition` (96 GB) are in `EXPLICIT_GPU_MEMORY_GB`, so in `GPU_TYPES` and the workflow's `gpu`, for an explicit `--gpu` only: `auto` never takes them. An explicit ID reads the catalog alone, with no cap on memory but `unfit`'s. The refusal of an unknown `--gpu` no longer lists the IDs, which outgrew a reason's 300 characters.
 24. **The peaks at the server's defaults,** dispatched by the maintainer: every kind at `generate-settings=default`, on an RTX 5090 and on an RTX PRO 6000 Server Edition, the video in a dispatch of its own on each. Done when recorded in [What the checks measured](#what-the-checks-measured).
 25. **The table filled** (decision 19): `GENERATOR_PEAKS` takes, for each model, the higher of step 24's two peaks plus a margin of 10% or 1 GiB, whichever is larger. Done when unit tests cover a pod that coexists and one that swaps with the real figures.
 26. **vLLM's K/V cache when the services coexist** (decision 21): `open-key` gives the pod the generators' peaks' total, and the gateway starts vLLM with `--kv-cache-memory-bytes` set to its budget less its weights and that total, refusing the coexistence, and swapping instead, when that leaves less than the K/V cache's floor. Done when unit tests cover the arguments and the refusal, and the docs say so.
+    - **Done** (this commit): [side by side](../inference/pods.md#side-by-side). `open-key` gives a coexisting pod `CODEMAN_GENERATORS_PEAK_BYTES`, the peaks' sum from `servicesFit`, which its hash and its key in the cache of fits name; a pod that swaps keeps both. vLLM starts with `--kv-cache-memory-bytes` = ⌈the GPU's total from `nvidia-smi` × `gpu-memory-utilization`⌉ − `CODEMAN_VLLM_WEIGHTS_BYTES` − the peaks; vLLM 0.32's cache config says the field, when set, ignores `gpu_memory_utilization`. `open-key` already refuses coexistence when its estimate shows the floor short; the gateway swaps instead (the supervisor's `swaps` set before the primary serves, vLLM restarted on its whole budget with sleep mode) when a figure is unknown, nothing is left, or the capped fit fails, such as below the floor, from vLLM's own measures in `prepareVllm`. Found on the way: Ollama was not safe either, since the gateway's fit takes the largest context the GPU holds; beside generators it starts with `OLLAMA_GPU_OVERHEAD` raised by the peaks, with the same fallback. A pod that falls back keeps the capacity `open-key` gave it. Unconfirmed on a GPU: the flag's spelling, from `EngineArgs`' kebab-case rule (the tuning page names `--kv-cache-memory`), and the gap between `nvidia-smi`'s total and the one vLLM reads.
 27. **The side-by-side check:** when the `generate` check's pod coexists, each job runs while a chat is sent to the primary, and the line gives `swaps=false`, the chat's time during the job, and the GPU's peak against its memory. Dispatched by the maintainer on an RTX PRO 6000 after step 25. Done when unit tests cover it.
+    - **Done** (this commit): [the generate check](../development/e2e/suite.md#the-generate-check) reads `generators.swaps` once the third stage is ready. When the services coexist, each job's line has `swaps=false`, `chat_during_job_s` and `chat_during_job_http_status`, for a chat sent once the gateway queued the job, and fails if it or the job does; when they swap, `swaps=true` and the chat after the job, as before. Both give `gpu_memory_mib`, the supervisor's `nvidia-smi` total (`generators.measured.gpu_total_mib`), else the catalog's. Unit tests run both on the fake Runpod, with test-only peaks.
 
 ### The E2E workflow's parameters
 
@@ -481,7 +484,7 @@ The steps run through to the end without stopping between them, as the maintaine
 | --- | --- | --- | --- |
 | The CPU suite, every group | `check=suite`, `selectors` empty: one job per Docker profile, `generators` among them | None: every key is a fake's | Runner minutes |
 | The `generators` group alone | `check=suite`, `selectors=generators` | None | Runner minutes |
-| The pod's `generate` check | `check=pod`, `pod-checks=generate`, `provider` `runpod` or `salad`, `generate-kinds` from `image,video,speech,music,3d`, `generate-engine` `vllm` (default) or `ollama`, `generate-settings` `cheap` (default) or `default`, `vllm-swap` `sleep` (default) or `restart`, ignored on Ollama, `gpu=auto` or on Runpod an ID such as `NVIDIA GeForce RTX 5090`, `community` | On Runpod, `CODEMAN_RUNPOD_API_KEY`; on Salad, the secret `CODEMAN_SALAD_API_KEY` and the variables `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT`, as for the other pod checks | Up to US$ 1 per dispatch |
+| The pod's `generate` check | `check=pod`, `pod-checks=generate`, `provider` `runpod` or `salad`, `generate-kinds` from `image,video,speech,music,3d`, `generate-engine` `vllm` (default) or `ollama`, `generate-settings` `cheap` (default) or `default`, `vllm-swap` `sleep` (default) or `restart`, ignored on Ollama, `gpu=auto` or on Runpod an ID such as `NVIDIA GeForce RTX 5090` or `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `community` | On Runpod, `CODEMAN_RUNPOD_API_KEY`; on Salad, the secret `CODEMAN_SALAD_API_KEY` and the variables `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT`, as for the other pod checks | Up to US$ 2 per dispatch (decision 22) |
 | The OpenRouter check | `check=openrouter`, `openrouter-kinds` from `image,video,speech` | `CODEMAN_OPENROUTER_API_KEY`, new: a regular OpenRouter API key, not the management key, whose remaining limit is at most US$ 1 | Up to US$ 1 per dispatch |
 
 - The `generators` group runs on linux/amd64 only. It needs about 9 GiB of Docker memory and 20 GB of disk, and downloads about 3.5 GB in its seed: estimates, not measurements.
@@ -513,7 +516,32 @@ The steps run through to the end without stopping between them, as the maintaine
      -f generate-settings=default -f gpu="NVIDIA GeForce RTX 5090" -f generate-kinds=image,speech,music,3d
    ```
 
+4. Step 24's peaks at the server's defaults, for step 25: on the RTX 5090, (3)'s two dispatches, run once; then the same on an RTX PRO 6000 Server Edition (96 GB), the video alone first. The check refuses a GPU whose price would take the hour past US$ 2 (`over_cap`).
+
+   ```sh
+   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
+     -f generate-settings=default -f gpu="NVIDIA GeForce RTX 5090" -f generate-kinds=video
+   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
+     -f generate-settings=default -f gpu="NVIDIA GeForce RTX 5090" -f generate-kinds=image,speech,music,3d
+   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
+     -f generate-settings=default -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f generate-kinds=video
+   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
+     -f generate-settings=default -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" \
+     -f generate-kinds=image,speech,music,3d
+   ```
+
+5. After step 25, step 27's side by side on the RTX PRO 6000: every kind at cheap settings, once with vLLM and once with Ollama. Each `generate.<kind>` line should say `swaps=false`, with `chat_during_job_http_status=200` and `gpu_peak_mib` below `gpu_memory_mib`.
+
+   ```sh
+   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
+     -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f generate-kinds=image,video,speech,music,3d
+   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
+     -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f generate-engine=ollama \
+     -f generate-kinds=image,video,speech,music,3d
+   ```
+
 ### What the checks measured
+
 
 **The OpenRouter check, 2026-12-10,** dispatched by the maintainer with `openrouter-kinds=image,video,speech`:
 

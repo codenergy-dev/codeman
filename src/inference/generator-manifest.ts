@@ -19,6 +19,14 @@ export const GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
 export const GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
 
 /**
+ * The bytes of GPU memory a group's pod keeps free for its generators when its services coexist:
+ * the sum of their peaks (`GENERATOR_PEAKS`), as `open-key` found them to fit (decision 21 of the
+ * plan for generators, step 26). Only such a pod gets it; the gateway caps its engine's memory by
+ * it, or swaps instead when it cannot.
+ */
+export const GENERATORS_PEAK_VARIABLE = "CODEMAN_GENERATORS_PEAK_BYTES";
+
+/**
  * How a group's pod swaps vLLM out (decision 6 of the plan for generators, answered on
  * 2026-12-10): `restart` stops it and starts it again; anything else, or nothing, puts it in sleep
  * mode level 1 when the host's memory holds its weights (step 19), which needs vLLM started with

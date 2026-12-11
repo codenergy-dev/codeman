@@ -25714,6 +25714,7 @@ import { createHash as createHash4 } from "node:crypto";
 var GENERATORS_MANIFEST = "generators/manifest.json";
 var GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
 var GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
+var GENERATORS_PEAK_VARIABLE = "CODEMAN_GENERATORS_PEAK_BYTES";
 var VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
 var VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
 var GENERATORS_MIN_CUDA = "13.0";
@@ -27839,7 +27840,8 @@ function servicesFit(facts) {
   const fits = primary.needed + peaksTotal <= primary.room;
   return {
     swaps: !fits,
-    why: `its model's K/V cache needs ${gib2(primary.needed)} GiB and its generators ${gib2(peaksTotal)} GiB at their peaks, of the ${gib2(primary.room)} GiB the GPU leaves beside the model's weights`
+    why: `its model's K/V cache needs ${gib2(primary.needed)} GiB and its generators ${gib2(peaksTotal)} GiB at their peaks, of the ${gib2(primary.room)} GiB the GPU leaves beside the model's weights`,
+    ...fits ? { peakBytes: peaksTotal } : {}
   };
 }
 function generatorsAlone(facts) {
@@ -29053,17 +29055,17 @@ function podOllama(settings) {
     Object.entries(variables).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
   );
 }
-function fitKey(settings) {
+function fitKey(settings, coexistPeakBytes) {
   const variables = settings.engine && onVllm({ engine: settings.engine }) ? [
     "engine vllm",
     ...vllmValues(settings).filter((value) => !value.startsWith("max-model-len="))
   ] : ollamaVariables(settings).filter(
     (variable) => !variable.startsWith("OLLAMA_CONTEXT_LENGTH=")
   );
-  return sha2562([settings.image, settings.model, settings.gpuType, ...variables].join("\n")).slice(
-    0,
-    32
-  );
+  const peak = coexistPeakBytes === void 0 ? [] : [`generators-peak ${coexistPeakBytes}`];
+  return sha2562(
+    [settings.image, settings.model, settings.gpuType, ...variables, ...peak].join("\n")
+  ).slice(0, 32);
 }
 var MARGIN_STEP = 1024;
 function marginContext(cached, modelContext, margin) {
@@ -29080,7 +29082,7 @@ function ollamaVariables(settings) {
 function quotedVariables(settings) {
   return ollamaVariables(settings).map((variable) => `\`${variable}\``).join(", ");
 }
-function podSettingsKey(settings, holder) {
+function podSettingsKey(settings, holder, coexistPeakBytes) {
   const { model, gpuType, image: image2, reuse, priority, fitMargin, bootstrap } = settings;
   const generators = manifestOf(settings);
   const ollama2 = ollamaVariables(settings);
@@ -29104,7 +29106,8 @@ function podSettingsKey(settings, holder) {
     ...generators.length > 0 ? [`generators ${generators.map(({ kind, model: model2 }) => `${kind}=${model2}`).join(" ")}`] : [],
     ...bootstrap?.generators ? [`generators-manifest ${bootstrap.generators.sha256}`] : [],
     ...settings.vllmSwap ? [`vllm-swap ${settings.vllmSwap}`] : [],
-    ...settings.generatorsOnly ? ["generators-only"] : []
+    ...settings.generatorsOnly ? ["generators-only"] : [],
+    ...coexistPeakBytes !== void 0 ? [`generators-peak ${coexistPeakBytes}`] : []
   ];
   return sha2562(parts.join("\n")).slice(0, 16);
 }
@@ -29170,6 +29173,11 @@ var PodInference = class {
   #account;
   /** What this provider did with pods since `open` or `close` last reported it. */
   #events = [];
+  /**
+   * The memory a group's pod keeps for its generators when its services coexist, as `open` last
+   * found it; undefined when they swap. Part of the pod's hash and of its key in the cache of fits.
+   */
+  #coexistPeakBytes;
   constructor(settings, options) {
     if (!options.gpu.pods) throw new Error(`${options.gpu.name} has no pods.`);
     this.name = `${options.gpu.name} pods`;
@@ -29242,12 +29250,14 @@ var PodInference = class {
         manifestOf(this.#settings)
       );
       const services = await this.#services(log);
+      this.#coexistPeakBytes = services.swaps ? void 0 : services.peakBytes;
       const settings = podSettingsKey(
         { ...this.#settings, bootstrap: resolution.artifacts },
-        holder
+        holder,
+        this.#coexistPeakBytes
       );
       await this.#sweep(holder, settings, log, run3.agent !== void 0 || run3.siblings === true);
-      handle = await this.#claim(run3, holder, settings, token, resolution, services.swaps, log);
+      handle = await this.#claim(run3, holder, settings, token, resolution, services, log);
     } catch (error4) {
       if (error4 instanceof ConcurrencyReached) throw error4;
       if (error4 instanceof PodUnavailable) throw new ProfileUnavailable(error4, this.#takeEvents());
@@ -29536,7 +29546,8 @@ var PodInference = class {
    * while another task creates it. A pod the task cannot join takes no other task, and the task
    * claims again, which creates another.
    */
-  async #claim(run3, holder, settings, token, resolution, swaps, log) {
+  async #claim(run3, holder, settings, token, resolution, services, log) {
+    const { swaps } = services;
     const { model, gpuType, image: image2, reuse } = this.#settings;
     const generators = manifestOf(this.#settings);
     const capacity = this.#settings.generatorsOnly ? this.#settings.parallel : swaps ? 1 : podCapacity(this.#settings);
@@ -29586,7 +29597,7 @@ var PodInference = class {
         continue;
       }
       if (claim.kind === "create") {
-        const handle = await this.#create(claim.pod, run3, holder, token, resolution, swaps, log);
+        const handle = await this.#create(claim.pod, run3, holder, token, resolution, services, log);
         if (handle) return handle;
         continue;
       }
@@ -29624,10 +29635,10 @@ var PodInference = class {
    * serves the model. Undefined when another task took the lease meanwhile: the pod is then
    * terminated, and the task claims again.
    */
-  async #create(record, run3, holder, token, resolution, swaps, log) {
+  async #create(record, run3, holder, token, resolution, services, log) {
     let launched;
     try {
-      launched = await this.#launch(record, resolution, swaps, log);
+      launched = await this.#launch(record, resolution, services, log);
     } catch (error4) {
       await this.#registry.end(
         record.nonce,
@@ -29807,7 +29818,8 @@ var PodInference = class {
    * Its command is the bootstrap, which downloads Node.js and the gateway, checks them, and runs
    * the gateway, which starts the image's engine.
    */
-  async #launch(record, resolution, swaps, log) {
+  async #launch(record, resolution, services, log) {
+    const { swaps, peakBytes } = services;
     const { model, gpuType, image: image2, engine, priority, generatorsOnly } = this.#settings;
     if (!image2) throw new Error("No pod image is pinned; see docs/installation/runpod.md#pods.");
     const bootstrap = podBootstrap(resolution.artifacts);
@@ -29844,6 +29856,8 @@ var PodInference = class {
         ...resolution.generators ? {
           [GENERATORS_VARIABLE]: resolution.generators.variable,
           [GENERATORS_SWAP_VARIABLE]: swaps ? "1" : "0",
+          // What the gateway keeps free of its engine for the generators (step 26).
+          ...!swaps && peakBytes !== void 0 && !generatorsOnly ? { [GENERATORS_PEAK_VARIABLE]: String(peakBytes) } : {},
           ...vllm2 && this.#settings.vllmSwap ? { [VLLM_SWAP_VARIABLE]: this.#settings.vllmSwap } : {},
           // What the gateway checks the host's memory holds before vLLM sleeps (step 19).
           ...vllm2 ? { [VLLM_WEIGHTS_VARIABLE]: String(vllm2.weightsBytes) } : {}
@@ -29978,7 +29992,7 @@ var PodInference = class {
     log.info(
       fit.swaps ? `The pod's generators swap with its model, since ${fit.why}: it serves one task at a time.` : `The pod's generators run beside its model, since ${fit.why}.`
     );
-    return { swaps: fit.swaps };
+    return fit.peakBytes === void 0 ? { swaps: fit.swaps } : { swaps: fit.swaps, peakBytes: fit.peakBytes };
   }
   /**
    * Before creating a pod, at no cost: Codeman's estimate of the fit (the plan of 2026-11-23),
@@ -30037,7 +30051,7 @@ var PodInference = class {
    */
   async #cachedContext(log) {
     if (this.#settings.vllm?.["max-model-len"]) return void 0;
-    const path = LAYOUT.context(fitKey(this.#settings));
+    const path = LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes));
     try {
       const fields = (await this.#options.store.get(path))?.fields;
       const contextLength = fields?.contextLength;
@@ -30065,7 +30079,7 @@ var PodInference = class {
     const values = Object.fromEntries(
       Object.entries(this.#settings.vllm ?? {}).filter(([key]) => key !== "max-model-len")
     );
-    const path = LAYOUT.context(fitKey(this.#settings));
+    const path = LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes));
     try {
       const theirs2 = fit.modelContextLength ?? await this.#recordedModelContext(path).catch(() => void 0);
       await this.#options.store.write([
@@ -30119,7 +30133,7 @@ var PodInference = class {
    */
   async #cachedFit(log) {
     if (this.#settings.ollama?.OLLAMA_CONTEXT_LENGTH) return void 0;
-    const path = LAYOUT.context(fitKey(this.#settings));
+    const path = LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes));
     try {
       const fields = (await this.#options.store.get(path))?.fields;
       const { contextLength, digest } = fields ?? {};
@@ -30160,7 +30174,7 @@ var PodInference = class {
       await this.#options.store.write([
         {
           op: "set",
-          path: LAYOUT.context(fitKey(this.#settings)),
+          path: LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes)),
           fields: {
             image: image2,
             model,

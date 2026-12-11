@@ -12,11 +12,13 @@ import {
   bareEnvironment,
   DiskFull,
   familyCommand,
+  generatorsPeakBytes,
   generatorsVariable,
   generatorVariant,
   gpuMemoryUsed,
   prepareGenerators,
   servicesSwap,
+  startBeside,
   TamperedFile,
   vllmSleeps,
 } from "./generators.ts";
@@ -290,6 +292,66 @@ test("CODEMAN_GENERATORS names the manifest by URL and SHA-256, and the models",
   assert.throws(() => generatorsVariable({ [GENERATORS_VARIABLE]: "{" }), /not JSON/);
   assert.equal(servicesSwap({}), true);
   assert.equal(servicesSwap({ CODEMAN_GENERATORS_SWAP: "0" }), false);
+  assert.equal(generatorsPeakBytes({ CODEMAN_GENERATORS_PEAK_BYTES: "8589934592" }), 2 ** 33);
+  for (const bad of [undefined, "", "0", "-1", "1e9", "1.5", "x"]) {
+    assert.equal(generatorsPeakBytes({ CODEMAN_GENERATORS_PEAK_BYTES: bad }), undefined, bad);
+  }
+});
+
+test("the primary starts beside the generators, or swaps instead when it cannot, saying why", async () => {
+  class Unfit extends Error {}
+  const run = async (
+    beside: Parameters<typeof startBeside<number, string>>[0]["beside"],
+    fail?: (reserve: number | undefined) => Error | undefined,
+  ) => {
+    const starts: (number | undefined)[] = [];
+    const logs: string[] = [];
+    const result = await startBeside<number, string>({
+      beside,
+      start: async (reserve) => {
+        starts.push(reserve);
+        const error = fail?.(reserve);
+        if (error) throw error;
+        return reserve === undefined ? "whole" : "beside";
+      },
+      fitFailure: (error) => error instanceof Unfit,
+      log: (line) => logs.push(line),
+    });
+    return { ...result, starts, logs };
+  };
+  // Services that swap, or a pod without generators: the primary as before.
+  assert.deepEqual(await run(undefined), {
+    served: "whole",
+    swaps: true,
+    starts: [undefined],
+    logs: [],
+  });
+  // Beside them, with what it keeps for them.
+  assert.deepEqual(await run({ reserve: 7 }), {
+    served: "beside",
+    swaps: false,
+    starts: [7],
+    logs: [],
+  });
+  // It cannot: the pod swaps, and says why.
+  const refused = await run({ refused: "the GPU's memory could not be read" });
+  assert.deepEqual([refused.served, refused.swaps, refused.starts], ["whole", true, [undefined]]);
+  assert.deepEqual(refused.logs, [
+    "Generators: the generators swap with the model instead of running beside it, since the GPU's memory could not be read.",
+  ]);
+  // Its start beside them fails for its fit: it starts again on the whole GPU, and swaps.
+  const unfit = await run({ reserve: 7 }, (reserve) =>
+    reserve === undefined ? undefined : new Unfit("its cache is below the floor."),
+  );
+  assert.deepEqual([unfit.served, unfit.swaps, unfit.starts], ["whole", true, [7, undefined]]);
+  assert.deepEqual(unfit.logs, [
+    "Generators: the generators swap with the model instead of running beside it, since the model does not fit beside them: its cache is below the floor.",
+  ]);
+  // Any other failure is the start's own.
+  await assert.rejects(
+    run({ reserve: 7 }, () => new Error("no vllm command")),
+    /no vllm command/,
+  );
 });
 
 test("vLLM sleeps unless the pod asks for restarts, and nvidia-smi's memory reads in MiB", () => {

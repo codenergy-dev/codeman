@@ -176,6 +176,22 @@ export function fitOptions(
 }
 
 /**
+ * The pod's Ollama variables beside generators (step 26 of the plan for generators): its
+ * `OLLAMA_GPU_OVERHEAD`, which Ollama keeps free of each GPU ("Reserve a portion of VRAM per GPU",
+ * docs/web/ollama/envconfig-config-go-at-v0-40-10.md), raised by the generators' peaks. Ollama
+ * takes only its model and its context's cache, but the gateway's fit searches the largest context
+ * the GPU holds, up to the model's own: without it, a large context would fill the GPU. The fit's
+ * estimate counts the overhead too (`fitOptions`).
+ */
+export function ollamaBeside(
+  variables: Readonly<Record<string, string>>,
+  peakBytes: number,
+): Record<string, string> {
+  const own = Number(variables.OLLAMA_GPU_OVERHEAD ?? "") || 0;
+  return { ...variables, OLLAMA_GPU_OVERHEAD: String(own + peakBytes) };
+}
+
+/**
  * The environment of `ollama serve`: the gateway's, then the variables of the pod's Ollama
  * settings, then those the gateway sets itself, which always win: Ollama on the pod's loopback,
  * the model kept loaded, the context length it was restarted with, and the gateway's roots for

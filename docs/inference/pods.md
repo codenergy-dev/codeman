@@ -35,7 +35,7 @@ A profile of a [group](../settings/profiles.md#groups) on a pod gets the group's
 
   | When | The services | Capacity |
   | --- | --- | --- |
-  | The model's K/V cache at its context, the floor by default, and every generator at its peak fit the GPU beside the model's weights, by [Codeman's estimate](../settings/pod-engines.md) | Coexist | As above |
+  | The model's K/V cache at its context, the floor by default, and every generator at its peak fit the GPU beside the model's weights, by [Codeman's estimate](../settings/pod-engines.md) | Coexist: the engine keeps the peaks free ([side by side](#side-by-side)) | As above |
   | Otherwise, or when Codeman cannot estimate the model, or a generator's peak is not measured yet | Swap: the model unloads while a generator runs | 1 task |
   | A generator's peak alone exceeds the GPU's memory | No pod: `open-key` refuses the run | — |
 
@@ -274,6 +274,7 @@ Its command, in place of the image's, is the [bootstrap](../glossary.md#bootstra
 | `CODEMAN_BOOTSTRAP_GATEWAY_URL`, `CODEMAN_BOOTSTRAP_GATEWAY_SHA256` | `dist/gateway.js` on `raw.githubusercontent.com`, at the commit of the `open-key` that creates the pod, and the SHA-256 it must have |
 | `CODEMAN_GENERATORS` | A [group's pod](#a-groups-pod) only: the generators manifest's URL at the same commit, its SHA-256, and the models the pod serves, as JSON |
 | `CODEMAN_GENERATORS_SWAP` | A group's pod only: `1` when its services swap, `0` when they coexist |
+| `CODEMAN_GENERATORS_PEAK_BYTES` | A group's pod whose services coexist only: the sum of its generators' peaks, which its engine keeps free ([side by side](#side-by-side)) |
 | `CODEMAN_VLLM_WEIGHTS_BYTES` | A vLLM group's pod only: its weights' bytes, as `open-key` summed them on Hugging Face ([vLLM's sleep](#vllms-sleep)) |
 | `CODEMAN_VLLM_SWAP` | `restart`, from the [`generate` check](../development/e2e/suite.md#the-generate-check) only: vLLM stops for each swap rather than sleep |
 
@@ -372,7 +373,7 @@ The gateway's supervisor ([`supervisor.ts`](../../src/gateway/supervisor.ts)) ru
 
 #### Swapping
 
-When the services swap (`CODEMAN_GENERATORS_SWAP` is `1`, or unset), the supervisor gives the GPU to the primary or to the generators, never both:
+When the services swap (`CODEMAN_GENERATORS_SWAP` is `1`, or unset, or the engine could not start [beside the generators](#side-by-side)), the supervisor gives the GPU to the primary or to the generators, never both:
 
 ```mermaid
 sequenceDiagram
@@ -397,9 +398,25 @@ sequenceDiagram
 
 The supervisor measures each job and the last swap, for the live checks, in `/admin/status` (`generators.measured`): the primary's unload and load, the family's server's start, the model's load as the generator server reports it (`load_seconds`), the job's run, and the GPU's memory in use, read with `nvidia-smi` before the job, at each poll for its peak, and after each swap. With vLLM, the swap's `way` is `sleep` or `restart`, and `reason` says why a restart replaced a sleep.
 
-When the services coexist (`0`), jobs run beside the primary, each family's queue at once, and the servers stay up.
+When the services coexist (`0`), jobs run beside the primary, each family's queue at once, and the servers stay up ([side by side](#side-by-side)).
 
 **Cost:** each job is a request of its run ([splitting](#splitting)). It is processed from when it takes its place, its swap included, to its end; its time in the queue costs nothing. Loading the primary again after the jobs is idle time.
+
+#### Side by side
+
+When `open-key` finds that the services coexist, the engine must leave the generators' peaks free: both engines would otherwise size their cache to the GPU (decision 21 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), step 26). `open-key` gives the pod the peaks' sum in `CODEMAN_GENERATORS_PEAK_BYTES`, and the pod's hash and its key in the [cache of fits](../glossary.md#cache-of-fits) name it, so it never mixes with a pod of the same settings that swaps. A pod that swaps keeps its hash.
+
+| Engine | Beside the generators | Why |
+| --- | --- | --- |
+| vLLM | Starts with `--kv-cache-memory-bytes`: the GPU's total memory, from `nvidia-smi`, × `gpu-memory-utilization`, less its weights (`CODEMAN_VLLM_WEIGHTS_BYTES`) and the peaks | By default its K/V cache takes the whole budget, the GPU × 0.92 less what it measured. With `kv_cache_memory_bytes`, the cache gets that size and `gpu_memory_utilization` is ignored ([cache config](../web/vllm/vllm-config-cache-py-at-v0-32-0.md), [gpu_worker.py](../web/vllm/vllm-v1-worker-gpu-worker-py-at-v0-32-0.md)) |
+| Ollama | Starts with `OLLAMA_GPU_OVERHEAD` raised by the peaks, which its fit's estimate counts too | Ollama takes only its model and its context's cache, but the [computed context](../settings/ollama.md#the-computed-context) is the largest the GPU holds. The overhead is memory Ollama keeps free of each GPU ([envconfig](../web/ollama/envconfig-config-go-at-v0-40-10.md)) |
+
+`open-key` decides with the same arithmetic, from the catalog's memory, so it never asks a pod to coexist where its estimate shows the floor short. The gateway decides again with what it reads, and swaps instead, saying why in the pod's log:
+
+- **Before the engine starts:** the GPU's memory, vLLM's weights or the peaks are unknown, or nothing is left for vLLM's cache.
+- **After its fit:** the engine's fit fails beside the generators, such as a cache that holds the requests only below the [floor](../settings/pod-engines.md#context-and-the-gpu). The engine then starts again on its whole budget, as on a pod that swaps, vLLM with sleep mode.
+
+The supervisor then swaps, and `/admin/status` says so (`generators.swaps`). Such a pod keeps the capacity `open-key` gave it: its tasks' completions wait while a generator has the GPU.
 
 #### vLLM's sleep
 

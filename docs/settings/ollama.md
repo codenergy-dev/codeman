@@ -122,6 +122,7 @@ estimate   = the largest candidate ≤ free ÷ (per token × parallel requests);
 ```
 
 - **GPU memory** is the GPU type's memory as Runpod's API gives it, or as a Salad class's name says it, such as `(24 GB)`, read as GiB.
+- **gpu-overhead** is the setting's; on a [group's pod](../inference/pods.md#side-by-side) whose services coexist, the gateway adds its generators' peaks, for the search too.
 - **Model size on disk** comes from `/api/tags`.
 - **Attention layers, K/V heads, key and value lengths** come from `/api/show`.
 - **Bytes per element** depend on `kv-cache-type`: 2 for `f16`, 34/32 for `q8_0`, 18/32 for `q4_0`.

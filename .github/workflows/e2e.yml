@@ -29,7 +29,7 @@ on:
         type: string
         required: false
       gpu:
-        description: The pod check's GPU type on Runpod; auto takes the cheapest with room for each check, under its cost cap. On Salad, always auto. The 32 GB ones are for the generate check only.
+        description: The pod check's GPU type on Runpod; auto takes the cheapest with room for each check, under its cost cap. On Salad, always auto. The 32 and 96 GB ones are for the generate check only; auto never takes a 96 GB one.
         type: choice
         options:
           - auto
@@ -43,6 +43,8 @@ on:
           - NVIDIA GeForce RTX 4090
           - NVIDIA GeForce RTX 5090
           - NVIDIA RTX 5000 Ada Generation
+          - NVIDIA RTX PRO 6000 Blackwell Server Edition
+          - NVIDIA RTX PRO 6000 Blackwell Workstation Edition
         default: auto
       pod-checks:
         description: The pod check's checks, separated by commas, from ollama, vllm, blocked, unfit and generate, or probe on Salad (no pod starts).

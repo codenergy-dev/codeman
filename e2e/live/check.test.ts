@@ -32,10 +32,16 @@ const KEY = "rpa_TESTKEY0123456789abcdefghijklmnop";
 async function run(
   argv: string[],
   fake: FakeOptions = {},
-  more: Partial<CheckOptions> & { actions?: boolean; env?: Record<string, string> } = {},
+  more: Partial<CheckOptions> & {
+    actions?: boolean;
+    env?: Record<string, string>;
+    /** Sees each request the check sends, before the fake answers it. */
+    observe?: (url: URL, method: string) => void;
+  } = {},
 ) {
   const lines: string[] = [];
   const runpod = new FakeRunpod(lines, fake);
+  const { observe, ...rest } = more;
   const code = await podCheck({
     argv,
     env: {
@@ -48,9 +54,17 @@ async function run(
     git: () => {
       throw new Error("No git in tests.");
     },
-    fetch: runpod.fetch,
+    fetch: observe
+      ? (input, init) => {
+          observe(
+            new URL(input instanceof Request ? input.url : String(input)),
+            (init?.method ?? "GET").toUpperCase(),
+          );
+          return runpod.fetch(input, init);
+        }
+      : runpod.fetch,
     wait: async () => {},
-    ...more,
+    ...rest,
   });
   return { code, lines, runpod };
 }
@@ -230,7 +244,7 @@ describe("the pod check", () => {
     const { code, lines, runpod } = await run(["--checks=ollama"], {
       catalog: {
         "NVIDIA RTX A4000": { secure: { price: 0.2, availability: "NONE" }, community: null },
-        "NVIDIA RTX A4500": { secure: { price: 1.5, availability: "HIGH" }, community: null },
+        "NVIDIA RTX A4500": { secure: { price: 2.5, availability: "HIGH" }, community: null },
         "NVIDIA L4": {
           secure: { price: 0.4, availability: "HIGH" },
           community: { price: 0.3, availability: "HIGH" },
@@ -312,8 +326,8 @@ describe("the pod check", () => {
   });
 
   test("keeps the whole run under its cost cap, counting a pod that still runs", async () => {
-    // At 0.6 USD an hour, one pod for the run's hour fits; two at once do not.
-    const { code, lines, runpod } = await run([], { hourly: 0.6, terminateFails: true });
+    // At 1.2 USD an hour, one pod for the run's hour fits; two at once do not.
+    const { code, lines, runpod } = await run([], { hourly: 1.2, terminateFails: true });
     assert.equal(code, 1);
     assert.match(line(lines, "ollama.start"), /result=pass/);
     assert.match(
@@ -473,12 +487,12 @@ describe("the pod check", () => {
   });
 
   test("refuses GPU types above the cost cap before any pod", async () => {
-    const { code, lines, runpod } = await run(["--checks=ollama"], { hourly: 1.5 });
+    const { code, lines, runpod } = await run(["--checks=ollama"], { hourly: 2.5 });
     assert.equal(code, 1);
     assert.equal(runpod.pods.size, 0);
     assert.match(
       line(lines, "ollama.gpu"),
-      /result=fail candidates=16 eligible=0 no_room=0 missing=0 over_cap=16 reason="No GPU type with room fits the run's cost cap of 1 USD: lower the max minutes."/,
+      /result=fail candidates=16 eligible=0 no_room=0 missing=0 over_cap=16 reason="No GPU type with room fits the run's cost cap of 2 USD: lower the max minutes."/,
     );
   });
 
@@ -640,7 +654,7 @@ describe("the generate check", () => {
       assert.match(
         line(lines, `generate.${kind}`),
         new RegExp(
-          `result=pass kind=${kind} model=\\S+ format=${format} bytes=\\d+ generate_s=[\\d.]+ unload_s=4.2 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=900 gpu_peak_mib=14336 vllm_swap_way=sleep gpu_after_unload_mib=900 vllm_load_s=48.7 gpu_after_load_mib=21504 chat_http_status=200`,
+          `result=pass kind=${kind} model=\\S+ format=${format} bytes=\\d+ generate_s=[\\d.]+ swaps=true unload_s=4.2 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=900 gpu_peak_mib=14336 gpu_memory_mib=24576 vllm_swap_way=sleep gpu_after_unload_mib=900 engine_load_s=48.7 gpu_after_load_mib=21504 chat_http_status=200`,
         ),
       );
     }
@@ -817,6 +831,104 @@ describe("the generate check", () => {
     assert.equal(code, 0, lines.join("\n"));
     assert.equal([...runpod.pods.values()][0]?.gpu, "NVIDIA RTX A5000");
     assert.ok(!line(lines, "generate.gpu").includes("preferred_memory_gb"));
+  });
+
+  test("side by side: on a pod whose services coexist, a chat runs during each job", async () => {
+    const GIB = 2 ** 30;
+    // Test-only peaks: the table stays empty until the maintainer's measures (step 25).
+    const generatorPeaks = {
+      "black-forest-labs/FLUX.2-klein-4B": 8 * GIB,
+      "stabilityai/TripoSR": 6 * GIB,
+    };
+    const order: string[] = [];
+    const { code, lines, runpod } = await run(
+      [
+        "--checks=generate",
+        "--generate-kinds=image,3d",
+        "--gpu=NVIDIA RTX PRO 6000 Blackwell Server Edition",
+      ],
+      { hourly: 1.89, generators: { gpuTotalMib: 97_887 } },
+      {
+        generatorFiles: files,
+        generatorPeaks,
+        observe: (url, method) => {
+          if (/\/(generators\/jobs|chat\/completions)/.test(url.pathname)) {
+            order.push(`${method} ${url.pathname.replace(/[0-9a-f]{32}/, "<id>")}`);
+          }
+        },
+      },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assertAllTerminated(runpod);
+    assertNothingLeaks(lines, runpod);
+    const [pod] = runpod.pods.values();
+    // `open-key` found that they coexist, and gives the gateway the peaks' total.
+    assert.equal(pod?.env.CODEMAN_GENERATORS_SWAP, "0");
+    assert.equal(pod?.env.CODEMAN_GENERATORS_PEAK_BYTES, String(14 * GIB));
+    for (const kind of ["image", "3d"]) {
+      const made = line(lines, `generate.${kind}`);
+      assert.match(
+        made,
+        /result=pass .* swaps=false chat_during_job_s=[\d.]+ chat_during_job_http_status=200 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=21504 gpu_peak_mib=35840 gpu_memory_mib=97887$/,
+      );
+      assert.ok(!made.includes("unload_s") && !made.includes("chat_http_status"), made);
+    }
+    // Each chat went once the job was queued, before its output: none after it.
+    assert.deepEqual(order, [
+      "POST /generators/jobs",
+      "POST /v1/chat/completions",
+      "GET /generators/jobs/<id>",
+      "GET /generators/jobs/<id>/output",
+      "DELETE /generators/jobs/<id>",
+      "POST /generators/jobs",
+      "POST /v1/chat/completions",
+      "GET /generators/jobs/<id>",
+      "GET /generators/jobs/<id>/output",
+      "DELETE /generators/jobs/<id>",
+    ]);
+  });
+
+  test("side by side: a chat or a job that fails during the job fails its line", async () => {
+    const generatorPeaks = { "black-forest-labs/FLUX.2-klein-4B": 2 ** 33 };
+    const options = {
+      generatorFiles: files,
+      generatorPeaks,
+    };
+    const chat = await run(
+      ["--checks=generate", "--generate-engine=ollama"],
+      { chatStatus: 500 },
+      options,
+    );
+    assert.equal(chat.code, 1);
+    assertAllTerminated(chat.runpod);
+    assertNothingLeaks(chat.lines, chat.runpod);
+    assert.equal([...chat.runpod.pods.values()][0]?.env.CODEMAN_GENERATORS_SWAP, "0");
+    assert.match(
+      line(chat.lines, "generate.image"),
+      /result=fail kind=image .* swaps=false chat_during_job_s=[\d.]+ chat_during_job_http_status=500 .* gpu_memory_mib=24576 reason="The engine did not answer a chat during the job."$/,
+    );
+    const job = await run(["--checks=generate"], { generators: { failJobs: true } }, options);
+    assert.equal(job.code, 1);
+    assert.match(
+      line(job.lines, "generate.image"),
+      /result=fail kind=image .* error=GenerationError .* swaps=false chat_during_job_s=[\d.]+ chat_during_job_http_status=200$/,
+    );
+  });
+
+  test("an explicit 96 GB GPU reads the catalog alone, within the cap of 2 USD", async () => {
+    const gpu = "NVIDIA RTX PRO 6000 Blackwell Server Edition";
+    const { code, lines, runpod } = await run(
+      ["--checks=generate", `--gpu=${gpu}`, "--community=false"],
+      { hourly: 1.89 },
+      { generatorFiles: files },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    // The check's read, then Codeman's own, of its price and its hosts' CUDA.
+    assert.ok(runpod.catalogReads.every((read) => read === `${gpu} secure`));
+    assert.equal([...runpod.pods.values()][0]?.gpu, gpu);
+    assert.match(line(lines, "generate.gpu"), / memory_gb=96 .*candidates=1 eligible=1 /);
+    // `auto` never takes it.
+    assert.ok(!CANDIDATES.generate.includes(gpu));
   });
 
   test("a host whose CUDA is too old ends the check as infrastructure, naming both versions", async () => {
@@ -1425,8 +1537,14 @@ describe("parseInputs", () => {
     );
     const salad = parseInputs(["--provider=salad", "--checks=generate"], {});
     assert.ok("inputs" in salad, JSON.stringify(salad));
-    // An explicit GPU type: the 32 GB ones on Runpod, never on Salad.
+    // An explicit GPU type: the 32 and 96 GB ones on Runpod, never on Salad.
     assert.ok("inputs" in parseInputs(["--gpu=NVIDIA GeForce RTX 5090"], {}));
+    for (const gpu of [
+      "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+      "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+    ]) {
+      assert.ok("inputs" in parseInputs([`--gpu=${gpu}`], {}), gpu);
+    }
     assert.ok("problem" in parseInputs(["--provider=salad", "--gpu=NVIDIA GeForce RTX 5090"], {}));
   });
 

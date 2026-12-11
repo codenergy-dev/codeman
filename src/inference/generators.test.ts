@@ -23,13 +23,22 @@ test("a generator whose peak is not measured swaps", () => {
 test("services coexist when the primary at its floor and every peak fit; else they swap", () => {
   const peaks = { [image.model]: 13 * GIB, [speech.model]: 5 * GIB };
   const primary = { needed: 4 * GIB, room: 22 * GIB };
-  assert.equal(swaps(servicesFit({ generators: [image, speech], peaks, primary })), false);
+  const beside = servicesFit({ generators: [image, speech], peaks, primary });
+  assert.equal(swaps(beside), false);
+  // The peaks' total, which the pod's gateway keeps free of its engine.
+  assert.equal("peakBytes" in beside ? beside.peakBytes : undefined, 18 * GIB);
   assert.equal(
     swaps(
       servicesFit({ generators: [image, speech], peaks, primary: { ...primary, room: 21 * GIB } }),
     ),
     true,
   );
+  const short = servicesFit({
+    generators: [image, speech],
+    peaks,
+    primary: { ...primary, room: 21 * GIB },
+  });
+  assert.ok("swaps" in short && short.peakBytes === undefined);
   // Without an estimate of the primary, they swap.
   assert.equal(swaps(servicesFit({ generators: [image], peaks })), true);
 });

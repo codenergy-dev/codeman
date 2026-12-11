@@ -21,6 +21,7 @@ import type { InferenceEngine } from "./engine.ts";
 import {
   FAMILY_DISK_GB,
   GENERATORS_MIN_CUDA,
+  GENERATORS_PEAK_VARIABLE,
   GENERATORS_SWAP_VARIABLE,
   GENERATORS_VARIABLE,
   VLLM_SWAP_VARIABLE,
@@ -303,13 +304,26 @@ export function podOllama(
 }
 
 /**
+ * How a group's pod's services share its GPU, as `open-key` decided before any pod (decision 6 of
+ * the plan for generators): whether they swap, and, when they coexist beside an engine, the sum of
+ * the generators' peaks its gateway keeps free (step 26).
+ */
+interface Services {
+  swaps: boolean;
+  peakBytes?: number;
+}
+
+/**
  * The key of a pod's settings in the cache of fits (choice 9 of the plan for fitting Ollama to
  * the GPU): the image, the model, the GPU type, and every Ollama variable but the context
- * length, which the cache stands in for.
+ * length, which the cache stands in for. A group's pod whose services coexist adds the memory it
+ * keeps for its generators (`coexistPeakBytes`), which shrinks its context; the others keep
+ * their key.
  */
 export function fitKey(
   settings: Pick<PodSettings, "image" | "model" | "gpuType" | "ollama"> &
     Partial<Pick<PodSettings, "engine" | "vllm">>,
+  coexistPeakBytes?: number,
 ): string {
   // A vLLM pod's: its engine and every vLLM setting but the context (decision 9 of the plan for
   // vLLM on pods).
@@ -322,10 +336,10 @@ export function fitKey(
       : ollamaVariables(settings).filter(
           (variable) => !variable.startsWith("OLLAMA_CONTEXT_LENGTH="),
         );
-  return sha256([settings.image, settings.model, settings.gpuType, ...variables].join("\n")).slice(
-    0,
-    32,
-  );
+  const peak = coexistPeakBytes === undefined ? [] : [`generators-peak ${coexistPeakBytes}`];
+  return sha256(
+    [settings.image, settings.model, settings.gpuType, ...variables, ...peak].join("\n"),
+  ).slice(0, 32);
 }
 
 /** The step of a context that a margin reduces: vLLM's and Ollama's contexts take any. */
@@ -374,7 +388,9 @@ function quotedVariables(settings: Pick<PodSettings, "ollama">): string {
  * hash. A pod its bootstrap starts has the gateway's SHA-256, and a hash of the bootstrap's
  * command and the Node.js it downloads, so pods whose gateways or bootstraps differ never mix (the
  * plan to start pods from official engine images): before it, the image's digest named the
- * gateway.
+ * gateway. A group's pod whose services coexist has the memory it keeps for its generators
+ * (`coexistPeakBytes`, step 26 of the plan for generators), so that it never mixes with one that
+ * swaps, nor with one that keeps another amount; a pod that swaps keeps its hash.
  */
 export function podSettingsKey(
   settings: Pick<PodSettings, "model" | "gpuType" | "image" | "reuse" | "ollama"> &
@@ -393,6 +409,7 @@ export function podSettingsKey(
       >
     >,
   holder: string,
+  coexistPeakBytes?: number,
 ): string {
   const { model, gpuType, image, reuse, priority, fitMargin, bootstrap } = settings;
   const generators = manifestOf(settings);
@@ -424,6 +441,7 @@ export function podSettingsKey(
     ...(bootstrap?.generators ? [`generators-manifest ${bootstrap.generators.sha256}`] : []),
     ...(settings.vllmSwap ? [`vllm-swap ${settings.vllmSwap}`] : []),
     ...(settings.generatorsOnly ? ["generators-only"] : []),
+    ...(coexistPeakBytes !== undefined ? [`generators-peak ${coexistPeakBytes}`] : []),
   ];
   return sha256(parts.join("\n")).slice(0, 16);
 }
@@ -619,6 +637,11 @@ export class PodInference implements InferenceProvider {
   readonly #account: string;
   /** What this provider did with pods since `open` or `close` last reported it. */
   #events: PodEvent[] = [];
+  /**
+   * The memory a group's pod keeps for its generators when its services coexist, as `open` last
+   * found it; undefined when they swap. Part of the pod's hash and of its key in the cache of fits.
+   */
+  #coexistPeakBytes: number | undefined;
 
   constructor(settings: PodSettings, options: SelfHostedOptions) {
     if (!options.gpu.pods) throw new Error(`${options.gpu.name} has no pods.`);
@@ -700,13 +723,15 @@ export class PodInference implements InferenceProvider {
         manifestOf(this.#settings),
       );
       const services = await this.#services(log);
+      this.#coexistPeakBytes = services.swaps ? undefined : services.peakBytes;
       const settings = podSettingsKey(
         { ...this.#settings, bootstrap: resolution.artifacts },
         holder,
+        this.#coexistPeakBytes,
       );
       // A team's agent, and a run with other pods, keep the task's other keep leases.
       await this.#sweep(holder, settings, log, run.agent !== undefined || run.siblings === true);
-      handle = await this.#claim(run, holder, settings, token, resolution, services.swaps, log);
+      handle = await this.#claim(run, holder, settings, token, resolution, services, log);
     } catch (error) {
       if (error instanceof ConcurrencyReached) throw error;
       if (error instanceof PodUnavailable) throw new ProfileUnavailable(error, this.#takeEvents());
@@ -1055,9 +1080,10 @@ export class PodInference implements InferenceProvider {
     settings: string,
     token: string,
     resolution: Resolution,
-    swaps: boolean,
+    services: Services,
     log: Log,
   ): Promise<PodHandle> {
+    const { swaps } = services;
     const { model, gpuType, image, reuse } = this.#settings;
     const generators = manifestOf(this.#settings);
     // A pod whose services swap serves one task at a time (decision 6 of the plan for generators);
@@ -1115,7 +1141,7 @@ export class PodInference implements InferenceProvider {
         continue;
       }
       if (claim.kind === "create") {
-        const handle = await this.#create(claim.pod, run, holder, token, resolution, swaps, log);
+        const handle = await this.#create(claim.pod, run, holder, token, resolution, services, log);
         if (handle) return handle;
         continue;
       }
@@ -1163,12 +1189,12 @@ export class PodInference implements InferenceProvider {
     holder: string,
     token: string,
     resolution: Resolution,
-    swaps: boolean,
+    services: Services,
     log: Log,
   ): Promise<PodHandle | undefined> {
     let launched: { pod: Pod; listed: number };
     try {
-      launched = await this.#launch(record, resolution, swaps, log);
+      launched = await this.#launch(record, resolution, services, log);
     } catch (error) {
       await this.#registry.end(
         record.nonce,
@@ -1390,9 +1416,10 @@ export class PodInference implements InferenceProvider {
   async #launch(
     record: RegisteredPod,
     resolution: Resolution,
-    swaps: boolean,
+    services: Services,
     log: Log,
   ): Promise<{ pod: Pod; listed: number }> {
+    const { swaps, peakBytes } = services;
     const { model, gpuType, image, engine, priority, generatorsOnly } = this.#settings;
     if (!image) throw new Error("No pod image is pinned; see docs/installation/runpod.md#pods.");
     const bootstrap = podBootstrap(resolution.artifacts);
@@ -1444,6 +1471,10 @@ export class PodInference implements InferenceProvider {
           ? {
               [GENERATORS_VARIABLE]: resolution.generators.variable,
               [GENERATORS_SWAP_VARIABLE]: swaps ? "1" : "0",
+              // What the gateway keeps free of its engine for the generators (step 26).
+              ...(!swaps && peakBytes !== undefined && !generatorsOnly
+                ? { [GENERATORS_PEAK_VARIABLE]: String(peakBytes) }
+                : {}),
               ...(vllm && this.#settings.vllmSwap
                 ? { [VLLM_SWAP_VARIABLE]: this.#settings.vllmSwap }
                 : {}),
@@ -1568,7 +1599,7 @@ export class PodInference implements InferenceProvider {
    * any pod: from each generator's peak, the GPU's memory and Codeman's estimate of the primary's
    * fit. Throws `FitRefused` when a generator does not fit the GPU even alone.
    */
-  async #services(log: Log): Promise<{ swaps: boolean }> {
+  async #services(log: Log): Promise<Services> {
     const generators = manifestOf(this.#settings);
     if (generators.length === 0) return { swaps: false };
     const peaks = this.#options.generatorPeaks ?? GENERATOR_PEAKS;
@@ -1614,7 +1645,9 @@ export class PodInference implements InferenceProvider {
         ? `The pod's generators swap with its model, since ${fit.why}: it serves one task at a time.`
         : `The pod's generators run beside its model, since ${fit.why}.`,
     );
-    return { swaps: fit.swaps };
+    return fit.peakBytes === undefined
+      ? { swaps: fit.swaps }
+      : { swaps: fit.swaps, peakBytes: fit.peakBytes };
   }
 
   /**
@@ -1679,7 +1712,7 @@ export class PodInference implements InferenceProvider {
    */
   async #cachedContext(log: Log): Promise<{ contextLength: number } | undefined> {
     if (this.#settings.vllm?.["max-model-len"]) return undefined;
-    const path = LAYOUT.context(fitKey(this.#settings));
+    const path = LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes));
     try {
       const fields = (await this.#options.store.get(path))?.fields;
       const contextLength = fields?.contextLength;
@@ -1713,7 +1746,7 @@ export class PodInference implements InferenceProvider {
     const values = Object.fromEntries(
       Object.entries(this.#settings.vllm ?? {}).filter(([key]) => key !== "max-model-len"),
     );
-    const path = LAYOUT.context(fitKey(this.#settings));
+    const path = LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes));
     try {
       // A search that started from the cache has no auto-fit to tell the model's own context:
       // the record before it does, for the same model.
@@ -1778,7 +1811,7 @@ export class PodInference implements InferenceProvider {
    */
   async #cachedFit(log: Log): Promise<{ contextLength: number; digest: string } | undefined> {
     if (this.#settings.ollama?.OLLAMA_CONTEXT_LENGTH) return undefined;
-    const path = LAYOUT.context(fitKey(this.#settings));
+    const path = LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes));
     try {
       const fields = (await this.#options.store.get(path))?.fields;
       const { contextLength, digest } = fields ?? {};
@@ -1825,7 +1858,7 @@ export class PodInference implements InferenceProvider {
       await this.#options.store.write([
         {
           op: "set",
-          path: LAYOUT.context(fitKey(this.#settings)),
+          path: LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes)),
           fields: {
             image,
             model,

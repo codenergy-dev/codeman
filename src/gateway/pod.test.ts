@@ -12,6 +12,7 @@ import {
   type GeneratorsOnlyGateway,
   NO_PRIMARY,
   type OllamaServer,
+  ollamaBeside,
   ollamaPrimary,
   ollamaServeEnvironment,
   type PodPolicy,
@@ -402,6 +403,14 @@ test("reads a cached fit and the GPU's memory from the pod's environment, ignori
     },
   );
   assert.equal(fitOptions({}, settings).parallel, 1, "Ollama's default");
+  // Beside generators, Ollama keeps their peaks free, and its fit counts them.
+  const beside = ollamaBeside({ OLLAMA_NUM_PARALLEL: "4", OLLAMA_GPU_OVERHEAD: "1000" }, 2 ** 33);
+  assert.deepEqual(beside, {
+    OLLAMA_NUM_PARALLEL: "4",
+    OLLAMA_GPU_OVERHEAD: String(2 ** 33 + 1000),
+  });
+  assert.equal(fitOptions(beside, settings).gpuOverhead, 2 ** 33 + 1000);
+  assert.equal(ollamaBeside({}, 2 ** 33).OLLAMA_GPU_OVERHEAD, String(2 ** 33));
   assert.equal(fitOptions({ OLLAMA_CONTEXT_LENGTH: "65536" }, settings).configured, 65536);
 });
 

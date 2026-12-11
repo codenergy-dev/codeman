@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
+import { startBeside } from "./generators.ts";
 import { HostCudaTooOld, type MemoryRoom } from "./host.ts";
 import { podSettings } from "./pod.ts";
 import type { RootsEnvironment } from "./roots.ts";
@@ -18,6 +19,7 @@ import {
   VllmFitFailure,
   type VllmServer,
   vllmError,
+  vllmKvCacheBytes,
   vllmPrimary,
   vllmServeArguments,
   vllmServeEnvironment,
@@ -179,6 +181,70 @@ test("vLLM's sleep mode, for a group's pod's swaps, enables its endpoints on the
   assert.equal(vllmServeArguments(MODEL, {}, 4096).includes("--enable-sleep-mode"), false);
   assert.equal(vllmServeEnvironment({}, ROOTS, true).VLLM_SERVER_DEV_MODE, "1");
   assert.equal(vllmServeEnvironment({}, ROOTS).VLLM_SERVER_DEV_MODE, undefined);
+});
+
+test("beside generators, vLLM's K/V cache is its budget less its weights and their peaks", () => {
+  const GIB = 2 ** 30;
+  // An RTX PRO 6000 as nvidia-smi reads it, 20 GiB of weights, and 30 GiB of peaks.
+  const gpuTotalBytes = 97_887 * 2 ** 20;
+  const facts = { gpuTotalBytes, utilization: 0.92, weightsBytes: 20 * GIB, peakBytes: 30 * GIB };
+  assert.deepEqual(vllmKvCacheBytes(facts), {
+    reserve: Math.ceil(gpuTotalBytes * 0.92) - 50 * GIB,
+  });
+  assert.deepEqual(vllmKvCacheBytes({ ...facts, utilization: 0.8 }), {
+    reserve: Math.ceil(gpuTotalBytes * 0.8) - 50 * GIB,
+  });
+  assert.deepEqual(vllmServeArguments(MODEL, {}, "auto", false, 123_456).slice(-2), [
+    "--kv-cache-memory-bytes",
+    "123456",
+  ]);
+  assert.equal(vllmServeArguments(MODEL, {}, "auto").includes("--kv-cache-memory-bytes"), false);
+  // When it cannot tell, or nothing is left, it says why: the pod then swaps.
+  assert.deepEqual(vllmKvCacheBytes({ ...facts, gpuTotalBytes: undefined }), {
+    refused: "the GPU's memory could not be read",
+  });
+  assert.deepEqual(vllmKvCacheBytes({ ...facts, weightsBytes: undefined }), {
+    refused: "the size of vLLM's weights is unknown",
+  });
+  const none = vllmKvCacheBytes({ ...facts, peakBytes: 80 * GIB });
+  assert.ok(
+    "refused" in none &&
+      none.refused.startsWith("vLLM's budget of 87.9 GiB (the GPU's 95.6 GiB × 0.92) less"),
+    JSON.stringify(none),
+  );
+});
+
+test("beside generators, a K/V cache below the floor makes the pod swap, on vLLM's whole budget", async () => {
+  // 200,000 tokens beside the generators hold 4 requests of 50,000 tokens, below the floor.
+  const servers: ReturnType<typeof fakeVllm>[] = [];
+  const logs: string[] = [];
+  const { served, swaps } = await startBeside({
+    beside: { reserve: 1 },
+    start: (reserve) => {
+      const server = fakeVllm({ available: reserve === undefined ? 1_700_000 : 200_000 });
+      servers.push(server);
+      return prepareVllm(server, MODEL, () => {}, options);
+    },
+    fitFailure: (error) => error instanceof VllmFitFailure,
+    log: (line) => logs.push(line),
+  });
+  assert.equal(swaps, true);
+  assert.equal(servers.length, 2);
+  assert.equal(servers[0]?.probes, 0);
+  assert.equal(served.contextLength, 262_144);
+  assert.match(
+    logs[0] ?? "",
+    /^Generators: the generators swap with the model instead of running beside it, since the model does not fit beside them: `unsloth\/Qwen3.8-27B-NVFP4` does not fit the GPU with 4 parallel requests and a context of 64000 tokens/,
+  );
+  // A cache that holds them: the services coexist, with the context it holds.
+  const beside = await startBeside({
+    beside: { reserve: 1 },
+    start: () => prepareVllm(fakeVllm({ available: 400_000 }), MODEL, () => {}, options),
+    fitFailure: (error) => error instanceof VllmFitFailure,
+    log: () => {},
+  });
+  assert.equal(beside.swaps, false);
+  assert.ok(beside.served.contextLength >= 64_000 && beside.served.concurrency >= 4);
 });
 
 test("reads vLLM's served context, its cache's capacity, its auto-fit and its errors", () => {

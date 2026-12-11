@@ -8,18 +8,23 @@ import type { InferenceEngine } from "../inference/engine.ts";
 import { VLLM_WEIGHTS_VARIABLE } from "../inference/generator-manifest.ts";
 import { OLLAMA_URL, ollama } from "../inference/ollama.ts";
 import { VLLM_URL, vllm } from "../inference/vllm.ts";
+import { VLLM_GPU_MEMORY_UTILIZATION } from "./estimate.ts";
 import { startFamily } from "./family.ts";
 import { Gateway, gatewayBuild } from "./gateway.ts";
 import {
+  type Beside,
   familyCommand,
   type GeneratorsVariable,
+  generatorsPeakBytes,
   generatorsVariable,
   generatorVariant,
   gpuMemory,
+  gpuMemoryTotal,
   nvidiaSmiOutput,
   type PreparedGenerators,
   prepareGenerators,
   servicesSwap,
+  startBeside,
   vllmSleeps,
 } from "./generators.ts";
 import {
@@ -33,10 +38,12 @@ import {
   engineRefusal,
   expiry,
   FAILURE_GRACE_MS,
+  FitFailure,
   type FitReport,
   fitOptions,
   GATEWAY_PORT,
   NO_ENGINE,
+  ollamaBeside,
   ollamaPrimary,
   ollamaServeEnvironment,
   type PodSettings,
@@ -55,9 +62,11 @@ import { type Primary, Supervisor } from "./supervisor.ts";
 import {
   checkDriverCuda,
   prepareVllm,
+  VllmFitFailure,
   type VllmFitReport,
   type VllmServer,
   vllmError,
+  vllmKvCacheBytes,
   vllmPrimary,
   vllmServeArguments,
   vllmServeEnvironment,
@@ -134,6 +143,10 @@ async function main(): Promise<void> {
   if (generators) {
     // The third stage runs beside the primary's start, and never stops it (generators.ts).
     ({ supervisor, prepared } = startGenerators(generators, gateway, log));
+    const measuring = supervisor;
+    void gpuMemoryTotal().then((mib) => {
+      if (mib !== undefined) measuring.gpuTotalMib = mib;
+    });
   }
   setInterval(() => {
     // Spent or silent runs stop, alone or all together, and take no more of the pod's time. A
@@ -160,23 +173,27 @@ async function main(): Promise<void> {
     const replaced = replacedRoots(process.env, roots);
     if (replaced.length > 0) log(`The engine's roots replace the image's ${replaced.join(", ")}.`);
     log(`The engine trusts Node.js's ${rootCertificates.length} roots, in ${roots.SSL_CERT_FILE}.`);
-    const { fit, primary } =
+    // When `open-key` found that the services coexist, the engine keeps the generators' peaks
+    // free of its memory, or the pod swaps instead (step 26 of the plan for generators).
+    const peakBytes =
+      generators !== undefined && !servicesSwap(process.env)
+        ? (generatorsPeakBytes(process.env) ?? 0)
+        : undefined;
+    const running = (child: ChildProcess) => {
+      engineProcess = child;
+    };
+    const { fit, primary, swaps } =
       settings.engine === "vllm"
         ? await serveVllm(
             settings,
             gateway,
             log,
             roots,
-            (child) => {
-              engineProcess = child;
-            },
-            // Only a group's pod whose services swap starts vLLM with sleep mode, unless its
-            // `vllmSwap` asks for restarts (step 19 of the plan for generators).
-            generators !== undefined && servicesSwap(process.env) && vllmSleeps(process.env),
+            running,
+            generators !== undefined,
+            peakBytes,
           )
-        : await serveOllama(settings, gateway, log, roots, (child) => {
-            engineProcess = child;
-          });
+        : await serveOllama(settings, gateway, log, roots, running, peakBytes);
     gateway.fit = fit;
     gateway.contextLength = fit.contextLength;
     // Completions beyond the requests the engine serves at once wait in the gateway's queue, so
@@ -184,7 +201,10 @@ async function main(): Promise<void> {
     gateway.parallel = fit.parallel;
     gateway.ready = true;
     gateway.lastActivity = Date.now();
-    if (supervisor) supervisor.primary = primary;
+    if (supervisor) {
+      supervisor.swaps = swaps;
+      supervisor.primary = primary;
+    }
     log("Ready.");
   } catch (error) {
     // The key jobs read why from the gateway's status while they wait for the pod, then
@@ -264,45 +284,77 @@ function startGenerators(
   return { supervisor, prepared: done };
 }
 
-/** Starts Ollama with the pod's settings, and fits the model to the GPU. */
+/**
+ * Starts Ollama with the pod's settings, and fits the model to the GPU. Beside generators
+ * (`peakBytes`), its overhead keeps their peaks free, or the pod swaps instead.
+ */
 async function serveOllama(
   settings: PodSettings,
   gateway: Gateway,
   log: (message: string) => void,
   roots: RootsEnvironment,
   running: (child: ChildProcess) => void,
-): Promise<{ fit: FitReport; primary: Primary }> {
+  peakBytes: number | undefined,
+): Promise<{ fit: FitReport; primary: Primary; swaps: boolean }> {
   const variables = settings.ollama.ok ? settings.ollama.value : {};
   const names = Object.entries(variables).map(([name, value]) => `${name}=${value}`);
   if (names.length > 0) log(`Ollama settings: ${names.join(", ")}.`);
+  // The settings as requested, which `open-key` compares: not the overhead the gateway adds.
   gateway.ollama = variables;
-  let child = serveOllamaProcess(variables, undefined, roots);
-  running(child);
-  const fit = await prepareOllama(
-    {
-      url: OLLAMA_URL,
-      restart: async (contextLength) => {
-        await stop(child);
-        child = serveOllamaProcess(variables, contextLength, roots);
-        running(child);
-      },
+  let child: ChildProcess | undefined;
+  const beside: Beside<Record<string, string>> =
+    peakBytes === undefined
+      ? undefined
+      : peakBytes > 0
+        ? { reserve: ollamaBeside(variables, peakBytes) }
+        : { refused: "the pod got no generators' peaks" };
+  const { served, swaps } = await startBeside({
+    beside,
+    start: async (reserved) => {
+      const applied = reserved ?? variables;
+      if (reserved) {
+        log(
+          `Ollama keeps ${reserved.OLLAMA_GPU_OVERHEAD} bytes of the GPU free (OLLAMA_GPU_OVERHEAD), its settings' and the generators' peaks.`,
+        );
+      }
+      await stop(child);
+      child = serveOllamaProcess(applied, undefined, roots);
+      running(child);
+      return prepareOllama(
+        {
+          url: OLLAMA_URL,
+          restart: async (contextLength) => {
+            await stop(child);
+            child = serveOllamaProcess(applied, contextLength, roots);
+            running(child);
+          },
+        },
+        settings.model,
+        log,
+        fitOptions(applied, settings),
+      );
     },
-    settings.model,
+    fitFailure: (error) => error instanceof FitFailure,
     log,
-    fitOptions(variables, settings),
-  );
-  return { fit, primary: ollamaPrimary({ url: OLLAMA_URL }, settings.model, log) };
+  });
+  return { fit: served, primary: ollamaPrimary({ url: OLLAMA_URL }, settings.model, log), swaps };
 }
 
-/** Starts vLLM with the pod's settings, for the requests the pod serves at once. */
+/**
+ * Starts vLLM with the pod's settings, for the requests the pod serves at once. On a group's pod
+ * (`group`) beside generators (`peakBytes`), its K/V cache keeps their peaks free, or the pod swaps
+ * instead; a group's pod that swaps starts it with sleep mode, unless its `vllmSwap` asks for
+ * restarts (step 19 of the plan for generators).
+ */
 async function serveVllm(
   settings: PodSettings,
   gateway: Gateway,
   log: (message: string) => void,
   roots: RootsEnvironment,
   running: (child: ChildProcess) => void,
-  sleepMode: boolean,
-): Promise<{ fit: VllmFitReport; primary: Primary }> {
+  group: boolean,
+  peakBytes: number | undefined,
+): Promise<{ fit: VllmFitReport; primary: Primary; swaps: boolean }> {
   const values = settings.vllm.ok ? settings.vllm.value : {};
   const names = Object.entries(values).map(([key, value]) => `${key}=${value}`);
   log(`vLLM settings: ${names.join(", ")}.`);
@@ -314,7 +366,8 @@ async function serveVllm(
   let lines: string[] = [];
   let stopped: string | undefined;
   const configured = Number(values["max-model-len"] ?? "") || undefined;
-  const server: VllmServer = {
+  /** vLLM, with sleep mode or a K/V cache of `kvCacheBytes`. */
+  const vllmServer = (sleepMode: boolean, kvCacheBytes: number | undefined): VllmServer => ({
     url: VLLM_URL,
     start: async (maxModelLen) => {
       await stop(child);
@@ -322,7 +375,7 @@ async function serveVllm(
       stopped = undefined;
       const started = spawn(
         "vllm",
-        vllmServeArguments(settings.model, values, maxModelLen, sleepMode),
+        vllmServeArguments(settings.model, values, maxModelLen, sleepMode, kvCacheBytes),
         {
           env: vllmServeEnvironment(process.env, roots, sleepMode),
           stdio: ["ignore", "pipe", "pipe"],
@@ -358,20 +411,51 @@ async function serveVllm(
     },
     stopped: () => stopped,
     output: () => lines,
-  };
-  const fit = await prepareVllm(server, settings.model, log, {
-    configured,
-    maxNumSeqs: Number(values["max-num-seqs"] ?? "") || 1,
-    hint: configured ? undefined : settings.contextHint,
-    toolCallParser,
+  });
+  const weights = Number(process.env[VLLM_WEIGHTS_VARIABLE] ?? "");
+  const weightsBytes = Number.isSafeInteger(weights) && weights > 0 ? weights : undefined;
+  const beside: Beside<number> =
+    peakBytes === undefined
+      ? undefined
+      : peakBytes > 0
+        ? vllmKvCacheBytes({
+            gpuTotalBytes: await gpuMemoryTotal().then((mib) =>
+              mib === undefined ? undefined : mib * 2 ** 20,
+            ),
+            utilization:
+              Number(values["gpu-memory-utilization"] ?? "") || VLLM_GPU_MEMORY_UTILIZATION,
+            weightsBytes,
+            peakBytes,
+          })
+        : { refused: "the pod got no generators' peaks" };
+  let server: VllmServer | undefined;
+  let sleepMode = false;
+  const { served: fit, swaps } = await startBeside({
+    beside,
+    start: (kvCacheBytes) => {
+      sleepMode = group && kvCacheBytes === undefined && vllmSleeps(process.env);
+      if (kvCacheBytes !== undefined) {
+        log(
+          `vLLM's K/V cache gets ${(kvCacheBytes / 2 ** 30).toFixed(2)} GiB, so that the generators' peaks, ${((peakBytes ?? 0) / 2 ** 30).toFixed(2)} GiB, stay free beside it.`,
+        );
+      }
+      server = vllmServer(sleepMode, kvCacheBytes);
+      return prepareVllm(server, settings.model, log, {
+        configured,
+        maxNumSeqs: Number(values["max-num-seqs"] ?? "") || 1,
+        hint: configured ? undefined : settings.contextHint,
+        toolCallParser,
+      });
+    },
+    // A cache below the floor, or a start vLLM refused: the whole budget may serve.
+    fitFailure: (error) => error instanceof VllmFitFailure,
+    log,
   });
   // A swap puts vLLM to sleep at level 1 when the host's memory holds its weights, else stops it
   // and starts it again with the context it fitted (decision 6 of the plan for generators, step 19).
-  const weights = Number(process.env[VLLM_WEIGHTS_VARIABLE] ?? "");
-  const weightsBytes = Number.isSafeInteger(weights) && weights > 0 ? weights : undefined;
   if (sleepMode) log("vLLM swaps out by sleeping at level 1, when the host's memory holds it.");
   const primary = vllmPrimary({
-    server,
+    server: server as VllmServer,
     contextLength: fit.contextLength,
     sleepMode,
     weightsBytes,
@@ -379,7 +463,7 @@ async function serveVllm(
     room: () => memoryRoom(),
     log,
   });
-  return { fit, primary };
+  return { fit, primary, swaps };
 }
 
 /** Starts `ollama serve` on the loopback, keeping models loaded, with the pod's Ollama settings. */

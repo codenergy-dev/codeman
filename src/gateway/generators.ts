@@ -6,6 +6,7 @@ import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import {
   GENERATORS_MANIFEST,
   GENERATORS_MIN_CUDA,
+  GENERATORS_PEAK_VARIABLE,
   GENERATORS_SWAP_VARIABLE,
   GENERATORS_VARIABLE,
   type GeneratorLock,
@@ -81,6 +82,55 @@ export function servicesSwap(env: Readonly<Record<string, string | undefined>>):
 }
 
 /**
+ * The GPU memory the primary keeps free for the generators when the services coexist, in bytes,
+ * from `GENERATORS_PEAK_VARIABLE`; undefined when unset or not a positive whole number.
+ */
+export function generatorsPeakBytes(
+  env: Readonly<Record<string, string | undefined>>,
+): number | undefined {
+  const text = env[GENERATORS_PEAK_VARIABLE] ?? "";
+  const value = Number(text);
+  return /^\d{1,16}$/.test(text) && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * How the primary starts beside the generators (step 26 of the plan for generators): `undefined`
+ * when the services swap, or the pod has no generators; else what it keeps for them, or why it
+ * cannot.
+ */
+export type Beside<R> = undefined | { reserve: R } | { refused: string };
+
+/**
+ * Starts the primary, and says whether the services swap. When they coexist, it starts with what
+ * it keeps for the generators; when it cannot, or that start fails for its fit, such as a K/V
+ * cache below the floor, the gateway swaps instead, and says why: the primary then starts as on a
+ * pod that swaps. Any other failure is thrown.
+ */
+export async function startBeside<R, T>(options: {
+  beside: Beside<R>;
+  start: (reserve: R | undefined) => Promise<T>;
+  /** Whether a start's failure is its fit's, which the whole GPU may cure. */
+  fitFailure: (error: unknown) => boolean;
+  log: (message: string) => void;
+}): Promise<{ served: T; swaps: boolean }> {
+  const { beside, start, log } = options;
+  if (beside === undefined) return { served: await start(undefined), swaps: true };
+  const instead = "the generators swap with the model instead of running beside it";
+  if ("refused" in beside) {
+    log(`Generators: ${instead}, since ${beside.refused}.`);
+    return { served: await start(undefined), swaps: true };
+  }
+  try {
+    return { served: await start(beside.reserve), swaps: false };
+  } catch (error) {
+    if (!options.fitFailure(error)) throw error;
+    const why = error instanceof Error ? error.message : String(error);
+    log(`Generators: ${instead}, since the model does not fit beside them: ${why}`);
+    return { served: await start(undefined), swaps: true };
+  }
+}
+
+/**
  * Whether vLLM starts with sleep mode, so that a swap may put it to sleep (level 1) rather than
  * stop it: unless `VLLM_SWAP_VARIABLE` is `restart` (step 19 of the plan for generators).
  */
@@ -88,7 +138,10 @@ export function vllmSleeps(env: Readonly<Record<string, string | undefined>>): b
   return env[VLLM_SWAP_VARIABLE] !== "restart";
 }
 
-/** The memory in use on the pod's first GPU, in MiB, from `nvidia-smi --query-gpu=memory.used`. */
+/**
+ * A memory figure of the pod's first GPU, in MiB, from `nvidia-smi --query-gpu=<field>`'s first
+ * line: `memory.used` or `memory.total`.
+ */
 export function gpuMemoryUsed(output: string): number | undefined {
   const value = Number(output.split("\n")[0]?.trim());
   return output.trim() !== "" && Number.isFinite(value) && value >= 0 ? value : undefined;
@@ -96,11 +149,21 @@ export function gpuMemoryUsed(output: string): number | undefined {
 
 /** The memory in use on the pod's first GPU, in MiB; undefined without `nvidia-smi`. */
 export function gpuMemory(): Promise<number | undefined> {
+  return gpuQuery("memory.used");
+}
+
+/** The pod's first GPU's total memory, in MiB; undefined without `nvidia-smi`. */
+export function gpuMemoryTotal(): Promise<number | undefined> {
+  return gpuQuery("memory.total");
+}
+
+/** A memory figure of the pod's first GPU, in MiB, from `nvidia-smi --query-gpu=<field>`. */
+function gpuQuery(field: "memory.used" | "memory.total"): Promise<number | undefined> {
   const run = (file: string) =>
     new Promise<string>((resolve, reject) =>
       execFile(
         file,
-        ["--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+        [`--query-gpu=${field}`, "--format=csv,noheader,nounits"],
         { timeout: 10_000 },
         (error, stdout) => (error ? reject(error) : resolve(stdout)),
       ),

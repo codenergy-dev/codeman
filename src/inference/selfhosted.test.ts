@@ -2707,6 +2707,14 @@ test("a group's generators are part of its pod's settings, in any order; a pod w
       "o/r#7",
     );
   assert.notEqual(locked("1".repeat(64)), locked("2".repeat(64)));
+  // Coexisting services name the memory kept for the generators; swapping ones keep their hash,
+  // as does their key in the cache of fits.
+  const both = { ...shared, generators: [image, speech] };
+  assert.equal(podSettingsKey(both, "o/r#7", undefined), group);
+  assert.notEqual(podSettingsKey(both, "o/r#7", 2 ** 30), group);
+  assert.notEqual(podSettingsKey(both, "o/r#7", 2 ** 30), podSettingsKey(both, "o/r#7", 2 ** 31));
+  assert.equal(fitKey(both, undefined), fitKey(both));
+  assert.notEqual(fitKey(both, 2 ** 30), fitKey(both));
 });
 
 test("a group's pod records its manifest; its services swap, and it takes one task, until their peaks are known", async () => {
@@ -2730,6 +2738,7 @@ test("a group's pod records its manifest; its services swap, and it takes one ta
   const variable = JSON.parse(swapping.gpu.created[0]?.env.CODEMAN_GENERATORS ?? "{}");
   assert.deepEqual(variable.models, [image.model]);
   assert.equal(swapping.gpu.created[0]?.env.CODEMAN_GENERATORS_SWAP, "1");
+  assert.equal(swapping.gpu.created[0]?.env.CODEMAN_GENERATORS_PEAK_BYTES, undefined);
   // Its disk holds the model's files and its family's wheels, beside the primary's.
   assert.ok((swapping.gpu.created[0]?.diskGb ?? 0) > 80);
   assert.match(
@@ -2764,6 +2773,14 @@ test("a group's pod records its manifest; its services swap, and it takes one ta
     [shared?.fields.capacity, shared?.fields.manifest],
     [4, { generators: [image], swaps: false }],
   );
+  // Its gateway keeps the peaks' total free of its engine (step 26), which its hash names: it
+  // never mixes with a pod of the same settings that swaps.
+  const env = roomy.gpu.created[0]?.env ?? {};
+  assert.deepEqual(
+    [env.CODEMAN_GENERATORS_SWAP, env.CODEMAN_GENERATORS_PEAK_BYTES],
+    ["0", String(2 ** 30)],
+  );
+  assert.notEqual(shared?.fields.settings, pod?.fields.settings);
 
   // A generator that does not fit the GPU even alone creates no pod.
   const small = setup({ image: SHARED_IMAGE, generatorPeaks: { [image.model]: 30 * 2 ** 30 } });

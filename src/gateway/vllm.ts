@@ -67,12 +67,14 @@ export interface VllmFitOptions {
 /**
  * The arguments of `vllm serve` for the pod's model and settings: on the loopback, under the
  * run's model's name, with tool calls, and the context given, which replaces the settings' own.
+ * `kvCacheBytes` sizes its K/V cache when its services coexist (`vllmKvCacheBytes`).
  */
 export function vllmServeArguments(
   model: string,
   settings: Readonly<Record<string, string>>,
   maxModelLen: number | "auto",
   sleepMode = false,
+  kvCacheBytes?: number,
 ): string[] {
   const { "max-model-len": _, ...rest } = settings;
   return [
@@ -90,7 +92,45 @@ export function vllmServeArguments(
     String(maxModelLen),
     // Sleep mode, for a group's pod whose swaps put vLLM to sleep (`vllmSleeps`).
     ...(sleepMode ? ["--enable-sleep-mode"] : []),
+    // `CacheConfig.kv_cache_memory_bytes`, as `EngineArgs` writes a field: kebab-case.
+    ...(kvCacheBytes === undefined ? [] : ["--kv-cache-memory-bytes", String(kvCacheBytes)]),
   ];
+}
+
+/**
+ * The K/V cache's bytes for vLLM beside the generators (decision 21 of the plan for generators,
+ * step 26): its budget, the GPU's total memory × `gpu-memory-utilization`, less its weights and
+ * the generators' peaks. `open-key`'s choice to coexist used the same arithmetic, with the
+ * catalog's memory (`servicesFit`). Why it cannot, when a figure is unknown or nothing is left.
+ *
+ * vLLM 0.32.0 sizes its cache from that budget by default: the budget less what its profile
+ * measured, weights included (`determine_available_memory`, docs/web/vllm/
+ * vllm-v1-worker-gpu-worker-py-at-v0-32-0.md), so it fills the GPU. With
+ * `kv_cache_memory_bytes`, the cache gets that size, and `gpu_memory_utilization` is ignored
+ * (docs/web/vllm/vllm-config-cache-py-at-v0-32-0.md; the profile still runs). So vLLM then takes
+ * its weights, its activations and CUDA context, and this cache, which leaves the GPU's rest,
+ * the peaks and the budget's unused share, to the generators. Whether the cache holds the pod's
+ * requests at the floor's context is vLLM's own measure, which `prepareVllm` reads.
+ */
+export function vllmKvCacheBytes(facts: {
+  /** The GPU's total memory, from `nvidia-smi`; undefined when unread. */
+  gpuTotalBytes: number | undefined;
+  utilization: number;
+  /** vLLM's weights (`VLLM_WEIGHTS_VARIABLE`); undefined when unknown. */
+  weightsBytes: number | undefined;
+  peakBytes: number;
+}): { reserve: number } | { refused: string } {
+  const { gpuTotalBytes, utilization, weightsBytes, peakBytes } = facts;
+  if (gpuTotalBytes === undefined) return { refused: "the GPU's memory could not be read" };
+  if (weightsBytes === undefined) return { refused: "the size of vLLM's weights is unknown" };
+  const budget = Math.ceil(gpuTotalBytes * utilization);
+  const bytes = budget - weightsBytes - peakBytes;
+  if (bytes <= 0) {
+    return {
+      refused: `vLLM's budget of ${gib(budget)} GiB (the GPU's ${gib(gpuTotalBytes)} GiB × ${utilization}) less its weights' ${gib(weightsBytes)} GiB and the generators' peaks' ${gib(peakBytes)} GiB leaves its K/V cache nothing`,
+    };
+  }
+  return { reserve: Math.floor(bytes) };
 }
 
 /** A MIG partition's UUID, as `CUDA_VISIBLE_DEVICES` may hold it. */

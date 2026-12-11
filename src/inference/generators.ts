@@ -25,7 +25,11 @@ export interface PrimaryNeed {
 
 /** Whether a pod's services coexist or swap, and why. */
 export type ServicesFit =
-  | { swaps: boolean; why: string }
+  /**
+   * `peakBytes`: when a primary coexists with generators, the sum of their peaks, which the pod's
+   * gateway keeps free of its engine's memory (`GENERATORS_PEAK_VARIABLE`).
+   */
+  | { swaps: boolean; why: string; peakBytes?: number }
   /** A generator does not fit the GPU even alone: no pod is created. */
   | { refused: string };
 
@@ -34,6 +38,11 @@ export type ServicesFit =
  * context and every generator at its peak fit the GPU together; otherwise they swap, and the pod
  * takes one task at a time. A generator whose peak is not known swaps; one that does not fit even
  * alone refuses the pod.
+ *
+ * The arithmetic is the gateway's when it caps its engine for coexisting services (step 26): the
+ * engine's budget less its weights and the peaks must leave its K/V cache's floor. So `open-key`
+ * never asks a pod to coexist where its own estimate shows the floor short; the gateway checks
+ * again with what it measures, and swaps instead when it falls short (docs/inference/pods.md).
  */
 export function servicesFit(facts: {
   generators: readonly PodGenerator[];
@@ -69,6 +78,7 @@ export function servicesFit(facts: {
   return {
     swaps: !fits,
     why: `its model's K/V cache needs ${gib(primary.needed)} GiB and its generators ${gib(peaksTotal)} GiB at their peaks, of the ${gib(primary.room)} GiB the GPU leaves beside the model's weights`,
+    ...(fits ? { peakBytes: peaksTotal } : {}),
   };
 }
 

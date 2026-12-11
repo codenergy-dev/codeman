@@ -756,6 +756,7 @@ function isKind(text) {
 var GENERATORS_MANIFEST = "generators/manifest.json";
 var GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
 var GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
+var GENERATORS_PEAK_VARIABLE = "CODEMAN_GENERATORS_PEAK_BYTES";
 var VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
 var VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
 var GENERATORS_MIN_CUDA = "13.0";
@@ -1282,6 +1283,110 @@ function parseVllmSettings(text) {
 function list2(items) {
   return items.length < 2 ? items[0] ?? "" : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 }
+
+// src/gateway/fit.ts
+var FLOOR_CONTEXT = 64e3;
+var CONTEXT_STEP = 4096;
+var FIT_MARGIN_BYTES = 1024 * 1024 * 1024;
+var KV_BYTES = { f16: 2, q8_0: 34 / 32, q4_0: 18 / 32 };
+function floorContext(modelContext) {
+  return Math.min(FLOOR_CONTEXT, modelContext ?? FLOOR_CONTEXT);
+}
+function contextCandidates(modelContext) {
+  const floor = floorContext(modelContext);
+  const top = modelContext ?? floor;
+  const contexts = [floor];
+  for (let context = (Math.floor(floor / CONTEXT_STEP) + 1) * CONTEXT_STEP; context < top; ) {
+    contexts.push(context);
+    context += CONTEXT_STEP;
+  }
+  if (top > floor) contexts.push(top);
+  return contexts;
+}
+function kvBytesPerToken(info, kvCacheType) {
+  const architecture = info["general.architecture"];
+  if (typeof architecture !== "string") return void 0;
+  const field = (name) => info[`${architecture}.${name}`];
+  const number = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
+  const numbers = (value) => Array.isArray(value) && value.every((item) => typeof item === "number" && item >= 0) ? value : void 0;
+  if (field("attention.sliding_window") !== void 0) return void 0;
+  const headsKv = field("attention.head_count_kv");
+  const headCount = field("attention.head_count");
+  const heads = number(headCount) ?? Math.max(0, ...numbers(headCount) ?? []);
+  const embedding = number(field("embedding_length"));
+  const keyLength = number(field("attention.key_length")) ?? (embedding && heads > 0 ? embedding / heads : void 0);
+  const valueLength = number(field("attention.value_length")) ?? keyLength;
+  if (!keyLength || !valueLength) return void 0;
+  let kvHeads;
+  const perLayer = numbers(headsKv);
+  if (perLayer) kvHeads = perLayer.reduce((sum, count2) => sum + count2, 0);
+  else {
+    const blocks = number(field("block_count"));
+    const each = number(headsKv);
+    const interval = number(field("full_attention_interval"));
+    if (blocks && each) kvHeads = Math.floor(blocks / (interval ?? 1)) * each;
+  }
+  if (!kvHeads) return void 0;
+  return kvHeads * (keyLength + valueLength) * (KV_BYTES[kvCacheType ?? "f16"] ?? 2);
+}
+function estimateContext(candidates, facts) {
+  const perToken = kvBytesPerToken(facts.info, facts.kvCacheType);
+  if (!perToken || !facts.size || !facts.gpuMemoryGb) return void 0;
+  const free = facts.gpuMemoryGb * 2 ** 30 - facts.size - FIT_MARGIN_BYTES - facts.gpuOverhead;
+  const tokens = free / (perToken * Math.max(1, facts.parallel));
+  return candidates.findLast((context) => context <= tokens) ?? candidates[0];
+}
+async function searchContext(candidates, start, fits) {
+  if (await fits(start)) return start;
+  let low = 0;
+  let high = candidates.findLastIndex((context) => context < start);
+  let best;
+  while (low <= high) {
+    const middle = low + high >> 1;
+    const context = candidates[middle];
+    if (await fits(context)) {
+      best = context;
+      low = middle + 1;
+    } else high = middle - 1;
+  }
+  return best;
+}
+function placementOf(ps, model, digest) {
+  const models = ps?.models;
+  if (!Array.isArray(models)) return void 0;
+  const entries = models;
+  const named = (entry2) => [model, `${model}:latest`].some((name) => entry2.name === name || entry2.model === name);
+  const entry = (digest ? entries.find((one) => one.digest === digest) : void 0) ?? entries.find(named) ?? (entries.length === 1 ? entries[0] : void 0);
+  if (!entry || typeof entry.size !== "number" || typeof entry.size_vram !== "number") {
+    return void 0;
+  }
+  return {
+    size: entry.size,
+    sizeVram: entry.size_vram,
+    contextLength: typeof entry.context_length === "number" ? entry.context_length : void 0
+  };
+}
+function onGpu(placement) {
+  return placement !== void 0 && placement.sizeVram > 0 && placement.sizeVram >= placement.size;
+}
+function requests(parallel) {
+  return `${parallel} parallel request${parallel === 1 ? "" : "s"}`;
+}
+function where(placement, error3) {
+  if (!placement) return `Ollama could not load it${error3 ? ` (${error3})` : ""}`;
+  const gb2 = (bytes) => (bytes / 1e9).toFixed(1);
+  return `Ollama put ${gb2(placement.size - placement.sizeVram)} of its ${gb2(placement.size)} GB off the GPU, which runs much slower`;
+}
+function explicitMessage(model, parallel, context, placement, error3) {
+  return `\`${model}\` does not fit the GPU with ${requests(parallel)} and a context of ${context} tokens: ${where(placement, error3)}. Lower \`context-length\` or \`num-parallel\` in the \`ollama\` settings, set \`kv-cache-type: q8_0\`, or use a GPU with more memory.`;
+}
+function floorMessage(model, parallel, context, placement, error3) {
+  return `\`${model}\` does not fit the GPU with ${requests(parallel)} and a context of ${context} tokens, the least Codeman gives an agent: ${where(placement, error3)}. Give the profile fewer tasks (\`tasks\` or \`max-tasks\`) or set a smaller \`num-parallel\`, set \`kv-cache-type: q8_0\` in the \`ollama\` settings, or use a GPU with more memory.`;
+}
+
+// src/gateway/estimate.ts
+var GIB = 2 ** 30;
+var VLLM_GPU_MEMORY_UTILIZATION = 0.92;
 
 // src/gateway/family.ts
 import { spawn } from "node:child_process";
@@ -2827,6 +2932,28 @@ function generatorsVariable(env) {
 function servicesSwap(env) {
   return env[SWAP_VARIABLE] !== "0";
 }
+function generatorsPeakBytes(env) {
+  const text = env[GENERATORS_PEAK_VARIABLE] ?? "";
+  const value = Number(text);
+  return /^\d{1,16}$/.test(text) && Number.isSafeInteger(value) && value > 0 ? value : void 0;
+}
+async function startBeside(options) {
+  const { beside, start, log } = options;
+  if (beside === void 0) return { served: await start(void 0), swaps: true };
+  const instead = "the generators swap with the model instead of running beside it";
+  if ("refused" in beside) {
+    log(`Generators: ${instead}, since ${beside.refused}.`);
+    return { served: await start(void 0), swaps: true };
+  }
+  try {
+    return { served: await start(beside.reserve), swaps: false };
+  } catch (error3) {
+    if (!options.fitFailure(error3)) throw error3;
+    const why = error3 instanceof Error ? error3.message : String(error3);
+    log(`Generators: ${instead}, since the model does not fit beside them: ${why}`);
+    return { served: await start(void 0), swaps: true };
+  }
+}
 function vllmSleeps(env) {
   return env[VLLM_SWAP_VARIABLE] !== "restart";
 }
@@ -2835,10 +2962,16 @@ function gpuMemoryUsed(output) {
   return output.trim() !== "" && Number.isFinite(value) && value >= 0 ? value : void 0;
 }
 function gpuMemory() {
+  return gpuQuery("memory.used");
+}
+function gpuMemoryTotal() {
+  return gpuQuery("memory.total");
+}
+function gpuQuery(field) {
   const run = (file) => new Promise(
     (resolve, reject) => execFile(
       file,
-      ["--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+      [`--query-gpu=${field}`, "--format=csv,noheader,nounits"],
       { timeout: 1e4 },
       (error3, stdout) => error3 ? reject(error3) : resolve(stdout)
     )
@@ -3208,106 +3341,6 @@ function message(error3) {
   return error3 instanceof Error ? error3.message : String(error3);
 }
 
-// src/gateway/fit.ts
-var FLOOR_CONTEXT = 64e3;
-var CONTEXT_STEP = 4096;
-var FIT_MARGIN_BYTES = 1024 * 1024 * 1024;
-var KV_BYTES = { f16: 2, q8_0: 34 / 32, q4_0: 18 / 32 };
-function floorContext(modelContext) {
-  return Math.min(FLOOR_CONTEXT, modelContext ?? FLOOR_CONTEXT);
-}
-function contextCandidates(modelContext) {
-  const floor = floorContext(modelContext);
-  const top = modelContext ?? floor;
-  const contexts = [floor];
-  for (let context = (Math.floor(floor / CONTEXT_STEP) + 1) * CONTEXT_STEP; context < top; ) {
-    contexts.push(context);
-    context += CONTEXT_STEP;
-  }
-  if (top > floor) contexts.push(top);
-  return contexts;
-}
-function kvBytesPerToken(info, kvCacheType) {
-  const architecture = info["general.architecture"];
-  if (typeof architecture !== "string") return void 0;
-  const field = (name) => info[`${architecture}.${name}`];
-  const number = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
-  const numbers = (value) => Array.isArray(value) && value.every((item) => typeof item === "number" && item >= 0) ? value : void 0;
-  if (field("attention.sliding_window") !== void 0) return void 0;
-  const headsKv = field("attention.head_count_kv");
-  const headCount = field("attention.head_count");
-  const heads = number(headCount) ?? Math.max(0, ...numbers(headCount) ?? []);
-  const embedding = number(field("embedding_length"));
-  const keyLength = number(field("attention.key_length")) ?? (embedding && heads > 0 ? embedding / heads : void 0);
-  const valueLength = number(field("attention.value_length")) ?? keyLength;
-  if (!keyLength || !valueLength) return void 0;
-  let kvHeads;
-  const perLayer = numbers(headsKv);
-  if (perLayer) kvHeads = perLayer.reduce((sum, count2) => sum + count2, 0);
-  else {
-    const blocks = number(field("block_count"));
-    const each = number(headsKv);
-    const interval = number(field("full_attention_interval"));
-    if (blocks && each) kvHeads = Math.floor(blocks / (interval ?? 1)) * each;
-  }
-  if (!kvHeads) return void 0;
-  return kvHeads * (keyLength + valueLength) * (KV_BYTES[kvCacheType ?? "f16"] ?? 2);
-}
-function estimateContext(candidates, facts) {
-  const perToken = kvBytesPerToken(facts.info, facts.kvCacheType);
-  if (!perToken || !facts.size || !facts.gpuMemoryGb) return void 0;
-  const free = facts.gpuMemoryGb * 2 ** 30 - facts.size - FIT_MARGIN_BYTES - facts.gpuOverhead;
-  const tokens = free / (perToken * Math.max(1, facts.parallel));
-  return candidates.findLast((context) => context <= tokens) ?? candidates[0];
-}
-async function searchContext(candidates, start, fits) {
-  if (await fits(start)) return start;
-  let low = 0;
-  let high = candidates.findLastIndex((context) => context < start);
-  let best;
-  while (low <= high) {
-    const middle = low + high >> 1;
-    const context = candidates[middle];
-    if (await fits(context)) {
-      best = context;
-      low = middle + 1;
-    } else high = middle - 1;
-  }
-  return best;
-}
-function placementOf(ps, model, digest) {
-  const models = ps?.models;
-  if (!Array.isArray(models)) return void 0;
-  const entries = models;
-  const named = (entry2) => [model, `${model}:latest`].some((name) => entry2.name === name || entry2.model === name);
-  const entry = (digest ? entries.find((one) => one.digest === digest) : void 0) ?? entries.find(named) ?? (entries.length === 1 ? entries[0] : void 0);
-  if (!entry || typeof entry.size !== "number" || typeof entry.size_vram !== "number") {
-    return void 0;
-  }
-  return {
-    size: entry.size,
-    sizeVram: entry.size_vram,
-    contextLength: typeof entry.context_length === "number" ? entry.context_length : void 0
-  };
-}
-function onGpu(placement) {
-  return placement !== void 0 && placement.sizeVram > 0 && placement.sizeVram >= placement.size;
-}
-function requests(parallel) {
-  return `${parallel} parallel request${parallel === 1 ? "" : "s"}`;
-}
-function where(placement, error3) {
-  if (!placement) return `Ollama could not load it${error3 ? ` (${error3})` : ""}`;
-  const gb2 = (bytes) => (bytes / 1e9).toFixed(1);
-  return `Ollama put ${gb2(placement.size - placement.sizeVram)} of its ${gb2(placement.size)} GB off the GPU, which runs much slower`;
-}
-function explicitMessage(model, parallel, context, placement, error3) {
-  return `\`${model}\` does not fit the GPU with ${requests(parallel)} and a context of ${context} tokens: ${where(placement, error3)}. Lower \`context-length\` or \`num-parallel\` in the \`ollama\` settings, set \`kv-cache-type: q8_0\`, or use a GPU with more memory.`;
-}
-function floorMessage(model, parallel, context, placement, error3) {
-  return `\`${model}\` does not fit the GPU with ${requests(parallel)} and a context of ${context} tokens, the least Codeman gives an agent: ${where(placement, error3)}. Give the profile fewer tasks (\`tasks\` or \`max-tasks\`) or set a smaller \`num-parallel\`, set \`kv-cache-type: q8_0\` in the \`ollama\` settings, or use a GPU with more memory.`;
-}
-
 // src/gateway/pod.ts
 var GATEWAY_PORT = 8080;
 var FAILURE_GRACE_MS = 2 * 6e4;
@@ -3370,6 +3403,10 @@ function fitOptions(variables, settings) {
     gpuMemoryGb: settings.gpuMemoryGb,
     hint: settings.fitHint
   };
+}
+function ollamaBeside(variables, peakBytes) {
+  const own = Number(variables.OLLAMA_GPU_OVERHEAD ?? "") || 0;
+  return { ...variables, OLLAMA_GPU_OVERHEAD: String(own + peakBytes) };
 }
 function ollamaServeEnvironment(base, variables, contextLength, roots) {
   return {
@@ -3689,6 +3726,10 @@ var Supervisor = class {
   #primary;
   /** Who has the GPU, when the services swap. */
   #gpu = "primary";
+  /** Whether the services swap: the options', unless the primary could not start beside them. */
+  #swaps;
+  /** The GPU's total memory, in MiB, for the live checks; undefined until read. */
+  #gpuTotalMib;
   #jobs = /* @__PURE__ */ new Map();
   /** The jobs waiting, oldest first; each family takes its own in order. */
   #queue = [];
@@ -3711,6 +3752,22 @@ var Supervisor = class {
   constructor(options) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
+    this.#swaps = options.swaps;
+  }
+  /**
+   * Whether the services swap. Set before the primary serves: the gateway swaps instead when the
+   * primary cannot start beside the generators (step 26 of the plan for generators).
+   */
+  get swaps() {
+    return this.#swaps;
+  }
+  set swaps(swaps) {
+    if (this.#primary) throw new Error("The services' sharing is set before the primary serves.");
+    this.#swaps = swaps;
+  }
+  /** The GPU's total memory, in MiB, which `/admin/status` reports with the measures. */
+  set gpuTotalMib(mib) {
+    this.#gpuTotalMib = mib;
   }
   /** What the third stage is doing, for the status. */
   set step(text) {
@@ -3748,14 +3805,18 @@ var Supervisor = class {
       step: this.#step,
       ...this.#failure ? { failure: this.#failure } : {},
       ...this.#failureCode ? { failureCode: this.#failureCode } : {},
-      swaps: this.#options.swaps,
-      ...this.#options.swaps ? { gpu: this.#gpu } : {},
+      swaps: this.#swaps,
+      ...this.#swaps ? { gpu: this.#gpu } : {},
       models: this.#served.map(({ model, kind, family }) => ({ model, kind, family })),
       families: [...this.#processes.keys()],
       ...this.#failedFamilies.size > 0 ? { failedFamilies: Object.fromEntries(this.#failedFamilies) } : {},
       queued: this.#queue.length,
       running: jobs.filter((job) => job.state === "running").length,
-      measured: { jobs: [...this.#measured], swap: { ...this.#swap } }
+      measured: {
+        jobs: [...this.#measured],
+        swap: { ...this.#swap },
+        ...this.#gpuTotalMib === void 0 ? {} : { gpu_total_mib: this.#gpuTotalMib }
+      }
     };
   }
   /** Stops every family's server, as when the pod terminates. */
@@ -3784,7 +3845,7 @@ var Supervisor = class {
         ...this.#state === "ready" ? {} : { step: this.#step },
         ...this.#failure ? { failure: this.#failure } : {},
         ...this.#failureCode ? { failureCode: this.#failureCode } : {},
-        swaps: this.#options.swaps,
+        swaps: this.#swaps,
         models: this.#served.map(({ model, kind }) => ({ model, kind }))
       });
     }
@@ -3928,7 +3989,7 @@ var Supervisor = class {
   /** Starts the jobs that can run now: one per family, or one in all when the services swap. */
   #pump() {
     if (this.#state !== "ready" || !this.#primary) return;
-    if (this.#options.swaps) {
+    if (this.#swaps) {
       void this.#swapWorker();
       return;
     }
@@ -4386,7 +4447,7 @@ var VllmFitFailure = class extends Error {
 };
 var VllmStopped = class extends Error {
 };
-function vllmServeArguments(model, settings, maxModelLen, sleepMode = false) {
+function vllmServeArguments(model, settings, maxModelLen, sleepMode = false, kvCacheBytes) {
   const { "max-model-len": _, ...rest } = settings;
   return [
     "serve",
@@ -4402,8 +4463,23 @@ function vllmServeArguments(model, settings, maxModelLen, sleepMode = false) {
     "--max-model-len",
     String(maxModelLen),
     // Sleep mode, for a group's pod whose swaps put vLLM to sleep (`vllmSleeps`).
-    ...sleepMode ? ["--enable-sleep-mode"] : []
+    ...sleepMode ? ["--enable-sleep-mode"] : [],
+    // `CacheConfig.kv_cache_memory_bytes`, as `EngineArgs` writes a field: kebab-case.
+    ...kvCacheBytes === void 0 ? [] : ["--kv-cache-memory-bytes", String(kvCacheBytes)]
   ];
+}
+function vllmKvCacheBytes(facts) {
+  const { gpuTotalBytes, utilization, weightsBytes, peakBytes } = facts;
+  if (gpuTotalBytes === void 0) return { refused: "the GPU's memory could not be read" };
+  if (weightsBytes === void 0) return { refused: "the size of vLLM's weights is unknown" };
+  const budget = Math.ceil(gpuTotalBytes * utilization);
+  const bytes = budget - weightsBytes - peakBytes;
+  if (bytes <= 0) {
+    return {
+      refused: `vLLM's budget of ${gib(budget)} GiB (the GPU's ${gib(gpuTotalBytes)} GiB \xD7 ${utilization}) less its weights' ${gib(weightsBytes)} GiB and the generators' peaks' ${gib(peakBytes)} GiB leaves its K/V cache nothing`
+    };
+  }
+  return { reserve: Math.floor(bytes) };
 }
 var MIG_UUID = /^MIG-/;
 function vllmServeEnvironment(base, roots, sleepMode = false) {
@@ -4822,6 +4898,10 @@ async function main() {
   let prepared;
   if (generators) {
     ({ supervisor, prepared } = startGenerators(generators, gateway, log));
+    const measuring = supervisor;
+    void gpuMemoryTotal().then((mib) => {
+      if (mib !== void 0) measuring.gpuTotalMib = mib;
+    });
   }
   setInterval(() => {
     gateway.expireRuns(settings.policy.runIdleMs);
@@ -4842,26 +4922,28 @@ async function main() {
     const replaced = replacedRoots(process.env, roots);
     if (replaced.length > 0) log(`The engine's roots replace the image's ${replaced.join(", ")}.`);
     log(`The engine trusts Node.js's ${rootCertificates2.length} roots, in ${roots.SSL_CERT_FILE}.`);
-    const { fit, primary } = settings.engine === "vllm" ? await serveVllm(
+    const peakBytes = generators !== void 0 && !servicesSwap(process.env) ? generatorsPeakBytes(process.env) ?? 0 : void 0;
+    const running = (child) => {
+      engineProcess = child;
+    };
+    const { fit, primary, swaps } = settings.engine === "vllm" ? await serveVllm(
       settings,
       gateway,
       log,
       roots,
-      (child) => {
-        engineProcess = child;
-      },
-      // Only a group's pod whose services swap starts vLLM with sleep mode, unless its
-      // `vllmSwap` asks for restarts (step 19 of the plan for generators).
-      generators !== void 0 && servicesSwap(process.env) && vllmSleeps(process.env)
-    ) : await serveOllama(settings, gateway, log, roots, (child) => {
-      engineProcess = child;
-    });
+      running,
+      generators !== void 0,
+      peakBytes
+    ) : await serveOllama(settings, gateway, log, roots, running, peakBytes);
     gateway.fit = fit;
     gateway.contextLength = fit.contextLength;
     gateway.parallel = fit.parallel;
     gateway.ready = true;
     gateway.lastActivity = Date.now();
-    if (supervisor) supervisor.primary = primary;
+    if (supervisor) {
+      supervisor.swaps = swaps;
+      supervisor.primary = primary;
+    }
     log("Ready.");
   } catch (error3) {
     const message3 = error3 instanceof Error ? error3.message : String(error3);
@@ -4927,29 +5009,45 @@ function startGenerators(variable, gateway, log) {
   done.catch(() => void 0);
   return { supervisor, prepared: done };
 }
-async function serveOllama(settings, gateway, log, roots, running) {
+async function serveOllama(settings, gateway, log, roots, running, peakBytes) {
   const variables = settings.ollama.ok ? settings.ollama.value : {};
   const names = Object.entries(variables).map(([name, value]) => `${name}=${value}`);
   if (names.length > 0) log(`Ollama settings: ${names.join(", ")}.`);
   gateway.ollama = variables;
-  let child = serveOllamaProcess(variables, void 0, roots);
-  running(child);
-  const fit = await prepareOllama(
-    {
-      url: OLLAMA_URL,
-      restart: async (contextLength) => {
-        await stop(child);
-        child = serveOllamaProcess(variables, contextLength, roots);
-        running(child);
+  let child;
+  const beside = peakBytes === void 0 ? void 0 : peakBytes > 0 ? { reserve: ollamaBeside(variables, peakBytes) } : { refused: "the pod got no generators' peaks" };
+  const { served, swaps } = await startBeside({
+    beside,
+    start: async (reserved) => {
+      const applied = reserved ?? variables;
+      if (reserved) {
+        log(
+          `Ollama keeps ${reserved.OLLAMA_GPU_OVERHEAD} bytes of the GPU free (OLLAMA_GPU_OVERHEAD), its settings' and the generators' peaks.`
+        );
       }
+      await stop(child);
+      child = serveOllamaProcess(applied, void 0, roots);
+      running(child);
+      return prepareOllama(
+        {
+          url: OLLAMA_URL,
+          restart: async (contextLength) => {
+            await stop(child);
+            child = serveOllamaProcess(applied, contextLength, roots);
+            running(child);
+          }
+        },
+        settings.model,
+        log,
+        fitOptions(applied, settings)
+      );
     },
-    settings.model,
-    log,
-    fitOptions(variables, settings)
-  );
-  return { fit, primary: ollamaPrimary({ url: OLLAMA_URL }, settings.model, log) };
+    fitFailure: (error3) => error3 instanceof FitFailure,
+    log
+  });
+  return { fit: served, primary: ollamaPrimary({ url: OLLAMA_URL }, settings.model, log), swaps };
 }
-async function serveVllm(settings, gateway, log, roots, running, sleepMode) {
+async function serveVllm(settings, gateway, log, roots, running, group, peakBytes) {
   const values = settings.vllm.ok ? settings.vllm.value : {};
   const names = Object.entries(values).map(([key, value]) => `${key}=${value}`);
   log(`vLLM settings: ${names.join(", ")}.`);
@@ -4961,7 +5059,7 @@ async function serveVllm(settings, gateway, log, roots, running, sleepMode) {
   let lines = [];
   let stopped;
   const configured = Number(values["max-model-len"] ?? "") || void 0;
-  const server = {
+  const vllmServer = (sleepMode2, kvCacheBytes) => ({
     url: VLLM_URL,
     start: async (maxModelLen) => {
       await stop(child);
@@ -4969,9 +5067,9 @@ async function serveVllm(settings, gateway, log, roots, running, sleepMode) {
       stopped = void 0;
       const started = spawn3(
         "vllm",
-        vllmServeArguments(settings.model, values, maxModelLen, sleepMode),
+        vllmServeArguments(settings.model, values, maxModelLen, sleepMode2, kvCacheBytes),
         {
-          env: vllmServeEnvironment(process.env, roots, sleepMode),
+          env: vllmServeEnvironment(process.env, roots, sleepMode2),
           stdio: ["ignore", "pipe", "pipe"],
           // Its own process group, so stopping it stops the engine's processes too.
           detached: true
@@ -5004,15 +5102,40 @@ async function serveVllm(settings, gateway, log, roots, running, sleepMode) {
     },
     stopped: () => stopped,
     output: () => lines
-  };
-  const fit = await prepareVllm(server, settings.model, log, {
-    configured,
-    maxNumSeqs: Number(values["max-num-seqs"] ?? "") || 1,
-    hint: configured ? void 0 : settings.contextHint,
-    toolCallParser
   });
   const weights = Number(process.env[VLLM_WEIGHTS_VARIABLE] ?? "");
   const weightsBytes = Number.isSafeInteger(weights) && weights > 0 ? weights : void 0;
+  const beside = peakBytes === void 0 ? void 0 : peakBytes > 0 ? vllmKvCacheBytes({
+    gpuTotalBytes: await gpuMemoryTotal().then(
+      (mib) => mib === void 0 ? void 0 : mib * 2 ** 20
+    ),
+    utilization: Number(values["gpu-memory-utilization"] ?? "") || VLLM_GPU_MEMORY_UTILIZATION,
+    weightsBytes,
+    peakBytes
+  }) : { refused: "the pod got no generators' peaks" };
+  let server;
+  let sleepMode = false;
+  const { served: fit, swaps } = await startBeside({
+    beside,
+    start: (kvCacheBytes) => {
+      sleepMode = group && kvCacheBytes === void 0 && vllmSleeps(process.env);
+      if (kvCacheBytes !== void 0) {
+        log(
+          `vLLM's K/V cache gets ${(kvCacheBytes / 2 ** 30).toFixed(2)} GiB, so that the generators' peaks, ${((peakBytes ?? 0) / 2 ** 30).toFixed(2)} GiB, stay free beside it.`
+        );
+      }
+      server = vllmServer(sleepMode, kvCacheBytes);
+      return prepareVllm(server, settings.model, log, {
+        configured,
+        maxNumSeqs: Number(values["max-num-seqs"] ?? "") || 1,
+        hint: configured ? void 0 : settings.contextHint,
+        toolCallParser
+      });
+    },
+    // A cache below the floor, or a start vLLM refused: the whole budget may serve.
+    fitFailure: (error3) => error3 instanceof VllmFitFailure,
+    log
+  });
   if (sleepMode) log("vLLM swaps out by sleeping at level 1, when the host's memory holds it.");
   const primary = vllmPrimary({
     server,
@@ -5023,7 +5146,7 @@ async function serveVllm(settings, gateway, log, roots, running, sleepMode) {
     room: () => memoryRoom(),
     log
   });
-  return { fit, primary };
+  return { fit, primary, swaps };
 }
 function serveOllamaProcess(variables, contextLength, roots) {
   const child = spawn3("ollama", ["serve"], {

@@ -187,6 +187,10 @@ export class Supervisor {
   #primary: Primary | undefined;
   /** Who has the GPU, when the services swap. */
   #gpu: "primary" | "generators" = "primary";
+  /** Whether the services swap: the options', unless the primary could not start beside them. */
+  #swaps: boolean;
+  /** The GPU's total memory, in MiB, for the live checks; undefined until read. */
+  #gpuTotalMib: number | undefined;
   readonly #jobs = new Map<string, Job>();
   /** The jobs waiting, oldest first; each family takes its own in order. */
   readonly #queue: Job[] = [];
@@ -210,6 +214,25 @@ export class Supervisor {
   constructor(options: SupervisorOptions) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
+    this.#swaps = options.swaps;
+  }
+
+  /**
+   * Whether the services swap. Set before the primary serves: the gateway swaps instead when the
+   * primary cannot start beside the generators (step 26 of the plan for generators).
+   */
+  get swaps(): boolean {
+    return this.#swaps;
+  }
+
+  set swaps(swaps: boolean) {
+    if (this.#primary) throw new Error("The services' sharing is set before the primary serves.");
+    this.#swaps = swaps;
+  }
+
+  /** The GPU's total memory, in MiB, which `/admin/status` reports with the measures. */
+  set gpuTotalMib(mib: number) {
+    this.#gpuTotalMib = mib;
   }
 
   /** What the third stage is doing, for the status. */
@@ -252,8 +275,8 @@ export class Supervisor {
       step: this.#step,
       ...(this.#failure ? { failure: this.#failure } : {}),
       ...(this.#failureCode ? { failureCode: this.#failureCode } : {}),
-      swaps: this.#options.swaps,
-      ...(this.#options.swaps ? { gpu: this.#gpu } : {}),
+      swaps: this.#swaps,
+      ...(this.#swaps ? { gpu: this.#gpu } : {}),
       models: this.#served.map(({ model, kind, family }) => ({ model, kind, family })),
       families: [...this.#processes.keys()],
       ...(this.#failedFamilies.size > 0
@@ -261,7 +284,11 @@ export class Supervisor {
         : {}),
       queued: this.#queue.length,
       running: jobs.filter((job) => job.state === "running").length,
-      measured: { jobs: [...this.#measured], swap: { ...this.#swap } },
+      measured: {
+        jobs: [...this.#measured],
+        swap: { ...this.#swap },
+        ...(this.#gpuTotalMib === undefined ? {} : { gpu_total_mib: this.#gpuTotalMib }),
+      },
     };
   }
 
@@ -298,7 +325,7 @@ export class Supervisor {
         ...(this.#state === "ready" ? {} : { step: this.#step }),
         ...(this.#failure ? { failure: this.#failure } : {}),
         ...(this.#failureCode ? { failureCode: this.#failureCode } : {}),
-        swaps: this.#options.swaps,
+        swaps: this.#swaps,
         models: this.#served.map(({ model, kind }) => ({ model, kind })),
       });
     }
@@ -457,7 +484,7 @@ export class Supervisor {
   /** Starts the jobs that can run now: one per family, or one in all when the services swap. */
   #pump(): void {
     if (this.#state !== "ready" || !this.#primary) return;
-    if (this.#options.swaps) {
+    if (this.#swaps) {
       void this.#swapWorker();
       return;
     }
