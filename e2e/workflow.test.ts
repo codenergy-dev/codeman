@@ -3,8 +3,13 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
 import {
+  DEFAULT_GENERATE_ENGINE,
   DEFAULT_GENERATE_KINDS,
+  DEFAULT_GENERATE_SETTINGS,
   DEFAULT_PROVIDER,
+  DEFAULT_VLLM_SWAP,
+  GENERATE_ENGINES,
+  GENERATE_SETTINGS,
   GPU_TYPES,
   PROVIDERS,
   VLLM_SWAPS,
@@ -116,14 +121,30 @@ test("the workflow's providers and GPU types are the pod check's, after auto", (
   assert.equal(community?.default, true);
 });
 
-test("the workflow's generate kinds, vLLM swaps and OpenRouter kinds are the checks'", () => {
+test("the workflow's generate inputs, vLLM swaps and OpenRouter kinds are the checks'", () => {
   const inputs = workflow.on.workflow_dispatch.inputs;
   assert.deepEqual(inputs["vllm-swap"]?.options, [...VLLM_SWAPS]);
-  assert.equal(inputs["vllm-swap"]?.default, "restart");
+  assert.equal(inputs["vllm-swap"]?.default, DEFAULT_VLLM_SWAP);
+  assert.equal(DEFAULT_VLLM_SWAP, "sleep", "Codeman's own default since step 19");
+  assert.deepEqual(inputs["generate-engine"]?.options, [...GENERATE_ENGINES]);
+  assert.equal(inputs["generate-engine"]?.default, DEFAULT_GENERATE_ENGINE);
+  assert.deepEqual(inputs["generate-settings"]?.options, [...GENERATE_SETTINGS]);
+  assert.equal(inputs["generate-settings"]?.default, DEFAULT_GENERATE_SETTINGS);
   assert.equal(inputs["generate-kinds"]?.default, DEFAULT_GENERATE_KINDS.join(","));
   assert.equal(inputs["openrouter-kinds"]?.default, OPENROUTER_KINDS.join(","));
-  // GitHub takes at most 10 inputs on a dispatch.
-  assert.ok(Object.keys(inputs).length <= 10);
+  // Each input reaches the pod check through its own variable, in the step that runs it.
+  const run = workflow.jobs.pod?.steps.find((step) => step.run === "node e2e/live/pod.ts");
+  for (const [input, variable] of [
+    ["generate-kinds", "CODEMAN_POD_CHECK_GENERATE_KINDS"],
+    ["generate-engine", "CODEMAN_POD_CHECK_GENERATE_ENGINE"],
+    ["generate-settings", "CODEMAN_POD_CHECK_GENERATE_SETTINGS"],
+    ["vllm-swap", "CODEMAN_POD_CHECK_VLLM_SWAP"],
+  ]) {
+    assert.equal(run?.env?.[variable as string], `\${{ inputs.${input} }}`, input);
+  }
+  // GitHub takes at most 25 inputs on a dispatch
+  // (docs/web/github/events-that-trigger-workflows.md#workflow_dispatch).
+  assert.ok(Object.keys(inputs).length <= 25);
 });
 
 test("the suite's matrix runs one job per profile group, every group of the runtime", () => {

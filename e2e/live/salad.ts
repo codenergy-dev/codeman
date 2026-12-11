@@ -34,6 +34,13 @@ export const SALAD_PRIORITY = "high";
  */
 export const SALAD_MIN_GB = 16;
 export const SALAD_MAX_GB = 24;
+/**
+ * The least memory of the classes the `generate` check takes, in GB, with no most: Wan2.2
+ * TI2V-5B needs 24 GB with offload, and the run's cost cap bounds the price.
+ */
+export const SALAD_GENERATE_MIN_GB = 24;
+/** Salad's gigabyte, as its storage amounts count it (docs/web/salad/disk-space.md). */
+const GIB = 1024 ** 3;
 
 /** Salad's names for an organization and a project (docs/web/salad/get-gpu-availability.md). */
 export const SALAD_NAME = /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
@@ -47,6 +54,8 @@ interface GpuClass {
   name?: unknown;
   gpu_class_type?: unknown;
   prices?: { priority?: unknown; price?: unknown }[] | null;
+  /** In bytes. */
+  max_storage?: unknown;
 }
 
 /** The check's view of Salad, for `podCheck`. */
@@ -84,7 +93,9 @@ export function saladProvider(
     priority: SALAD_PRIORITY,
     // Salad's hosts are community ones: its secure hosts need a contract (decision 12).
     cloud: "community",
-    async read(): Promise<(Candidate | undefined)[]> {
+    async read(check): Promise<(Candidate | undefined)[]> {
+      const [least, most] =
+        check === "generate" ? [SALAD_GENERATE_MIN_GB, Infinity] : [SALAD_MIN_GB, SALAD_MAX_GB];
       const listed = (await request(`${organization}/gpu-classes`)) as { items?: GpuClass[] };
       const classes = (listed.items ?? []).filter((gpu) => {
         const memory = typeof gpu.name === "string" ? memoryGb(gpu.name) : undefined;
@@ -93,8 +104,8 @@ export function saladProvider(
           typeof gpu.name === "string" &&
           !NOT_NVIDIA.test(gpu.name) &&
           memory !== undefined &&
-          memory >= SALAD_MIN_GB &&
-          memory <= SALAD_MAX_GB
+          memory >= least &&
+          memory <= most
         );
       });
       return Promise.all(
@@ -126,6 +137,9 @@ export function saladProvider(
             memoryGb: memoryGb(name),
             room: (available ?? 0) > 0,
             roomFields: { available_nodes: available },
+            ...(typeof gpu.max_storage === "number" && gpu.max_storage > 0
+              ? { maxDiskGb: Math.floor(gpu.max_storage / GIB) }
+              : {}),
           };
         }),
       );

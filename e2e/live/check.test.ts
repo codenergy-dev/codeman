@@ -9,6 +9,7 @@ import {
   CANDIDATES,
   type CheckOptions,
   GPU_MEMORY_GB,
+  generationParams,
   OWNER,
   objectPng,
   parseInputs,
@@ -516,10 +517,16 @@ const SALAD_ENV = {
 };
 
 /** Runs the check against a fake Salad, with the workflow's environment for Salad. */
-async function saladRun(argv: string[], fake: FakeOptions = {}, now?: () => Date) {
+async function saladRun(
+  argv: string[],
+  fake: FakeOptions = {},
+  now?: () => Date,
+  more: Partial<CheckOptions> = {},
+) {
   const lines: string[] = [];
   const salad = new FakeRunpod(lines, fake);
   const code = await podCheck({
+    ...more,
     ...(now ? { now } : {}),
     argv: ["--provider=salad", ...argv],
     env: { ...SALAD_ENV, GITHUB_SHA: TEST_COMMIT, GITHUB_ACTIONS: "true" },
@@ -569,6 +576,13 @@ function assertNothingLeaksOnSalad(lines: readonly string[], salad: FakeRunpod):
   }
 }
 
+/** The `minCudaVersion` of the check's own catalog reads, each GPU type on both clouds. */
+function checkReads(runpod: FakeRunpod): (string | null)[] {
+  const reads = runpod.catalogCudas.slice(0, CANDIDATES.generate.length * 2);
+  assert.equal(reads.length, CANDIDATES.generate.length * 2);
+  return reads;
+}
+
 describe("the generate check", () => {
   /** The generator files, with a model of each kind. */
   const files = () =>
@@ -581,7 +595,7 @@ describe("the generate check", () => {
 
   test("makes a file of each kind on a group's pod, with vLLM asleep meanwhile, and prints the measures", async () => {
     const { code, lines, runpod } = await run(
-      ["--checks=generate", "--generate-kinds=image,video,speech,music,3d", "--vllm-swap=sleep"],
+      ["--checks=generate", "--generate-kinds=image,video,speech,music,3d"],
       {},
       { generatorFiles: files },
     );
@@ -604,8 +618,17 @@ describe("the generate check", () => {
       "black-forest-labs/FLUX.2-klein-4B",
       "stabilityai/TripoSR",
     ]);
-    assert.match(line(lines, "inputs"), /kinds=image,video,speech,music,3d vllm_swap=sleep/);
-    assert.match(line(lines, "generate.start"), /result=pass engine=vllm .* vllm_swap=sleep/);
+    // vLLM's sleep and the cheap settings are the defaults.
+    assert.match(
+      line(lines, "inputs"),
+      /kinds=image,video,speech,music,3d engine=vllm settings=cheap vllm_swap=sleep$/,
+    );
+    assert.match(
+      line(lines, "generate.start"),
+      /result=pass engine=vllm model=Qwen\/Qwen2.5-0.5B-Instruct settings=cheap vllm_swap=sleep .* disk_gb=\d+ /,
+    );
+    // The generators' torch and vLLM's image need CUDA 13.0: every catalog read asks it.
+    assert.ok(checkReads(runpod).every((cuda) => cuda === "13.0"));
     assert.match(line(lines, "generate.install"), /result=pass install_s=/);
     for (const [kind, format] of [
       ["image", "webp"],
@@ -644,9 +667,9 @@ describe("the generate check", () => {
     assert.match(line(lines, "done"), /result=pass/);
   });
 
-  test("restarts vLLM by default, as the workflow's input, and fails when a job fails, terminating the pod", async () => {
+  test("restarts vLLM when asked, and fails when a job fails, terminating the pod", async () => {
     const { code, lines, runpod } = await run(
-      ["--checks=generate", "--generate-kinds=3d"],
+      ["--checks=generate", "--generate-kinds=3d", "--vllm-swap=restart"],
       { generators: { failJobs: true } },
       { generatorFiles: files },
     );
@@ -691,6 +714,177 @@ describe("the generate check", () => {
       line(lacking.lines, "generate.start"),
       /result=fail reason="The generators' manifest has no model of kind video."/,
     );
+  });
+
+  test("on Ollama: its model swaps with keep_alive 0, vLLM's swap ignored, on a host with CUDA 13.0", async () => {
+    const { code, lines, runpod } = await run(
+      [
+        "--checks=generate",
+        "--generate-engine=ollama",
+        "--generate-kinds=image,3d",
+        "--vllm-swap=restart",
+      ],
+      {},
+      { generatorFiles: files },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assertAllTerminated(runpod);
+    assertNothingLeaks(lines, runpod);
+    const [pod] = runpod.pods.values();
+    assert.equal(pod?.env.CODEMAN_ENGINE, "ollama");
+    assert.equal(pod?.env.CODEMAN_MODEL, "qwen2.5:0.5b");
+    assert.equal(pod?.env.CODEMAN_VLLM_SWAP, undefined);
+    assert.match(pod?.image ?? "", /ollama/);
+    // The generators' torch needs CUDA 13.0, though Ollama does not.
+    assert.ok(checkReads(runpod).every((cuda) => cuda === "13.0"));
+    assert.match(line(lines, "inputs"), / engine=ollama settings=cheap vllm_swap=ignored$/);
+    assert.match(line(lines, "generate.start"), /result=pass engine=ollama model=qwen2.5:0.5b /);
+    assert.ok(!line(lines, "generate.start").includes("vllm_swap"));
+    assert.match(line(lines, "generate.image"), /result=pass kind=image .* chat_http_status=200/);
+    assert.ok(!line(lines, "generate.image").includes("vllm_swap_way"));
+  });
+
+  test("default settings: only each task's required parameters, on a 32 GB GPU for a video", async () => {
+    const { code, lines, runpod } = await run(
+      [
+        "--checks=generate",
+        "--generate-settings=default",
+        "--generate-kinds=image,video,speech,music,3d",
+      ],
+      {},
+      { generatorFiles: files },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assertAllTerminated(runpod);
+    const [pod] = runpod.pods.values();
+    // At the same price as the 24 GB ones, preferred first.
+    assert.equal(pod?.gpu, "NVIDIA GeForce RTX 5090");
+    assert.match(line(lines, "generate.gpu"), / memory_gb=32 .* preferred_memory_gb=32$/);
+    assert.match(line(lines, "inputs"), / settings=default /);
+    assert.deepEqual(
+      [...runpod.jobs.values()].map(({ body, image }) => [body, image]),
+      [
+        [
+          {
+            model: "black-forest-labs/FLUX.2-klein-4B",
+            task: "image",
+            prompt: "A red apple on a white table, soft studio light.",
+          },
+          false,
+        ],
+        [
+          {
+            model: "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
+            task: "video",
+            prompt: "A red apple rolls slowly across a white table, soft studio light.",
+          },
+          false,
+        ],
+        [
+          {
+            model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
+            task: "speech",
+            text: "Codeman checks its speech generator.",
+            format: "opus",
+          },
+          false,
+        ],
+        [
+          {
+            model: "ACE-Music/acestep-v15-xl-turbo-diffusers",
+            task: "music",
+            prompt: "Calm solo piano, slow tempo.",
+            format: "opus",
+          },
+          false,
+        ],
+        [{ model: "stabilityai/TripoSR", task: "3d" }, true],
+      ],
+    );
+  });
+
+  test("default settings without a video keep the cheapest GPU of 24 GB or more", async () => {
+    const { code, lines, runpod } = await run(
+      ["--checks=generate", "--generate-settings=default", "--generate-kinds=image"],
+      {
+        catalog: {
+          "NVIDIA RTX A5000": { memory: 24, secure: { price: 0.27, availability: "HIGH" } },
+          "NVIDIA GeForce RTX 5090": { memory: 32, secure: { price: 0.69, availability: "HIGH" } },
+        },
+      },
+      { generatorFiles: files },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assert.equal([...runpod.pods.values()][0]?.gpu, "NVIDIA RTX A5000");
+    assert.ok(!line(lines, "generate.gpu").includes("preferred_memory_gb"));
+  });
+
+  test("a host whose CUDA is too old ends the check as infrastructure, naming both versions", async () => {
+    const started = await run(
+      ["--checks=generate"],
+      {
+        startFailure:
+          "The host's driver supports CUDA 12.4, older than the 13.0 that vLLM's image needs: a fault of this host, not of the settings, so another attempt may land on a host with a newer driver.",
+        startFailureCode: "host-cuda",
+      },
+      { generatorFiles: files },
+    );
+    assert.equal(started.code, 1);
+    assertAllTerminated(started.runpod);
+    assertNothingLeaks(started.lines, started.runpod);
+    assert.match(
+      line(started.lines, "generate.start"),
+      /^\[pod-check\] generate.start result=infrastructure error=HostCudaTooOld host_cuda=12.4 needed_cuda=13.0 message="The host's driver supports CUDA 12.4, older than the 13.0 that vLLM's image needs: .*" reason="The host's driver supports CUDA 12.4, older than the 13.0 needed: the host's fault, not Codeman's." engine=vllm /,
+    );
+    assert.match(line(started.lines, "done"), /result=infrastructure/);
+
+    const installed = await run(
+      ["--checks=generate"],
+      {
+        generators: {
+          state: "failed",
+          failure:
+            "The host's driver supports CUDA 12.8, older than the 13.0 that the generators' torch needs: a fault of this host.",
+          failureCode: "host-cuda",
+        },
+      },
+      { generatorFiles: files },
+    );
+    assert.equal(installed.code, 1);
+    assertAllTerminated(installed.runpod);
+    assert.match(
+      line(installed.lines, "generate.install"),
+      /result=infrastructure error=HostCudaTooOld host_cuda=12.8 needed_cuda=13.0 /,
+    );
+    assert.equal(installed.runpod.jobs.size, 0);
+    assert.match(line(installed.lines, "generate.end"), /result=pass/);
+    assert.match(line(installed.lines, "done"), /result=infrastructure/);
+
+    // Another failure of the third stage stays Codeman's.
+    const other = await run(
+      ["--checks=generate"],
+      {
+        generators: {
+          state: "failed",
+          failure: "A wheel's SHA-256 differs.",
+          failureCode: "other",
+        },
+      },
+      { generatorFiles: files },
+    );
+    assert.match(line(other.lines, "generate.install"), /result=fail reason=/);
+    assert.match(line(other.lines, "done"), /result=fail/);
+  });
+
+  test("generationParams: cheap settings, or only the required parameters", () => {
+    assert.deepEqual(generationParams("video", "default"), {
+      prompt: "A red apple rolls slowly across a white table, soft studio light.",
+    });
+    assert.deepEqual(generationParams("speech", "default"), {
+      text: "Codeman checks its speech generator.",
+    });
+    assert.deepEqual(generationParams("3d", "default"), {});
+    assert.deepEqual(generationParams("3d", "cheap"), { resolution: 128, seed: 1 });
   });
 
   test("its own source image for the 3D model is a PNG", () => {
@@ -814,6 +1008,78 @@ describe("the pod check on Salad", () => {
       /result=pass .*gpu="RTX 3090 \(24 GB\)" cloud=community/,
     );
     assertNothingLeaksOnSalad(unfit.lines, unfit.salad);
+  });
+
+  test("generate: on the cheapest class of 24 GB or more, with disk for its generators", async () => {
+    const files = () =>
+      fakeGeneratorFiles({
+        models: { "Wan-AI/Wan2.2-TI2V-5B-Diffusers": { kind: "video", family: "diffusers" } },
+      });
+    const cheap = await saladRun(["--checks=generate"], {}, undefined, { generatorFiles: files });
+    assert.equal(cheap.code, 0, cheap.lines.join("\n"));
+    assertNothingLeaksOnSalad(cheap.lines, cheap.salad);
+    const [pod] = cheap.salad.pods.values();
+    assert.equal(pod?.gpu, "RTX 3090 (24 GB)");
+    assert.equal(pod?.status, "TERMINATED");
+    // The 24 and 32 GB NVIDIA classes; not the 12 GB or AMD ones.
+    assert.equal(new Set(cheap.salad.availabilityReads).size, 3);
+    const disk = Number(/ disk_gb=(\d+) /.exec(line(cheap.lines, "generate.start"))?.[1]);
+    const body = cheap.salad.saladBodies[0] as {
+      container: { resources: { storage_amount: number } };
+    };
+    const storage = body.container.resources.storage_amount;
+    assert.ok(disk > 80 && storage === disk * 1024 ** 3, `${disk} GB, ${storage} bytes`);
+    assert.match(line(cheap.lines, "generate.image"), /result=pass/);
+    assert.match(line(cheap.lines, "generate.end"), / cost_basis=billed estimate_usd=/);
+
+    const video = await saladRun(
+      ["--checks=generate", "--generate-settings=default", "--generate-kinds=video"],
+      {},
+      undefined,
+      { generatorFiles: files },
+    );
+    assert.equal(video.code, 0, video.lines.join("\n"));
+    assert.equal([...video.salad.pods.values()][0]?.gpu, "RTX 5090 (32 GB)");
+  });
+
+  test("generate: creates no pod on a class whose disk the generators exceed", async () => {
+    const { code, lines, salad } = await saladRun(
+      ["--checks=generate"],
+      {
+        salad: {
+          classes: SALAD_CLASSES.map((one) => ({ ...one, max_storage: 50 * 1024 ** 3 })),
+        },
+      },
+      undefined,
+      { generatorFiles: () => fakeGeneratorFiles() },
+    );
+    assert.equal(code, 1);
+    assert.equal(salad.pods.size, 0);
+    assert.match(
+      line(lines, "generate.start"),
+      /result=fail .*message="Salad offers at most 50 GB of disk on this GPU class, and the pod needs \d+ GB."/,
+    );
+  });
+
+  test("generate: a host whose CUDA is too old is the infrastructure's failure", async () => {
+    const { code, lines, salad } = await saladRun(
+      ["--checks=generate"],
+      {
+        generators: {
+          state: "failed",
+          failure:
+            "The host's driver supports CUDA 12.2, older than the 13.0 that the generators' torch needs: a fault of this host.",
+          failureCode: "host-cuda",
+        },
+      },
+      undefined,
+      { generatorFiles: () => fakeGeneratorFiles() },
+    );
+    assert.equal(code, 1);
+    assert.equal([...salad.pods.values()][0]?.status, "TERMINATED");
+    assert.match(line(lines, "generate.install"), /result=infrastructure .*host_cuda=12.2/);
+    assert.match(line(lines, "done"), /result=infrastructure/);
+    assertNothingLeaksOnSalad(lines, salad);
   });
 
   test("refuses a GPU type, Secure hosts only, or a missing account, before any request", async () => {
@@ -1130,25 +1396,38 @@ describe("parseInputs", () => {
         vllmModel: "Qwen/Qwen2.5-0.5B-Instruct",
         maxMinutes: 60,
         generateKinds: ["image"],
-        vllmSwap: "restart",
+        generateEngine: "vllm",
+        generateSettings: "cheap",
+        vllmSwap: "sleep",
         cleanup: false,
       },
     });
   });
 
-  test("takes the generate check's kinds and vLLM's swap, on Runpod only", () => {
-    const parsed = parseInputs(["--checks=generate", "--generate-kinds=video,3d"], {
-      CODEMAN_POD_CHECK_VLLM_SWAP: "sleep",
-    });
+  test("takes the generate check's kinds, engine, settings and vLLM's swap, on either provider", () => {
+    const parsed = parseInputs(
+      ["--checks=generate", "--generate-kinds=video,3d", "--generate-settings=default"],
+      {
+        CODEMAN_POD_CHECK_VLLM_SWAP: "restart",
+        CODEMAN_POD_CHECK_GENERATE_ENGINE: "ollama",
+      },
+    );
     assert.ok("inputs" in parsed);
     assert.deepEqual(
-      [parsed.inputs.checks, parsed.inputs.generateKinds, parsed.inputs.vllmSwap],
-      [["generate"], ["video", "3d"], "sleep"],
+      [
+        parsed.inputs.checks,
+        parsed.inputs.generateKinds,
+        parsed.inputs.generateEngine,
+        parsed.inputs.generateSettings,
+        parsed.inputs.vllmSwap,
+      ],
+      [["generate"], ["video", "3d"], "ollama", "default", "restart"],
     );
-    assert.equal(
-      (parseInputs(["--provider=salad", "--checks=generate"], {}) as { problem: string }).problem,
-      "The generate check runs on Runpod only.",
-    );
+    const salad = parseInputs(["--provider=salad", "--checks=generate"], {});
+    assert.ok("inputs" in salad, JSON.stringify(salad));
+    // An explicit GPU type: the 32 GB ones on Runpod, never on Salad.
+    assert.ok("inputs" in parseInputs(["--gpu=NVIDIA GeForce RTX 5090"], {}));
+    assert.ok("problem" in parseInputs(["--provider=salad", "--gpu=NVIDIA GeForce RTX 5090"], {}));
   });
 
   test("refuses what its patterns do not match", () => {
@@ -1166,6 +1445,10 @@ describe("parseInputs", () => {
       ["--generate-kinds=image,image"],
       ["--generate-kinds=text"],
       ["--vllm-swap=sleep-level-2"],
+      ["--generate-engine=llama.cpp"],
+      ["--generate-engine=VLLM"],
+      ["--generate-settings=max"],
+      ["--generate-settings=cheap,default"],
     ]) {
       assert.ok("problem" in parseInputs(argv, {}), argv.join(" "));
     }

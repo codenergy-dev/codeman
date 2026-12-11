@@ -9,7 +9,7 @@ import {
   QWEN25_05B_INFO,
   QWEN25_05B_WEIGHTS,
 } from "../../src/testing/gguf.ts";
-import { type Cloud, GPU_TYPES } from "./check.ts";
+import { type Cloud, GPU_TYPES, LARGE_GPU_MEMORY_GB } from "./check.ts";
 
 /**
  * Everything the pod check reaches, in memory, for its unit tests: Runpod's API and proxy, and
@@ -50,6 +50,8 @@ export interface FakeGpuClass {
   name: string;
   gpu_class_type?: string;
   prices: { priority: string; price: string }[];
+  /** The most disk a container on it may ask, in bytes. */
+  max_storage?: number;
 }
 
 /** The Salad account the fake answers for. */
@@ -103,6 +105,8 @@ export interface FakeOptions {
   chatStatus?: number;
   /** The gateway's start failure, such as the fit's message; it then never serves. */
   startFailure?: string;
+  /** The marker of that failure's cause the gateway reports, such as `host-cuda`. */
+  startFailureCode?: string;
   /** The vLLM model's `config.json` on Hugging Face; Qwen2.5-0.5B-Instruct's by default. */
   modelConfig?: Record<string, unknown>;
   /** Runpod says every pod failed once created. */
@@ -134,8 +138,16 @@ export interface FakeOptions {
   node?: string;
   gatewaySha256?: string;
   salad?: FakeSaladOptions;
-  /** A group's pod's generators: the third stage's state, `ready` by default, and failed jobs. */
-  generators?: { state?: "preparing" | "ready" | "failed"; failJobs?: boolean };
+  /**
+   * A group's pod's generators: the third stage's state, `ready` by default, why it failed and the
+   * marker of that cause, and failed jobs.
+   */
+  generators?: {
+    state?: "preparing" | "ready" | "failed";
+    failure?: string;
+    failureCode?: string;
+    failJobs?: boolean;
+  };
 }
 
 /** A file of each task's format, as the generator server writes it: only its signature matters. */
@@ -177,6 +189,8 @@ export class FakeRunpod {
   readonly unexpected: string[] = [];
   /** Each catalog read, as `<GPU ID> <cloud>`. */
   readonly catalogReads: string[] = [];
+  /** Each catalog read's `minCudaVersion`, or null without one, in the same order. */
+  readonly catalogCudas: (string | null)[] = [];
   /** Each Salad availability read, by class ID. */
   readonly availabilityReads: string[] = [];
   /** Each body of a Salad container group's creation, in order. */
@@ -250,6 +264,7 @@ export class FakeRunpod {
       const offer = gpu[cloud];
       const level = offer?.availability ?? "NONE";
       this.catalogReads.push(`${id} ${cloud}`);
+      this.catalogCudas.push(url.searchParams.get("minCudaVersion"));
       return json(200, {
         id,
         memory: gpu.memory ?? 24,
@@ -481,7 +496,9 @@ export class FakeRunpod {
       price: this.options.hourly ?? 0.27,
       availability: this.options.availability ?? "HIGH",
     };
-    return { secure: offer, community: offer };
+    // 24 GB, as the catalog's default below, but for the 32 GB GPU types.
+    const memory = LARGE_GPU_MEMORY_GB[id];
+    return { ...(memory ? { memory } : {}), secure: offer, community: offer };
   }
 
   #gateway(
@@ -510,8 +527,9 @@ export class FakeRunpod {
         gatewaySha256: this.options.gatewaySha256 ?? GATEWAY_SHA256,
         ready: !failure,
         failure,
+        failureCode: failure ? this.options.startFailureCode : undefined,
         ...(pod.env.CODEMAN_GENERATORS
-          ? { generators: this.#generators(id, pod.env.CODEMAN_VLLM_SWAP) }
+          ? { generators: this.#generators(id, engine, pod.env.CODEMAN_VLLM_SWAP) }
           : {}),
         ollama: JSON.parse(pod.env.CODEMAN_OLLAMA ?? "{}"),
         vllm: pod.env.CODEMAN_VLLM ? JSON.parse(pod.env.CODEMAN_VLLM) : undefined,
@@ -566,10 +584,13 @@ export class FakeRunpod {
   }
 
   /** The supervisor's status on a group's pod, with measures of each job. */
-  #generators(pod: string, vllmSwap: string | undefined) {
+  #generators(pod: string, engine: string | undefined, vllmSwap: string | undefined) {
     const jobs = [...this.jobs.values()].filter((job) => job.pod === pod);
+    const { failure, failureCode } = this.options.generators ?? {};
     return {
       state: this.options.generators?.state ?? "ready",
+      ...(failure ? { failure } : {}),
+      ...(failureCode ? { failureCode } : {}),
       swaps: true,
       measured: {
         jobs: jobs.map(({ model, task }) => ({
@@ -585,8 +606,9 @@ export class FakeRunpod {
         swap:
           jobs.length > 0
             ? {
-                // vLLM sleeps unless the pod asks for restarts, as the gateway's supervisor says.
-                way: vllmSwap === "restart" ? "restart" : "sleep",
+                // vLLM sleeps unless the pod asks for restarts, as the gateway's supervisor says;
+                // Ollama has one way, which it does not name.
+                ...(engine === "vllm" ? { way: vllmSwap === "restart" ? "restart" : "sleep" } : {}),
                 unload_s: 4.2,
                 gpu_after_unload_mib: 900,
                 load_s: 48.7,

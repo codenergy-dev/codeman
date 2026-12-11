@@ -168,17 +168,30 @@ The suite runs no engine on a GPU. The pod check does: [`e2e/live/pod.ts`](../..
 | `ollama`, `vllm` | A pod from the catalog's official image through the bootstrap, with `qwen2.5:0.5b` or `Qwen/Qwen2.5-0.5B-Instruct` | The gateway's `/admin/status` reports `NODE_RELEASE`'s Node.js version and the SHA-256 of the gateway at the commit, and the pod got the bootstrap as its command with both; `/health` is ready; the fit is wholly on the GPU; one chat completion answers through Runpod's proxy or Salad's Container Gateway; Codeman ends the run |
 | `blocked` | No pod: Ollama's pinned release without its exceptions | The release policy blocks it, from OSV.dev's advisories, and no pod is created |
 | `unfit` | No pod: a vLLM pod with `max-model-len: 32768` and `max-num-seqs: 256`, which no listed GPU holds | [Codeman's estimate](../../settings/vllm.md#the-fit-estimated) refuses it with the fit's message (`error=FitRefused`), and no pod is created. The gateway's own fit message stays with the suite's `failures/fit-vllm-explicit` |
-| `generate`, on Runpod only | A group's vLLM pod on a 24 GB GPU, with the manifest's generator of each kind asked | The [third stage](../../inference/pods.md#the-third-stage) ends ready; each kind's file has its format; vLLM answers a chat after each job. See [the generate check](#the-generate-check) |
+| `generate` | A group's vLLM or Ollama pod on a GPU of 24 GB or more, with the manifest's generator of each kind asked | The [third stage](../../inference/pods.md#the-third-stage) ends ready; each kind's file has its format; the engine answers a chat after each job. See [the generate check](#the-generate-check) |
 
 ### The generate check
 
-It measures what decision 6 of the [plan for generators](../../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) left open: each generator's peak GPU memory, for `GENERATOR_PEAKS` ([`src/inference/generators.ts`](../../../src/inference/generators.ts)), and how vLLM should swap.
+It measures what decisions 6 and 19 of the [plan for generators](../../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) need: each generator's peak GPU memory, for `GENERATOR_PEAKS` ([`src/inference/generators.ts`](../../../src/inference/generators.ts)), and how the engine swaps. It runs on Runpod and on [Salad](#on-salad).
 
-1. **The pod:** Codeman's group pod, `Qwen/Qwen2.5-0.5B-Instruct` on vLLM, with the first model of each kind asked in [`generators/manifest.json`](../../../generators/manifest.json), on the 24 GB GPUs only: Wan2.2 needs 24 GB. No generator's peak is measured yet, so its services swap.
-2. **The swap:** `--vllm-swap=restart`, the check's default as the workflow's, gives the pod `vllmSwap: restart`, so vLLM stops and starts again; `sleep` gives it nothing, so vLLM sleeps at level 1 when the host's memory holds it, as Codeman does by default ([vLLM's sleep](../../inference/pods.md#vllms-sleep)).
-3. **The third stage:** it reads `/admin/status` every 30 seconds until the generators are ready (`generate.install`, with `install_s`).
-4. **Each kind,** in the order asked, through the tools' own pod client ([`src/tools/pod.ts`](../../../src/tools/pod.ts)) with the run's token, at cheap settings: an image of 512×512 in 4 steps, a video of 640×352 and 25 frames in 20 steps, 10 seconds of speech and of music, and a 3D model at resolution 128 from the image made before, or from the check's own PNG of a red disc. The file's format is read from its bytes. Then one chat, which waits for vLLM to load again, then the supervisor's measures (`generators.measured`).
-5. **The end:** Codeman ends the run, and the pod goes as every check's does.
+1. **The pod:** Codeman's group pod, with the first model of each kind asked in [`generators/manifest.json`](../../../generators/manifest.json), on a GPU of 24 GB or more: Wan2.2 needs 24 GB. Its disk is what `open-key` gives any group pod: the engine's, plus the models' files and 16 GB per family (`disk_gb` on `generate.start`). No generator's peak is measured yet, so its services swap.
+2. **The engine:** `--generate-engine=vllm`, the default, serves `Qwen/Qwen2.5-0.5B-Instruct`; `ollama` serves `qwen2.5:0.5b`, the models of the `vllm` and `ollama` checks.
+3. **The swap:** Ollama unloads with `keep_alive: 0`. vLLM sleeps at level 1 when the host's memory holds it, as Codeman does by default ([vLLM's sleep](../../inference/pods.md#vllms-sleep)): `--vllm-swap=sleep`, the default. `restart` gives the pod `vllmSwap: restart`, so vLLM stops and starts again. On Ollama, `vllm-swap` is ignored, and the `inputs` line says `vllm_swap=ignored`, so that the workflow's default does not refuse an Ollama dispatch.
+4. **The third stage:** it reads `/admin/status` every 30 seconds until the generators are ready (`generate.install`, with `install_s`).
+5. **Each kind,** in the order asked, through the tools' own pod client ([`src/tools/pod.ts`](../../../src/tools/pod.ts)) with the run's token, at the settings asked. The file's format is read from its bytes. Then one chat, which waits for the engine to load again, then the supervisor's measures (`generators.measured`).
+6. **The end:** Codeman ends the run, and the pod goes as every check's does.
+
+| `--generate-settings` | What each job gets |
+| --- | --- |
+| `cheap`, the default | An image of 512×512 in 4 steps, a video of 640×352 and 25 frames in 20 steps, 10 seconds of speech and of music, and a 3D model at resolution 128 |
+| `default` | Only each task's required parameters: the prompt, or the speech's text. The [generator server's defaults](../../inference/generator-server.md#a-job) apply: an image of 1,024² in 4 steps, a video of 1,280×704 and 121 frames in 50 steps, up to 30 seconds of speech, 30 seconds of music, and a 3D model at resolution 256 |
+
+The 3D model's source is the image made before, or the check's own PNG of a red disc, with either settings.
+
+> [!NOTE]
+> At `default`, a video may need more than 24 GB, and much longer than at `cheap`. The tool waits up to 60 minutes for it, but the run stops at its own 60 minutes and 1 USD, which still hold. Dispatch a video at `default` alone (`generate-kinds=video`), on a 32 GB GPU.
+
+**A host whose CUDA is too old** for vLLM's image or the generators' torch ([CUDA](../../inference/pods.md#creating)) ends `generate.start` or `generate.install` with `result=infrastructure`, `error=HostCudaTooOld`, and the host's version and the one needed (`host_cuda`, `needed_cuda`): the host's fault, as Salad's [lost node](#on-salad). `done` then says `infrastructure` if no other check failed.
 
 Each `generate.<kind>` line gives what the maintainer records:
 
@@ -186,24 +199,27 @@ Each `generate.<kind>` line gives what the maintainer records:
 | --- | --- |
 | `generate_s` | The job, as the tool waits for it: submission to download |
 | `unload_s`, `gpu_after_unload_mib` | vLLM's unload before the job, and the GPU's memory then |
-| `vllm_swap_way` | How vLLM's last swap went: `sleep`, or `restart` when it was asked, or when the memory rule or a failure replaced a sleep (the pod's log says why) |
+| `vllm_swap_way` | How vLLM's last swap went: `sleep`, or `restart` when it was asked, or when the memory rule or a failure replaced a sleep (the pod's log says why). None on Ollama |
 | `server_start_s`, `load_s`, `run_s` | The family's server's start, the model's load, and the job's run |
 | `gpu_before_mib`, `gpu_peak_mib` | The GPU's memory before the job and at its peak, read at each poll: the generator's peak is their difference |
-| `vllm_load_s`, `gpu_after_load_mib`, `chat_s` | vLLM's load after the job (its wake-up, with `sleep`), the GPU's memory then, and the chat that waited for it |
+| `vllm_load_s`, `gpu_after_load_mib`, `chat_s` | The engine's load after the job (vLLM's wake-up, with `sleep`; Ollama's, on Ollama), the GPU's memory then, and the chat that waited for it |
 
 > [!NOTE]
-> A dispatch with `generate-kinds=video` downloads about 35 GB, and its video takes about 10 to 15 minutes. The run's 60 minutes and 1 USD cap hold: on a 24 GB GPU under 1 USD an hour, the cap is not reached.
+> A dispatch with `generate-kinds=video` downloads about 35 GB; at `cheap`, its video took under 3 minutes on an L4 ([what the checks measured](../../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#what-the-checks-measured)).
 
 ### How it chooses the GPU
 
-With `--gpu=auto`, the default, each check that creates a pod has its own list of GPU types, `CANDIDATES` in [`check.ts`](../../../e2e/live/check.ts): 16 to 24 GB, enough for a 0.5B model and not much more. `unfit` takes only GPUs far below the K/V cache it asks, about 103 GB, and skips one the catalog lists with 48 GB or more.
+With `--gpu=auto`, the default, each check that creates a pod has its own list of GPU types, `CANDIDATES` in [`check.ts`](../../../e2e/live/check.ts): 16 to 24 GB, enough for a 0.5B model and not much more. `unfit` takes only GPUs far below the K/V cache it asks, about 103 GB, and skips one the catalog lists with 48 GB or more. `generate` takes the 24 GB ones and two of 32 GB, `NVIDIA GeForce RTX 5090` and `NVIDIA RTX 5000 Ada Generation`.
 
-1. **Read.** For each GPU type, on Secure Cloud and, with `--community=true`, Community Cloud, it reads Runpod's catalog: price, memory and availability, with CUDA 13.0 for vLLM ([get a GPU type](../../web/runpod/get-a-gpu-type.md)). An ID the catalog does not know (404) is skipped.
+1. **Read.** For each GPU type, on Secure Cloud and, with `--community=true`, Community Cloud, it reads Runpod's catalog: price, memory and availability, with CUDA 13.0 for vLLM and for `generate` on either engine ([get a GPU type](../../web/runpod/get-a-gpu-type.md)). An ID the catalog does not know (404) is skipped.
 2. **Keep.** It keeps those with room (`LOW`, `MEDIUM` or `HIGH`) whose price keeps the run within its cap.
-3. **Rank.** It takes the cheapest; ties keep the list's order, Secure Cloud first. The `<check>.gpu` line names it, with how many candidates it considered and why it skipped the others.
+3. **Rank.** It takes the cheapest; ties keep the list's order, Secure Cloud first. For `generate` with `--generate-settings=default` and a video, those of 32 GB or more come first, and `<check>.gpu` adds `preferred_memory_gb=32`; a 24 GB one is tried only when none of them has room within the cap. The `<check>.gpu` line names the choice, with how many candidates it considered and why it skipped the others.
 4. **Fall back.** When Runpod then has no room after all, it tries the next one, 3 GPU types at most. Each attempt has its own `<check>.start` line.
 
-The pod is created on the chosen cloud through Codeman's own `hosts` setting, `[secure]` or `[community]`. An explicit `--gpu=<id>` reads that GPU type alone, on the allowed clouds, and tries it once.
+The pod is created on the chosen cloud through Codeman's own `hosts` setting, `[secure]` or `[community]`. An explicit `--gpu=<id>` reads that GPU type alone, on the allowed clouds, and tries it once, for any check, `generate` included.
+
+> [!NOTE]
+> The 32 GB IDs come from Runpod's [GPU types](../../web/runpod/gpu-types.md) page as read on 2026-12-10; the recorded page does not list them yet. An ID the catalog does not know is skipped, as any other.
 
 **The cost cap holds for the whole run:** what its pods cost so far, at their prices, plus the prices of the pods still running and the next one for the run's remaining time, must stay within 1 USD. A pod whose creation's answer was lost counts as running.
 
@@ -212,15 +228,16 @@ The pod is created on the chosen cloud through Codeman's own `hosts` setting, `[
 
 ### On Salad
 
-With `--provider=salad`, the check runs the same four checks on SaladCloud, through Codeman's [Salad adapter](../../installation/salad.md), each pod a container group of one replica reached through the Container Gateway ([`salad.ts`](../../../e2e/live/salad.ts)):
+With `--provider=salad`, the check runs the same checks, `generate` included, on SaladCloud, through Codeman's [Salad adapter](../../installation/salad.md), each pod a container group of one replica reached through the Container Gateway ([`salad.ts`](../../../e2e/live/salad.ts)):
 
 - **Priority:** High, which no other workload preempts. A node can still be lost.
-- **GPU:** always `auto`. It reads the organization's [GPU classes](../../web/salad/list-the-gpu-classes.md), keeps the NVIDIA ones of 16 to 24 GB with a price at High, and asks [GPU availability](../../web/salad/get-gpu-availability.md) for each: those with nodes available at High have room. Then it keeps, ranks and falls back as on Runpod. The `<check>.gpu` line gives `available_nodes` instead of Runpod's availability.
+- **GPU:** always `auto`. It reads the organization's [GPU classes](../../web/salad/list-the-gpu-classes.md), keeps the NVIDIA ones of 16 to 24 GB with a price at High (of 24 GB or more for `generate`), and asks [GPU availability](../../web/salad/get-gpu-availability.md) for each: those with nodes available at High have room. Then it keeps, ranks and falls back as on Runpod, a video at `default` preferring 32 GB classes too. The `<check>.gpu` line gives `available_nodes` instead of Runpod's availability.
+- **Disk:** the adapter keeps a container's `storage_amount` within its class's `max_storage`. When the pod's disk, which `generate`'s generators raise, exceeds it, the check creates no pod and says so.
 - **Hosts:** Salad's are community ones, so `--community=false` is refused, as is an explicit `--gpu`.
 - **A lost node:** a check that fails after Salad moved its pod's instance to another machine prints `<event>.infrastructure`, `result=infrastructure`: the node's failure, not Codeman's. `done` then says `infrastructure` if no other check failed. The exit code is still 1. A node lost with no replacement seen yet stays a plain failure.
 - **Cost:** Salad has no billing API, and bills an instance per second only while it is `running`: not while a node is allocated, the image downloads or the container is created ([billing](../../web/salad/saladcloud-pricing.md#billing)). At each read of a pod's state, the check also reads its group's [instances](../../web/salad/list-container-group-instances.md): the running instance's `update_time` is when it started running, and the first read that no longer shows it running ends it. `<check>.end` and `done` print `cost_usd` for that time at the listed price, with `cost_basis=billed`; when the check could not tell, because Salad gave no time or the pod moved, for the pod's whole life, with `cost_basis=upper_bound` (`mixed` when some pods are known). `<check>.end` adds `estimate_usd`, Codeman's own estimate of the run, which counts from when Salad began billing the pod when Codeman can tell, else from the pod's creation ([spend](../../budget/spend.md#the-months)). `done` keeps `pods_cost_usd`, every pod's whole life, which the run's cap counts.
 - **`probe`:** a diagnostic, on Salad only, that creates no running pod. It builds the Ollama pod's container group request as the adapter does, on the class `ollama` would take, and finds what in its command Salad refuses (`probeCommand` in [`salad.ts`](../../../e2e/live/salad.ts)): the whole body and the body without a command, then a bare `/bin/sh -c :`, then each item that runs a download tool alone, and the command's last two; the first item refused token by token, or by the shortest run of its tokens; a few single words, such as `curl`; and, when no such item is refused, a binary search over the command's prefixes and sizes. Every request has `autostart_policy: false`, so no instance starts and nothing is billed; each group Salad creates is deleted at once; requests are 300 ms apart, 50 at most, and a 429 stops it. Each `probe.<variant>` line gives the command's size, an item's or token's index and length, or a word by its name, the HTTP status and, for a refusal, the problem's text, the names of its top-level keys, its `type`, its `traceId`, its media type and size. The `probe` line names the cause, and the items, tokens and words refused. It passes when Salad accepts the whole body.
-- **vLLM:** Salad does not document its hosts' CUDA version, which vLLM's image needs at 13.0, and Codeman cannot check it before creating the pod. The `vllm` and `unfit` checks passed on an RTX 3080 Ti Laptop (16 GB) on 2026-11-24; a `vllm` failure for that reason is a finding about Salad, not a defect of the check.
+- **CUDA:** Salad does not document its hosts' CUDA version, which vLLM's image and the generators' torch need at 13.0, and Codeman cannot check it before creating the pod. The `vllm` and `unfit` checks passed on an RTX 3080 Ti Laptop (16 GB) on 2026-11-24; a `vllm` failure for that reason is a finding about Salad, not a defect of the check. `generate` names it `infrastructure` ([the generate check](#the-generate-check)).
 
 > [!WARNING]
 > Salad's key is a user's, and reaches every organization the user belongs to ([the Salad adapter](../../installation/salad.md)). The pods never get it. Unlike Runpod's, a pod gets no key of its own: it ends by exiting.
@@ -259,7 +276,9 @@ With `--provider=salad`, the check runs the same four checks on SaladCloud, thro
 | `--vllm-model=<id>` | `CODEMAN_POD_CHECK_VLLM_MODEL` | `Qwen/Qwen2.5-0.5B-Instruct` |
 | `--max-minutes=<n>` | `CODEMAN_POD_CHECK_MAX_MINUTES` | `60`, from 15 to 60: the run stops there, and terminates its pods |
 | `--generate-kinds=<list>` | `CODEMAN_POD_CHECK_GENERATE_KINDS` | `image`. Any of `image`, `video`, `speech`, `music` and `3d`, each once, for the `generate` check |
-| `--vllm-swap=<mode>` | `CODEMAN_POD_CHECK_VLLM_SWAP` | `restart`. Or `sleep`, Codeman's default, for the `generate` check |
+| `--generate-engine=<engine>` | `CODEMAN_POD_CHECK_GENERATE_ENGINE` | `vllm`. Or `ollama`, for the `generate` check |
+| `--generate-settings=<settings>` | `CODEMAN_POD_CHECK_GENERATE_SETTINGS` | `cheap`. Or `default`, the generator server's, for the `generate` check |
+| `--vllm-swap=<mode>` | `CODEMAN_POD_CHECK_VLLM_SWAP` | `sleep`, Codeman's default. Or `restart`, for the `generate` check on vLLM; ignored on Ollama |
 | `--cleanup` | – | Off. Only terminates every pod that carries `CODEMAN_ORGANIZATION=codeman-pod-check` on the provider, as a workflow's last step would |
 
 It exits 0 when every check and the cleanup pass, 1 otherwise, and 2 on a wrong input.
@@ -275,10 +294,10 @@ The same workflow runs it, with the input `check` set to `pod`, on the branch to
 gh workflow run e2e.yml --ref features/multi-service-pods -f check=pod -f pod-checks=ollama,vllm
 gh workflow run e2e.yml --ref features/multi-service-pods -f check=pod -f provider=salad
 gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
-  -f generate-kinds=image,speech,music,3d -f vllm-swap=sleep
+  -f generate-kinds=image,speech,music,3d -f generate-engine=ollama
 ```
 
-- **Inputs:** `provider`, `runpod` by default, or `salad`; `gpu`, `auto` by default, or on Runpod one of the IDs in `GPU_TYPES`; `community`, true by default, and required on Salad; `pod-checks`, `ollama` by default; `generate-kinds`, `image` by default, and `vllm-swap`, `restart` or `sleep`, for the `generate` check. The models and the max minutes keep the script's defaults.
+- **Inputs:** `provider`, `runpod` by default, or `salad`; `gpu`, `auto` by default, or on Runpod one of the IDs in `GPU_TYPES`; `community`, true by default, and required on Salad; `pod-checks`, `ollama` by default; for the `generate` check, `generate-kinds`, `image` by default, `generate-engine`, `vllm` or `ollama`, `generate-settings`, `cheap` or `default`, and `vllm-swap`, `sleep` or `restart`. The models and the max minutes keep the script's defaults.
 - **The account:** in the `E2E` environment, which admits only `main`, `features/*` and `fixes/*`: the secret `CODEMAN_RUNPOD_API_KEY`, or the secret `CODEMAN_SALAD_API_KEY` with the variables `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT`. Only the pod job names the environment, and only its two steps that call the provider get the chosen provider's account, the other's values being empty; `npm ci` runs before, without them.
 - **One at a time:** the job's `concurrency` group is `pod-check`, and a second run waits.
 - **Cleanup:** a last step, `if: always()`, runs `--cleanup`. The job stops at 75 minutes, after the script's own 60.
@@ -298,7 +317,8 @@ What the maintainer's dispatches took, as the [plan](../../plans/2026-11-04-run-
 | `ollama` on Salad | `check=pod provider=salad` | 9 min to serve | At most $0.016, RTX 3080 Ti Laptop (16 GB) at High |
 | `vllm` on Salad | `provider=salad pod-checks=vllm` | 13 min to serve | At most $0.021, the same class |
 | `probe` on Salad | `provider=salad pod-checks=probe` | 30 s to 3.5 min | Nothing: no instance starts |
-| `generate` on Runpod | `pod-checks=generate generate-kinds=<kinds> vllm-swap=<mode>` | Not dispatched yet | At most 1 USD, as every run |
+| `generate` on Runpod | `pod-checks=generate generate-kinds=image,video,speech,music,3d`, once per `vllm-swap` | 13 min (`sleep`) and 20 min (`restart`), on an L4 | $0.145 and $0.234 |
+| `generate` with Ollama, on Salad, or at `default` | `generate-engine=ollama`, `provider=salad`, `generate-settings=default` | Not dispatched yet | At most 1 USD, as every run |
 
 The Salad figures are upper bounds, measured before the check counted only the time Salad bills, which leaves out the minutes of allocation and download. A run never exceeds 1 USD: the check refuses a pod that its max minutes would take past it.
 

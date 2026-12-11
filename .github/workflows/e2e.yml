@@ -29,7 +29,7 @@ on:
         type: string
         required: false
       gpu:
-        description: The pod check's GPU type on Runpod; auto takes the cheapest with room for each check, under its cost cap. On Salad, always auto.
+        description: The pod check's GPU type on Runpod; auto takes the cheapest with room for each check, under its cost cap. On Salad, always auto. The 32 GB ones are for the generate check only.
         type: choice
         options:
           - auto
@@ -41,20 +41,32 @@ on:
           - NVIDIA GeForce RTX 3090
           - NVIDIA L4
           - NVIDIA GeForce RTX 4090
+          - NVIDIA GeForce RTX 5090
+          - NVIDIA RTX 5000 Ada Generation
         default: auto
       pod-checks:
-        description: The pod check's checks, separated by commas, from ollama, vllm, blocked and unfit, probe on Salad (no pod starts), or generate on Runpod.
+        description: The pod check's checks, separated by commas, from ollama, vllm, blocked, unfit and generate, or probe on Salad (no pod starts).
         type: string
         default: ollama
       generate-kinds:
         description: The generate pod check's kinds, separated by commas, from image, video, speech, music and 3d.
         type: string
         default: image
-      vllm-swap:
-        description: How the generate pod check's vLLM swaps with the generators, stopped and started again, or asleep at level 1.
+      generate-engine:
+        description: The generate pod check's engine beside the generators, vLLM with Qwen/Qwen2.5-0.5B-Instruct or Ollama with qwen2.5:0.5b.
         type: choice
-        options: [restart, sleep]
-        default: restart
+        options: [vllm, ollama]
+        default: vllm
+      generate-settings:
+        description: The generate pod check's settings, its own cheap ones, or the generator server's defaults (a video may need a 32 GB GPU).
+        type: choice
+        options: [cheap, default]
+        default: cheap
+      vllm-swap:
+        description: How the generate pod check's vLLM swaps with the generators, asleep at level 1 (Codeman's default), or stopped and started again. Ignored on Ollama.
+        type: choice
+        options: [sleep, restart]
+        default: sleep
       openrouter-kinds:
         description: The OpenRouter check's kinds, separated by commas, from image, video and speech.
         type: string
@@ -189,6 +201,8 @@ jobs:
           CODEMAN_POD_CHECK_COMMUNITY: ${{ inputs.community }}
           CODEMAN_POD_CHECK_GENERATE_KINDS: ${{ inputs.generate-kinds }}
           CODEMAN_POD_CHECK_VLLM_SWAP: ${{ inputs.vllm-swap }}
+          CODEMAN_POD_CHECK_GENERATE_ENGINE: ${{ inputs.generate-engine }}
+          CODEMAN_POD_CHECK_GENERATE_SETTINGS: ${{ inputs.generate-settings }}
         run: node e2e/live/pod.ts
       # Terminates every pod the check tagged on the provider, whatever happened above.
       - name: Terminate the check's pods

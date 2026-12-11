@@ -22,7 +22,13 @@ const TEXT_FIELDS: Readonly<Record<string, RegExp>> = {
   /** The `generate` check's kinds, one of them, and vLLM's swap mode. */
   kinds: /^(image|video|speech|music|3d)(,(image|video|speech|music|3d)){0,4}$/,
   kind: /^(image|video|speech|music|3d)$/,
-  vllm_swap: /^(restart|sleep)$/,
+  /** vLLM's swap mode, or `ignored` on an Ollama pod, which unloads with `keep_alive: 0`. */
+  vllm_swap: /^(restart|sleep|ignored)$/,
+  /** The `generate` check's settings: its own cheap ones, or the generator server's defaults. */
+  settings: /^(cheap|default)$/,
+  /** A host's CUDA version, and the one a pod needs, as `HostCudaTooOld` names them. */
+  host_cuda: /^\d{1,3}\.\d{1,3}$/,
+  needed_cuda: /^\d{1,3}\.\d{1,3}$/,
   /** The way vLLM's last swap took: a sleep turns into a restart by the memory rule or a failure. */
   vllm_swap_way: /^(restart|sleep)$/,
   /** A generated file's format, read from its bytes (`sniff` in src/tools/media.ts). */

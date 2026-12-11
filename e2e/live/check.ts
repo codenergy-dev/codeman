@@ -8,10 +8,12 @@ import {
 } from "../../src/action.ts";
 import { BOOTSTRAP_VARIABLES, bootstrapCommand } from "../../src/gateway/bootstrap.ts";
 import { GATEWAY_VERSION } from "../../src/gateway/gateway.ts";
+import { HOST_CUDA } from "../../src/gateway/host.ts";
 import type { FitReport } from "../../src/gateway/pod.ts";
 import type { VllmFitReport } from "../../src/gateway/vllm.ts";
 import type { InferenceEngine } from "../../src/inference/engine.ts";
 import { ENGINES } from "../../src/inference/engines.ts";
+import { GENERATORS_MIN_CUDA } from "../../src/inference/generator-manifest.ts";
 import {
   GENERATORS_MANIFEST,
   type GeneratorFiles,
@@ -98,10 +100,24 @@ export const GPU_MEMORY_GB: Readonly<Record<string, number>> = {
 };
 const SMALL_GPUS = Object.keys(GPU_MEMORY_GB);
 /**
- * The 24 GB GPUs, for the `generate` check: Wan2.2 TI2V-5B needs at least 24 GB with offload, and
- * FLUX.2 [klein] 4B about 13 GB (the plan for generators, "The models found for pods").
+ * The 32 GB GPU types, for the `generate` check only: a video at the generator server's defaults,
+ * 1,280 x 704 and 121 frames, may need more than 24 GB. Their IDs were read on Runpod's GPU types
+ * page on 2026-12-10, which docs/web/runpod/gpu-types.md does not list yet.
  */
-const GENERATOR_GPUS = SMALL_GPUS.filter((gpu) => (GPU_MEMORY_GB[gpu] ?? 0) >= 24);
+export const LARGE_GPU_MEMORY_GB: Readonly<Record<string, number>> = {
+  "NVIDIA GeForce RTX 5090": 32,
+  "NVIDIA RTX 5000 Ada Generation": 32,
+};
+/** The GPU memory `--generate-settings=default` prefers when it makes a video, in GB. */
+export const VIDEO_DEFAULT_GB = 32;
+/**
+ * The GPUs of 24 GB or more, for the `generate` check: Wan2.2 TI2V-5B needs at least 24 GB with
+ * offload, and FLUX.2 [klein] 4B about 13 GB (the plan for generators, "The models found for pods").
+ */
+const GENERATOR_GPUS = [
+  ...SMALL_GPUS.filter((gpu) => (GPU_MEMORY_GB[gpu] ?? 0) >= 24),
+  ...Object.keys(LARGE_GPU_MEMORY_GB),
+];
 
 /**
  * About the K/V cache `UNFIT_VLLM` asks, in GB: 256 requests of 32,768 tokens, at Qwen2.5-0.5B's
@@ -127,7 +143,8 @@ export const CANDIDATES: Readonly<Record<PodCheck, readonly string[]>> = {
   // 24 GB at most, against about 103 GB of K/V cache asked: a 24 GB GPU holds about 52 of the 256
   // requests, so the fit surely fails. Same CUDA floor as `vllm`.
   unfit: SMALL_GPUS.filter((gpu) => (GPU_MEMORY_GB[gpu] ?? Infinity) < UNFIT_MAX_GB),
-  // The group's generators beside the vLLM model, which swap with it. Same CUDA floor as `vllm`.
+  // The group's generators beside its model, which swap with it. Their torch needs CUDA 13.0
+  // (`GENERATORS_MIN_CUDA`), whatever the engine, which the catalog read filters on.
   generate: GENERATOR_GPUS,
 };
 
@@ -155,9 +172,9 @@ const MIN_MINUTES = 15;
 /**
  * What the check can run: a pod that serves on Ollama, one on vLLM, a release the policy blocks
  * (no pod), a vLLM pod whose model does not fit the GPU (step 4 of the plan), on Salad only, a
- * probe of what its API refuses in the Ollama pod's creation, which starts no instance, and, on
- * Runpod only, a group's pod whose generators make a file of each kind asked and swap with its
- * vLLM model, measured (step 13 of the plan for generators).
+ * probe of what its API refuses in the Ollama pod's creation, which starts no instance, and a
+ * group's pod whose generators make a file of each kind asked and swap with its vLLM or Ollama
+ * model, measured (steps 13 and 21 of the plan for generators).
  */
 export const CHECKS = ["ollama", "vllm", "blocked", "unfit", "probe", "generate"] as const;
 export type CheckName = (typeof CHECKS)[number];
@@ -168,12 +185,26 @@ export const GENERATE_KINDS = ["image", "video", "speech", "music", "3d"] as con
 export type GenerateKind = (typeof GENERATE_KINDS)[number];
 export const DEFAULT_GENERATE_KINDS: readonly GenerateKind[] = ["image"];
 /**
- * How vLLM swaps with the generators (decision 6 of the plan for generators): stopped and started
- * again, which `PodSettings.vllmSwap` asks for, or put to sleep at level 1, Codeman's default since
- * step 19, when the host's memory holds it.
+ * How vLLM swaps with the generators (decision 6 of the plan for generators): put to sleep at
+ * level 1, Codeman's default since step 19, when the host's memory holds it, or stopped and
+ * started again, which `PodSettings.vllmSwap` asks for. Ollama always unloads with `keep_alive: 0`,
+ * so the input is ignored on Ollama.
  */
-export const VLLM_SWAPS = ["restart", "sleep"] as const;
+export const VLLM_SWAPS = ["sleep", "restart"] as const;
 export type VllmSwap = (typeof VLLM_SWAPS)[number];
+export const DEFAULT_VLLM_SWAP: VllmSwap = "sleep";
+/** The engine of the `generate` check's group pod, with its model of `DEFAULT_MODELS`. */
+export const GENERATE_ENGINES = ["vllm", "ollama"] as const;
+export type GenerateEngine = (typeof GENERATE_ENGINES)[number];
+export const DEFAULT_GENERATE_ENGINE: GenerateEngine = "vllm";
+/**
+ * What the `generate` check asks of each generator: `cheap`, its own small settings, within the
+ * cost cap; `default`, only each task's required parameters, so that the generator server's
+ * defaults apply (docs/inference/generator-server.md, "A job"), the peaks decision 19 needs.
+ */
+export const GENERATE_SETTINGS = ["cheap", "default"] as const;
+export type GenerateSettings = (typeof GENERATE_SETTINGS)[number];
+export const DEFAULT_GENERATE_SETTINGS: GenerateSettings = "cheap";
 
 /** The tiny public models of the e2e suite. */
 export const DEFAULT_MODELS = { ollama: "qwen2.5:0.5b", vllm: "Qwen/Qwen2.5-0.5B-Instruct" };
@@ -203,6 +234,8 @@ const OPTIONS = {
   community: "CODEMAN_POD_CHECK_COMMUNITY",
   "generate-kinds": "CODEMAN_POD_CHECK_GENERATE_KINDS",
   "vllm-swap": "CODEMAN_POD_CHECK_VLLM_SWAP",
+  "generate-engine": "CODEMAN_POD_CHECK_GENERATE_ENGINE",
+  "generate-settings": "CODEMAN_POD_CHECK_GENERATE_SETTINGS",
 } as const;
 type Option = keyof typeof OPTIONS;
 
@@ -216,8 +249,13 @@ export interface Inputs {
   ollamaModel: string;
   vllmModel: string;
   maxMinutes: number;
-  /** The `generate` check's kinds, in the order it makes them, and vLLM's swap. */
+  /**
+   * The `generate` check's kinds, in the order it makes them, its pod's engine, its settings, and
+   * vLLM's swap, which Ollama ignores.
+   */
   generateKinds: GenerateKind[];
+  generateEngine: GenerateEngine;
+  generateSettings: GenerateSettings;
   vllmSwap: VllmSwap;
   /** Only terminate every pod that names `OWNER`, as a workflow's last step does. */
   cleanup: boolean;
@@ -284,9 +322,6 @@ export function parseInputs(
   if (listed.includes("probe") && provider !== "salad") {
     return { problem: "The probe check runs on Salad only." };
   }
-  if (listed.includes("generate") && provider !== "runpod") {
-    return { problem: "The generate check runs on Runpod only." };
-  }
   const kinds = value("generate-kinds")
     ?.split(",")
     .map((kind) => kind.trim()) ?? [...DEFAULT_GENERATE_KINDS];
@@ -299,9 +334,17 @@ export function parseInputs(
       problem: `The generate kinds must be a list of ${GENERATE_KINDS.join(", ")}, each once.`,
     };
   }
-  const vllmSwap = value("vllm-swap") ?? "restart";
+  const vllmSwap = value("vllm-swap") ?? DEFAULT_VLLM_SWAP;
   if (!(VLLM_SWAPS as readonly string[]).includes(vllmSwap)) {
     return { problem: `The vLLM swap must be one of: ${VLLM_SWAPS.join(", ")}.` };
+  }
+  const generateEngine = value("generate-engine") ?? DEFAULT_GENERATE_ENGINE;
+  if (!(GENERATE_ENGINES as readonly string[]).includes(generateEngine)) {
+    return { problem: `The generate engine must be one of: ${GENERATE_ENGINES.join(", ")}.` };
+  }
+  const generateSettings = value("generate-settings") ?? DEFAULT_GENERATE_SETTINGS;
+  if (!(GENERATE_SETTINGS as readonly string[]).includes(generateSettings)) {
+    return { problem: `The generate settings must be one of: ${GENERATE_SETTINGS.join(", ")}.` };
   }
   const ollamaModel = value("ollama-model") ?? DEFAULT_MODELS.ollama;
   if (!OLLAMA_MODEL.test(ollamaModel)) {
@@ -330,6 +373,8 @@ export function parseInputs(
       vllmModel,
       maxMinutes,
       generateKinds: kinds as GenerateKind[],
+      generateEngine: generateEngine as GenerateEngine,
+      generateSettings: generateSettings as GenerateSettings,
       vllmSwap: vllmSwap as VllmSwap,
       cleanup,
     },
@@ -388,6 +433,8 @@ export interface Candidate {
   room: boolean;
   /** The provider's own words on that room, printed after the price. */
   roomFields: Fields;
+  /** The most disk a pod may ask on it, in GB, when the provider bounds it: Salad's classes. */
+  maxDiskGb?: number | undefined;
 }
 
 /** What the check needs of a GPU cloud, beside Codeman's adapter's pods. */
@@ -467,7 +514,13 @@ export async function podCheck(options: CheckOptions): Promise<number> {
     checks: inputs.checks.join(","),
     max_minutes: inputs.maxMinutes,
     ...(inputs.checks.includes("generate")
-      ? { kinds: inputs.generateKinds.join(","), vllm_swap: inputs.vllmSwap }
+      ? {
+          kinds: inputs.generateKinds.join(","),
+          engine: inputs.generateEngine,
+          settings: inputs.generateSettings,
+          // Ollama unloads with `keep_alive: 0`: vLLM's swap does not apply.
+          vllm_swap: inputs.generateEngine === "vllm" ? inputs.vllmSwap : "ignored",
+        }
       : {}),
   });
 
@@ -604,8 +657,11 @@ function checkProvider(
       const gpus = inputs.gpu === "auto" ? CANDIDATES[check] : [inputs.gpu];
       const clouds: Cloud[] = inputs.community ? ["secure", "community"] : ["secure"];
       const read: (Candidate | undefined)[] = [];
+      // vLLM's image and the generators' torch each need CUDA 13.0, as Codeman asks of the pod.
+      const cuda =
+        engine === "vllm" ? VLLM_MIN_CUDA : check === "generate" ? GENERATORS_MIN_CUDA : undefined;
       for (const gpu of gpus) {
-        for (const cloud of clouds) read.push(await catalogRead(fetchFn, key, gpu, cloud, engine));
+        for (const cloud of clouds) read.push(await catalogRead(fetchFn, key, gpu, cloud, cuda));
       }
       return read;
     },
@@ -893,11 +949,20 @@ async function unfitCheck(context: Context): Promise<Outcome> {
 }
 
 /**
- * What the `generate` check asks of each kind: the cheapest settings that still exercise its
- * pipeline, so that the dispatch stays within its cost cap.
+ * What the `generate` check asks of each kind: with `cheap` settings, the cheapest that still
+ * exercise its pipeline, so that the dispatch stays within its cost cap; with `default`, only the
+ * parameters the task requires (`required`), so that the generator server's defaults apply. The
+ * 3D model's source image is sent either way.
  */
 const GENERATIONS: Readonly<
-  Record<GenerateKind, { params: Record<string, unknown>; format: "webp" | "mp4" | "opus" | "glb" }>
+  Record<
+    GenerateKind,
+    {
+      params: Record<string, unknown>;
+      required: readonly string[];
+      format: "webp" | "mp4" | "opus" | "glb";
+    }
+  >
 > = {
   image: {
     params: {
@@ -907,6 +972,7 @@ const GENERATIONS: Readonly<
       steps: 4,
       seed: 1,
     },
+    required: ["prompt"],
     format: "webp",
   },
   video: {
@@ -920,6 +986,7 @@ const GENERATIONS: Readonly<
       steps: 20,
       seed: 1,
     },
+    required: ["prompt"],
     format: "mp4",
   },
   speech: {
@@ -929,14 +996,34 @@ const GENERATIONS: Readonly<
       max_seconds: 10,
       seed: 1,
     },
+    required: ["text"],
     format: "opus",
   },
   music: {
     params: { prompt: "Calm solo piano, slow tempo.", seconds: 10, seed: 1 },
+    required: ["prompt"],
     format: "opus",
   },
-  "3d": { params: { resolution: 128, seed: 1 }, format: "glb" },
+  "3d": { params: { resolution: 128, seed: 1 }, required: [], format: "glb" },
 };
+
+/** The parameters the `generate` check sends for `kind` with `settings`. */
+export function generationParams(
+  kind: GenerateKind,
+  settings: GenerateSettings,
+): Record<string, unknown> {
+  const { params, required } = GENERATIONS[kind];
+  if (settings === "cheap") return { ...params };
+  return Object.fromEntries(Object.entries(params).filter(([name]) => required.includes(name)));
+}
+
+/**
+ * Whether the `generate` check prefers GPUs of `VIDEO_DEFAULT_GB` or more: a video at the
+ * generator server's defaults may not fit 24 GB.
+ */
+export function prefersLargeGpu(inputs: Inputs): boolean {
+  return inputs.generateSettings === "default" && inputs.generateKinds.includes("video");
+}
 
 /** The kinds the generators' manifest knows, by the check's name for each. */
 const MANIFEST_KINDS: Readonly<Record<GenerateKind, GeneratorKind>> = {
@@ -951,12 +1038,13 @@ const MANIFEST_KINDS: Readonly<Record<GenerateKind, GeneratorKind>> = {
 const INSTALL_POLL_MS = 30_000;
 
 /**
- * A group's pod (step 13 of the plan for generators): Codeman's vLLM pod with the manifest's
- * model of each kind asked, whose services swap since no generator's peak is measured yet. It
- * waits for the third stage, then makes one file of each kind through the tools' own pod client,
- * checks its format from its bytes, and asks one chat after each, which waits for vLLM to come
- * back. Prints the supervisor's measures: each generator's load, run and peak GPU memory, and
- * vLLM's unload and load in the swap mode asked, which answer decision 6.
+ * A group's pod (steps 13 and 21 of the plan for generators): Codeman's vLLM or Ollama pod with
+ * the manifest's model of each kind asked, whose services swap since no generator's peak is
+ * measured yet. It waits for the third stage, then makes one file of each kind through the tools'
+ * own pod client, checks its format from its bytes, and asks one chat after each, which waits for
+ * the engine to come back. Prints the supervisor's measures: each generator's load, run and peak
+ * GPU memory, and the engine's unload and load, in vLLM's swap mode asked, which answer decision 6.
+ * A host whose CUDA is too old for vLLM or the generators ends it as `infrastructure`.
  */
 async function generateCheck(context: Context): Promise<Outcome> {
   const { say, inputs } = context;
@@ -965,29 +1053,36 @@ async function generateCheck(context: Context): Promise<Outcome> {
     say("generate.start", { result: "fail", reason: generators });
     return "fail";
   }
-  const model = inputs.vllmModel;
+  const engine = inputs.generateEngine;
+  const model = engine === "ollama" ? inputs.ollamaModel : inputs.vllmModel;
+  const swap = engine === "vllm" ? { vllm_swap: inputs.vllmSwap } : {};
   const before = context.pods.count;
   const started = await startPod(
     context,
     "generate",
-    "vllm",
+    engine,
     {},
     {
       generators: generators.map(({ generator }) => generator),
-      ...(inputs.vllmSwap === "restart" ? { vllmSwap: "restart" as const } : {}),
+      ...(engine === "vllm" && inputs.vllmSwap === "restart"
+        ? { vllmSwap: "restart" as const }
+        : {}),
     },
   );
   if (started.kind === "none") return "fail";
   const { candidate, start, attempt } = started;
   if (started.kind === "failed") {
+    const cuda = hostCuda(context.report, started.error);
     say("generate.start", {
-      ...startFailure(context.report, started.error, candidate),
-      engine: "vllm",
+      ...(cuda ?? startFailure(context.report, started.error, candidate)),
+      engine,
       model,
+      settings: inputs.generateSettings,
       attempt,
       ...candidateFields(candidate),
       pods: context.pods.count,
     });
+    if (cuda) return "infrastructure";
     return interrupted(context, "generate.start", context.pods.idsSince(before));
   }
   const { opened, inference } = started;
@@ -1000,19 +1095,26 @@ async function generateCheck(context: Context): Promise<Outcome> {
   const serving = context.now().getTime();
   say("generate.start", {
     result: "pass",
-    engine: "vllm",
+    engine,
     model,
-    vllm_swap: inputs.vllmSwap,
+    settings: inputs.generateSettings,
+    ...swap,
     attempt,
     ...candidateFields(candidate),
+    // The pod's disk, which Codeman sizes for the generators asked.
+    disk_gb: context.pods.spec(handle.nonce)?.diskGb,
     create_s: seconds(start, created),
     serve_s: seconds(created, serving),
   });
+  const { observe } = context.provider;
+  if (observe) await observe(handle.podId).catch(() => undefined);
   const results: boolean[] = [];
+  let infrastructure = false;
   try {
     const install = await untilInstalled(context, handle);
     say("generate.install", { ...install, install_s: seconds(serving, context.now().getTime()) });
-    results.push(install.result === "pass");
+    if (install.result === "infrastructure") infrastructure = true;
+    else results.push(install.result === "pass");
     if (install.result === "pass") {
       let image: Buffer | undefined;
       for (const { kind, generator } of generators) {
@@ -1022,12 +1124,22 @@ async function generateCheck(context: Context): Promise<Outcome> {
         results.push(made.fields.result === "pass");
       }
     }
+    // Before the pod ends, while the provider still lists its instance.
+    if (!results.every(Boolean) && !infrastructure) {
+      infrastructure =
+        (await interrupted(context, "generate", [handle.podId])) === "infrastructure";
+    }
   } finally {
     try {
+      if (observe) await observe(handle.podId).catch(() => undefined);
       const usage = await inference.close(opened.handle, SILENT);
+      const billed = context.provider.billed
+        ? context.pods.costUsd(context.now().getTime(), context.provider.billed, [handle.podId])
+        : undefined;
       say("generate.end", {
         result: "pass",
-        cost_usd: usage.cost,
+        cost_usd: billed ? usd(billed.usd) : usage.cost,
+        ...(billed ? { cost_basis: billed.basis, estimate_usd: usage.cost } : {}),
         total_s: seconds(start, context.now().getTime()),
       });
       results.push(true);
@@ -1036,7 +1148,46 @@ async function generateCheck(context: Context): Promise<Outcome> {
       results.push(false);
     }
   }
+  if (infrastructure) return "infrastructure";
   return results.every(Boolean) ? "pass" : "fail";
+}
+
+/** The words of `HostCudaTooOld`'s message (src/gateway/host.ts) that name both versions. */
+const HOST_CUDA_TEXT = /supports CUDA (\d{1,3}\.\d{1,3}), older than the (\d{1,3}\.\d{1,3}) that/;
+
+/**
+ * A refusal for the host's CUDA (decision 20 of the plan for generators), from a pod's start
+ * failure with its code, or the generators' failure with theirs: `infrastructure`, naming the
+ * host's CUDA and the one needed. Undefined for any other failure.
+ */
+function hostCuda(
+  report: Report,
+  error: unknown,
+  code?: unknown,
+  text?: unknown,
+): Fields | undefined {
+  const cause = causeOf(error);
+  const message =
+    cause instanceof PodStartFailure && cause.code === HOST_CUDA
+      ? cause.message
+      : code === HOST_CUDA
+        ? typeof text === "string"
+          ? text
+          : ""
+        : undefined;
+  if (message === undefined) return undefined;
+  const [, host, needed] = HOST_CUDA_TEXT.exec(message) ?? [];
+  return {
+    result: "infrastructure",
+    error: "HostCudaTooOld",
+    host_cuda: host,
+    needed_cuda: needed,
+    message:
+      message === ""
+        ? undefined
+        : report.cleanMessage(message.replace(/^Pod \S+ did not serve \S+: /, "")),
+    reason: `The host's driver supports CUDA ${host ?? "unknown"}, older than the ${needed ?? "unknown"} needed: the host's fault, not Codeman's.`,
+  };
 }
 
 /** The manifest's model of each kind asked, the first it lists; or why one has none. */
@@ -1070,7 +1221,13 @@ async function untilInstalled(context: Context, handle: PodHandle): Promise<Fiel
     const state = status?.generators?.state;
     if (state === "ready") return { result: "pass" };
     if (state === "failed") {
-      return { result: "fail", reason: "The pod's third stage failed: see the pod's log." };
+      const { failureCode, failure } = status?.generators ?? {};
+      return (
+        hostCuda(context.report, undefined, failureCode, failure) ?? {
+          result: "fail",
+          reason: "The pod's third stage failed: see the pod's log.",
+        }
+      );
     }
     if (status === undefined && ++failures >= 5) {
       return { result: "fail", reason: "The gateway did not answer its status 5 times in a row." };
@@ -1087,7 +1244,8 @@ async function untilInstalled(context: Context, handle: PodHandle): Promise<Fiel
 
 /**
  * One file of `kind`, through the tools' pod client with the run's token, its format checked from
- * its bytes; then one chat, which waits for vLLM to load again; then the supervisor's measures.
+ * its bytes; then one chat, which waits for the engine to load again; then the supervisor's
+ * measures.
  */
 async function generateOne(
   context: Context,
@@ -1110,10 +1268,11 @@ async function generateOne(
   );
   const [tool] = backend.tools;
   if (!tool) return { fields: { result: "fail", reason: "The pod client offers no tool." } };
-  const { params, format } = GENERATIONS[kind];
+  const { format } = GENERATIONS[kind];
+  const { inputs } = context;
   const generation: Generation = {
     tool: tool.name,
-    params,
+    params: generationParams(kind, inputs.generateSettings),
     images: kind === "3d" ? { image: image ?? objectPng() } : {},
     format,
     waitMs: tool.waitMs,
@@ -1140,7 +1299,11 @@ async function generateOne(
   }
   const generated = context.now().getTime();
   const found = sniff(bytes);
-  const chat = await chatFields(context, opened, context.inputs.vllmModel);
+  const chat = await chatFields(
+    context,
+    opened,
+    inputs.generateEngine === "ollama" ? inputs.ollamaModel : inputs.vllmModel,
+  );
   const status = await adminStatus(context, handle).catch(() => undefined);
   const measured = status?.generators?.measured;
   const job = [...(measured?.jobs ?? [])].reverse().find((one) => one.model === model) ?? {};
@@ -1155,7 +1318,7 @@ async function generateOne(
       format: found ?? "unknown",
       bytes: bytes.length,
       generate_s: seconds(start, generated),
-      // The supervisor's measures of the job: vLLM's unload it waited for, its family's server's
+      // The supervisor's measures of the job: the engine's unload it waited for, its family's server's
       // start, its model's load, its run, and the GPU's memory before it and at its peak.
       unload_s: number(job.unload_s),
       server_start_s: number(job.server_start_s),
@@ -1163,8 +1326,8 @@ async function generateOne(
       run_s: number(job.run_s),
       gpu_before_mib: number(job.gpu_before_mib),
       gpu_peak_mib: number(job.gpu_peak_mib),
-      // vLLM's swap: its way (a sleep may turn into a restart), the GPU's memory once it
-      // unloaded, its load again and the memory after.
+      // The engine's swap: vLLM's way (a sleep may turn into a restart), the GPU's memory once
+      // it unloaded, its load again and the memory after.
       vllm_swap_way: swap.way === "sleep" || swap.way === "restart" ? swap.way : undefined,
       gpu_after_unload_mib: number(swap.gpu_after_unload_mib),
       vllm_load_s: number(swap.load_s),
@@ -1175,7 +1338,7 @@ async function generateOne(
         found !== format
           ? `The file is not ${format}.`
           : chat.result !== "pass"
-            ? "vLLM did not answer a chat after the job."
+            ? "The engine did not answer a chat after the job."
             : undefined,
     },
   };
@@ -1404,6 +1567,7 @@ async function startPod(
     const start = context.now().getTime();
     context.pods.allowCreate = true;
     context.pods.pendingHourly = candidate.hourly;
+    context.pods.pendingMaxDiskGb = candidate.maxDiskGb;
     try {
       const opened = await inference.open(runRequest(context), SILENT);
       return { kind: "opened", opened, inference, candidate, start, attempt };
@@ -1434,7 +1598,8 @@ async function startPod(
 
 /**
  * The check's GPU types on each allowed kind of host, as the provider lists them now: those with
- * room within the run's cost cap, cheapest first, ties in the provider's order. Prints the
+ * room within the run's cost cap, cheapest first, ties in the provider's order; for a video at
+ * the generator server's defaults, those of `VIDEO_DEFAULT_GB` or more before the others. Prints the
  * cheapest, and how many were considered and skipped, on `<check>.gpu`.
  */
 async function rankedCandidates(
@@ -1462,8 +1627,12 @@ async function rankedCandidates(
     else if (!withinCap(context, candidate.hourly)) overCap++;
     else eligible.push(candidate);
   }
+  // A video at the generator server's defaults: GPUs of `VIDEO_DEFAULT_GB` or more first.
+  const large = check === "generate" && prefersLargeGpu(context.inputs);
+  const rank = (candidate: Candidate) =>
+    large && (candidate.memoryGb ?? 0) >= VIDEO_DEFAULT_GB ? 0 : 1;
   // Stable: ties keep the list's order, Secure Cloud first.
-  eligible.sort((a, b) => a.hourly - b.hourly);
+  eligible.sort((a, b) => rank(a) - rank(b) || a.hourly - b.hourly);
   const [first] = eligible;
   context.say(`${label}.gpu`, {
     result: first ? "pass" : overCap > 0 ? "fail" : "unavailable",
@@ -1474,6 +1643,7 @@ async function rankedCandidates(
     missing,
     over_cap: overCap,
     too_large: check === "unfit" ? tooLarge : undefined,
+    preferred_memory_gb: large ? VIDEO_DEFAULT_GB : undefined,
     reason: first
       ? undefined
       : overCap > 0
@@ -1506,6 +1676,9 @@ interface GatewayStatus {
   /** A group's pod's generators (`status` in src/gateway/supervisor.ts). */
   generators?: {
     state?: unknown;
+    /** Why the third stage failed, and a marker of its cause: `host-cuda` (decision 20). */
+    failure?: unknown;
+    failureCode?: unknown;
     measured?: { jobs?: MeasuredJob[]; swap?: Record<string, unknown> };
   };
 }
@@ -1729,6 +1902,8 @@ class TrackedPods {
   allowCreate = false;
   /** The listed price of the GPU the next pod is created on, in USD per hour. */
   pendingHourly = 0;
+  /** The most disk the next pod's GPU allows, in GB, when its provider bounds it. */
+  pendingMaxDiskGb: number | undefined;
   /** Each pod this run created: its price per hour, and when it started and ended. */
   readonly #costs = new Map<string, { hourly: number; from: number; to?: number }>();
   readonly #host: PodHost;
@@ -1803,6 +1978,13 @@ class TrackedPods {
   async #create(spec: PodSpec): Promise<Pod> {
     if (this.#closed || !this.allowCreate || this.#signal.aborted) {
       throw new Error("The pod check creates no pod now.");
+    }
+    // Salad's adapter keeps a pod's disk within its class's bounds: a pod whose generators need
+    // more would run out of room, so it is not created.
+    if (this.pendingMaxDiskGb !== undefined && spec.diskGb > this.pendingMaxDiskGb) {
+      throw new Error(
+        `Salad offers at most ${this.pendingMaxDiskGb} GB of disk on this GPU class, and the pod needs ${spec.diskGb} GB.`,
+      );
     }
     const nonce = spec.env.CODEMAN_NONCE ?? "";
     // Before the pod exists, and so before any request carries it.
@@ -1982,7 +2164,7 @@ const AVAILABILITY = new Set(["NONE", "LOW", "MEDIUM", "HIGH"]);
 
 /**
  * A GPU type on a cloud, from Runpod's catalog: its price there, its memory and its room for one
- * pod now, with vLLM's CUDA for a vLLM pod. The request the adapter makes before a creation on
+ * pod now, on hosts with `minCuda` or newer when given. The request the adapter makes before a creation on
  * several clouds (`#availability` in src/inference/runpod.ts), private there, so repeated here
  * (docs/web/runpod/get-a-gpu-type.md). Undefined when the catalog does not know the GPU type
  * (404), does not offer it on that cloud, or cannot be read.
@@ -1992,9 +2174,9 @@ async function catalogRead(
   key: string,
   gpu: string,
   cloud: Cloud,
-  engine: "ollama" | "vllm",
+  minCuda: string | undefined,
 ): Promise<Candidate | undefined> {
-  const cuda = engine === "vllm" ? `&minCudaVersion=${encodeURIComponent(VLLM_MIN_CUDA)}` : "";
+  const cuda = minCuda ? `&minCudaVersion=${encodeURIComponent(minCuda)}` : "";
   try {
     const response = await fetchFn(
       `${RUNPOD_API}/catalog/gpus/${encodeURIComponent(gpu)}?include=AVAILABILITY&product=POD&cloud=${cloud.toUpperCase()}${cuda}`,

@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-10T23:34:00-03:00
+updated_at: 2026-12-10T23:48:00-03:00
 commit: ef8a9e6
 ---
 
@@ -462,7 +462,8 @@ The steps run through to the end without stopping between them, as the maintaine
     - On Salad, through its adapter, on GPU classes of 24 GB or more. A host whose CUDA is too old ends the check as `infrastructure`, naming its version.
     - `--generate-settings=cheap|default` (`generate-settings`): `default` sends only the required parameters, so each generator runs at the server's defaults, the measure decision 19 needs; video at its 1,280 × 704 and 121 frames may need a 32 GB GPU, such as the RTX 5090, through `gpu`.
     - Done when unit tests cover each input and the workflow's tests pass; the maintainer then dispatches it.
-22. **Docs and handover** for steps 19 to 21: the pages they change, and this plan's table of the workflow's parameters.
+    - **Done** (this commit): [the generate check](../development/e2e/suite.md#the-generate-check), with `generate-engine` and `generate-settings` in `e2e.yml`, and `vllm-swap` now `sleep` by default, as Codeman's. `vllm-swap` is ignored on Ollama (`vllm_swap=ignored`), so the workflow's default never refuses an Ollama dispatch. On Salad, the classes of 24 GB or more; a class whose `max_storage` is below the pod's disk creates no pod. A video at `default` ranks GPUs of 32 GB first: Runpod's `NVIDIA GeForce RTX 5090` and `NVIDIA RTX 5000 Ada Generation`, IDs read on Runpod's GPU types page on 2026-12-10, not yet in `docs/web/runpod/gpu-types.md`; an explicit `--gpu` takes them too, on Runpod only. A `host-cuda` failure ends the line as `infrastructure` on both providers. The run's 60 minutes and 1 USD stay.
+22. **Docs and handover** for steps 19 to 21: the pages they change, and this plan's table of the workflow's parameters. **Done** (this commit): [the e2e suite's pod check](../development/e2e/suite.md#the-pod-check) and [the table below](#the-e2e-workflows-parameters), with the next dispatches.
 
 ### The E2E workflow's parameters
 
@@ -470,12 +471,37 @@ The steps run through to the end without stopping between them, as the maintaine
 | --- | --- | --- | --- |
 | The CPU suite, every group | `check=suite`, `selectors` empty: one job per Docker profile, `generators` among them | None: every key is a fake's | Runner minutes |
 | The `generators` group alone | `check=suite`, `selectors=generators` | None | Runner minutes |
-| The pod's `generate` check | `check=pod`, `provider=runpod`, `pod-checks=generate`, `generate-kinds` from `image,video,speech,music,3d`, `vllm-swap` `restart` or `sleep`, `gpu=auto`, `community` | `CODEMAN_RUNPOD_API_KEY`, as for the other pod checks | Up to US$ 1 per dispatch |
+| The pod's `generate` check | `check=pod`, `pod-checks=generate`, `provider` `runpod` or `salad`, `generate-kinds` from `image,video,speech,music,3d`, `generate-engine` `vllm` (default) or `ollama`, `generate-settings` `cheap` (default) or `default`, `vllm-swap` `sleep` (default) or `restart`, ignored on Ollama, `gpu=auto` or on Runpod an ID such as `NVIDIA GeForce RTX 5090`, `community` | On Runpod, `CODEMAN_RUNPOD_API_KEY`; on Salad, the secret `CODEMAN_SALAD_API_KEY` and the variables `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT`, as for the other pod checks | Up to US$ 1 per dispatch |
 | The OpenRouter check | `check=openrouter`, `openrouter-kinds` from `image,video,speech` | `CODEMAN_OPENROUTER_API_KEY`, new: a regular OpenRouter API key, not the management key, whose remaining limit is at most US$ 1 | Up to US$ 1 per dispatch |
 
 - The `generators` group runs on linux/amd64 only. It needs about 9 GiB of Docker memory and 20 GB of disk, and downloads about 3.5 GB in its seed: estimates, not measurements.
 - Decision 6's measurements take one `generate` dispatch per `vllm-swap` mode, and video one of its own, since it alone takes about 10 to 15 minutes and 35 GB.
 - Step 13's measurements are recorded here when the maintainer dispatches the checks.
+
+**The next dispatches,** after step 21, each recorded below once run:
+
+1. Ollama on Runpod, cheap settings, every kind:
+
+   ```sh
+   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
+     -f generate-engine=ollama -f generate-kinds=image,video,speech,music,3d
+   ```
+
+2. Salad, vLLM, every kind, on a class of 24 GB or more (the check's choice):
+
+   ```sh
+   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f provider=salad \
+     -f pod-checks=generate -f generate-kinds=image,video,speech,music,3d
+   ```
+
+3. Every kind at the generator server's defaults, on an RTX 5090 (32 GB), for decision 19: the video alone, since at its defaults it may take most of the run's 60 minutes, then the other kinds. On Salad, drop `gpu`: a video at `default` prefers its 32 GB classes.
+
+   ```sh
+   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
+     -f generate-settings=default -f gpu="NVIDIA GeForce RTX 5090" -f generate-kinds=video
+   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
+     -f generate-settings=default -f gpu="NVIDIA GeForce RTX 5090" -f generate-kinds=image,speech,music,3d
+   ```
 
 ### What the checks measured
 

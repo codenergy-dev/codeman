@@ -43,6 +43,16 @@ describe("Report", () => {
     ]);
   });
 
+  test("prints the generate check's settings, swap and CUDA versions, and nothing else there", () => {
+    const { lines, report: out } = report(false);
+    out.line("generate.start", { settings: "default", vllm_swap: "ignored", host_cuda: "12.4" });
+    out.line("generate.start", { settings: "max", vllm_swap: "never", needed_cuda: "13.0; x" });
+    assert.deepEqual(lines, [
+      "[pod-check] generate.start settings=default vllm_swap=ignored host_cuda=12.4",
+      "[pod-check] generate.start settings=withheld vllm_swap=withheld needed_cuda=withheld",
+    ]);
+  });
+
   test("cleans a message of hidden values, URLs and other characters", () => {
     const { report: out } = report(false);
     out.hide("podid12345");
