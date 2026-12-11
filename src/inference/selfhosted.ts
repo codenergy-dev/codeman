@@ -1332,6 +1332,9 @@ export class PodInference implements InferenceProvider {
         timeoutMs: Math.max(0, created + START_MINUTES * 60_000 - this.#now().getTime()),
         allocationMs: Math.max(0, created + ALLOCATION_MINUTES * 60_000 - this.#now().getTime()),
         wait: this.#options.wait,
+        // Each change of the pod's phase and its image's progress, where the provider says them.
+        log: (message) => log.info(message),
+        now: () => this.#now(),
       },
     );
     if (running.cudaVersion && (own || onVllm(this.#settings))) {

@@ -60,6 +60,7 @@ import {
   podSettingsKey,
   podVllm,
   releasePod,
+  START_MINUTES,
   vllmDiskGb,
 } from "./selfhosted.ts";
 import { vllm } from "./vllm.ts";
@@ -1603,6 +1604,42 @@ test("a cloud without room refuses the run as unavailable, and its key gets no p
   gpu.full = false;
   await open("8", "300", keyed);
   assert.equal((await registry.instances()).get("0123456789abcdef")?.unavailableUntil, undefined);
+});
+
+test("the run's log shows the pod's phases while it starts, and a start that times out names its phase", async () => {
+  const { gpu, make, setWait, advance } = setup();
+  setWait(async (ms) => advance(ms));
+  gpu.startAfter = 3;
+  gpu.phases = (get) =>
+    get === 1
+      ? { phase: "downloading", pullingProgress: 0 }
+      : get === 2
+        ? { phase: "downloading", pullingProgress: 30 }
+        : { phase: "creating" };
+  const runtime = new FakeRuntime();
+  await make().open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, runtime);
+  const info = runtime.logged("info");
+  const at = info.findIndex((line) => line.startsWith("Created pod pod1 "));
+  assert.deepEqual(info.slice(at + 1, at + 4), [
+    "Pod pod1 is downloading its image, 0 s after its creation.",
+    "Pod pod1 has pulled 30% of its image, 10 s after its creation.",
+    "Pod pod1 is creating its container, 20 s after its creation.",
+  ]);
+
+  // Still downloading when the start's minutes run out.
+  const slow = setup();
+  slow.setWait(async (ms) => slow.advance(ms));
+  slow.gpu.startAfter = Number.POSITIVE_INFINITY;
+  slow.gpu.phases = (get) => ({ phase: "downloading", pullingProgress: Math.min(63, get) });
+  const failed = await slow
+    .make()
+    .open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, new FakeRuntime())
+    .catch((error: unknown) => error);
+  assert.ok(failed instanceof OpenFailure);
+  assert.equal(
+    failed.message,
+    `Pod pod1 was not ready within ${START_MINUTES} minutes: it was still downloading its image (63%).`,
+  );
 });
 
 test("a pod that gets no machine in time is deleted, and its creator and joiners fall back", async () => {

@@ -233,7 +233,7 @@ describe("the pod check", () => {
     assert.equal(code, 1);
     assert.match(
       line(lines, "ollama.start"),
-      /result=fail error=Error reason="The pod was failed before it served."/,
+      /result=fail error=Error reason="The pod was failed before it served." .* pods=1$/,
     );
     assert.equal(runpod.pods.size, 1);
     assertAllTerminated(runpod);
@@ -344,9 +344,13 @@ describe("the pod check", () => {
     );
     assert.match(
       line(lines, "ollama.start"),
-      /result=pass engine=ollama model=qwen2.5:0.5b attempt=1 gpu="NVIDIA RTX A4000" cloud=secure price_per_hour_usd=0.27 memory_gb=24 availability=HIGH data_centers=2 data_centers_with_room=1 create_s=/,
+      /result=pass engine=ollama model=qwen2.5:0.5b attempt=1 gpu="NVIDIA RTX A4000" cloud=secure price_per_hour_usd=0.27 memory_gb=24 availability=HIGH data_centers=2 data_centers_with_room=1 create_s=\S+ serve_s=\S+$/,
     );
-    assert.match(line(lines, "vllm.start"), /attempt=1 gpu="NVIDIA RTX A4000" cloud=secure/);
+    // Runpod says no phase on a pod's way to running: the line measures none.
+    assert.match(
+      line(lines, "vllm.start"),
+      /attempt=1 gpu="NVIDIA RTX A4000" cloud=secure .*create_s=\S+ serve_s=\S+$/,
+    );
   });
 
   test("takes the cheapest GPU type with room, across both clouds", async () => {
@@ -689,7 +693,7 @@ async function saladRun(
       throw new Error("No git in tests.");
     },
     fetch: salad.fetch,
-    wait: async () => {},
+    wait: more.wait ?? (async () => {}),
   });
   const logs = readLogs(dir);
   assertLogsClean(logs, saladHidden(salad));
@@ -1366,6 +1370,108 @@ describe("the pod check on Salad", () => {
     assert.equal(code, 0, lines.join("\n"));
     assert.match(line(lines, "done"), / cost_usd=\S+ cost_basis=upper_bound pods_cost_usd=/);
     assert.match(line(lines, "ollama.end"), / cost_basis=upper_bound /);
+  });
+
+  /** A clock that the check's waits move, from a fixed time, for Salad's phases. */
+  const phaseClock = () => {
+    let at = Date.parse("2026-12-11T12:00:00Z");
+    return {
+      now: () => new Date(at),
+      wait: async (ms: number) => {
+        at += ms;
+      },
+    };
+  };
+  /** Waiting for a node 8 s, downloading the image to 10 min 16 s, then `then`. */
+  const downloads = (...then: { state: string; at: number; progress?: number }[]) => [
+    { state: "allocating", at: 0 },
+    { state: "downloading", at: 8_000, progress: 0 },
+    { state: "downloading", at: 300_000, progress: 42 },
+    { state: "downloading", at: 600_000, progress: 63.5 },
+    ...then,
+  ];
+
+  test("each start line gives the length of each of Salad's phases on the way to running", async () => {
+    const clock = phaseClock();
+    const phases = downloads({ state: "creating", at: 616_000 }, { state: "running", at: 716_000 });
+    const { code, lines } = await saladRun([], { now: clock.now, salad: { phases } }, clock.now, {
+      wait: clock.wait,
+    });
+    assert.equal(code, 0, lines.join("\n"));
+    for (const engine of ["ollama", "vllm"]) {
+      assert.match(
+        line(lines, `${engine}.start`),
+        / create_s=\S+ allocating_s=8 downloading_s=608 creating_s=100 serve_s=\S+$/,
+      );
+    }
+  });
+
+  test("a start that ends while Salad downloads the image says how far it got", async () => {
+    const clock = phaseClock();
+    const { code, lines, salad } = await saladRun(
+      ["--checks=ollama"],
+      { now: clock.now, salad: { phases: downloads() } },
+      clock.now,
+      { wait: clock.wait },
+    );
+    assert.equal(code, 1);
+    assert.equal(salad.pods.size, 1);
+    // Polled every 10 s, from the creation until 25 minutes passed.
+    assert.match(
+      line(lines, "ollama.start"),
+      /result=fail error=Error reason="The pod did not serve within 25 minutes." .* pods=1 allocating_s=8 downloading_s=1492 pulling_progress=63.5$/,
+    );
+    assertNothingLeaksOnSalad(lines, salad);
+  });
+
+  test("a start that ends while Salad creates the container measures each phase before", async () => {
+    const clock = phaseClock();
+    const { code, lines } = await saladRun(
+      ["--checks=ollama"],
+      { now: clock.now, salad: { phases: downloads({ state: "creating", at: 616_000 }) } },
+      clock.now,
+      { wait: clock.wait },
+    );
+    assert.equal(code, 1);
+    assert.match(
+      line(lines, "ollama.start"),
+      / pods=1 allocating_s=8 downloading_s=608 creating_s=884$/,
+    );
+  });
+
+  test("a pod Salad gives no node is unavailable after 10 minutes, all of them allocating", async () => {
+    const clock = phaseClock();
+    const { lines, salad } = await saladRun(
+      ["--checks=ollama"],
+      { now: clock.now, salad: { phases: [{ state: "allocating", at: 0 }] } },
+      clock.now,
+      { wait: clock.wait },
+    );
+    assert.ok(salad.pods.size >= 1);
+    assert.match(
+      line(lines, "ollama.start"),
+      /result=unavailable error=PodUnavailable message="Pod \[hidden\] got no machine within 10 minutes." .* allocating_s=600$/,
+    );
+  });
+
+  test("generate's start line gives Salad's phases too", async () => {
+    const clock = phaseClock();
+    const files = () =>
+      fakeGeneratorFiles({
+        models: { "Wan-AI/Wan2.2-TI2V-5B-Diffusers": { kind: "video", family: "diffusers" } },
+      });
+    const phases = downloads({ state: "creating", at: 616_000 }, { state: "running", at: 716_000 });
+    const { code, lines } = await saladRun(
+      ["--checks=generate"],
+      { now: clock.now, salad: { phases } },
+      clock.now,
+      { wait: clock.wait, generatorFiles: files },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assert.match(
+      line(lines, "generate.start"),
+      / create_s=\S+ allocating_s=8 downloading_s=608 creating_s=100 serve_s=\S+$/,
+    );
   });
 
   test("skips classes without nodes available at High priority", async () => {

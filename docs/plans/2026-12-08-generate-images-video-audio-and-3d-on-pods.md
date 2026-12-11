@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-11T18:28:44-03:00
+updated_at: 2026-12-11T18:39:03-03:00
 commit: ef8a9e6
 ---
 
@@ -519,6 +519,7 @@ The steps run through to the end without stopping between them, as the maintaine
     - **Codeman:** while it waits for a Salad pod, it logs each change of its instance's state (`allocating`, `downloading`, `creating`, `running`, `stopping`) with the seconds since the group's creation, and the image's `pulling_progress` at each read while it downloads, at most once a minute or each 10 points. When the start fails, its message names the phase it ended in. No deadline or decision changes.
     - **The check:** the start line of every pod check on Salad gives each phase's length: `allocating_s`, `downloading_s`, `creating_s` (to `running`), then `serve_s` as now; and the last `pulling_progress` seen when it failed while downloading.
     - Done when unit tests cover the log, the fields and a failure in each phase, and the docs say so.
+    - **Done** (this commit): [a Salad pod's phases](../inference/pods.md#a-salad-pods-phases) and [the check's phases](../development/e2e/suite.md#on-salad). `Pod` gains `phase`, `phaseSince` and `pullingProgress`; Salad's `get` fills them from a starting group's instances, the one furthest on its way, with `update_time` and `pulling_progress` ([list instances](../web/salad/list-container-group-instances.md)), and a running group says `running` without reading them again; Runpod fills none. `PodPhases` in `src/inference/gpu.ts` is the one place that reads them: `waitUntilReady` gives its lines to `open-key`'s log ("Pod … is downloading its image, 8 s after its creation."; "Pod … has pulled 42% of its image, 6 min 10 s after its creation.", at most once a minute unless it gained 10 points), and ends a timed-out, failed or vanished start with the phase ("… was not ready within 25 minutes: it was still downloading its image (63%)."). `PodUnavailable`, its message and both deadlines are unchanged. The check's `TrackedPods` keeps a `PodPhases` per pod from the same reads, a running group's start taken from the running instance's `update_time` that its cost reads, and every `<check>.start` line on Salad, passed, failed or unavailable, gives `allocating_s`, `downloading_s` and `creating_s`, and `pulling_progress` for a start that ended while downloading; the `failure` reason's match of `Pod … is failed` takes the longer message. The fake Salad takes a timeline of instance states. Unconfirmed on a pod: whether a real instance's `update_time` moves with each state as the docs say, whether `pulling_progress` is reported often enough to log every 10 points, and whether a starting group always lists an `allocating` instance before it gets a node, without which `allocating_s` is left out of an unavailable start.
 
 ### The E2E workflow's parameters
 

@@ -100,6 +100,12 @@ export interface FakeSaladOptions {
    * itself by default, and none when this gives undefined.
    */
   runningSince?: (created: number) => number | undefined;
+  /**
+   * Each instance's way to running: each state from its `at`, in ms after its group's creation on
+   * the fake's clock, with `pulling_progress` while it downloads, and no instance listed before
+   * the first; the group runs once its instance does. Running from the creation by default.
+   */
+  phases?: readonly { state: string; at: number; progress?: number }[];
 }
 
 export interface FakeOptions {
@@ -454,17 +460,21 @@ export class FakeRunpod {
     if (pod?.salad && method === "GET" && match?.[2]) {
       const machine = pod.salad.machines.at(-1) as string;
       const created = Date.parse(pod.createdAt);
-      const since = this.options.salad?.runningSince
-        ? this.options.salad.runningSince(created)
-        : created;
+      const phase = this.#phase(pod);
+      if (!phase) return json(200, { instances: [] });
+      const since =
+        phase.state === "running" && this.options.salad?.runningSince
+          ? this.options.salad.runningSince(created)
+          : phase.since;
       return json(200, {
         instances: [
           {
             id: "i-1",
             machine_id: machine,
-            state: "running",
-            ready: true,
+            state: phase.state,
+            ready: phase.state === "running",
             ...(since === undefined ? {} : { update_time: new Date(since).toISOString() }),
+            ...(phase.progress === undefined ? {} : { pulling_progress: phase.progress }),
           },
         ],
       });
@@ -487,6 +497,29 @@ export class FakeRunpod {
     return json(404, {});
   }
 
+  /**
+   * A group's instance's state now, since when, in ms since the epoch, and its image's progress:
+   * `FakeSaladOptions.phases`', or running since the creation; undefined before the first phase.
+   */
+  #phase(pod: FakePod): { state: string; since: number; progress?: number } | undefined {
+    const created = Date.parse(pod.createdAt);
+    const phases = this.options.salad?.phases;
+    if (!phases) return { state: "running", since: created };
+    const elapsed = (this.options.now?.() ?? new Date()).getTime() - created;
+    let index = -1;
+    for (const [at, one] of phases.entries()) if (one.at <= elapsed) index = at;
+    const current = phases[index];
+    if (!current) return undefined;
+    // The state's start: the first of its run of phases.
+    let first = index;
+    while (first > 0 && phases[first - 1]?.state === current.state) first--;
+    return {
+      state: current.state,
+      since: created + (phases[first]?.at ?? current.at),
+      ...(current.progress === undefined ? {} : { progress: current.progress }),
+    };
+  }
+
   /** A Salad container group, as Salad gives it. */
   #group(pod: FakePod, gpu: FakeGpuClass | undefined) {
     return {
@@ -504,10 +537,12 @@ export class FakeRunpod {
       current_state:
         pod.salad?.started === false
           ? { status: "stopped", instance_status_counts: { running_count: 0 } }
-          : {
-              status: this.options.podsFail ? "failed" : "running",
-              instance_status_counts: { running_count: 1 },
-            },
+          : !this.options.podsFail && this.#phase(pod)?.state !== "running"
+            ? { status: "deploying", instance_status_counts: { running_count: 0 } }
+            : {
+                status: this.options.podsFail ? "failed" : "running",
+                instance_status_counts: { running_count: 1 },
+              },
       networking: { dns: `${pod.id}.salad.cloud` },
     };
   }

@@ -7,8 +7,11 @@ import {
   type GpuProvider,
   type HostKind,
   isHostKind,
+  isPodPhase,
+  POD_PHASES,
   type Pod,
   type PodHost,
+  type PodPhase,
   type PodSpec,
   type PodStatus,
 } from "./gpu.ts";
@@ -174,34 +177,16 @@ export class Salad implements GpuProvider {
       | undefined;
     if (!group) return undefined;
     const pod = await this.#toPod(group);
+    // A running group has a running instance: its instances are not read again.
+    if (pod.status === "running") return { ...pod, phase: "running" };
     if (pod.status !== "starting") return pod;
-    const allocated = await this.#allocated(id);
-    return allocated === undefined ? pod : { ...pod, allocated };
-  }
-
-  /**
-   * Whether a node holds the group's instance: it downloads, creates or runs it, rather than
-   * waits for one (docs/web/salad/list-container-group-instances.md). Undefined when Salad does
-   * not list its instances.
-   */
-  async #allocated(id: string): Promise<boolean | undefined> {
-    const states = await this.#instanceStates(id);
-    if (!states) return undefined;
-    return states.some(
-      (state) => state === "downloading" || state === "creating" || state === "running",
-    );
-  }
-
-  /**
-   * The states of the group's instances, each instance with its machine recorded in `#nodes`;
-   * undefined when Salad does not list them (docs/web/salad/list-container-group-instances.md).
-   */
-  async #instanceStates(id: string): Promise<string[] | undefined> {
     const listed = await this.#instances(id);
-    if (listed === undefined) return undefined;
-    return (listed.instances ?? []).flatMap(({ state }) =>
-      typeof state === "string" ? [state] : [],
+    if (listed === undefined) return pod;
+    // A node holds the instance once it downloads, creates or runs it, rather than waits for one.
+    const allocated = (listed.instances ?? []).some(
+      ({ state }) => state === "downloading" || state === "creating" || state === "running",
     );
+    return { ...pod, allocated, ...instancePhase(listed) };
   }
 
   /** `GET .../instances`, recorded in `#nodes`; undefined when Salad does not list them. */
@@ -223,7 +208,7 @@ export class Salad implements GpuProvider {
    * pod moved or ran again, or its time is unreadable.
    */
   async #billedSince(id: string): Promise<Date | undefined> {
-    await this.#instanceStates(id).catch(() => undefined);
+    await this.#instances(id).catch(() => undefined);
     const billed = this.#nodes.billed(id);
     return billed && billed.to === undefined ? new Date(billed.from) : undefined;
   }
@@ -473,6 +458,41 @@ function environment(env: Record<string, string>): Record<string, string> {
     kept[name] = value;
   }
   return kept;
+}
+
+/**
+ * Where a group's instance is on its way to running, from one read of its instances
+ * (docs/web/salad/list-container-group-instances.md): its state, its `update_time`, when it
+ * entered that state, and `pulling_progress` while it downloads its image. Of several instances,
+ * the one furthest on its way, a stopping one last. Nothing when Salad lists no instance yet.
+ */
+export function instancePhase(
+  listed: unknown,
+): Pick<Pod, "phase" | "phaseSince" | "pullingProgress"> {
+  const items = (listed as { instances?: unknown } | undefined)?.instances;
+  if (!Array.isArray(items)) return {};
+  const rank = (phase: PodPhase) => (phase === "stopping" ? -1 : POD_PHASES.indexOf(phase));
+  const seen = items.flatMap(
+    (item: { state?: unknown; update_time?: unknown; pulling_progress?: unknown }) => {
+      const { state, update_time, pulling_progress } = item ?? {};
+      if (!isPodPhase(state)) return [];
+      const since = typeof update_time === "string" ? Date.parse(update_time) : Number.NaN;
+      const progress =
+        state === "downloading" &&
+        typeof pulling_progress === "number" &&
+        Number.isFinite(pulling_progress)
+          ? Math.max(0, Math.min(100, pulling_progress))
+          : undefined;
+      return [{ phase: state, since, progress }];
+    },
+  );
+  const [furthest] = seen.sort((a, b) => rank(b.phase) - rank(a.phase));
+  if (!furthest) return {};
+  return {
+    phase: furthest.phase,
+    ...(Number.isFinite(furthest.since) ? { phaseSince: new Date(furthest.since) } : {}),
+    ...(furthest.progress === undefined ? {} : { pullingProgress: furthest.progress }),
+  };
 }
 
 /** A group's instance as Codeman reads it: its machine, its state, and since when, in ms. */

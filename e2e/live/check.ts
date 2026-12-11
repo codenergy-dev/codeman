@@ -33,6 +33,7 @@ import {
   type GpuProvider,
   type Pod,
   type PodHost,
+  PodPhases,
   type PodSpec,
   PodStartFailure,
   PodUnavailable,
@@ -868,6 +869,7 @@ async function serveCheck(context: Context, engine: "ollama" | "vllm"): Promise<
       attempt,
       ...candidateFields(candidate),
       pods: context.pods.count,
+      ...context.pods.phaseFields(started.pod, true),
     });
     if (host) return "infrastructure";
     return interrupted(context, `${engine}.start`, context.pods.idsSince(before));
@@ -887,6 +889,7 @@ async function serveCheck(context: Context, engine: "ollama" | "vllm"): Promise<
     attempt,
     ...candidateFields(candidate),
     create_s: seconds(start, created),
+    ...context.pods.phaseFields(handle.podId, false),
     serve_s: seconds(created, serving),
   });
   const results: boolean[] = [];
@@ -1180,6 +1183,7 @@ async function generateCheck(context: Context): Promise<Outcome> {
       attempt,
       ...candidateFields(candidate),
       pods: context.pods.count,
+      ...context.pods.phaseFields(started.pod, true),
     });
     if (host) return "infrastructure";
     return interrupted(context, "generate.start", context.pods.idsSince(before));
@@ -1204,6 +1208,7 @@ async function generateCheck(context: Context): Promise<Outcome> {
     disk_gb: context.pods.spec(handle.nonce)?.diskGb,
     host_memory_gb: context.pods.spec(handle.nonce)?.hostMemoryGb,
     create_s: seconds(start, created),
+    ...context.pods.phaseFields(handle.podId, false),
     serve_s: seconds(created, serving),
   });
   const { observe } = context.provider;
@@ -1767,7 +1772,15 @@ type Started =
       start: number;
       attempt: number;
     }
-  | { kind: "failed"; error: unknown; candidate: Candidate; start: number; attempt: number }
+  | {
+      kind: "failed";
+      error: unknown;
+      candidate: Candidate;
+      start: number;
+      attempt: number;
+      /** The pod the attempt created, if any. */
+      pod: string | undefined;
+    }
   | { kind: "none" };
 
 /**
@@ -1801,6 +1814,7 @@ async function startPod(
       extra,
     );
     const start = context.now().getTime();
+    const before = context.pods.count;
     context.pods.allowCreate = true;
     context.pods.pendingHourly = candidate.hourly;
     context.pods.pendingMaxDiskGb = candidate.maxDiskGb;
@@ -1809,8 +1823,9 @@ async function startPod(
       return { kind: "opened", opened, inference, candidate, start, attempt };
     } catch (error) {
       const found = startFailure(context.report, error, candidate);
+      const pod = context.pods.idsSince(before).at(-1);
       if (found.result !== "unavailable") {
-        return { kind: "failed", error, candidate, start, attempt };
+        return { kind: "failed", error, candidate, start, attempt, pod };
       }
       say(`${check}.start`, {
         ...found,
@@ -1818,6 +1833,7 @@ async function startPod(
         attempt,
         ...candidateFields(candidate),
         pods: context.pods.count,
+        ...context.pods.phaseFields(pod, true),
       });
     } finally {
       context.pods.allowCreate = false;
@@ -2171,6 +2187,8 @@ class TrackedPods {
   readonly #specs = new Map<string, PodSpec>();
   /** Pods Codeman terminated that this run did not create: earlier runs' leftovers. */
   readonly #leftovers = new Set<string>();
+  /** What the reads of each pod showed of its way to running, by ID. */
+  readonly #phases = new Map<string, PodPhases>();
   #closed = false;
 
   constructor(
@@ -2196,6 +2214,7 @@ class TrackedPods {
         get: async (id) => {
           const pod = await host.get(id);
           if (pod && provider.observe) await provider.observe(id).catch(() => undefined);
+          if (pod) this.#see(pod, provider.billed?.(id));
           return pod;
         },
         create: (spec) => this.#create(spec),
@@ -2230,6 +2249,43 @@ class TrackedPods {
 
   spec(nonce: string): PodSpec | undefined {
     return this.#specs.get(nonce);
+  }
+
+  /**
+   * Records a read of a pod on its way to running. A running pod whose provider gives no start of
+   * that phase, as Salad's running group, takes the start of its billing, which `observe` read
+   * from its instance's `update_time`.
+   */
+  #see(pod: Pod, billed: BilledSpan | undefined): void {
+    let phases = this.#phases.get(pod.id);
+    if (!phases) {
+      phases = new PodPhases(pod.id);
+      this.#phases.set(pod.id, phases);
+    }
+    const since =
+      pod.phase === "running" && pod.phaseSince === undefined && billed
+        ? { phaseSince: new Date(billed.from) }
+        : {};
+    phases.see({ ...pod, ...since }, this.#now());
+  }
+
+  /**
+   * The start line's fields for a pod's phases on its way to running, where its provider says
+   * them, as Salad (decision 27 of the plan for generators): each phase's length, and, for a
+   * start that `failed` while the pod downloaded its image, its last progress. None on Runpod.
+   */
+  phaseFields(id: string | undefined, failed: boolean): Fields {
+    const phases = id === undefined ? undefined : this.#phases.get(id);
+    if (!phases) return {};
+    const lengths = phases.lengths();
+    const inSeconds = (ms: number | undefined) =>
+      ms === undefined ? undefined : Math.round(ms / 100) / 10;
+    return {
+      allocating_s: inSeconds(lengths.allocating),
+      downloading_s: inSeconds(lengths.downloading),
+      creating_s: inSeconds(lengths.creating),
+      pulling_progress: failed ? phases.pullingProgress : undefined,
+    };
   }
 
   async #create(spec: PodSpec): Promise<Pod> {
@@ -2606,7 +2662,7 @@ function failure(report: Report, error: unknown): Fields {
     };
   }
   const minutes = /was not ready within (\d+) minutes/.exec(message)?.[1];
-  const state = /^Pod \S+ is (failed|stopped|terminated)\.$/.exec(message)?.[1];
+  const state = /^Pod \S+ is (failed|stopped|terminated)[.:]/.exec(message)?.[1];
   const name = cause instanceof Error ? cause.constructor.name : "Error";
   return {
     result: "fail",

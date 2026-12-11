@@ -20523,6 +20523,10 @@ var DEFAULT_HOSTS = ["secure"];
 function isHostKind(text2) {
   return HOST_KINDS.includes(text2);
 }
+var POD_PHASES = ["allocating", "downloading", "creating", "running", "stopping"];
+function isPodPhase(text2) {
+  return POD_PHASES.includes(text2);
+}
 var MAX_IDLE_TIMEOUT_SECONDS = 300;
 function endpointProblems(endpoint2) {
   const problems = [];
@@ -20568,14 +20572,125 @@ var FitRefused = class extends PodStartFailure {
 };
 var PodUnavailable = class extends Error {
 };
+var PROGRESS_LOG_MS = 6e4;
+var PROGRESS_LOG_POINTS = 10;
+var DOING = {
+  allocating: "waiting for a machine",
+  downloading: "downloading its image",
+  creating: "creating its container",
+  running: "running its container",
+  stopping: "stopping its container"
+};
+var TO_RUNNING = ["allocating", "downloading", "creating", "running"];
+var PodPhases = class {
+  #id;
+  #createdAt;
+  /** When each phase started, as first seen. */
+  #starts = /* @__PURE__ */ new Map();
+  #phase;
+  #progress;
+  /** The last read, in ms. */
+  #readAt;
+  /** When the image's progress was last logged, and at how much. */
+  #logged;
+  constructor(id) {
+    this.#id = id;
+  }
+  /** The phase of the last read that said one. */
+  get phase() {
+    return this.#phase;
+  }
+  /** The image's last progress seen, while the pod downloads it. */
+  get pullingProgress() {
+    return this.#phase === "downloading" ? this.#progress : void 0;
+  }
+  /**
+   * Records one read of the pod, made at `at`, and gives the lines to log: a change of phase,
+   * with the time since the pod's creation, but not a pod first seen already running; and, while
+   * it downloads its image, the progress, at most once a minute unless it gained 10 points.
+   */
+  see(pod, at) {
+    const now = at.getTime();
+    this.#createdAt ??= pod.createdAt.getTime();
+    this.#readAt = now;
+    const { phase } = pod;
+    if (phase === void 0) return [];
+    const progress = phase === "downloading" && pod.pullingProgress !== void 0 ? pod.pullingProgress : void 0;
+    if (phase !== this.#phase) {
+      const first = this.#phase === void 0;
+      const since = Math.min(now, pod.phaseSince?.getTime() ?? now);
+      if (!this.#starts.has(phase)) this.#starts.set(phase, since);
+      this.#phase = phase;
+      this.#progress = progress;
+      this.#logged = phase === "downloading" ? { at: now, progress: progress ?? 0 } : void 0;
+      if (first && phase === "running") return [];
+      return [`Pod ${this.#id} is ${DOING[phase]}, ${this.#after(since)}.`];
+    }
+    if (progress === void 0) return [];
+    this.#progress = progress;
+    const last = this.#logged;
+    if (last && now - last.at < PROGRESS_LOG_MS && progress - last.progress < PROGRESS_LOG_POINTS) {
+      return [];
+    }
+    this.#logged = { at: now, progress };
+    return [`Pod ${this.#id} has pulled ${percent(progress)} of its image, ${this.#after(now)}.`];
+  }
+  /** Each phase's length on the way to running, as far as the reads tell. */
+  lengths() {
+    const lengths = {};
+    if (this.#phase === void 0 || this.#createdAt === void 0) return lengths;
+    const starts = new Map(this.#starts);
+    starts.set("allocating", this.#createdAt);
+    const measured = ["allocating", "downloading", "creating"];
+    for (const [index2, phase] of measured.entries()) {
+      const start2 = starts.get(phase);
+      const next = starts.get(TO_RUNNING[index2 + 1]);
+      const end = next ?? (phase === this.#phase ? this.#readAt : void 0);
+      if (start2 !== void 0 && end !== void 0) lengths[phase] = Math.max(0, end - start2);
+    }
+    return lengths;
+  }
+  /**
+   * Where a start that did not end ended, for its message: `still` for one that timed out, else
+   * `last` for a pod that failed or disappeared. Empty when the provider said nothing.
+   */
+  ending(how) {
+    const phase = this.#phase;
+    if (phase === void 0) return "";
+    const progress = this.pullingProgress;
+    const doing = `${DOING[phase]}${progress === void 0 ? "" : ` (${percent(progress)})`}`;
+    if (how === "last") return `: it was last seen ${doing}`;
+    return phase === "running" ? ": its container was running but did not serve yet" : `: it was still ${doing}`;
+  }
+  #after(at) {
+    return `${elapsed(at - (this.#createdAt ?? at))} after its creation`;
+  }
+};
+function percent(progress) {
+  return `${Math.max(0, Math.min(100, Math.floor(progress)))}%`;
+}
+function elapsed(ms) {
+  const seconds2 = Math.max(0, Math.round(ms / 1e3));
+  if (seconds2 < 60) return `${seconds2} s`;
+  if (seconds2 < 3600) {
+    const rest2 = seconds2 % 60;
+    return `${Math.floor(seconds2 / 60)} min${rest2 ? ` ${rest2} s` : ""}`;
+  }
+  const minutes = Math.floor(seconds2 / 60);
+  const rest = minutes % 60;
+  return `${Math.floor(minutes / 60)} h${rest ? ` ${rest} min` : ""}`;
+}
 async function waitUntilReady(host, id, ready, options) {
   const wait = options.wait ?? sleep;
+  const now = options.now ?? (() => /* @__PURE__ */ new Date());
   const interval = options.intervalMs ?? 1e4;
+  const phases = new PodPhases(id);
   for (let waited = 0; ; waited += interval) {
     const pod = await host.get(id);
-    if (!pod) throw new Error(`Pod ${id} no longer exists.`);
+    if (!pod) throw new Error(`Pod ${id} no longer exists${phases.ending("last")}.`);
+    for (const line of phases.see(pod, now())) options.log?.(line);
     if (pod.status === "failed" || pod.status === "stopped" || pod.status === "terminated") {
-      throw new Error(`Pod ${id} is ${pod.status}.`);
+      throw new Error(`Pod ${id} is ${pod.status}${phases.ending("last")}.`);
     }
     if (pod.allocated === false && options.allocationMs !== void 0 && waited >= options.allocationMs) {
       throw new PodUnavailable(
@@ -20591,7 +20706,7 @@ async function waitUntilReady(host, id, ready, options) {
     }
     if (waited >= options.timeoutMs) {
       throw new Error(
-        `Pod ${id} was not ready within ${Math.round(options.timeoutMs / 6e4)} minutes.`
+        `Pod ${id} was not ready within ${Math.round(options.timeoutMs / 6e4)} minutes${phases.ending("still")}.`
       );
     }
     await wait(interval);
@@ -21389,32 +21504,14 @@ var Salad = class {
     const group2 = await this.#request(this.#containers(id), "GET", void 0, [404]);
     if (!group2) return void 0;
     const pod = await this.#toPod(group2);
+    if (pod.status === "running") return { ...pod, phase: "running" };
     if (pod.status !== "starting") return pod;
-    const allocated = await this.#allocated(id);
-    return allocated === void 0 ? pod : { ...pod, allocated };
-  }
-  /**
-   * Whether a node holds the group's instance: it downloads, creates or runs it, rather than
-   * waits for one (docs/web/salad/list-container-group-instances.md). Undefined when Salad does
-   * not list its instances.
-   */
-  async #allocated(id) {
-    const states = await this.#instanceStates(id);
-    if (!states) return void 0;
-    return states.some(
-      (state) => state === "downloading" || state === "creating" || state === "running"
-    );
-  }
-  /**
-   * The states of the group's instances, each instance with its machine recorded in `#nodes`;
-   * undefined when Salad does not list them (docs/web/salad/list-container-group-instances.md).
-   */
-  async #instanceStates(id) {
     const listed = await this.#instances(id);
-    if (listed === void 0) return void 0;
-    return (listed.instances ?? []).flatMap(
-      ({ state }) => typeof state === "string" ? [state] : []
+    if (listed === void 0) return pod;
+    const allocated = (listed.instances ?? []).some(
+      ({ state }) => state === "downloading" || state === "creating" || state === "running"
     );
+    return { ...pod, allocated, ...instancePhase(listed) };
   }
   /** `GET .../instances`, recorded in `#nodes`; undefined when Salad does not list them. */
   async #instances(id) {
@@ -21434,7 +21531,7 @@ var Salad = class {
    * pod moved or ran again, or its time is unreadable.
    */
   async #billedSince(id) {
-    await this.#instanceStates(id).catch(() => void 0);
+    await this.#instances(id).catch(() => void 0);
     const billed = this.#nodes.billed(id);
     return billed && billed.to === void 0 ? new Date(billed.from) : void 0;
   }
@@ -21623,6 +21720,27 @@ function environment(env) {
     kept[name2] = value;
   }
   return kept;
+}
+function instancePhase(listed) {
+  const items = listed?.instances;
+  if (!Array.isArray(items)) return {};
+  const rank = (phase) => phase === "stopping" ? -1 : POD_PHASES.indexOf(phase);
+  const seen = items.flatMap(
+    (item) => {
+      const { state, update_time, pulling_progress } = item ?? {};
+      if (!isPodPhase(state)) return [];
+      const since = typeof update_time === "string" ? Date.parse(update_time) : Number.NaN;
+      const progress = state === "downloading" && typeof pulling_progress === "number" && Number.isFinite(pulling_progress) ? Math.max(0, Math.min(100, pulling_progress)) : void 0;
+      return [{ phase: state, since, progress }];
+    }
+  );
+  const [furthest] = seen.sort((a, b) => rank(b.phase) - rank(a.phase));
+  if (!furthest) return {};
+  return {
+    phase: furthest.phase,
+    ...Number.isFinite(furthest.since) ? { phaseSince: new Date(furthest.since) } : {},
+    ...furthest.progress === void 0 ? {} : { pullingProgress: furthest.progress }
+  };
 }
 function parseInstances(listed) {
   const items = listed?.instances;
@@ -29814,7 +29932,10 @@ var PodInference = class {
       {
         timeoutMs: Math.max(0, created + START_MINUTES * 6e4 - this.#now().getTime()),
         allocationMs: Math.max(0, created + ALLOCATION_MINUTES * 6e4 - this.#now().getTime()),
-        wait: this.#options.wait
+        wait: this.#options.wait,
+        // Each change of the pod's phase and its image's progress, where the provider says them.
+        log: (message) => log.info(message),
+        now: () => this.#now()
       }
     );
     if (running.cudaVersion && (own || onVllm(this.#settings))) {
@@ -30401,15 +30522,15 @@ function credited(handle) {
   return handle.billedFrom !== void 0 && handle.billedFrom > handle.start ? podCost(new Date(handle.start), new Date(handle.billedFrom), handle.pricePerSecond) : 0;
 }
 function estimatedShare(handle, now, log, billed) {
-  const elapsed = podCost(
+  const elapsed2 = podCost(
     new Date(Math.max(handle.start, billed ?? 0)),
     now,
     handle.pricePerSecond
   );
-  const capped = handle.limit !== void 0 && handle.limit < elapsed;
-  const cost = capped ? handle.limit : elapsed;
+  const capped = handle.limit !== void 0 && handle.limit < elapsed2;
+  const cost = capped ? handle.limit : elapsed2;
   log.warning(
-    `The run's cost is an estimate, since its pod's gateway did not report it: the pod's time since the run started, ${usd(elapsed)}${capped ? `, capped at the run's limit, ${usd(cost)}` : ""}.`
+    `The run's cost is an estimate, since its pod's gateway did not report it: the pod's time since the run started, ${usd(elapsed2)}${capped ? `, capped at the run's limit, ${usd(cost)}` : ""}.`
   );
   return cost;
 }
@@ -40732,9 +40853,9 @@ function utcText(date) {
   return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
 }
 function noticePrompt(task, notice) {
-  const percent2 = `${Math.round(notice.used * 100)}%`;
+  const percent3 = `${Math.round(notice.used * 100)}%`;
   const deadline = utcText(notice.deadline);
-  const what = notice.reason === "time" ? `About ${percent2} of your time is used: it ends at ${deadline} (\`date -u\` gives the time now).` : `About ${percent2} of this run's budget is spent.`;
+  const what = notice.reason === "time" ? `About ${percent3} of your time is used: it ends at ${deadline} (\`date -u\` gives the time now).` : `About ${percent3} of this run's budget is spent.`;
   const save = task.action === "plan" ? `Now write the plan and \`${OUTPUT_FILE}\` as they are now, in the shape ${TASK_FILE} gives.` : task.action === "route" ? `Now write \`${OUTPUT_FILE}\` with the route as it is now, in the shape ${TASK_FILE} gives.` : task.stage === "review" ? `Now write \`${OUTPUT_FILE}\` with what you checked and found so far: status \`changes\` if you found something the code stage must fix, else \`partial\`, with what is left to check.` : !commits(instructionsOf(task.flow, task.stage ?? "code").contract) ? `Now write \`${OUTPUT_FILE}\` with what you did so far: status \`partial\`, with what is left to do.` : `Finish the step you are on, update the plan's progress notes, and write \`${OUTPUT_FILE}\` with \`status\` \`partial\`, a summary of what is done and what is left, and a commit message.`;
   const stop = notice.wrapUpAt === void 0 ? `At ${deadline}, Codeman stops you.` : `At ${Math.round(notice.wrapUpAt * 100)}% of the budget, or at ${deadline}, Codeman stops you and asks you to wrap up.`;
   return `${NOTICE_OPENING} ${what} Your last request or tool call may have been cut off: check its result, and run it again if you need it.
@@ -42908,7 +43029,7 @@ ${noticed(s, first)}` : HARNESS_PROMPT;
   if (reason && s.wrapUpMinutes > 0 && !s.stopped?.aborted) {
     const resumed = s.resumes && started;
     s.log.info(
-      reason === "time" ? `The agent ran out of time: a wrap-up of up to ${s.wrapUpMinutes} minutes leaves its work consistent.` : `The run spent ${percent(spent ?? 1)} of its budget, which leaves its reserve: a wrap-up of up to ${s.wrapUpMinutes} minutes leaves the agent's work consistent.`
+      reason === "time" ? `The agent ran out of time: a wrap-up of up to ${s.wrapUpMinutes} minutes leaves its work consistent.` : `The run spent ${percent2(spent ?? 1)} of its budget, which leaves its reserve: a wrap-up of up to ${s.wrapUpMinutes} minutes leaves the agent's work consistent.`
     );
     const wrapUp = await s.run(
       s.prompts.wrapUp({
@@ -42954,11 +43075,11 @@ async function watched(s, prompt3, resume, left) {
   }
 }
 function noticed(s, alarm) {
-  const what = alarm.reason === "budget" && alarm.spent ? `${percent(alarm.spent.spent / alarm.spent.limit)} of the run's budget is spent` : `${s.minutes - Math.round((s.deadline - s.now()) / 6e4)} of its ${s.minutes} minutes are used`;
+  const what = alarm.reason === "budget" && alarm.spent ? `${percent2(alarm.spent.spent / alarm.spent.limit)} of the run's budget is spent` : `${s.minutes - Math.round((s.deadline - s.now()) / 6e4)} of its ${s.minutes} minutes are used`;
   s.log.info(`Notice to the agent: ${what}. It saves its work, then goes on.`);
   return s.prompts.notice(alarm);
 }
-function percent(part) {
+function percent2(part) {
   return `${Math.round(part * 100)}%`;
 }
 

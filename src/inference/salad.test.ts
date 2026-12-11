@@ -276,6 +276,51 @@ test("a starting group is allocated once a node downloads, creates or runs its i
   assert.equal(calls.length, 8, "a running group's instances are not read");
 });
 
+test("a pod's phase is its instance's state, since its update_time, with the image's progress", async () => {
+  const starting = { ...group, current_state: { status: "deploying" } };
+  const { fetch } = fakeFetch([
+    starting,
+    classes,
+    { instances: [] },
+    starting,
+    { instances: [{ machine_id: "m1", state: "allocating", update_time: "2026-10-29T12:00:01Z" }] },
+    starting,
+    {
+      instances: [
+        {
+          machine_id: "m1",
+          state: "downloading",
+          update_time: "2026-10-29T12:00:08Z",
+          pulling_progress: 42.5,
+        },
+      ],
+    },
+    starting,
+    // Of two instances, the one furthest on its way; a stopping one last.
+    {
+      instances: [
+        { machine_id: "m1", state: "stopping", update_time: "2026-10-29T12:11:00Z" },
+        { machine_id: "m2", state: "creating", pulling_progress: 100 },
+      ],
+    },
+    {
+      ...group,
+      current_state: { status: "running", instance_status_counts: { running_count: 1 } },
+    },
+  ]);
+  const salad = new Salad(ACCOUNT, fetch);
+  const read = async () => {
+    const pod = await salad.pods.get(group.name);
+    return [pod?.phase, pod?.phaseSince?.toISOString(), pod?.pullingProgress, pod?.allocated];
+  };
+  assert.deepEqual(await read(), [undefined, undefined, undefined, false], "no instance yet");
+  assert.deepEqual(await read(), ["allocating", "2026-10-29T12:00:01.000Z", undefined, false]);
+  assert.deepEqual(await read(), ["downloading", "2026-10-29T12:00:08.000Z", 42.5, true]);
+  assert.deepEqual(await read(), ["creating", undefined, undefined, true]);
+  // A running group's instances are not read: running, since an unknown time.
+  assert.deepEqual(await read(), ["running", undefined, undefined, undefined]);
+});
+
 test("Salad bills a group from its instance's start of running, as seen on one machine", async () => {
   const T = "2026-11-24T12:04:00Z";
   const starting = { ...group, current_state: { status: "deploying" } };

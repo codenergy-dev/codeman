@@ -298,6 +298,24 @@ A gateway that reports its start failed, such as for a model that does not fit t
 - The creator's `open-key` ends the pod's document with the reason, then terminates the pod.
 - A task that joined the pod reads the reason from the gateway, or, once the pod is gone, from the document ([plan to fail the tasks waiting for a failed pod](../plans/2026-10-22-fail-the-tasks-waiting-for-a-failed-pod.md)).
 
+##### A Salad pod's phases
+
+While it waits, `open-key` reads where a Salad pod's instance is on its way to running, from its state in [list instances](../web/salad/list-container-group-instances.md): `allocating`, `downloading`, `creating`, `running` or `stopping`. Runpod says nothing of the kind, and its pods log nothing more.
+
+| The run's log shows | When |
+| --- | --- |
+| "Pod … is downloading its image, 8 s after its creation."; likewise "is waiting for a machine", "is creating its container", "is running its container" and "is stopping its container" | At each change of state, timed from the group's creation to the instance's `update_time`, else to the read. A pod first seen running logs nothing |
+| "Pod … has pulled 42% of its image, 6 min 10 s after its creation." | While it downloads, from `pulling_progress`: at most once a minute, or sooner once it gained 10 points |
+
+A start that ends names the phase it ended in, with the image's progress while it downloads:
+
+- "Pod … was not ready within 25 minutes: it was still downloading its image (63%)."; or "… creating its container", or "its container was running but did not serve yet".
+- "Pod … is failed: it was last seen downloading its image (20%).", for a pod that failed, stopped or disappeared.
+- "Pod … got no machine within 10 minutes.", unchanged: the run falls back ([no room](#no-room)).
+
+> [!NOTE]
+> The phases are measured, not acted on: the 10 and 25 minutes stay as they are until the measures decide when to give up on a node ([decision 27 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)).
+
 #### No room
 
 When the provider has no room for the pod now, `open-key` refuses the run as `profile-unavailable`, at no cost, rather than fail the task. Its next run serves it with the next profile that holds ([fallback](../settings/profiles.md#fallback)).

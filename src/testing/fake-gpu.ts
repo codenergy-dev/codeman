@@ -54,6 +54,11 @@ export class FakeGpu implements GpuProvider {
   /** Whether new pods get no machine, as on Salad: they stay starting, not allocated. */
   unallocated = false;
   /**
+   * Where a starting pod is on its way to running at its `get`-th read, as Salad says
+   * (`Pod.phase`); nothing by default, as Runpod.
+   */
+  phases: ((get: number) => Pick<Pod, "phase" | "phaseSince" | "pullingProgress">) | undefined;
+  /**
    * When each pod started running, by ID: set as a pod turns `running`, and what `billedSince`
    * reports on a cloud that bills only while a pod runs, as Salad. A test may change it, as a
    * reallocation would.
@@ -135,13 +140,16 @@ export class FakeGpu implements GpuProvider {
         if (!pod) return undefined;
         const gets = (this.#gets.get(id) ?? 0) + 1;
         this.#gets.set(id, gets);
-        if (pod.status === "starting" && this.unallocated) return { ...pod, allocated: false };
+        const phase = pod.status === "starting" ? this.phases?.(gets) : undefined;
+        if (pod.status === "starting" && this.unallocated) {
+          return { ...pod, allocated: false, ...phase };
+        }
         if (pod.status === "starting" && gets > this.startAfter) {
           pod.status = "running";
           pod.cudaVersion = this.cudaVersion;
           this.runningSince.set(id, this.now());
         }
-        return { ...pod };
+        return pod.status === "starting" ? { ...pod, ...phase } : { ...pod };
       },
       list: async (env) =>
         [...this.live.values()]

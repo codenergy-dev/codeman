@@ -88,6 +88,18 @@ export interface CudaVersion {
 
 export type PodStatus = "starting" | "running" | "stopped" | "failed" | "terminated";
 
+/**
+ * Where a pod is on its way to running, for a provider that says, as Salad's instance states
+ * (docs/web/salad/list-container-group-instances.md): waiting for a machine, downloading its
+ * image, creating its container, running it, or stopping it.
+ */
+export const POD_PHASES = ["allocating", "downloading", "creating", "running", "stopping"] as const;
+export type PodPhase = (typeof POD_PHASES)[number];
+
+export function isPodPhase(text: unknown): text is PodPhase {
+  return (POD_PHASES as readonly unknown[]).includes(text);
+}
+
 export interface Pod {
   id: string;
   name: string;
@@ -107,6 +119,12 @@ export interface Pod {
    * as Runpod, whose pods have one once created.
    */
   allocated?: boolean | undefined;
+  /** Where it is on its way to running, when the provider says, as Salad; undefined on Runpod. */
+  phase?: PodPhase | undefined;
+  /** When it entered `phase`, when the provider says. */
+  phaseSince?: Date | undefined;
+  /** How much of its image it pulled, from 0 to 100, while `phase` is `downloading`. */
+  pullingProgress?: number | undefined;
 }
 
 export interface PodHost {
@@ -281,10 +299,157 @@ export class FitRefused extends PodStartFailure {}
  */
 export class PodUnavailable extends Error {}
 
+/** How often the image's progress is logged at most, unless it gained `PROGRESS_LOG_POINTS`. */
+const PROGRESS_LOG_MS = 60_000;
+const PROGRESS_LOG_POINTS = 10;
+
+/** What a pod does in each phase, in the log's lines and a failed start's message. */
+const DOING: Record<PodPhase, string> = {
+  allocating: "waiting for a machine",
+  downloading: "downloading its image",
+  creating: "creating its container",
+  running: "running its container",
+  stopping: "stopping its container",
+};
+
+/** The phases a pod goes through to run, in order, whose lengths `PodPhases` measures. */
+const TO_RUNNING = ["allocating", "downloading", "creating", "running"] as const;
+
+/** Each phase's length on a pod's way to running, in ms; a phase not measured is left out. */
+export type PhaseLengths = Partial<Record<"allocating" | "downloading" | "creating", number>>;
+
+/**
+ * What the reads of one pod showed of its way to running, for a provider that says where it is
+ * (`Pod.phase`), as Salad (decision 27 of the plan for generators): the lines to log, each phase's
+ * length, and where a failed start ended. A provider that says nothing, as Runpod, leaves it
+ * empty: no line, no length, no words in a message.
+ *
+ * A phase starts at `Pod.phaseSince` when the provider gives it, else at the read that first
+ * showed it; `allocating` starts at the pod's creation. A phase's length runs to the start of the
+ * next one, or to the last read for the phase it is still in; a phase whose end was not seen, its
+ * next phase having passed between two reads, is not measured.
+ */
+export class PodPhases {
+  readonly #id: string;
+  #createdAt: number | undefined;
+  /** When each phase started, as first seen. */
+  readonly #starts = new Map<PodPhase, number>();
+  #phase: PodPhase | undefined;
+  #progress: number | undefined;
+  /** The last read, in ms. */
+  #readAt: number | undefined;
+  /** When the image's progress was last logged, and at how much. */
+  #logged: { at: number; progress: number } | undefined;
+
+  constructor(id: string) {
+    this.#id = id;
+  }
+
+  /** The phase of the last read that said one. */
+  get phase(): PodPhase | undefined {
+    return this.#phase;
+  }
+
+  /** The image's last progress seen, while the pod downloads it. */
+  get pullingProgress(): number | undefined {
+    return this.#phase === "downloading" ? this.#progress : undefined;
+  }
+
+  /**
+   * Records one read of the pod, made at `at`, and gives the lines to log: a change of phase,
+   * with the time since the pod's creation, but not a pod first seen already running; and, while
+   * it downloads its image, the progress, at most once a minute unless it gained 10 points.
+   */
+  see(pod: Pod, at: Date): string[] {
+    const now = at.getTime();
+    this.#createdAt ??= pod.createdAt.getTime();
+    this.#readAt = now;
+    const { phase } = pod;
+    if (phase === undefined) return [];
+    const progress =
+      phase === "downloading" && pod.pullingProgress !== undefined
+        ? pod.pullingProgress
+        : undefined;
+    if (phase !== this.#phase) {
+      const first = this.#phase === undefined;
+      const since = Math.min(now, pod.phaseSince?.getTime() ?? now);
+      if (!this.#starts.has(phase)) this.#starts.set(phase, since);
+      this.#phase = phase;
+      this.#progress = progress;
+      this.#logged = phase === "downloading" ? { at: now, progress: progress ?? 0 } : undefined;
+      if (first && phase === "running") return [];
+      return [`Pod ${this.#id} is ${DOING[phase]}, ${this.#after(since)}.`];
+    }
+    if (progress === undefined) return [];
+    this.#progress = progress;
+    const last = this.#logged;
+    if (last && now - last.at < PROGRESS_LOG_MS && progress - last.progress < PROGRESS_LOG_POINTS) {
+      return [];
+    }
+    this.#logged = { at: now, progress };
+    return [`Pod ${this.#id} has pulled ${percent(progress)} of its image, ${this.#after(now)}.`];
+  }
+
+  /** Each phase's length on the way to running, as far as the reads tell. */
+  lengths(): PhaseLengths {
+    const lengths: PhaseLengths = {};
+    if (this.#phase === undefined || this.#createdAt === undefined) return lengths;
+    const starts = new Map(this.#starts);
+    starts.set("allocating", this.#createdAt);
+    const measured = ["allocating", "downloading", "creating"] as const;
+    for (const [index, phase] of measured.entries()) {
+      const start = starts.get(phase);
+      const next = starts.get(TO_RUNNING[index + 1] as PodPhase);
+      const end = next ?? (phase === this.#phase ? this.#readAt : undefined);
+      if (start !== undefined && end !== undefined) lengths[phase] = Math.max(0, end - start);
+    }
+    return lengths;
+  }
+
+  /**
+   * Where a start that did not end ended, for its message: `still` for one that timed out, else
+   * `last` for a pod that failed or disappeared. Empty when the provider said nothing.
+   */
+  ending(how: "still" | "last"): string {
+    const phase = this.#phase;
+    if (phase === undefined) return "";
+    const progress = this.pullingProgress;
+    const doing = `${DOING[phase]}${progress === undefined ? "" : ` (${percent(progress)})`}`;
+    if (how === "last") return `: it was last seen ${doing}`;
+    return phase === "running"
+      ? ": its container was running but did not serve yet"
+      : `: it was still ${doing}`;
+  }
+
+  #after(at: number): string {
+    return `${elapsed(at - (this.#createdAt ?? at))} after its creation`;
+  }
+}
+
+/** A progress from 0 to 100, in whole points, never rounded up to 100. */
+function percent(progress: number): string {
+  return `${Math.max(0, Math.min(100, Math.floor(progress)))}%`;
+}
+
+/** A duration as `8 s`, `6 min 10 s` or `1 h 2 min`. */
+function elapsed(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 3600) {
+    const rest = seconds % 60;
+    return `${Math.floor(seconds / 60)} min${rest ? ` ${rest} s` : ""}`;
+  }
+  const minutes = Math.floor(seconds / 60);
+  const rest = minutes % 60;
+  return `${Math.floor(minutes / 60)} h${rest ? ` ${rest} min` : ""}`;
+}
+
 /**
  * Waits until the pod runs and `ready` says its service answers, polling every `interval`.
  * Throws when the pod fails, stops or disappears, or `timeoutMs` passes; a `PodUnavailable` when
- * the provider has allocated it no machine once `allocationMs` passes.
+ * the provider has allocated it no machine once `allocationMs` passes. A failure's message names
+ * the phase the pod was last seen in, when the provider says (`PodPhases`), and `log` gets each
+ * change of phase and the image's progress.
  */
 export async function waitUntilReady(
   host: Pick<PodHost, "get">,
@@ -295,15 +460,20 @@ export async function waitUntilReady(
     allocationMs?: number | undefined;
     intervalMs?: number;
     wait?: (ms: number) => Promise<void>;
+    log?: ((message: string) => void) | undefined;
+    now?: (() => Date) | undefined;
   },
 ): Promise<Pod> {
   const wait = options.wait ?? sleep;
+  const now = options.now ?? (() => new Date());
   const interval = options.intervalMs ?? 10_000;
+  const phases = new PodPhases(id);
   for (let waited = 0; ; waited += interval) {
     const pod = await host.get(id);
-    if (!pod) throw new Error(`Pod ${id} no longer exists.`);
+    if (!pod) throw new Error(`Pod ${id} no longer exists${phases.ending("last")}.`);
+    for (const line of phases.see(pod, now())) options.log?.(line);
     if (pod.status === "failed" || pod.status === "stopped" || pod.status === "terminated") {
-      throw new Error(`Pod ${id} is ${pod.status}.`);
+      throw new Error(`Pod ${id} is ${pod.status}${phases.ending("last")}.`);
     }
     if (
       pod.allocated === false &&
@@ -323,7 +493,7 @@ export async function waitUntilReady(
     }
     if (waited >= options.timeoutMs) {
       throw new Error(
-        `Pod ${id} was not ready within ${Math.round(options.timeoutMs / 60_000)} minutes.`,
+        `Pod ${id} was not ready within ${Math.round(options.timeoutMs / 60_000)} minutes${phases.ending("still")}.`,
       );
     }
     await wait(interval);
