@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-11T11:21:00-03:00
+updated_at: 2026-12-11T16:00:00-03:00
 commit: ef8a9e6
 ---
 
@@ -279,6 +279,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 21. **Side by side, on vLLM,** found while answering decision 19: when a pod's services coexist, vLLM still starts with its 92% of the GPU and fills it with K/V cache, so a generator beside it would run out of memory. It never showed, the table being empty. vLLM 0.32 takes the K/V cache's size in bytes (`kv_cache_memory_bytes`, [cache config](../web/vllm/vllm-config-cache-py-at-v0-32-0.md)); Ollama takes only what its model and context need.
    - **Answer (2026-12-11):** the gateway caps vLLM's K/V cache so the generators' peaks stay free when the services coexist (step 26), and the `generate` check proves it on an RTX PRO 6000 (step 27).
 22. **The pod check's cost cap,** from the maintainer on 2026-12-11: US$ 2 a run instead of 1, for the RTX PRO 6000. The OpenRouter check's US$ 1 stays.
+    - **Revised the same day:** the RTX PRO 6000 costs US$ 2.69 an hour on Secure Cloud. A cap of time alone would not bound a run's cost, so both stay: the workflow's `max-usd` sets one dispatch's cap, 2 by default and 5 at most (step 28).
 
 ### Changes that need approval
 
@@ -304,7 +305,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | `soxr` and libsndfile (LGPL), loaded as dynamic libraries through `librosa` and `soundfile` | Dependency, on pods | 18 | Approved 2026-12-08; still needed by `voxcpm` |
 | vLLM's sleep mode by default, with `VLLM_SERVER_DEV_MODE=1` on the pod's loopback | Security setting, on pods | 6 | Approved 2026-12-10 |
 | The `generate` check with Ollama, on Salad, at the server's defaults, and its new workflow inputs | CI, money | 10 | Approved 2026-12-10 |
-| The pod check's cap at US$ 2 a run | CI, money | 22 | Approved 2026-12-11 |
+| The pod check's cap at US$ 2 a run, and `max-usd` up to US$ 5 per dispatch | CI, money | 22 | Approved 2026-12-11 |
 | vLLM's K/V cache capped in bytes on a pod whose services coexist | Pods' behavior | 21 | Approved 2026-12-11 |
 
 ## Steps
@@ -477,6 +478,7 @@ The steps run through to the end without stopping between them, as the maintaine
     - **Done** (this commit): [side by side](../inference/pods.md#side-by-side). `open-key` gives a coexisting pod `CODEMAN_GENERATORS_PEAK_BYTES`, the peaks' sum from `servicesFit`, which its hash and its key in the cache of fits name; a pod that swaps keeps both. vLLM starts with `--kv-cache-memory-bytes` = ⌈the GPU's total from `nvidia-smi` × `gpu-memory-utilization`⌉ − `CODEMAN_VLLM_WEIGHTS_BYTES` − the peaks; vLLM 0.32's cache config says the field, when set, ignores `gpu_memory_utilization`. `open-key` already refuses coexistence when its estimate shows the floor short; the gateway swaps instead (the supervisor's `swaps` set before the primary serves, vLLM restarted on its whole budget with sleep mode) when a figure is unknown, nothing is left, or the capped fit fails, such as below the floor, from vLLM's own measures in `prepareVllm`. Found on the way: Ollama was not safe either, since the gateway's fit takes the largest context the GPU holds; beside generators it starts with `OLLAMA_GPU_OVERHEAD` raised by the peaks, with the same fallback. A pod that falls back keeps the capacity `open-key` gave it. Unconfirmed on a GPU: the flag's spelling, from `EngineArgs`' kebab-case rule (the tuning page names `--kv-cache-memory`), and the gap between `nvidia-smi`'s total and the one vLLM reads.
 27. **The side-by-side check:** when the `generate` check's pod coexists, each job runs while a chat is sent to the primary, and the line gives `swaps=false`, the chat's time during the job, and the GPU's peak against its memory. Dispatched by the maintainer on an RTX PRO 6000 after step 25. Done when unit tests cover it.
     - **Done** (this commit): [the generate check](../development/e2e/suite.md#the-generate-check) reads `generators.swaps` once the third stage is ready. When the services coexist, each job's line has `swaps=false`, `chat_during_job_s` and `chat_during_job_http_status`, for a chat sent once the gateway queued the job, and fails if it or the job does; when they swap, `swaps=true` and the chat after the job, as before. Both give `gpu_memory_mib`, the supervisor's `nvidia-smi` total (`generators.measured.gpu_total_mib`), else the catalog's. Unit tests run both on the fake Runpod, with test-only peaks.
+28. **`max-usd`** (decision 22, revised): the pod check's `--max-usd` and the workflow's `max-usd` set one run's cost cap, 2 USD by default, above 0 and at most 5. **Done** (this commit).
 
 ### The E2E workflow's parameters
 
@@ -484,7 +486,7 @@ The steps run through to the end without stopping between them, as the maintaine
 | --- | --- | --- | --- |
 | The CPU suite, every group | `check=suite`, `selectors` empty: one job per Docker profile, `generators` among them | None: every key is a fake's | Runner minutes |
 | The `generators` group alone | `check=suite`, `selectors=generators` | None | Runner minutes |
-| The pod's `generate` check | `check=pod`, `pod-checks=generate`, `provider` `runpod` or `salad`, `generate-kinds` from `image,video,speech,music,3d`, `generate-engine` `vllm` (default) or `ollama`, `generate-settings` `cheap` (default) or `default`, `vllm-swap` `sleep` (default) or `restart`, ignored on Ollama, `gpu=auto` or on Runpod an ID such as `NVIDIA GeForce RTX 5090` or `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `community` | On Runpod, `CODEMAN_RUNPOD_API_KEY`; on Salad, the secret `CODEMAN_SALAD_API_KEY` and the variables `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT`, as for the other pod checks | Up to US$ 2 per dispatch (decision 22) |
+| The pod's `generate` check | `check=pod`, `pod-checks=generate`, `provider` `runpod` or `salad`, `generate-kinds` from `image,video,speech,music,3d`, `generate-engine` `vllm` (default) or `ollama`, `generate-settings` `cheap` (default) or `default`, `vllm-swap` `sleep` (default) or `restart`, ignored on Ollama, `gpu=auto` or on Runpod an ID such as `NVIDIA GeForce RTX 5090` or `NVIDIA RTX PRO 6000 Blackwell Server Edition`, `community`, `max-usd` | On Runpod, `CODEMAN_RUNPOD_API_KEY`; on Salad, the secret `CODEMAN_SALAD_API_KEY` and the variables `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT`, as for the other pod checks | Up to US$ 2 per dispatch, or its `max-usd`, at most 5 (decision 22) |
 | The OpenRouter check | `check=openrouter`, `openrouter-kinds` from `image,video,speech` | `CODEMAN_OPENROUTER_API_KEY`, new: a regular OpenRouter API key, not the management key, whose remaining limit is at most US$ 1 | Up to US$ 1 per dispatch |
 
 - The `generators` group runs on linux/amd64 only. It needs about 9 GiB of Docker memory and 20 GB of disk, and downloads about 3.5 GB in its seed: estimates, not measurements.
@@ -516,7 +518,7 @@ The steps run through to the end without stopping between them, as the maintaine
      -f generate-settings=default -f gpu="NVIDIA GeForce RTX 5090" -f generate-kinds=image,speech,music,3d
    ```
 
-4. Step 24's peaks at the server's defaults, for step 25: on the RTX 5090, (3)'s two dispatches, run once; then the same on an RTX PRO 6000 Server Edition (96 GB), the video alone first. The check refuses a GPU whose price would take the hour past US$ 2 (`over_cap`).
+4. Step 24's peaks at the server's defaults, for step 25: on the RTX 5090, (3)'s two dispatches, run once; then the same on an RTX PRO 6000 Server Edition (96 GB), the video alone first, with `-f max-usd=3` on Secure Cloud, where it costs US$ 2.69 an hour. The check refuses a GPU whose price would take the hour past the cap (`over_cap`).
 
    ```sh
    gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
@@ -524,9 +526,9 @@ The steps run through to the end without stopping between them, as the maintaine
    gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
      -f generate-settings=default -f gpu="NVIDIA GeForce RTX 5090" -f generate-kinds=image,speech,music,3d
    gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
-     -f generate-settings=default -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f generate-kinds=video
+     -f generate-settings=default -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 -f generate-kinds=video
    gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
-     -f generate-settings=default -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" \
+     -f generate-settings=default -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 \
      -f generate-kinds=image,speech,music,3d
    ```
 
@@ -534,9 +536,9 @@ The steps run through to the end without stopping between them, as the maintaine
 
    ```sh
    gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
-     -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f generate-kinds=image,video,speech,music,3d
+     -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 -f generate-kinds=image,video,speech,music,3d
    gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
-     -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f generate-engine=ollama \
+     -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 -f generate-engine=ollama \
      -f generate-kinds=image,video,speech,music,3d
    ```
 

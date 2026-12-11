@@ -69,6 +69,10 @@ on:
         type: choice
         options: [sleep, restart]
         default: sleep
+      max-usd:
+        description: The pod check's cost cap for this run, in USD, at most 5; a GPU whose price over the run's 60 minutes would pass it is skipped.
+        type: string
+        default: '2'
       openrouter-kinds:
         description: The OpenRouter check's kinds, separated by commas, from image, video and speech.
         type: string
@@ -205,6 +209,7 @@ jobs:
           CODEMAN_POD_CHECK_VLLM_SWAP: ${{ inputs.vllm-swap }}
           CODEMAN_POD_CHECK_GENERATE_ENGINE: ${{ inputs.generate-engine }}
           CODEMAN_POD_CHECK_GENERATE_SETTINGS: ${{ inputs.generate-settings }}
+          CODEMAN_POD_CHECK_MAX_USD: ${{ inputs.max-usd }}
         run: node e2e/live/pod.ts
       # Terminates every pod the check tagged on the provider, whatever happened above.
       - name: Terminate the check's pods

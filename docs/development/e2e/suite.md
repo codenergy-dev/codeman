@@ -159,7 +159,7 @@ The suite runs no engine on a GPU. The pod check does: [`e2e/live/pod.ts`](../..
 
 1. Checks its inputs, each against a strict pattern, and never repeats a wrong one.
 2. Checks the gateway the pods will download: `dist/gateway.js` on raw.githubusercontent.com at the run's commit must have the checkout's SHA-256. The commit is `GITHUB_SHA` in GitHub Actions, the one `actions/checkout` checks out and so the one `open-key` gives pods; else `git rev-parse HEAD`. It must be pushed.
-3. For each check that creates a pod, [chooses its GPU](#how-it-chooses-the-gpu): the cheapest with room, under the run's cost cap of 2 USD.
+3. For each check that creates a pod, [chooses its GPU](#how-it-chooses-the-gpu): the cheapest with room, under the run's cost cap, 2 USD unless `max-usd` raises it.
 4. Runs each check with Codeman's own path: `PodInference`, the real `Runpod` or `Salad`, the real release policy with OSV.dev, and a pod registry in memory. Its pods carry `CODEMAN_ORGANIZATION=codeman-pod-check`, and a pool of their own run.
 5. Terminates every pod it created, and any other of its pool, then checks with the provider that each is gone: on success, on a failure, at its max minutes, and on SIGINT or SIGTERM.
 
@@ -191,7 +191,7 @@ It measures what decisions 6 and 19 of the [plan for generators](../../plans/202
 The 3D model's source is the image made before, or the check's own PNG of a red disc, with either settings.
 
 > [!NOTE]
-> At `default`, a video may need more than 24 GB, and much longer than at `cheap`. The tool waits up to 60 minutes for it, but the run stops at its own 60 minutes and 2 USD, which still hold. Dispatch a video at `default` alone (`generate-kinds=video`), on a 32 GB GPU.
+> At `default`, a video may need more than 24 GB, and much longer than at `cheap`. The tool waits up to 60 minutes for it, but the run stops at its own 60 minutes and cost cap, which still hold. Dispatch a video at `default` alone (`generate-kinds=video`), on a 32 GB GPU.
 
 **A host whose CUDA is too old** for vLLM's image or the generators' torch ([CUDA](../../inference/pods.md#creating)) ends `generate.start` or `generate.install` with `result=infrastructure`, `error=HostCudaTooOld`, and the host's version and the one needed (`host_cuda`, `needed_cuda`): the host's fault, as Salad's [lost node](#on-salad). `done` then says `infrastructure` if no other check failed.
 
@@ -226,7 +226,7 @@ The pod is created on the chosen cloud through Codeman's own `hosts` setting, `[
 > [!NOTE]
 > The 32 and 96 GB IDs come from Runpod's [GPU types](../../web/runpod/gpu-types.md), as refreshed on 2026-12-11. An ID the catalog does not know is skipped, as any other.
 
-**The cost cap holds for the whole run:** what its pods cost so far, at their prices, plus the prices of the pods still running and the next one for the run's remaining time, must stay within 2 USD, so that an RTX PRO 6000 fits an hour (decision 22 of the plan for generators). A pod whose creation's answer was lost counts as running.
+**The cost cap holds for the whole run:** what its pods cost so far, at their prices, plus the prices of the pods still running and the next one for the run's remaining time, must stay within the cap: 2 USD, or what `--max-usd` asks for the dispatch, up to 5 USD, such as 3 for an RTX PRO 6000 on Secure Cloud (decision 22 of the plan for generators). A pod whose creation's answer was lost counts as running.
 
 > [!WARNING]
 > On Community Cloud, the pod runs on a third party's machine ([self-hosted inference's risks](../../security/risks.md#self-hosted-inference)). It gets what every Codeman pod gets: the bootstrap's URLs and SHA-256, the model and settings, the admin token's hash, and Runpod's own pod-scoped key, with which the gateway terminates its pod. Never the account key. The run's token and the admin token for that pod reach it in requests, and open only that pod's gateway.
@@ -280,6 +280,7 @@ With `--provider=salad`, the check runs the same checks, `generate` included, on
 | `--ollama-model=<name>` | `CODEMAN_POD_CHECK_OLLAMA_MODEL` | `qwen2.5:0.5b` |
 | `--vllm-model=<id>` | `CODEMAN_POD_CHECK_VLLM_MODEL` | `Qwen/Qwen2.5-0.5B-Instruct` |
 | `--max-minutes=<n>` | `CODEMAN_POD_CHECK_MAX_MINUTES` | `60`, from 15 to 60: the run stops there, and terminates its pods |
+| `--max-usd=<n>` | `CODEMAN_POD_CHECK_MAX_USD` | `2`, above 0 and at most 5, with two decimals at most: the run's [cost cap](#how-it-chooses-the-gpu); the workflow's `max-usd` |
 | `--generate-kinds=<list>` | `CODEMAN_POD_CHECK_GENERATE_KINDS` | `image`. Any of `image`, `video`, `speech`, `music` and `3d`, each once, for the `generate` check |
 | `--generate-engine=<engine>` | `CODEMAN_POD_CHECK_GENERATE_ENGINE` | `vllm`. Or `ollama`, for the `generate` check |
 | `--generate-settings=<settings>` | `CODEMAN_POD_CHECK_GENERATE_SETTINGS` | `cheap`. Or `default`, the generator server's, for the `generate` check |
@@ -323,9 +324,9 @@ What the maintainer's dispatches took, as the [plan](../../plans/2026-11-04-run-
 | `vllm` on Salad | `provider=salad pod-checks=vllm` | 13 min to serve | At most $0.021, the same class |
 | `probe` on Salad | `provider=salad pod-checks=probe` | 30 s to 3.5 min | Nothing: no instance starts |
 | `generate` on Runpod | `pod-checks=generate generate-kinds=image,video,speech,music,3d`, once per `vllm-swap` | 13 min (`sleep`) and 20 min (`restart`), on an L4 | $0.145 and $0.234 |
-| `generate` with Ollama, on Salad, or at `default` | `generate-engine=ollama`, `provider=salad`, `generate-settings=default` | Not dispatched yet | At most 2 USD, as every run |
+| `generate` with Ollama, on Salad, or at `default` | `generate-engine=ollama`, `provider=salad`, `generate-settings=default` | Not dispatched yet | At most 2 USD, or the dispatch's `max-usd` |
 
-The Salad figures are upper bounds, measured before the check counted only the time Salad bills, which leaves out the minutes of allocation and download. A run never exceeds 2 USD: the check refuses a pod that its max minutes would take past it.
+The Salad figures are upper bounds, measured before the check counted only the time Salad bills, which leaves out the minutes of allocation and download. A run never exceeds its cost cap: the check refuses a pod that its max minutes would take past it.
 
 ### What it prints
 
@@ -338,7 +339,7 @@ Only allowlisted values: times, memory, prices, statuses, the GPU type, engine, 
 In GitHub Actions (`GITHUB_ACTIONS=true`), each secret and identifier is masked with `::add-mask::` as soon as the run has it: the key first, with Salad's organization and project, which name the account (a value under 6 characters is never masked, since that would hide common words; no line prints them), each gateway's admin token before its pod is created, the run's token once Codeman gives it. A line that would show one is withheld whole.
 
 ```text
-[pod-check] inputs result=pass provider=runpod gpu=auto community=true checks=ollama,vllm max_minutes=60
+[pod-check] inputs result=pass provider=runpod gpu=auto community=true checks=ollama,vllm max_minutes=60 max_usd=2
 [pod-check] gateway result=pass commit=0123456789abcdef0123456789abcdef01234567
 [pod-check] ollama.gpu result=pass gpu="NVIDIA RTX A4000" cloud=community price_per_hour_usd=0.17 memory_gb=16 availability=HIGH data_centers=6 data_centers_with_room=2 candidates=16 eligible=5 no_room=1 missing=10 over_cap=0
 [pod-check] ollama.start result=unavailable error=PodUnavailable http_status=400 message="Runpod created no pod with NVIDIA RTX A4000: Community Cloud: Runpod POST /pods failed with 400: Bad Request There are no longer any instances available with the requested specifications.." engine=ollama attempt=1 gpu="NVIDIA RTX A4000" cloud=community price_per_hour_usd=0.17 memory_gb=16 availability=HIGH data_centers=6 data_centers_with_room=2 pods=0

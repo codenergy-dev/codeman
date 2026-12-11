@@ -492,7 +492,7 @@ describe("the pod check", () => {
     assert.equal(runpod.pods.size, 0);
     assert.match(
       line(lines, "ollama.gpu"),
-      /result=fail candidates=16 eligible=0 no_room=0 missing=0 over_cap=16 reason="No GPU type with room fits the run's cost cap of 2 USD: lower the max minutes."/,
+      /result=fail candidates=16 eligible=0 no_room=0 missing=0 over_cap=16 reason="No GPU type with room fits the run's cost cap of 2 USD: lower the max minutes, or raise the max USD."/,
     );
   });
 
@@ -929,6 +929,22 @@ describe("the generate check", () => {
     assert.match(line(lines, "generate.gpu"), / memory_gb=96 .*candidates=1 eligible=1 /);
     // `auto` never takes it.
     assert.ok(!CANDIDATES.generate.includes(gpu));
+  });
+
+  test("a GPU over the default cap of 2 USD runs when --max-usd raises it", async () => {
+    const gpu = "NVIDIA RTX PRO 6000 Blackwell Server Edition";
+    const argv = ["--checks=generate", `--gpu=${gpu}`, "--community=false"];
+    const refused = await run(argv, { hourly: 2.69 }, { generatorFiles: files });
+    assert.equal(refused.code, 1);
+    assert.match(
+      line(refused.lines, "generate.gpu"),
+      /result=fail .*over_cap=1 reason="No GPU type with room fits the run's cost cap of 2 USD: lower the max minutes, or raise the max USD."/,
+    );
+    assert.equal(refused.runpod.pods.size, 0, "no pod is created over the cap");
+    const raised = await run([...argv, "--max-usd=3"], { hourly: 2.69 }, { generatorFiles: files });
+    assert.equal(raised.code, 0, raised.lines.join("\n"));
+    assert.match(line(raised.lines, "inputs"), / max_minutes=60 max_usd=3 /);
+    assert.match(line(raised.lines, "generate.gpu"), /result=pass .*price_per_hour_usd=2.69 /);
   });
 
   test("a host whose CUDA is too old ends the check as infrastructure, naming both versions", async () => {
@@ -1507,6 +1523,7 @@ describe("parseInputs", () => {
         ollamaModel: "qwen2.5:0.5b",
         vllmModel: "Qwen/Qwen2.5-0.5B-Instruct",
         maxMinutes: 60,
+        maxUsd: 2,
         generateKinds: ["image"],
         generateEngine: "vllm",
         generateSettings: "cheap",
@@ -1558,6 +1575,12 @@ describe("parseInputs", () => {
       ["--vllm-model=../etc/passwd"],
       ["--max-minutes=90"],
       ["--max-minutes=1e2"],
+      ["--max-usd=0"],
+      ["--max-usd=5.01"],
+      ["--max-usd=10"],
+      ["--max-usd=2,5"],
+      ["--max-usd=1e0"],
+      ["--max-usd=-1"],
       ["--unknown=1"],
       ["--gpu=NVIDIA L4", "--gpu=NVIDIA L4"],
       ["--generate-kinds=image,image"],

@@ -175,11 +175,14 @@ export const MAX_ATTEMPTS = 3;
 const RUNPOD_API = "https://api.runpod.io/v2";
 
 /**
- * The most one run may cost, in USD: what its pods cost so far, and the GPUs' prices of the pods
- * running and the next one for the run's remaining time. US$ 2 since 2026-12-11, so that an
- * RTX PRO 6000 fits an hour (decision 22 of the plan for generators).
+ * The most one run may cost, in USD, by default: what its pods cost so far, and the GPUs' prices
+ * of the pods running and the next one for the run's remaining time. `--max-usd` raises it for one
+ * dispatch, up to `MAX_RUN_USD_CEILING`, such as for an RTX PRO 6000 on Secure Cloud (decision 22
+ * of the plan for generators).
  */
 export const MAX_RUN_USD = 2;
+/** The most `--max-usd` may ask, so that a slip of the keyboard cannot cost much. */
+export const MAX_RUN_USD_CEILING = 5;
 /** The run's time bound, in minutes: when reached, it stops and terminates its pods. */
 export const DEFAULT_MINUTES = 60;
 const MIN_MINUTES = 15;
@@ -246,6 +249,7 @@ const OPTIONS = {
   "ollama-model": "CODEMAN_POD_CHECK_OLLAMA_MODEL",
   "vllm-model": "CODEMAN_POD_CHECK_VLLM_MODEL",
   "max-minutes": "CODEMAN_POD_CHECK_MAX_MINUTES",
+  "max-usd": "CODEMAN_POD_CHECK_MAX_USD",
   community: "CODEMAN_POD_CHECK_COMMUNITY",
   "generate-kinds": "CODEMAN_POD_CHECK_GENERATE_KINDS",
   "vllm-swap": "CODEMAN_POD_CHECK_VLLM_SWAP",
@@ -264,6 +268,8 @@ export interface Inputs {
   ollamaModel: string;
   vllmModel: string;
   maxMinutes: number;
+  /** The run's cost cap, in USD: `MAX_RUN_USD` unless `--max-usd` asks for more. */
+  maxUsd: number;
   /**
    * The `generate` check's kinds, in the order it makes them, its pod's engine, its settings, and
    * vLLM's swap, which Ollama ignores.
@@ -381,6 +387,13 @@ export function parseInputs(
       problem: `The max minutes must be a whole number from ${MIN_MINUTES} to ${DEFAULT_MINUTES}.`,
     };
   }
+  const usd = value("max-usd") ?? String(MAX_RUN_USD);
+  const maxUsd = Number(usd);
+  if (!/^\d(\.\d{1,2})?$/.test(usd) || maxUsd <= 0 || maxUsd > MAX_RUN_USD_CEILING) {
+    return {
+      problem: `The max USD must be a number above 0 and at most ${MAX_RUN_USD_CEILING}, with at most two decimals.`,
+    };
+  }
   return {
     inputs: {
       provider: provider as ProviderName,
@@ -390,6 +403,7 @@ export function parseInputs(
       ollamaModel,
       vllmModel,
       maxMinutes,
+      maxUsd,
       generateKinds: kinds as GenerateKind[],
       generateEngine: generateEngine as GenerateEngine,
       generateSettings: generateSettings as GenerateSettings,
@@ -536,6 +550,7 @@ export async function podCheck(options: CheckOptions): Promise<number> {
     community: inputs.community,
     checks: inputs.checks.join(","),
     max_minutes: inputs.maxMinutes,
+    max_usd: inputs.maxUsd,
     ...(inputs.checks.includes("generate")
       ? {
           kinds: inputs.generateKinds.join(","),
@@ -738,7 +753,7 @@ function runRequest(context: Context) {
   return {
     task: "1",
     runId: context.runId,
-    limit: MAX_RUN_USD,
+    limit: context.inputs.maxUsd,
     reservationMs: context.inputs.maxMinutes * 60_000,
   };
 }
@@ -1667,7 +1682,7 @@ async function startPod(
   if (attempt === 0 && ranked.length > 0) {
     say(`${check}.start`, {
       result: "fail",
-      reason: `No GPU type with room fits the run's cost cap of ${MAX_RUN_USD} USD any more.`,
+      reason: `No GPU type with room fits the run's cost cap of ${context.inputs.maxUsd} USD any more.`,
     });
   }
   return { kind: "none" };
@@ -1724,21 +1739,21 @@ async function rankedCandidates(
     reason: first
       ? undefined
       : overCap > 0
-        ? `No GPU type with room fits the run's cost cap of ${MAX_RUN_USD} USD: lower the max minutes.`
+        ? `No GPU type with room fits the run's cost cap of ${context.inputs.maxUsd} USD: lower the max minutes, or raise the max USD.`
         : "No GPU type of the list has room now.",
   });
   return eligible;
 }
 
 /**
- * Whether a pod at `hourly` keeps the run within `MAX_RUN_USD`: what its pods cost so far, and
+ * Whether a pod at `hourly` keeps the run within its cost cap (`Inputs.maxUsd`): what its pods cost so far, and
  * the pods still running and this one for the run's remaining time, its worst case.
  */
 function withinCap(context: Context, hourly: number): boolean {
   const now = context.now().getTime();
   const hours = Math.max(0, context.deadlineAt - now) / 3_600_000;
   const worst = context.pods.spentUsd(now) + (context.pods.runningHourly() + hourly) * hours;
-  return worst <= MAX_RUN_USD + 1e-9;
+  return worst <= context.inputs.maxUsd + 1e-9;
 }
 
 /** What the gateway says of itself, from `/admin/status` (src/gateway/gateway.ts). */
