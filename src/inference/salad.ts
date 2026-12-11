@@ -378,14 +378,17 @@ export function containerGroupRequest(
 
 /**
  * A container's memory, in Salad's MB (MiB): `MEMORY_MB`, or the pod's host memory when it needs
- * more (step 29 of the plan for generators), within the GPU class's bounds. Throws when the class
+ * more (step 29 of the plan for generators), rounded up to whole GB, within the GPU class's
+ * bounds. Salad refused 36,240 MB with "Invalid RAM option" on 2026-12-11, having taken 32,768
+ * every time; its portal offers memory in GB, and its troubleshooting asks the disk in whole GB
+ * (docs/web/salad/troubleshooting-salad-container-engine-workloads.md). Throws when the class
  * cannot give the pod's need, before any group is created.
  */
 export function containerMemoryMb(
   spec: Pick<PodSpec, "hostMemoryGb">,
   gpu: Pick<SaladGpuClass, "name" | "min_ram" | "max_ram">,
 ): number {
-  const needMb = spec.hostMemoryGb ? Math.ceil((spec.hostMemoryGb * 1e9) / 2 ** 20) : 0;
+  const needMb = spec.hostMemoryGb ? Math.ceil((spec.hostMemoryGb * 1e9) / 2 ** 30) * 1024 : 0;
   const most = typeof gpu.max_ram === "number" && gpu.max_ram > 0 ? gpu.max_ram : MAX_MEMORY_MB;
   if (needMb > most) {
     throw new Error(

@@ -417,7 +417,7 @@ For example, Wan2.2 (34.2 GB of files) asks for 37 GB; beside a sleeping vLLM wh
 | Provider | What `open-key` does |
 | --- | --- |
 | Runpod | The pod's creation sends `gpu.minRamPerGpu`, a placement filter: a host with at least that memory per GPU ([create a pod](../web/runpod/create-a-pod.md#the-hosts-memory)). Before it, `open-key` reads the GPU type's availability with `minRamPerGpu` and the CUDA floor, on each kind of host the pod may run on ([get a GPU type](../web/runpod/get-a-gpu-type.md)). Without room, the profile is unavailable ([no room](#no-room)), with a message that names the memory asked |
-| Salad | The container asks for the need, when more than its default 32 GB, within the GPU class's `min_ram` and `max_ram`, or Salad's 60 GB without them ([create container group](../web/salad/create-container-group.md), [GPU classes](../web/salad/list-the-gpu-classes.md)). A class that cannot give it creates no pod, with a message that names both |
+| Salad | The container asks for the need in whole GB of 1,024 MB, rounded up, when more than its default 32 GB, within the GPU class's `min_ram` and `max_ram`, or Salad's 60 GB without them ([create container group](../web/salad/create-container-group.md), [GPU classes](../web/salad/list-the-gpu-classes.md)). A class that cannot give it creates no pod, with a message that names both. Salad refused a figure of 36,240 MB with "Invalid RAM option" |
 
 **When the host runs out anyway,** the kernel's OOM killer ends the server with `SIGKILL`. The gateway reads the cgroup's OOM kills (v2's `memory.events`, else v1's `memory.oom_control`, each its `oom_kill`) before each server starts and once it is killed:
 

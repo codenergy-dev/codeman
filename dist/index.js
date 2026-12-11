@@ -21559,7 +21559,7 @@ function containerGroupRequest(spec, gpu, name2) {
   };
 }
 function containerMemoryMb(spec, gpu) {
-  const needMb = spec.hostMemoryGb ? Math.ceil(spec.hostMemoryGb * 1e9 / 2 ** 20) : 0;
+  const needMb = spec.hostMemoryGb ? Math.ceil(spec.hostMemoryGb * 1e9 / 2 ** 30) * 1024 : 0;
   const most = typeof gpu.max_ram === "number" && gpu.max_ram > 0 ? gpu.max_ram : MAX_MEMORY_MB;
   if (needMb > most) {
     throw new Error(

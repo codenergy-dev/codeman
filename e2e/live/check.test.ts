@@ -1475,8 +1475,8 @@ describe("the pod check on Salad", () => {
     assert.equal([...salad.pods.values()][0]?.gpu, "RTX 5090 (32 GB)");
     assert.match(line(lines, "generate.gpu"), /eligible=1 no_room=2 .*host_memory_gb=38$/);
     const body = salad.saladBodies[0] as { container: { resources: { memory: number } } };
-    // 38 GB, in Salad's MB.
-    assert.equal(body.container.resources.memory, 36_240);
+    // 38 GB, in Salad's MB rounded up to whole GB.
+    assert.equal(body.container.resources.memory, 36_864);
     assertNothingLeaksOnSalad(lines, salad);
   });
 
