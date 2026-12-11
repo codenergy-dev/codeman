@@ -1192,6 +1192,12 @@ async function generateCheck(context: Context): Promise<Outcome> {
       // instead when its engine cannot start beside the generators (step 26).
       const status = await adminStatus(context, handle).catch(() => undefined);
       const swaps = status?.generators?.swaps !== false;
+      // The engine's first prompt on the pod, before any job: the loads before it run none, so
+      // a cost paid once, such as CUDA compiling an engine's kernels, shows here and not in the
+      // first job's chat (decision 25 of the plan for generators).
+      const warm = await chatFields(context, opened, model);
+      say("generate.warm", { ...warm, engine });
+      results.push(warm.result === "pass");
       let image: Buffer | undefined;
       for (const { kind, generator } of generators) {
         const made = await generateOne(context, opened, handle, kind, generator.model, image, {

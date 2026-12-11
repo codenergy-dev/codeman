@@ -644,6 +644,10 @@ describe("the generate check", () => {
     // The generators' torch and vLLM's image need CUDA 13.0: every catalog read asks it.
     assert.ok(checkReads(runpod).every((cuda) => cuda === "13.0"));
     assert.match(line(lines, "generate.install"), /result=pass install_s=/);
+    assert.match(
+      line(lines, "generate.warm"),
+      /^.*result=pass http_status=200 .* chat_s=[\d.]+ engine=vllm$/,
+    );
     for (const [kind, format] of [
       ["image", "webp"],
       ["video", "mp4"],
@@ -936,8 +940,10 @@ describe("the generate check", () => {
       );
       assert.ok(!made.includes("unload_s") && !made.includes("chat_http_status"), made);
     }
-    // Each chat went once the job was queued, before its output: none after it.
+    // The engine's first prompt, before any job; then each chat went once the job was queued,
+    // before its output: none after it.
     assert.deepEqual(order, [
+      "POST /v1/chat/completions",
       "POST /generators/jobs",
       "POST /v1/chat/completions",
       "GET /generators/jobs/<id>",
