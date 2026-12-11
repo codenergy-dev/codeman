@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
+import { cudaRefusal } from "./host.ts";
 import {
   engineRefusal,
   expiry,
   FAILURE_GRACE_MS,
   FitFailure,
   fitOptions,
+  type GeneratorsOnlyGateway,
   NO_PRIMARY,
   type OllamaServer,
   ollamaPrimary,
@@ -435,6 +437,9 @@ test("a swap unloads Ollama's model with keep_alive 0, and loads it again kept",
   await primary.unload();
   assert.deepEqual(calls, [{ model: "qwen3:8b", keep_alive: 0 }]);
   assert.equal(polls, 2);
+  // Asked again in the same swap, for a larger generator, it asks Ollama nothing.
+  await primary.unload({ model: "org/video", bytes: 1 });
+  assert.equal(calls.length, 1);
   await primary.load();
   assert.deepEqual(calls.at(-1), { model: "qwen3:8b", keep_alive: -1 });
   // Loaded again partly off the GPU: it serves, slower, and the log says so.
@@ -506,4 +511,17 @@ test("a pod of generators only reports their failure, then terminates", async ()
   assert.deepEqual(reasons, [
     "its generators could not be served: a wheel's digest does not match the lock",
   ]);
+  // A host too old for the generators marks the failure (decision 20 of the plan for generators).
+  const old: { ready: boolean; lastActivity: number; failure?: string; failureCode?: string } = {
+    ready: false,
+    lastActivity: 0,
+  };
+  await serveGeneratorsOnly(
+    Promise.reject(cudaRefusal("12.8", "13.0", "the generators' torch")),
+    old as GeneratorsOnlyGateway,
+    undefined,
+    { log: () => undefined, wait: async () => {}, terminate: async () => {} },
+  );
+  assert.equal(old.failureCode, "host-cuda");
+  assert.match(old.failure ?? "", /CUDA 12\.8, older than the 13\.0/);
 });

@@ -5,6 +5,7 @@ import { mkdir, readFile, rename, rm, statfs, writeFile } from "node:fs/promises
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import {
   GENERATORS_MANIFEST,
+  GENERATORS_MIN_CUDA,
   GENERATORS_SWAP_VARIABLE,
   GENERATORS_VARIABLE,
   type GeneratorLock,
@@ -17,6 +18,7 @@ import {
 } from "../inference/generator-manifest.ts";
 import type { GeneratorKind } from "../kinds.ts";
 import type { FamilyCommand } from "./family.ts";
+import { cudaRefusal } from "./host.ts";
 import { generatorServerFiles } from "./server-code.ts";
 
 // The pod's third stage (step 7 of the plan to generate images, video, audio and 3D on pods):
@@ -78,9 +80,12 @@ export function servicesSwap(env: Readonly<Record<string, string | undefined>>):
   return env[SWAP_VARIABLE] !== "0";
 }
 
-/** Whether a swap puts vLLM to sleep (level 1) rather than stop it, from `VLLM_SWAP_VARIABLE`. */
+/**
+ * Whether vLLM starts with sleep mode, so that a swap may put it to sleep (level 1) rather than
+ * stop it: unless `VLLM_SWAP_VARIABLE` is `restart` (step 19 of the plan for generators).
+ */
 export function vllmSleeps(env: Readonly<Record<string, string | undefined>>): boolean {
-  return env[VLLM_SWAP_VARIABLE] === "sleep";
+  return env[VLLM_SWAP_VARIABLE] !== "restart";
 }
 
 /** The memory in use on the pod's first GPU, in MiB, from `nvidia-smi --query-gpu=memory.used`. */
@@ -110,6 +115,11 @@ export interface ServedGenerator {
   model: string;
   kind: GeneratorKind;
   family: string;
+  /**
+   * The bytes of its files and of its family's helpers on the pod, from the manifest's sizes:
+   * what it may hold in the host's memory as it loads (step 19 of the plan for generators).
+   */
+  bytes?: number | undefined;
 }
 
 /** What the third stage installed, for the supervisor to start each family's server with. */
@@ -132,10 +142,18 @@ export function servedGenerators(
   models: readonly string[],
 ): ServedGenerator[] {
   const served: ServedGenerator[] = [];
+  const size = (model: string) =>
+    (manifest.models[model]?.files ?? []).reduce((total, one) => total + (one.size ?? 0), 0);
   for (const model of models) {
     const entry = manifest.models[model];
     if (!entry) throw new Error(`${model} is not in Codeman's generators manifest.`);
-    if (entry.kind !== undefined) served.push({ model, kind: entry.kind, family: entry.family });
+    if (entry.kind === undefined) continue;
+    const helpers = models.filter(
+      (one) =>
+        manifest.models[one]?.kind === undefined && manifest.models[one]?.family === entry.family,
+    );
+    const bytes = [model, ...helpers].reduce((total, one) => total + size(one), 0);
+    served.push({ model, kind: entry.kind, family: entry.family, bytes });
   }
   if (served.length === 0) throw new Error(`${GENERATORS_VARIABLE} names no generator.`);
   return served;
@@ -513,7 +531,8 @@ function spawnRun(log: (message: string) => void): Run {
 /**
  * The variant of the pod's torch: `cu132` when the GPU's driver supports CUDA 13.0 or newer,
  * which PyTorch's CUDA 13.2 builds need; `cpu` when the pod has no `nvidia-smi`. A GPU whose
- * driver is older throws: its generators would run on the CPU, unseen.
+ * driver is older throws a `HostCudaTooOld`, which names both versions and blames the host
+ * (decision 20 of the plan for generators): its generators would run on the CPU, unseen.
  */
 export async function generatorVariant(read: () => Promise<string>): Promise<GeneratorVariant> {
   let output: string;
@@ -522,13 +541,10 @@ export async function generatorVariant(read: () => Promise<string>): Promise<Gen
   } catch {
     return "cpu";
   }
-  const version = /CUDA Version:\s*(\d+)\.(\d+)/.exec(output);
+  const version = /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
   if (!version) return "cu132";
-  if (Number(version[1]) < 13) {
-    throw new Error(
-      `The GPU's driver supports CUDA ${version[1]}.${version[2]}, older than the 13.0 that the generators' torch needs.`,
-    );
-  }
+  const refusal = cudaRefusal(version, GENERATORS_MIN_CUDA, "the generators' torch");
+  if (refusal) throw refusal;
   return "cu132";
 }
 

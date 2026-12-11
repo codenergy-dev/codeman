@@ -15,6 +15,7 @@ import {
   placementOf,
   searchContext,
 } from "./fit.ts";
+import { HostCudaTooOld } from "./host.ts";
 import type { RootsEnvironment } from "./roots.ts";
 import type { Primary } from "./supervisor.ts";
 
@@ -489,16 +490,24 @@ export function ollamaPrimary(
     if (!response.ok) throw new Error(`Ollama /api/ps answered ${response.status}.`);
     return placementOf(await response.json(), model, undefined);
   };
+  // Whether the model is out: a second unload in a swap, for a larger generator, does nothing,
+  // since asking Ollama again would load the model first.
+  let out = false;
   return {
     unload: async () => {
+      if (out) return;
       await generate(0);
       for (let attempt = 0; attempt < 120; attempt++) {
-        if (!(await loaded())) return;
+        if (!(await loaded())) {
+          out = true;
+          return;
+        }
         await wait(500);
       }
       throw new Error(`Ollama still holds ${model} a minute after it was asked to unload it.`);
     },
     load: async () => {
+      out = false;
       await generate(-1);
       const placement = await loaded();
       if (!onGpu(placement)) {
@@ -539,6 +548,7 @@ export interface GeneratorsOnlyGateway {
   ready: boolean;
   lastActivity: number;
   failure: string | undefined;
+  failureCode?: string | undefined;
 }
 
 /**
@@ -567,6 +577,7 @@ export async function serveGeneratorsOnly(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     gateway.failure = message;
+    if (error instanceof HostCudaTooOld) gateway.failureCode = error.code;
     options.log(`Not serving its generators: ${message}`);
     await wait(FAILURE_GRACE_MS);
     await options.terminate(`its generators could not be served: ${message}`);

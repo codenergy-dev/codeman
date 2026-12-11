@@ -7,7 +7,9 @@
 import { VLLM_MIN_CUDA, vllmArguments } from "../inference/vllm.ts";
 import { CONTEXT_STEP, floorContext } from "./fit.ts";
 import { forward } from "./gateway.ts";
+import { cudaRefusal, type MemoryRoom } from "./host.ts";
 import type { RootsEnvironment } from "./roots.ts";
+import type { GeneratorNeed, Primary, SwapOutcome } from "./supervisor.ts";
 
 /** The model's start failed for a reason its settings can fix; `message` says how. */
 export class VllmFitFailure extends Error {}
@@ -185,8 +187,9 @@ export function driverCudaVersion(output: string): string | undefined {
 
 /**
  * Fails vLLM's start when the host's driver supports a CUDA older than vLLM's image needs: some
- * providers cannot choose a host by its CUDA version (decision 3 of the plan for Salad pods). A
- * version that cannot be read does not stop the start.
+ * providers cannot choose a host by its CUDA version (decision 3 of the plan for Salad pods). The
+ * error is a `HostCudaTooOld`, which names both versions and blames the host (decision 20 of the
+ * plan for generators). A version that cannot be read does not stop the start.
  */
 export async function checkDriverCuda(
   read: () => Promise<string>,
@@ -204,13 +207,8 @@ export async function checkDriverCuda(
     log("The driver reported no CUDA version; starting vLLM anyway.");
     return;
   }
-  const [major = 0, minor = 0] = version.split(".").map(Number);
-  const [minMajor = 0, minMinor = 0] = VLLM_MIN_CUDA.split(".").map(Number);
-  if (major < minMajor || (major === minMajor && minor < minMinor)) {
-    throw new Error(
-      `The host's driver supports CUDA ${version}, older than the ${VLLM_MIN_CUDA} that vLLM's image needs.`,
-    );
-  }
+  const refusal = cudaRefusal(version, VLLM_MIN_CUDA, "vLLM's image");
+  if (refusal) throw refusal;
   log(`The host's driver supports CUDA ${version}.`);
 }
 
@@ -536,4 +534,134 @@ export async function probe(
     log(`The probe of tool calls failed (try ${attempt} of ${PROBE_TRIES}): ${detail}.`);
   }
   throw new VllmFitFailure(vllmProbeMessage(model, parser, detail));
+}
+
+/** Calls one of vLLM's sleep mode routes on the loopback; throws unless it answers 2xx. */
+export async function vllmControl(server: Pick<VllmServer, "url" | "fetch">, path: string) {
+  const response = await (server.fetch ?? fetch)(`${server.url}${path}`, {
+    method: "POST",
+    signal: AbortSignal.timeout(10 * 60_000),
+  });
+  await response.body?.cancel();
+  if (!response.ok) throw new Error(`vLLM answered ${response.status} to ${path}`);
+}
+
+/**
+ * Room kept in the host's memory beyond vLLM's weights and the generator's files before vLLM
+ * sleeps: for the generator server's Python, torch and its buffers, which the files do not count.
+ */
+export const SLEEP_MARGIN_BYTES = 2 * 2 ** 30;
+
+export interface VllmPrimaryOptions {
+  server: VllmServer;
+  /** The context vLLM was fitted with, which a restart serves again without a new fit. */
+  contextLength: number;
+  /** Whether vLLM started with sleep mode; without it, every swap stops it. */
+  sleepMode: boolean;
+  /** The bytes of its weights (`VLLM_WEIGHTS_VARIABLE`); undefined when unknown. */
+  weightsBytes: number | undefined;
+  /** Stops vLLM's processes, asleep or not. */
+  stop: () => Promise<void>;
+  /** What the pod may still take of the host's memory (`memoryRoom` in host.ts). */
+  room: () => Promise<MemoryRoom | undefined>;
+  log: (message: string) => void;
+}
+
+function gib(bytes: number): string {
+  return (bytes / 2 ** 30).toFixed(1);
+}
+
+/**
+ * vLLM as the supervisor swaps it (step 19 of the plan for generators). With sleep mode, each
+ * unload sleeps at level 1, its weights kept in the host's memory, when that memory holds them
+ * beside the generator's files and `SLEEP_MARGIN_BYTES`; otherwise it stops vLLM, and says why.
+ * A failed sleep stops it too; a failed wake-up, or vLLM's exit while asleep, starts it again
+ * with its fitted context. Each swap's outcome names its way, and the reason of a restart.
+ */
+export function vllmPrimary(options: VllmPrimaryOptions): Primary {
+  const { server, log } = options;
+  let state: "serving" | "asleep" | "stopped" = "serving";
+  /** The generator's bytes a sleep was admitted for, which a larger one checks again. */
+  let admitted = 0;
+
+  /** Why vLLM may not sleep, or keep sleeping, beside `next`; undefined when it may. */
+  const sleepRefusal = async (next: GeneratorNeed | undefined): Promise<string | undefined> => {
+    const weights = options.weightsBytes;
+    if (weights === undefined) return "the size of vLLM's weights is unknown";
+    const room = await options.room().catch(() => undefined);
+    if (!room) return "the host's free memory could not be read";
+    const files = next?.bytes ?? 0;
+    // Asleep, its weights are in the host's memory already, so the room counts them.
+    const need = (state === "asleep" ? 0 : weights) + files + SLEEP_MARGIN_BYTES;
+    const parts = [
+      ...(state === "asleep" ? [] : [`vLLM's weights (${gib(weights)} GiB)`]),
+      `${next ? `${next.model}'s files` : "the generator's files"} (${gib(files)} GiB)`,
+      `a margin of ${gib(SLEEP_MARGIN_BYTES)} GiB`,
+    ];
+    const bounds = [
+      ...(room.available === undefined ? [] : [`MemAvailable ${gib(room.available)} GiB`]),
+      ...(room.cgroup === undefined ? [] : [`the cgroup's room ${gib(room.cgroup)} GiB`]),
+    ];
+    const sum = `${parts.join(", ")} take ${gib(need)} GiB, and the pod may use ${gib(room.bytes)} GiB more (${bounds.join(", ")})`;
+    if (need > room.bytes) return sum;
+    log(`vLLM may sleep: ${sum}.`);
+    return undefined;
+  };
+  const stopFor = async (reason: string): Promise<SwapOutcome> => {
+    log(`Stopping vLLM for the generators instead of putting it to sleep: ${reason}.`);
+    state = "stopped";
+    await options.stop();
+    return { way: "restart", reason };
+  };
+  const restartFor = async (reason: string): Promise<SwapOutcome> => {
+    log(`Starting vLLM again instead of waking it up: ${reason}.`);
+    state = "stopped";
+    await options.stop();
+    await server.start(options.contextLength);
+    await untilVllmServes(server);
+    state = "serving";
+    return { way: "restart", reason };
+  };
+  return {
+    // Called again before a job of a larger generator while vLLM is out: it then checks again.
+    unload: async (next) => {
+      if (state === "stopped") return undefined;
+      if (!options.sleepMode) {
+        state = "stopped";
+        await options.stop();
+        return { way: "restart" };
+      }
+      if (state === "asleep" && (next?.bytes ?? 0) <= admitted) return undefined;
+      const refusal = await sleepRefusal(next);
+      if (refusal) return stopFor(refusal);
+      admitted = next?.bytes ?? 0;
+      if (state === "asleep") return undefined;
+      try {
+        await vllmControl(server, "/sleep?level=1");
+      } catch (error) {
+        return stopFor(`its sleep failed: ${error instanceof Error ? error.message : error}`);
+      }
+      state = "asleep";
+      return { way: "sleep" };
+    },
+    load: async () => {
+      if (state === "serving") return undefined;
+      if (state === "stopped") {
+        await server.start(options.contextLength);
+        await untilVllmServes(server);
+        state = "serving";
+        return undefined;
+      }
+      const exited = server.stopped();
+      if (exited !== undefined) return restartFor(`it exited while asleep: ${exited}`);
+      try {
+        await vllmControl(server, "/wake_up");
+        await untilVllmServes(server);
+      } catch (error) {
+        return restartFor(`its wake-up failed: ${error instanceof Error ? error.message : error}`);
+      }
+      state = "serving";
+      return { way: "sleep" };
+    },
+  };
 }

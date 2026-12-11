@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
+import { HostCudaTooOld, type MemoryRoom } from "./host.ts";
 import { podSettings } from "./pod.ts";
 import type { RootsEnvironment } from "./roots.ts";
 import {
@@ -12,10 +13,12 @@ import {
   nextContext,
   prepareVllm,
   probe,
+  SLEEP_MARGIN_BYTES,
   servedContext,
   VllmFitFailure,
   type VllmServer,
   vllmError,
+  vllmPrimary,
   vllmServeArguments,
   vllmServeEnvironment,
 } from "./vllm.ts";
@@ -171,7 +174,7 @@ test("vLLM serves on the loopback, under the run's model, with tool calls and th
   );
 });
 
-test("vLLM's sleep mode, for the live checks' swaps, enables its endpoints on the loopback", () => {
+test("vLLM's sleep mode, for a group's pod's swaps, enables its endpoints on the loopback", () => {
   assert.deepEqual(vllmServeArguments(MODEL, {}, 4096, true).slice(-1), ["--enable-sleep-mode"]);
   assert.equal(vllmServeArguments(MODEL, {}, 4096).includes("--enable-sleep-mode"), false);
   assert.equal(vllmServeEnvironment({}, ROOTS, true).VLLM_SERVER_DEV_MODE, "1");
@@ -420,9 +423,22 @@ test("vLLM starts only on a driver with the CUDA its image needs, or one that do
   const log = (message: string) => logs.push(message);
   await checkDriverCuda(async () => header("13.1"), log);
   await checkDriverCuda(async () => header("14.0"), log);
+  // The refusal names both versions and blames the host, with its marker (decision 20).
   await assert.rejects(
     checkDriverCuda(async () => header("12.8"), log),
-    /driver supports CUDA 12\.8, older than the 13\.0/,
+    (error: unknown) => {
+      assert.ok(error instanceof HostCudaTooOld);
+      assert.equal(error.code, "host-cuda");
+      assert.match(
+        error.message,
+        /^The host's driver supports CUDA 12\.8, older than the 13\.0 that vLLM's image needs: a fault of this host, not of the settings, so another attempt may land on a host with a newer driver\.$/,
+      );
+      return true;
+    },
+  );
+  await assert.rejects(
+    checkDriverCuda(async () => header("12.10"), log),
+    HostCudaTooOld,
   );
   await checkDriverCuda(async () => "No devices were found", log);
   await checkDriverCuda(async () => {
@@ -430,4 +446,171 @@ test("vLLM starts only on a driver with the CUDA its image needs, or one that do
   }, log);
   assert.match(logs.at(-2) ?? "", /no CUDA version; starting vLLM anyway/);
   assert.match(logs.at(-1) ?? "", /Could not read .*ENOENT.*starting vLLM anyway/);
+});
+
+const GIB = 2 ** 30;
+
+/**
+ * A vLLM that the swaps drive: it answers `/sleep`, `/wake_up` and `/health` as `answers` says,
+ * records every call, start and stop, and may exit while asleep.
+ */
+function swappable(options: { room?: MemoryRoom | undefined; weights?: number | undefined } = {}) {
+  const calls: string[] = [];
+  const logs: string[] = [];
+  const answers: Record<string, number> = { "/sleep?level=1": 200, "/wake_up": 200 };
+  let exited: string | undefined;
+  const server: VllmServer = {
+    url: "http://vllm",
+    start: async (context) => {
+      calls.push(`start ${context}`);
+      exited = undefined;
+    },
+    stopped: () => exited,
+    output: () => [],
+    fetch: (async (input: string | URL | Request) => {
+      const path = String(input).slice("http://vllm".length);
+      calls.push(path);
+      return new Response(null, { status: path === "/health" ? 200 : (answers[path] ?? 404) });
+    }) as typeof fetch,
+    wait: async () => {},
+  };
+  const room: MemoryRoom | undefined =
+    "room" in options ? options.room : { bytes: 40 * GIB, available: 40 * GIB };
+  const primary = vllmPrimary({
+    server,
+    contextLength: 32768,
+    sleepMode: true,
+    weightsBytes: "weights" in options ? options.weights : 10 * GIB,
+    stop: async () => {
+      calls.push("stop");
+    },
+    room: async () => room,
+    log: (message) => logs.push(message),
+  });
+  return {
+    primary,
+    calls,
+    logs,
+    answers,
+    exit: (reason: string) => {
+      exited = reason;
+    },
+  };
+}
+
+const VIDEO = { model: "org/video", bytes: 25 * GIB };
+const IMAGE = { model: "org/image", bytes: 5 * GIB };
+
+test("vLLM sleeps when the host's memory holds its weights, the generator's files and the margin", async () => {
+  const vllm = swappable();
+  assert.deepEqual(await vllm.primary.unload(VIDEO), { way: "sleep" });
+  assert.deepEqual(await vllm.primary.load(), { way: "sleep" });
+  assert.deepEqual(vllm.calls, ["/sleep?level=1", "/wake_up", "/health"]);
+  // 10 + 25 + 2 GiB fit the 40 the pod may use.
+  assert.match(vllm.logs.join("\n"), /vLLM may sleep: .*take 37\.0 GiB, and the pod may use 40\.0/);
+  assert.equal(SLEEP_MARGIN_BYTES, 2 * GIB);
+});
+
+test("vLLM stops instead of sleeping when the host's memory does not hold it, and says why", async () => {
+  // 10 + 25 + 2 GiB do not fit the 36 the cgroup leaves, below MemAvailable's 60.
+  const vllm = swappable({ room: { bytes: 36 * GIB, available: 60 * GIB, cgroup: 36 * GIB } });
+  const unloaded = await vllm.primary.unload(VIDEO);
+  assert.equal(unloaded?.way, "restart");
+  assert.equal(
+    unloaded?.reason,
+    "vLLM's weights (10.0 GiB), org/video's files (25.0 GiB), a margin of 2.0 GiB take 37.0 GiB, and the pod may use 36.0 GiB more (MemAvailable 60.0 GiB, the cgroup's room 36.0 GiB)",
+  );
+  assert.match(
+    vllm.logs.join("\n"),
+    /Stopping vLLM .* instead of putting it to sleep: vLLM's weights/,
+  );
+  // Stopped, it starts again with its fitted context, rather than wake up.
+  assert.equal(await vllm.primary.load(), undefined);
+  assert.deepEqual(vllm.calls, ["stop", "start 32768", "/health"]);
+});
+
+test("vLLM restarts when its weights' size or the host's memory is unknown", async () => {
+  const unknown = swappable({ weights: undefined });
+  assert.equal(
+    (await unknown.primary.unload(IMAGE))?.reason,
+    "the size of vLLM's weights is unknown",
+  );
+  const unread = swappable({ room: undefined });
+  assert.equal(
+    (await unread.primary.unload(IMAGE))?.reason,
+    "the host's free memory could not be read",
+  );
+  assert.deepEqual(unread.calls, ["stop"]);
+});
+
+test("a larger generator while vLLM sleeps checks the memory again, without its weights", async () => {
+  // 10 + 5 + 2 GiB fit 20; asleep, 25 + 2 do not fit 20 more.
+  const vllm = swappable({ room: { bytes: 20 * GIB, available: 20 * GIB } });
+  assert.deepEqual(await vllm.primary.unload(IMAGE), { way: "sleep" });
+  assert.equal(await vllm.primary.unload(IMAGE), undefined, "the same need asks nothing");
+  const again = await vllm.primary.unload(VIDEO);
+  assert.equal(again?.way, "restart");
+  assert.match(
+    again?.reason ?? "",
+    /^org\/video's files \(25\.0 GiB\), a margin of 2\.0 GiB take 27\.0 GiB/,
+  );
+  assert.equal(await vllm.primary.unload(VIDEO), undefined, "stopped, it has nothing more to free");
+  await vllm.primary.load();
+  assert.deepEqual(vllm.calls, ["/sleep?level=1", "stop", "start 32768", "/health"]);
+});
+
+test("a failed sleep stops vLLM; a failed wake-up, or its exit while asleep, starts it again", async () => {
+  const sleepless = swappable();
+  sleepless.answers["/sleep?level=1"] = 500;
+  assert.deepEqual(await sleepless.primary.unload(IMAGE), {
+    way: "restart",
+    reason: "its sleep failed: vLLM answered 500 to /sleep?level=1",
+  });
+  await sleepless.primary.load();
+  assert.deepEqual(sleepless.calls, ["/sleep?level=1", "stop", "start 32768", "/health"]);
+
+  const sleepy = swappable();
+  sleepy.answers["/wake_up"] = 503;
+  await sleepy.primary.unload(IMAGE);
+  assert.deepEqual(await sleepy.primary.load(), {
+    way: "restart",
+    reason: "its wake-up failed: vLLM answered 503 to /wake_up",
+  });
+  assert.deepEqual(sleepy.calls, ["/sleep?level=1", "/wake_up", "stop", "start 32768", "/health"]);
+  assert.match(
+    sleepy.logs.at(-1) ?? "",
+    /Starting vLLM again instead of waking it up: its wake-up failed/,
+  );
+
+  const gone = swappable();
+  await gone.primary.unload(IMAGE);
+  gone.exit("it exited with SIGKILL");
+  assert.deepEqual(await gone.primary.load(), {
+    way: "restart",
+    reason: "it exited while asleep: it exited with SIGKILL",
+  });
+  assert.deepEqual(gone.calls, ["/sleep?level=1", "stop", "start 32768", "/health"]);
+});
+
+test("a vLLM started without sleep mode stops for every swap", async () => {
+  const calls: string[] = [];
+  const primary = vllmPrimary({
+    server: {
+      url: "http://vllm",
+      start: async (context) => void calls.push(`start ${context}`),
+      stopped: () => undefined,
+      output: () => [],
+      fetch: (async () => new Response(null, { status: 200 })) as unknown as typeof fetch,
+      wait: async () => {},
+    },
+    contextLength: 8192,
+    sleepMode: false,
+    weightsBytes: GIB,
+    stop: async () => void calls.push("stop"),
+    room: async () => ({ bytes: 100 * GIB }),
+    log: () => {},
+  });
+  assert.deepEqual(await primary.unload(IMAGE), { way: "restart" });
+  await primary.load();
+  assert.deepEqual(calls, ["stop", "start 8192"]);
 });

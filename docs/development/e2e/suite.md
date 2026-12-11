@@ -175,7 +175,7 @@ The suite runs no engine on a GPU. The pod check does: [`e2e/live/pod.ts`](../..
 It measures what decision 6 of the [plan for generators](../../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) left open: each generator's peak GPU memory, for `GENERATOR_PEAKS` ([`src/inference/generators.ts`](../../../src/inference/generators.ts)), and how vLLM should swap.
 
 1. **The pod:** Codeman's group pod, `Qwen/Qwen2.5-0.5B-Instruct` on vLLM, with the first model of each kind asked in [`generators/manifest.json`](../../../generators/manifest.json), on the 24 GB GPUs only: Wan2.2 needs 24 GB. No generator's peak is measured yet, so its services swap.
-2. **The swap:** `--vllm-swap=restart`, the default, stops vLLM and starts it again, as Codeman does; `sleep` puts it to sleep at level 1 ([swapping](../../inference/pods.md#swapping)).
+2. **The swap:** `--vllm-swap=restart`, the check's default as the workflow's, gives the pod `vllmSwap: restart`, so vLLM stops and starts again; `sleep` gives it nothing, so vLLM sleeps at level 1 when the host's memory holds it, as Codeman does by default ([vLLM's sleep](../../inference/pods.md#vllms-sleep)).
 3. **The third stage:** it reads `/admin/status` every 30 seconds until the generators are ready (`generate.install`, with `install_s`).
 4. **Each kind,** in the order asked, through the tools' own pod client ([`src/tools/pod.ts`](../../../src/tools/pod.ts)) with the run's token, at cheap settings: an image of 512×512 in 4 steps, a video of 640×352 and 25 frames in 20 steps, 10 seconds of speech and of music, and a 3D model at resolution 128 from the image made before, or from the check's own PNG of a red disc. The file's format is read from its bytes. Then one chat, which waits for vLLM to load again, then the supervisor's measures (`generators.measured`).
 5. **The end:** Codeman ends the run, and the pod goes as every check's does.
@@ -186,6 +186,7 @@ Each `generate.<kind>` line gives what the maintainer records:
 | --- | --- |
 | `generate_s` | The job, as the tool waits for it: submission to download |
 | `unload_s`, `gpu_after_unload_mib` | vLLM's unload before the job, and the GPU's memory then |
+| `vllm_swap_way` | How vLLM's last swap went: `sleep`, or `restart` when it was asked, or when the memory rule or a failure replaced a sleep (the pod's log says why) |
 | `server_start_s`, `load_s`, `run_s` | The family's server's start, the model's load, and the job's run |
 | `gpu_before_mib`, `gpu_peak_mib` | The GPU's memory before the job and at its peak, read at each poll: the generator's peak is their difference |
 | `vllm_load_s`, `gpu_after_load_mib`, `chat_s` | vLLM's load after the job (its wake-up, with `sleep`), the GPU's memory then, and the chat that waited for it |
@@ -258,7 +259,7 @@ With `--provider=salad`, the check runs the same four checks on SaladCloud, thro
 | `--vllm-model=<id>` | `CODEMAN_POD_CHECK_VLLM_MODEL` | `Qwen/Qwen2.5-0.5B-Instruct` |
 | `--max-minutes=<n>` | `CODEMAN_POD_CHECK_MAX_MINUTES` | `60`, from 15 to 60: the run stops there, and terminates its pods |
 | `--generate-kinds=<list>` | `CODEMAN_POD_CHECK_GENERATE_KINDS` | `image`. Any of `image`, `video`, `speech`, `music` and `3d`, each once, for the `generate` check |
-| `--vllm-swap=<mode>` | `CODEMAN_POD_CHECK_VLLM_SWAP` | `restart`. Or `sleep`, for the `generate` check |
+| `--vllm-swap=<mode>` | `CODEMAN_POD_CHECK_VLLM_SWAP` | `restart`. Or `sleep`, Codeman's default, for the `generate` check |
 | `--cleanup` | – | Off. Only terminates every pod that carries `CODEMAN_ORGANIZATION=codeman-pod-check` on the provider, as a workflow's last step would |
 
 It exits 0 when every check and the cleanup pass, 1 otherwise, and 2 on a wrong input.

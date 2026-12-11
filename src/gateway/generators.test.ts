@@ -20,6 +20,7 @@ import {
   TamperedFile,
   vllmSleeps,
 } from "./generators.ts";
+import { HostCudaTooOld } from "./host.ts";
 import { generatorServerFiles, readServerSources, serverSourcePaths } from "./server-code.ts";
 
 const sha = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
@@ -162,9 +163,10 @@ test("the third stage downloads, checks and installs everything for its variant"
     free: FREE,
     retryMs: 1,
   });
+  // Each generator's bytes count its files and its family's helpers', from the manifest.
   assert.deepEqual(prepared.served, [
-    { model: "org/mesher", kind: "3d", family: "triposr" },
-    { model: "org/painter", kind: "image", family: "diffusers" },
+    { model: "org/mesher", kind: "3d", family: "triposr", bytes: 12 + 8 },
+    { model: "org/painter", kind: "image", family: "diffusers", bytes: 2 + 7 },
   ]);
   assert.equal(prepared.variant, "cu132");
   // Only the variant's wheels, and the weights where the server reads them.
@@ -290,8 +292,8 @@ test("CODEMAN_GENERATORS names the manifest by URL and SHA-256, and the models",
   assert.equal(servicesSwap({ CODEMAN_GENERATORS_SWAP: "0" }), false);
 });
 
-test("vLLM sleeps only when the pod asks for it, and nvidia-smi's memory reads in MiB", () => {
-  assert.equal(vllmSleeps({}), false);
+test("vLLM sleeps unless the pod asks for restarts, and nvidia-smi's memory reads in MiB", () => {
+  assert.equal(vllmSleeps({}), true);
   assert.equal(vllmSleeps({ CODEMAN_VLLM_SWAP: "sleep" }), true);
   assert.equal(vllmSleeps({ CODEMAN_VLLM_SWAP: "restart" }), false);
   assert.equal(gpuMemoryUsed("20480\n1024\n"), 20480);
@@ -304,7 +306,16 @@ test("the variant is cu132 on a GPU whose driver has CUDA 13, cpu without nvidia
     `| NVIDIA-SMI 580.82 Driver Version: 580.82 CUDA Version: ${version} |`;
   assert.equal(await generatorVariant(smi("13.0")), "cu132");
   assert.equal(await generatorVariant(smi("13.2")), "cu132");
-  await assert.rejects(generatorVariant(smi("12.8")), /CUDA 12\.8, older than the 13\.0/);
+  // The refusal names both versions and blames the host, with its marker (decision 20).
+  await assert.rejects(generatorVariant(smi("12.8")), (error: unknown) => {
+    assert.ok(error instanceof HostCudaTooOld);
+    assert.equal(error.code, "host-cuda");
+    assert.match(
+      error.message,
+      /^The host's driver supports CUDA 12\.8, older than the 13\.0 that the generators' torch needs: a fault of this host, not of the settings, so another attempt may land on a host with a newer driver\.$/,
+    );
+    return true;
+  });
   assert.equal(await generatorVariant(async () => Promise.reject(new Error("ENOENT"))), "cpu");
 });
 

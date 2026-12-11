@@ -87,7 +87,7 @@ A pod of generators only (`CODEMAN_ENGINE=none`) starts no engine: its gateway i
 | Route | Answer |
 | --- | --- |
 | `GET /generators` | `200`: `state` (`preparing`, with its `step`; `ready`; or `failed`, with its `failure`), `swaps`, and the `models` served, each with its `kind` |
-| `POST /generators/jobs` | `202` and the job, with `Location: /generators/jobs/<id>`. The body is the [generator server's](generator-server.md#a-job): `model`, `task` and its parameters. `400` or `404` when the server refuses it, `413` above 24 MiB, `429` beyond the [caps](pods.md#the-supervisor), `503` `generators_preparing` or `generators_failed` |
+| `POST /generators/jobs` | `202` and the job, with `Location: /generators/jobs/<id>`. The body is the [generator server's](generator-server.md#a-job): `model`, `task` and its parameters. `400` or `404` when the server refuses it, `413` above 24 MiB, `429` beyond the [caps](pods.md#the-supervisor), `503` `generators_preparing`, `generators_failed`, or `host_cuda` when the host's driver is too old for them |
 | `GET /generators/jobs/<id>` | `200` and the job: `state` (`queued`, `running`, `succeeded`, `failed` or `cancelled`), `progress`, `error`, and its `output`'s media type, size, SHA-256 and metadata |
 | `GET /generators/jobs/<id>/output` | `200` and the file, streamed, with its media type; `409` before the job succeeds |
 | `DELETE /generators/jobs/<id>` | `200`: cancels the job if it has not ended, and deletes it and its output |

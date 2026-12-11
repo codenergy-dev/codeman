@@ -14,8 +14,8 @@ import { type Primary, RUN_PENDING, Supervisor } from "./supervisor.ts";
 
 const FAKE = fileURLToPath(new URL("../testing/fake-generator-server.ts", import.meta.url));
 const SERVED: ServedGenerator[] = [
-  { model: "org/painter", kind: "image", family: "diffusers" },
-  { model: "org/sculptor", kind: "3d", family: "triposr" },
+  { model: "org/painter", kind: "image", family: "diffusers", bytes: 1_000 },
+  { model: "org/sculptor", kind: "3d", family: "triposr", bytes: 5_000 },
 ];
 
 const servers: Server[] = [];
@@ -78,6 +78,8 @@ async function setup(
     ready?: boolean;
     clock?: boolean;
     gpuMemory?: () => Promise<number | undefined>;
+    /** The primary, instead of one that records its unloads and loads in `primary`. */
+    primary?: Primary;
   } = {},
 ): Promise<Setup> {
   const dir = mkdtempSync(join(tmpdir(), "codeman-sup-"));
@@ -144,7 +146,7 @@ async function setup(
         primary.push("load");
       },
     };
-    supervisor.primary = fake;
+    supervisor.primary = options.primary ?? fake;
   }
   const { server, url } = await gateway.listen();
   servers.push(server);
@@ -481,4 +483,72 @@ test("the primary serves while the generators prepare, and after they fail", asy
   const status = gateway.status() as { ready: boolean; generators: Record<string, unknown> };
   assert.equal(status.ready, true);
   assert.equal(status.generators.state, "failed");
+});
+
+test("swapping: each swap's way and reason, and a larger generator asks the primary again", async () => {
+  const calls: unknown[] = [];
+  const primary: Primary = {
+    unload: async (next) => {
+      calls.push(["unload", next]);
+      // A sleep for the painter; the sculptor's files do not fit beside it.
+      return calls.length === 1 ? { way: "sleep" } : { way: "restart", reason: "too large" };
+    },
+    load: async () => {
+      calls.push(["load"]);
+      return undefined;
+    },
+  };
+  const { url, gateway, supervisor, events: file, sockets } = await setup({ swaps: true, primary });
+  startRun(gateway, "alpha", "1");
+  const painted = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/painter",
+    task: "image",
+    prompt: "hold",
+  });
+  await until(() => (events(file).includes("start hold") ? true : undefined));
+  const swap = () =>
+    (supervisor.status() as { measured: { swap: Record<string, unknown> } }).measured.swap;
+  assert.equal(swap().way, "sleep");
+  assert.equal(swap().reason, undefined);
+  const sculpted = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/sculptor",
+    task: "3d",
+    prompt: "a mesh",
+  });
+  await socketRequest(join(sockets, "diffusers.sock"), "POST", "/release").then(readJson);
+  assert.equal((await finished(url, "alpha", painted.json.id as string)).state, "succeeded");
+  assert.equal((await finished(url, "alpha", sculpted.json.id as string)).state, "succeeded");
+  await until(() => (calls.length === 3 ? true : undefined));
+  assert.deepEqual(calls, [
+    ["unload", { model: "org/painter", bytes: 1_000 }],
+    ["unload", { model: "org/sculptor", bytes: 5_000 }],
+    ["load"],
+  ]);
+  assert.deepEqual(
+    [swap().way, swap().reason, typeof swap().load_s],
+    ["restart", "too large", "number"],
+  );
+});
+
+test("generators that failed for the host's CUDA say so, with their marker", async () => {
+  const { url, gateway, supervisor } = await setup({ ready: false });
+  startRun(gateway, "alpha", "1");
+  supervisor.fail(
+    "The host's driver supports CUDA 12.8, older than the 13.0 that the generators' torch needs.",
+    "host-cuda",
+  );
+  const failed = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/painter",
+    task: "image",
+    prompt: "a",
+  });
+  assert.equal(failed.status, 503);
+  assert.equal((failed.json.error as { code?: string }).code, "host_cuda");
+  assert.match(
+    (failed.json.error as { message: string }).message,
+    /CUDA 12\.8, older than the 13\.0/,
+  );
+  assert.equal((await call(url, "alpha", "GET", "/generators")).json.failureCode, "host-cuda");
+  const status = gateway.status() as { generators: Record<string, unknown> };
+  assert.equal(status.generators.failureCode, "host-cuda");
 });

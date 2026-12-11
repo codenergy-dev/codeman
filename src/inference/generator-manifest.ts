@@ -19,12 +19,26 @@ export const GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
 export const GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
 
 /**
- * How a group's pod swaps vLLM out (decision 6 of the plan for generators): `sleep` puts it in
- * sleep mode level 1, which needs vLLM started with `--enable-sleep-mode` and its development
- * endpoints, on the loopback only; anything else stops and restarts it. Only the live checks set
- * it, to measure both ways until the maintainer chooses one.
+ * How a group's pod swaps vLLM out (decision 6 of the plan for generators, answered on
+ * 2026-12-10): `restart` stops it and starts it again; anything else, or nothing, puts it in sleep
+ * mode level 1 when the host's memory holds its weights (step 19), which needs vLLM started with
+ * `--enable-sleep-mode` and its development endpoints, on the loopback only. Only the live checks
+ * set it, to measure the restart.
  */
 export const VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
+
+/**
+ * The bytes of a group's vLLM pod's weights, its model's and its draft model's safetensors on
+ * Hugging Face, as `open-key` summed them: the gateway checks that the host's memory holds them
+ * before it puts vLLM to sleep (step 19 of the plan for generators).
+ */
+export const VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
+
+/**
+ * The CUDA version the generators' torch needs of the host's driver: its `cu132` builds run on
+ * CUDA 13.0 or newer (decision 20 of the plan for generators).
+ */
+export const GENERATORS_MIN_CUDA = "13.0";
 
 /**
  * The disk a family needs on a pod beside its models' files, in GB: its wheels for `cu132`,

@@ -212,8 +212,9 @@ export interface FakeGatewayState {
   /** The last run it was given, and the usage `/admin/end` reports. */
   run?: Record<string, unknown> | undefined;
   usage: Record<string, unknown>;
-  /** Why the model could not be served, as a real gateway reports it. */
+  /** Why the model could not be served, as a real gateway reports it, and its marker. */
   failure?: string | undefined;
+  failureCode?: string | undefined;
 }
 
 /**
@@ -301,6 +302,7 @@ export class FakeGateways {
       const { gateway, url: base } = await this.#serve(id, pod);
       gateway.ready = state.ready;
       gateway.failure = state.failure;
+      gateway.failureCode = state.failureCode;
       return fetch(`${base}${url.pathname}`, init);
     }
     const json = (status: number, body: unknown) =>

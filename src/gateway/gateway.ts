@@ -279,6 +279,8 @@ export class Gateway {
    * it failed, since it takes no token.
    */
   failure: string | undefined;
+  /** A marker of the failure's cause, which the status reports: `host-cuda` (decision 20). */
+  failureCode: string | undefined;
 
   constructor(options: GatewayOptions) {
     this.#options = options;
@@ -628,6 +630,8 @@ export class Gateway {
       vllm: this.vllm,
       fit: this.fit,
       failure: this.failure,
+      // Optional: the host's driver failed the start (`HOST_CUDA` in host.ts).
+      ...(this.failureCode ? { failureCode: this.failureCode } : {}),
       // Optional: a group's pod's generators (supervisor.ts).
       ...(this.generators ? { generators: this.generators.status() } : {}),
       serving: this.serving,

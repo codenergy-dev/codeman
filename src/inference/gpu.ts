@@ -225,12 +225,28 @@ export function podCost(start: Date, end: Date, pricePerSecond: number): number 
   return (Math.max(0, end.getTime() - start.getTime()) / 1000) * pricePerSecond;
 }
 
+/** CUDA versions as `major.minor`, compared numerically, so 12.11 is above 12.2. */
+export function compareCuda(a: string, b: string): number {
+  const [aMajor = 0, aMinor = 0] = a.split(".").map(Number);
+  const [bMajor = 0, bMinor = 0] = b.split(".").map(Number);
+  return aMajor - bMajor || aMinor - bMinor;
+}
+
 /**
  * A pod's gateway says its model could not be served, and why, such as a model that does not fit
  * the GPU: waiting longer would not help, and another pod of the same settings would fail the
- * same way.
+ * same way. `code` marks a cause the gateway named: `host-cuda` when the host's driver is older
+ * than the pod needs, a fault of that host, which another attempt may not meet (decision 20 of the
+ * plan for generators).
  */
-export class PodStartFailure extends Error {}
+export class PodStartFailure extends Error {
+  readonly code: string | undefined;
+
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
 
 /**
  * Codeman's estimate, before it creates a pod, says the model cannot fit the GPU with the pod's

@@ -3,7 +3,13 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findCommand, listenEverywhere, providerTermination } from "./host.ts";
+import {
+  cudaRefusal,
+  findCommand,
+  listenEverywhere,
+  memoryRoom,
+  providerTermination,
+} from "./host.ts";
 
 test("a pod that Runpod gave its ID and key asks Runpod to terminate it", async () => {
   const terminated: string[] = [];
@@ -58,4 +64,65 @@ test("the gateway finds its engine's command on the image's PATH, executable onl
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+const GIB = 2 ** 30;
+
+/** A reader of the files given, by path; any other path fails, as a missing file. */
+function files(contents: Record<string, string>) {
+  return async (path: string) => {
+    const text = contents[path];
+    if (text === undefined) throw new Error(`ENOENT: ${path}`);
+    return text;
+  };
+}
+
+const MEMINFO = `MemTotal:       65536000 kB\nMemFree:         1000000 kB\nMemAvailable:   ${50 * 1024 * 1024} kB\n`;
+
+test("the pod's memory room is the lesser of MemAvailable and its cgroup v2's room", async () => {
+  // 40 GiB limit, 30 GiB in use of which 8 GiB is inactive file cache: 18 GiB of room.
+  const limited = await memoryRoom(
+    files({
+      "/proc/meminfo": MEMINFO,
+      "/sys/fs/cgroup/memory.max": `${40 * GIB}\n`,
+      "/sys/fs/cgroup/memory.current": `${30 * GIB}\n`,
+      "/sys/fs/cgroup/memory.stat": `anon 1\ninactive_file ${8 * GIB}\nactive_file 2\n`,
+    }),
+  );
+  assert.deepEqual(limited, { bytes: 18 * GIB, available: 50 * GIB, cgroup: 18 * GIB });
+  // An unlimited cgroup leaves MemAvailable.
+  const unlimited = await memoryRoom(
+    files({
+      "/proc/meminfo": MEMINFO,
+      "/sys/fs/cgroup/memory.max": "max\n",
+      "/sys/fs/cgroup/memory.current": `${30 * GIB}\n`,
+    }),
+  );
+  assert.deepEqual(unlimited, { bytes: 50 * GIB, available: 50 * GIB, cgroup: undefined });
+});
+
+test("the pod's memory room reads cgroup v1, unlimited or not, and nothing when it cannot read", async () => {
+  const v1 = (limit: number | string) =>
+    memoryRoom(
+      files({
+        "/proc/meminfo": MEMINFO,
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes": `${limit}\n`,
+        "/sys/fs/cgroup/memory/memory.usage_in_bytes": `${20 * GIB}\n`,
+        "/sys/fs/cgroup/memory/memory.stat": `cache 9\ntotal_inactive_file ${4 * GIB}\n`,
+      }),
+    );
+  assert.deepEqual(await v1(32 * GIB), { bytes: 16 * GIB, available: 50 * GIB, cgroup: 16 * GIB });
+  // The kernel's no limit, a page count's maximum.
+  assert.equal((await v1("9223372036854771712"))?.bytes, 50 * GIB);
+  assert.equal(await memoryRoom(files({})), undefined);
+});
+
+test("a host's CUDA is refused when older than needed, naming both versions", () => {
+  assert.equal(cudaRefusal("13.0", "13.0", "x"), undefined);
+  assert.equal(cudaRefusal("13.2", "13.0", "x"), undefined);
+  assert.match(
+    cudaRefusal("12.10", "13.0", "x")?.message ?? "",
+    /CUDA 12\.10, older than the 13\.0 that x needs/,
+  );
+  assert.equal(cudaRefusal("12.10", "12.2", "x"), undefined, "12.10 is above 12.2");
 });

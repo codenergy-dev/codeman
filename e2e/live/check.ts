@@ -169,7 +169,8 @@ export type GenerateKind = (typeof GENERATE_KINDS)[number];
 export const DEFAULT_GENERATE_KINDS: readonly GenerateKind[] = ["image"];
 /**
  * How vLLM swaps with the generators (decision 6 of the plan for generators): stopped and started
- * again, Codeman's default, or put to sleep at level 1 (`PodSettings.vllmSwap`).
+ * again, which `PodSettings.vllmSwap` asks for, or put to sleep at level 1, Codeman's default since
+ * step 19, when the host's memory holds it.
  */
 export const VLLM_SWAPS = ["restart", "sleep"] as const;
 export type VllmSwap = (typeof VLLM_SWAPS)[number];
@@ -973,7 +974,7 @@ async function generateCheck(context: Context): Promise<Outcome> {
     {},
     {
       generators: generators.map(({ generator }) => generator),
-      ...(inputs.vllmSwap === "sleep" ? { vllmSwap: "sleep" as const } : {}),
+      ...(inputs.vllmSwap === "restart" ? { vllmSwap: "restart" as const } : {}),
     },
   );
   if (started.kind === "none") return "fail";
@@ -1162,7 +1163,9 @@ async function generateOne(
       run_s: number(job.run_s),
       gpu_before_mib: number(job.gpu_before_mib),
       gpu_peak_mib: number(job.gpu_peak_mib),
-      // vLLM's swap: the GPU's memory once it unloaded, its load again and the memory after.
+      // vLLM's swap: its way (a sleep may turn into a restart), the GPU's memory once it
+      // unloaded, its load again and the memory after.
+      vllm_swap_way: swap.way === "sleep" || swap.way === "restart" ? swap.way : undefined,
       gpu_after_unload_mib: number(swap.gpu_after_unload_mib),
       vllm_load_s: number(swap.load_s),
       gpu_after_load_mib: number(swap.gpu_after_load_mib),

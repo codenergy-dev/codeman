@@ -41,7 +41,7 @@ The tools are a local MCP server of Codeman's, outside every jail, as [a team's 
 > [!IMPORTANT]
 > The credential stays in the tools' server, outside the jail. The jail gets only the bridge and a socket.
 
-On a pod, the generators are ready some minutes after the pod's model ([the third stage](../inference/pods.md#the-third-stage)). Until then, a call answers that the pod is still preparing them, and the agent does other work and tries again.
+On a pod, the generators are ready some minutes after the pod's model ([the third stage](../inference/pods.md#the-third-stage)). Until then, a call answers that the pod is still preparing them, and the agent does other work and tries again. When the pod's host has a driver older than the generators need, a call answers so, naming both CUDA versions, and the agent goes on without the tool ([CUDA](../inference/pods.md#creating)).
 
 On OpenRouter ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), decisions 8, 13 and 14):
 

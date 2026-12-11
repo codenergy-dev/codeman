@@ -510,7 +510,9 @@ export class FakeRunpod {
         gatewaySha256: this.options.gatewaySha256 ?? GATEWAY_SHA256,
         ready: !failure,
         failure,
-        ...(pod.env.CODEMAN_GENERATORS ? { generators: this.#generators(id) } : {}),
+        ...(pod.env.CODEMAN_GENERATORS
+          ? { generators: this.#generators(id, pod.env.CODEMAN_VLLM_SWAP) }
+          : {}),
         ollama: JSON.parse(pod.env.CODEMAN_OLLAMA ?? "{}"),
         vllm: pod.env.CODEMAN_VLLM ? JSON.parse(pod.env.CODEMAN_VLLM) : undefined,
         fit: failure
@@ -564,7 +566,7 @@ export class FakeRunpod {
   }
 
   /** The supervisor's status on a group's pod, with measures of each job. */
-  #generators(pod: string) {
+  #generators(pod: string, vllmSwap: string | undefined) {
     const jobs = [...this.jobs.values()].filter((job) => job.pod === pod);
     return {
       state: this.options.generators?.state ?? "ready",
@@ -582,7 +584,14 @@ export class FakeRunpod {
         })),
         swap:
           jobs.length > 0
-            ? { unload_s: 4.2, gpu_after_unload_mib: 900, load_s: 48.7, gpu_after_load_mib: 21_504 }
+            ? {
+                // vLLM sleeps unless the pod asks for restarts, as the gateway's supervisor says.
+                way: vllmSwap === "restart" ? "restart" : "sleep",
+                unload_s: 4.2,
+                gpu_after_unload_mib: 900,
+                load_s: 48.7,
+                gpu_after_load_mib: 21_504,
+              }
             : {},
       },
     };

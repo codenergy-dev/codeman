@@ -382,6 +382,12 @@ class PodJob {
         `The pod is still preparing its generators${said} Do other work, and try again in a few minutes.`,
       );
     }
+    if (status === 503 && error?.code === "host_cuda") {
+      // The host's driver, not the request (decision 20 of the plan for generators).
+      return new GenerationError(
+        `The pod's host cannot run the generators${said} No job on this pod can succeed: go on without this tool; another run may get a host that fits.`,
+      );
+    }
     if (when === "submit" && (status === 400 || status === 404 || status === 413)) {
       return new GenerationError(`The pod refused the job${said}`);
     }

@@ -23,6 +23,8 @@ const TEXT_FIELDS: Readonly<Record<string, RegExp>> = {
   kinds: /^(image|video|speech|music|3d)(,(image|video|speech|music|3d)){0,4}$/,
   kind: /^(image|video|speech|music|3d)$/,
   vllm_swap: /^(restart|sleep)$/,
+  /** The way vLLM's last swap took: a sleep turns into a restart by the memory rule or a failure. */
+  vllm_swap_way: /^(restart|sleep)$/,
   /** A generated file's format, read from its bytes (`sniff` in src/tools/media.ts). */
   format: /^(webp|png|jpeg|mp4|opus|mp3|wav|glb|unknown)$/,
   /** The OpenRouter check's kinds, and an MP4's tracks' codecs, as their sample entries name them. */

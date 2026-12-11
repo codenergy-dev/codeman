@@ -5,6 +5,7 @@ import { rootCertificates } from "node:tls";
 import { fileURLToPath } from "node:url";
 import { E2E } from "../e2e.ts";
 import type { InferenceEngine } from "../inference/engine.ts";
+import { VLLM_WEIGHTS_VARIABLE } from "../inference/generator-manifest.ts";
 import { OLLAMA_URL, ollama } from "../inference/ollama.ts";
 import { VLLM_URL, vllm } from "../inference/vllm.ts";
 import { startFamily } from "./family.ts";
@@ -21,7 +22,13 @@ import {
   servicesSwap,
   vllmSleeps,
 } from "./generators.ts";
-import { findCommand, listenEverywhere, providerTermination } from "./host.ts";
+import {
+  findCommand,
+  HostCudaTooOld,
+  listenEverywhere,
+  memoryRoom,
+  providerTermination,
+} from "./host.ts";
 import {
   engineRefusal,
   expiry,
@@ -48,10 +55,10 @@ import { type Primary, Supervisor } from "./supervisor.ts";
 import {
   checkDriverCuda,
   prepareVllm,
-  untilVllmServes,
   type VllmFitReport,
   type VllmServer,
   vllmError,
+  vllmPrimary,
   vllmServeArguments,
   vllmServeEnvironment,
 } from "./vllm.ts";
@@ -163,7 +170,8 @@ async function main(): Promise<void> {
             (child) => {
               engineProcess = child;
             },
-            // Only a group's pod whose services swap puts vLLM to sleep, as the live checks ask.
+            // Only a group's pod whose services swap starts vLLM with sleep mode, unless its
+            // `vllmSwap` asks for restarts (step 19 of the plan for generators).
             generators !== undefined && servicesSwap(process.env) && vllmSleeps(process.env),
           )
         : await serveOllama(settings, gateway, log, roots, (child) => {
@@ -184,6 +192,7 @@ async function main(): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     const reason = `the model could not be served: ${message}`;
     gateway.failure = message;
+    if (error instanceof HostCudaTooOld) gateway.failureCode = error.code;
     log(`Not serving ${settings.model}: ${message}`);
     await new Promise((resolve) => setTimeout(resolve, FAILURE_GRACE_MS));
     await terminate(reason);
@@ -243,7 +252,10 @@ function startGenerators(
       });
     },
     (error: unknown) => {
-      supervisor.fail(error instanceof Error ? error.message : String(error));
+      supervisor.fail(
+        error instanceof Error ? error.message : String(error),
+        error instanceof HostCudaTooOld ? error.code : undefined,
+      );
       throw error;
     },
   );
@@ -353,37 +365,21 @@ async function serveVllm(
     hint: configured ? undefined : settings.contextHint,
     toolCallParser,
   });
-  // Until the live checks decide between sleep mode and a restart (decision 6 of the plan for
-  // generators, step 13), a swap stops vLLM, which frees the GPU surely, and starts it again with
-  // the context it fitted; with sleep mode, which only the live checks ask for, it sleeps at
-  // level 1, its weights in the host's memory, and wakes up.
-  if (sleepMode) log("vLLM swaps out by sleeping at level 1.");
-  const primary: Primary = sleepMode
-    ? {
-        unload: () => vllmControl("/sleep?level=1"),
-        load: async () => {
-          await vllmControl("/wake_up");
-          await untilVllmServes(server);
-        },
-      }
-    : {
-        unload: () => stop(child),
-        load: async () => {
-          await server.start(fit.contextLength);
-          await untilVllmServes(server);
-        },
-      };
-  return { fit, primary };
-}
-
-/** Calls one of vLLM's sleep mode endpoints on the loopback; throws unless it answers 2xx. */
-async function vllmControl(path: string): Promise<void> {
-  const response = await fetch(`${VLLM_URL}${path}`, {
-    method: "POST",
-    signal: AbortSignal.timeout(10 * 60_000),
+  // A swap puts vLLM to sleep at level 1 when the host's memory holds its weights, else stops it
+  // and starts it again with the context it fitted (decision 6 of the plan for generators, step 19).
+  const weights = Number(process.env[VLLM_WEIGHTS_VARIABLE] ?? "");
+  const weightsBytes = Number.isSafeInteger(weights) && weights > 0 ? weights : undefined;
+  if (sleepMode) log("vLLM swaps out by sleeping at level 1, when the host's memory holds it.");
+  const primary = vllmPrimary({
+    server,
+    contextLength: fit.contextLength,
+    sleepMode,
+    weightsBytes,
+    stop: () => stop(child),
+    room: () => memoryRoom(),
+    log,
   });
-  await response.body?.cancel();
-  if (!response.ok) throw new Error(`vLLM answered ${response.status} to ${path}`);
+  return { fit, primary };
 }
 
 /** Starts `ollama serve` on the loopback, keeping models loaded, with the pod's Ollama settings. */

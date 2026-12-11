@@ -14,12 +14,31 @@ import type { RequestRecord } from "./usage.ts";
 // primary engine while a generator runs (decision 6). Each job is a request of its run, which the
 // pod's split prices as today. See docs/inference/pods.md#generators-on-the-pod.
 
+/** The generator a swap makes room for: its model, and the bytes of its files in the manifest. */
+export interface GeneratorNeed {
+  model: string;
+  bytes: number;
+}
+
+/**
+ * How a swap went, for an engine with more than one way (step 19 of the plan for generators):
+ * vLLM sleeps, or stops and starts again; `reason` says why it restarted, when a rule or a failure
+ * chose it.
+ */
+export interface SwapOutcome {
+  way: "sleep" | "restart";
+  reason?: string | undefined;
+}
+
 /** The pod's primary engine, as the supervisor swaps it out and back in. */
 export interface Primary {
-  /** Frees the GPU: Ollama unloads its model, vLLM stops. */
-  unload(): Promise<void>;
+  /**
+   * Frees the GPU for `next`: Ollama unloads its model, vLLM sleeps or stops. Called again before
+   * a job of a larger generator while the primary is out, which only vLLM's sleep checks again.
+   */
+  unload(next?: GeneratorNeed): Promise<SwapOutcome | undefined> | Promise<void>;
   /** Serves the model again, as it did before. */
-  load(): Promise<void>;
+  load(): Promise<SwapOutcome | undefined> | Promise<void>;
 }
 
 /** The gateway's queue of completions, which waits while the generators have the GPU. */
@@ -124,8 +143,13 @@ export interface JobMeasures {
   gpu_peak_mib?: number;
 }
 
-/** The last swap's measures: the primary's unload and load, and the GPU's memory after each. */
+/**
+ * The last swap's measures: its way and why, for vLLM, the primary's unload and load, and the
+ * GPU's memory after each.
+ */
 export interface SwapMeasures {
+  way?: SwapOutcome["way"];
+  reason?: string;
   unload_s?: number;
   gpu_after_unload_mib?: number;
   load_s?: number;
@@ -156,6 +180,8 @@ export class Supervisor {
   #state: "preparing" | "ready" | "failed" = "preparing";
   #step = "starting";
   #failure: string | undefined;
+  /** A marker of the failure's cause: `host-cuda` for the host's driver (decision 20). */
+  #failureCode: string | undefined;
   #served: ServedGenerator[] = [];
   #launch: Launch | undefined;
   #primary: Primary | undefined;
@@ -178,6 +204,8 @@ export class Supervisor {
   /** The jobs measured, the newest last, and the last swap's measures. */
   readonly #measured: (JobMeasures & { model: string; task: string })[] = [];
   #swap: SwapMeasures = {};
+  /** The generator's bytes the primary's unload made room for, during a swap. */
+  #madeRoom = 0;
 
   constructor(options: SupervisorOptions) {
     this.#options = options;
@@ -198,10 +226,14 @@ export class Supervisor {
     this.#pump();
   }
 
-  /** The third stage failed: the generators never serve, and the primary goes on. */
-  fail(reason: string): void {
+  /**
+   * The third stage failed: the generators never serve, and the primary goes on. `code` marks a
+   * cause the callers tell apart: `host-cuda` when the host's driver is too old.
+   */
+  fail(reason: string, code?: string): void {
     this.#state = "failed";
     this.#failure = reason;
+    this.#failureCode = code;
     this.#options.log(`The generators will not serve: ${reason}`);
     for (const job of [...this.#queue]) this.#finish(job, "failed", reason);
   }
@@ -219,6 +251,7 @@ export class Supervisor {
       state: this.#state,
       step: this.#step,
       ...(this.#failure ? { failure: this.#failure } : {}),
+      ...(this.#failureCode ? { failureCode: this.#failureCode } : {}),
       swaps: this.#options.swaps,
       ...(this.#options.swaps ? { gpu: this.#gpu } : {}),
       models: this.#served.map(({ model, kind, family }) => ({ model, kind, family })),
@@ -264,6 +297,7 @@ export class Supervisor {
         state: this.#state,
         ...(this.#state === "ready" ? {} : { step: this.#step }),
         ...(this.#failure ? { failure: this.#failure } : {}),
+        ...(this.#failureCode ? { failureCode: this.#failureCode } : {}),
         swaps: this.#options.swaps,
         models: this.#served.map(({ model, kind }) => ({ model, kind })),
       });
@@ -300,7 +334,11 @@ export class Supervisor {
           preparing
             ? `The generators are not ready yet: ${this.#step}.`
             : `The generators failed: ${this.#failure}`,
-          preparing ? "generators_preparing" : "generators_failed",
+          preparing
+            ? "generators_preparing"
+            : this.#failureCode === "host-cuda"
+              ? "host_cuda"
+              : "generators_failed",
         ),
       );
     }
@@ -452,12 +490,14 @@ export class Supervisor {
         // The job that needs the GPU pays for the swap.
         job.record.forwarded ??= this.#now();
         if (this.#gpu === "primary") {
-          const unload = await this.#toGenerators();
+          const unload = await this.#toGenerators(job);
           if (unload !== undefined) job.measured.unload_s = unload;
         }
         for (const family of [...this.#processes.keys()]) {
           if (family !== job.family) await this.#stopFamily(family, true);
         }
+        const need = this.#need([job]);
+        if (need && need.bytes > this.#madeRoom) await this.#moreRoom(need);
         await this.#run(job);
         if (this.#queue[0]?.family !== job.family) await this.#stopFamily(job.family, true);
       }
@@ -474,18 +514,36 @@ export class Supervisor {
     return index < 0 ? undefined : this.#queue.splice(index, 1)[0];
   }
 
-  /** Swaps the primary out, and gives the seconds its unload took. */
-  async #toGenerators(): Promise<number | undefined> {
+  /** The largest generator of `jobs`, by its files' bytes. */
+  #need(jobs: readonly Job[]): GeneratorNeed | undefined {
+    let need: GeneratorNeed | undefined;
+    for (const job of jobs) {
+      const bytes = this.#served.find((one) => one.model === job.model)?.bytes ?? 0;
+      if (!need || bytes > need.bytes) need = { model: job.model, bytes };
+    }
+    return need;
+  }
+
+  /** Swaps the primary out for `job`, and gives the seconds its unload took. */
+  async #toGenerators(job: Job): Promise<number | undefined> {
     const started = this.#now();
     await this.#options.queue.hold();
     this.#gpu = "generators";
+    // Room for the largest generator waiting once the completions ended; a larger one that comes
+    // later asks again (`#moreRoom`).
+    const next = this.#need([job, ...this.#queue]);
+    this.#madeRoom = next?.bytes ?? 0;
     try {
       const unloading = this.#now();
-      await this.#primary?.unload();
+      const outcome = (await this.#primary?.unload(next)) ?? undefined;
       const unload = seconds(unloading, this.#now());
-      this.#swap = { unload_s: unload, gpu_after_unload_mib: await this.#gpuMemory() };
+      this.#swap = {
+        ...wayOf(outcome),
+        unload_s: unload,
+        gpu_after_unload_mib: await this.#gpuMemory(),
+      };
       this.#options.log(
-        `Unloaded the primary for the generators in ${((this.#now() - started) / 1000).toFixed(0)} s.`,
+        `Unloaded the primary for the generators in ${((this.#now() - started) / 1000).toFixed(0)} s${outcome ? `, by ${outcome.way === "sleep" ? "sleeping" : "stopping it"}` : ""}.`,
       );
       return unload;
     } catch (failure) {
@@ -493,6 +551,17 @@ export class Supervisor {
         `Could not unload the primary: ${message(failure)}; the generators run anyway.`,
       );
       return undefined;
+    }
+  }
+
+  /** Asks the primary, out already, for room for a larger generator than its unload made. */
+  async #moreRoom(next: GeneratorNeed): Promise<void> {
+    this.#madeRoom = next.bytes;
+    try {
+      const outcome = (await this.#primary?.unload(next)) ?? undefined;
+      if (outcome) this.#swap = { ...this.#swap, ...wayOf(outcome) };
+    } catch (failure) {
+      this.#options.log(`Could not make more room for ${next.model}: ${message(failure)}.`);
     }
   }
 
@@ -510,7 +579,9 @@ export class Supervisor {
     const started = this.#now();
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        await this.#primary?.load();
+        const outcome = (await this.#primary?.load()) ?? undefined;
+        // A restart instead of a wake-up names its way and its reason.
+        if (outcome?.way === "restart") this.#swap = { ...this.#swap, ...wayOf(outcome) };
         this.#swap.load_s = seconds(started, this.#now());
         this.#swap.gpu_after_load_mib = await this.#gpuMemory();
         this.#options.log(
@@ -877,6 +948,12 @@ function send(response: ServerResponse, status: number, body: unknown): void {
 
 function error(text: string, code?: string): { error: { message: string; code?: string } } {
   return { error: { message: `Codeman gateway: ${text}`, ...(code ? { code } : {}) } };
+}
+
+/** A swap's way and its reason, for its measures; nothing for a primary with one way. */
+function wayOf(outcome: SwapOutcome | undefined): Pick<SwapMeasures, "way" | "reason"> {
+  if (!outcome) return {};
+  return { way: outcome.way, ...(outcome.reason ? { reason: outcome.reason } : {}) };
 }
 
 /** The seconds from `from` to `to`, in milliseconds, to the tenth. */

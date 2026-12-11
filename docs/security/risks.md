@@ -243,6 +243,7 @@ A pod's [generator server](../inference/generator-server.md#security) runs code 
 - **FFmpeg apart.** The H.264, Opus and MP3 encoder, imageio-ffmpeg's GPL program, runs as a separate process fed through a pipe, with no environment but `PATH`. The server never loads it.
 - **Reached by the gateway alone.** The server has no authentication of its own. It listens on a Unix socket only its user can open, and the gateway authorizes each job with the run's token.
 - **A bare environment.** Python, pip and the servers get `PATH`, `HOME`, the libraries' path and NVIDIA's variables, never the pod's own, such as Runpod's key.
+- **vLLM's development routes stay inside.** A vLLM group's pod runs vLLM with `VLLM_SERVER_DEV_MODE=1` for its sleep mode ([vLLM's sleep](../inference/pods.md#vllms-sleep)). vLLM listens on the loopback, and the gateway forwards only completions and `GET /v1/models` to it, so `/sleep`, `/wake_up` and the other development routes never leave the pod.
 
 ### The commit check
 

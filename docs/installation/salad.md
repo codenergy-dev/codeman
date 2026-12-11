@@ -55,7 +55,7 @@ OpenRouter's management key is not needed then, unless a [profile](mixing-provid
    - Nothing guarantees it: a run can still lose its node. List a profile on another provider after this one, as its [fallback](../settings/profiles.md#fallback) for when Salad has no node.
 
 3. **Choose an [engine](../glossary.md#engine)**, as on Runpod: Ollama by default, or vLLM, with its block ([Runpod's pods](runpod.md#pods), [choosing an engine](../settings/pod-engines.md#choosing-an-engine)).
-   - Salad cannot pick hosts by CUDA version. A vLLM pod checks its host's driver when it starts, and fails, naming the driver's CUDA, when it is older than 13.0 ([CUDA](../settings/vllm.md#cuda)).
+   - Salad cannot pick hosts by CUDA version. A vLLM pod checks its host's driver when it starts, and fails, naming the driver's CUDA, when it is older than 13.0 ([CUDA](../settings/vllm.md#cuda)). A group's pod's generators fail the same way, whatever its engine ([CUDA](../inference/pods.md#creating)).
    - The hosts download the image over home connections, so a pod starts more slowly than on Runpod, more so for vLLM's larger image. Salad does not bill the download, but Codeman counts it ([spend](../budget/spend.md#the-months)).
 
 4. **Keep the project for Codeman.** Codeman deletes as orphans the project's container groups of its pool that the [pod registry](../glossary.md#pod-registry) does not hold ([sweeping orphans](../inference/pods.md#sweeping-orphans)). It never touches a group without Codeman's `CODEMAN_*` environment, but a project of its own keeps them apart.
@@ -77,7 +77,8 @@ The official images get that gateway through the [bootstrap](../glossary.md#boot
 | "Salad's `<class>` runs on community hosts, machines third parties run, which `hosts` does not allow …" | `hosts` lacks `community` | Add `community` to `hosts` in the settings file, if the repository's code may go there |
 | "Salad has no GPU class "`<gpu>`" …" | `gpu` names no class of the organization | Copy a class's name from Salad's pricing page, such as `RTX 4090 (24 GB)` |
 | "The run's salad account needs `CODEMAN_SALAD_ORGANIZATION` …", or `…_PROJECT` | A variable is missing | Add it to the repository's or the organization's variables |
-| "The host's driver supports CUDA …, older than the 13.0 that vLLM's image needs." | A vLLM pod landed on a host with an older driver | Try again, which may land on another node, or use `engine: ollama` |
+| "The host's driver supports CUDA …, older than the 13.0 that vLLM's image needs: a fault of this host …" | A vLLM pod landed on a host with an older driver | Try again, which may land on another node, or use `engine: ollama` |
+| "… older than the 13.0 that the generators' torch needs: a fault of this host …", in a generator tool's answer | A group's pod landed on a host with an older driver | Try again, which may land on another node |
 | "`<model>` does not fit the GPU …" | The model and its cache do not fit wholly on the GPU | Fewer parallel requests, a quantized cache, or a class with more memory ([context and the GPU](../settings/pod-engines.md#context-and-the-gpu)) |
 | A pod takes long to start | The node downloads the image over a slow connection | Wait: the model must be served within 25 minutes of the group's creation ([timers](../inference/pods.md#timers)) |
 | A task fails mid-run on a pod below `high` | Another workload took the node | Use `priority: high` |

@@ -274,13 +274,17 @@ Its command, in place of the image's, is the [bootstrap](../glossary.md#bootstra
 | `CODEMAN_BOOTSTRAP_GATEWAY_URL`, `CODEMAN_BOOTSTRAP_GATEWAY_SHA256` | `dist/gateway.js` on `raw.githubusercontent.com`, at the commit of the `open-key` that creates the pod, and the SHA-256 it must have |
 | `CODEMAN_GENERATORS` | A [group's pod](#a-groups-pod) only: the generators manifest's URL at the same commit, its SHA-256, and the models the pod serves, as JSON |
 | `CODEMAN_GENERATORS_SWAP` | A group's pod only: `1` when its services swap, `0` when they coexist |
+| `CODEMAN_VLLM_WEIGHTS_BYTES` | A vLLM group's pod only: its weights' bytes, as `open-key` summed them on Hugging Face ([vLLM's sleep](#vllms-sleep)) |
+| `CODEMAN_VLLM_SWAP` | `restart`, from the [`generate` check](../development/e2e/suite.md#the-generate-check) only: vLLM stops for each swap rather than sleep |
 
 A group's pod's disk also holds its generators: their models' files, and 16 GB per family for its wheels.
 
-A vLLM pod also gets a container disk sized for its model, and `open-key` checks that Hugging Face serves the model publicly. Its host's CUDA must be 13.0 or newer ([vLLM settings](../settings/vllm.md#cuda)):
+A vLLM pod also gets a container disk sized for its model, and `open-key` checks that Hugging Face serves the model publicly. Its host's CUDA must be 13.0 or newer ([vLLM settings](../settings/vllm.md#cuda)), and so must a [group's pod's](#a-groups-pod), whatever its engine, for its generators' torch:
 
 - **On Runpod,** the pod asks for such a host (`minCudaVersion`), and `open-key` checks that one has room. Otherwise it stops the run, at no cost.
-- **On Salad,** which cannot pick hosts by CUDA version, the gateway reads the driver's version before it starts vLLM. An older one fails the pod's start, with a reason that names it.
+- **On Salad,** which cannot pick hosts by CUDA version, the gateway reads the driver's version before it starts vLLM, and before it prepares the generators. An older one fails the pod's start, or its generators ([the third stage](#the-third-stage)).
+
+A refusal for the host's CUDA names the host's version and the one needed, and says that the host is at fault, so another attempt may land on a host that fits. The gateway's status marks it with `failureCode: host-cuda`, which `open-key` keeps on its start failure (`PodStartFailure.code`).
 
 The run's cost starts with the pod, since Runpod bills the image and model pulls. Salad bills only once the container runs, so on Salad the run's cost and its gateway's limit start then, once `open-key` reads that time ([spend](../budget/spend.md#the-months)). `open-key` waits up to 25 minutes for the gateway to report the model served, and ends and terminates a pod that does not.
 
@@ -296,7 +300,7 @@ When the provider has no room for the pod now, `open-key` refuses the run as `pr
 | Provider | No room is |
 | --- | --- |
 | `runpod-pod` | No cloud of `hosts` that offers the GPU has room in the catalog, or a creation answers `400`, Runpod's only sign of no capacity, which a request that breaks a rule also gives ([create a pod](../web/runpod/create-a-pod.md#errors)) |
-| `runpod-pod`, vLLM | No host with the GPU and CUDA 13.0 or newer has room |
+| `runpod-pod`, vLLM or a group's pod | No host with the GPU and CUDA 13.0 or newer has room |
 | `salad-pod` | No node downloads, creates or runs the group's instance within 10 minutes of its creation ([list instances](../web/salad/list-container-group-instances.md)). Salad bills nothing meanwhile |
 
 - The creator's `open-key` ends the pod's document with `reason` starting `unavailable: `, then terminates the pod, if it was created.
@@ -328,7 +332,7 @@ A [group's pod](#a-groups-pod) serves its generators beside its model, through i
 
 After the bootstrap's two stages, the gateway prepares the generators ([`generators.ts`](../../src/gateway/generators.ts)) in the background, while it starts and serves the primary engine:
 
-1. **The variant:** `cu132` when `nvidia-smi` reports a driver with CUDA 13.0 or newer, `cpu` when the pod has no `nvidia-smi`. An older driver fails the generators, rather than run them on the CPU unseen.
+1. **The variant:** `cu132` when `nvidia-smi` reports a driver with CUDA 13.0 or newer, `cpu` when the pod has no `nvidia-smi`. An older driver fails the generators, as the host's fault, rather than run them on the CPU unseen.
 2. **The manifest**, from `CODEMAN_GENERATORS`, checked by its SHA-256; then each family's lock for the variant, beside it at the same commit, checked by the manifest's SHA-256.
 3. **The disk:** the models' files and 2 GB must fit in what is free. Each download checks its own size too.
 4. **The downloads:** Python, the wheels, the models' files and the families' code, 4 at once. Each is hashed as it is written, and kept only when its SHA-256 matches. A download that fails on the way is tried 3 times.
@@ -342,7 +346,7 @@ After the bootstrap's two stages, the gateway prepares the generators ([`generat
 | A disk too small, a download that fails 3 times, or an install that fails | The generators fail |
 
 > [!IMPORTANT]
-> A failure fails the generators alone. The gateway goes on serving the primary, reports the reason in `/admin/status` (`generators.failure`), and answers new jobs with `503` `generators_failed`.
+> A failure fails the generators alone. The gateway goes on serving the primary, reports the reason in `/admin/status` (`generators.failure`), and answers new jobs with `503` `generators_failed`. For a host's driver older than CUDA 13.0, the status adds `generators.failureCode: host-cuda`, and jobs get `503` `host_cuda`: the tool tells the agent that the pod's host cannot run them, and to go on without it.
 
 Python, pip and the generator servers run in a bare environment: `PATH`, `HOME`, the libraries' path and NVIDIA's variables. They never get the pod's own variables, such as Runpod's key.
 
@@ -387,18 +391,36 @@ sequenceDiagram
   S->>Q: release: completions go on
 ```
 
-- **Unloading:** Ollama with `keep_alive: 0`, until `/api/ps` no longer lists the model ([generate a response](../web/ollama/generate-a-response.md)); vLLM stops.
-- **Loading again:** Ollama with `keep_alive: -1`, at the context it was fitted with; vLLM starts with the context it fitted, without a new fit.
+- **Unloading:** Ollama with `keep_alive: 0`, until `/api/ps` no longer lists the model ([generate a response](../web/ollama/generate-a-response.md)); vLLM sleeps, or stops ([vLLM's sleep](#vllms-sleep)).
+- **Loading again:** Ollama with `keep_alive: -1`, at the context it was fitted with; vLLM wakes up, or starts with the context it fitted, without a new fit.
 - **Between families,** a family's server stops before another family's job runs: a process that ran a job holds GPU memory until it exits. A server that only checked jobs holds none, and stays up.
 
-> [!NOTE]
-> vLLM stops and starts again until the live checks choose between that and its [sleep mode](../web/vllm/sleep-mode.md) (decision 6 of the plan for generators, step 13). Only the [`generate` check](../development/e2e/suite.md#the-generate-check) asks for sleep mode, with `CODEMAN_VLLM_SWAP=sleep` in the pod's environment: vLLM then starts with `--enable-sleep-mode` and `VLLM_SERVER_DEV_MODE=1`, unloads with `POST /sleep?level=1`, its weights kept in the host's memory, and loads with `POST /wake_up`. Those development routes stay on the pod's loopback: the gateway forwards none of them.
-
-The supervisor measures each job and the last swap, for the live checks, in `/admin/status` (`generators.measured`): the primary's unload and load, the family's server's start, the model's load as the generator server reports it (`load_seconds`), the job's run, and the GPU's memory in use, read with `nvidia-smi` before the job, at each poll for its peak, and after each swap.
+The supervisor measures each job and the last swap, for the live checks, in `/admin/status` (`generators.measured`): the primary's unload and load, the family's server's start, the model's load as the generator server reports it (`load_seconds`), the job's run, and the GPU's memory in use, read with `nvidia-smi` before the job, at each poll for its peak, and after each swap. With vLLM, the swap's `way` is `sleep` or `restart`, and `reason` says why a restart replaced a sleep.
 
 When the services coexist (`0`), jobs run beside the primary, each family's queue at once, and the servers stay up.
 
 **Cost:** each job is a request of its run ([splitting](#splitting)). It is processed from when it takes its place, its swap included, to its end; its time in the queue costs nothing. Loading the primary again after the jobs is idle time.
+
+#### vLLM's sleep
+
+On a group's pod whose services swap, vLLM starts with `--enable-sleep-mode` and `VLLM_SERVER_DEV_MODE=1` ([sleep mode](../web/vllm/sleep-mode.md); decision 6 of the plan for generators, step 19). Its development routes stay on the pod's loopback: the gateway forwards none of them. Before each swap, the gateway chooses:
+
+| When | vLLM |
+| --- | --- |
+| Its weights, the generator's files and a margin of 2 GiB fit the memory the pod may still use | Sleeps at level 1 (`POST /sleep?level=1`), its weights in the host's memory, and wakes up after the jobs (`POST /wake_up`) |
+| They do not fit, or the weights or the memory are unknown | Stops, and starts again after the jobs. The pod's log says why, with the numbers |
+| `CODEMAN_VLLM_SWAP` is `restart` | Stops, and starts again after the jobs |
+
+- **The memory the pod may still use:** the lesser of `/proc/meminfo`'s `MemAvailable` and, when its cgroup (v2 or v1) has a limit, that limit less the cgroup's use without its inactive file cache, which the kernel reclaims first.
+- **vLLM's weights:** `CODEMAN_VLLM_WEIGHTS_BYTES`, the model's and its draft model's safetensors.
+- **The generator's files:** the largest generator waiting when the swap starts, with its family's helpers, from the manifest's sizes. A larger one that comes before vLLM wakes makes the gateway check again, without the weights it holds already, and stop vLLM when it does not fit.
+- **The margin** (`SLEEP_MARGIN_BYTES`): the generator server's Python, torch and buffers, which the files do not count.
+
+| What fails | Then |
+| --- | --- |
+| `/sleep` | vLLM stops, and starts again after the jobs |
+| `/wake_up`, or `/health` after it | vLLM stops, and starts again with its fitted context |
+| vLLM exits while asleep | It starts again with its fitted context |
 
 ### Closing a run
 

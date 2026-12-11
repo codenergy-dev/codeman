@@ -28,7 +28,7 @@ import {
 } from "../testing/gguf.ts";
 import { seedRuns } from "../testing/ledger-runs.ts";
 import { generatorsAlone } from "./generators.ts";
-import { FitRefused, type PodSpec } from "./gpu.ts";
+import { FitRefused, type PodSpec, PodStartFailure } from "./gpu.ts";
 import type { ModelHub } from "./huggingface.ts";
 import { ENGINE_RELEASES, IMAGES_BEFORE_SALAD } from "./images.ts";
 import { IMAGES_WITHOUT_OLLAMA_SETTINGS, ollama, SINGLE_RUN_IMAGES } from "./ollama.ts";
@@ -1513,6 +1513,22 @@ test("a model that does not fit fails the run with the gateway's reason, and no 
   assert.equal(joining.gpu.created.length, 1);
 });
 
+test("a start failed for the host's CUDA keeps the gateway's marker", async () => {
+  const reason =
+    "The host's driver supports CUDA 12.8, older than the 13.0 that vLLM's image needs: a fault of this host, not of the settings, so another attempt may land on a host with a newer driver.";
+  const failing = setup({ real: true, image: SHARED_IMAGE });
+  failing.gateways.state("pod1").ready = false;
+  failing.gateways.state("pod1").failure = reason;
+  failing.gateways.state("pod1").failureCode = "host-cuda";
+  await assert.rejects(failing.open("7", "300"), (error: unknown) => {
+    const cause = error instanceof OpenFailure ? error.cause : error;
+    assert.ok(cause instanceof PodStartFailure);
+    assert.equal(cause.code, "host-cuda");
+    assert.equal(cause.message, `Pod pod1 did not serve qwen3-coder:30b: ${reason}`);
+    return true;
+  });
+});
+
 test("a task that waits for a pod whose start fails fails with it, after its creator terminated it", async () => {
   const reason = "`qwen3-coder:30b` does not fit the GPU.";
   const message = `Pod pod1 did not serve qwen3-coder:30b: ${reason}`;
@@ -2674,9 +2690,10 @@ test("a group's generators are part of its pod's settings, in any order; a pod w
   assert.notEqual(group, alone);
   assert.equal(podSettingsKey({ ...shared, generators: [image, speech] }, "o/r#7"), group);
   assert.notEqual(podSettingsKey({ ...shared, generators: [image] }, "o/r#7"), group);
-  // vLLM's sleep mode, which only the live checks ask for, makes another pod.
+  // vLLM's restarts, which only the live checks ask for, make another pod; its sleep, the
+  // default, keeps the hash.
   assert.notEqual(
-    podSettingsKey({ ...shared, generators: [image, speech], vllmSwap: "sleep" }, "o/r#7"),
+    podSettingsKey({ ...shared, generators: [image, speech], vllmSwap: "restart" }, "o/r#7"),
     group,
   );
   // So are their locks, through the manifest's digest.
@@ -2753,6 +2770,56 @@ test("a group's pod records its manifest; its services swap, and it takes one ta
   small.gpu.memories["GPU-A"] = 24;
   await assert.rejects(small.open("7", "300", more), /needs 30\.00 GiB of GPU memory at its peak/);
   assert.equal(small.gpu.created.length, 0);
+});
+
+test("a group's pod asks for CUDA 13.0 whatever its engine, and stops before any pod without a host that offers it", async () => {
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const group = { generators: [image] };
+  // Ollama's image needs no CUDA version, but the generators' torch does (decision 20).
+  const ollamaGroup = setup({ real: true, image: SHARED_IMAGE });
+  await ollamaGroup.open("7", "300", group);
+  assert.equal(ollamaGroup.gpu.created[0]?.minCudaVersion, "13.0");
+  const old = setup({ real: true, image: SHARED_IMAGE });
+  old.gpu.cuda["GPU-A"] = [{ version: "12.8", available: true }];
+  await assert.rejects(old.open("7", "300", group), (error: unknown) => {
+    assert.ok(!(error instanceof ProfileUnavailable));
+    assert.equal(
+      (error as Error).message,
+      "Fake offers no host with GPU-A and CUDA 13.0 or newer, which the generators' torch needs, so no pod was created: use another GPU type.",
+    );
+    return true;
+  });
+  old.gpu.cuda["GPU-A"] = [{ version: "13.0", available: false }];
+  await assert.rejects(old.open("8", "300", group), (error: unknown) => {
+    assert.ok(error instanceof ProfileUnavailable);
+    assert.match(
+      String(error),
+      /has room now \(Fake offers 13\.0\), which the generators' torch needs/,
+    );
+    return true;
+  });
+  assert.deepEqual(old.gpu.created, []);
+
+  // A vLLM group's pod: both need it; its gateway gets the weights' bytes, and sleeps by default.
+  const vllmGroup = vllmSetup();
+  await vllmGroup.open("7", "300", { ...onVllm, ...group });
+  const spec = vllmGroup.gpu.created[0];
+  assert.equal(spec?.minCudaVersion, "13.0");
+  assert.equal(spec?.env.CODEMAN_VLLM_WEIGHTS_BYTES, String(23.4e9));
+  assert.equal(spec?.env.CODEMAN_VLLM_SWAP, undefined);
+  const restarting = vllmSetup();
+  await restarting.open("7", "300", { ...onVllm, ...group, vllmSwap: "restart" });
+  assert.equal(restarting.gpu.created[0]?.env.CODEMAN_VLLM_SWAP, "restart");
+  const none = vllmSetup();
+  none.gpu.cuda["GPU-A"] = [{ version: "12.8", available: true }];
+  await assert.rejects(
+    none.open("7", "300", { ...onVllm, ...group }),
+    /CUDA 13\.0 or newer, which vLLM's image and the generators' torch need, so no pod was created: use another GPU type\.$/,
+  );
+  // A vLLM pod without generators gets no weights' bytes: it never swaps.
+  const alone = vllmSetup();
+  await alone.open("7", "300", onVllm);
+  assert.equal(alone.gpu.created[0]?.env.CODEMAN_VLLM_WEIGHTS_BYTES, undefined);
 });
 
 test("a tool's pod of generators only starts no engine, takes its profile's tasks, and has a hash of its own", async () => {

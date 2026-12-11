@@ -20,12 +20,15 @@ import type { Store } from "../store/store.ts";
 import type { InferenceEngine } from "./engine.ts";
 import {
   FAMILY_DISK_GB,
+  GENERATORS_MIN_CUDA,
   GENERATORS_SWAP_VARIABLE,
   GENERATORS_VARIABLE,
   VLLM_SWAP_VARIABLE,
+  VLLM_WEIGHTS_VARIABLE,
 } from "./generator-manifest.ts";
 import { GENERATOR_PEAKS, generatorsAlone, type PodGenerator, servicesFit } from "./generators.ts";
 import {
+  compareCuda,
   DEFAULT_HOSTS,
   endpointProblems,
   FitRefused,
@@ -171,11 +174,12 @@ export interface PodSettings extends SelfHostedSettings {
    */
   generators?: readonly PodGenerator[] | undefined;
   /**
-   * How vLLM swaps with the generators on a group's pod whose services swap: stopped and started
-   * again when undefined, or put to sleep at level 1. Only the live checks set it, to measure both
-   * (decision 6 of the plan for generators); no setting names it.
+   * How vLLM swaps with the generators on a group's pod whose services swap: put to sleep at
+   * level 1 when the host's memory holds it when undefined, or stopped and started again with
+   * `restart`. Only the live checks set it, to measure the restart (decision 6 of the plan for
+   * generators, step 19); no setting names it.
    */
-  vllmSwap?: "sleep" | undefined;
+  vllmSwap?: "restart" | undefined;
   /**
    * Set when the pod serves its generators only, with no language model: a tool's pod outside
    * the agent's instance whose group has no agent profile (decision 4 of the plan for
@@ -546,6 +550,8 @@ interface GatewayStatus {
   fit?: FitReport | VllmFitReport;
   /** Why the model could not be served. */
   failure?: string;
+  /** A marker of its cause: `host-cuda` when the host's driver is too old (decision 20). */
+  failureCode?: string;
 }
 
 /** A pod's gateway, as the key jobs reach it: its URL and the nonce of its admin token. */
@@ -1261,6 +1267,7 @@ export class PodInference implements InferenceProvider {
           )) as GatewayStatus;
           throw new PodStartFailure(
             `Pod ${podId} did not serve ${model}: ${status.failure ?? "its gateway reported a failure"}`,
+            status.failureCode,
           );
         }
         const ready = health.ready === true;
@@ -1391,6 +1398,25 @@ export class PodInference implements InferenceProvider {
     const bootstrap = podBootstrap(resolution.artifacts);
     const hosts = this.#hosts;
     const prices = await this.#prices(gpuType, hosts, priority);
+    // vLLM's image and the generators' torch each need a host with a recent CUDA (decision 20 of
+    // the plan for generators), which the pod asks for, and which a host must offer now.
+    const needsCuda = [
+      ...(onVllm(this.#settings) && !generatorsOnly
+        ? [{ version: VLLM_MIN_CUDA, what: "vLLM's image" }]
+        : []),
+      ...(resolution.generators
+        ? [{ version: GENERATORS_MIN_CUDA, what: "the generators' torch" }]
+        : []),
+    ];
+    const minCuda = needsCuda
+      .map(({ version }) => version)
+      .sort(compareCuda)
+      .at(-1);
+    if (minCuda)
+      await this.#checkCuda(
+        minCuda,
+        needsCuda.map(({ what }) => what),
+      );
     // A pod of generators only starts no engine: nothing of the engine's is fitted.
     const vllm =
       onVllm(this.#settings) && !generatorsOnly ? await this.#prepareVllm(log) : undefined;
@@ -1421,6 +1447,8 @@ export class PodInference implements InferenceProvider {
               ...(vllm && this.#settings.vllmSwap
                 ? { [VLLM_SWAP_VARIABLE]: this.#settings.vllmSwap }
                 : {}),
+              // What the gateway checks the host's memory holds before vLLM sleeps (step 19).
+              ...(vllm ? { [VLLM_WEIGHTS_VARIABLE]: String(vllm.weightsBytes) } : {}),
             }
           : {}),
         CODEMAN_ORGANIZATION: owner,
@@ -1438,7 +1466,8 @@ export class PodInference implements InferenceProvider {
       port: GATEWAY_PORT,
       gpuType,
       diskGb: (vllm?.diskGb ?? DISK_GB) + generatorsDiskGb(resolution.generators),
-      ...(vllm ? { minCudaVersion: VLLM_MIN_CUDA, sharedMemoryGb: VLLM_SHARED_MEMORY_GB } : {}),
+      ...(minCuda ? { minCudaVersion: minCuda } : {}),
+      ...(vllm ? { sharedMemoryGb: VLLM_SHARED_MEMORY_GB } : {}),
       ...(this.#settings.hosts ? { hosts } : {}),
       ...(priority ? { priority } : {}),
     });
@@ -1482,38 +1511,47 @@ export class PodInference implements InferenceProvider {
   }
 
   /**
-   * Before creating a vLLM pod, at no cost: a host of the GPU type must offer vLLM's CUDA now
-   * (decision 2 of the plan for vLLM on pods), and the model, and its draft model, must be public
-   * on Hugging Face with safetensors weights, whose size sets the pod's disk (decision 10). Gives
-   * the disk and the cached context.
+   * Before creating a pod that needs a recent CUDA, at no cost: a host of the GPU type must offer
+   * it now, on a provider that tells (decision 2 of the plan for vLLM on pods; decision 20 of the
+   * plan for generators). `what` names what needs it, for the refusal.
+   */
+  async #checkCuda(version: string, what: readonly string[]): Promise<void> {
+    if (!this.#host.cudaVersions) return;
+    const { gpuType } = this.#settings;
+    // Any kind of host the pod may run on will do: the provider places it on one with room.
+    const offered = (
+      await Promise.all(
+        this.#hosts.map((host) => this.#host.cudaVersions?.(gpuType, version, host) ?? []),
+      )
+    ).flat();
+    if (offered.some(({ available }) => available)) return;
+    const versions = [...new Set(offered.map(({ version }) => version))];
+    const on = this.#hosts.length > 1 ? ` on ${this.#hosts.join(" or ")} hosts` : "";
+    const provider = displayName(this.#options.gpu.name);
+    const needs = `which ${what.join(" and ")} ${what.length > 1 ? "need" : "needs"}`;
+    if (versions.length === 0) {
+      // Ollama's image needs none: only a pod without generators may change to it.
+      const ollama = what.length === 1 && what[0] === "vLLM's image" ? ", or `engine: ollama`" : "";
+      throw new Error(
+        `${provider} offers no host${on} with ${gpuType} and CUDA ${version} or newer, ${needs}, so no pod was created: use another GPU type${ollama}.`,
+      );
+    }
+    throw new PodUnavailable(
+      `No host${on} with ${gpuType} and CUDA ${version} or newer has room now (${provider} offers ${versions.join(", ")}), ${needs}, so no pod was created: try again later, or use another GPU type.`,
+    );
+  }
+
+  /**
+   * Before creating a vLLM pod, at no cost: the model, and its draft model, must be public on
+   * Hugging Face with safetensors weights, whose size sets the pod's disk (decision 10 of the plan
+   * for vLLM on pods). Gives the disk and the cached context.
    */
   async #prepareVllm(log: Log): Promise<{
     diskGb: number;
     weightsBytes: number;
     cached: { contextLength: number } | undefined;
   }> {
-    const { gpuType, model } = this.#settings;
-    // Any kind of host the pod may run on will do: the provider places it on one with room.
-    if (this.#host.cudaVersions) {
-      const offered = (
-        await Promise.all(
-          this.#hosts.map((host) => this.#host.cudaVersions?.(gpuType, VLLM_MIN_CUDA, host) ?? []),
-        )
-      ).flat();
-      if (!offered.some(({ available }) => available)) {
-        const versions = [...new Set(offered.map(({ version }) => version))];
-        const on = this.#hosts.length > 1 ? ` on ${this.#hosts.join(" or ")} hosts` : "";
-        const provider = displayName(this.#options.gpu.name);
-        if (versions.length === 0) {
-          throw new Error(
-            `${provider} offers no host${on} with ${gpuType} and CUDA ${VLLM_MIN_CUDA} or newer, which vLLM's image needs, so no pod was created: use another GPU type, or \`engine: ollama\`.`,
-          );
-        }
-        throw new PodUnavailable(
-          `No host${on} with ${gpuType} and CUDA ${VLLM_MIN_CUDA} or newer has room now (${provider} offers ${versions.join(", ")}), which vLLM's image needs, so no pod was created: try again later, or use another GPU type.`,
-        );
-      }
-    }
+    const { model } = this.#settings;
     const hub = this.#options.hub ?? new HuggingFace(this.#options.fetch);
     const draft = this.#settings.vllm?.["speculative-model"];
     const models = await Promise.all([model, ...(draft ? [draft] : [])].map((id) => hub.model(id)));

@@ -590,10 +590,10 @@ describe("the generate check", () => {
     assertAllTerminated(runpod);
     assertNothingLeaks(lines, runpod);
     const [pod] = runpod.pods.values();
-    // A 24 GB GPU, vLLM's image, the group's generators, and vLLM's sleep mode.
+    // A 24 GB GPU, vLLM's image, the group's generators, and vLLM's sleep mode, the default.
     assert.equal(pod?.gpu, "NVIDIA RTX A5000");
     assert.equal(pod?.env.CODEMAN_ENGINE, "vllm");
-    assert.equal(pod?.env.CODEMAN_VLLM_SWAP, "sleep");
+    assert.equal(pod?.env.CODEMAN_VLLM_SWAP, undefined);
     assert.equal(pod?.env.CODEMAN_GENERATORS_SWAP, "1");
     assert.deepEqual(JSON.parse(pod?.env.CODEMAN_GENERATORS ?? "{}").models.sort(), [
       "ACE-Music/acestep-v15-xl-turbo-diffusers",
@@ -617,7 +617,7 @@ describe("the generate check", () => {
       assert.match(
         line(lines, `generate.${kind}`),
         new RegExp(
-          `result=pass kind=${kind} model=\\S+ format=${format} bytes=\\d+ generate_s=[\\d.]+ unload_s=4.2 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=900 gpu_peak_mib=14336 gpu_after_unload_mib=900 vllm_load_s=48.7 gpu_after_load_mib=21504 chat_http_status=200`,
+          `result=pass kind=${kind} model=\\S+ format=${format} bytes=\\d+ generate_s=[\\d.]+ unload_s=4.2 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=900 gpu_peak_mib=14336 vllm_swap_way=sleep gpu_after_unload_mib=900 vllm_load_s=48.7 gpu_after_load_mib=21504 chat_http_status=200`,
         ),
       );
     }
@@ -644,7 +644,7 @@ describe("the generate check", () => {
     assert.match(line(lines, "done"), /result=pass/);
   });
 
-  test("restarts vLLM by default, and fails when a job fails, terminating the pod", async () => {
+  test("restarts vLLM by default, as the workflow's input, and fails when a job fails, terminating the pod", async () => {
     const { code, lines, runpod } = await run(
       ["--checks=generate", "--generate-kinds=3d"],
       { generators: { failJobs: true } },
@@ -654,7 +654,7 @@ describe("the generate check", () => {
     assertAllTerminated(runpod);
     assertNothingLeaks(lines, runpod);
     const [pod] = runpod.pods.values();
-    assert.equal(pod?.env.CODEMAN_VLLM_SWAP, undefined);
+    assert.equal(pod?.env.CODEMAN_VLLM_SWAP, "restart");
     assert.match(
       line(lines, "generate.3d"),
       /result=fail kind=3d model=stabilityai\/TripoSR error=GenerationError message="The job failed on the pod: The pipeline ran out of memory."/,

@@ -746,6 +746,65 @@ var PODS = { runpod: "runpodPods", salad: "saladPods" };
 var PODS_KEYS = Object.values(PODS);
 var E2E = false ? redirects(process.env) : void 0;
 
+// src/kinds.ts
+var KINDS = ["text", "image", "video", "speech", "music", "3d"];
+function isKind(text) {
+  return KINDS.includes(text);
+}
+
+// src/inference/generator-manifest.ts
+var GENERATORS_MANIFEST = "generators/manifest.json";
+var GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
+var GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
+var VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
+var VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
+var GENERATORS_MIN_CUDA = "13.0";
+var SHA256 = /^[0-9a-f]{64}$/;
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isFile(value) {
+  return isObject(value) && typeof value.path === "string" && typeof value.url === "string" && typeof value.sha256 === "string" && SHA256.test(value.sha256);
+}
+function parseManifest(value) {
+  const bad = (what) => new Error(`${GENERATORS_MANIFEST} is not valid: ${what}.`);
+  if (!isObject(value) || value.version !== 1) throw bad("its version is not 1");
+  const { python, families, models } = value;
+  if (!isObject(python) || typeof python.release !== "string" || typeof python.publishedAt !== "string" || typeof python.url !== "string" || typeof python.sha256 !== "string" || !SHA256.test(python.sha256)) {
+    throw bad("`python` needs a release, its date, a URL and a SHA-256");
+  }
+  if (!isObject(families) || !isObject(models)) throw bad("it needs `families` and `models`");
+  for (const [name, family] of Object.entries(families)) {
+    if (!isObject(family) || !isObject(family.locks)) throw bad(`family ${name} has no locks`);
+    for (const lock of Object.values(family.locks)) {
+      if (!isObject(lock) || typeof lock.path !== "string" || typeof lock.sha256 !== "string") {
+        throw bad(`a lock of ${name} needs a path and a SHA-256`);
+      }
+    }
+    if (family.sources !== void 0 && !(Array.isArray(family.sources) && family.sources.every(isFile))) {
+      throw bad(`family ${name}'s sources need a path, a URL and a SHA-256 each`);
+    }
+  }
+  for (const [id, model] of Object.entries(models)) {
+    if (!isObject(model) || typeof model.family !== "string" || !isObject(families[model.family]) || typeof model.revision !== "string" || !Array.isArray(model.files) || !model.files.every(isFile) || model.kind !== void 0 && (typeof model.kind !== "string" || !isKind(model.kind) || model.kind === "text")) {
+      throw bad(
+        `model ${id} needs a known family, a revision and its files, and a generator's kind`
+      );
+    }
+  }
+  return value;
+}
+function parseLock(value) {
+  if (!isObject(value) || value.version !== 1 || !Array.isArray(value.packages) || !value.packages.every(
+    (one) => isObject(one) && typeof one.name === "string" && typeof one.version === "string" && typeof one.url === "string" && typeof one.sha256 === "string" && SHA256.test(one.sha256)
+  )) {
+    throw new Error(
+      "A generator lock is not valid: each package needs a name, a version, a URL and a SHA-256."
+    );
+  }
+  return value;
+}
+
 // src/inference/engine.ts
 function openAiUsage(body, cachedApart = false) {
   if (typeof body !== "object" || body === null) return void 0;
@@ -1642,6 +1701,8 @@ var Gateway = class {
    * it failed, since it takes no token.
    */
   failure;
+  /** A marker of the failure's cause, which the status reports: `host-cuda` (decision 20). */
+  failureCode;
   constructor(options) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
@@ -1952,6 +2013,8 @@ var Gateway = class {
       vllm: this.vllm,
       fit: this.fit,
       failure: this.failure,
+      // Optional: the host's driver failed the start (`HOST_CUDA` in host.ts).
+      ...this.failureCode ? { failureCode: this.failureCode } : {},
       // Optional: a group's pod's generators (supervisor.ts).
       ...this.generators ? { generators: this.generators.status() } : {},
       serving: this.serving,
@@ -2295,494 +2358,21 @@ function runSettings(body) {
 import { execFile, spawn as spawn2 } from "node:child_process";
 import { createHash as createHash2, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readFile, rename, rm as rm2, statfs, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join as join2, normalize, sep } from "node:path";
-
-// src/kinds.ts
-var KINDS = ["text", "image", "video", "speech", "music", "3d"];
-function isKind(text) {
-  return KINDS.includes(text);
-}
-
-// src/inference/generator-manifest.ts
-var GENERATORS_MANIFEST = "generators/manifest.json";
-var GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
-var GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
-var VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
-var SHA256 = /^[0-9a-f]{64}$/;
-function isObject(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function isFile(value) {
-  return isObject(value) && typeof value.path === "string" && typeof value.url === "string" && typeof value.sha256 === "string" && SHA256.test(value.sha256);
-}
-function parseManifest(value) {
-  const bad = (what) => new Error(`${GENERATORS_MANIFEST} is not valid: ${what}.`);
-  if (!isObject(value) || value.version !== 1) throw bad("its version is not 1");
-  const { python, families, models } = value;
-  if (!isObject(python) || typeof python.release !== "string" || typeof python.publishedAt !== "string" || typeof python.url !== "string" || typeof python.sha256 !== "string" || !SHA256.test(python.sha256)) {
-    throw bad("`python` needs a release, its date, a URL and a SHA-256");
-  }
-  if (!isObject(families) || !isObject(models)) throw bad("it needs `families` and `models`");
-  for (const [name, family] of Object.entries(families)) {
-    if (!isObject(family) || !isObject(family.locks)) throw bad(`family ${name} has no locks`);
-    for (const lock of Object.values(family.locks)) {
-      if (!isObject(lock) || typeof lock.path !== "string" || typeof lock.sha256 !== "string") {
-        throw bad(`a lock of ${name} needs a path and a SHA-256`);
-      }
-    }
-    if (family.sources !== void 0 && !(Array.isArray(family.sources) && family.sources.every(isFile))) {
-      throw bad(`family ${name}'s sources need a path, a URL and a SHA-256 each`);
-    }
-  }
-  for (const [id, model] of Object.entries(models)) {
-    if (!isObject(model) || typeof model.family !== "string" || !isObject(families[model.family]) || typeof model.revision !== "string" || !Array.isArray(model.files) || !model.files.every(isFile) || model.kind !== void 0 && (typeof model.kind !== "string" || !isKind(model.kind) || model.kind === "text")) {
-      throw bad(
-        `model ${id} needs a known family, a revision and its files, and a generator's kind`
-      );
-    }
-  }
-  return value;
-}
-function parseLock(value) {
-  if (!isObject(value) || value.version !== 1 || !Array.isArray(value.packages) || !value.packages.every(
-    (one) => isObject(one) && typeof one.name === "string" && typeof one.version === "string" && typeof one.url === "string" && typeof one.sha256 === "string" && SHA256.test(one.sha256)
-  )) {
-    throw new Error(
-      "A generator lock is not valid: each package needs a name, a version, a URL and a SHA-256."
-    );
-  }
-  return value;
-}
-
-// src/gateway/server-code.ts
-import { readdirSync, readFileSync as readFileSync2 } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-function serverSourcePaths(root) {
-  const package_ = readdirSync(join(root, "codeman_generators")).filter((name) => name.endsWith(".py")).sort().map((name) => `codeman_generators/${name}`);
-  return ["main.py", ...package_];
-}
-function generatorServerFiles() {
-  if (typeof define_CODEMAN_GENERATOR_SERVER_default !== "undefined") return define_CODEMAN_GENERATOR_SERVER_default;
-  return readServerSources(fileURLToPath(new URL("../../generators/server/", import.meta.url)));
-}
-function readServerSources(root) {
-  return Object.fromEntries(
-    serverSourcePaths(root).map((path) => [path, readFileSync2(join(root, path), "utf8")])
-  );
-}
-
-// src/gateway/generators.ts
-var SWAP_VARIABLE = GENERATORS_SWAP_VARIABLE;
-var SHA2562 = /^[0-9a-f]{64}$/;
-var MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
-function generatorsVariable(env) {
-  const text = env[GENERATORS_VARIABLE];
-  if (!text) return void 0;
-  let value;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw new Error(`${GENERATORS_VARIABLE} is not JSON.`);
-  }
-  const { manifest, models } = value ?? {};
-  const { url, sha256: sha2562 } = manifest ?? {};
-  if (typeof url !== "string" || !/^https?:\/\//.test(url) || !url.endsWith(`/${GENERATORS_MANIFEST}`) || typeof sha2562 !== "string" || !SHA2562.test(sha2562) || !Array.isArray(models) || models.length === 0 || !models.every((model) => typeof model === "string" && MODEL_ID.test(model))) {
-    throw new Error(
-      `${GENERATORS_VARIABLE} needs the manifest's URL, ending in ${GENERATORS_MANIFEST}, its SHA-256, and the models.`
-    );
-  }
-  return { manifest: { url, sha256: sha2562 }, models: [...new Set(models)] };
-}
-function servicesSwap(env) {
-  return env[SWAP_VARIABLE] !== "0";
-}
-function vllmSleeps(env) {
-  return env[VLLM_SWAP_VARIABLE] === "sleep";
-}
-function gpuMemoryUsed(output) {
-  const value = Number(output.split("\n")[0]?.trim());
-  return output.trim() !== "" && Number.isFinite(value) && value >= 0 ? value : void 0;
-}
-function gpuMemory() {
-  const run = (file) => new Promise(
-    (resolve, reject) => execFile(
-      file,
-      ["--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-      { timeout: 1e4 },
-      (error3, stdout) => error3 ? reject(error3) : resolve(stdout)
-    )
-  );
-  return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi")).then(gpuMemoryUsed, () => void 0);
-}
-function servedGenerators(manifest, models) {
-  const served = [];
-  for (const model of models) {
-    const entry = manifest.models[model];
-    if (!entry) throw new Error(`${model} is not in Codeman's generators manifest.`);
-    if (entry.kind !== void 0) served.push({ model, kind: entry.kind, family: entry.family });
-  }
-  if (served.length === 0) throw new Error(`${GENERATORS_VARIABLE} names no generator.`);
-  return served;
-}
-var TamperedFile = class extends Error {
-};
-var DiskFull = class extends Error {
-};
-var RESERVE_BYTES = 2 * 2 ** 30;
-var TRIES = 3;
-var STALL_MS = 12e4;
-async function prepareGenerators(options) {
-  const { variable, home, variant, log } = options;
-  const step = (text) => {
-    options.step?.(text);
-    log(`Generators: ${text}.`);
-  };
-  const fetchFn = options.fetch ?? fetch;
-  const run = options.run ?? spawnRun(log);
-  const free = options.free ?? freeBytes;
-  const downloads = join2(home, "downloads");
-  await rm2(home, { recursive: true, force: true });
-  await mkdir(downloads, { recursive: true, mode: 448 });
-  step("downloading the manifest");
-  const manifestFile = join2(home, "manifest.json");
-  await download(fetchFn, variable.manifest.url, variable.manifest.sha256, manifestFile, options);
-  const manifestBytes = await readText(manifestFile);
-  const manifest = parseManifest(JSON.parse(manifestBytes));
-  const served = servedGenerators(manifest, variable.models);
-  for (const model of variable.models) {
-    if (!manifest.models[model]) throw new Error(`${model} is not in the manifest.`);
-  }
-  const families = [...new Set(variable.models.map((model) => manifest.models[model]?.family))].filter((family) => family !== void 0).sort();
-  const base = variable.manifest.url.slice(0, -GENERATORS_MANIFEST.length);
-  step(`downloading the ${variant} locks of ${families.join(", ")}`);
-  const locks = /* @__PURE__ */ new Map();
-  for (const family of families) {
-    const entry = manifest.families[family]?.locks[variant];
-    if (!entry || !SHA2562.test(entry.sha256)) {
-      throw new Error(`The manifest has no ${variant} lock for ${family}.`);
-    }
-    const file = join2(downloads, `${family}-${variant}.json`);
-    await download(fetchFn, `${base}${checkedPath(entry.path)}`, entry.sha256, file, options);
-    const lock = parseLock(JSON.parse(await readText(file)));
-    if (lock.family !== family || lock.variant !== variant) {
-      throw new TamperedFile(`${entry.path} is not the ${variant} lock of ${family}.`);
-    }
-    locks.set(family, lock);
-  }
-  const weights = join2(home, "models");
-  const code = join2(home, "code");
-  const wheels = join2(downloads, "wheels");
-  const files = [];
-  const python = join2(downloads, "python.tar.gz");
-  files.push({ url: manifest.python.url, sha256: manifest.python.sha256, file: python });
-  const wheelFiles = /* @__PURE__ */ new Map();
-  for (const lock of locks.values()) {
-    for (const one of lock.packages) {
-      if (wheelFiles.has(one.sha256)) continue;
-      const name = decodeURIComponent(new URL(one.url).pathname.split("/").pop() ?? "");
-      if (!/^[\w.+-]+\.whl$/.test(name)) throw new Error(`${one.url} does not name a wheel.`);
-      const file = join2(wheels, one.sha256.slice(0, 16), name);
-      wheelFiles.set(one.sha256, file);
-      files.push({ url: one.url, sha256: one.sha256, file });
-    }
-  }
-  for (const model of variable.models) {
-    const entry = manifest.models[model];
-    for (const one of entry.files) files.push(placed(one, join2(weights, model)));
-  }
-  for (const family of families) {
-    for (const one of manifest.families[family]?.sources ?? []) {
-      files.push(placed(one, join2(code, family)));
-    }
-  }
-  const known = files.reduce((total, one) => total + (one.size ?? 0), 0);
-  const available = await free(home);
-  if (known + RESERVE_BYTES > available) {
-    throw new DiskFull(
-      `The models' files take ${gb(known)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`
-    );
-  }
-  step(`downloading ${files.length} files`);
-  let done = 0;
-  await inParallel(files, options.parallel ?? 4, async (one) => {
-    await download(fetchFn, one.url, one.sha256, one.file, options);
-    done++;
-    if (done % 25 === 0) options.step?.(`downloaded ${done} of ${files.length} files`);
-  });
-  log(`Generators: checked the SHA-256 of ${files.length} files.`);
-  step("installing Python");
-  const runtime = join2(home, "python");
-  await mkdir(runtime, { recursive: true });
-  await run("tar", ["-xzf", python, "-C", home, "--no-same-owner"], bareEnvironment(home));
-  await rm2(python);
-  const interpreter = join2(runtime, "bin", "python3");
-  const pythons = {};
-  for (const family of families) {
-    step(`installing the ${variant} wheels of ${family}`);
-    const venv = join2(home, "venv", family);
-    await run(interpreter, ["-I", "-m", "venv", venv], bareEnvironment(home));
-    const lock = locks.get(family);
-    const requirements = join2(downloads, `${family}-requirements.txt`);
-    await writeFile(
-      requirements,
-      lock.packages.map((one) => `${wheelFiles.get(one.sha256)} --hash=sha256:${one.sha256}
-`).join("")
-    );
-    await run(
-      join2(venv, "bin", "python"),
-      [
-        "-I",
-        "-m",
-        "pip",
-        "install",
-        "--no-index",
-        "--no-deps",
-        "--require-hashes",
-        "--only-binary=:all:",
-        "--no-cache-dir",
-        "--disable-pip-version-check",
-        "--no-input",
-        "-q",
-        "-r",
-        requirements
-      ],
-      bareEnvironment(home)
-    );
-    pythons[family] = join2(venv, "bin", "python");
-  }
-  await rm2(downloads, { recursive: true, force: true });
-  const server = join2(home, "server");
-  for (const [path, content] of Object.entries(generatorServerFiles())) {
-    const file = join2(server, checkedPath(path));
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, content, { mode: 420 });
-  }
-  step("ready");
-  return {
-    variant,
-    python: pythons,
-    server: join2(server, "main.py"),
-    models: weights,
-    code,
-    manifest: manifestFile,
-    served
-  };
-}
-function checkedPath(path) {
-  const clean = normalize(path);
-  if (isAbsolute(clean) || clean === ".." || clean.startsWith(`..${sep}`) || clean !== path) {
-    throw new Error(`The manifest names a path outside its directory: ${path}.`);
-  }
-  return clean;
-}
-function placed(one, directory) {
-  return {
-    url: one.url,
-    sha256: one.sha256,
-    file: join2(directory, checkedPath(one.path)),
-    size: one.size
-  };
-}
-async function download(fetchFn, url, sha2562, file, options) {
-  const free = options.free ?? freeBytes;
-  await mkdir(dirname(file), { recursive: true, mode: 448 });
-  const partial = `${file}.${randomBytes(4).toString("hex")}.part`;
-  let lastError;
-  for (let attempt = 1; attempt <= TRIES; attempt++) {
-    const stall = new AbortController();
-    let timer = setTimeout(() => stall.abort(), STALL_MS);
-    try {
-      const response = await fetchFn(url, { redirect: "follow", signal: stall.signal });
-      if (!response.ok || !response.body) throw new Error(`it answered ${response.status}`);
-      const length = Number(response.headers.get("content-length") ?? "");
-      if (Number.isFinite(length) && length > 0) {
-        const available = await free(dirname(file));
-        if (length + RESERVE_BYTES > available) {
-          await response.body.cancel().catch(() => {
-          });
-          throw new DiskFull(
-            `${url} takes ${gb(length)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`
-          );
-        }
-      }
-      const hash = createHash2("sha256");
-      const out = createWriteStream(partial, { mode: 384 });
-      const closed = new Promise((resolve, reject) => {
-        out.once("close", resolve);
-        out.once("error", reject);
-      });
-      try {
-        for await (const chunk of response.body) {
-          clearTimeout(timer);
-          timer = setTimeout(() => stall.abort(), STALL_MS);
-          hash.update(chunk);
-          if (!out.write(chunk))
-            await new Promise((resolve) => out.once("drain", () => resolve()));
-        }
-      } finally {
-        out.end();
-        await closed;
-      }
-      const actual = hash.digest("hex");
-      if (actual !== sha2562) {
-        await rm2(partial, { force: true });
-        throw new TamperedFile(`Refused ${url}: its SHA-256 is ${actual}, not ${sha2562}.`);
-      }
-      await rename(partial, file);
-      return;
-    } catch (error3) {
-      await rm2(partial, { force: true });
-      if (error3 instanceof TamperedFile || error3 instanceof DiskFull) throw error3;
-      lastError = stall.signal.aborted ? new Error("it stalled") : error3;
-      if (attempt < TRIES) {
-        options.log(`Generators: downloading ${url} failed (${message(lastError)}); trying again.`);
-        await new Promise((resolve) => setTimeout(resolve, (options.retryMs ?? 5e3) * attempt));
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  throw new Error(`Could not download ${url}: ${message(lastError)}.`);
-}
-async function inParallel(items, parallel, task) {
-  let next = 0;
-  let failed = false;
-  const worker = async () => {
-    while (!failed && next < items.length) {
-      const item = items[next++];
-      try {
-        await task(item);
-      } catch (error3) {
-        failed = true;
-        throw error3;
-      }
-    }
-  };
-  const results = await Promise.allSettled(
-    Array.from({ length: Math.min(parallel, items.length) }, worker)
-  );
-  const rejected = results.find((result) => result.status === "rejected");
-  if (rejected) throw rejected.reason;
-}
-async function freeBytes(directory) {
-  const stats = await statfs(directory);
-  return stats.bavail * stats.bsize;
-}
-function readText(file) {
-  return readFile(file, "utf8");
-}
-function bareEnvironment(home, base = process.env) {
-  const kept = ["PATH", "LANG", "LC_ALL", "TZ", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES"];
-  const env = { HOME: home, PYTHONDONTWRITEBYTECODE: "1" };
-  for (const name of kept) {
-    const value = base[name];
-    if (value) env[name] = value;
-  }
-  for (const [name, value] of Object.entries(base)) {
-    if (value && name.startsWith("NVIDIA_")) env[name] = value;
-  }
-  env.PATH ??= "/usr/local/bin:/usr/bin:/bin";
-  return env;
-}
-function spawnRun(log) {
-  return (command, args, env) => new Promise((resolve, reject) => {
-    const child = spawn2(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
-    let tail = "";
-    const keep = (chunk) => {
-      process.stdout.write(chunk);
-      tail = (tail + chunk.toString("utf8")).slice(-2e3);
-    };
-    child.stdout.on("data", keep);
-    child.stderr.on("data", keep);
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      if (code === 0) resolve();
-      else {
-        const last = tail.trim().split("\n").slice(-5).join(" / ");
-        log(`Generators: ${command} failed.`);
-        reject(
-          new Error(
-            `${command.split("/").pop()} exited with ${signal ?? `code ${code}`}: ${last}`
-          )
-        );
-      }
-    });
-  });
-}
-async function generatorVariant(read) {
-  let output;
-  try {
-    output = await read();
-  } catch {
-    return "cpu";
-  }
-  const version = /CUDA Version:\s*(\d+)\.(\d+)/.exec(output);
-  if (!version) return "cu132";
-  if (Number(version[1]) < 13) {
-    throw new Error(
-      `The GPU's driver supports CUDA ${version[1]}.${version[2]}, older than the 13.0 that the generators' torch needs.`
-    );
-  }
-  return "cu132";
-}
-function nvidiaSmiOutput() {
-  const run = (file) => new Promise(
-    (resolve, reject) => execFile(
-      file,
-      { timeout: 3e4 },
-      (error3, stdout) => error3 ? reject(error3) : resolve(stdout)
-    )
-  );
-  return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi"));
-}
-function familyCommand(prepared, family, places, fakes = []) {
-  const python = prepared.python[family];
-  if (!python) throw new Error(`The pod has no ${family} generators.`);
-  const socket = join2(places.sockets, `${family}.sock`);
-  const served = prepared.served.filter((one) => one.family === family);
-  const faked = fakes.filter((kind) => served.some((one) => one.kind === kind));
-  return {
-    command: python,
-    args: [
-      "-I",
-      prepared.server,
-      "--family",
-      family,
-      "--models",
-      prepared.models,
-      ...served.flatMap((one) => ["--serve", `${one.kind}:${one.model}`]),
-      ...faked.flatMap((kind) => ["--fake", kind]),
-      "--listen",
-      `unix:${socket}`,
-      "--code",
-      prepared.code,
-      "--manifest",
-      prepared.manifest,
-      "--device",
-      prepared.variant === "cu132" ? "cuda" : "cpu",
-      "--outputs",
-      places.outputs
-    ],
-    env: bareEnvironment(places.home),
-    socket
-  };
-}
-function gb(bytes) {
-  return (bytes / 1e9).toFixed(1);
-}
-function message(error3) {
-  return error3 instanceof Error ? error3.message : String(error3);
-}
+import { mkdir, readFile as readFile2, rename, rm as rm2, statfs, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join as join3, normalize, sep } from "node:path";
 
 // src/gateway/host.ts
 import { constants } from "node:fs";
-import { access } from "node:fs/promises";
-import { delimiter, join as join3 } from "node:path";
+import { access, readFile } from "node:fs/promises";
+import { delimiter, join } from "node:path";
 
 // src/inference/gpu.ts
 var DEFAULT_HOSTS = ["secure"];
+function compareCuda(a, b) {
+  const [aMajor = 0, aMinor = 0] = a.split(".").map(Number);
+  const [bMajor = 0, bMinor = 0] = b.split(".").map(Number);
+  return aMajor - bMajor || aMinor - bMinor;
+}
 var PodUnavailable = class extends Error {
 };
 
@@ -3147,7 +2737,7 @@ async function listenEverywhere(listen) {
 async function findCommand(name, env) {
   for (const directory of (env.PATH ?? "").split(delimiter)) {
     if (directory === "") continue;
-    const file = join3(directory, name);
+    const file = join(directory, name);
     if (await access(file, constants.X_OK).then(
       () => true,
       () => false
@@ -3155,6 +2745,467 @@ async function findCommand(name, env) {
       return file;
   }
   return void 0;
+}
+var HOST_CUDA = "host-cuda";
+var HostCudaTooOld = class extends Error {
+  code = HOST_CUDA;
+};
+function cudaRefusal(version, needed, what) {
+  if (compareCuda(version, needed) >= 0) return void 0;
+  return new HostCudaTooOld(
+    `The host's driver supports CUDA ${version}, older than the ${needed} that ${what} needs: a fault of this host, not of the settings, so another attempt may land on a host with a newer driver.`
+  );
+}
+var CGROUP_V1_UNLIMITED = 2 ** 60;
+async function memoryRoom(read = (path) => readFile(path, "utf8")) {
+  const text = (path) => read(path).catch(() => void 0);
+  const meminfo = await text("/proc/meminfo");
+  const kib = meminfo && /^MemAvailable:\s+(\d+)\s*kB/m.exec(meminfo)?.[1];
+  const available = kib ? Number(kib) * 1024 : void 0;
+  const inactive = (stat2, key) => Number(new RegExp(`^${key} (\\d+)$`, "m").exec(stat2 ?? "")?.[1] ?? 0);
+  let cgroup;
+  const max = (await text("/sys/fs/cgroup/memory.max"))?.trim();
+  if (max !== void 0) {
+    const current = Number((await text("/sys/fs/cgroup/memory.current"))?.trim());
+    if (max !== "max" && Number.isFinite(Number(max)) && Number.isFinite(current)) {
+      const used = current - inactive(await text("/sys/fs/cgroup/memory.stat"), "inactive_file");
+      cgroup = Math.max(0, Number(max) - used);
+    }
+  } else {
+    const limit = Number((await text("/sys/fs/cgroup/memory/memory.limit_in_bytes"))?.trim());
+    const usage = Number((await text("/sys/fs/cgroup/memory/memory.usage_in_bytes"))?.trim());
+    if (Number.isFinite(limit) && limit < CGROUP_V1_UNLIMITED && Number.isFinite(usage)) {
+      const stat2 = await text("/sys/fs/cgroup/memory/memory.stat");
+      cgroup = Math.max(0, limit - (usage - inactive(stat2, "total_inactive_file")));
+    }
+  }
+  const bounds = [available, cgroup].filter((one) => one !== void 0);
+  if (bounds.length === 0) return void 0;
+  return { bytes: Math.min(...bounds), available, cgroup };
+}
+
+// src/gateway/server-code.ts
+import { readdirSync, readFileSync as readFileSync2 } from "node:fs";
+import { join as join2 } from "node:path";
+import { fileURLToPath } from "node:url";
+function serverSourcePaths(root) {
+  const package_ = readdirSync(join2(root, "codeman_generators")).filter((name) => name.endsWith(".py")).sort().map((name) => `codeman_generators/${name}`);
+  return ["main.py", ...package_];
+}
+function generatorServerFiles() {
+  if (typeof define_CODEMAN_GENERATOR_SERVER_default !== "undefined") return define_CODEMAN_GENERATOR_SERVER_default;
+  return readServerSources(fileURLToPath(new URL("../../generators/server/", import.meta.url)));
+}
+function readServerSources(root) {
+  return Object.fromEntries(
+    serverSourcePaths(root).map((path) => [path, readFileSync2(join2(root, path), "utf8")])
+  );
+}
+
+// src/gateway/generators.ts
+var SWAP_VARIABLE = GENERATORS_SWAP_VARIABLE;
+var SHA2562 = /^[0-9a-f]{64}$/;
+var MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+function generatorsVariable(env) {
+  const text = env[GENERATORS_VARIABLE];
+  if (!text) return void 0;
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new Error(`${GENERATORS_VARIABLE} is not JSON.`);
+  }
+  const { manifest, models } = value ?? {};
+  const { url, sha256: sha2562 } = manifest ?? {};
+  if (typeof url !== "string" || !/^https?:\/\//.test(url) || !url.endsWith(`/${GENERATORS_MANIFEST}`) || typeof sha2562 !== "string" || !SHA2562.test(sha2562) || !Array.isArray(models) || models.length === 0 || !models.every((model) => typeof model === "string" && MODEL_ID.test(model))) {
+    throw new Error(
+      `${GENERATORS_VARIABLE} needs the manifest's URL, ending in ${GENERATORS_MANIFEST}, its SHA-256, and the models.`
+    );
+  }
+  return { manifest: { url, sha256: sha2562 }, models: [...new Set(models)] };
+}
+function servicesSwap(env) {
+  return env[SWAP_VARIABLE] !== "0";
+}
+function vllmSleeps(env) {
+  return env[VLLM_SWAP_VARIABLE] !== "restart";
+}
+function gpuMemoryUsed(output) {
+  const value = Number(output.split("\n")[0]?.trim());
+  return output.trim() !== "" && Number.isFinite(value) && value >= 0 ? value : void 0;
+}
+function gpuMemory() {
+  const run = (file) => new Promise(
+    (resolve, reject) => execFile(
+      file,
+      ["--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+      { timeout: 1e4 },
+      (error3, stdout) => error3 ? reject(error3) : resolve(stdout)
+    )
+  );
+  return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi")).then(gpuMemoryUsed, () => void 0);
+}
+function servedGenerators(manifest, models) {
+  const served = [];
+  const size = (model) => (manifest.models[model]?.files ?? []).reduce((total, one) => total + (one.size ?? 0), 0);
+  for (const model of models) {
+    const entry = manifest.models[model];
+    if (!entry) throw new Error(`${model} is not in Codeman's generators manifest.`);
+    if (entry.kind === void 0) continue;
+    const helpers = models.filter(
+      (one) => manifest.models[one]?.kind === void 0 && manifest.models[one]?.family === entry.family
+    );
+    const bytes = [model, ...helpers].reduce((total, one) => total + size(one), 0);
+    served.push({ model, kind: entry.kind, family: entry.family, bytes });
+  }
+  if (served.length === 0) throw new Error(`${GENERATORS_VARIABLE} names no generator.`);
+  return served;
+}
+var TamperedFile = class extends Error {
+};
+var DiskFull = class extends Error {
+};
+var RESERVE_BYTES = 2 * 2 ** 30;
+var TRIES = 3;
+var STALL_MS = 12e4;
+async function prepareGenerators(options) {
+  const { variable, home, variant, log } = options;
+  const step = (text) => {
+    options.step?.(text);
+    log(`Generators: ${text}.`);
+  };
+  const fetchFn = options.fetch ?? fetch;
+  const run = options.run ?? spawnRun(log);
+  const free = options.free ?? freeBytes;
+  const downloads = join3(home, "downloads");
+  await rm2(home, { recursive: true, force: true });
+  await mkdir(downloads, { recursive: true, mode: 448 });
+  step("downloading the manifest");
+  const manifestFile = join3(home, "manifest.json");
+  await download(fetchFn, variable.manifest.url, variable.manifest.sha256, manifestFile, options);
+  const manifestBytes = await readText(manifestFile);
+  const manifest = parseManifest(JSON.parse(manifestBytes));
+  const served = servedGenerators(manifest, variable.models);
+  for (const model of variable.models) {
+    if (!manifest.models[model]) throw new Error(`${model} is not in the manifest.`);
+  }
+  const families = [...new Set(variable.models.map((model) => manifest.models[model]?.family))].filter((family) => family !== void 0).sort();
+  const base = variable.manifest.url.slice(0, -GENERATORS_MANIFEST.length);
+  step(`downloading the ${variant} locks of ${families.join(", ")}`);
+  const locks = /* @__PURE__ */ new Map();
+  for (const family of families) {
+    const entry = manifest.families[family]?.locks[variant];
+    if (!entry || !SHA2562.test(entry.sha256)) {
+      throw new Error(`The manifest has no ${variant} lock for ${family}.`);
+    }
+    const file = join3(downloads, `${family}-${variant}.json`);
+    await download(fetchFn, `${base}${checkedPath(entry.path)}`, entry.sha256, file, options);
+    const lock = parseLock(JSON.parse(await readText(file)));
+    if (lock.family !== family || lock.variant !== variant) {
+      throw new TamperedFile(`${entry.path} is not the ${variant} lock of ${family}.`);
+    }
+    locks.set(family, lock);
+  }
+  const weights = join3(home, "models");
+  const code = join3(home, "code");
+  const wheels = join3(downloads, "wheels");
+  const files = [];
+  const python = join3(downloads, "python.tar.gz");
+  files.push({ url: manifest.python.url, sha256: manifest.python.sha256, file: python });
+  const wheelFiles = /* @__PURE__ */ new Map();
+  for (const lock of locks.values()) {
+    for (const one of lock.packages) {
+      if (wheelFiles.has(one.sha256)) continue;
+      const name = decodeURIComponent(new URL(one.url).pathname.split("/").pop() ?? "");
+      if (!/^[\w.+-]+\.whl$/.test(name)) throw new Error(`${one.url} does not name a wheel.`);
+      const file = join3(wheels, one.sha256.slice(0, 16), name);
+      wheelFiles.set(one.sha256, file);
+      files.push({ url: one.url, sha256: one.sha256, file });
+    }
+  }
+  for (const model of variable.models) {
+    const entry = manifest.models[model];
+    for (const one of entry.files) files.push(placed(one, join3(weights, model)));
+  }
+  for (const family of families) {
+    for (const one of manifest.families[family]?.sources ?? []) {
+      files.push(placed(one, join3(code, family)));
+    }
+  }
+  const known = files.reduce((total, one) => total + (one.size ?? 0), 0);
+  const available = await free(home);
+  if (known + RESERVE_BYTES > available) {
+    throw new DiskFull(
+      `The models' files take ${gb(known)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`
+    );
+  }
+  step(`downloading ${files.length} files`);
+  let done = 0;
+  await inParallel(files, options.parallel ?? 4, async (one) => {
+    await download(fetchFn, one.url, one.sha256, one.file, options);
+    done++;
+    if (done % 25 === 0) options.step?.(`downloaded ${done} of ${files.length} files`);
+  });
+  log(`Generators: checked the SHA-256 of ${files.length} files.`);
+  step("installing Python");
+  const runtime = join3(home, "python");
+  await mkdir(runtime, { recursive: true });
+  await run("tar", ["-xzf", python, "-C", home, "--no-same-owner"], bareEnvironment(home));
+  await rm2(python);
+  const interpreter = join3(runtime, "bin", "python3");
+  const pythons = {};
+  for (const family of families) {
+    step(`installing the ${variant} wheels of ${family}`);
+    const venv = join3(home, "venv", family);
+    await run(interpreter, ["-I", "-m", "venv", venv], bareEnvironment(home));
+    const lock = locks.get(family);
+    const requirements = join3(downloads, `${family}-requirements.txt`);
+    await writeFile(
+      requirements,
+      lock.packages.map((one) => `${wheelFiles.get(one.sha256)} --hash=sha256:${one.sha256}
+`).join("")
+    );
+    await run(
+      join3(venv, "bin", "python"),
+      [
+        "-I",
+        "-m",
+        "pip",
+        "install",
+        "--no-index",
+        "--no-deps",
+        "--require-hashes",
+        "--only-binary=:all:",
+        "--no-cache-dir",
+        "--disable-pip-version-check",
+        "--no-input",
+        "-q",
+        "-r",
+        requirements
+      ],
+      bareEnvironment(home)
+    );
+    pythons[family] = join3(venv, "bin", "python");
+  }
+  await rm2(downloads, { recursive: true, force: true });
+  const server = join3(home, "server");
+  for (const [path, content] of Object.entries(generatorServerFiles())) {
+    const file = join3(server, checkedPath(path));
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, content, { mode: 420 });
+  }
+  step("ready");
+  return {
+    variant,
+    python: pythons,
+    server: join3(server, "main.py"),
+    models: weights,
+    code,
+    manifest: manifestFile,
+    served
+  };
+}
+function checkedPath(path) {
+  const clean = normalize(path);
+  if (isAbsolute(clean) || clean === ".." || clean.startsWith(`..${sep}`) || clean !== path) {
+    throw new Error(`The manifest names a path outside its directory: ${path}.`);
+  }
+  return clean;
+}
+function placed(one, directory) {
+  return {
+    url: one.url,
+    sha256: one.sha256,
+    file: join3(directory, checkedPath(one.path)),
+    size: one.size
+  };
+}
+async function download(fetchFn, url, sha2562, file, options) {
+  const free = options.free ?? freeBytes;
+  await mkdir(dirname(file), { recursive: true, mode: 448 });
+  const partial = `${file}.${randomBytes(4).toString("hex")}.part`;
+  let lastError;
+  for (let attempt = 1; attempt <= TRIES; attempt++) {
+    const stall = new AbortController();
+    let timer = setTimeout(() => stall.abort(), STALL_MS);
+    try {
+      const response = await fetchFn(url, { redirect: "follow", signal: stall.signal });
+      if (!response.ok || !response.body) throw new Error(`it answered ${response.status}`);
+      const length = Number(response.headers.get("content-length") ?? "");
+      if (Number.isFinite(length) && length > 0) {
+        const available = await free(dirname(file));
+        if (length + RESERVE_BYTES > available) {
+          await response.body.cancel().catch(() => {
+          });
+          throw new DiskFull(
+            `${url} takes ${gb(length)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`
+          );
+        }
+      }
+      const hash = createHash2("sha256");
+      const out = createWriteStream(partial, { mode: 384 });
+      const closed = new Promise((resolve, reject) => {
+        out.once("close", resolve);
+        out.once("error", reject);
+      });
+      try {
+        for await (const chunk of response.body) {
+          clearTimeout(timer);
+          timer = setTimeout(() => stall.abort(), STALL_MS);
+          hash.update(chunk);
+          if (!out.write(chunk))
+            await new Promise((resolve) => out.once("drain", () => resolve()));
+        }
+      } finally {
+        out.end();
+        await closed;
+      }
+      const actual = hash.digest("hex");
+      if (actual !== sha2562) {
+        await rm2(partial, { force: true });
+        throw new TamperedFile(`Refused ${url}: its SHA-256 is ${actual}, not ${sha2562}.`);
+      }
+      await rename(partial, file);
+      return;
+    } catch (error3) {
+      await rm2(partial, { force: true });
+      if (error3 instanceof TamperedFile || error3 instanceof DiskFull) throw error3;
+      lastError = stall.signal.aborted ? new Error("it stalled") : error3;
+      if (attempt < TRIES) {
+        options.log(`Generators: downloading ${url} failed (${message(lastError)}); trying again.`);
+        await new Promise((resolve) => setTimeout(resolve, (options.retryMs ?? 5e3) * attempt));
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  throw new Error(`Could not download ${url}: ${message(lastError)}.`);
+}
+async function inParallel(items, parallel, task) {
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const item = items[next++];
+      try {
+        await task(item);
+      } catch (error3) {
+        failed = true;
+        throw error3;
+      }
+    }
+  };
+  const results = await Promise.allSettled(
+    Array.from({ length: Math.min(parallel, items.length) }, worker)
+  );
+  const rejected = results.find((result) => result.status === "rejected");
+  if (rejected) throw rejected.reason;
+}
+async function freeBytes(directory) {
+  const stats = await statfs(directory);
+  return stats.bavail * stats.bsize;
+}
+function readText(file) {
+  return readFile2(file, "utf8");
+}
+function bareEnvironment(home, base = process.env) {
+  const kept = ["PATH", "LANG", "LC_ALL", "TZ", "LD_LIBRARY_PATH", "CUDA_VISIBLE_DEVICES"];
+  const env = { HOME: home, PYTHONDONTWRITEBYTECODE: "1" };
+  for (const name of kept) {
+    const value = base[name];
+    if (value) env[name] = value;
+  }
+  for (const [name, value] of Object.entries(base)) {
+    if (value && name.startsWith("NVIDIA_")) env[name] = value;
+  }
+  env.PATH ??= "/usr/local/bin:/usr/bin:/bin";
+  return env;
+}
+function spawnRun(log) {
+  return (command, args, env) => new Promise((resolve, reject) => {
+    const child = spawn2(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    let tail = "";
+    const keep = (chunk) => {
+      process.stdout.write(chunk);
+      tail = (tail + chunk.toString("utf8")).slice(-2e3);
+    };
+    child.stdout.on("data", keep);
+    child.stderr.on("data", keep);
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      if (code === 0) resolve();
+      else {
+        const last = tail.trim().split("\n").slice(-5).join(" / ");
+        log(`Generators: ${command} failed.`);
+        reject(
+          new Error(
+            `${command.split("/").pop()} exited with ${signal ?? `code ${code}`}: ${last}`
+          )
+        );
+      }
+    });
+  });
+}
+async function generatorVariant(read) {
+  let output;
+  try {
+    output = await read();
+  } catch {
+    return "cpu";
+  }
+  const version = /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
+  if (!version) return "cu132";
+  const refusal2 = cudaRefusal(version, GENERATORS_MIN_CUDA, "the generators' torch");
+  if (refusal2) throw refusal2;
+  return "cu132";
+}
+function nvidiaSmiOutput() {
+  const run = (file) => new Promise(
+    (resolve, reject) => execFile(
+      file,
+      { timeout: 3e4 },
+      (error3, stdout) => error3 ? reject(error3) : resolve(stdout)
+    )
+  );
+  return run("nvidia-smi").catch(() => run("/usr/lib/wsl/lib/nvidia-smi"));
+}
+function familyCommand(prepared, family, places, fakes = []) {
+  const python = prepared.python[family];
+  if (!python) throw new Error(`The pod has no ${family} generators.`);
+  const socket = join3(places.sockets, `${family}.sock`);
+  const served = prepared.served.filter((one) => one.family === family);
+  const faked = fakes.filter((kind) => served.some((one) => one.kind === kind));
+  return {
+    command: python,
+    args: [
+      "-I",
+      prepared.server,
+      "--family",
+      family,
+      "--models",
+      prepared.models,
+      ...served.flatMap((one) => ["--serve", `${one.kind}:${one.model}`]),
+      ...faked.flatMap((kind) => ["--fake", kind]),
+      "--listen",
+      `unix:${socket}`,
+      "--code",
+      prepared.code,
+      "--manifest",
+      prepared.manifest,
+      "--device",
+      prepared.variant === "cu132" ? "cuda" : "cpu",
+      "--outputs",
+      places.outputs
+    ],
+    env: bareEnvironment(places.home),
+    socket
+  };
+}
+function gb(bytes) {
+  return (bytes / 1e9).toFixed(1);
+}
+function message(error3) {
+  return error3 instanceof Error ? error3.message : String(error3);
 }
 
 // src/gateway/fit.ts
@@ -3505,16 +3556,22 @@ function ollamaPrimary(server, model, log) {
     if (!response.ok) throw new Error(`Ollama /api/ps answered ${response.status}.`);
     return placementOf(await response.json(), model, void 0);
   };
+  let out = false;
   return {
     unload: async () => {
+      if (out) return;
       await generate(0);
       for (let attempt = 0; attempt < 120; attempt++) {
-        if (!await loaded()) return;
+        if (!await loaded()) {
+          out = true;
+          return;
+        }
         await wait(500);
       }
       throw new Error(`Ollama still holds ${model} a minute after it was asked to unload it.`);
     },
     load: async () => {
+      out = false;
       await generate(-1);
       const placement = await loaded();
       if (!onGpu(placement)) {
@@ -3542,6 +3599,7 @@ async function serveGeneratorsOnly(prepared, gateway, supervisor, options) {
   } catch (error3) {
     const message3 = error3 instanceof Error ? error3.message : String(error3);
     gateway.failure = message3;
+    if (error3 instanceof HostCudaTooOld) gateway.failureCode = error3.code;
     options.log(`Not serving its generators: ${message3}`);
     await wait(FAILURE_GRACE_MS);
     await options.terminate(`its generators could not be served: ${message3}`);
@@ -3624,6 +3682,8 @@ var Supervisor = class {
   #state = "preparing";
   #step = "starting";
   #failure;
+  /** A marker of the failure's cause: `host-cuda` for the host's driver (decision 20). */
+  #failureCode;
   #served = [];
   #launch;
   #primary;
@@ -3646,6 +3706,8 @@ var Supervisor = class {
   /** The jobs measured, the newest last, and the last swap's measures. */
   #measured = [];
   #swap = {};
+  /** The generator's bytes the primary's unload made room for, during a swap. */
+  #madeRoom = 0;
   constructor(options) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
@@ -3662,10 +3724,14 @@ var Supervisor = class {
     this.#step = "ready";
     this.#pump();
   }
-  /** The third stage failed: the generators never serve, and the primary goes on. */
-  fail(reason) {
+  /**
+   * The third stage failed: the generators never serve, and the primary goes on. `code` marks a
+   * cause the callers tell apart: `host-cuda` when the host's driver is too old.
+   */
+  fail(reason, code) {
     this.#state = "failed";
     this.#failure = reason;
+    this.#failureCode = code;
     this.#options.log(`The generators will not serve: ${reason}`);
     for (const job of [...this.#queue]) this.#finish(job, "failed", reason);
   }
@@ -3681,6 +3747,7 @@ var Supervisor = class {
       state: this.#state,
       step: this.#step,
       ...this.#failure ? { failure: this.#failure } : {},
+      ...this.#failureCode ? { failureCode: this.#failureCode } : {},
       swaps: this.#options.swaps,
       ...this.#options.swaps ? { gpu: this.#gpu } : {},
       models: this.#served.map(({ model, kind, family }) => ({ model, kind, family })),
@@ -3716,6 +3783,7 @@ var Supervisor = class {
         state: this.#state,
         ...this.#state === "ready" ? {} : { step: this.#step },
         ...this.#failure ? { failure: this.#failure } : {},
+        ...this.#failureCode ? { failureCode: this.#failureCode } : {},
         swaps: this.#options.swaps,
         models: this.#served.map(({ model, kind }) => ({ model, kind }))
       });
@@ -3745,7 +3813,7 @@ var Supervisor = class {
         503,
         error2(
           preparing ? `The generators are not ready yet: ${this.#step}.` : `The generators failed: ${this.#failure}`,
-          preparing ? "generators_preparing" : "generators_failed"
+          preparing ? "generators_preparing" : this.#failureCode === "host-cuda" ? "host_cuda" : "generators_failed"
         )
       );
     }
@@ -3890,12 +3958,14 @@ var Supervisor = class {
       for (let job = this.#take(); job; job = this.#take()) {
         job.record.forwarded ??= this.#now();
         if (this.#gpu === "primary") {
-          const unload = await this.#toGenerators();
+          const unload = await this.#toGenerators(job);
           if (unload !== void 0) job.measured.unload_s = unload;
         }
         for (const family of [...this.#processes.keys()]) {
           if (family !== job.family) await this.#stopFamily(family, true);
         }
+        const need = this.#need([job]);
+        if (need && need.bytes > this.#madeRoom) await this.#moreRoom(need);
         await this.#run(job);
         if (this.#queue[0]?.family !== job.family) await this.#stopFamily(job.family, true);
       }
@@ -3909,18 +3979,33 @@ var Supervisor = class {
     const index = this.#queue.findIndex((job) => family === void 0 || job.family === family);
     return index < 0 ? void 0 : this.#queue.splice(index, 1)[0];
   }
-  /** Swaps the primary out, and gives the seconds its unload took. */
-  async #toGenerators() {
+  /** The largest generator of `jobs`, by its files' bytes. */
+  #need(jobs) {
+    let need;
+    for (const job of jobs) {
+      const bytes = this.#served.find((one) => one.model === job.model)?.bytes ?? 0;
+      if (!need || bytes > need.bytes) need = { model: job.model, bytes };
+    }
+    return need;
+  }
+  /** Swaps the primary out for `job`, and gives the seconds its unload took. */
+  async #toGenerators(job) {
     const started = this.#now();
     await this.#options.queue.hold();
     this.#gpu = "generators";
+    const next = this.#need([job, ...this.#queue]);
+    this.#madeRoom = next?.bytes ?? 0;
     try {
       const unloading = this.#now();
-      await this.#primary?.unload();
+      const outcome = await this.#primary?.unload(next) ?? void 0;
       const unload = seconds(unloading, this.#now());
-      this.#swap = { unload_s: unload, gpu_after_unload_mib: await this.#gpuMemory() };
+      this.#swap = {
+        ...wayOf(outcome),
+        unload_s: unload,
+        gpu_after_unload_mib: await this.#gpuMemory()
+      };
       this.#options.log(
-        `Unloaded the primary for the generators in ${((this.#now() - started) / 1e3).toFixed(0)} s.`
+        `Unloaded the primary for the generators in ${((this.#now() - started) / 1e3).toFixed(0)} s${outcome ? `, by ${outcome.way === "sleep" ? "sleeping" : "stopping it"}` : ""}.`
       );
       return unload;
     } catch (failure) {
@@ -3928,6 +4013,16 @@ var Supervisor = class {
         `Could not unload the primary: ${message2(failure)}; the generators run anyway.`
       );
       return void 0;
+    }
+  }
+  /** Asks the primary, out already, for room for a larger generator than its unload made. */
+  async #moreRoom(next) {
+    this.#madeRoom = next.bytes;
+    try {
+      const outcome = await this.#primary?.unload(next) ?? void 0;
+      if (outcome) this.#swap = { ...this.#swap, ...wayOf(outcome) };
+    } catch (failure) {
+      this.#options.log(`Could not make more room for ${next.model}: ${message2(failure)}.`);
     }
   }
   /** The GPU's memory in use, in MiB, or undefined when it cannot be read. */
@@ -3943,7 +4038,8 @@ var Supervisor = class {
     const started = this.#now();
     for (let attempt = 1; attempt <= 3; attempt++) {
       try {
-        await this.#primary?.load();
+        const outcome = await this.#primary?.load() ?? void 0;
+        if (outcome?.way === "restart") this.#swap = { ...this.#swap, ...wayOf(outcome) };
         this.#swap.load_s = seconds(started, this.#now());
         this.#swap.gpu_after_load_mib = await this.#gpuMemory();
         this.#options.log(
@@ -4274,6 +4370,10 @@ function send2(response, status, body) {
 function error2(text, code) {
   return { error: { message: `Codeman gateway: ${text}`, ...code ? { code } : {} } };
 }
+function wayOf(outcome) {
+  if (!outcome) return {};
+  return { way: outcome.way, ...outcome.reason ? { reason: outcome.reason } : {} };
+}
 function seconds(from, to) {
   return Math.round((to - from) / 100) / 10;
 }
@@ -4368,13 +4468,8 @@ async function checkDriverCuda(read, log) {
     log("The driver reported no CUDA version; starting vLLM anyway.");
     return;
   }
-  const [major = 0, minor = 0] = version.split(".").map(Number);
-  const [minMajor = 0, minMinor = 0] = VLLM_MIN_CUDA.split(".").map(Number);
-  if (major < minMajor || major === minMajor && minor < minMinor) {
-    throw new Error(
-      `The host's driver supports CUDA ${version}, older than the ${VLLM_MIN_CUDA} that vLLM's image needs.`
-    );
-  }
+  const refusal2 = cudaRefusal(version, VLLM_MIN_CUDA, "vLLM's image");
+  if (refusal2) throw refusal2;
   log(`The host's driver supports CUDA ${version}.`);
 }
 var MAX_RESTARTS = 2;
@@ -4577,6 +4672,101 @@ async function probe(server, model, parser, log, contextLength) {
   }
   throw new VllmFitFailure(vllmProbeMessage(model, parser, detail));
 }
+async function vllmControl(server, path) {
+  const response = await (server.fetch ?? fetch)(`${server.url}${path}`, {
+    method: "POST",
+    signal: AbortSignal.timeout(10 * 6e4)
+  });
+  await response.body?.cancel();
+  if (!response.ok) throw new Error(`vLLM answered ${response.status} to ${path}`);
+}
+var SLEEP_MARGIN_BYTES = 2 * 2 ** 30;
+function gib(bytes) {
+  return (bytes / 2 ** 30).toFixed(1);
+}
+function vllmPrimary(options) {
+  const { server, log } = options;
+  let state = "serving";
+  let admitted = 0;
+  const sleepRefusal = async (next) => {
+    const weights = options.weightsBytes;
+    if (weights === void 0) return "the size of vLLM's weights is unknown";
+    const room = await options.room().catch(() => void 0);
+    if (!room) return "the host's free memory could not be read";
+    const files = next?.bytes ?? 0;
+    const need = (state === "asleep" ? 0 : weights) + files + SLEEP_MARGIN_BYTES;
+    const parts = [
+      ...state === "asleep" ? [] : [`vLLM's weights (${gib(weights)} GiB)`],
+      `${next ? `${next.model}'s files` : "the generator's files"} (${gib(files)} GiB)`,
+      `a margin of ${gib(SLEEP_MARGIN_BYTES)} GiB`
+    ];
+    const bounds = [
+      ...room.available === void 0 ? [] : [`MemAvailable ${gib(room.available)} GiB`],
+      ...room.cgroup === void 0 ? [] : [`the cgroup's room ${gib(room.cgroup)} GiB`]
+    ];
+    const sum = `${parts.join(", ")} take ${gib(need)} GiB, and the pod may use ${gib(room.bytes)} GiB more (${bounds.join(", ")})`;
+    if (need > room.bytes) return sum;
+    log(`vLLM may sleep: ${sum}.`);
+    return void 0;
+  };
+  const stopFor = async (reason) => {
+    log(`Stopping vLLM for the generators instead of putting it to sleep: ${reason}.`);
+    state = "stopped";
+    await options.stop();
+    return { way: "restart", reason };
+  };
+  const restartFor = async (reason) => {
+    log(`Starting vLLM again instead of waking it up: ${reason}.`);
+    state = "stopped";
+    await options.stop();
+    await server.start(options.contextLength);
+    await untilVllmServes(server);
+    state = "serving";
+    return { way: "restart", reason };
+  };
+  return {
+    // Called again before a job of a larger generator while vLLM is out: it then checks again.
+    unload: async (next) => {
+      if (state === "stopped") return void 0;
+      if (!options.sleepMode) {
+        state = "stopped";
+        await options.stop();
+        return { way: "restart" };
+      }
+      if (state === "asleep" && (next?.bytes ?? 0) <= admitted) return void 0;
+      const refusal2 = await sleepRefusal(next);
+      if (refusal2) return stopFor(refusal2);
+      admitted = next?.bytes ?? 0;
+      if (state === "asleep") return void 0;
+      try {
+        await vllmControl(server, "/sleep?level=1");
+      } catch (error3) {
+        return stopFor(`its sleep failed: ${error3 instanceof Error ? error3.message : error3}`);
+      }
+      state = "asleep";
+      return { way: "sleep" };
+    },
+    load: async () => {
+      if (state === "serving") return void 0;
+      if (state === "stopped") {
+        await server.start(options.contextLength);
+        await untilVllmServes(server);
+        state = "serving";
+        return void 0;
+      }
+      const exited = server.stopped();
+      if (exited !== void 0) return restartFor(`it exited while asleep: ${exited}`);
+      try {
+        await vllmControl(server, "/wake_up");
+        await untilVllmServes(server);
+      } catch (error3) {
+        return restartFor(`its wake-up failed: ${error3 instanceof Error ? error3.message : error3}`);
+      }
+      state = "serving";
+      return { way: "sleep" };
+    }
+  };
+}
 
 // src/gateway/main.ts
 var ENGINES = {
@@ -4660,7 +4850,8 @@ async function main() {
       (child) => {
         engineProcess = child;
       },
-      // Only a group's pod whose services swap puts vLLM to sleep, as the live checks ask.
+      // Only a group's pod whose services swap starts vLLM with sleep mode, unless its
+      // `vllmSwap` asks for restarts (step 19 of the plan for generators).
       generators !== void 0 && servicesSwap(process.env) && vllmSleeps(process.env)
     ) : await serveOllama(settings, gateway, log, roots, (child) => {
       engineProcess = child;
@@ -4676,6 +4867,7 @@ async function main() {
     const message3 = error3 instanceof Error ? error3.message : String(error3);
     const reason = `the model could not be served: ${message3}`;
     gateway.failure = message3;
+    if (error3 instanceof HostCudaTooOld) gateway.failureCode = error3.code;
     log(`Not serving ${settings.model}: ${message3}`);
     await new Promise((resolve) => setTimeout(resolve, FAILURE_GRACE_MS));
     await terminate(reason);
@@ -4725,7 +4917,10 @@ function startGenerators(variable, gateway, log) {
       });
     },
     (error3) => {
-      supervisor.fail(error3 instanceof Error ? error3.message : String(error3));
+      supervisor.fail(
+        error3 instanceof Error ? error3.message : String(error3),
+        error3 instanceof HostCudaTooOld ? error3.code : void 0
+      );
       throw error3;
     }
   );
@@ -4816,29 +5011,19 @@ async function serveVllm(settings, gateway, log, roots, running, sleepMode) {
     hint: configured ? void 0 : settings.contextHint,
     toolCallParser
   });
-  if (sleepMode) log("vLLM swaps out by sleeping at level 1.");
-  const primary = sleepMode ? {
-    unload: () => vllmControl("/sleep?level=1"),
-    load: async () => {
-      await vllmControl("/wake_up");
-      await untilVllmServes(server);
-    }
-  } : {
-    unload: () => stop(child),
-    load: async () => {
-      await server.start(fit.contextLength);
-      await untilVllmServes(server);
-    }
-  };
-  return { fit, primary };
-}
-async function vllmControl(path) {
-  const response = await fetch(`${VLLM_URL}${path}`, {
-    method: "POST",
-    signal: AbortSignal.timeout(10 * 6e4)
+  const weights = Number(process.env[VLLM_WEIGHTS_VARIABLE] ?? "");
+  const weightsBytes = Number.isSafeInteger(weights) && weights > 0 ? weights : void 0;
+  if (sleepMode) log("vLLM swaps out by sleeping at level 1, when the host's memory holds it.");
+  const primary = vllmPrimary({
+    server,
+    contextLength: fit.contextLength,
+    sleepMode,
+    weightsBytes,
+    stop: () => stop(child),
+    room: () => memoryRoom(),
+    log
   });
-  await response.body?.cancel();
-  if (!response.ok) throw new Error(`vLLM answered ${response.status} to ${path}`);
+  return { fit, primary };
 }
 function serveOllamaProcess(variables, contextLength, roots) {
   const child = spawn3("ollama", ["serve"], {

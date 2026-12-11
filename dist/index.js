@@ -20552,7 +20552,17 @@ function endpointProblems(endpoint2) {
 function podCost(start2, end, pricePerSecond) {
   return Math.max(0, end.getTime() - start2.getTime()) / 1e3 * pricePerSecond;
 }
+function compareCuda(a, b) {
+  const [aMajor = 0, aMinor = 0] = a.split(".").map(Number);
+  const [bMajor = 0, bMinor = 0] = b.split(".").map(Number);
+  return aMajor - bMajor || aMinor - bMinor;
+}
 var PodStartFailure = class extends Error {
+  code;
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
 };
 var FitRefused = class extends PodStartFailure {
 };
@@ -25705,6 +25715,8 @@ var GENERATORS_MANIFEST = "generators/manifest.json";
 var GENERATORS_VARIABLE = "CODEMAN_GENERATORS";
 var GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
 var VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
+var VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
+var GENERATORS_MIN_CUDA = "13.0";
 var FAMILY_DISK_GB = 16;
 var GENERATOR_VARIANTS = ["cpu", "cu132"];
 var SHA256 = /^[0-9a-f]{64}$/;
@@ -27139,6 +27151,8 @@ var Gateway = class {
    * it failed, since it takes no token.
    */
   failure;
+  /** A marker of the failure's cause, which the status reports: `host-cuda` (decision 20). */
+  failureCode;
   constructor(options) {
     this.#options = options;
     this.#now = options.now ?? Date.now;
@@ -27449,6 +27463,8 @@ var Gateway = class {
       vllm: this.vllm,
       fit: this.fit,
       failure: this.failure,
+      // Optional: the host's driver failed the start (`HOST_CUDA` in host.ts).
+      ...this.failureCode ? { failureCode: this.failureCode } : {},
       // Optional: a group's pod's generators (supervisor.ts).
       ...this.generators ? { generators: this.generators.status() } : {},
       serving: this.serving,
@@ -27787,6 +27803,9 @@ function runSettings(body) {
     ...named2
   };
 }
+
+// src/gateway/host.ts
+var CGROUP_V1_UNLIMITED = 2 ** 60;
 
 // src/gateway/pod.ts
 var GATEWAY_PORT = 8080;
@@ -29682,7 +29701,8 @@ var PodInference = class {
             () => ({})
           );
           throw new PodStartFailure(
-            `Pod ${podId} did not serve ${model}: ${status2.failure ?? "its gateway reported a failure"}`
+            `Pod ${podId} did not serve ${model}: ${status2.failure ?? "its gateway reported a failure"}`,
+            status2.failureCode
           );
         }
         const ready = health.ready === true;
@@ -29793,6 +29813,16 @@ var PodInference = class {
     const bootstrap = podBootstrap(resolution.artifacts);
     const hosts = this.#hosts;
     const prices = await this.#prices(gpuType, hosts, priority);
+    const needsCuda = [
+      ...onVllm(this.#settings) && !generatorsOnly ? [{ version: VLLM_MIN_CUDA, what: "vLLM's image" }] : [],
+      ...resolution.generators ? [{ version: GENERATORS_MIN_CUDA, what: "the generators' torch" }] : []
+    ];
+    const minCuda = needsCuda.map(({ version }) => version).sort(compareCuda).at(-1);
+    if (minCuda)
+      await this.#checkCuda(
+        minCuda,
+        needsCuda.map(({ what }) => what)
+      );
     const vllm2 = onVllm(this.#settings) && !generatorsOnly ? await this.#prepareVllm(log) : void 0;
     const fits = !vllm2 && !generatorsOnly && fitsTheGpu(image2);
     const gpuMemory = vllm2 || fits ? await this.#host.memory?.(gpuType).catch(() => void 0) : void 0;
@@ -29814,7 +29844,9 @@ var PodInference = class {
         ...resolution.generators ? {
           [GENERATORS_VARIABLE]: resolution.generators.variable,
           [GENERATORS_SWAP_VARIABLE]: swaps ? "1" : "0",
-          ...vllm2 && this.#settings.vllmSwap ? { [VLLM_SWAP_VARIABLE]: this.#settings.vllmSwap } : {}
+          ...vllm2 && this.#settings.vllmSwap ? { [VLLM_SWAP_VARIABLE]: this.#settings.vllmSwap } : {},
+          // What the gateway checks the host's memory holds before vLLM sleeps (step 19).
+          ...vllm2 ? { [VLLM_WEIGHTS_VARIABLE]: String(vllm2.weightsBytes) } : {}
         } : {},
         CODEMAN_ORGANIZATION: owner,
         CODEMAN_POOL: this.#pool.id,
@@ -29831,7 +29863,8 @@ var PodInference = class {
       port: GATEWAY_PORT,
       gpuType,
       diskGb: (vllm2?.diskGb ?? DISK_GB) + generatorsDiskGb(resolution.generators),
-      ...vllm2 ? { minCudaVersion: VLLM_MIN_CUDA, sharedMemoryGb: VLLM_SHARED_MEMORY_GB } : {},
+      ...minCuda ? { minCudaVersion: minCuda } : {},
+      ...vllm2 ? { sharedMemoryGb: VLLM_SHARED_MEMORY_GB } : {},
       ...this.#settings.hosts ? { hosts } : {},
       ...priority ? { priority } : {}
     });
@@ -29867,31 +29900,38 @@ var PodInference = class {
     return prices;
   }
   /**
-   * Before creating a vLLM pod, at no cost: a host of the GPU type must offer vLLM's CUDA now
-   * (decision 2 of the plan for vLLM on pods), and the model, and its draft model, must be public
-   * on Hugging Face with safetensors weights, whose size sets the pod's disk (decision 10). Gives
-   * the disk and the cached context.
+   * Before creating a pod that needs a recent CUDA, at no cost: a host of the GPU type must offer
+   * it now, on a provider that tells (decision 2 of the plan for vLLM on pods; decision 20 of the
+   * plan for generators). `what` names what needs it, for the refusal.
+   */
+  async #checkCuda(version, what) {
+    if (!this.#host.cudaVersions) return;
+    const { gpuType } = this.#settings;
+    const offered = (await Promise.all(
+      this.#hosts.map((host) => this.#host.cudaVersions?.(gpuType, version, host) ?? [])
+    )).flat();
+    if (offered.some(({ available }) => available)) return;
+    const versions = [...new Set(offered.map(({ version: version2 }) => version2))];
+    const on = this.#hosts.length > 1 ? ` on ${this.#hosts.join(" or ")} hosts` : "";
+    const provider = displayName2(this.#options.gpu.name);
+    const needs = `which ${what.join(" and ")} ${what.length > 1 ? "need" : "needs"}`;
+    if (versions.length === 0) {
+      const ollama2 = what.length === 1 && what[0] === "vLLM's image" ? ", or `engine: ollama`" : "";
+      throw new Error(
+        `${provider} offers no host${on} with ${gpuType} and CUDA ${version} or newer, ${needs}, so no pod was created: use another GPU type${ollama2}.`
+      );
+    }
+    throw new PodUnavailable(
+      `No host${on} with ${gpuType} and CUDA ${version} or newer has room now (${provider} offers ${versions.join(", ")}), ${needs}, so no pod was created: try again later, or use another GPU type.`
+    );
+  }
+  /**
+   * Before creating a vLLM pod, at no cost: the model, and its draft model, must be public on
+   * Hugging Face with safetensors weights, whose size sets the pod's disk (decision 10 of the plan
+   * for vLLM on pods). Gives the disk and the cached context.
    */
   async #prepareVllm(log) {
-    const { gpuType, model } = this.#settings;
-    if (this.#host.cudaVersions) {
-      const offered = (await Promise.all(
-        this.#hosts.map((host) => this.#host.cudaVersions?.(gpuType, VLLM_MIN_CUDA, host) ?? [])
-      )).flat();
-      if (!offered.some(({ available }) => available)) {
-        const versions = [...new Set(offered.map(({ version }) => version))];
-        const on = this.#hosts.length > 1 ? ` on ${this.#hosts.join(" or ")} hosts` : "";
-        const provider = displayName2(this.#options.gpu.name);
-        if (versions.length === 0) {
-          throw new Error(
-            `${provider} offers no host${on} with ${gpuType} and CUDA ${VLLM_MIN_CUDA} or newer, which vLLM's image needs, so no pod was created: use another GPU type, or \`engine: ollama\`.`
-          );
-        }
-        throw new PodUnavailable(
-          `No host${on} with ${gpuType} and CUDA ${VLLM_MIN_CUDA} or newer has room now (${provider} offers ${versions.join(", ")}), which vLLM's image needs, so no pod was created: try again later, or use another GPU type.`
-        );
-      }
-    }
+    const { model } = this.#settings;
     const hub = this.#options.hub ?? new HuggingFace(this.#options.fetch);
     const draft = this.#settings.vllm?.["speculative-model"];
     const models = await Promise.all([model, ...draft ? [draft] : []].map((id) => hub.model(id)));
@@ -41858,6 +41898,11 @@ var PodJob = class {
     if (status2 === 503 && error4?.code === "generators_preparing") {
       return new GenerationError(
         `The pod is still preparing its generators${said} Do other work, and try again in a few minutes.`
+      );
+    }
+    if (status2 === 503 && error4?.code === "host_cuda") {
+      return new GenerationError(
+        `The pod's host cannot run the generators${said} No job on this pod can succeed: go on without this tool; another run may get a host that fits.`
       );
     }
     if (when === "submit" && (status2 === 400 || status2 === 404 || status2 === 413)) {

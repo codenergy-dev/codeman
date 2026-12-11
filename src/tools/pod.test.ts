@@ -160,7 +160,7 @@ test("each kind's tools carry the generator server's caps", () => {
   );
 });
 
-test("a spent run, generators still preparing and a full queue end the call", async () => {
+test("a spent run, generators still preparing or on a host too old, and a full queue end the call", async () => {
   const cases: [Response, RegExp | string, boolean][] = [
     [json(402, { error: { message: "spent", code: "budget_exceeded" } }), BUDGET_SPENT, true],
     [
@@ -168,6 +168,17 @@ test("a spent run, generators still preparing and a full queue end the call", as
         error: { message: "Codeman gateway: downloading", code: "generators_preparing" },
       }),
       /still preparing its generators: Codeman gateway: downloading Do other work/,
+      false,
+    ],
+    [
+      json(503, {
+        error: {
+          message:
+            "Codeman gateway: The generators failed: The host's driver supports CUDA 12.8, older than the 13.0 that the generators' torch needs.",
+          code: "host_cuda",
+        },
+      }),
+      /^The pod's host cannot run the generators: .*CUDA 12\.8, older than the 13\.0 .* go on without this tool; another run may get a host that fits\.$/,
       false,
     ],
     [json(429, { error: { message: "4 jobs" } }), /too many jobs: 4 jobs/, false],

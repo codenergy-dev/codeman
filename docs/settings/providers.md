@@ -84,7 +84,7 @@ A generator profile on a pod names one of the models Codeman locks in [`generato
 - **Disk:** the pod's disk grows by its generators' files and 16 GB per family for its wheels: `diffusers` for image, video, speech and music, `triposr` for 3D ([the generator server](../inference/generator-server.md#families)).
 - **Start:** the pod serves its model while its gateway downloads and installs the generators, by SHA-256 ([the third stage](../inference/pods.md#the-third-stage)). Until they are ready, a tool answers that the pod is still preparing them. Codeman's estimate, not yet measured, is 10 to 20 minutes for every kind on one pod; a pod downloads only the generators its group serves.
 - **A pod of generators only** has no model to serve meanwhile: it must have its generators ready within the [25 minutes](../inference/pods.md#self-termination) a pod has to start.
-- **CUDA:** the generators need a driver with CUDA 13.0 or newer. A vLLM pod asks for one; an Ollama pod does not, so on an older host its generators fail and it serves its model alone.
+- **CUDA:** the generators need a driver with CUDA 13.0 or newer, so a group's pod asks for one, whatever its engine ([CUDA](../inference/pods.md#creating)).
 - **GPU memory:** a group's services swap, the model unloading while a generator runs, until each generator's peak is measured ([a group's pod](../inference/pods.md#a-groups-pod)).
 
 ## `runpod-serverless`
