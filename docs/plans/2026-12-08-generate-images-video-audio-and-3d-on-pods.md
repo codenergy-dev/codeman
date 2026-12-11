@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-11T21:15:00-03:00
+updated_at: 2026-12-11T21:40:00-03:00
 commit: ef8a9e6
 ---
 
@@ -587,7 +587,29 @@ The steps run through to the end without stopping between them, as the maintaine
 - **The peaks were measured at the check's cheap settings,** not at the server's defaults or caps: a video at its default 1,280 × 704 and 121 frames needs more than it took at 640 × 352 and 25 frames, when the GPU reached 22,540 MiB of the L4's 24 GB.
 - **vLLM took about 20.4 GiB after each load** (20,700 to 20,888 MiB), its share of the GPU.
 - **The third stage took 276 to 398 seconds** to download and install every kind's generators; vLLM's first start took 452 seconds on the `restart` pod and 91 on the `sleep` pod.
-- **Not covered:** an Ollama group pod on a GPU, and Salad: the check runs vLLM on Runpod only. The [CPU suite](../development/e2e/suite.md) covers Ollama's swap with tiny models.
+- **Not covered then:** an Ollama group pod on a GPU, and Salad: the check ran vLLM on Runpod only. The [CPU suite](../development/e2e/suite.md) covers Ollama's swap with tiny models.
+
+**The pod's `generate` check with Ollama, 2026-12-11,** every kind at `generate-settings=cheap`, `qwen2.5:0.5b` as the primary, on Runpod. Three dispatches:
+
+| Commit | GPU | Result |
+| --- | --- | --- |
+| `e4ea551` | RTX 3090, Community Cloud | Every kind passed but `video`: its server was killed with `SIGKILL` while loading Wan2.2, most likely by the host's memory (decision 23, step 29). Install 817 s. |
+| `4802356` | RTX 4090, Community Cloud, 0.34 USD an hour | The start failed: Ollama put none of the model on the GPU, a host it could not use (decision 24, step 30). 0.022 USD. |
+| `4802356` | RTX 3090, Secure Cloud, 0.50 USD an hour, `host_memory_gb=37` | Every kind passed; 865 s, 0.119 USD. |
+
+The Secure Cloud dispatch, the first video on an Ollama pod and with the host's memory asked:
+
+| Kind | Peak over the GPU's memory before the job | Load | Run | The chat after it |
+| --- | --- | --- | --- | --- |
+| `image` | 8,348 MiB | 7.9 s | 33 s | 49.8 s |
+| `video` | 22,308 MiB | 81.9 s | 179 s | 0.6 s |
+| `speech` | 5,734 MiB | 40.8 s | 44 s | 1.3 s |
+| `music` | 8,364 MiB | 10.2 s | 31 s | 0.6 s |
+| `3d` | 4,584 MiB | 15.7 s | 24 s | 1.0 s |
+
+- **Ollama's swap:** 0.2 to 0.4 s to unload, the GPU then at 1 MiB; 2.7 to 2.9 s to load again, the GPU then at 1,198 MiB.
+- **The first chat after a job is slow on Ollama,** 49.8 s here and 65 s on the Community Cloud 3090, while the later ones take about a second and vLLM's with sleep took 0.2 to 1.2 s. Under investigation.
+- **The pod started in 114 s** and its third stage installed in 339 s; Community Cloud's install had taken 817 s.
 
 ## Out of scope
 
