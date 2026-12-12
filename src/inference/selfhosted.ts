@@ -38,6 +38,7 @@ import {
   type GpuAccount,
   type GpuProvider,
   type HostKind,
+  MAX_REALLOCATIONS,
   type Pod,
   type PodHost,
   PodStartFailure,
@@ -48,6 +49,7 @@ import {
   waitUntilReady,
 } from "./gpu.ts";
 import { HuggingFace, type ModelHub } from "./huggingface.ts";
+import { imageBytes } from "./images.ts";
 import { IMAGES_WITHOUT_OLLAMA_SETTINGS, OLLAMA_VERSION, SINGLE_RUN_IMAGES } from "./ollama.ts";
 import { type OllamaModels, OllamaRegistry } from "./ollama-registry.ts";
 import {
@@ -75,13 +77,25 @@ import {
 import { type PodReleases, type Resolution, resolvePod } from "./resolution.ts";
 import { VLLM_MIN_CUDA } from "./vllm.ts";
 
-/** How long a new pod has to pull its image and model and serve it. */
+/**
+ * How long a new pod has to pull its image and model and serve it; on a provider that moves a pod
+ * off a slow node (`PodHost.reallocate`), counted again from each move.
+ */
 export const START_MINUTES = 25;
 /**
  * How long a new pod may wait for the provider to give it a machine, before the run falls back to
  * the next profile (decision 4 of the plan for falling back to the next profile).
  */
 export const ALLOCATION_MINUTES = 10;
+/**
+ * The gateway's own start limit, `CODEMAN_START_BY`, in minutes from the pod's creation: on a
+ * provider that moves a pod off a slow node, the latest `START_MINUTES` can end, each move made
+ * before the start's deadline of the node before, which counts again from it. Such a pod also
+ * gets `CODEMAN_START_WITHIN_MINUTES`, `START_MINUTES` from its container's start.
+ */
+export function startByMinutes(host: Pick<PodHost, "reallocate">): number {
+  return host.reallocate ? START_MINUTES * (1 + MAX_REALLOCATIONS) : START_MINUTES;
+}
 /** How long a kept pod waits for a task's next run, and a task's keep lease lasts. */
 export const KEPT_IDLE_MINUTES = 15;
 /** A run whose agent sends no request for this long has lost it. */
@@ -645,6 +659,8 @@ export interface SelfHostedOptions {
   releases: PodReleases;
   /** For tests: each generator's peak GPU memory, by model; `GENERATOR_PEAKS` by default. */
   generatorPeaks?: Readonly<Record<string, number>>;
+  /** For tests: each pod image's compressed size, in bytes; the catalog's by default (`imageBytes`). */
+  imageSizes?: Readonly<Record<string, number>>;
 }
 
 /**
@@ -1332,9 +1348,21 @@ export class PodInference implements InferenceProvider {
         timeoutMs: Math.max(0, created + START_MINUTES * 60_000 - this.#now().getTime()),
         allocationMs: Math.max(0, created + ALLOCATION_MINUTES * 60_000 - this.#now().getTime()),
         wait: this.#options.wait,
-        // Each change of the pod's phase and its image's progress, where the provider says them.
+        // Each change of the pod's phase and its image's progress, where the provider says them,
+        // and each move to another node.
         log: (message) => log.info(message),
         now: () => this.#now(),
+        // Only the pod's creator moves it off a slow node; the deadlines count again from a move.
+        nodes: this.#host.reallocate
+          ? {
+              moves: own,
+              imageBytes: this.#options.imageSizes
+                ? this.#options.imageSizes[image]
+                : imageBytes(image),
+              timeoutMs: START_MINUTES * 60_000,
+              allocationMs: ALLOCATION_MINUTES * 60_000,
+            }
+          : undefined,
       },
     );
     if (running.cudaVersion && (own || onVllm(this.#settings))) {
@@ -1531,7 +1559,11 @@ export class PodInference implements InferenceProvider {
         CODEMAN_MODEL: model,
         CODEMAN_ENGINE: generatorsOnly ? NO_ENGINE : engine.name,
         CODEMAN_ADMIN_SHA256: sha256(adminToken(this.#options.account.key, record.nonce)),
-        CODEMAN_START_BY: new Date(now.getTime() + START_MINUTES * 60_000).toISOString(),
+        CODEMAN_START_BY: new Date(
+          now.getTime() + startByMinutes(this.#host) * 60_000,
+        ).toISOString(),
+        // Salad bills from the container's start: a pod Codeman lost bills one start at most.
+        ...(this.#host.reallocate ? { CODEMAN_START_WITHIN_MINUTES: String(START_MINUTES) } : {}),
         CODEMAN_KEPT_IDLE_MINUTES: String(KEPT_IDLE_MINUTES),
         CODEMAN_RUN_IDLE_MINUTES: String(RUN_IDLE_MINUTES),
       },

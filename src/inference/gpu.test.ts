@@ -3,14 +3,18 @@ import { test } from "node:test";
 import { FakeGpu } from "../testing/fake-gpu.ts";
 import {
   deadline,
+  downloadBudgetMs,
   type Endpoint,
   endpointProblems,
+  MAX_REALLOCATIONS,
   type Pod,
   PodPhases,
   PodUnavailable,
   podCost,
+  SlowNodes,
   waitUntilReady,
 } from "./gpu.ts";
+import { ENGINE_RELEASES, imageBytes } from "./images.ts";
 
 const fine: Endpoint = {
   id: "ep1",
@@ -306,4 +310,327 @@ test("waiting logs the pod's phases on the given clock, and a provider without p
     "Pod pod2 was not ready within 1 minutes.",
   );
   assert.deepEqual(quiet, []);
+});
+
+const VLLM_BYTES = 9.21e9;
+const MINUTE = 60_000;
+
+test("a node may download for 2 minutes per GB of the image's compressed size, recorded by its digest", () => {
+  assert.equal(imageBytes(ENGINE_RELEASES.vllm?.image ?? ""), 9.21e9);
+  assert.equal(imageBytes(ENGINE_RELEASES.ollama?.image ?? ""), 3.37e9);
+  assert.equal(imageBytes("docker.io/someone/else@sha256:1"), undefined);
+  assert.equal(downloadBudgetMs(9.21e9), 18.42 * MINUTE);
+  assert.equal(Math.round(downloadBudgetMs(3.37e9)), 6.74 * MINUTE);
+  assert.equal(MAX_REALLOCATIONS, 3);
+});
+
+/** A read of a pod downloading since `since` seconds after `CREATED`, at `progress` percent. */
+const downloading = (since: number, progress?: number): Pod => ({
+  ...starting,
+  phase: "downloading",
+  phaseSince: after(since),
+  ...(progress === undefined ? {} : { pullingProgress: progress }),
+});
+
+test("a node that downloads for the whole budget is too slow, whatever its pace", () => {
+  const nodes = new SlowNodes("p1", VLLM_BYTES);
+  // 18 min 25 s for 9.21 GB; downloading since 8 s, at a pace that would finish in time.
+  assert.equal(nodes.see(downloading(8, 10), after(10)), undefined);
+  assert.equal(nodes.see(downloading(8, 60), after(8 + 1105)), undefined, "a second short");
+  const slow = nodes.see(downloading(8, 61), after(8 + 1106));
+  assert.equal(slow?.why, "budget");
+  assert.equal(slow?.downloadedMs, 1106_000);
+  assert.equal(
+    slow && nodes.moveLine(slow),
+    "Pod p1 moves to another node (2 of 4): it pulled 61% of its image in 18 min 26 s, past the 18 min 25 s allowed for 9.2 GB.",
+  );
+  // A provider that gives no progress: the budget alone judges.
+  const blind = new SlowNodes("p1", VLLM_BYTES);
+  assert.equal(blind.see(downloading(0), after(17 * 60)), undefined);
+  const cut = blind.see(downloading(0), after(19 * 60));
+  assert.equal(cut?.why, "budget");
+  assert.equal(
+    cut && blind.moveLine(cut),
+    "Pod p1 moves to another node (2 of 4): it downloaded its image for 19 min, past the 18 min 25 s allowed for 9.2 GB.",
+  );
+});
+
+test("once a node has downloaded for 5 minutes, a pace over twice the budget is too slow", () => {
+  // 4% in 5 min: 2 h 5 min for the whole, over twice 18 min 25 s.
+  const slow = new SlowNodes("p1", VLLM_BYTES);
+  assert.equal(slow.see(downloading(0, 1), after(4 * 60 + 50)), undefined, "not before 5 min");
+  const paced = slow.see(downloading(0, 4), after(5 * 60));
+  assert.equal(paced?.why, "pace");
+  assert.equal(paced?.projectedMs, 125 * MINUTE);
+  assert.equal(
+    paced && slow.moveLine(paced),
+    "Pod p1 moves to another node (2 of 4): it pulled 4% of its image in 5 min, a pace of 2 h 5 min for 9.2 GB, over twice the 18 min 25 s allowed.",
+  );
+  // No progress after 5 minutes counts as too slow.
+  const stalled = new SlowNodes("p1", VLLM_BYTES);
+  const none = stalled.see(downloading(0, 0), after(5 * 60));
+  assert.equal(none?.why, "pace");
+  assert.equal(none?.projectedMs, Number.POSITIVE_INFINITY);
+  assert.equal(
+    none && stalled.moveLine(none),
+    "Pod p1 moves to another node (2 of 4): it pulled 0% of its image in 5 min: no progress, against the 18 min 25 s allowed for 9.2 GB.",
+  );
+  // A node on its way: 14% in 5 min takes 35 min 43 s, within twice the budget.
+  const fast = new SlowNodes("p1", VLLM_BYTES);
+  assert.equal(fast.see(downloading(0, 14), after(5 * 60)), undefined);
+  assert.equal(fast.see(downloading(0, 40), after(12 * 60)), undefined);
+  // The pod moved on to creating its container: nothing to judge.
+  assert.equal(fast.see({ ...starting, phase: "creating" }, after(30 * 60)), undefined);
+});
+
+test("a node's download is timed from its own start, and from the move at the latest", () => {
+  const nodes = new SlowNodes("p1", VLLM_BYTES);
+  assert.equal(nodes.see(downloading(0, 0), after(5 * 60))?.why, "pace");
+  nodes.moved(after(5 * 60));
+  assert.equal(nodes.reallocations, 1);
+  // The provider still shows the first node's download: timed from the move, so not cut again.
+  assert.equal(nodes.see(downloading(0, 0), after(5 * 60 + 10)), undefined);
+  // The next node downloads from 6 min, as its `phaseSince` says.
+  assert.equal(nodes.see({ ...starting, phase: "allocating" }, after(5 * 60 + 20)), undefined);
+  assert.equal(nodes.see(downloading(6 * 60, 2), after(10 * 60 + 50)), undefined);
+  const second = nodes.see(downloading(6 * 60, 3), after(11 * 60));
+  assert.equal(second?.downloadedMs, 5 * MINUTE);
+  assert.equal(
+    second && nodes.moveLine(second),
+    "Pod p1 moves to another node (3 of 4): it pulled 3% of its image in 5 min, a pace of 2 h 46 min for 9.2 GB, over twice the 18 min 25 s allowed.",
+  );
+  assert.equal(
+    second && nodes.exhausted(second),
+    "Pod p1 found no node that downloads its image fast enough: 2 nodes, the last at 3% after 5 min.",
+  );
+  // A move that failed is tried again a minute later.
+  nodes.failed(after(11 * 60));
+  assert.equal(nodes.see(downloading(6 * 60, 3), after(11 * 60 + 50)), undefined);
+  assert.equal(nodes.see(downloading(6 * 60, 3), after(12 * 60))?.why, "pace");
+});
+
+/** A clock that `wait` moves, from `CREATED`. */
+function testClock() {
+  let at = CREATED.getTime();
+  return {
+    now: () => new Date(at),
+    wait: async (ms: number) => {
+      at += ms;
+    },
+    at: () => at,
+  };
+}
+
+/** Each node's reads, from the ms since it started (the creation, or its move) and its start. */
+type NodeReads = (ms: number, start: number) => Partial<Pod>;
+
+/**
+ * A provider whose pod goes through `nodes` in turn, the last one again, each from its move: as
+ * Salad's instance, reallocated. Each move is recorded; `refuse` makes the next ones fail.
+ */
+function movingHost(clock: ReturnType<typeof testClock>, nodes: readonly NodeReads[]) {
+  let start = CREATED.getTime();
+  const moves: number[] = [];
+  const host = {
+    moves,
+    refuse: 0,
+    get: async (): Promise<Pod> => {
+      const node = nodes[Math.min(moves.length, nodes.length - 1)] as NodeReads;
+      return { ...starting, ...node(clock.at() - start, start) };
+    },
+    reallocate: async () => {
+      if (host.refuse > 0) {
+        host.refuse--;
+        throw new Error("Salad POST .../reallocate failed with 429: Too Many Requests");
+      }
+      moves.push(clock.at() - CREATED.getTime());
+      start = clock.at();
+      return true;
+    },
+  };
+  return host;
+}
+
+/** A node that waits `wait` s for a machine, then downloads at `perMinute` points a minute. */
+const node =
+  (perMinute: number, wait = 0, serves?: number): NodeReads =>
+  (ms, start) => {
+    if (ms < wait * 1000) {
+      return { phase: "allocating", phaseSince: new Date(start), allocated: false };
+    }
+    if (serves !== undefined && ms >= serves * 1000) {
+      return { status: "running", phase: "running", allocated: true };
+    }
+    const downloaded = ms - wait * 1000;
+    return {
+      phase: "downloading",
+      phaseSince: new Date(start + wait * 1000),
+      pullingProgress: Math.min(99, (perMinute * downloaded) / MINUTE),
+      allocated: true,
+    };
+  };
+
+/** What `waitUntilReady` takes for a Salad pod's creator, as `open-key` gives it. */
+const creator = (clock: ReturnType<typeof testClock>, lines: string[]) => ({
+  timeoutMs: 25 * MINUTE,
+  allocationMs: 10 * MINUTE,
+  wait: clock.wait,
+  now: clock.now,
+  log: (line: string) => lines.push(line),
+  nodes: { moves: true, imageBytes: VLLM_BYTES, timeoutMs: 25 * MINUTE, allocationMs: 10 * MINUTE },
+});
+
+test("a pod moves off a slow node, and the next one serves", async () => {
+  const clock = testClock();
+  const lines: string[] = [];
+  // 1 point a minute; then a node that serves after 8 minutes.
+  const host = movingHost(clock, [node(1), node(15, 20, 8 * 60)]);
+  const pod = await waitUntilReady(host, "p1", async () => true, creator(clock, lines));
+  assert.equal(pod.status, "running");
+  assert.deepEqual(host.moves, [5 * MINUTE]);
+  assert.ok(
+    lines.includes(
+      "Pod p1 moves to another node (2 of 4): it pulled 5% of its image in 5 min, a pace of 1 h 40 min for 9.2 GB, over twice the 18 min 25 s allowed.",
+    ),
+    lines.join("\n"),
+  );
+  assert.ok(lines.includes("Pod p1 is waiting for a machine, 5 min after its creation."));
+});
+
+test("a pod that found no fast node after 3 moves is unavailable", async () => {
+  const clock = testClock();
+  const lines: string[] = [];
+  const host = movingHost(clock, [node(0)]);
+  const error = await waitUntilReady(host, "p1", async () => true, creator(clock, lines)).catch(
+    (caught: unknown) => caught,
+  );
+  assert.ok(error instanceof PodUnavailable);
+  assert.equal(
+    error.message,
+    "Pod p1 found no node that downloads its image fast enough: 4 nodes, the last at 0% after 5 min.",
+  );
+  assert.deepEqual(host.moves, [5 * MINUTE, 10 * MINUTE, 15 * MINUTE]);
+  assert.equal(lines.filter((line) => line.includes(" moves to another node ")).length, 3);
+  assert.ok(lines.some((line) => line.includes("(4 of 4)")));
+});
+
+test("the start's and the allocation's deadlines count again from each move", async () => {
+  // A node that uses its whole budget at 12 points a minute is cut at 18 min 30 s; the next one
+  // waits 9 minutes for a machine, past the creation's 25 minutes, then serves.
+  const clock = testClock();
+  const host = movingHost(clock, [node(3), node(30, 9 * 60, 14 * 60)]);
+  const pod = await waitUntilReady(host, "p1", async () => true, creator(clock, []));
+  assert.equal(pod.status, "running");
+  assert.deepEqual(host.moves, [18 * MINUTE + 30_000]);
+  assert.ok(clock.at() - CREATED.getTime() > 32 * MINUTE);
+
+  // A next node that gets no machine: unavailable 10 minutes after the move.
+  const late = testClock();
+  const stuck = movingHost(late, [node(3), node(30, 60 * 60)]);
+  const unallocated = await waitUntilReady(stuck, "p1", async () => true, creator(late, [])).catch(
+    (caught: unknown) => caught,
+  );
+  assert.ok(unallocated instanceof PodUnavailable);
+  assert.equal(
+    unallocated.message,
+    "Pod p1 got no machine within 10 minutes of its last move to another node.",
+  );
+  assert.equal(late.at() - CREATED.getTime(), 28 * MINUTE + 30_000);
+
+  // A next node whose container runs but never serves: 25 minutes after the move.
+  const slow = testClock();
+  const unserved = movingHost(slow, [node(3), node(30, 0, 3 * 60)]);
+  const timedOut = await waitUntilReady(unserved, "p1", async () => false, creator(slow, [])).catch(
+    (caught: unknown) => caught,
+  );
+  assert.ok(timedOut instanceof Error && !(timedOut instanceof PodUnavailable));
+  assert.equal(
+    timedOut.message,
+    "Pod p1 was not ready within 25 minutes of its last move to another node: its container was running but did not serve yet.",
+  );
+  assert.equal(slow.at() - CREATED.getTime(), 43 * MINUTE + 30_000);
+});
+
+test("a move Salad refuses is logged, and tried again a minute later", async () => {
+  const clock = testClock();
+  const lines: string[] = [];
+  const host = movingHost(clock, [node(1), node(15, 20, 8 * 60)]);
+  host.refuse = 1;
+  await waitUntilReady(host, "p1", async () => true, creator(clock, lines));
+  assert.deepEqual(host.moves, [6 * MINUTE]);
+  assert.ok(
+    lines.includes(
+      "Pod p1 could not move to another node, and keeps downloading on this one: Salad POST .../reallocate failed with 429: Too Many Requests",
+    ),
+  );
+});
+
+test("only the creator moves a pod; another task's wait counts its deadlines again from a move it sees", async () => {
+  const clock = testClock();
+  // The creator moves the pod at 18 min 30 s; the next node waits 9 minutes for a machine.
+  const host = movingHost(clock, [node(3), node(30, 9 * 60, 14 * 60)]);
+  let get = 0;
+  const watched = {
+    get: async () => {
+      // The creator's move, as another task's reads see it.
+      if (++get === 112) await host.reallocate();
+      return host.get();
+    },
+    reallocate: async () => assert.fail("only the creator moves the pod"),
+  };
+  const pod = await waitUntilReady(watched, "p1", async () => true, {
+    ...creator(clock, []),
+    nodes: { moves: false, timeoutMs: 25 * MINUTE, allocationMs: 10 * MINUTE },
+  });
+  assert.equal(pod.status, "running");
+  assert.equal(host.moves.length, 1);
+  // Without `nodes`, as on Runpod: nothing moves, and the allocation ends the wait.
+  const plain = testClock();
+  const unmoved = movingHost(plain, [node(3), node(30, 9 * 60, 14 * 60)]);
+  let reads = 0;
+  const error = await waitUntilReady(
+    {
+      get: async () => {
+        if (++reads === 112) await unmoved.reallocate();
+        return unmoved.get();
+      },
+    },
+    "p1",
+    async () => true,
+    { timeoutMs: 25 * MINUTE, allocationMs: 10 * MINUTE, wait: plain.wait, now: plain.now },
+  ).catch((caught: unknown) => caught);
+  assert.ok(error instanceof PodUnavailable);
+});
+
+test("a pod's history lists each move, and its phases add up over its nodes", () => {
+  const phases = new PodPhases("p1");
+  phases.see({ ...starting, phase: "allocating" }, after(0));
+  phases.see(downloading(8, 0), after(10));
+  phases.see(downloading(8, 2), after(300));
+  phases.reallocated(after(308));
+  assert.equal(phases.reallocations, 1);
+  phases.see({ ...starting, phase: "allocating", phaseSince: after(309) }, after(310));
+  assert.equal(phases.moves, 1);
+  phases.see(downloading(320, 0), after(330));
+  phases.see({ ...starting, phase: "creating", phaseSince: after(620) }, after(630));
+  phases.see(
+    { ...starting, status: "running", phase: "running", phaseSince: after(700) },
+    after(710),
+  );
+  assert.deepEqual(phases.history(), [
+    "        0 s  allocating",
+    "       10 s  downloading 0%",
+    "      5 min  downloading 2%",
+    "  5 min 8 s  reallocated (node 2 of 4)",
+    " 5 min 10 s  allocating",
+    " 5 min 30 s  downloading 0%",
+    "10 min 30 s  creating",
+    "11 min 50 s  running",
+  ]);
+  // Waiting for a machine 8 s, then 11 s; downloading 5 min 1 s, then 5 min.
+  assert.deepEqual(phases.lengths(), {
+    allocating: 19_000,
+    downloading: 601_000,
+    creating: 80_000,
+  });
 });

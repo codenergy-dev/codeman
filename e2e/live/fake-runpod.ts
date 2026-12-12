@@ -43,7 +43,13 @@ export interface FakePod {
    * A Salad container group's: its priority, the machines its instance ran on, in order, and
    * whether it started when created.
    */
-  salad?: { priority: string; machines: string[]; started?: boolean };
+  salad?: {
+    priority: string;
+    machines: string[];
+    started?: boolean;
+    /** When Codeman reallocated its instance, on the fake's clock, in ms since the epoch. */
+    reallocated?: number[];
+  };
 }
 
 /** A Salad GPU class, as `GET .../gpu-classes` lists it. */
@@ -57,6 +63,9 @@ export interface FakeGpuClass {
   /** The most memory a container on it may ask, in MB (MiB). */
   max_ram?: number;
 }
+
+/** The ID of each Salad group's instance, which a reallocation keeps. */
+const INSTANCE_ID = "6f1c2a4e-0b7d-4c3e-9a51-2d8e7f6a1b90";
 
 /** The Salad account the fake answers for. */
 export const SALAD_ORGANIZATION = "acme-pod-check-org";
@@ -106,7 +115,22 @@ export interface FakeSaladOptions {
    * API gives it, and no instance listed before the first; the group runs once its instance does.
    * Running from the creation by default.
    */
-  phases?: readonly { state: string; at: number; progress?: number }[];
+  phases?: readonly FakeSaladPhase[];
+  /**
+   * Each node's way to running after a reallocation, in order, as `phases`, each `at` from the
+   * reallocation, the last one again past them; `phases` again by default. The instance waits for
+   * a machine until its node's first state.
+   */
+  nodes?: readonly (readonly FakeSaladPhase[])[];
+  /** Salad's answer to a reallocation, with a problem's details; 202 by default. */
+  reallocateStatus?: number;
+}
+
+/** A state of a Salad instance on its way to running, from `at` ms. */
+export interface FakeSaladPhase {
+  state: string;
+  at: number;
+  progress?: number;
 }
 
 export interface FakeOptions {
@@ -223,6 +247,8 @@ export class FakeRunpod {
   readonly availabilityReads: string[] = [];
   /** Each body of a Salad container group's creation, in order. */
   readonly saladBodies: Record<string, unknown>[] = [];
+  /** Each Salad reallocation asked, by the group's name, refused ones included. */
+  readonly saladReallocations: string[] = [];
   /** The generator jobs submitted to the pods' gateways, by ID. */
   readonly jobs = new Map<string, FakeJob>();
   readonly options: FakeOptions;
@@ -455,6 +481,26 @@ export class FakeRunpod {
         ),
       });
     }
+    const reallocation = new RegExp(`^${containers}/([^/]+)/instances/([^/]+)/reallocate$`).exec(
+      path,
+    );
+    if (reallocation && method === "POST") {
+      const moved = this.pods.get(decodeURIComponent(reallocation[1] as string));
+      if (!moved?.salad || moved.status === "TERMINATED" || reallocation[2] !== INSTANCE_ID) {
+        return json(404, { title: "Not Found", status: 404 });
+      }
+      this.saladReallocations.push(moved.id);
+      const status = this.options.salad?.reallocateStatus;
+      if (status !== undefined && status !== 202) {
+        return json(status, { title: "Too Many Requests", status, instance: path });
+      }
+      moved.salad.machines.push(this.#machine());
+      moved.salad.reallocated = [
+        ...(moved.salad.reallocated ?? []),
+        (this.options.now?.() ?? new Date()).getTime(),
+      ];
+      return new Response(null, { status: 202 });
+    }
     const match = new RegExp(`^${containers}/([^/]+)(/instances)?$`).exec(path);
     const pod = match ? this.pods.get(decodeURIComponent(match[1] as string)) : undefined;
     if (match && (!pod?.salad || pod.status === "TERMINATED")) return json(404, {});
@@ -470,7 +516,7 @@ export class FakeRunpod {
       return json(200, {
         instances: [
           {
-            id: "i-1",
+            id: INSTANCE_ID,
             machine_id: machine,
             state: phase.state,
             ready: phase.state === "running",
@@ -501,22 +547,30 @@ export class FakeRunpod {
   /**
    * A group's instance's state now, since when, in ms since the epoch, and its image's progress:
    * `FakeSaladOptions.phases`', or running since the creation; undefined before the first phase.
+   * After a reallocation, its node's timeline from `FakeSaladOptions.nodes`, from the
+   * reallocation, waiting for a machine before its first state.
    */
   #phase(pod: FakePod): { state: string; since: number; progress?: number } | undefined {
     const created = Date.parse(pod.createdAt);
-    const phases = this.options.salad?.phases;
-    if (!phases) return { state: "running", since: created };
-    const elapsed = (this.options.now?.() ?? new Date()).getTime() - created;
+    const salad = this.options.salad;
+    if (!salad?.phases) return { state: "running", since: created };
+    const moves = pod.salad?.reallocated ?? [];
+    const base = moves.at(-1) ?? created;
+    const phases =
+      moves.length === 0
+        ? salad.phases
+        : (salad.nodes?.[moves.length - 1] ?? salad.nodes?.at(-1) ?? salad.phases);
+    const elapsed = (this.options.now?.() ?? new Date()).getTime() - base;
     let index = -1;
     for (const [at, one] of phases.entries()) if (one.at <= elapsed) index = at;
     const current = phases[index];
-    if (!current) return undefined;
+    if (!current) return moves.length === 0 ? undefined : { state: "allocating", since: base };
     // The state's start: the first of its run of phases.
     let first = index;
     while (first > 0 && phases[first - 1]?.state === current.state) first--;
     return {
       state: current.state,
-      since: created + (phases[first]?.at ?? current.at),
+      since: base + (phases[first]?.at ?? current.at),
       ...(current.progress === undefined ? {} : { progress: current.progress }),
     };
   }

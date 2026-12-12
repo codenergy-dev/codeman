@@ -84,7 +84,7 @@ A profile that cannot serve a task now leaves it to the next one that holds, in 
 | Cause | Seen by | For how long |
 | --- | --- | --- |
 | Every [instance](../glossary.md#instance) it may run is busy ([concurrency](#concurrency)) | `select`, from the pool's pods and the organization's open runs | Until an instance ends |
-| Its provider had no room for a pod: Runpod has no GPU of its type on the allowed clouds, or answers a creation with `400`; no host has vLLM's CUDA with room; a Salad group got no machine within 10 minutes | `open-key`, which refuses the run as `profile-unavailable` at no cost ([pods](../inference/pods.md#no-room)) | 15 minutes: its live pods keep taking tasks, but no new pod is created |
+| Its provider had no room for a pod: Runpod has no GPU of its type on the allowed clouds, or answers a creation with `400`; no host has vLLM's CUDA with room; a Salad group got no machine within 10 minutes, or none of its 4 nodes downloaded the image fast enough | `open-key`, which refuses the run as `profile-unavailable` at no cost ([pods](../inference/pods.md#no-room)) | 15 minutes: its live pods keep taking tasks, but no new pod is created |
 
 When `open-key` finds no room, the task goes back to its state, and the next run starts at once. That run's `select` sets the profile aside and serves the task with the next one.
 

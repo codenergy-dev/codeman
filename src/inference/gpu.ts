@@ -195,6 +195,13 @@ export interface PodHost {
    * ends the pod's life at its deletion.
    */
   billedUntil?(id: string): Promise<Date | undefined>;
+  /**
+   * Moves a starting pod's instance off the machine that downloads its image, to another, as
+   * Salad's reallocation (docs/web/salad/reallocate-container-group-instance.md). False when no
+   * instance of the pod downloads its image any more, so nothing moved. Absent when the provider
+   * cannot, as Runpod.
+   */
+  reallocate?(id: string): Promise<boolean>;
 }
 
 export interface Endpoint {
@@ -303,6 +310,148 @@ export class FitRefused extends PodStartFailure {}
  */
 export class PodUnavailable extends Error {}
 
+/**
+ * How long a node may download a pod's image, in minutes per GB (10^9 bytes) of its compressed
+ * size: Salad's advice for a node stuck downloading
+ * (docs/web/salad/troubleshooting-salad-container-engine-workloads.md#my-container-group-is-stuck-downloading).
+ */
+export const DOWNLOAD_MINUTES_PER_GB = 2;
+/** How long a node downloads before its pace is judged. */
+export const PACE_MINUTES = 5;
+/** How many times a pod moves to another node at most: 4 nodes in all (decision 27 of the plan for generators). */
+export const MAX_REALLOCATIONS = 3;
+
+/** How long a node may download an image of `imageBytes`, in ms. */
+export function downloadBudgetMs(imageBytes: number): number {
+  return (imageBytes / 1e9) * DOWNLOAD_MINUTES_PER_GB * 60_000;
+}
+
+/** Why a node is too slow, as `SlowNodes` found it. */
+export interface SlowNode {
+  /** `budget`: it downloaded for the whole budget; `pace`: its pace would take over twice it. */
+  why: "budget" | "pace";
+  /** How long the node has downloaded, in ms. */
+  downloadedMs: number;
+  /** Its last progress, from 0 to 100; undefined when the provider gave none. */
+  progress: number | undefined;
+  /** How long the whole download would take at its pace, in ms; infinite without progress. */
+  projectedMs: number | undefined;
+}
+
+/**
+ * When a node downloads a pod's image too slowly (decision 27 of the plan for generators): it
+ * may download for `downloadBudgetMs` of the image, and, once it has downloaded for
+ * `PACE_MINUTES`, its pace so far, the time it downloaded over the share of the image it pulled,
+ * may not take more than twice that. A progress of 0 then counts as too slow; a provider that
+ * gives no progress leaves the budget alone to judge.
+ *
+ * A node's download starts when the reads first show the pod downloading, at `Pod.phaseSince`
+ * when the provider gives it, else at that read; a later `phaseSince`, as a new node's, starts it
+ * again, and so does a move, for a provider still showing the old node's download.
+ */
+export class SlowNodes {
+  readonly budgetMs: number;
+  readonly #id: string;
+  readonly #imageBytes: number;
+  #reallocations = 0;
+  #phase: PodPhase | undefined;
+  /** When the current node started downloading, as the reads show it, in ms. */
+  #start: number | undefined;
+  #movedAt = Number.NEGATIVE_INFINITY;
+  #retryAt = Number.NEGATIVE_INFINITY;
+
+  constructor(id: string, imageBytes: number) {
+    this.#id = id;
+    this.#imageBytes = imageBytes;
+    this.budgetMs = downloadBudgetMs(imageBytes);
+  }
+
+  /** How many times the pod moved. */
+  get reallocations(): number {
+    return this.#reallocations;
+  }
+
+  /** Records one read of the pod, made at `at`, and says why its node is too slow, if it is. */
+  see(pod: Pod, at: Date): SlowNode | undefined {
+    const now = at.getTime();
+    const previous = this.#phase;
+    this.#phase = pod.phase;
+    if (pod.phase !== "downloading") {
+      this.#start = undefined;
+      return undefined;
+    }
+    const since = pod.phaseSince?.getTime();
+    if (previous !== "downloading" || this.#start === undefined) {
+      this.#start = Math.min(now, since ?? now);
+    } else if (since !== undefined && since <= now) {
+      this.#start = Math.max(this.#start, since);
+    }
+    if (now < this.#retryAt) return undefined;
+    const downloadedMs = now - Math.max(this.#start, this.#movedAt);
+    const progress = pod.pullingProgress;
+    const fraction =
+      progress === undefined ? undefined : Math.max(0, Math.min(100, progress)) / 100;
+    const projectedMs =
+      fraction === undefined
+        ? undefined
+        : fraction > 0
+          ? downloadedMs / fraction
+          : Number.POSITIVE_INFINITY;
+    if (downloadedMs >= this.budgetMs)
+      return { why: "budget", downloadedMs, progress, projectedMs };
+    if (
+      downloadedMs >= PACE_MINUTES * 60_000 &&
+      projectedMs !== undefined &&
+      projectedMs > 2 * this.budgetMs
+    ) {
+      return { why: "pace", downloadedMs, progress, projectedMs };
+    }
+    return undefined;
+  }
+
+  /** The pod moved to another node at `at`: that node's download starts then, at the latest. */
+  moved(at: Date): void {
+    this.#reallocations++;
+    this.#movedAt = at.getTime();
+    this.#phase = undefined;
+    this.#start = undefined;
+  }
+
+  /** A move failed at `at`: the next try waits a minute. */
+  failed(at: Date): void {
+    this.#retryAt = at.getTime() + 60_000;
+  }
+
+  /** The log's line for a move to the next node, before `moved` records it. */
+  moveLine(slow: SlowNode): string {
+    const node = `${this.#reallocations + 2} of ${MAX_REALLOCATIONS + 1}`;
+    return `Pod ${this.#id} moves to another node (${node}): ${this.#why(slow)}.`;
+  }
+
+  /** The message of a start that ran out of nodes. */
+  exhausted(slow: SlowNode): string {
+    const last =
+      slow.progress === undefined
+        ? `the last still downloading after ${elapsed(slow.downloadedMs)}`
+        : `the last at ${percent(slow.progress)} after ${elapsed(slow.downloadedMs)}`;
+    return `Pod ${this.#id} found no node that downloads its image fast enough: ${this.#reallocations + 1} nodes, ${last}.`;
+  }
+
+  #why(slow: SlowNode): string {
+    const size = `${(this.#imageBytes / 1e9).toFixed(1)} GB`;
+    const allowed = elapsed(this.budgetMs);
+    const pulled =
+      slow.progress === undefined
+        ? `it downloaded its image for ${elapsed(slow.downloadedMs)}`
+        : `it pulled ${percent(slow.progress)} of its image in ${elapsed(slow.downloadedMs)}`;
+    if (slow.why === "budget") return `${pulled}, past the ${allowed} allowed for ${size}`;
+    if (slow.projectedMs === undefined || !Number.isFinite(slow.projectedMs)) {
+      return `${pulled}: no progress, against the ${allowed} allowed for ${size}`;
+    }
+    return `${pulled}, a pace of ${elapsed(slow.projectedMs)} for ${size}, over twice the ${allowed} allowed`;
+  }
+}
+
 /** How often the image's progress is logged at most, unless it gained `PROGRESS_LOG_POINTS`. */
 const PROGRESS_LOG_MS = 60_000;
 const PROGRESS_LOG_POINTS = 10;
@@ -321,6 +470,15 @@ const DOING: Record<PodPhase, string> = {
 /** The phases a pod goes through to run, in order, whose lengths `PodPhases` measures. */
 const TO_RUNNING = ["allocating", "downloading", "creating", "running"] as const;
 
+/** One line of a pod's history: a read that changed something, or a move, its `note`. */
+interface HistoryEntry {
+  /** In ms since the pod's creation. */
+  at: number;
+  phase?: PodPhase | undefined;
+  progress?: number | undefined;
+  note?: string | undefined;
+}
+
 /** Each phase's length on a pod's way to running, in ms; a phase not measured is left out. */
 export type PhaseLengths = Partial<Record<"allocating" | "downloading" | "creating", number>>;
 
@@ -331,23 +489,32 @@ export type PhaseLengths = Partial<Record<"allocating" | "downloading" | "creati
  * empty: no line, no length, no words in a message.
  *
  * A phase starts at `Pod.phaseSince` when the provider gives it, else at the read that first
- * showed it; `allocating` starts at the pod's creation. A phase's length runs to the start of the
- * next one, or to the last read for the phase it is still in; a phase whose end was not seen, its
- * next phase having passed between two reads, is not measured.
+ * showed it; the first `allocating` starts at the pod's creation. A phase's length runs to the
+ * start of the next one, or to the last read for the phase it is still in; a phase whose end was
+ * not seen, its next phase having passed between two reads, is not measured. A pod back to
+ * `allocating` left its node: the phase it was in ends there. A phase seen several times, as on
+ * each node a pod moved to, adds up its lengths.
  */
 export class PodPhases {
   readonly #id: string;
   #createdAt: number | undefined;
-  /** When each phase started, as first seen. */
-  readonly #starts = new Map<PodPhase, number>();
+  /** Each phase the reads showed, in order, and when it started. */
+  readonly #segments: { phase: PodPhase; start: number }[] = [];
   #phase: PodPhase | undefined;
+  /** How many times the reads showed the pod back to `allocating`, from another phase. */
+  #moves = 0;
+  /** How many times Codeman moved the pod to another node. */
+  #reallocations = 0;
   #progress: number | undefined;
   /** The last read, in ms. */
   #readAt: number | undefined;
   /** When the image's progress was last logged, and at how much. */
   #logged: { at: number; progress: number } | undefined;
-  /** Each read that changed the phase or the progress, in ms since the creation. */
-  readonly #history: { at: number; phase: PodPhase; progress: number | undefined }[] = [];
+  /**
+   * Each read that changed the phase or the progress, in ms since the creation, and each move to
+   * another node, as a `note`.
+   */
+  readonly #history: HistoryEntry[] = [];
   /** How many reads the history left out between its first and its last ones. */
   #dropped = 0;
 
@@ -362,7 +529,30 @@ export class PodPhases {
 
   /** Whether a read saw it running. */
   get ran(): boolean {
-    return this.#starts.has("running");
+    return this.#segments.some((segment) => segment.phase === "running");
+  }
+
+  /** How many times the reads showed the pod back to waiting for a machine: it left its node. */
+  get moves(): number {
+    return this.#moves;
+  }
+
+  /** How many times Codeman moved the pod to another node (`reallocated`). */
+  get reallocations(): number {
+    return this.#reallocations;
+  }
+
+  /**
+   * Codeman moved the pod to another node at `at`: its history says so, as
+   * `5 min  reallocated (node 2 of 4)`.
+   */
+  reallocated(at: Date): void {
+    this.#reallocations++;
+    const now = at.getTime();
+    this.#push({
+      at: now - (this.#createdAt ?? now),
+      note: `reallocated (node ${this.#reallocations + 1} of ${MAX_REALLOCATIONS + 1})`,
+    });
   }
 
   /** The image's last progress seen, while the pod downloads it. */
@@ -389,7 +579,8 @@ export class PodPhases {
     if (phase !== this.#phase) {
       const first = this.#phase === undefined;
       const since = Math.min(now, pod.phaseSince?.getTime() ?? now);
-      if (!this.#starts.has(phase)) this.#starts.set(phase, since);
+      if (phase === "allocating" && !first) this.#moves++;
+      this.#segments.push({ phase, start: since });
       this.#phase = phase;
       this.#progress = progress;
       this.#logged = phase === "downloading" ? { at: now, progress: progress ?? 0 } : undefined;
@@ -406,18 +597,23 @@ export class PodPhases {
     return [`Pod ${this.#id} has pulled ${percent(progress)} of its image, ${this.#after(now)}.`];
   }
 
-  /** Each phase's length on the way to running, as far as the reads tell. */
+  /**
+   * Each phase's length on the way to running, as far as the reads tell, added up over the nodes
+   * the pod went through.
+   */
   lengths(): PhaseLengths {
     const lengths: PhaseLengths = {};
     if (this.#phase === undefined || this.#createdAt === undefined) return lengths;
-    const starts = new Map(this.#starts);
-    starts.set("allocating", this.#createdAt);
-    const measured = ["allocating", "downloading", "creating"] as const;
-    for (const [index, phase] of measured.entries()) {
-      const start = starts.get(phase);
-      const next = starts.get(TO_RUNNING[index + 1] as PodPhase);
-      const end = next ?? (phase === this.#phase ? this.#readAt : undefined);
-      if (start !== undefined && end !== undefined) lengths[phase] = Math.max(0, end - start);
+    const [first, ...rest] = this.#segments;
+    const segments = [
+      { phase: "allocating" as PodPhase, start: this.#createdAt },
+      ...(first?.phase === "allocating" ? rest : this.#segments),
+    ];
+    for (const [index, { phase, start }] of segments.entries()) {
+      if (phase !== "allocating" && phase !== "downloading" && phase !== "creating") continue;
+      const next = segments[index + 1];
+      const end = next ? (follows(phase, next.phase) ? next.start : undefined) : this.#readAt;
+      if (end !== undefined) lengths[phase] = (lengths[phase] ?? 0) + Math.max(0, end - start);
     }
     return lengths;
   }
@@ -447,7 +643,7 @@ export class PodPhases {
     const width = Math.max(0, ...times.map((time) => time.length));
     const lines = this.#history.map(
       (read, index) =>
-        `${(times[index] as string).padStart(width)}  ${read.phase}${read.progress === undefined ? "" : ` ${percent(read.progress)}`}`,
+        `${(times[index] as string).padStart(width)}  ${read.note ?? read.phase}${read.progress === undefined ? "" : ` ${percent(read.progress)}`}`,
     );
     if (this.#dropped > 0) {
       const reads = this.#dropped === 1 ? "read" : "reads";
@@ -461,7 +657,11 @@ export class PodPhases {
     const points = progress === undefined ? undefined : wholePercent(progress);
     const lastPoints = last?.progress === undefined ? undefined : wholePercent(last.progress);
     if (last && last.phase === phase && lastPoints === points) return;
-    this.#history.push({ at: now - (this.#createdAt ?? now), phase, progress });
+    this.#push({ at: now - (this.#createdAt ?? now), phase, progress });
+  }
+
+  #push(entry: HistoryEntry): void {
+    this.#history.push(entry);
     if (this.#history.length > HISTORY_READS) {
       // The oldest of the last half: the first half stays, as does the latest read.
       this.#history.splice(HISTORY_READS / 2, 1);
@@ -472,6 +672,15 @@ export class PodPhases {
   #after(at: number): string {
     return `${elapsed(at - (this.#createdAt ?? at))} after its creation`;
   }
+}
+
+/**
+ * Whether `next` ends `phase` where it starts: the phase after it on the way to running, or
+ * `allocating` again, the pod having left its node.
+ */
+function follows(phase: PodPhase, next: PodPhase): boolean {
+  const index = (TO_RUNNING as readonly PodPhase[]).indexOf(phase);
+  return next === "allocating" || (index >= 0 && TO_RUNNING[index + 1] === next);
 }
 
 /** A progress from 0 to 100 in whole points, never rounded up to 100. */
@@ -502,9 +711,17 @@ function elapsed(ms: number): string {
  * the provider has allocated it no machine once `allocationMs` passes. A failure's message names
  * the phase the pod was last seen in, when the provider says (`PodPhases`), and `log` gets each
  * change of phase and the image's progress.
+ *
+ * With `nodes`, for a provider that moves a pod to another node (`PodHost.reallocate`), as Salad:
+ * a wait that `moves` the pod, its creator's, moves it off a node that downloads its image of
+ * `imageBytes` too slowly (`SlowNodes`), `MAX_REALLOCATIONS` times at most, after which the start
+ * is a `PodUnavailable`; `nodes.timeoutMs` and `nodes.allocationMs` then count again from each
+ * move, which `log` gets too. A move that fails is logged, and tried again a minute later. A wait
+ * that does not move the pod, another task's, counts them again from each move it sees, the pod
+ * back to waiting for a machine, as many times at most.
  */
 export async function waitUntilReady(
-  host: Pick<PodHost, "get">,
+  host: Pick<PodHost, "get" | "reallocate">,
   id: string,
   ready: () => Promise<boolean>,
   options: {
@@ -514,26 +731,78 @@ export async function waitUntilReady(
     wait?: (ms: number) => Promise<void>;
     log?: ((message: string) => void) | undefined;
     now?: (() => Date) | undefined;
+    nodes?:
+      | {
+          moves: boolean;
+          imageBytes?: number | undefined;
+          timeoutMs: number;
+          allocationMs?: number | undefined;
+        }
+      | undefined;
   },
 ): Promise<Pod> {
   const wait = options.wait ?? sleep;
   const now = options.now ?? (() => new Date());
   const interval = options.intervalMs ?? 10_000;
   const phases = new PodPhases(id);
+  const { nodes } = options;
+  const reallocate = host.reallocate?.bind(host);
+  const slow =
+    nodes?.moves && nodes.imageBytes !== undefined && reallocate
+      ? new SlowNodes(id, nodes.imageBytes)
+      : undefined;
+  let timeout = { at: options.timeoutMs, length: options.timeoutMs };
+  let allocation =
+    options.allocationMs === undefined
+      ? undefined
+      : { at: options.allocationMs, length: options.allocationMs };
+  /** How many times the deadlines counted again from a move. */
+  let restarted = 0;
+  const restart = (waited: number) => {
+    if (!nodes) return;
+    restarted++;
+    timeout = { at: waited + nodes.timeoutMs, length: nodes.timeoutMs };
+    allocation =
+      nodes.allocationMs === undefined
+        ? undefined
+        : { at: waited + nodes.allocationMs, length: nodes.allocationMs };
+  };
+  const since = () => (restarted > 0 ? " of its last move to another node" : "");
   for (let waited = 0; ; waited += interval) {
     const pod = await host.get(id);
     if (!pod) throw new Error(`Pod ${id} no longer exists${phases.ending("last")}.`);
-    for (const line of phases.see(pod, now())) options.log?.(line);
+    const at = now();
+    const moves = phases.moves;
+    for (const line of phases.see(pod, at)) options.log?.(line);
     if (pod.status === "failed" || pod.status === "stopped" || pod.status === "terminated") {
       throw new Error(`Pod ${id} is ${pod.status}${phases.ending("last")}.`);
     }
-    if (
-      pod.allocated === false &&
-      options.allocationMs !== undefined &&
-      waited >= options.allocationMs
-    ) {
+    // Another task's pod, moved by its creator: its deadlines count again.
+    if (nodes && !slow && phases.moves > moves && restarted < MAX_REALLOCATIONS) restart(waited);
+    const tooSlow = slow?.see(pod, at);
+    if (slow && tooSlow && reallocate) {
+      if (slow.reallocations >= MAX_REALLOCATIONS) {
+        throw new PodUnavailable(slow.exhausted(tooSlow));
+      }
+      let moved = false;
+      try {
+        moved = await reallocate(id);
+      } catch (error) {
+        slow.failed(at);
+        options.log?.(
+          `Pod ${id} could not move to another node, and keeps downloading on this one: ${error instanceof Error ? error.message : error}`,
+        );
+      }
+      if (moved) {
+        options.log?.(slow.moveLine(tooSlow));
+        slow.moved(at);
+        phases.reallocated(at);
+        restart(waited);
+      }
+    }
+    if (pod.allocated === false && allocation !== undefined && waited >= allocation.at) {
       throw new PodUnavailable(
-        `Pod ${id} got no machine within ${Math.round(options.allocationMs / 60_000)} minutes.`,
+        `Pod ${id} got no machine within ${Math.round(allocation.length / 60_000)} minutes${since()}.`,
       );
     }
     if (pod.status === "running") {
@@ -543,9 +812,9 @@ export async function waitUntilReady(
       });
       if (served) return pod;
     }
-    if (waited >= options.timeoutMs) {
+    if (waited >= timeout.at) {
       throw new Error(
-        `Pod ${id} was not ready within ${Math.round(options.timeoutMs / 60_000)} minutes${phases.ending("still")}.`,
+        `Pod ${id} was not ready within ${Math.round(timeout.length / 60_000)} minutes${since()}${phases.ending("still")}.`,
       );
     }
     await wait(interval);

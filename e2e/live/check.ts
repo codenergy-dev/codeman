@@ -2219,6 +2219,16 @@ class TrackedPods {
           return pod;
         },
         create: (spec) => this.#create(spec),
+        // Codeman's move of a pod off a slow node, which its history lists.
+        ...(host.reallocate
+          ? {
+              reallocate: async (id: string) => {
+                const moved = await (host.reallocate as (id: string) => Promise<boolean>)(id);
+                if (moved) this.#phases.get(id)?.reallocated(this.#now());
+                return moved;
+              },
+            }
+          : {}),
         terminate: async (id) => {
           this.#report.hide(id);
           if (![...this.#created.values()].some((pod) => pod.id === id)) this.#leftovers.add(id);
@@ -2272,9 +2282,10 @@ class TrackedPods {
 
   /**
    * The start line's fields for a pod's phases on its way to running, where its provider says
-   * them, as Salad (decision 27 of the plan for generators): each phase's length, and, for a
-   * start that `failed` while the pod downloaded its image, its last progress, as a percentage in
-   * whole points, as the log says it. None on Runpod.
+   * them, as Salad (decision 27 of the plan for generators): each phase's length, added up over
+   * the nodes it went through; for a start that `failed` while the pod downloaded its image, its
+   * last progress, as a percentage in whole points, as the log says it; and, on a provider that
+   * moves a pod off a slow node, how many times Codeman moved it. None on Runpod.
    */
   phaseFields(id: string | undefined, failed: boolean): Fields {
     const phases = id === undefined ? undefined : this.#phases.get(id);
@@ -2288,6 +2299,7 @@ class TrackedPods {
       downloading_s: inSeconds(lengths.downloading),
       creating_s: inSeconds(lengths.creating),
       pulling_progress: progress === undefined ? undefined : wholePercent(progress),
+      reallocations: this.#host.reallocate ? phases.reallocations : undefined,
     };
   }
 

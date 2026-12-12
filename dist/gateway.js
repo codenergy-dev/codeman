@@ -3786,12 +3786,17 @@ var GATEWAY_PORT = 8080;
 var FAILURE_GRACE_MS = 2 * 6e4;
 function expiry(state, policy, now) {
   if (!state.ready) {
-    return now >= policy.startBy ? "the model was not served in time" : void 0;
+    if (now >= policy.startBy) return "the model was not served in time";
+    const { startWithinMs, startedAt } = policy;
+    if (startWithinMs !== void 0 && startedAt !== void 0 && now >= startedAt + startWithinMs) {
+      return `the model was not served within ${Math.round(startWithinMs / 6e4)} minutes of the container's start`;
+    }
+    return void 0;
   }
   if (state.serving || now - state.lastActivity < policy.keptIdleMs) return void 0;
   return state.awaitingClose ? "it stopped its runs, and no key job ended them in time" : "no run came to use it";
 }
-function podSettings(env) {
+function podSettings(env, startedAt = Date.now()) {
   const model = env.CODEMAN_MODEL;
   const adminSha256 = env.CODEMAN_ADMIN_SHA256;
   const startBy = Date.parse(env.CODEMAN_START_BY ?? "");
@@ -3801,11 +3806,21 @@ function podSettings(env) {
     throw new Error("CODEMAN_MODEL, CODEMAN_ADMIN_SHA256 and CODEMAN_START_BY are required.");
   }
   if (!(keptIdle > 0) || !(runIdle > 0)) throw new Error("Idle limits must be positive.");
+  const within = env.CODEMAN_START_WITHIN_MINUTES;
+  const startWithin = within === void 0 || within === "" ? void 0 : Number(within);
+  if (startWithin !== void 0 && !(startWithin > 0 && Number.isFinite(startWithin))) {
+    throw new Error("CODEMAN_START_WITHIN_MINUTES must be a positive number of minutes.");
+  }
   return {
     model,
     engine: env.CODEMAN_ENGINE || "ollama",
     adminSha256,
-    policy: { startBy, keptIdleMs: keptIdle * 6e4, runIdleMs: runIdle * 6e4 },
+    policy: {
+      startBy,
+      keptIdleMs: keptIdle * 6e4,
+      runIdleMs: runIdle * 6e4,
+      ...startWithin === void 0 ? {} : { startWithinMs: startWithin * 6e4, startedAt }
+    },
     ollama: parseOllamaVariables(env.CODEMAN_OLLAMA),
     vllm: parseVllmSettings(env.CODEMAN_VLLM),
     fitHint: parseFitHint(env.CODEMAN_FIT),
@@ -5363,7 +5378,7 @@ async function main() {
   const podLog = new PodLog(podSecrets(process.env));
   captureOutput(podLog, process.stdout, "stdout");
   captureOutput(podLog, process.stderr, "stderr");
-  const settings = podSettings(process.env);
+  const settings = podSettings(process.env, Date.now());
   const log = (message3) => console.log(`[codeman] ${message3}`);
   let engineProcess;
   let supervisor;

@@ -40,6 +40,28 @@ test("a pod that never served terminates at its start limit", () => {
   assert.match(expiry(state, policy, 1_000_000) ?? "", /not served in time/);
 });
 
+test("a Salad pod also terminates when it does not serve within its limit from the container's start", () => {
+  const state = { ready: false, serving: false, lastActivity: 0 };
+  // Its container started at 200,000, and has 25 minutes from then, before its start limit.
+  const salad: PodPolicy = {
+    ...policy,
+    startBy: 9_000_000,
+    startWithinMs: 1_500_000,
+    startedAt: 200_000,
+  };
+  assert.equal(expiry(state, salad, 1_699_999), undefined);
+  assert.equal(
+    expiry(state, salad, 1_700_000),
+    "the model was not served within 25 minutes of the container's start",
+  );
+  // A container that started late: its absolute limit comes first.
+  const late: PodPolicy = { ...salad, startedAt: 8_000_000 };
+  assert.equal(expiry(state, late, 8_999_999), undefined);
+  assert.equal(expiry(state, late, 9_000_000), "the model was not served in time");
+  // Served: neither limit applies.
+  assert.equal(expiry({ ...state, ready: true, serving: true }, salad, 99_000_000), undefined);
+});
+
 test("a pod never terminates while it serves a run: the gateway stops spent and silent runs", () => {
   const serving = { ready: true, serving: true, lastActivity: 0 };
   assert.equal(expiry(serving, policy, 99_000_000), undefined);
@@ -69,7 +91,28 @@ test("reads the pod's settings from its environment", () => {
   assert.equal(settings.policy.keptIdleMs, 900_000);
   assert.equal(settings.policy.runIdleMs, 1_800_000);
   assert.deepEqual(settings.ollama, { ok: true, value: {} }, "no Ollama settings");
+  assert.equal(settings.policy.startWithinMs, undefined, "no limit from the container's start");
+  assert.equal(settings.policy.startedAt, undefined);
   assert.throws(() => podSettings({ CODEMAN_MODEL: "m" }), /required/);
+});
+
+test("reads a limit from the container's start, counted from the gateway's, and refuses a bad one", () => {
+  const env = {
+    CODEMAN_MODEL: "qwen3-coder:30b",
+    CODEMAN_ADMIN_SHA256: "a".repeat(64),
+    CODEMAN_START_BY: "2026-10-03T13:40:00Z",
+  };
+  const started = Date.parse("2026-10-03T12:20:00Z");
+  const salad = podSettings({ ...env, CODEMAN_START_WITHIN_MINUTES: "25" }, started);
+  assert.equal(salad.policy.startWithinMs, 1_500_000);
+  assert.equal(salad.policy.startedAt, started);
+  for (const bad of ["0", "-5", "soon", "Infinity"]) {
+    assert.throws(
+      () => podSettings({ ...env, CODEMAN_START_WITHIN_MINUTES: bad }),
+      /CODEMAN_START_WITHIN_MINUTES must be a positive number of minutes/,
+      bad,
+    );
+  }
 });
 
 test("reads the pod's Ollama settings, and never lets one replace the gateway's own", () => {

@@ -120,6 +120,7 @@ export class Salad implements GpuProvider {
       url: (id) => this.#url(id),
       billedSince: (id) => this.#billedSince(id),
       billedUntil: (id) => this.#billedUntil(id),
+      reallocate: (id) => this.#reallocate(id),
     };
   }
 
@@ -223,6 +224,31 @@ export class Salad implements GpuProvider {
     if (listed === undefined) return undefined;
     const stop = stoppedAt(parseInstances(listed), this.#nodes.billed(id));
     return stop === undefined ? undefined : new Date(stop);
+  }
+
+  /**
+   * `POST .../instances/{id}/reallocate` for the group's instance that downloads its image, which
+   * Salad moves to another node, answering 202
+   * (docs/web/salad/reallocate-container-group-instance.md). False when none downloads it any
+   * more, as one that finished meanwhile: nothing is asked. Its error leaves out the path, which
+   * names the organization and the project.
+   */
+  async #reallocate(id: string): Promise<boolean> {
+    const listed = await this.#instances(id);
+    const items = (listed as { instances?: unknown } | undefined)?.instances;
+    const instance = (Array.isArray(items) ? items : []).find(
+      (item: { id?: unknown; state?: unknown } | null) =>
+        item?.state === "downloading" && typeof item.id === "string" && item.id !== "",
+    ) as { id: string } | undefined;
+    if (!instance) return false;
+    const path = `${this.#containers(id)}/instances/${encodeURIComponent(instance.id)}/reallocate`;
+    try {
+      await this.#request(path, "POST");
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      throw new Error(error.message.replace(path, ".../reallocate"));
+    }
+    return true;
   }
 
   /** `GET .../containers`, which returns the project's groups in one page of up to 100. */
@@ -545,10 +571,12 @@ export interface BilledSpan {
  * What was seen of each group's instance, over the reads of one process: the pod check's, or
  * one key job's.
  *
- * - **Its machines.** A group of one replica whose instance is seen on a second machine moved:
- *   Salad lost the first node and placed the pod on another, which a pod's own exit does not
- *   cause, its group never restarting it (`restart_policy: never`; risk 1 of the plan for Salad
- *   pods). A node lost with no replacement seen yet is not told apart.
+ * - **Its machines.** A group of one replica whose instance is seen creating or running its
+ *   container on a second machine moved: Salad lost the first node and placed the pod on another,
+ *   which a pod's own exit does not cause, its group never restarting it (`restart_policy: never`;
+ *   risk 1 of the plan for Salad pods). A node lost with no replacement seen yet is not told apart.
+ *   A machine seen only downloading the image does not count: the container never ran there, and
+ *   Salad billed nothing, as on a node Codeman moved the pod from (`Salad.reallocate`).
  * - **When it ran.** Salad bills an instance per second while it is `running`, not while it is
  *   allocated, downloads its image or is created (docs/web/salad/saladcloud-pricing.md,
  *   "Billing"). A running instance's `update_time` is when it started running; the first read that
@@ -564,7 +592,7 @@ export class NodeWatch {
   record(id: string, seen: readonly SeenInstance[], at: number): void {
     const machines = this.#machines.get(id) ?? new Set<string>();
     for (const { machine, state } of seen) {
-      if (state !== "allocating") machines.add(machine);
+      if (state === "creating" || state === "running") machines.add(machine);
     }
     this.#machines.set(id, machines);
 

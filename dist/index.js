@@ -20572,6 +20572,90 @@ var FitRefused = class extends PodStartFailure {
 };
 var PodUnavailable = class extends Error {
 };
+var DOWNLOAD_MINUTES_PER_GB = 2;
+var PACE_MINUTES = 5;
+var MAX_REALLOCATIONS = 3;
+function downloadBudgetMs(imageBytes2) {
+  return imageBytes2 / 1e9 * DOWNLOAD_MINUTES_PER_GB * 6e4;
+}
+var SlowNodes = class {
+  budgetMs;
+  #id;
+  #imageBytes;
+  #reallocations = 0;
+  #phase;
+  /** When the current node started downloading, as the reads show it, in ms. */
+  #start;
+  #movedAt = Number.NEGATIVE_INFINITY;
+  #retryAt = Number.NEGATIVE_INFINITY;
+  constructor(id, imageBytes2) {
+    this.#id = id;
+    this.#imageBytes = imageBytes2;
+    this.budgetMs = downloadBudgetMs(imageBytes2);
+  }
+  /** How many times the pod moved. */
+  get reallocations() {
+    return this.#reallocations;
+  }
+  /** Records one read of the pod, made at `at`, and says why its node is too slow, if it is. */
+  see(pod, at) {
+    const now = at.getTime();
+    const previous = this.#phase;
+    this.#phase = pod.phase;
+    if (pod.phase !== "downloading") {
+      this.#start = void 0;
+      return void 0;
+    }
+    const since = pod.phaseSince?.getTime();
+    if (previous !== "downloading" || this.#start === void 0) {
+      this.#start = Math.min(now, since ?? now);
+    } else if (since !== void 0 && since <= now) {
+      this.#start = Math.max(this.#start, since);
+    }
+    if (now < this.#retryAt) return void 0;
+    const downloadedMs = now - Math.max(this.#start, this.#movedAt);
+    const progress = pod.pullingProgress;
+    const fraction = progress === void 0 ? void 0 : Math.max(0, Math.min(100, progress)) / 100;
+    const projectedMs = fraction === void 0 ? void 0 : fraction > 0 ? downloadedMs / fraction : Number.POSITIVE_INFINITY;
+    if (downloadedMs >= this.budgetMs)
+      return { why: "budget", downloadedMs, progress, projectedMs };
+    if (downloadedMs >= PACE_MINUTES * 6e4 && projectedMs !== void 0 && projectedMs > 2 * this.budgetMs) {
+      return { why: "pace", downloadedMs, progress, projectedMs };
+    }
+    return void 0;
+  }
+  /** The pod moved to another node at `at`: that node's download starts then, at the latest. */
+  moved(at) {
+    this.#reallocations++;
+    this.#movedAt = at.getTime();
+    this.#phase = void 0;
+    this.#start = void 0;
+  }
+  /** A move failed at `at`: the next try waits a minute. */
+  failed(at) {
+    this.#retryAt = at.getTime() + 6e4;
+  }
+  /** The log's line for a move to the next node, before `moved` records it. */
+  moveLine(slow) {
+    const node = `${this.#reallocations + 2} of ${MAX_REALLOCATIONS + 1}`;
+    return `Pod ${this.#id} moves to another node (${node}): ${this.#why(slow)}.`;
+  }
+  /** The message of a start that ran out of nodes. */
+  exhausted(slow) {
+    const last = slow.progress === void 0 ? `the last still downloading after ${elapsed(slow.downloadedMs)}` : `the last at ${percent(slow.progress)} after ${elapsed(slow.downloadedMs)}`;
+    return `Pod ${this.#id} found no node that downloads its image fast enough: ${this.#reallocations + 1} nodes, ${last}.`;
+  }
+  #why(slow) {
+    const size = `${(this.#imageBytes / 1e9).toFixed(1)} GB`;
+    const allowed = elapsed(this.budgetMs);
+    const pulled = slow.progress === void 0 ? `it downloaded its image for ${elapsed(slow.downloadedMs)}` : `it pulled ${percent(slow.progress)} of its image in ${elapsed(slow.downloadedMs)}`;
+    if (slow.why === "budget") return `${pulled}, past the ${allowed} allowed for ${size}`;
+    if (slow.projectedMs === void 0 || !Number.isFinite(slow.projectedMs)) {
+      return `${pulled}: no progress, against the ${allowed} allowed for ${size}`;
+    }
+    return `${pulled}, a pace of ${elapsed(slow.projectedMs)} for ${size}, over twice the ${allowed} allowed`;
+  }
+};
 var PROGRESS_LOG_MS = 6e4;
 var PROGRESS_LOG_POINTS = 10;
 var HISTORY_READS = 200;
@@ -20586,15 +20670,22 @@ var TO_RUNNING = ["allocating", "downloading", "creating", "running"];
 var PodPhases = class {
   #id;
   #createdAt;
-  /** When each phase started, as first seen. */
-  #starts = /* @__PURE__ */ new Map();
+  /** Each phase the reads showed, in order, and when it started. */
+  #segments = [];
   #phase;
+  /** How many times the reads showed the pod back to `allocating`, from another phase. */
+  #moves = 0;
+  /** How many times Codeman moved the pod to another node. */
+  #reallocations = 0;
   #progress;
   /** The last read, in ms. */
   #readAt;
   /** When the image's progress was last logged, and at how much. */
   #logged;
-  /** Each read that changed the phase or the progress, in ms since the creation. */
+  /**
+   * Each read that changed the phase or the progress, in ms since the creation, and each move to
+   * another node, as a `note`.
+   */
   #history = [];
   /** How many reads the history left out between its first and its last ones. */
   #dropped = 0;
@@ -20607,7 +20698,27 @@ var PodPhases = class {
   }
   /** Whether a read saw it running. */
   get ran() {
-    return this.#starts.has("running");
+    return this.#segments.some((segment) => segment.phase === "running");
+  }
+  /** How many times the reads showed the pod back to waiting for a machine: it left its node. */
+  get moves() {
+    return this.#moves;
+  }
+  /** How many times Codeman moved the pod to another node (`reallocated`). */
+  get reallocations() {
+    return this.#reallocations;
+  }
+  /**
+   * Codeman moved the pod to another node at `at`: its history says so, as
+   * `5 min  reallocated (node 2 of 4)`.
+   */
+  reallocated(at) {
+    this.#reallocations++;
+    const now = at.getTime();
+    this.#push({
+      at: now - (this.#createdAt ?? now),
+      note: `reallocated (node ${this.#reallocations + 1} of ${MAX_REALLOCATIONS + 1})`
+    });
   }
   /** The image's last progress seen, while the pod downloads it. */
   get pullingProgress() {
@@ -20629,7 +20740,8 @@ var PodPhases = class {
     if (phase !== this.#phase) {
       const first = this.#phase === void 0;
       const since = Math.min(now, pod.phaseSince?.getTime() ?? now);
-      if (!this.#starts.has(phase)) this.#starts.set(phase, since);
+      if (phase === "allocating" && !first) this.#moves++;
+      this.#segments.push({ phase, start: since });
       this.#phase = phase;
       this.#progress = progress;
       this.#logged = phase === "downloading" ? { at: now, progress: progress ?? 0 } : void 0;
@@ -20645,18 +20757,23 @@ var PodPhases = class {
     this.#logged = { at: now, progress };
     return [`Pod ${this.#id} has pulled ${percent(progress)} of its image, ${this.#after(now)}.`];
   }
-  /** Each phase's length on the way to running, as far as the reads tell. */
+  /**
+   * Each phase's length on the way to running, as far as the reads tell, added up over the nodes
+   * the pod went through.
+   */
   lengths() {
     const lengths = {};
     if (this.#phase === void 0 || this.#createdAt === void 0) return lengths;
-    const starts = new Map(this.#starts);
-    starts.set("allocating", this.#createdAt);
-    const measured = ["allocating", "downloading", "creating"];
-    for (const [index2, phase] of measured.entries()) {
-      const start2 = starts.get(phase);
-      const next = starts.get(TO_RUNNING[index2 + 1]);
-      const end = next ?? (phase === this.#phase ? this.#readAt : void 0);
-      if (start2 !== void 0 && end !== void 0) lengths[phase] = Math.max(0, end - start2);
+    const [first, ...rest] = this.#segments;
+    const segments2 = [
+      { phase: "allocating", start: this.#createdAt },
+      ...first?.phase === "allocating" ? rest : this.#segments
+    ];
+    for (const [index2, { phase, start: start2 }] of segments2.entries()) {
+      if (phase !== "allocating" && phase !== "downloading" && phase !== "creating") continue;
+      const next = segments2[index2 + 1];
+      const end = next ? follows(phase, next.phase) ? next.start : void 0 : this.#readAt;
+      if (end !== void 0) lengths[phase] = (lengths[phase] ?? 0) + Math.max(0, end - start2);
     }
     return lengths;
   }
@@ -20681,7 +20798,7 @@ var PodPhases = class {
     const times = this.#history.map((read2) => elapsed(read2.at));
     const width = Math.max(0, ...times.map((time) => time.length));
     const lines = this.#history.map(
-      (read2, index2) => `${times[index2].padStart(width)}  ${read2.phase}${read2.progress === void 0 ? "" : ` ${percent(read2.progress)}`}`
+      (read2, index2) => `${times[index2].padStart(width)}  ${read2.note ?? read2.phase}${read2.progress === void 0 ? "" : ` ${percent(read2.progress)}`}`
     );
     if (this.#dropped > 0) {
       const reads = this.#dropped === 1 ? "read" : "reads";
@@ -20694,7 +20811,10 @@ var PodPhases = class {
     const points = progress === void 0 ? void 0 : wholePercent(progress);
     const lastPoints = last?.progress === void 0 ? void 0 : wholePercent(last.progress);
     if (last && last.phase === phase && lastPoints === points) return;
-    this.#history.push({ at: now - (this.#createdAt ?? now), phase, progress });
+    this.#push({ at: now - (this.#createdAt ?? now), phase, progress });
+  }
+  #push(entry2) {
+    this.#history.push(entry2);
     if (this.#history.length > HISTORY_READS) {
       this.#history.splice(HISTORY_READS / 2, 1);
       this.#dropped++;
@@ -20704,6 +20824,10 @@ var PodPhases = class {
     return `${elapsed(at - (this.#createdAt ?? at))} after its creation`;
   }
 };
+function follows(phase, next) {
+  const index2 = TO_RUNNING.indexOf(phase);
+  return next === "allocating" || index2 >= 0 && TO_RUNNING[index2 + 1] === next;
+}
 function wholePercent(progress) {
   return Math.max(0, Math.min(100, Math.floor(progress)));
 }
@@ -20726,16 +20850,53 @@ async function waitUntilReady(host, id, ready, options) {
   const now = options.now ?? (() => /* @__PURE__ */ new Date());
   const interval = options.intervalMs ?? 1e4;
   const phases = new PodPhases(id);
+  const { nodes } = options;
+  const reallocate = host.reallocate?.bind(host);
+  const slow = nodes?.moves && nodes.imageBytes !== void 0 && reallocate ? new SlowNodes(id, nodes.imageBytes) : void 0;
+  let timeout = { at: options.timeoutMs, length: options.timeoutMs };
+  let allocation = options.allocationMs === void 0 ? void 0 : { at: options.allocationMs, length: options.allocationMs };
+  let restarted2 = 0;
+  const restart = (waited) => {
+    if (!nodes) return;
+    restarted2++;
+    timeout = { at: waited + nodes.timeoutMs, length: nodes.timeoutMs };
+    allocation = nodes.allocationMs === void 0 ? void 0 : { at: waited + nodes.allocationMs, length: nodes.allocationMs };
+  };
+  const since = () => restarted2 > 0 ? " of its last move to another node" : "";
   for (let waited = 0; ; waited += interval) {
     const pod = await host.get(id);
     if (!pod) throw new Error(`Pod ${id} no longer exists${phases.ending("last")}.`);
-    for (const line of phases.see(pod, now())) options.log?.(line);
+    const at = now();
+    const moves = phases.moves;
+    for (const line of phases.see(pod, at)) options.log?.(line);
     if (pod.status === "failed" || pod.status === "stopped" || pod.status === "terminated") {
       throw new Error(`Pod ${id} is ${pod.status}${phases.ending("last")}.`);
     }
-    if (pod.allocated === false && options.allocationMs !== void 0 && waited >= options.allocationMs) {
+    if (nodes && !slow && phases.moves > moves && restarted2 < MAX_REALLOCATIONS) restart(waited);
+    const tooSlow = slow?.see(pod, at);
+    if (slow && tooSlow && reallocate) {
+      if (slow.reallocations >= MAX_REALLOCATIONS) {
+        throw new PodUnavailable(slow.exhausted(tooSlow));
+      }
+      let moved = false;
+      try {
+        moved = await reallocate(id);
+      } catch (error4) {
+        slow.failed(at);
+        options.log?.(
+          `Pod ${id} could not move to another node, and keeps downloading on this one: ${error4 instanceof Error ? error4.message : error4}`
+        );
+      }
+      if (moved) {
+        options.log?.(slow.moveLine(tooSlow));
+        slow.moved(at);
+        phases.reallocated(at);
+        restart(waited);
+      }
+    }
+    if (pod.allocated === false && allocation !== void 0 && waited >= allocation.at) {
       throw new PodUnavailable(
-        `Pod ${id} got no machine within ${Math.round(options.allocationMs / 6e4)} minutes.`
+        `Pod ${id} got no machine within ${Math.round(allocation.length / 6e4)} minutes${since()}.`
       );
     }
     if (pod.status === "running") {
@@ -20745,9 +20906,9 @@ async function waitUntilReady(host, id, ready, options) {
       });
       if (served) return pod;
     }
-    if (waited >= options.timeoutMs) {
+    if (waited >= timeout.at) {
       throw new Error(
-        `Pod ${id} was not ready within ${Math.round(options.timeoutMs / 6e4)} minutes${phases.ending("still")}.`
+        `Pod ${id} was not ready within ${Math.round(timeout.length / 6e4)} minutes${since()}${phases.ending("still")}.`
       );
     }
     await wait(interval);
@@ -20973,6 +21134,8 @@ var ENGINE_RELEASES = {
   // (docs/development/dependencies.md#ollama, docs/web/ollama/ollama-v0-40-10.md).
   ollama: {
     image: "docker.io/ollama/ollama@sha256:4c5b27871a3239a717048f9b93057680a51b60c8119a7016aebb57f938e25e35",
+    // 3.37 GB for linux/amd64 (docs/web/docker-hub/ollama-ollama-0-40-10.md).
+    compressedBytes: 337e7,
     release: {
       name: "ollama",
       version: "0.40.10",
@@ -21038,6 +21201,8 @@ var ENGINE_RELEASES = {
   // (docs/development/dependencies.md#vllm-in-codemans-vllm-pod-image).
   vllm: {
     image: "docker.io/vllm/vllm-openai@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    // 9.21 GB for linux/amd64, the `v0.32.0` tag's (docs/web/docker-hub/vllm-vllm-openai-v0-32-0.md).
+    compressedBytes: 921e7,
     release: {
       name: "vllm",
       version: "0.32.0",
@@ -21084,6 +21249,9 @@ function podImage(engine, override = "") {
 function catalogRelease(engine, image2, catalog = ENGINE_RELEASES) {
   const release2 = catalog[engine];
   return release2 && release2.image === image2 ? release2 : void 0;
+}
+function imageBytes(image2, catalog = ENGINE_RELEASES) {
+  return Object.values(catalog).find((release2) => release2.image === image2)?.compressedBytes;
 }
 
 // src/inference/runpod.ts
@@ -21497,7 +21665,8 @@ var Salad = class {
       terminate: (id) => this.#terminate(id),
       url: (id) => this.#url(id),
       billedSince: (id) => this.#billedSince(id),
-      billedUntil: (id) => this.#billedUntil(id)
+      billedUntil: (id) => this.#billedUntil(id),
+      reallocate: (id) => this.#reallocate(id)
     };
   }
   /** `GET /organizations/{organization}/gpu-classes`, once. */
@@ -21586,6 +21755,29 @@ var Salad = class {
     if (listed === void 0) return void 0;
     const stop = stoppedAt(parseInstances(listed), this.#nodes.billed(id));
     return stop === void 0 ? void 0 : new Date(stop);
+  }
+  /**
+   * `POST .../instances/{id}/reallocate` for the group's instance that downloads its image, which
+   * Salad moves to another node, answering 202
+   * (docs/web/salad/reallocate-container-group-instance.md). False when none downloads it any
+   * more, as one that finished meanwhile: nothing is asked. Its error leaves out the path, which
+   * names the organization and the project.
+   */
+  async #reallocate(id) {
+    const listed = await this.#instances(id);
+    const items = listed?.instances;
+    const instance = (Array.isArray(items) ? items : []).find(
+      (item) => item?.state === "downloading" && typeof item.id === "string" && item.id !== ""
+    );
+    if (!instance) return false;
+    const path = `${this.#containers(id)}/instances/${encodeURIComponent(instance.id)}/reallocate`;
+    try {
+      await this.#request(path, "POST");
+    } catch (error4) {
+      if (!(error4 instanceof Error)) throw error4;
+      throw new Error(error4.message.replace(path, ".../reallocate"));
+    }
+    return true;
   }
   /** `GET .../containers`, which returns the project's groups in one page of up to 100. */
   async #list(env) {
@@ -21809,7 +22001,7 @@ var NodeWatch = class {
   record(id, seen, at) {
     const machines = this.#machines.get(id) ?? /* @__PURE__ */ new Set();
     for (const { machine, state } of seen) {
-      if (state !== "allocating") machines.add(machine);
+      if (state === "creating" || state === "running") machines.add(machine);
     }
     this.#machines.set(id, machines);
     const run3 = this.#runs.get(id) ?? { unclear: false };
@@ -29249,6 +29441,9 @@ function registered(document) {
 // src/inference/selfhosted.ts
 var START_MINUTES = 25;
 var ALLOCATION_MINUTES = 10;
+function startByMinutes(host) {
+  return host.reallocate ? START_MINUTES * (1 + MAX_REALLOCATIONS) : START_MINUTES;
+}
 var KEPT_IDLE_MINUTES = 15;
 var RUN_IDLE_MINUTES = 30;
 var CLAIM_POLL_MS = 1e4;
@@ -29977,9 +30172,17 @@ var PodInference = class {
         timeoutMs: Math.max(0, created + START_MINUTES * 6e4 - this.#now().getTime()),
         allocationMs: Math.max(0, created + ALLOCATION_MINUTES * 6e4 - this.#now().getTime()),
         wait: this.#options.wait,
-        // Each change of the pod's phase and its image's progress, where the provider says them.
+        // Each change of the pod's phase and its image's progress, where the provider says them,
+        // and each move to another node.
         log: (message) => log.info(message),
-        now: () => this.#now()
+        now: () => this.#now(),
+        // Only the pod's creator moves it off a slow node; the deadlines count again from a move.
+        nodes: this.#host.reallocate ? {
+          moves: own,
+          imageBytes: this.#options.imageSizes ? this.#options.imageSizes[image2] : imageBytes(image2),
+          timeoutMs: START_MINUTES * 6e4,
+          allocationMs: ALLOCATION_MINUTES * 6e4
+        } : void 0
       }
     );
     if (running.cudaVersion && (own || onVllm(this.#settings))) {
@@ -30134,7 +30337,11 @@ var PodInference = class {
         CODEMAN_MODEL: model,
         CODEMAN_ENGINE: generatorsOnly ? NO_ENGINE : engine.name,
         CODEMAN_ADMIN_SHA256: sha2562(adminToken(this.#options.account.key, record.nonce)),
-        CODEMAN_START_BY: new Date(now.getTime() + START_MINUTES * 6e4).toISOString(),
+        CODEMAN_START_BY: new Date(
+          now.getTime() + startByMinutes(this.#host) * 6e4
+        ).toISOString(),
+        // Salad bills from the container's start: a pod Codeman lost bills one start at most.
+        ...this.#host.reallocate ? { CODEMAN_START_WITHIN_MINUTES: String(START_MINUTES) } : {},
         CODEMAN_KEPT_IDLE_MINUTES: String(KEPT_IDLE_MINUTES),
         CODEMAN_RUN_IDLE_MINUTES: String(RUN_IDLE_MINUTES)
       },

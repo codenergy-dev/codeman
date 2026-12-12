@@ -102,7 +102,8 @@ async function main(): Promise<void> {
   const podLog = new PodLog(podSecrets(process.env));
   captureOutput(podLog, process.stdout, "stdout");
   captureOutput(podLog, process.stderr, "stderr");
-  const settings = podSettings(process.env);
+  // Read at the gateway's start, its container's: `CODEMAN_START_WITHIN_MINUTES` counts from now.
+  const settings = podSettings(process.env, Date.now());
   const log = (message: string) => console.log(`[codeman] ${message}`);
   let engineProcess: ChildProcess | undefined;
   let supervisor: Supervisor | undefined;

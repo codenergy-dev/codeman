@@ -35,6 +35,15 @@ export interface PodPolicy {
   /** The model must be served by then, in milliseconds since the epoch. */
   startBy: number;
   /**
+   * The model must also be served this long after the gateway's start, `startedAt`, when set: on
+   * Salad, which bills a pod from its container's start, so that a pod Codeman lost bills no
+   * longer than one start, while `startBy` allows for moves to other nodes (step 35 of the plan
+   * for generators). Unset on Runpod.
+   */
+  startWithinMs?: number | undefined;
+  /** When the gateway started, in milliseconds since the epoch: its container's start. */
+  startedAt?: number | undefined;
+  /**
    * A pod without a run being served waits this long: for its tasks' next runs while kept, and
    * for the key jobs that end the runs it stopped and read their usage.
    */
@@ -62,7 +71,16 @@ export interface PodState {
  */
 export function expiry(state: PodState, policy: PodPolicy, now: number): string | undefined {
   if (!state.ready) {
-    return now >= policy.startBy ? "the model was not served in time" : undefined;
+    if (now >= policy.startBy) return "the model was not served in time";
+    const { startWithinMs, startedAt } = policy;
+    if (
+      startWithinMs !== undefined &&
+      startedAt !== undefined &&
+      now >= startedAt + startWithinMs
+    ) {
+      return `the model was not served within ${Math.round(startWithinMs / 60_000)} minutes of the container's start`;
+    }
+    return undefined;
   }
   if (state.serving || now - state.lastActivity < policy.keptIdleMs) return undefined;
   return state.awaitingClose
@@ -98,7 +116,14 @@ export interface PodSettings {
   gpuMemoryGb: number | undefined;
 }
 
-export function podSettings(env: Record<string, string | undefined>): PodSettings {
+/**
+ * The pod's settings from its environment; `startedAt`, the gateway's start, counts
+ * `CODEMAN_START_WITHIN_MINUTES` when set.
+ */
+export function podSettings(
+  env: Record<string, string | undefined>,
+  startedAt: number = Date.now(),
+): PodSettings {
   const model = env.CODEMAN_MODEL;
   const adminSha256 = env.CODEMAN_ADMIN_SHA256;
   const startBy = Date.parse(env.CODEMAN_START_BY ?? "");
@@ -108,11 +133,21 @@ export function podSettings(env: Record<string, string | undefined>): PodSetting
     throw new Error("CODEMAN_MODEL, CODEMAN_ADMIN_SHA256 and CODEMAN_START_BY are required.");
   }
   if (!(keptIdle > 0) || !(runIdle > 0)) throw new Error("Idle limits must be positive.");
+  const within = env.CODEMAN_START_WITHIN_MINUTES;
+  const startWithin = within === undefined || within === "" ? undefined : Number(within);
+  if (startWithin !== undefined && !(startWithin > 0 && Number.isFinite(startWithin))) {
+    throw new Error("CODEMAN_START_WITHIN_MINUTES must be a positive number of minutes.");
+  }
   return {
     model,
     engine: env.CODEMAN_ENGINE || "ollama",
     adminSha256,
-    policy: { startBy, keptIdleMs: keptIdle * 60_000, runIdleMs: runIdle * 60_000 },
+    policy: {
+      startBy,
+      keptIdleMs: keptIdle * 60_000,
+      runIdleMs: runIdle * 60_000,
+      ...(startWithin === undefined ? {} : { startWithinMs: startWithin * 60_000, startedAt }),
+    },
     ollama: parseOllamaVariables(env.CODEMAN_OLLAMA),
     vllm: parseVllmSettings(env.CODEMAN_VLLM),
     fitHint: parseFitHint(env.CODEMAN_FIT),

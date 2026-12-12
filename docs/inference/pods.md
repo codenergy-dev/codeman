@@ -142,7 +142,8 @@ stateDiagram-v2
 | Claims while another task creates the pod | Every 10 seconds, 40 claims at most: about 7 minutes |
 | Run lease | An hour past the `agent` job's timeout: 2 hours 10 minutes with the default [agent time](../settings/reference.md#agent-time) |
 | Keep lease, and pool keep lease | 15 minutes |
-| The model served | Within 25 minutes of the pod's creation |
+| The model served | Within 25 minutes of the pod's creation; on Salad, of its last [move to another node](#a-slow-node) |
+| A Salad node's download of the image | 2 minutes per GB of its compressed size; its pace judged after 5 minutes ([a slow node](#a-slow-node)) |
 | A failed start reported | 2 minutes, then the pod terminates itself |
 | A pod with no run served | 15 minutes, then it terminates itself |
 | A run without a request | 30 minutes, then the gateway stops it |
@@ -263,6 +264,7 @@ Its command, in place of the image's, is the [bootstrap](../glossary.md#bootstra
 | `CODEMAN_MODEL`, `CODEMAN_ENGINE` | The model and the engine |
 | `CODEMAN_ADMIN_SHA256` | The admin token's hash |
 | `CODEMAN_START_BY`, `CODEMAN_KEPT_IDLE_MINUTES`, `CODEMAN_RUN_IDLE_MINUTES` | Its limits ([timers](#timers)) |
+| `CODEMAN_START_WITHIN_MINUTES` | On Salad only: 25, its limit from its container's start ([self-termination](#self-termination)) |
 | `CODEMAN_OLLAMA` | An Ollama pod's settings, only when there are some |
 | `CODEMAN_GPU_MEMORY_GB` | An Ollama pod's GPU memory: from Runpod's catalog, or from the Salad class's name, such as `(24 GB)` |
 | `CODEMAN_VLLM` | A vLLM pod's settings |
@@ -299,7 +301,7 @@ An Ollama pod whose model gets no byte of a GPU it fits fails its start the same
 
 A group's pod also asks for [the host's memory](#the-hosts-memory) its generators need.
 
-The run's cost starts with the pod, since Runpod bills the image and model pulls. Salad bills only once the container runs, so on Salad the run's cost and its gateway's limit start then, once `open-key` reads that time ([spend](../budget/spend.md#the-months)). `open-key` waits up to 25 minutes for the gateway to report the model served, and ends and terminates a pod that does not.
+The run's cost starts with the pod, since Runpod bills the image and model pulls. Salad bills only once the container runs, so on Salad the run's cost and its gateway's limit start then, once `open-key` reads that time ([spend](../budget/spend.md#the-months)). `open-key` waits up to 25 minutes for the gateway to report the model served, and ends and terminates a pod that does not. On Salad, the 25 minutes, and the 10 minutes for a machine, count again from each [move to another node](#a-slow-node).
 
 A gateway that reports its start failed, such as for a model that does not fit the GPU, fails the run at once, with its reason. The tasks that waited for the pod fail with it rather than create another.
 
@@ -324,8 +326,35 @@ A start that ends names the phase it ended in, with the image's progress while i
 - "Pod … is failed: it was last seen downloading its image (20%).", for a pod that failed, stopped or disappeared.
 - "Pod … got no machine within 10 minutes.", unchanged: the run falls back ([no room](#no-room)).
 
-> [!NOTE]
-> The phases are measured, not acted on: the 10 and 25 minutes stay as they are until the measures decide when to give up on a node ([decision 27 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)).
+After a move to another node, both deadlines name it: "… within 25 minutes of its last move to another node: …".
+
+##### A slow node
+
+A Salad node often downloads over a home connection, and a slow one may never finish in time. Salad's advice is to reallocate a node that downloads for more than 2 minutes per GB of the image ([stuck downloading](../web/salad/troubleshooting-salad-container-engine-workloads.md#my-container-group-is-stuck-downloading)). The pod's creator does so, as `SlowNodes` in [`gpu.ts`](../../src/inference/gpu.ts) decides:
+
+| Image | Compressed size (linux/amd64) | Budget per node |
+| --- | --- | --- |
+| vLLM 0.32.0 | 9.21 GB | 18 min 25 s |
+| Ollama 0.40.10 | 3.37 GB | 6 min 44 s |
+
+1. **The budget:** a node that has downloaded the image for its whole budget moves to another.
+2. **The pace:** after 5 minutes, a node moves sooner when its pace so far, the time it downloaded over the share of the image it pulled, would take more than twice the budget. No progress after 5 minutes counts as too slow. Without a progress from Salad, the budget alone judges.
+3. **The deadlines:** the 25 minutes to serve and the 10 minutes to get a machine count again from each move. Salad bills nothing before the container runs.
+4. **The last node:** a pod moves 3 times at most, so it tries 4 nodes. When the fourth is too slow too, the start ends as [no room](#no-room), and the run falls back to the next profile.
+
+A node's download counts from when Codeman first sees it downloading, at the instance's `update_time`, and never before the move. The images' sizes sit beside their digests in [`images.ts`](../../src/inference/images.ts); an image the `pod-image` input chose has no known size, and its pod never moves. The move is `POST …/instances/{id}/reallocate` on the instance that downloads ([reallocate an instance](../web/salad/reallocate-container-group-instance.md)). A move Salad refuses is logged and tried again a minute later.
+
+| The run's log shows | When |
+| --- | --- |
+| "Pod … moves to another node (2 of 4): it pulled 4% of its image in 5 min, a pace of 2 h 5 min for 9.2 GB, over twice the 18 min 25 s allowed." | A node too slow for its pace; "… : no progress, against the 18 min 25 s allowed for 9.2 GB." without progress |
+| "Pod … moves to another node (2 of 4): it pulled 61% of its image in 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB." | A node that used its whole budget |
+| "Pod … could not move to another node, and keeps downloading on this one: …" | Salad refused the move |
+| "Pod … found no node that downloads its image fast enough: 4 nodes, the last at 12% after 5 min." | The start's end, as no room |
+
+- **Phases:** each phase's length adds up over the nodes. A pod back to `allocating` left its node, which ends the phase it was in.
+- **Other tasks:** only the pod's creator moves it. A task that joined the pod while it starts counts its own deadlines again when its reads show the pod back to `allocating`, 3 times at most.
+- **The gateway's limits:** a Salad pod's `CODEMAN_START_BY` is 100 minutes after its creation, 4 times 25, the latest `open-key`'s deadline can reach. Its gateway must also serve within 25 minutes of its container's start (`CODEMAN_START_WITHIN_MINUTES`), when Salad begins billing, so a pod that `open-key` lost bills no longer than before ([self-termination](#self-termination)).
+- **Billing:** a machine the instance only downloaded on is no move for the [cost](../budget/spend.md#the-months): Salad billed nothing there.
 
 #### No room
 
@@ -335,7 +364,7 @@ When the provider has no room for the pod now, `open-key` refuses the run as `pr
 | --- | --- |
 | `runpod-pod` | No cloud of `hosts` that offers the GPU has room in the catalog, or a creation answers `400`, Runpod's only sign of no capacity, which a request that breaks a rule also gives ([create a pod](../web/runpod/create-a-pod.md#errors)) |
 | `runpod-pod`, vLLM or a group's pod | No host with the GPU and CUDA 13.0 or newer has room |
-| `salad-pod` | No node downloads, creates or runs the group's instance within 10 minutes of its creation ([list instances](../web/salad/list-container-group-instances.md)). Salad bills nothing meanwhile |
+| `salad-pod` | No node downloads, creates or runs the group's instance within 10 minutes of its creation, or of its last move to another node ([list instances](../web/salad/list-container-group-instances.md)); or none of 4 nodes downloads the image fast enough ([a slow node](#a-slow-node)). Salad bills nothing meanwhile |
 
 - The creator's `open-key` ends the pod's document with `reason` starting `unavailable: `, then terminates the pod, if it was created.
 - The tasks that joined the pod read it there, and are refused the same way.
@@ -563,7 +592,8 @@ A pod terminates itself, each provider its own way:
 
 | When | Why |
 | --- | --- |
-| Its model is not served within 25 minutes of its creation; and at once when its container restarts after that | The start took too long |
+| Its model is not served within 25 minutes of its creation, 100 on Salad, whose pod may move to another node 3 times ([a slow node](#a-slow-node)); and at once when its container restarts after that | The start took too long |
+| On Salad, also: its model is not served within 25 minutes of its container's start | The start took too long. Salad bills from the container's start, so a pod `open-key` lost bills 25 minutes at most |
 | 2 minutes after its start failed | The key jobs that wait for it have read why |
 | 15 minutes without a run being served | No run came to use it |
 | 15 minutes after the gateway stopped its last run | No key job ended the stopped runs in time |

@@ -147,7 +147,7 @@ The model ID depends on the engine, as on `runpod-pod`.
 | `runpod-pod` | `on-demand` | `on-demand` | None |
 | `salad-pod` | `high`, `medium`, `low`, `batch` | `high` | Cheaper, but a higher-priority workload may take the pod's node |
 
-A pod that loses its node, to a higher priority or because the machine went offline, fails its tasks as a pod that failed does. Salad may start a replacement on another node, which starts empty: it is past its start limit, so it exits at once.
+A pod that loses its node, to a higher priority or because the machine went offline, fails its tasks as a pod that failed does. Salad may start a replacement on another node, which starts empty: past its start limit, 100 minutes after the pod's creation, it exits at once; before, it exits when it does not serve within 25 minutes of its own start ([self-termination](../inference/pods.md#self-termination)).
 
 ## How it works
 

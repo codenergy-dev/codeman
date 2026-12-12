@@ -23,6 +23,7 @@ import {
 import {
   type FakeOptions,
   FakeRunpod,
+  type FakeSaladPhase,
   SALAD_CLASSES,
   SALAD_ORGANIZATION,
   SALAD_PROJECT,
@@ -1382,19 +1383,28 @@ describe("the pod check on Salad", () => {
       },
     };
   };
-  /** Waiting for a node 8 s, downloading the image to 10 min 16 s, then `then`. */
-  const downloads = (...then: { state: string; at: number; progress?: number }[]) => [
+  /**
+   * Waiting for a node 8 s, downloading the image to 6 min 40 s, within Ollama's 6 min 44 s for
+   * its 3.37 GB, then `then`.
+   */
+  const downloads = (...then: FakeSaladPhase[]) => [
     { state: "allocating", at: 0 },
     // Fractions, as Salad's API gives them.
     { state: "downloading", at: 8_000, progress: 0 },
-    { state: "downloading", at: 300_000, progress: 0.42 },
-    { state: "downloading", at: 600_000, progress: 0.635 },
+    { state: "downloading", at: 120_000, progress: 0.3 },
+    { state: "downloading", at: 300_000, progress: 0.9 },
     ...then,
+  ];
+  /** A node that waits 30 s for a machine, then pulls 2% of the image and no more. */
+  const stalls: FakeSaladPhase[] = [
+    { state: "allocating", at: 0 },
+    { state: "downloading", at: 30_000, progress: 0 },
+    { state: "downloading", at: 90_000, progress: 0.02 },
   ];
 
   test("each start line gives the length of each of Salad's phases on the way to running", async () => {
     const clock = phaseClock();
-    const phases = downloads({ state: "creating", at: 616_000 }, { state: "running", at: 716_000 });
+    const phases = downloads({ state: "creating", at: 400_000 }, { state: "running", at: 500_000 });
     const { code, lines } = await saladRun([], { now: clock.now, salad: { phases } }, clock.now, {
       wait: clock.wait,
     });
@@ -1402,43 +1412,84 @@ describe("the pod check on Salad", () => {
     for (const engine of ["ollama", "vllm"]) {
       assert.match(
         line(lines, `${engine}.start`),
-        / create_s=\S+ allocating_s=8 downloading_s=608 creating_s=100 serve_s=\S+$/,
+        / create_s=\S+ allocating_s=8 downloading_s=392 creating_s=100 reallocations=0 serve_s=\S+$/,
       );
     }
   });
 
-  test("a start that ends while Salad downloads the image says how far it got", async () => {
+  test("a slow node is reallocated, and the next one serves", async () => {
+    const clock = phaseClock();
+    const next: FakeSaladPhase[] = [
+      { state: "allocating", at: 0 },
+      { state: "downloading", at: 20_000, progress: 0 },
+      { state: "downloading", at: 120_000, progress: 0.5 },
+      { state: "creating", at: 200_000 },
+      { state: "running", at: 260_000 },
+    ];
+    const { code, lines, salad } = await saladRun(
+      ["--checks=ollama"],
+      { now: clock.now, salad: { phases: stalls, nodes: [next] } },
+      clock.now,
+      { wait: clock.wait },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assert.equal(salad.pods.size, 1);
+    // 2% after 5 minutes on the first node: moved at 5 min 30 s.
+    assert.equal(salad.saladReallocations.length, 1);
+    assert.match(
+      line(lines, "ollama.start"),
+      /result=pass .* allocating_s=50 downloading_s=480 creating_s=60 reallocations=1 serve_s=\S+$/,
+    );
+    // The node it only downloaded on billed nothing: the pod did not move as a lost node does.
+    assert.match(line(lines, "ollama.end"), / cost_basis=billed /);
+    assert.equal(lines.filter((one) => one.includes(".infrastructure ")).length, 0);
+    assertNothingLeaksOnSalad(lines, salad);
+  });
+
+  test("a pod whose 4 nodes all download too slowly is unavailable, and the check tries the next class", async () => {
     const clock = phaseClock();
     const { code, lines, salad, logs } = await saladRun(
       ["--checks=ollama"],
-      { now: clock.now, salad: { phases: downloads() } },
+      { now: clock.now, salad: { phases: stalls } },
       clock.now,
       { wait: clock.wait },
     );
     assert.equal(code, 1);
-    assert.equal(salad.pods.size, 1);
-    // Polled every 10 s, from the creation until 25 minutes passed.
-    assert.match(
-      line(lines, "ollama.start"),
-      /result=fail error=Error reason="The pod did not serve within 25 minutes: it was still downloading its image \(63%\)." .* pods=1 allocating_s=8 downloading_s=1492 pulling_progress=63$/,
-    );
-    // It never ran: its log is not asked for, and its file lists the reads that changed something.
-    assert.deepEqual(Object.fromEntries(logs), {
-      "ollama-1.log": [
-        "This pod never ran: it was last seen downloading its image (63%).",
+    // One pod on each of the two classes that fit, each moved 3 times.
+    assert.equal(salad.pods.size, 2);
+    assert.equal(salad.saladReallocations.length, 6);
+    const starts = lines.filter((one) => one.startsWith("[pod-check] ollama.start "));
+    assert.equal(starts.length, 2);
+    for (const start of starts) {
+      assert.match(
+        start,
+        /result=unavailable error=PodUnavailable message="Pod \[hidden\] found no node that downloads its image fast enough: 4 nodes, the last at 2% after 5 min." .* allocating_s=120 downloading_s=1200 pulling_progress=2 reallocations=3$/,
+      );
+    }
+    // It never ran: its file lists each move among the reads.
+    assert.equal(
+      logs.get("ollama-1.log"),
+      [
+        "This pod never ran: it was last seen downloading its image (2%).",
         "",
         "Each read that changed its phase or progress, timed from its creation:",
-        "     0 s  allocating",
-        "    10 s  downloading 0%",
-        // The reads at 0% between, and at 42% after, are left out.
-        "   5 min  downloading 42%",
-        "  10 min  downloading 63%",
+        "          0 s  allocating",
+        "         30 s  downloading 0%",
+        "   1 min 30 s  downloading 2%",
+        "   5 min 30 s  reallocated (node 2 of 4)",
+        "   5 min 40 s  allocating",
+        "        6 min  downloading 0%",
+        "        7 min  downloading 2%",
+        "       11 min  reallocated (node 3 of 4)",
+        "  11 min 10 s  allocating",
+        "  11 min 30 s  downloading 0%",
+        "  12 min 30 s  downloading 2%",
+        "  16 min 30 s  reallocated (node 4 of 4)",
+        "  16 min 40 s  allocating",
+        "       17 min  downloading 0%",
+        "       18 min  downloading 2%",
         "",
       ].join("\n"),
-    });
-    assert.equal(
-      line(lines, "ollama.log"),
-      "[pod-check] ollama.log result=unavailable file=ollama-1.log reason=never-ran",
     );
     assertNothingLeaksOnSalad(lines, salad);
   });
@@ -1447,14 +1498,14 @@ describe("the pod check on Salad", () => {
     const clock = phaseClock();
     const { code, lines } = await saladRun(
       ["--checks=ollama"],
-      { now: clock.now, salad: { phases: downloads({ state: "creating", at: 616_000 }) } },
+      { now: clock.now, salad: { phases: downloads({ state: "creating", at: 400_000 }) } },
       clock.now,
       { wait: clock.wait },
     );
     assert.equal(code, 1);
     assert.match(
       line(lines, "ollama.start"),
-      / reason="The pod did not serve within 25 minutes: it was still creating its container." .* pods=1 allocating_s=8 downloading_s=608 creating_s=884$/,
+      / reason="The pod did not serve within 25 minutes: it was still creating its container." .* pods=1 allocating_s=8 downloading_s=392 creating_s=1100 reallocations=0$/,
     );
   });
 
@@ -1469,7 +1520,7 @@ describe("the pod check on Salad", () => {
     assert.ok(salad.pods.size >= 1);
     assert.match(
       line(lines, "ollama.start"),
-      /result=unavailable error=PodUnavailable message="Pod \[hidden\] got no machine within 10 minutes." .* allocating_s=600$/,
+      /result=unavailable error=PodUnavailable message="Pod \[hidden\] got no machine within 10 minutes." .* allocating_s=600 reallocations=0$/,
     );
     // No pod got a machine: none was asked for its log, and each file says why.
     assert.equal(logs.size, salad.pods.size);
@@ -1496,7 +1547,7 @@ describe("the pod check on Salad", () => {
       fakeGeneratorFiles({
         models: { "Wan-AI/Wan2.2-TI2V-5B-Diffusers": { kind: "video", family: "diffusers" } },
       });
-    const phases = downloads({ state: "creating", at: 616_000 }, { state: "running", at: 716_000 });
+    const phases = downloads({ state: "creating", at: 400_000 }, { state: "running", at: 500_000 });
     const { code, lines } = await saladRun(
       ["--checks=generate"],
       { now: clock.now, salad: { phases } },
@@ -1506,7 +1557,7 @@ describe("the pod check on Salad", () => {
     assert.equal(code, 0, lines.join("\n"));
     assert.match(
       line(lines, "generate.start"),
-      / create_s=\S+ allocating_s=8 downloading_s=608 creating_s=100 serve_s=\S+$/,
+      / create_s=\S+ allocating_s=8 downloading_s=392 creating_s=100 reallocations=0 serve_s=\S+$/,
     );
   });
 
@@ -2128,5 +2179,15 @@ describe("NodeWatch", () => {
     const untimed = new NodeWatch();
     untimed.record("g", [on("m1", "running")], T);
     assert.equal(untimed.billed("g"), undefined);
+  });
+
+  test("a machine the instance only downloaded on, as one Codeman moved it from, is no move", () => {
+    const watch = new NodeWatch();
+    watch.record("g", [on("m1", "downloading", T)], T + 1_000);
+    watch.record("g", [on("m2", "allocating", T + 300_000)], T + 301_000);
+    watch.record("g", [on("m2", "creating", T + 400_000)], T + 401_000);
+    watch.record("g", [on("m2", "running", T + 500_000)], T + 501_000);
+    assert.equal(watch.moved("g"), false);
+    assert.deepEqual(watch.billed("g"), { from: T + 500_000, to: undefined });
   });
 });

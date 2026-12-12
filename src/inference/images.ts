@@ -33,6 +33,11 @@ export const IMAGES_BEFORE_SALAD: ReadonlySet<string> = new Set([
 export interface EngineRelease {
   /** `docker.io/<repository>@sha256:<index digest>`. */
   image: string;
+  /**
+   * Its linux/amd64 image's compressed size, as pulled, in bytes, from its page in
+   * `docs/web/docker-hub/`: how long a node may take to download it (`downloadBudgetMs`).
+   */
+  compressedBytes?: number | undefined;
   release: ReleaseArtifact;
   exceptions: readonly AdvisoryException[];
 }
@@ -71,6 +76,8 @@ export const ENGINE_RELEASES: Readonly<Record<string, EngineRelease>> = {
   ollama: {
     image:
       "docker.io/ollama/ollama@sha256:4c5b27871a3239a717048f9b93057680a51b60c8119a7016aebb57f938e25e35",
+    // 3.37 GB for linux/amd64 (docs/web/docker-hub/ollama-ollama-0-40-10.md).
+    compressedBytes: 3.37e9,
     release: {
       name: "ollama",
       version: "0.40.10",
@@ -141,6 +148,8 @@ export const ENGINE_RELEASES: Readonly<Record<string, EngineRelease>> = {
   vllm: {
     image:
       "docker.io/vllm/vllm-openai@sha256:befccf0e7e4089aa23926bb6f887a85c0d46c2a99e6de5c5ffdf5cb7957c5b34",
+    // 9.21 GB for linux/amd64, the `v0.32.0` tag's (docs/web/docker-hub/vllm-vllm-openai-v0-32-0.md).
+    compressedBytes: 9.21e9,
     release: {
       name: "vllm",
       version: "0.32.0",
@@ -212,4 +221,15 @@ export function catalogRelease(
 ): EngineRelease | undefined {
   const release = catalog[engine];
   return release && release.image === image ? release : undefined;
+}
+
+/**
+ * A pod image's compressed size, in bytes, as the catalog records it beside its digest;
+ * undefined for an image the catalog does not pin, such as one the `pod-image` input chose.
+ */
+export function imageBytes(
+  image: string,
+  catalog: Readonly<Record<string, EngineRelease>> = ENGINE_RELEASES,
+): number | undefined {
+  return Object.values(catalog).find((release) => release.image === image)?.compressedBytes;
 }

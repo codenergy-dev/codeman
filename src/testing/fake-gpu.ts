@@ -70,6 +70,8 @@ export class FakeGpu implements GpuProvider {
    * tells when the pod began running.
    */
   readonly stoppedAt = new Map<string, Date>();
+  /** Each pod Codeman moved to another node, by ID, in order, on a cloud that `reallocates`. */
+  readonly reallocated: string[] = [];
   now: () => Date;
   #next = 1;
   #gets = new Map<string, number>();
@@ -87,6 +89,8 @@ export class FakeGpu implements GpuProvider {
        * `pods.billedUntil` are set.
        */
       billsWhileRunning?: boolean;
+      /** A cloud that moves a pod to another node, as Salad: `pods.reallocate` is set. */
+      reallocates?: boolean;
     } = {},
   ) {
     this.prices = options.prices ?? { "GPU-A": 0.0002 };
@@ -166,6 +170,15 @@ export class FakeGpu implements GpuProvider {
               this.live.has(id) && !this.stoppedAt.has(id) ? this.runningSince.get(id) : undefined,
             billedUntil: async (id: string) =>
               this.live.has(id) ? this.stoppedAt.get(id) : undefined,
+          }
+        : {}),
+      ...(options.reallocates
+        ? {
+            reallocate: async (id: string) => {
+              if (!this.live.has(id)) return false;
+              this.reallocated.push(id);
+              return true;
+            },
           }
         : {}),
       ...(options.noBilling

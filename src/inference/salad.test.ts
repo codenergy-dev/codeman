@@ -498,3 +498,59 @@ test("refuses a command beyond Salad's items, before creating anything", async (
     assert.equal(calls.length, 1, "only the classes were read");
   }
 });
+
+test("reallocates the group's downloading instance with a POST that Salad accepts with 202", async () => {
+  const instance = "db3a4591-efc3-46c0-b06a-3d820c0ec100";
+  const listed = (state: string) => ({
+    instances: [{ id: instance, machine_id: "m1", state, update_time: "2026-12-11T12:00:08Z" }],
+  });
+  const { fetch, calls } = fakeFetch([listed("downloading"), new Response(null, { status: 202 })]);
+  const salad = new Salad(ACCOUNT, fetch);
+  assert.equal(await salad.pods.reallocate?.(group.name), true);
+  assert.equal(calls[0]?.[0], `${CONTAINERS}/${group.name}/instances`);
+  assert.equal(calls[1]?.[0], `${CONTAINERS}/${group.name}/instances/${instance}/reallocate`);
+  assert.equal(calls[1]?.[1].method, "POST");
+  assert.equal(calls[1]?.[1].body, null);
+  assert.deepEqual(calls[1]?.[1].headers, { "Salad-Api-Key": "sk" });
+
+  // An instance past its download, or none listed: nothing is asked.
+  const done = fakeFetch([listed("creating"), { instances: [] }]);
+  const finished = new Salad(ACCOUNT, done.fetch);
+  assert.equal(await finished.pods.reallocate?.(group.name), false);
+  assert.equal(await finished.pods.reallocate?.(group.name), false);
+  assert.equal(done.calls.length, 2);
+});
+
+test("a refused reallocation says why, without the path that names the organization and the project", async () => {
+  const instance = "db3a4591-efc3-46c0-b06a-3d820c0ec100";
+  const refused = new Response(
+    JSON.stringify({ title: "Too Many Requests", status: 429, instance: `${CONTAINERS}/x` }),
+    { status: 429 },
+  );
+  const { fetch } = fakeFetch([
+    { instances: [{ id: instance, machine_id: "m1", state: "downloading" }] },
+    refused,
+  ]);
+  const salad = new Salad(ACCOUNT, fetch);
+  await assert.rejects(salad.pods.reallocate?.(group.name) ?? Promise.resolve(), (error: Error) => {
+    assert.equal(error.message, "Salad POST .../reallocate failed with 429: Too Many Requests");
+    return true;
+  });
+});
+
+test("a machine the instance only downloaded on is no move: Salad billed nothing there", async () => {
+  const T = "2026-12-11T12:20:00Z";
+  const starting = { ...group, current_state: { status: "deploying" } };
+  const on = (machine_id: string, state: string, update_time?: string) => ({
+    instances: [{ machine_id, state, ...(update_time ? { update_time } : {}) }],
+  });
+  const { fetch } = fakeFetch([
+    starting,
+    classes,
+    on("m1", "downloading", "2026-12-11T12:00:08Z"),
+    on("m2", "running", T),
+  ]);
+  const salad = new Salad(ACCOUNT, fetch);
+  await salad.pods.get(group.name);
+  assert.deepEqual(await salad.pods.billedSince?.(group.name), new Date(T));
+});

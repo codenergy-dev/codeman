@@ -99,6 +99,8 @@ function setup(
     billsWhileRunning?: boolean;
     releases?: ReturnType<typeof fakeReleases>;
     generatorPeaks?: Readonly<Record<string, number>>;
+    reallocates?: boolean;
+    imageSizes?: Readonly<Record<string, number>>;
   } = {},
 ) {
   const releases = options.releases ?? fakeReleases();
@@ -107,6 +109,7 @@ function setup(
     now: () => now,
     noBilling: options.noBilling === true,
     billsWhileRunning: options.billsWhileRunning === true,
+    reallocates: options.reallocates === true,
   });
   const gateways = new FakeGateways(gpu, { real: options.real === true });
   after(() => gateways.close());
@@ -126,6 +129,7 @@ function setup(
         ...(options.hub ? { hub: options.hub } : {}),
         ...(options.ollamaModels ? { ollamaModels: options.ollamaModels } : {}),
         ...(options.generatorPeaks ? { generatorPeaks: options.generatorPeaks } : {}),
+        ...(options.imageSizes ? { imageSizes: options.imageSizes } : {}),
         releases,
       },
     );
@@ -189,6 +193,11 @@ test("a run creates a pod for its settings, held in the registry, and gives the 
   assert.equal(spec?.env.CODEMAN_POD_SETTINGS, keyOf(settings, "o/r#7"));
   assert.equal(spec?.env.CODEMAN_MODEL, "qwen3-coder:30b");
   assert.equal(spec?.env.CODEMAN_START_BY, "2026-10-03T12:25:00.000Z");
+  assert.equal(
+    spec?.env.CODEMAN_START_WITHIN_MINUTES,
+    undefined,
+    "a provider that never moves a pod",
+  );
   for (const name of ["CODEMAN_REPOSITORY", "CODEMAN_TASK", "CODEMAN_RUN", "CODEMAN_GROUP"]) {
     assert.equal(spec?.env[name], undefined, name);
   }
@@ -1640,6 +1649,89 @@ test("the run's log shows the pod's phases while it starts, and a start that tim
     failed.message,
     `Pod pod1 was not ready within ${START_MINUTES} minutes: it was still downloading its image (63%).`,
   );
+});
+
+test("a Salad pod's creator moves it off a slow node, and its start counts again from the move", async () => {
+  const sizes = { [ONE_RUN_IMAGE]: 9.21e9 };
+  const { gpu, make, setWait, advance, now } = setup({ reallocates: true, imageSizes: sizes });
+  setWait(async (ms) => advance(ms));
+  const created = Date.parse("2026-10-03T12:00:00Z");
+  gpu.startAfter = Number.POSITIVE_INFINITY;
+  let moved = 0;
+  gpu.phases = (get) => {
+    const at = now().getTime();
+    if (gpu.reallocated.length === 0) {
+      // 3 points a minute: within twice the budget, but not within the budget itself.
+      return {
+        phase: "downloading",
+        phaseSince: new Date(created),
+        pullingProgress: (3 * (at - created)) / 60_000,
+      };
+    }
+    moved ||= at;
+    // The next node waits 9 minutes for a machine, then pulls the image in 4 and runs.
+    if (at - moved < 9 * 60_000) return { phase: "allocating", phaseSince: new Date(moved) };
+    if (at - moved >= 13 * 60_000) gpu.startAfter = get - 1;
+    return { phase: "downloading", pullingProgress: 50 };
+  };
+  const runtime = new FakeRuntime();
+  await make().open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, runtime);
+  assert.deepEqual(gpu.reallocated, ["pod1"]);
+  // Served about 31 min 30 s after its creation, past the 25 minutes counted from it.
+  assert.ok(now().getTime() - created > 31 * 60_000);
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "Pod pod1 moves to another node (2 of 4): it pulled 55% of its image in 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+      ),
+    runtime.logged("info").join("\n"),
+  );
+  // The gateway's own limit allows the 3 moves: 4 times 25 minutes from the creation.
+  assert.equal(gpu.created[0]?.env.CODEMAN_START_BY, "2026-10-03T13:40:00.000Z");
+  // And 25 minutes from its container's start, when Salad begins billing it.
+  assert.equal(gpu.created[0]?.env.CODEMAN_START_WITHIN_MINUTES, "25");
+});
+
+test("a Salad pod that found no fast node in 4 is deleted, and the run falls back", async () => {
+  const sizes = { [SHARED_IMAGE]: 3.37e9 };
+  const { gpu, registry, make, setWait, advance } = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    reallocates: true,
+    imageSizes: sizes,
+  });
+  setWait(async (ms) => advance(ms));
+  gpu.startAfter = Number.POSITIVE_INFINITY;
+  gpu.phases = () => ({ phase: "downloading", pullingProgress: 0 });
+  const keyed: Partial<PodSettings> = { concurrency: { key: "0123456789abcdef", pods: 1 } };
+  const failure = await make(keyed)
+    .open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, new FakeRuntime())
+    .catch((error: unknown) => error);
+  assert.ok(failure instanceof ProfileUnavailable);
+  assert.equal(
+    failure.message,
+    "Pod pod1 found no node that downloads its image fast enough: 4 nodes, the last at 0% after 5 min.",
+  );
+  assert.deepEqual(gpu.reallocated, ["pod1", "pod1", "pod1"]);
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  assert.ok((await registry.instances()).get("0123456789abcdef")?.unavailableUntil);
+});
+
+test("a pod whose image's size is unknown is never moved", async () => {
+  const { gpu, make, setWait, advance } = setup({ reallocates: true, imageSizes: {} });
+  setWait(async (ms) => advance(ms));
+  gpu.startAfter = Number.POSITIVE_INFINITY;
+  gpu.phases = () => ({ phase: "downloading", pullingProgress: 0 });
+  const failure = await make()
+    .open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, new FakeRuntime())
+    .catch((error: unknown) => error);
+  assert.ok(failure instanceof OpenFailure);
+  assert.equal(
+    failure.message,
+    `Pod pod1 was not ready within ${START_MINUTES} minutes: it was still downloading its image (0%).`,
+  );
+  assert.deepEqual(gpu.reallocated, []);
 });
 
 test("a pod that gets no machine in time is deleted, and its creator and joiners fall back", async () => {
