@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-11T18:39:03-03:00
+updated_at: 2026-12-11T21:50:43-03:00
 commit: ef8a9e6
 ---
 
@@ -296,6 +296,8 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 
 27. **A Salad pod's way to running,** asked by the maintainer on 2026-12-11, during the second `generate` dispatch on Salad: its instance took 8 s to get a node, 10 min 16 s to download the image, and 1 min 40 s to start. Codeman waits 10 minutes for a node (`ALLOCATION_MINUTES`), after which the run falls back to the next profile; from `downloading` on, only the 25 minutes of `START_MINUTES` remain, for the image, the container, the gateway and the model, and their end says only that the pod was not ready. Salad lists each instance's state and, while it downloads, `pulling_progress` ([list instances](../web/salad/list-container-group-instances.md)), and bills only once it runs. A community node's network likely sets the download's pace.
    - **Answer (2026-12-11):** measure first (step 33): Codeman logs each change of the instance's state and the image's progress, and the check prints each phase's length. The rule for giving up on a node, and whether to move the instance to another node or fall back to the next profile, waits for the measures.
+28. **The generators crash on Salad,** found by the `generate` dispatch on Salad of 2026-12-11 at `2a79394`, the first of the generators on Salad: on a Community RTX 3090 Ti, vLLM served, slept and woke, but each generator server, diffusers' and TripoSR's, exited with `SIGSEGV` 2 to 6 s after it took its job, before any model ran. Salad's hosts run Windows with WSL2; vLLM said "Pinned memory is not available on this platform", and `nvidia-smi` gave no CUDA version, so the gateway could not check the generators' torch (CUDA 13.2) against the driver, while vLLM's image (CUDA 13.0) worked. Without a stack or the driver's version, the cause is unknown: the WSL2 driver's `libcuda`, the CUDA 13.2 runtime on that driver, or something the models' code does.
+   - **Answer (2026-12-11):** diagnose first (step 34): the pod's log gets what it lacks, and the gateway checks the generators' GPU once before any job. Whether a host whose check crashes is the host's fault (`infrastructure`) or Codeman's waits for the diagnosis: if every Salad host crashes alike, calling it the host's would hide a defect.
 
 ### Changes that need approval
 
@@ -520,6 +522,12 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The check:** the start line of every pod check on Salad gives each phase's length: `allocating_s`, `downloading_s`, `creating_s` (to `running`), then `serve_s` as now; and the last `pulling_progress` seen when it failed while downloading.
     - Done when unit tests cover the log, the fields and a failure in each phase, and the docs say so.
     - **Done** (this commit): [a Salad pod's phases](../inference/pods.md#a-salad-pods-phases) and [the check's phases](../development/e2e/suite.md#on-salad). `Pod` gains `phase`, `phaseSince` and `pullingProgress`; Salad's `get` fills them from a starting group's instances, the one furthest on its way, with `update_time` and `pulling_progress` ([list instances](../web/salad/list-container-group-instances.md)), and a running group says `running` without reading them again; Runpod fills none. `PodPhases` in `src/inference/gpu.ts` is the one place that reads them: `waitUntilReady` gives its lines to `open-key`'s log ("Pod … is downloading its image, 8 s after its creation."; "Pod … has pulled 42% of its image, 6 min 10 s after its creation.", at most once a minute unless it gained 10 points), and ends a timed-out, failed or vanished start with the phase ("… was not ready within 25 minutes: it was still downloading its image (63%)."). `PodUnavailable`, its message and both deadlines are unchanged. The check's `TrackedPods` keeps a `PodPhases` per pod from the same reads, a running group's start taken from the running instance's `update_time` that its cost reads, and every `<check>.start` line on Salad, passed, failed or unavailable, gives `allocating_s`, `downloading_s` and `creating_s`, and `pulling_progress` for a start that ended while downloading; the `failure` reason's match of `Pod … is failed` takes the longer message. The fake Salad takes a timeline of instance states. Unconfirmed on a pod: whether a real instance's `update_time` moves with each state as the docs say, whether `pulling_progress` is reported often enough to log every 10 points, and whether a starting group always lists an `allocating` instance before it gets a node, without which `allocating_s` is left out of an unavailable start.
+34. **The generators' crash, diagnosed** (decision 28). No deadline, setting or result's meaning changes.
+    - **A crash's stack:** each generator server starts with Python's `faulthandler` on (`-X faulthandler`, since `-I` ignores `PYTHONFAULTHANDLER`), so a `SIGSEGV` prints the Python stack of each thread to its standard error: in the pod's log, and in the last lines the job's error quotes.
+    - **The driver in the log:** the gateway logs once what `nvidia-smi` says of the driver: its driver version and CUDA version, and that it gave no CUDA version when it gave none.
+    - **The generators' GPU, checked:** once the third stage has installed the generators, and before their first server starts, the gateway runs each family's Python, isolated as its server, on a tiny CUDA operation (`torch.zeros(1, device="cuda")`, then `torch.cuda.synchronize()`), with a timeout, and logs its result. A check that fails or crashes makes that family serve no jobs, with a message that names the family, the exit or signal, the driver's versions and the check's last lines, as a server that stopped too often does; the start of the pod and its primary engine go on.
+    - **A pod that never ran:** the check does not fetch the log of a pod that got no machine; its file says so.
+    - Done when unit tests cover the server's command, the driver's line, the GPU check's pass, failure, crash and timeout, and the check's file, and the docs say so.
 
 ### The E2E workflow's parameters
 
@@ -637,6 +645,14 @@ The Secure Cloud dispatch, the first video on an Ollama pod and with the host's 
 - **Ollama's swap:** 0.2 to 0.4 s to unload, the GPU then at 1 MiB; 2.7 to 2.9 s to load again, the GPU then at 1,198 MiB.
 - **The first chat after a job is slow on Ollama,** 49.8 s here and 65 s on the Community Cloud 3090, while the later ones take about a second and vLLM's with sleep took 0.2 to 1.2 s; decision 25.
 - **The pod started in 114 s** and its third stage installed in 339 s; Community Cloud's install had taken 817 s.
+
+**The pod's `generate` check with vLLM on Salad, 2026-12-11,** at `2a79394`, every kind at `generate-settings=cheap`, `vllm-swap=sleep`, `host_memory_gb=38`; `result=fail`, 2,515 s, 0.105 USD.
+
+- **The first pod got no machine** within 10 minutes (`PodUnavailable`), and the check moved to a second, a Community RTX 3090 Ti at 0.22 USD an hour.
+- **The second pod served in 799 s.** Salad's console showed 8 s to get a node, 10 min 16 s to download the image, and 1 min 40 s to start; the check's fields came later (step 33).
+- **vLLM** served in 62 s, its first chat took 0.4 s, and it slept and woke in 0.3 to 0.5 s around each job.
+- **The third stage installed in 1,011 s,** 15 minutes of them downloading the generators' 182 files; Runpod's Secure Cloud had taken 339 s in all.
+- **Every generator crashed** with `SIGSEGV` (decision 28): `image`, `video`, `speech` and `3d` failed in about 7 s each, and `music` got a `503`, the diffusers server having stopped 3 times in 30 minutes.
 
 ## Out of scope
 
