@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Fetch } from "../budget.ts";
 import { podBootstrap } from "../gateway/bootstrap.ts";
 import { TEST_BOOTSTRAP } from "../testing/fake-releases.ts";
-import { containerMemoryMb, memoryGb, Salad } from "./salad.ts";
+import { containerMemoryMb, instancePhase, memoryGb, Salad } from "./salad.ts";
 
 function near(actual: number | undefined, expected: number): void {
   assert.ok(actual !== undefined && Math.abs(actual - expected) < 1e-12, `${actual} ≉ ${expected}`);
@@ -291,7 +291,8 @@ test("a pod's phase is its instance's state, since its update_time, with the ima
           machine_id: "m1",
           state: "downloading",
           update_time: "2026-10-29T12:00:08Z",
-          pulling_progress: 42.5,
+          // A fraction, though the docs say a percentage.
+          pulling_progress: 0.425,
         },
       ],
     },
@@ -300,7 +301,7 @@ test("a pod's phase is its instance's state, since its update_time, with the ima
     {
       instances: [
         { machine_id: "m1", state: "stopping", update_time: "2026-10-29T12:11:00Z" },
-        { machine_id: "m2", state: "creating", pulling_progress: 100 },
+        { machine_id: "m2", state: "creating", pulling_progress: 1 },
       ],
     },
     {
@@ -319,6 +320,21 @@ test("a pod's phase is its instance's state, since its update_time, with the ima
   assert.deepEqual(await read(), ["creating", undefined, undefined, true]);
   // A running group's instances are not read: running, since an unknown time.
   assert.deepEqual(await read(), ["running", undefined, undefined, undefined]);
+});
+
+test("Salad's pulling_progress is a fraction, read as a percentage to a tenth, within 0 to 100", () => {
+  const progress = (pulling_progress: unknown) =>
+    instancePhase({ instances: [{ state: "downloading", pulling_progress }] }).pullingProgress;
+  // 0.24 on 2026-12-11, when Salad's console had passed about 19%.
+  assert.equal(progress(0.24), 24);
+  assert.equal(progress(0.29), 29, "not 28.999999999999996");
+  assert.equal(progress(0.4567), 45.7);
+  assert.equal(progress(0), 0);
+  assert.equal(progress(1), 100);
+  assert.equal(progress(1.5), 100);
+  assert.equal(progress(-0.1), 0);
+  assert.equal(progress(Number.NaN), undefined);
+  assert.equal(progress("0.5"), undefined);
 });
 
 test("Salad bills a group from its instance's start of running, as seen on one machine", async () => {

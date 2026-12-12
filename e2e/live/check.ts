@@ -37,6 +37,7 @@ import {
   type PodSpec,
   PodStartFailure,
   PodUnavailable,
+  wholePercent,
 } from "../../src/inference/gpu.ts";
 import { HuggingFace } from "../../src/inference/huggingface.ts";
 import { ENGINE_RELEASES, NODE_RELEASE, podImage } from "../../src/inference/images.ts";
@@ -2272,19 +2273,21 @@ class TrackedPods {
   /**
    * The start line's fields for a pod's phases on its way to running, where its provider says
    * them, as Salad (decision 27 of the plan for generators): each phase's length, and, for a
-   * start that `failed` while the pod downloaded its image, its last progress. None on Runpod.
+   * start that `failed` while the pod downloaded its image, its last progress, as a percentage in
+   * whole points, as the log says it. None on Runpod.
    */
   phaseFields(id: string | undefined, failed: boolean): Fields {
     const phases = id === undefined ? undefined : this.#phases.get(id);
     if (!phases) return {};
     const lengths = phases.lengths();
+    const progress = failed ? phases.pullingProgress : undefined;
     const inSeconds = (ms: number | undefined) =>
       ms === undefined ? undefined : Math.round(ms / 100) / 10;
     return {
       allocating_s: inSeconds(lengths.allocating),
       downloading_s: inSeconds(lengths.downloading),
       creating_s: inSeconds(lengths.creating),
-      pulling_progress: failed ? phases.pullingProgress : undefined,
+      pulling_progress: progress === undefined ? undefined : wholePercent(progress),
     };
   }
 
@@ -2392,9 +2395,10 @@ class TrackedPods {
    * again: the gateway replaced its own secrets, and the run's tokens, keys, pods' IDs, URLs and
    * nonces are the check's. A log it cannot fetch writes why; a pod the reads never saw running,
    * on a provider that says where its pods are (`PodPhases`), is not asked, and its file says so,
-   * with the phase it was last seen in. Only a line with the file's name and its count of lines is
-   * printed: the job's log never shows the pod's. Nothing without a logs directory, nor for a pod
-   * this run did not create.
+   * with the phase it was last seen in, then each read that changed its phase or progress
+   * (`PodPhases.history`). Only a line with the file's name and its count of lines is printed: the
+   * job's log never shows the pod's. Nothing without a logs directory, nor for a pod this run did
+   * not create.
    */
   async #keepLog(id: string): Promise<void> {
     const { dir, fetch: fetchFn } = this.#logs;
@@ -2410,7 +2414,13 @@ class TrackedPods {
     const phases = this.#phases.get(id);
     if (phases?.phase !== undefined && !phases.ran) {
       const why = phases.phase === "allocating" ? ": it got no machine" : phases.ending("last");
-      await this.#writeLog(check, file, this.#report.scrub(`This pod never ran${why}.\n`), {
+      const reads = phases.history().map((read) => `  ${read}\n`);
+      const text = [
+        `This pod never ran${why}.\n`,
+        "\nEach read that changed its phase or progress, timed from its creation:\n",
+        ...reads,
+      ].join("");
+      await this.#writeLog(check, file, this.#report.scrub(text), {
         result: "unavailable",
         file,
         reason: "never-ran",
@@ -2682,6 +2692,13 @@ function failure(report: Report, error: unknown): Fields {
   }
   const minutes = /was not ready within (\d+) minutes/.exec(message)?.[1];
   const state = /^Pod \S+ is (failed|stopped|terminated)[.:]/.exec(message)?.[1];
+  // The phase the start ended in, as `PodPhases` words it after the pod's ID: words and a
+  // percentage only, cleaned all the same.
+  const phase =
+    /: ((?:it was (?:still|last seen)|its container was) [a-z ]+(?: \(\d{1,3}%\))?)\.$/.exec(
+      message,
+    )?.[1];
+  const ending = phase === undefined ? "" : `: ${report.cleanMessage(phase)}`;
   const name = cause instanceof Error ? cause.constructor.name : "Error";
   return {
     result: "fail",
@@ -2693,11 +2710,11 @@ function failure(report: Report, error: unknown): Fields {
       ? report.cleanMessage(message.replace(/^(Salad [A-Z]+) \/\S*/, "$1"))
       : undefined,
     reason: minutes
-      ? `The pod did not serve within ${minutes} minutes.`
+      ? `The pod did not serve within ${minutes} minutes${ending}.`
       : state
-        ? `The pod was ${state} before it served.`
+        ? `The pod was ${state} before it served${ending}.`
         : /no longer exists/.test(message)
-          ? "The pod no longer exists."
+          ? `The pod no longer exists${ending}.`
           : /^Runpod offers no host .* CUDA/.test(message)
             ? "Runpod offers no host of this GPU type with the CUDA version vLLM needs."
             : /^Runpod has no GPU type/.test(message)

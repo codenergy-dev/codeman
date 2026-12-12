@@ -1385,9 +1385,10 @@ describe("the pod check on Salad", () => {
   /** Waiting for a node 8 s, downloading the image to 10 min 16 s, then `then`. */
   const downloads = (...then: { state: string; at: number; progress?: number }[]) => [
     { state: "allocating", at: 0 },
+    // Fractions, as Salad's API gives them.
     { state: "downloading", at: 8_000, progress: 0 },
-    { state: "downloading", at: 300_000, progress: 42 },
-    { state: "downloading", at: 600_000, progress: 63.5 },
+    { state: "downloading", at: 300_000, progress: 0.42 },
+    { state: "downloading", at: 600_000, progress: 0.635 },
     ...then,
   ];
 
@@ -1419,11 +1420,21 @@ describe("the pod check on Salad", () => {
     // Polled every 10 s, from the creation until 25 minutes passed.
     assert.match(
       line(lines, "ollama.start"),
-      /result=fail error=Error reason="The pod did not serve within 25 minutes." .* pods=1 allocating_s=8 downloading_s=1492 pulling_progress=63.5$/,
+      /result=fail error=Error reason="The pod did not serve within 25 minutes: it was still downloading its image \(63%\)." .* pods=1 allocating_s=8 downloading_s=1492 pulling_progress=63$/,
     );
-    // It never ran: its log is not asked for.
+    // It never ran: its log is not asked for, and its file lists the reads that changed something.
     assert.deepEqual(Object.fromEntries(logs), {
-      "ollama-1.log": "This pod never ran: it was last seen downloading its image (63%).\n",
+      "ollama-1.log": [
+        "This pod never ran: it was last seen downloading its image (63%).",
+        "",
+        "Each read that changed its phase or progress, timed from its creation:",
+        "     0 s  allocating",
+        "    10 s  downloading 0%",
+        // The reads at 0% between, and at 42% after, are left out.
+        "   5 min  downloading 42%",
+        "  10 min  downloading 63%",
+        "",
+      ].join("\n"),
     });
     assert.equal(
       line(lines, "ollama.log"),
@@ -1443,7 +1454,7 @@ describe("the pod check on Salad", () => {
     assert.equal(code, 1);
     assert.match(
       line(lines, "ollama.start"),
-      / pods=1 allocating_s=8 downloading_s=608 creating_s=884$/,
+      / reason="The pod did not serve within 25 minutes: it was still creating its container." .* pods=1 allocating_s=8 downloading_s=608 creating_s=884$/,
     );
   });
 
@@ -1463,7 +1474,16 @@ describe("the pod check on Salad", () => {
     // No pod got a machine: none was asked for its log, and each file says why.
     assert.equal(logs.size, salad.pods.size);
     for (const [file, text] of logs) {
-      assert.equal(text, "This pod never ran: it got no machine.\n");
+      assert.equal(
+        text,
+        [
+          "This pod never ran: it got no machine.",
+          "",
+          "Each read that changed its phase or progress, timed from its creation:",
+          "  0 s  allocating",
+          "",
+        ].join("\n"),
+      );
       assert.ok(
         lines.includes(`[pod-check] ollama.log result=unavailable file=${file} reason=never-ran`),
       );

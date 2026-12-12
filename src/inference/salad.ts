@@ -463,8 +463,10 @@ function environment(env: Record<string, string>): Record<string, string> {
 /**
  * Where a group's instance is on its way to running, from one read of its instances
  * (docs/web/salad/list-container-group-instances.md): its state, its `update_time`, when it
- * entered that state, and `pulling_progress` while it downloads its image. Of several instances,
- * the one furthest on its way, a stopping one last. Nothing when Salad lists no instance yet.
+ * entered that state, and `pulling_progress` while it downloads its image: a fraction from 0 to 1,
+ * though the docs call it a percentage (0.24 on 2026-12-11, when Salad's console had passed about
+ * 19%), given as a percentage to a tenth of a point, within 0 to 100. Of several instances, the
+ * one furthest on its way, a stopping one last. Nothing when Salad lists no instance yet.
  */
 export function instancePhase(
   listed: unknown,
@@ -481,7 +483,8 @@ export function instancePhase(
         state === "downloading" &&
         typeof pulling_progress === "number" &&
         Number.isFinite(pulling_progress)
-          ? Math.max(0, Math.min(100, pulling_progress))
+          ? // Rounded first: 0.29 * 100 is 28.999999999999996.
+            Math.max(0, Math.min(100, Math.round(pulling_progress * 1000) / 10))
           : undefined;
       return [{ phase: state, since, progress }];
     },

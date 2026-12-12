@@ -315,6 +315,9 @@ While it waits, `open-key` reads where a Salad pod's instance is on its way to r
 | "Pod … is downloading its image, 8 s after its creation."; likewise "is waiting for a machine", "is creating its container", "is running its container" and "is stopping its container" | At each change of state, timed from the group's creation to the instance's `update_time`, else to the read. A pod first seen running logs nothing |
 | "Pod … has pulled 42% of its image, 6 min 10 s after its creation." | While it downloads, from `pulling_progress`: at most once a minute, or sooner once it gained 10 points |
 
+> [!NOTE]
+> Salad's `pulling_progress` is a fraction from 0 to 1, though its docs call it a percentage: its API gave `0.24` on 2026-12-11, when its console had passed about 19%. The adapter (`instancePhase` in [`salad.ts`](../../src/inference/salad.ts)) gives `Pod.pullingProgress` as a percentage from 0 to 100, to a tenth of a point; the log and the messages say it in whole points.
+
 A start that ends names the phase it ended in, with the image's progress while it downloads:
 
 - "Pod … was not ready within 25 minutes: it was still downloading its image (63%)."; or "… creating its container", or "its container was running but did not serve yet".

@@ -20574,6 +20574,7 @@ var PodUnavailable = class extends Error {
 };
 var PROGRESS_LOG_MS = 6e4;
 var PROGRESS_LOG_POINTS = 10;
+var HISTORY_READS = 200;
 var DOING = {
   allocating: "waiting for a machine",
   downloading: "downloading its image",
@@ -20593,6 +20594,10 @@ var PodPhases = class {
   #readAt;
   /** When the image's progress was last logged, and at how much. */
   #logged;
+  /** Each read that changed the phase or the progress, in ms since the creation. */
+  #history = [];
+  /** How many reads the history left out between its first and its last ones. */
+  #dropped = 0;
   constructor(id) {
     this.#id = id;
   }
@@ -20620,6 +20625,7 @@ var PodPhases = class {
     const { phase } = pod;
     if (phase === void 0) return [];
     const progress = phase === "downloading" && pod.pullingProgress !== void 0 ? pod.pullingProgress : void 0;
+    this.#record(now, phase, progress);
     if (phase !== this.#phase) {
       const first = this.#phase === void 0;
       const since = Math.min(now, pod.phaseSince?.getTime() ?? now);
@@ -20666,12 +20672,43 @@ var PodPhases = class {
     if (how === "last") return `: it was last seen ${doing}`;
     return phase === "running" ? ": its container was running but did not serve yet" : `: it was still ${doing}`;
   }
+  /**
+   * Each read that changed the phase or the image's progress, in whole points, as lines such as
+   * `6 min 10 s  downloading 12%`, timed from the pod's creation; at most `HISTORY_READS`, the
+   * first ones and the last, with a line for those left out between.
+   */
+  history() {
+    const times = this.#history.map((read2) => elapsed(read2.at));
+    const width = Math.max(0, ...times.map((time) => time.length));
+    const lines = this.#history.map(
+      (read2, index2) => `${times[index2].padStart(width)}  ${read2.phase}${read2.progress === void 0 ? "" : ` ${percent(read2.progress)}`}`
+    );
+    if (this.#dropped > 0) {
+      const reads = this.#dropped === 1 ? "read" : "reads";
+      lines.splice(HISTORY_READS / 2, 0, `... ${this.#dropped} ${reads} left out`);
+    }
+    return lines;
+  }
+  #record(now, phase, progress) {
+    const last = this.#history.at(-1);
+    const points = progress === void 0 ? void 0 : wholePercent(progress);
+    const lastPoints = last?.progress === void 0 ? void 0 : wholePercent(last.progress);
+    if (last && last.phase === phase && lastPoints === points) return;
+    this.#history.push({ at: now - (this.#createdAt ?? now), phase, progress });
+    if (this.#history.length > HISTORY_READS) {
+      this.#history.splice(HISTORY_READS / 2, 1);
+      this.#dropped++;
+    }
+  }
   #after(at) {
     return `${elapsed(at - (this.#createdAt ?? at))} after its creation`;
   }
 };
+function wholePercent(progress) {
+  return Math.max(0, Math.min(100, Math.floor(progress)));
+}
 function percent(progress) {
-  return `${Math.max(0, Math.min(100, Math.floor(progress)))}%`;
+  return `${wholePercent(progress)}%`;
 }
 function elapsed(ms) {
   const seconds2 = Math.max(0, Math.round(ms / 1e3));
@@ -21734,7 +21771,10 @@ function instancePhase(listed) {
       const { state, update_time, pulling_progress } = item ?? {};
       if (!isPodPhase(state)) return [];
       const since = typeof update_time === "string" ? Date.parse(update_time) : Number.NaN;
-      const progress = state === "downloading" && typeof pulling_progress === "number" && Number.isFinite(pulling_progress) ? Math.max(0, Math.min(100, pulling_progress)) : void 0;
+      const progress = state === "downloading" && typeof pulling_progress === "number" && Number.isFinite(pulling_progress) ? (
+        // Rounded first: 0.29 * 100 is 28.999999999999996.
+        Math.max(0, Math.min(100, Math.round(pulling_progress * 1e3) / 10))
+      ) : void 0;
       return [{ phase: state, since, progress }];
     }
   );

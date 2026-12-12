@@ -102,8 +102,9 @@ export interface FakeSaladOptions {
   runningSince?: (created: number) => number | undefined;
   /**
    * Each instance's way to running: each state from its `at`, in ms after its group's creation on
-   * the fake's clock, with `pulling_progress` while it downloads, and no instance listed before
-   * the first; the group runs once its instance does. Running from the creation by default.
+   * the fake's clock, with `pulling_progress` while it downloads, a fraction from 0 to 1 as Salad's
+   * API gives it, and no instance listed before the first; the group runs once its instance does.
+   * Running from the creation by default.
    */
   phases?: readonly { state: string; at: number; progress?: number }[];
 }

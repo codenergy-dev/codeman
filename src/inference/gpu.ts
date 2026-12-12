@@ -123,7 +123,11 @@ export interface Pod {
   phase?: PodPhase | undefined;
   /** When it entered `phase`, when the provider says. */
   phaseSince?: Date | undefined;
-  /** How much of its image it pulled, from 0 to 100, while `phase` is `downloading`. */
+  /**
+   * How much of its image it pulled, as a percentage from 0 to 100, while `phase` is
+   * `downloading`. Salad's API gives a fraction from 0 to 1, though its docs call it a percentage
+   * (0.24 on 2026-12-11, when its console had passed about 19%): its adapter converts it.
+   */
   pullingProgress?: number | undefined;
 }
 
@@ -302,6 +306,8 @@ export class PodUnavailable extends Error {}
 /** How often the image's progress is logged at most, unless it gained `PROGRESS_LOG_POINTS`. */
 const PROGRESS_LOG_MS = 60_000;
 const PROGRESS_LOG_POINTS = 10;
+/** How many reads a pod's history keeps at most: the first half and the last. */
+const HISTORY_READS = 200;
 
 /** What a pod does in each phase, in the log's lines and a failed start's message. */
 const DOING: Record<PodPhase, string> = {
@@ -340,6 +346,10 @@ export class PodPhases {
   #readAt: number | undefined;
   /** When the image's progress was last logged, and at how much. */
   #logged: { at: number; progress: number } | undefined;
+  /** Each read that changed the phase or the progress, in ms since the creation. */
+  readonly #history: { at: number; phase: PodPhase; progress: number | undefined }[] = [];
+  /** How many reads the history left out between its first and its last ones. */
+  #dropped = 0;
 
   constructor(id: string) {
     this.#id = id;
@@ -375,6 +385,7 @@ export class PodPhases {
       phase === "downloading" && pod.pullingProgress !== undefined
         ? pod.pullingProgress
         : undefined;
+    this.#record(now, phase, progress);
     if (phase !== this.#phase) {
       const first = this.#phase === undefined;
       const since = Math.min(now, pod.phaseSince?.getTime() ?? now);
@@ -426,14 +437,50 @@ export class PodPhases {
       : `: it was still ${doing}`;
   }
 
+  /**
+   * Each read that changed the phase or the image's progress, in whole points, as lines such as
+   * `6 min 10 s  downloading 12%`, timed from the pod's creation; at most `HISTORY_READS`, the
+   * first ones and the last, with a line for those left out between.
+   */
+  history(): string[] {
+    const times = this.#history.map((read) => elapsed(read.at));
+    const width = Math.max(0, ...times.map((time) => time.length));
+    const lines = this.#history.map(
+      (read, index) =>
+        `${(times[index] as string).padStart(width)}  ${read.phase}${read.progress === undefined ? "" : ` ${percent(read.progress)}`}`,
+    );
+    if (this.#dropped > 0) {
+      const reads = this.#dropped === 1 ? "read" : "reads";
+      lines.splice(HISTORY_READS / 2, 0, `... ${this.#dropped} ${reads} left out`);
+    }
+    return lines;
+  }
+
+  #record(now: number, phase: PodPhase, progress: number | undefined): void {
+    const last = this.#history.at(-1);
+    const points = progress === undefined ? undefined : wholePercent(progress);
+    const lastPoints = last?.progress === undefined ? undefined : wholePercent(last.progress);
+    if (last && last.phase === phase && lastPoints === points) return;
+    this.#history.push({ at: now - (this.#createdAt ?? now), phase, progress });
+    if (this.#history.length > HISTORY_READS) {
+      // The oldest of the last half: the first half stays, as does the latest read.
+      this.#history.splice(HISTORY_READS / 2, 1);
+      this.#dropped++;
+    }
+  }
+
   #after(at: number): string {
     return `${elapsed(at - (this.#createdAt ?? at))} after its creation`;
   }
 }
 
-/** A progress from 0 to 100, in whole points, never rounded up to 100. */
+/** A progress from 0 to 100 in whole points, never rounded up to 100. */
+export function wholePercent(progress: number): number {
+  return Math.max(0, Math.min(100, Math.floor(progress)));
+}
+
 function percent(progress: number): string {
-  return `${Math.max(0, Math.min(100, Math.floor(progress)))}%`;
+  return `${wholePercent(progress)}%`;
 }
 
 /** A duration as `8 s`, `6 min 10 s` or `1 h 2 min`. */

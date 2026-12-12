@@ -145,6 +145,50 @@ test("logs each change of a pod's phase, and its image's progress once a minute 
   assert.equal(phases.pullingProgress, undefined, "only while it downloads");
 });
 
+test("a pod's history lists each read that changed its phase or progress, from its creation", () => {
+  const phases = new PodPhases("p1");
+  const read = (seconds: number, more: Partial<Pod>) =>
+    phases.see({ ...starting, ...more }, after(seconds));
+  read(23, { phase: "allocating" });
+  read(33, { phase: "allocating" });
+  read(41, { phase: "downloading", pullingProgress: 0 });
+  read(51, { phase: "downloading", pullingProgress: 0.4 });
+  read(61, { phase: "downloading", pullingProgress: 12.3 });
+  read(370, { phase: "downloading", pullingProgress: 12.9 });
+  read(380, { phase: "downloading" });
+  read(400, { phase: "creating" });
+  read(410, { phase: "creating" });
+  // A provider that says no phase: nothing.
+  read(420, {});
+  assert.deepEqual(phases.history(), [
+    "      23 s  allocating",
+    "      41 s  downloading 0%",
+    " 1 min 1 s  downloading 12%",
+    "6 min 20 s  downloading",
+    "6 min 40 s  creating",
+  ]);
+  assert.deepEqual(new PodPhases("p1").history(), []);
+});
+
+test("a pod's history keeps its first reads and its last ones, and says how many it left out", () => {
+  const phases = new PodPhases("p1");
+  // 250 reads, each a change: a machine lost and found again at each read.
+  for (let index = 0; index < 250; index++) {
+    const pod: Partial<Pod> =
+      index % 2 === 0
+        ? { phase: "allocating" }
+        : { phase: "downloading", pullingProgress: index / 2.5 };
+    phases.see({ ...starting, ...pod }, after(index));
+  }
+  const history = phases.history();
+  assert.equal(history.length, 201);
+  assert.equal(history[0], "       0 s  allocating");
+  assert.equal(history[99], "1 min 39 s  downloading 39%");
+  assert.equal(history[100], "... 50 reads left out");
+  assert.equal(history[101], "2 min 30 s  allocating");
+  assert.equal(history.at(-1), " 4 min 9 s  downloading 99%");
+});
+
 test("a phase's length needs its end: the next phase's start, or the last read for the current one", () => {
   // First seen downloading: allocating ends at its start; downloading lasts to the last read.
   const downloading = new PodPhases("p1");

@@ -75,8 +75,8 @@ const TEXT_FIELDS: Readonly<Record<string, RegExp>> = {
   limit: /^\d{1,6}-\d{1,6}$/,
   /** A pod's log's file, in the logs directory: `<check>-<rank of the pod in the run>.log`. */
   file: /^[a-z]{1,20}-\d{1,3}\.log$/,
-  /** The check's own sentences, from its code. */
-  reason: /^[A-Za-z][A-Za-z0-9 ,.;:()`'_/-]{0,300}$/,
+  /** The check's own sentences, from its code, such as an image's progress (`(24%)`). */
+  reason: /^[A-Za-z][A-Za-z0-9 ,.;:()`'_/%-]{0,300}$/,
 };
 
 /** Values shorter than this are never registered: masking them would hide common words. */
