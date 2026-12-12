@@ -509,8 +509,10 @@ test("vLLM starts only on a driver with the CUDA its image needs, or one that do
   await checkDriverCuda(async () => {
     throw new Error("spawn nvidia-smi ENOENT");
   }, log);
-  assert.match(logs.at(-2) ?? "", /no CUDA version; starting vLLM anyway/);
-  assert.match(logs.at(-1) ?? "", /Could not read .*ENOENT.*starting vLLM anyway/);
+  // The gateway's line on the driver gives its versions: vLLM's check only says a failed read.
+  assert.deepEqual(logs, [
+    "Could not read the driver's CUDA version (spawn nvidia-smi ENOENT); starting vLLM anyway.",
+  ]);
 });
 
 const GIB = 2 ** 30;

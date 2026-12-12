@@ -19,7 +19,7 @@ import {
   VLLM_SWAP_VARIABLE,
 } from "../inference/generator-manifest.ts";
 import type { GeneratorKind } from "../kinds.ts";
-import type { FamilyCommand } from "./family.ts";
+import { type FamilyCommand, keptLines, outputExcerpt } from "./family.ts";
 import { cudaRefusal, driverCudaVersion } from "./host.ts";
 import { generatorServerFiles } from "./server-code.ts";
 
@@ -623,6 +623,12 @@ export function nvidiaSmiOutput(): Promise<string> {
 }
 
 /**
+ * How the gateway runs a family's Python, for its server and its GPU check: isolated, and with
+ * `faulthandler` on, which `-I` would not turn on from `PYTHONFAULTHANDLER`.
+ */
+const PYTHON_ISOLATED = ["-X", "faulthandler", "-I"];
+
+/**
  * How the supervisor starts a family's generator server (docs/inference/generator-server.md):
  * the family's Python, isolated, on a Unix socket in `sockets`, offline, with the code checked
  * against the manifest, on the device of the pod's variant, in a bare environment.
@@ -641,8 +647,10 @@ export function familyCommand(
   const faked = fakes.filter((kind) => served.some((one) => one.kind === kind));
   return {
     command: python,
+    // `-X faulthandler`, since `-I` ignores `PYTHONFAULTHANDLER`: a crash prints each thread's
+    // stack to its standard error.
     args: [
-      "-I",
+      ...PYTHON_ISOLATED,
       prepared.server,
       "--family",
       family,
@@ -665,6 +673,145 @@ export function familyCommand(
     socket,
   };
 }
+
+/** How long a family's GPU check may take: torch's import and CUDA's start. */
+export const GPU_CHECK_MS = 120_000;
+
+/**
+ * The GPU check's Python (step 34 of the plan for generators): a tiny CUDA operation, then
+ * torch's version, its CUDA version and the GPU's name, tab-separated.
+ */
+export const GPU_CHECK_CODE = String.raw`import torch; torch.zeros(1, device="cuda"); torch.cuda.synchronize(); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0), sep="\t")`;
+
+/** How a GPU check ended. */
+export interface CheckEnd {
+  /** Its exit code; null when a signal ended it, or it timed out or could not start. */
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  /** Whether it outlived its time, and was killed. */
+  timedOut: boolean;
+  /** Why it could not start, when it could not. */
+  error?: string | undefined;
+  /** Its standard output. */
+  stdout: string;
+  /** Its output's last lines that are not empty, with a dump of `faulthandler` whole (`keptLines`). */
+  lines: string[];
+}
+
+/** Runs a check: `command` with `args` in `env`, killed after `timeoutMs`. Never rejects. */
+export type CheckRun = (
+  command: string,
+  args: string[],
+  env: Record<string, string>,
+  timeoutMs: number,
+) => Promise<CheckEnd>;
+
+/**
+ * Runs each family's Python on the GPU once, one family after the other, isolated as its server
+ * (decision 28 of the plan for generators): only on a `cu132` pod, after the third stage and
+ * before any server starts, beside the primary engine, which holds the GPU then. Logs each
+ * result, and gives the families whose check failed, crashed or timed out, each with why, which
+ * names the exit or signal, the driver as `nvidia-smi` gave it (`driver`, as `driverText` in
+ * host.ts says it) and the check's last lines; the supervisor then retires them.
+ */
+export async function checkGeneratorsGpu(
+  prepared: PreparedGenerators,
+  options: {
+    home: string;
+    driver: string;
+    log: (message: string) => void;
+    run?: CheckRun | undefined;
+    timeoutMs?: number | undefined;
+  },
+): Promise<Map<string, string>> {
+  const failures = new Map<string, string>();
+  if (prepared.variant !== "cu132") return failures;
+  const run = options.run ?? spawnCheck;
+  const timeoutMs = options.timeoutMs ?? GPU_CHECK_MS;
+  const families = [...new Set(prepared.served.map((one) => one.family))].sort();
+  for (const family of families) {
+    const python = prepared.python[family];
+    if (!python) continue;
+    const end = await run(
+      python,
+      [...PYTHON_ISOLATED, "-c", GPU_CHECK_CODE],
+      bareEnvironment(options.home),
+      timeoutMs,
+    );
+    if (end.code === 0 && !end.timedOut) {
+      const last = end.stdout.trim().split("\n").at(-1)?.trim() ?? "";
+      const [torch, cuda, gpu] = last.split("\t");
+      options.log(
+        torch && cuda && gpu
+          ? `Generators: the ${family} family's torch ${torch} (CUDA ${cuda}) runs on the GPU ${gpu}.`
+          : `Generators: the ${family} family's GPU check passed${last ? `: ${last}` : "."}`,
+      );
+      continue;
+    }
+    const how = end.timedOut
+      ? `did not end within ${timeoutMs / 1000} s`
+      : end.error !== undefined
+        ? `could not start (${end.error})`
+        : `exited with ${end.signal ?? `code ${end.code}`}`;
+    const excerpt = outputExcerpt(end.lines);
+    const failure = `its GPU check ${how} (nvidia-smi: ${options.driver})${excerpt ? `: ${excerpt}` : "."}`;
+    options.log(`Generators: the ${family} family's GPU check failed.`);
+    failures.set(family, failure);
+  }
+  return failures;
+}
+
+/** Lines of a check's output kept for its failure. */
+const CHECK_LINES = 40;
+/** The most of a check's standard output kept, for its result. */
+const CHECK_STDOUT_CHARS = 4096;
+
+/**
+ * Runs a check in its own process group, its output in the pod's log, and kills the group once
+ * `timeoutMs` passes.
+ */
+export const spawnCheck: CheckRun = (command, args, env, timeoutMs) =>
+  new Promise((resolve) => {
+    let lines: string[] = [];
+    let stdout = "";
+    let timedOut = false;
+    const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const keep = (stream: NodeJS.ReadableStream, out: boolean) => {
+      let rest = "";
+      stream.on("data", (chunk: Buffer) => {
+        process.stdout.write(chunk);
+        const text = chunk.toString("utf8");
+        if (out) stdout = (stdout + text).slice(-CHECK_STDOUT_CHARS);
+        const parts = (rest + text).split("\n");
+        rest = parts.pop() ?? "";
+        lines = keptLines(lines, parts, CHECK_LINES);
+      });
+      stream.on("end", () => {
+        if (rest !== "") lines = keptLines(lines, [rest], CHECK_LINES);
+        rest = "";
+      });
+    };
+    keep(child.stdout, true);
+    keep(child.stderr, false);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        process.kill(-(child.pid as number), "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    }, timeoutMs);
+    const kept = () => lines.filter((line) => line.trim() !== "");
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      resolve({ code: null, signal: null, timedOut, error: error.message, stdout, lines: kept() });
+    });
+    // Once its pipes closed, with its last lines.
+    child.once("close", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code: timedOut ? null : code, signal, timedOut, stdout, lines: kept() });
+    });
+  });
 
 function gb(bytes: number): string {
   return (bytes / 1e9).toFixed(1);

@@ -81,6 +81,8 @@ async function setup(
     hostMemory?: HostMemoryReaders;
     /** The primary, instead of one that records its unloads and loads in `primary`. */
     primary?: Primary;
+    /** What the gateway does once the third stage is done, before the supervisor is ready. */
+    beforeReady?: (supervisor: Supervisor) => void;
   } = {},
 ): Promise<Setup> {
   const dir = mkdtempSync(join(tmpdir(), "codeman-sup-"));
@@ -115,6 +117,7 @@ async function setup(
   mkdirSync(sockets);
   const primary: string[] = [];
   if (options.ready ?? true) {
+    options.beforeReady?.(supervisor);
     supervisor.ready(SERVED, (family) =>
       startFamily(
         family,
@@ -341,6 +344,70 @@ test("a family whose server crashes fails the job, and starts again for the next
   const plain = await post("fail");
   const answer = await finished(url, "alpha", plain.json.id as string);
   assert.deepEqual([answer.state, answer.error], ["failed", "RuntimeError: the fake failed"]);
+});
+
+test("a server that crashes with a faulthandler's dump fails its job with the crashed thread's last calls", async () => {
+  const { url, gateway, log } = await setup();
+  startRun(gateway, "alpha", "1");
+  const posted = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/painter",
+    task: "image",
+    prompt: "segfault",
+  });
+  const failed = await finished(url, "alpha", posted.json.id as string);
+  assert.equal(failed.state, "failed");
+  // The dump outgrows the last 40 lines; its start is kept, past the progress bar before it.
+  assert.equal(
+    failed.error,
+    'The diffusers generator server stopped: it exited with SIGSEGV: Fatal Python error: Segmentation fault, most recent call first: File "torch/cuda/__init__.py", line 372 in _lazy_init / File "torch/nn/modules/module.py", line 1340 in to / File "/g/server/codeman_generators/families.py", line 88 in load / File "/g/server/codeman_generators/jobs.py", line 120 in run / …',
+  );
+  assert.ok(log.includes(failed.error as string));
+});
+
+test("a family whose GPU check failed serves no jobs, and the others and the primary go on", async () => {
+  const failure =
+    'its GPU check exited with SIGSEGV (nvidia-smi: driver 581.57, no CUDA version): Fatal Python error: Segmentation fault, most recent call first: File "torch/cuda/__init__.py", line 372 in _lazy_init';
+  const {
+    url,
+    gateway,
+    supervisor,
+    events: file,
+    log,
+  } = await setup({
+    swaps: true,
+    beforeReady: (one) => one.retire("diffusers", failure),
+  });
+  startRun(gateway, "alpha", "1");
+  assert.ok(log.includes(`The diffusers generators serve no more jobs: ${failure}`));
+  const refused = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/painter",
+    task: "image",
+    prompt: "a",
+  });
+  assert.equal(refused.status, 503);
+  assert.deepEqual(refused.json.error, {
+    message: `Codeman gateway: The diffusers generators failed: ${failure}`,
+  });
+  const sculpted = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/sculptor",
+    task: "3d",
+    prompt: "a mesh",
+  });
+  assert.equal((await finished(url, "alpha", sculpted.json.id as string)).state, "succeeded");
+  // Only the sculptor's server started.
+  assert.deepEqual(
+    events(file).filter((line) => line === "up"),
+    ["up"],
+  );
+  const completion = await fetch(`${url}/v1/chat/completions`, {
+    method: "POST",
+    headers: { Authorization: "Bearer alpha", "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "m", messages: [] }),
+  });
+  assert.equal(completion.status, 200);
+  const status = supervisor.status() as { state: string; failedFamilies?: Record<string, string> };
+  assert.equal(status.state, "ready");
+  assert.deepEqual(status.failedFamilies, { diffusers: failure });
 });
 
 test("a server the OOM killer killed fails its job as the host's memory, with its limit", async () => {

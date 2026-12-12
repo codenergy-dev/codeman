@@ -1408,7 +1408,7 @@ describe("the pod check on Salad", () => {
 
   test("a start that ends while Salad downloads the image says how far it got", async () => {
     const clock = phaseClock();
-    const { code, lines, salad } = await saladRun(
+    const { code, lines, salad, logs } = await saladRun(
       ["--checks=ollama"],
       { now: clock.now, salad: { phases: downloads() } },
       clock.now,
@@ -1420,6 +1420,14 @@ describe("the pod check on Salad", () => {
     assert.match(
       line(lines, "ollama.start"),
       /result=fail error=Error reason="The pod did not serve within 25 minutes." .* pods=1 allocating_s=8 downloading_s=1492 pulling_progress=63.5$/,
+    );
+    // It never ran: its log is not asked for.
+    assert.deepEqual(Object.fromEntries(logs), {
+      "ollama-1.log": "This pod never ran: it was last seen downloading its image (63%).\n",
+    });
+    assert.equal(
+      line(lines, "ollama.log"),
+      "[pod-check] ollama.log result=unavailable file=ollama-1.log reason=never-ran",
     );
     assertNothingLeaksOnSalad(lines, salad);
   });
@@ -1441,7 +1449,7 @@ describe("the pod check on Salad", () => {
 
   test("a pod Salad gives no node is unavailable after 10 minutes, all of them allocating", async () => {
     const clock = phaseClock();
-    const { lines, salad } = await saladRun(
+    const { lines, salad, logs } = await saladRun(
       ["--checks=ollama"],
       { now: clock.now, salad: { phases: [{ state: "allocating", at: 0 }] } },
       clock.now,
@@ -1452,6 +1460,14 @@ describe("the pod check on Salad", () => {
       line(lines, "ollama.start"),
       /result=unavailable error=PodUnavailable message="Pod \[hidden\] got no machine within 10 minutes." .* allocating_s=600$/,
     );
+    // No pod got a machine: none was asked for its log, and each file says why.
+    assert.equal(logs.size, salad.pods.size);
+    for (const [file, text] of logs) {
+      assert.equal(text, "This pod never ran: it got no machine.\n");
+      assert.ok(
+        lines.includes(`[pod-check] ollama.log result=unavailable file=${file} reason=never-ran`),
+      );
+    }
   });
 
   test("generate's start line gives Salad's phases too", async () => {

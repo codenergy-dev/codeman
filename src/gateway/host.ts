@@ -91,6 +91,49 @@ export function driverCudaVersion(output: string): string | undefined {
   return /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
 }
 
+/** What `nvidia-smi`'s header says of the host's driver: its version and its CUDA version. */
+export interface DriverVersions {
+  driver?: string | undefined;
+  cuda?: string | undefined;
+}
+
+/** The driver's versions, from `nvidia-smi`'s header: `Driver Version: 581.57`, `CUDA Version: 13.0`. */
+export function driverVersions(output: string): DriverVersions {
+  return {
+    driver: /Driver Version:\s*([\w.]+)/.exec(output)?.[1],
+    cuda: driverCudaVersion(output),
+  };
+}
+
+/**
+ * The gateway's line on the host's driver, logged once (decision 28 of the plan for generators):
+ * its version and CUDA version, and which of them `nvidia-smi` did not give.
+ */
+export function driverLine({ driver, cuda }: DriverVersions): string {
+  if (driver && cuda) return `The host's driver is ${driver}, for CUDA ${cuda}.`;
+  if (driver) return `The host's driver is ${driver}; nvidia-smi gave no CUDA version.`;
+  if (cuda) return `The host's driver is for CUDA ${cuda}; nvidia-smi gave no driver version.`;
+  return "nvidia-smi gave neither the driver's version nor its CUDA version.";
+}
+
+/** The driver's versions in a message: `driver 581.57, CUDA 13.0`, or what is missing. */
+export function driverText({ driver, cuda }: DriverVersions): string {
+  return `${driver ? `driver ${driver}` : "no driver version"}, ${cuda ? `CUDA ${cuda}` : "no CUDA version"}`;
+}
+
+/**
+ * `read`, run once: every later call gets the first one's answer, or its error. The gateway reads
+ * `nvidia-smi` once, for its line on the driver, vLLM's check, the generators' variant and a
+ * GPU's fault, since what it says of the driver does not change.
+ */
+export function readOnce<T>(read: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | undefined;
+  return () => {
+    pending ??= read();
+    return pending;
+  };
+}
+
 /** The marker of a GPU Ollama could not use, in the gateway's status and its errors. */
 export const HOST_GPU = "host-gpu";
 
@@ -147,8 +190,7 @@ export async function hostGpu(
   };
   if ("error" in output) return { totalBytes, said: `nvidia-smi failed: ${cut(output.error)}` };
   const name = /^\|\s+0\s+(.+?)\s+(?:On|Off)\s+\|/m.exec(output.text)?.[1];
-  const driver = /Driver Version:\s*([\w.]+)/.exec(output.text)?.[1];
-  const cuda = driverCudaVersion(output.text);
+  const { driver, cuda } = driverVersions(output.text);
   const parts = [
     name,
     driver && `driver ${driver}`,

@@ -285,6 +285,14 @@ A vLLM pod also gets a container disk sized for its model, and `open-key` checks
 - **On Runpod,** the pod asks for such a host (`minCudaVersion`), and `open-key` checks that one has room. Otherwise it stops the run, at no cost.
 - **On Salad,** which cannot pick hosts by CUDA version, the gateway reads the driver's version before it starts vLLM, and before it prepares the generators. An older one fails the pod's start, or its generators ([the third stage](#the-third-stage)).
 
+On any provider, the gateway reads `nvidia-smi` once, for every use above, and logs what it says of the driver ([decision 28 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)):
+
+| `nvidia-smi` gives | The pod's log shows |
+| --- | --- |
+| Both versions | "The host's driver is 581.57, for CUDA 13.0." |
+| No CUDA version, as on a Salad host under WSL2 | "The host's driver is 581.57; nvidia-smi gave no CUDA version." vLLM and the generators then start without the check of CUDA |
+| Nothing, as without a GPU | No line of its own; vLLM says "Could not read the driver's CUDA version (…); starting vLLM anyway.", and the generators install their `cpu` builds |
+
 A refusal for the host's CUDA names the host's version and the one needed, and says that the host is at fault, so another attempt may land on a host that fits. The gateway's status marks it with `failureCode: host-cuda`, which `open-key` keeps on its start failure (`PodStartFailure.code`).
 
 An Ollama pod whose model gets no byte of a GPU it fits fails its start the same way, as the host's fault: Ollama found no GPU it could use, and loaded the model in the host's memory. The message names the GPU as `nvidia-smi` describes it, or its error, and the status marks it with `failureCode: host-gpu` ([wholly on the GPU](../settings/ollama.md#wholly-on-the-gpu)).
@@ -386,6 +394,7 @@ After the bootstrap's two stages, the gateway prepares the generators ([`generat
 4. **The downloads:** Python, the wheels, the models' files and the families' code, 4 at once. Each is hashed as it is written, and kept only when its SHA-256 matches. A download that fails on the way is tried 3 times.
 5. **The installs:** Python is unpacked, each family gets its virtual environment, and pip installs its wheels offline, with `--no-index --no-deps --require-hashes --only-binary=:all:`. The wheels are deleted after.
 6. **The server's code**, from the gateway's own bundle, which the bootstrap checked.
+7. **The GPU check**, on a `cu132` pod only: see [the generators' GPU check](#the-generators-gpu-check).
 
 | Outcome | Then |
 | --- | --- |
@@ -398,6 +407,17 @@ After the bootstrap's two stages, the gateway prepares the generators ([`generat
 
 Python, pip and the generator servers run in a bare environment: `PATH`, `HOME`, the libraries' path and NVIDIA's variables. They never get the pod's own variables, such as Runpod's key.
 
+##### The generators' GPU check
+
+Before any generator server starts, the gateway runs each family's Python once, one family after the other, as it starts its server (`-X faulthandler -I`, the same bare environment and `HOME`), on a tiny CUDA operation: `torch.zeros(1, device="cuda")`, then `torch.cuda.synchronize()`. It runs beside the primary engine, which holds the GPU then; the allocation is a few bytes ([decision 28 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)). Its output goes to the pod's log; meanwhile, jobs get `503` `generators_preparing`, at the step "checking the generators' GPU".
+
+| The check | Then |
+| --- | --- |
+| Passes | "Generators: the diffusers family's torch 2.11.0+cu132 (CUDA 13.2) runs on the GPU NVIDIA GeForce RTX 3090 Ti." |
+| Exits with an error, dies by a signal, or runs past 120 s | The family serves no jobs, as one whose server stopped too often ([the supervisor](#the-supervisor)): "The diffusers generators serve no more jobs: its GPU check exited with SIGSEGV (nvidia-smi: driver 581.57, no CUDA version): Fatal Python error: Segmentation fault, most recent call first: …". Its jobs get `503`: "The diffusers generators failed: its GPU check …". The other families and the primary go on |
+
+Whether a host whose check crashes is at fault waits for the diagnosis, so a failed check carries no marker of the host.
+
 #### The supervisor
 
 The gateway's supervisor ([`supervisor.ts`](../../src/gateway/supervisor.ts)) runs the generators' jobs:
@@ -407,7 +427,7 @@ The gateway's supervisor ([`supervisor.ts`](../../src/gateway/supervisor.ts)) ru
 - **A queue per family,** first come, first served. A family runs one job at a time. Jobs wait for the primary's first start, whose [fit](../glossary.md#fit) a generator would distort.
 - **Outputs:** once a job succeeds, the gateway copies its output, checks its size and SHA-256 against the server's, deletes it from the server, and streams the copy to the caller.
 - **Cancellation:** deleting a job, or the end or stop of its run, cancels it on its server and deletes its output.
-- **A crash** fails the running job, with the server's last lines. The next job starts the server again. A family whose server stops 3 times in 30 minutes serves no more jobs. A server killed for [the host's memory](#the-hosts-memory) says so instead.
+- **A crash** fails the running job, with the server's last lines; after a dump of Python's `faulthandler`, as on `SIGSEGV`, with its first line and the crashed thread's last 4 calls instead, the dump kept whole in the pod's log. The next job starts the server again. A family whose server stops 3 times in 30 minutes serves no more jobs. A server killed for [the host's memory](#the-hosts-memory) says so instead.
 
 | Cap | Value |
 | --- | --- |

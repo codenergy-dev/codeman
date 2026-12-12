@@ -1420,6 +1420,40 @@ function lastOutput(lines, most = 160) {
   if (!last) return void 0;
   return last.length > most ? `${last.slice(0, most - 1)}\u2026` : last;
 }
+var FAULT = /Fatal Python error: /;
+var THREAD = /^(?:Current thread|Thread|Stack)\b.*\(most recent call first\):\s*$/;
+var FRAME = /^File "(.+)", line (\d+) in (.+)$/;
+var FAULT_LINES = 400;
+var FAULT_FRAMES = 4;
+function keptLines(lines, added, most) {
+  const all = [...lines, ...added];
+  const fault = all.findLastIndex((line) => FAULT.test(line));
+  const from = fault >= 0 ? Math.max(Math.min(fault, all.length - most), all.length - FAULT_LINES) : all.length - most;
+  return all.slice(Math.max(0, from));
+}
+function outputExcerpt(lines) {
+  const fault = lines.findLastIndex((line2) => FAULT.test(line2));
+  if (fault < 0) return lines.slice(-3).join(" / ");
+  const dump = lines.slice(fault + 1).map((line2) => line2.trim());
+  const current = dump.findIndex((line2) => line2.startsWith("Current thread"));
+  const header2 = current >= 0 ? current : dump.findIndex((line2) => THREAD.test(line2));
+  const frames = [];
+  for (const line2 of header2 >= 0 ? dump.slice(header2 + 1) : []) {
+    if (line2 === "" || THREAD.test(line2) || !(FRAME.test(line2) || line2.startsWith("<"))) break;
+    frames.push(
+      line2.replace(FRAME, (_, path, number, name) => {
+        const inPackage = path.split("site-packages/").at(-1) ?? path;
+        return `File "${inPackage}", line ${number} in ${name}`;
+      })
+    );
+  }
+  const line = lines[fault];
+  const fatal = line.slice(line.search(FAULT)).trim();
+  if (frames.length === 0) return fatal;
+  const shown = frames.slice(0, FAULT_FRAMES);
+  const more = frames.length > shown.length ? " / \u2026" : "";
+  return `${fatal}, most recent call first: ${shown.join(" / ")}${more}`;
+}
 function socketRequest(socketPath, method, path, body, signal) {
   return new Promise((resolve, reject) => {
     const outgoing = httpRequest({
@@ -1465,8 +1499,7 @@ async function startFamily(family, command, options) {
       process.stdout.write(chunk);
       const parts = (rest + chunk.toString("utf8")).split("\n");
       rest = parts.pop() ?? "";
-      lines.push(...parts);
-      if (lines.length > KEPT_LINES) lines = lines.slice(-KEPT_LINES);
+      lines = keptLines(lines, parts, KEPT_LINES);
     });
   };
   keep(child.stdout);
@@ -1486,7 +1519,7 @@ async function startFamily(family, command, options) {
     child.once("exit", (code, signal) => {
       setTimeout(() => {
         const kept = lines.filter((line) => line.trim() !== "");
-        const last = kept.slice(-3).join(" / ");
+        const last = outputExcerpt(kept);
         resolve({
           signal,
           code,
@@ -2950,6 +2983,28 @@ function cudaRefusal(version, needed, what) {
 function driverCudaVersion(output) {
   return /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
 }
+function driverVersions(output) {
+  return {
+    driver: /Driver Version:\s*([\w.]+)/.exec(output)?.[1],
+    cuda: driverCudaVersion(output)
+  };
+}
+function driverLine({ driver, cuda }) {
+  if (driver && cuda) return `The host's driver is ${driver}, for CUDA ${cuda}.`;
+  if (driver) return `The host's driver is ${driver}; nvidia-smi gave no CUDA version.`;
+  if (cuda) return `The host's driver is for CUDA ${cuda}; nvidia-smi gave no driver version.`;
+  return "nvidia-smi gave neither the driver's version nor its CUDA version.";
+}
+function driverText({ driver, cuda }) {
+  return `${driver ? `driver ${driver}` : "no driver version"}, ${cuda ? `CUDA ${cuda}` : "no CUDA version"}`;
+}
+function readOnce(read) {
+  let pending;
+  return () => {
+    pending ??= read();
+    return pending;
+  };
+}
 var HOST_GPU = "host-gpu";
 var HostGpuUnusable = class extends Error {
   code = HOST_GPU;
@@ -2973,8 +3028,7 @@ async function hostGpu(read, totalMib) {
   };
   if ("error" in output) return { totalBytes, said: `nvidia-smi failed: ${cut(output.error)}` };
   const name = /^\|\s+0\s+(.+?)\s+(?:On|Off)\s+\|/m.exec(output.text)?.[1];
-  const driver = /Driver Version:\s*([\w.]+)/.exec(output.text)?.[1];
-  const cuda = driverCudaVersion(output.text);
+  const { driver, cuda } = driverVersions(output.text);
   const parts = [
     name,
     driver && `driver ${driver}`,
@@ -3461,6 +3515,7 @@ function nvidiaSmiOutput() {
     })
   );
 }
+var PYTHON_ISOLATED = ["-X", "faulthandler", "-I"];
 function familyCommand(prepared, family, places, fakes = []) {
   const python = prepared.python[family];
   if (!python) throw new Error(`The pod has no ${family} generators.`);
@@ -3469,8 +3524,10 @@ function familyCommand(prepared, family, places, fakes = []) {
   const faked = fakes.filter((kind) => served.some((one) => one.kind === kind));
   return {
     command: python,
+    // `-X faulthandler`, since `-I` ignores `PYTHONFAULTHANDLER`: a crash prints each thread's
+    // stack to its standard error.
     args: [
-      "-I",
+      ...PYTHON_ISOLATED,
       prepared.server,
       "--family",
       family,
@@ -3493,6 +3550,81 @@ function familyCommand(prepared, family, places, fakes = []) {
     socket
   };
 }
+var GPU_CHECK_MS = 12e4;
+var GPU_CHECK_CODE = String.raw`import torch; torch.zeros(1, device="cuda"); torch.cuda.synchronize(); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0), sep="\t")`;
+async function checkGeneratorsGpu(prepared, options) {
+  const failures = /* @__PURE__ */ new Map();
+  if (prepared.variant !== "cu132") return failures;
+  const run = options.run ?? spawnCheck;
+  const timeoutMs = options.timeoutMs ?? GPU_CHECK_MS;
+  const families = [...new Set(prepared.served.map((one) => one.family))].sort();
+  for (const family of families) {
+    const python = prepared.python[family];
+    if (!python) continue;
+    const end = await run(
+      python,
+      [...PYTHON_ISOLATED, "-c", GPU_CHECK_CODE],
+      bareEnvironment(options.home),
+      timeoutMs
+    );
+    if (end.code === 0 && !end.timedOut) {
+      const last = end.stdout.trim().split("\n").at(-1)?.trim() ?? "";
+      const [torch, cuda, gpu] = last.split("	");
+      options.log(
+        torch && cuda && gpu ? `Generators: the ${family} family's torch ${torch} (CUDA ${cuda}) runs on the GPU ${gpu}.` : `Generators: the ${family} family's GPU check passed${last ? `: ${last}` : "."}`
+      );
+      continue;
+    }
+    const how = end.timedOut ? `did not end within ${timeoutMs / 1e3} s` : end.error !== void 0 ? `could not start (${end.error})` : `exited with ${end.signal ?? `code ${end.code}`}`;
+    const excerpt = outputExcerpt(end.lines);
+    const failure = `its GPU check ${how} (nvidia-smi: ${options.driver})${excerpt ? `: ${excerpt}` : "."}`;
+    options.log(`Generators: the ${family} family's GPU check failed.`);
+    failures.set(family, failure);
+  }
+  return failures;
+}
+var CHECK_LINES = 40;
+var CHECK_STDOUT_CHARS = 4096;
+var spawnCheck = (command, args, env, timeoutMs) => new Promise((resolve) => {
+  let lines = [];
+  let stdout = "";
+  let timedOut = false;
+  const child = spawn2(command, args, { env, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const keep = (stream, out) => {
+    let rest = "";
+    stream.on("data", (chunk) => {
+      process.stdout.write(chunk);
+      const text = chunk.toString("utf8");
+      if (out) stdout = (stdout + text).slice(-CHECK_STDOUT_CHARS);
+      const parts = (rest + text).split("\n");
+      rest = parts.pop() ?? "";
+      lines = keptLines(lines, parts, CHECK_LINES);
+    });
+    stream.on("end", () => {
+      if (rest !== "") lines = keptLines(lines, [rest], CHECK_LINES);
+      rest = "";
+    });
+  };
+  keep(child.stdout, true);
+  keep(child.stderr, false);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      child.kill("SIGKILL");
+    }
+  }, timeoutMs);
+  const kept = () => lines.filter((line) => line.trim() !== "");
+  child.once("error", (error3) => {
+    clearTimeout(timer);
+    resolve({ code: null, signal: null, timedOut, error: error3.message, stdout, lines: kept() });
+  });
+  child.once("close", (code, signal) => {
+    clearTimeout(timer);
+    resolve({ code: timedOut ? null : code, signal, timedOut, stdout, lines: kept() });
+  });
+});
 function gb(bytes) {
   return (bytes / 1e9).toFixed(1);
 }
@@ -4524,7 +4656,18 @@ var Supervisor = class {
     );
     this.#crashes.set(family, recent);
     if (recent.length < CRASHES) return;
-    const failure = `its server stopped ${recent.length} times in ${CRASH_WINDOW_MS / 6e4} minutes, the last: ${reason}`;
+    this.retire(
+      family,
+      `its server stopped ${recent.length} times in ${CRASH_WINDOW_MS / 6e4} minutes, the last: ${reason}`,
+      code
+    );
+  }
+  /**
+   * A family serves no more jobs, for `failure`: its queued jobs fail with it, and new ones get
+   * `503`. The others and the primary go on. A family whose server stops too often is retired so,
+   * and one whose GPU check failed (`checkGeneratorsGpu` in generators.ts), before it serves.
+   */
+  retire(family, failure, code) {
     this.#failedFamilies.set(family, failure);
     if (code) this.#failedCodes.set(family, code);
     this.#options.log(`The ${family} generators serve no more jobs: ${failure}`);
@@ -4911,13 +5054,9 @@ async function checkDriverCuda(read, log) {
   });
   if (output === void 0) return;
   const version = driverCudaVersion(output);
-  if (!version) {
-    log("The driver reported no CUDA version; starting vLLM anyway.");
-    return;
-  }
+  if (!version) return;
   const refusal2 = cudaRefusal(version, VLLM_MIN_CUDA, "vLLM's image");
   if (refusal2) throw refusal2;
-  log(`The host's driver supports CUDA ${version}.`);
 }
 var MAX_RESTARTS = 2;
 function nextContext(measures, n) {
@@ -5269,9 +5408,14 @@ async function main() {
   });
   await listenEverywhere((host) => gateway.listen(host, GATEWAY_PORT));
   log(`Gateway listening on port ${GATEWAY_PORT}.`);
+  const smi = readOnce(nvidiaSmiOutput);
+  void smi().then(
+    (output) => log(driverLine(driverVersions(output))),
+    () => void 0
+  );
   let prepared;
   if (generators) {
-    ({ supervisor, prepared } = startGenerators(generators, gateway, log));
+    ({ supervisor, prepared } = startGenerators(generators, gateway, log, smi));
     const measuring = supervisor;
     void gpuMemoryTotal().then((mib) => {
       if (mib !== void 0) measuring.gpuTotalMib = mib;
@@ -5307,8 +5451,9 @@ async function main() {
       roots,
       running,
       generators !== void 0,
-      peakBytes
-    ) : await serveOllama(settings, gateway, log, roots, running, peakBytes);
+      peakBytes,
+      smi
+    ) : await serveOllama(settings, gateway, log, roots, running, peakBytes, smi);
     gateway.fit = fit;
     gateway.contextLength = fit.contextLength;
     gateway.parallel = fit.parallel;
@@ -5329,7 +5474,7 @@ async function main() {
     await terminate(reason);
   }
 }
-function startGenerators(variable, gateway, log) {
+function startGenerators(variable, gateway, log, smi) {
   const base = process.env[HOME_VARIABLE] || "/tmp/codeman";
   const home = join6(base, "generators");
   const supervisor = new Supervisor({
@@ -5343,7 +5488,7 @@ function startGenerators(variable, gateway, log) {
   });
   gateway.generators = supervisor;
   const prepare = async () => {
-    const variant = await generatorVariant(nvidiaSmiOutput);
+    const variant = await generatorVariant(smi);
     log(`Generators: installing ${variant} builds for ${variable.models.join(", ")}.`);
     return prepareGenerators({
       variable,
@@ -5359,8 +5504,24 @@ function startGenerators(variable, gateway, log) {
   };
   const started = Date.now();
   const done = prepare().then(
-    (prepared) => {
+    async (prepared) => {
       log(`Generators: ready after ${((Date.now() - started) / 6e4).toFixed(1)} minutes.`);
+      if (prepared.variant === "cu132") {
+        supervisor.step = "checking the generators' GPU";
+        const driver = await smi().then(
+          (output) => driverText(driverVersions(output)),
+          () => "unread"
+        );
+        const failures = await checkGeneratorsGpu(prepared, { home, driver, log }).catch(
+          (error3) => {
+            log(
+              `Generators: the GPU check could not run: ${error3 instanceof Error ? error3.message : error3}`
+            );
+            return /* @__PURE__ */ new Map();
+          }
+        );
+        for (const [family, failure] of failures) supervisor.retire(family, failure);
+      }
       const places = {
         home,
         sockets: join6(base, "sockets"),
@@ -5385,7 +5546,7 @@ function startGenerators(variable, gateway, log) {
   done.catch(() => void 0);
   return { supervisor, prepared: done };
 }
-async function serveOllama(settings, gateway, log, roots, running, peakBytes) {
+async function serveOllama(settings, gateway, log, roots, running, peakBytes, smi) {
   const variables = settings.ollama.ok ? settings.ollama.value : {};
   const names = Object.entries(variables).map(([name, value]) => `${name}=${value}`);
   if (names.length > 0) log(`Ollama settings: ${names.join(", ")}.`);
@@ -5416,7 +5577,7 @@ async function serveOllama(settings, gateway, log, roots, running, peakBytes) {
         settings.model,
         log,
         // `nvidia-smi` says why, should Ollama put none of the model on the GPU (decision 24).
-        { ...fitOptions(applied, settings), gpu: () => hostGpu(nvidiaSmiOutput, gpuMemoryTotal) }
+        { ...fitOptions(applied, settings), gpu: () => hostGpu(smi, gpuMemoryTotal) }
       );
     },
     fitFailure: (error3) => error3 instanceof FitFailure,
@@ -5424,14 +5585,14 @@ async function serveOllama(settings, gateway, log, roots, running, peakBytes) {
   });
   return { fit: served, primary: ollamaPrimary({ url: OLLAMA_URL }, settings.model, log), swaps };
 }
-async function serveVllm(settings, gateway, log, roots, running, group, peakBytes) {
+async function serveVllm(settings, gateway, log, roots, running, group, peakBytes, smi) {
   const values = settings.vllm.ok ? settings.vllm.value : {};
   const names = Object.entries(values).map(([key, value]) => `${key}=${value}`);
   log(`vLLM settings: ${names.join(", ")}.`);
   gateway.vllm = values;
   const toolCallParser = values["tool-call-parser"];
   if (!toolCallParser) throw new Error("CODEMAN_VLLM has no `tool-call-parser`.");
-  await checkDriverCuda(nvidiaSmiOutput, log);
+  await checkDriverCuda(smi, log);
   let child;
   let lines = [];
   let stopped;

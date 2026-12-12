@@ -735,7 +735,19 @@ export class Supervisor {
     );
     this.#crashes.set(family, recent);
     if (recent.length < CRASHES) return;
-    const failure = `its server stopped ${recent.length} times in ${CRASH_WINDOW_MS / 60_000} minutes, the last: ${reason}`;
+    this.retire(
+      family,
+      `its server stopped ${recent.length} times in ${CRASH_WINDOW_MS / 60_000} minutes, the last: ${reason}`,
+      code,
+    );
+  }
+
+  /**
+   * A family serves no more jobs, for `failure`: its queued jobs fail with it, and new ones get
+   * `503`. The others and the primary go on. A family whose server stops too often is retired so,
+   * and one whose GPU check failed (`checkGeneratorsGpu` in generators.ts), before it serves.
+   */
+  retire(family: string, failure: string, code?: string): void {
     this.#failedFamilies.set(family, failure);
     if (code) this.#failedCodes.set(family, code);
     this.#options.log(`The ${family} generators serve no more jobs: ${failure}`);

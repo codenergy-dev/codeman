@@ -2390,9 +2390,11 @@ class TrackedPods {
    * Fetches a pod's log from its gateway's `GET /admin/log`, once, and writes it as
    * `<check>-<n>.log`, `n` the pod's rank in the run, with every value the report hides replaced
    * again: the gateway replaced its own secrets, and the run's tokens, keys, pods' IDs, URLs and
-   * nonces are the check's. A log it cannot fetch writes why. Only a line with the file's name and
-   * its count of lines is printed: the job's log never shows the pod's. Nothing without a logs
-   * directory, nor for a pod this run did not create.
+   * nonces are the check's. A log it cannot fetch writes why; a pod the reads never saw running,
+   * on a provider that says where its pods are (`PodPhases`), is not asked, and its file says so,
+   * with the phase it was last seen in. Only a line with the file's name and its count of lines is
+   * printed: the job's log never shows the pod's. Nothing without a logs directory, nor for a pod
+   * this run did not create.
    */
   async #keepLog(id: string): Promise<void> {
     const { dir, fetch: fetchFn } = this.#logs;
@@ -2404,6 +2406,17 @@ class TrackedPods {
     this.#logged.add(id);
     const [nonce, { check }] = found;
     const file = `${check}-${rank + 1}.log`;
+    // A pod whose provider says it never ran, as one Salad gave no machine, has no gateway.
+    const phases = this.#phases.get(id);
+    if (phases?.phase !== undefined && !phases.ran) {
+      const why = phases.phase === "allocating" ? ": it got no machine" : phases.ending("last");
+      await this.#writeLog(check, file, this.#report.scrub(`This pod never ran${why}.\n`), {
+        result: "unavailable",
+        file,
+        reason: "never-ran",
+      });
+      return;
+    }
     let text: string;
     let status: number | undefined;
     let fetched = false;
@@ -2432,9 +2445,20 @@ class TrackedPods {
     }
     const clean = this.#report.scrub(text);
     const lines = clean.split("\n").filter((line) => line !== "").length;
+    await this.#writeLog(check, file, clean, {
+      result: fetched ? "pass" : "unavailable",
+      file,
+      lines: fetched ? lines : undefined,
+      http_status: fetched ? undefined : status,
+    });
+  }
+
+  /** Writes a pod's log file, already scrubbed, and prints `fields` as `<check>.log`, or why not. */
+  async #writeLog(check: string, file: string, text: string, fields: Fields): Promise<void> {
+    const dir = this.#logs.dir as string;
     try {
       await mkdir(dir, { recursive: true });
-      await writeFile(join(dir, file), clean, { mode: 0o600 });
+      await writeFile(join(dir, file), text, { mode: 0o600 });
     } catch {
       this.#report.line(`${check}.log`, {
         result: "fail",
@@ -2443,12 +2467,7 @@ class TrackedPods {
       });
       return;
     }
-    this.#report.line(`${check}.log`, {
-      result: fetched ? "pass" : "unavailable",
-      file,
-      lines: fetched ? lines : undefined,
-      http_status: fetched ? undefined : status,
-    });
+    this.#report.line(`${check}.log`, fields);
   }
 
   /**

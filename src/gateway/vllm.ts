@@ -238,14 +238,11 @@ export async function checkDriverCuda(
     return undefined;
   });
   if (output === undefined) return;
+  // The gateway's line on the driver already gave its CUDA version, or said it gave none.
   const version = driverCudaVersion(output);
-  if (!version) {
-    log("The driver reported no CUDA version; starting vLLM anyway.");
-    return;
-  }
+  if (!version) return;
   const refusal = cudaRefusal(version, VLLM_MIN_CUDA, "vLLM's image");
   if (refusal) throw refusal;
-  log(`The host's driver supports CUDA ${version}.`);
 }
 
 /**

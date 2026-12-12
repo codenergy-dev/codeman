@@ -11,10 +11,39 @@ import { createServer, type ServerResponse } from "node:http";
  * - `fail`: the job fails;
  * - `crash`: the process exits with code 3 when the job runs;
  * - `kill`: the process kills itself with `SIGKILL` when the job runs, as the OOM killer would;
+ * - `segfault`: the process prints a dump of Python's `faulthandler` (`FAULT_DUMP`), after an
+ *   unfinished progress bar, then kills itself with `SIGSEGV`, as a crash in CUDA would;
  * - `hold`: the job runs until `POST /release`, which is not the real server's.
  *
  * Each job's start and end, and the process's start, go to the events file, one per line.
  */
+
+/**
+ * A dump of Python's `faulthandler` after a `SIGSEGV`: the fault, three threads, the crashed one
+ * last, and the extension modules, longer than the 40 lines the gateway keeps of a server's end.
+ */
+const FAULT_DUMP = [
+  "Fatal Python error: Segmentation fault",
+  "",
+  ...[1, 2].flatMap((thread) => [
+    `Thread 0x00007f00000000${thread}0 (most recent call first):`,
+    ...Array.from(
+      { length: 15 },
+      (_, index) =>
+        `  File "/usr/lib/python3.12/threading.py", line ${300 + index} in wait_${thread}`,
+    ),
+    "",
+  ]),
+  "Current thread 0x00007f0000000030 (most recent call first):",
+  '  File "/g/venv/diffusers/lib/python3.12/site-packages/torch/cuda/__init__.py", line 372 in _lazy_init',
+  '  File "/g/venv/diffusers/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1340 in to',
+  '  File "/g/server/codeman_generators/families.py", line 88 in load',
+  '  File "/g/server/codeman_generators/jobs.py", line 120 in run',
+  '  File "/usr/lib/python3.12/threading.py", line 1012 in run',
+  "",
+  "Extension modules: numpy._core._multiarray_umath, torch._C (total: 2)",
+  "",
+].join("\n");
 
 interface FakeJob {
   id: string;
@@ -68,6 +97,13 @@ function main(argv: string[]): void {
     if (job.prompt === "kill") {
       console.log("Loading pipeline components...: 40%|████      | 2/5 [00:30<00:45, 15.0s/it]");
       setTimeout(() => process.kill(process.pid, "SIGKILL"), 50);
+      return;
+    }
+    if (job.prompt === "segfault") {
+      process.stderr.write(
+        `Loading pipeline components...: 40%|████      | 2/5\r${FAULT_DUMP}`,
+        () => process.kill(process.pid, "SIGSEGV"),
+      );
       return;
     }
     if (job.prompt === "hold") await new Promise<void>((resolve) => (release = resolve));

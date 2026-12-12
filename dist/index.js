@@ -20600,6 +20600,10 @@ var PodPhases = class {
   get phase() {
     return this.#phase;
   }
+  /** Whether a read saw it running. */
+  get ran() {
+    return this.#starts.has("running");
+  }
   /** The image's last progress seen, while the pod downloads it. */
   get pullingProgress() {
     return this.#phase === "downloading" ? this.#progress : void 0;

@@ -13,6 +13,7 @@ import { startFamily } from "./family.ts";
 import { Gateway, gatewayBuild } from "./gateway.ts";
 import {
   type Beside,
+  checkGeneratorsGpu,
   familyCommand,
   type GeneratorsVariable,
   generatorsPeakBytes,
@@ -28,6 +29,9 @@ import {
   vllmSleeps,
 } from "./generators.ts";
 import {
+  driverLine,
+  driverText,
+  driverVersions,
   findCommand,
   HostCudaTooOld,
   hostFaultCode,
@@ -37,6 +41,7 @@ import {
   memoryRoom,
   oomKills,
   providerTermination,
+  readOnce,
 } from "./host.ts";
 import { captureOutput, PodLog, podSecrets } from "./log.ts";
 import {
@@ -149,10 +154,18 @@ async function main(): Promise<void> {
   });
   await listenEverywhere((host) => gateway.listen(host, GATEWAY_PORT));
   log(`Gateway listening on port ${GATEWAY_PORT}.`);
+  // `nvidia-smi`, read once: its line on the driver, logged before any other reader's, then
+  // vLLM's check, the generators' variant and a GPU's fault (decision 28 of the plan for
+  // generators). A failed read logs nothing here: each reader says what it does without it.
+  const smi = readOnce(nvidiaSmiOutput);
+  void smi().then(
+    (output) => log(driverLine(driverVersions(output))),
+    () => undefined,
+  );
   let prepared: Promise<void> | undefined;
   if (generators) {
     // The third stage runs beside the primary's start, and never stops it (generators.ts).
-    ({ supervisor, prepared } = startGenerators(generators, gateway, log));
+    ({ supervisor, prepared } = startGenerators(generators, gateway, log, smi));
     const measuring = supervisor;
     void gpuMemoryTotal().then((mib) => {
       if (mib !== undefined) measuring.gpuTotalMib = mib;
@@ -202,8 +215,9 @@ async function main(): Promise<void> {
             running,
             generators !== undefined,
             peakBytes,
+            smi,
           )
-        : await serveOllama(settings, gateway, log, roots, running, peakBytes);
+        : await serveOllama(settings, gateway, log, roots, running, peakBytes, smi);
     gateway.fit = fit;
     gateway.contextLength = fit.contextLength;
     // Completions beyond the requests the engine serves at once wait in the gateway's queue, so
@@ -238,6 +252,7 @@ function startGenerators(
   variable: GeneratorsVariable,
   gateway: Gateway,
   log: (message: string) => void,
+  smi: () => Promise<string>,
 ): { supervisor: Supervisor; prepared: Promise<void> } {
   const base = process.env[HOME_VARIABLE] || "/tmp/codeman";
   const home = join(base, "generators");
@@ -252,7 +267,7 @@ function startGenerators(
   });
   gateway.generators = supervisor;
   const prepare = async (): Promise<PreparedGenerators> => {
-    const variant = await generatorVariant(nvidiaSmiOutput);
+    const variant = await generatorVariant(smi);
     log(`Generators: installing ${variant} builds for ${variable.models.join(", ")}.`);
     return prepareGenerators({
       variable,
@@ -268,8 +283,26 @@ function startGenerators(
   };
   const started = Date.now();
   const done = prepare().then(
-    (prepared) => {
+    async (prepared) => {
       log(`Generators: ready after ${((Date.now() - started) / 60_000).toFixed(1)} minutes.`);
+      // Before any server starts, beside the primary, which holds the GPU: a family whose check
+      // fails serves no jobs, and the others and the primary go on (decision 28).
+      if (prepared.variant === "cu132") {
+        supervisor.step = "checking the generators' GPU";
+        const driver = await smi().then(
+          (output) => driverText(driverVersions(output)),
+          () => "unread",
+        );
+        const failures = await checkGeneratorsGpu(prepared, { home, driver, log }).catch(
+          (error: unknown) => {
+            log(
+              `Generators: the GPU check could not run: ${error instanceof Error ? error.message : error}`,
+            );
+            return new Map<string, string>();
+          },
+        );
+        for (const [family, failure] of failures) supervisor.retire(family, failure);
+      }
       const places = {
         home,
         sockets: join(base, "sockets"),
@@ -307,6 +340,7 @@ async function serveOllama(
   roots: RootsEnvironment,
   running: (child: ChildProcess) => void,
   peakBytes: number | undefined,
+  smi: () => Promise<string>,
 ): Promise<{ fit: FitReport; primary: Primary; swaps: boolean }> {
   const variables = settings.ollama.ok ? settings.ollama.value : {};
   const names = Object.entries(variables).map(([name, value]) => `${name}=${value}`);
@@ -344,7 +378,7 @@ async function serveOllama(
         settings.model,
         log,
         // `nvidia-smi` says why, should Ollama put none of the model on the GPU (decision 24).
-        { ...fitOptions(applied, settings), gpu: () => hostGpu(nvidiaSmiOutput, gpuMemoryTotal) },
+        { ...fitOptions(applied, settings), gpu: () => hostGpu(smi, gpuMemoryTotal) },
       );
     },
     fitFailure: (error) => error instanceof FitFailure,
@@ -367,6 +401,7 @@ async function serveVllm(
   running: (child: ChildProcess) => void,
   group: boolean,
   peakBytes: number | undefined,
+  smi: () => Promise<string>,
 ): Promise<{ fit: VllmFitReport; primary: Primary; swaps: boolean }> {
   const values = settings.vllm.ok ? settings.vllm.value : {};
   const names = Object.entries(values).map(([key, value]) => `${key}=${value}`);
@@ -374,7 +409,7 @@ async function serveVllm(
   gateway.vllm = values;
   const toolCallParser = values["tool-call-parser"];
   if (!toolCallParser) throw new Error("CODEMAN_VLLM has no `tool-call-parser`.");
-  await checkDriverCuda(nvidiaSmiOutput, log);
+  await checkDriverCuda(smi, log);
   let child: ChildProcess | undefined;
   let lines: string[] = [];
   let stopped: string | undefined;

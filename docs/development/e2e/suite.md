@@ -332,6 +332,8 @@ What a pod printed explains what happened on it, which the check's lines only me
 3. It writes `<check>-<n>.log`, `n` the pod's rank in the run, readable by its owner only. A pod's ID never names the file. A log it cannot fetch writes one line that says why, cleaned as a message, and the check goes on.
 4. It prints one line, `<check>.log`, with the file's name and its count of lines, or `result=unavailable` and the gateway's HTTP status. The job's log never shows a pod's lines.
 
+A pod that never ran has no gateway to ask. When the provider says where its pods are on their way to running, as Salad ([its phases](#on-salad)), and no read saw the pod running, the check fetches nothing: the file holds one line, such as "This pod never ran: it got no machine." or "This pod never ran: it was last seen downloading its image (63%).", and the line is `<check>.log result=unavailable file=<file> reason=never-ran`. A pod that ran, then failed, is fetched as any other.
+
 > [!WARNING]
 > The artifact is public to anyone signed in to GitHub for its day, as the job's log is. Both sides scrub what they know as secret, and tests check that no file shows a secret of the fakes. A secret printed by an engine that neither side knows, such as a header of a request, would still show.
 

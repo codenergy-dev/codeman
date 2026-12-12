@@ -55,6 +55,64 @@ export function lastOutput(lines: readonly string[], most = 160): string | undef
   return last.length > most ? `${last.slice(0, most - 1)}…` : last;
 }
 
+/**
+ * The first line of a dump of Python's `faulthandler`, as after a `SIGSEGV`; it may follow the
+ * unfinished line of a progress bar.
+ */
+const FAULT = /Fatal Python error: /;
+/** A thread's header in such a dump; `Stack` when it dumps one thread. */
+const THREAD = /^(?:Current thread|Thread|Stack)\b.*\(most recent call first\):\s*$/;
+/** A frame of such a dump. */
+const FRAME = /^File "(.+)", line (\d+) in (.+)$/;
+/** The most lines of such a dump kept: each thread's stack, of up to 100 frames. */
+const FAULT_LINES = 400;
+/** The frames of the crashed thread an excerpt quotes, the most recent first. */
+const FAULT_FRAMES = 4;
+
+/**
+ * The lines of a process's output to keep, `added` after `lines`: the last `most`, or, once a
+ * dump of Python's `faulthandler` started, every line from its first, up to `FAULT_LINES`, since
+ * the dump's start names the fault and the crashed thread's last calls.
+ */
+export function keptLines(lines: readonly string[], added: readonly string[], most: number) {
+  const all = [...lines, ...added];
+  const fault = all.findLastIndex((line) => FAULT.test(line));
+  const from =
+    fault >= 0
+      ? Math.max(Math.min(fault, all.length - most), all.length - FAULT_LINES)
+      : all.length - most;
+  return all.slice(Math.max(0, from));
+}
+
+/**
+ * What a reason quotes of a process's last lines that are not empty: when they hold a dump of
+ * Python's `faulthandler`, the fault and the crashed thread's last calls, the most recent first,
+ * each file's path from its package on; else the last 3 lines.
+ */
+export function outputExcerpt(lines: readonly string[]): string {
+  const fault = lines.findLastIndex((line) => FAULT.test(line));
+  if (fault < 0) return lines.slice(-3).join(" / ");
+  const dump = lines.slice(fault + 1).map((line) => line.trim());
+  const current = dump.findIndex((line) => line.startsWith("Current thread"));
+  const header = current >= 0 ? current : dump.findIndex((line) => THREAD.test(line));
+  const frames: string[] = [];
+  for (const line of header >= 0 ? dump.slice(header + 1) : []) {
+    if (line === "" || THREAD.test(line) || !(FRAME.test(line) || line.startsWith("<"))) break;
+    frames.push(
+      line.replace(FRAME, (_, path: string, number: string, name: string) => {
+        const inPackage = path.split("site-packages/").at(-1) ?? path;
+        return `File "${inPackage}", line ${number} in ${name}`;
+      }),
+    );
+  }
+  const line = lines[fault] as string;
+  const fatal = line.slice(line.search(FAULT)).trim();
+  if (frames.length === 0) return fatal;
+  const shown = frames.slice(0, FAULT_FRAMES);
+  const more = frames.length > shown.length ? " / …" : "";
+  return `${fatal}, most recent call first: ${shown.join(" / ")}${more}`;
+}
+
 /** Starts a family's server; resolves once its `/health` answers. */
 export type Launch = (family: string) => Promise<FamilyProcess>;
 
@@ -141,8 +199,7 @@ export async function startFamily(
       process.stdout.write(chunk);
       const parts = (rest + chunk.toString("utf8")).split("\n");
       rest = parts.pop() ?? "";
-      lines.push(...parts);
-      if (lines.length > KEPT_LINES) lines = lines.slice(-KEPT_LINES);
+      lines = keptLines(lines, parts, KEPT_LINES);
     });
   };
   keep(child.stdout);
@@ -162,7 +219,7 @@ export async function startFamily(
       // Its last lines may still be on their way through the pipes.
       setTimeout(() => {
         const kept = lines.filter((line) => line.trim() !== "");
-        const last = kept.slice(-3).join(" / ");
+        const last = outputExcerpt(kept);
         resolve({
           signal,
           code,

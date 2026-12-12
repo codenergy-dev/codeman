@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   cudaRefusal,
+  driverLine,
+  driverText,
+  driverVersions,
   findCommand,
   gpuRefusal,
   HostGpuUnusable,
@@ -16,6 +19,7 @@ import {
   memoryRoom,
   oomKills,
   providerTermination,
+  readOnce,
 } from "./host.ts";
 
 test("a pod that Runpod gave its ID and key asks Runpod to terminate it", async () => {
@@ -182,6 +186,35 @@ test("what nvidia-smi says of the host's GPU: its name, driver, CUDA and memory,
     ),
     { totalBytes: undefined, said: "nvidia-smi said: No devices were found" },
   );
+});
+
+test("the gateway's line on the driver gives its versions, or says which nvidia-smi did not give", () => {
+  const both = driverVersions(NVIDIA_SMI);
+  assert.deepEqual(both, { driver: "550.127.05", cuda: "12.4" });
+  assert.equal(driverLine(both), "The host's driver is 550.127.05, for CUDA 12.4.");
+  assert.equal(driverText(both), "driver 550.127.05, CUDA 12.4");
+  // As on a Salad host, under WSL2.
+  const noCuda = driverVersions("| NVIDIA-SMI 580.102.01   Driver Version: 581.57   |");
+  assert.deepEqual(noCuda, { driver: "581.57", cuda: undefined });
+  assert.equal(driverLine(noCuda), "The host's driver is 581.57; nvidia-smi gave no CUDA version.");
+  assert.equal(driverText(noCuda), "driver 581.57, no CUDA version");
+  const none = driverVersions("No devices were found");
+  assert.equal(
+    driverLine(none),
+    "nvidia-smi gave neither the driver's version nor its CUDA version.",
+  );
+  assert.equal(driverText(none), "no driver version, no CUDA version");
+});
+
+test("nvidia-smi is read once for every reader, its error too", async () => {
+  let reads = 0;
+  const read = readOnce(async () => {
+    reads++;
+    throw new Error("spawn nvidia-smi ENOENT");
+  });
+  await assert.rejects(read(), /ENOENT/);
+  await assert.rejects(read(), /ENOENT/);
+  assert.equal(reads, 1);
 });
 
 test("a GPU Ollama cannot use is the host's fault, with its own marker", () => {

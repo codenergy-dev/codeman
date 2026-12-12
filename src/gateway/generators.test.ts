@@ -10,14 +10,20 @@ import { fileURLToPath } from "node:url";
 import { GENERATORS_MANIFEST, GENERATORS_VARIABLE } from "../inference/generator-manifest.ts";
 import {
   bareEnvironment,
+  type CheckEnd,
+  type CheckRun,
+  checkGeneratorsGpu,
   DiskFull,
   familyCommand,
+  GPU_CHECK_CODE,
   generatorsPeakBytes,
   generatorsVariable,
   generatorVariant,
   gpuMemoryUsed,
+  type PreparedGenerators,
   prepareGenerators,
   servicesSwap,
+  spawnCheck,
   startBeside,
   TamperedFile,
   vllmSleeps,
@@ -427,10 +433,168 @@ test("a family's server serves its own generators, and fakes only the kinds it i
     familyCommand(prepared, family, places, fakes).args.join(" ");
   assert.equal(
     args("diffusers"),
-    "-I /g/server/main.py --family diffusers --models /g/models --serve image:a/image --serve music:a/music --listen unix:/s/diffusers.sock --code /g/code --manifest /g/manifest.json --device cpu --outputs /o",
+    "-X faulthandler -I /g/server/main.py --family diffusers --models /g/models --serve image:a/image --serve music:a/music --listen unix:/s/diffusers.sock --code /g/code --manifest /g/manifest.json --device cpu --outputs /o",
   );
   assert.match(args("diffusers", ["music"]), / --serve music:a\/music --fake music --listen /);
   // A family that serves no music fakes none.
   assert.doesNotMatch(args("triposr", ["music"]), /--fake/);
   assert.throws(() => familyCommand(prepared, "other", places), /has no other generators/);
+});
+
+/** A pod's generators of three families, on a GPU. */
+const ON_GPU: PreparedGenerators = {
+  variant: "cu132",
+  python: {
+    diffusers: "/g/venv/diffusers/bin/python",
+    "qwen-tts": "/g/venv/qwen-tts/bin/python",
+    triposr: "/g/venv/triposr/bin/python",
+  },
+  server: "/g/server/main.py",
+  models: "/g/models",
+  code: "/g/code",
+  manifest: "/g/manifest.json",
+  served: [
+    { model: "a/image", kind: "image", family: "diffusers" },
+    { model: "a/voice", kind: "speech", family: "qwen-tts" },
+    { model: "a/mesh", kind: "3d", family: "triposr" },
+  ],
+};
+
+/** A check that ends as `ends` says for each family, by its Python's path. */
+function fakeCheck(ends: Record<string, Partial<CheckEnd>>): {
+  run: CheckRun;
+  calls: { command: string; args: string[]; env: Record<string, string>; timeoutMs: number }[];
+  overlapped: () => boolean;
+} {
+  const calls: {
+    command: string;
+    args: string[];
+    env: Record<string, string>;
+    timeoutMs: number;
+  }[] = [];
+  let running = 0;
+  let overlapped = false;
+  return {
+    calls,
+    overlapped: () => overlapped,
+    run: async (command, args, env, timeoutMs) => {
+      calls.push({ command, args, env, timeoutMs });
+      running++;
+      if (running > 1) overlapped = true;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      running--;
+      const family = command.split("/").at(-3) as string;
+      return {
+        code: 0,
+        signal: null,
+        timedOut: false,
+        stdout: "",
+        lines: [],
+        ...ends[family],
+      };
+    },
+  };
+}
+
+test("the GPU check runs each family's Python, isolated as its server, one after the other", async () => {
+  const log: string[] = [];
+  const ok = { stdout: "2.11.0+cu132\t13.2\tNVIDIA GeForce RTX 3090 Ti\n" };
+  const check = fakeCheck({ diffusers: ok, "qwen-tts": ok, triposr: ok });
+  const failures = await checkGeneratorsGpu(ON_GPU, {
+    home: "/g",
+    driver: "driver 581.57, CUDA 13.0",
+    log: (line) => log.push(line),
+    run: check.run,
+  });
+  assert.equal(failures.size, 0);
+  assert.deepEqual(
+    check.calls.map((one) => one.command),
+    ["/g/venv/diffusers/bin/python", "/g/venv/qwen-tts/bin/python", "/g/venv/triposr/bin/python"],
+  );
+  assert.equal(check.overlapped(), false);
+  for (const call of check.calls) {
+    assert.deepEqual(call.args, ["-X", "faulthandler", "-I", "-c", GPU_CHECK_CODE]);
+    assert.deepEqual(call.env, bareEnvironment("/g"));
+    assert.equal(call.timeoutMs, 120_000);
+  }
+  assert.match(GPU_CHECK_CODE, /torch\.zeros\(1, device="cuda"\); torch\.cuda\.synchronize\(\)/);
+  assert.deepEqual(log, [
+    "Generators: the diffusers family's torch 2.11.0+cu132 (CUDA 13.2) runs on the GPU NVIDIA GeForce RTX 3090 Ti.",
+    "Generators: the qwen-tts family's torch 2.11.0+cu132 (CUDA 13.2) runs on the GPU NVIDIA GeForce RTX 3090 Ti.",
+    "Generators: the triposr family's torch 2.11.0+cu132 (CUDA 13.2) runs on the GPU NVIDIA GeForce RTX 3090 Ti.",
+  ]);
+  // A pod without a GPU checks nothing.
+  const cpu = fakeCheck({});
+  const none = await checkGeneratorsGpu(
+    { ...ON_GPU, variant: "cpu" },
+    { home: "/g", driver: "", log: () => {}, run: cpu.run },
+  );
+  assert.deepEqual([none.size, cpu.calls.length], [0, 0]);
+});
+
+test("a GPU check that fails, crashes or times out names its family's end, the driver and its last lines", async () => {
+  const log: string[] = [];
+  const check = fakeCheck({
+    diffusers: {
+      code: null,
+      signal: "SIGSEGV",
+      lines: [
+        "Fatal Python error: Segmentation fault",
+        "Current thread 0x00007f0000000030 (most recent call first):",
+        '  File "/g/venv/diffusers/lib/python3.12/site-packages/torch/cuda/__init__.py", line 372 in _lazy_init',
+        '  File "<string>", line 1 in <module>',
+        "Extension modules: torch._C (total: 1)",
+      ],
+    },
+    "qwen-tts": {
+      code: 1,
+      lines: [
+        "Traceback (most recent call last):",
+        '  File "<string>", line 1, in <module>',
+        "torch.AcceleratorError: CUDA error: no kernel image is available for execution on the device",
+      ],
+    },
+    triposr: { code: null, signal: "SIGKILL", timedOut: true, lines: [] },
+  });
+  const failures = await checkGeneratorsGpu(ON_GPU, {
+    home: "/g",
+    driver: "driver 581.57, no CUDA version",
+    log: (line) => log.push(line),
+    run: check.run,
+  });
+  assert.deepEqual(Object.fromEntries(failures), {
+    diffusers:
+      'its GPU check exited with SIGSEGV (nvidia-smi: driver 581.57, no CUDA version): Fatal Python error: Segmentation fault, most recent call first: File "torch/cuda/__init__.py", line 372 in _lazy_init / File "<string>", line 1 in <module>',
+    "qwen-tts":
+      'its GPU check exited with code 1 (nvidia-smi: driver 581.57, no CUDA version): Traceback (most recent call last): /   File "<string>", line 1, in <module> / torch.AcceleratorError: CUDA error: no kernel image is available for execution on the device',
+    triposr: "its GPU check did not end within 120 s (nvidia-smi: driver 581.57, no CUDA version).",
+  });
+  assert.deepEqual(log, [
+    "Generators: the diffusers family's GPU check failed.",
+    "Generators: the qwen-tts family's GPU check failed.",
+    "Generators: the triposr family's GPU check failed.",
+  ]);
+});
+
+test("a check's process gives its exit, its signal with a faulthandler's dump, or its timeout", async () => {
+  const node = (code: string, timeoutMs = 10_000) =>
+    spawnCheck(process.execPath, ["-e", code], { PATH: process.env.PATH ?? "" }, timeoutMs);
+  const passed = await node('console.log("2.11.0\\t13.2\\tGPU")');
+  assert.deepEqual([passed.code, passed.signal, passed.timedOut], [0, null, false]);
+  assert.equal(passed.stdout, "2.11.0\t13.2\tGPU\n");
+  const failed = await node('console.error("one\\n\\ntwo"); process.exitCode = 1');
+  assert.deepEqual([failed.code, failed.signal, failed.lines], [1, null, ["one", "two"]]);
+  const crashed = await node(
+    'process.stderr.write("Fatal Python error: Segmentation fault\\n\\nCurrent thread 0x1 (most recent call first):\\n  File \\"<string>\\", line 1 in <module>", () => process.kill(process.pid, "SIGSEGV"))',
+  );
+  assert.deepEqual([crashed.code, crashed.signal], [null, "SIGSEGV"]);
+  assert.deepEqual(crashed.lines, [
+    "Fatal Python error: Segmentation fault",
+    "Current thread 0x1 (most recent call first):",
+    '  File "<string>", line 1 in <module>',
+  ]);
+  const late = await node('console.log("waiting"); setTimeout(() => {}, 60_000)', 3_000);
+  assert.deepEqual([late.code, late.timedOut, late.lines], [null, true, ["waiting"]]);
+  const missing = await spawnCheck("/nonexistent/python", [], {}, 1_000);
+  assert.match(missing.error ?? "", /ENOENT/);
 });
