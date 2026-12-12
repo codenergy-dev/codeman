@@ -41,6 +41,7 @@ import {
   MAX_REALLOCATIONS,
   type Pod,
   type PodHost,
+  type PodSpec,
   PodStartFailure,
   type PodStatus,
   PodUnavailable,
@@ -614,6 +615,16 @@ interface GatewayStatus {
   failureCode?: string;
 }
 
+/**
+ * A pod `#launch` created, at its listed price, and how to create another of the same spec, its
+ * own start limit counted from its creation, to replace it.
+ */
+interface Launched {
+  pod: Pod;
+  listed: number;
+  again: () => Promise<{ pod: Pod; listed: number }>;
+}
+
 /** A pod's gateway, as the key jobs reach it: its URL and the nonce of its admin token. */
 type GatewayTarget = Pick<PodHandle, "url" | "nonce">;
 
@@ -1068,9 +1079,8 @@ export class PodInference implements InferenceProvider {
     for (const pod of listed) {
       if (terminated.has(pod.id) || pod.status === "terminated") continue;
       const record = held.get(pod.env.CODEMAN_NONCE ?? "");
-      if (record && (record.pod === pod.id || (record.status === "creating" && !record.pod))) {
-        continue;
-      }
+      // A pod being created, or replaced by its creator, may not be named yet.
+      if (record && (record.pod === pod.id || record.status === "creating")) continue;
       this.#events.push(
         await terminatePod(this.#host, pod.id, undefined, {
           reason: "it carries Codeman's environment, and the pod registry does not hold it",
@@ -1236,7 +1246,7 @@ export class PodInference implements InferenceProvider {
     services: Services,
     log: Log,
   ): Promise<PodHandle | undefined> {
-    let launched: { pod: Pod; listed: number };
+    let launched: Launched;
     try {
       launched = await this.#launch(record, resolution, services, log);
     } catch (error) {
@@ -1256,24 +1266,88 @@ export class PodInference implements InferenceProvider {
       createdAt: pod.createdAt,
       pricePerSecond: pod.pricePerSecond ?? listed,
     });
-    const life = {
+    const lifeOfPod = (one: Pod, price: number) => ({
       record: record.nonce,
       provider: this.#options.gpu.name,
-      from: pod.createdAt.getTime(),
-      pricePerSecond: pod.pricePerSecond ?? listed,
-    };
+      from: one.createdAt.getTime(),
+      pricePerSecond: one.pricePerSecond ?? price,
+    });
     if (!registered) {
       this.#events.push(
         await terminatePod(this.#host, pod.id, undefined, {
           reason: "another task created the pod for these settings first",
           log,
-          life: { ...life, to: this.#now().getTime() },
+          life: { ...lifeOfPod(pod, listed), to: this.#now().getTime() },
         }),
       );
       return undefined;
     }
+    // The pod of the start now: a slow one's replacement, on a provider that cannot move it.
+    let current = { pod, listed };
+    /** Each pod's listed price, by ID. */
+    const prices = new Map([[pod.id, listed]]);
+    const replace = {
+      create: async (old: Pod): Promise<Pod> => {
+        const price = old.pricePerSecond ?? prices.get(old.id) ?? listed;
+        // No sweep ends the new pod before the registry names it, nor the old one meanwhile.
+        if (!(await this.#registry.replacing(record.nonce, old.id))) {
+          throw new Error("the pod registry no longer holds it as serving");
+        }
+        let next: { pod: Pod; listed: number };
+        try {
+          next = await launched.again();
+        } catch (error) {
+          await this.#registry.register(record.nonce, {
+            pod: old.id,
+            createdAt: old.createdAt,
+            pricePerSecond: price,
+          });
+          throw error;
+        }
+        prices.set(next.pod.id, next.listed);
+        const named = await this.#registry.register(record.nonce, {
+          pod: next.pod.id,
+          createdAt: next.pod.createdAt,
+          pricePerSecond: next.pod.pricePerSecond ?? next.listed,
+        });
+        if (!named) {
+          this.#events.push(
+            await terminatePod(this.#host, next.pod.id, undefined, {
+              reason: "the pod registry no longer holds the pod it was to replace",
+              log,
+              life: { ...lifeOfPod(next.pod, next.listed), to: this.#now().getTime() },
+            }),
+          );
+          throw new Error("the pod registry ended it meanwhile");
+        }
+        current = next;
+        return next.pod;
+      },
+      retire: async (old: Pod, next: Pod, why: string): Promise<void> => {
+        const life = {
+          ...lifeOfPod(old, prices.get(old.id) ?? listed),
+          to: this.#now().getTime(),
+        };
+        const cost = usd(podCost(new Date(life.from), new Date(life.to), life.pricePerSecond));
+        try {
+          this.#events.push(
+            await terminatePod(this.#host, old.id, undefined, {
+              reason: `${why}; pod ${next.id} replaces it; it cost about ${cost}`,
+              log,
+              // Its own document in the ledger: the registry's names the new pod now.
+              life: { ...life, record: `${record.nonce}-${old.id}` },
+              warning: true,
+            }),
+          );
+        } catch (error) {
+          log.warning(
+            `Could not terminate pod ${old.id}, which pod ${next.id} replaces (${error instanceof Error ? error.message : error}); it ends itself at its start's limit, and the next sweep terminates it.`,
+          );
+        }
+      },
+    };
     try {
-      return await this.#attach(registered, run, token, holder, 1, true, log);
+      return await this.#attach(registered, run, token, holder, 1, true, log, replace);
     } catch (error) {
       // The tasks that joined the pod and find it gone read why there (choice 12).
       await this.#registry.end(
@@ -1284,10 +1358,12 @@ export class PodInference implements InferenceProvider {
             ? `${UNAVAILABLE}${error.message}`
             : `it did not serve ${this.#settings.model}`,
       );
+      const last = current.pod;
+      const life = lifeOfPod(last, current.listed);
       // Before its end, while the provider still lists its instance.
-      const from = (await billedSince(this.#host, pod.id, life.from, this.#now())) ?? life.from;
+      const from = (await billedSince(this.#host, last.id, life.from, this.#now())) ?? life.from;
       this.#events.push(
-        await terminatePod(this.#host, pod.id, undefined, {
+        await terminatePod(this.#host, last.id, undefined, {
           reason: `it did not serve ${this.#settings.model}; it cost about ${usd(podCost(new Date(from), this.#now(), life.pricePerSecond))}`,
           log,
           life: { ...life, from, to: this.#now().getTime() },
@@ -1311,19 +1387,25 @@ export class PodInference implements InferenceProvider {
     seat: number,
     own: boolean,
     log: Log,
+    replace?: NonNullable<NonNullable<Parameters<typeof waitUntilReady>[3]["nodes"]>["replace"]>,
   ): Promise<PodHandle> {
     const { model, image } = this.#settings;
-    const podId = record.pod;
-    if (!podId) throw new Error("The pod registry holds no pod ID for these settings.");
+    const first = record.pod;
+    if (!first) throw new Error("The pod registry holds no pod ID for these settings.");
     // Read once the pod runs: some providers give its URL only after creating it.
-    const target: GatewayTarget = { url: "", nonce: record.nonce };
-    const created = record.createdAt?.getTime() ?? this.#now().getTime();
+    const target: GatewayTarget & { pod: string } = { url: "", nonce: record.nonce, pod: first };
+    const firstCreated = record.createdAt?.getTime() ?? this.#now().getTime();
     let checks = 0;
     let startedBefore = false;
+    const sizes = this.#options.imageSizes;
     const running = await waitUntilReady(
       this.#host,
-      podId,
-      async () => {
+      first,
+      async (pod) => {
+        const podId = pod.id;
+        // A pod that replaced a slow one has its own address.
+        if (target.pod !== podId) target.url = "";
+        target.pod = podId;
         target.url ||= await this.#host.url(podId, GATEWAY_PORT);
         const response = await (this.#options.fetch ?? fetch)(`${target.url}/health`);
         const health = (response.ok ? await response.json() : {}) as {
@@ -1345,26 +1427,40 @@ export class PodInference implements InferenceProvider {
         return ready;
       },
       {
-        timeoutMs: Math.max(0, created + START_MINUTES * 60_000 - this.#now().getTime()),
-        allocationMs: Math.max(0, created + ALLOCATION_MINUTES * 60_000 - this.#now().getTime()),
+        timeoutMs: Math.max(0, firstCreated + START_MINUTES * 60_000 - this.#now().getTime()),
+        allocationMs: Math.max(
+          0,
+          firstCreated + ALLOCATION_MINUTES * 60_000 - this.#now().getTime(),
+        ),
         wait: this.#options.wait,
         // Each change of the pod's phase and its image's progress, where the provider says them,
-        // and each move to another node.
+        // and each move to another node or new pod.
         log: (message) => log.info(message),
         now: () => this.#now(),
-        // Only the pod's creator moves it off a slow node; the deadlines count again from a move.
-        nodes: this.#host.reallocate
-          ? {
-              moves: own,
-              imageBytes: this.#options.imageSizes
-                ? this.#options.imageSizes[image]
-                : imageBytes(image),
-              timeoutMs: START_MINUTES * 60_000,
-              allocationMs: ALLOCATION_MINUTES * 60_000,
-            }
-          : undefined,
+        // Only the pod's creator moves it off a slow node, or replaces it with a new pod where the
+        // provider cannot move it; the deadlines count again from a move or a new pod, which
+        // another task's wait follows through the registry.
+        nodes: {
+          moves: own,
+          imageBytes: sizes ? sizes[image] : imageBytes(image),
+          timeoutMs: START_MINUTES * 60_000,
+          allocationMs: ALLOCATION_MINUTES * 60_000,
+          ...(own && replace && this.#host.replacesSlowPods ? { replace } : {}),
+          ...(own || !this.#host.replacesSlowPods
+            ? {}
+            : {
+                follow: async (gone: string) => {
+                  const now = await this.#registry.pod(record.nonce).catch(() => undefined);
+                  return now?.live && now.status === "serving" && now.pod && now.pod !== gone
+                    ? await this.#host.get(now.pod)
+                    : undefined;
+                },
+              }),
+        },
       },
     );
+    const podId = running.id;
+    const created = podId === first ? firstCreated : running.createdAt.getTime();
     if (running.cudaVersion && (own || onVllm(this.#settings))) {
       log.info(`Pod ${podId} runs on a host with CUDA ${running.cudaVersion}.`);
     }
@@ -1477,7 +1573,7 @@ export class PodInference implements InferenceProvider {
     resolution: Resolution,
     services: Services,
     log: Log,
-  ): Promise<{ pod: Pod; listed: number }> {
+  ): Promise<Launched> {
     const { swaps, peakBytes } = services;
     const { model, gpuType, image, engine, priority, generatorsOnly } = this.#settings;
     if (!image) throw new Error("No pod image is pinned; see docs/installation/runpod.md#pods.");
@@ -1523,8 +1619,7 @@ export class PodInference implements InferenceProvider {
     if (vllm || fits) await this.#estimate(vllm?.weightsBytes, gpuMemory, log);
     const cached = vllm ? vllm.cached : fits ? await this.#cachedFit(log) : undefined;
     const owner = this.#options.repository.owner.toLowerCase();
-    const now = this.#now();
-    const pod = await this.#host.create({
+    const spec = (now: Date): PodSpec => ({
       name: `codeman-${owner}-${record.settings}`.slice(0, 100),
       image,
       command: bootstrap.command,
@@ -1576,16 +1671,23 @@ export class PodInference implements InferenceProvider {
       ...(this.#settings.hosts ? { hosts } : {}),
       ...(priority ? { priority } : {}),
     });
-    this.#events.push({ pod: pod.id, event: "created" });
-    // The price on the kind of host the provider placed it on; the first offered when it says none.
-    const host = pod.host && prices.has(pod.host) ? pod.host : [...prices.keys()][0];
-    const listed = (host && prices.get(host)) || (await this.#host.price(gpuType, host, priority));
-    const on = hosts.length > 1 || hosts[0] !== "secure" ? ` on ${host ?? hosts[0]} hosts` : "";
-    const waited = generatorsOnly ? `its generators (${generatorsOf(this.#settings)})` : model;
-    log.info(
-      `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed * 3600)} per hour; waiting for ${waited}.`,
-    );
-    return { pod, listed };
+    // Each pod of the start, a slow one's replacement too, gets its own limit from its creation.
+    const create = async (): Promise<{ pod: Pod; listed: number }> => {
+      const pod = await this.#host.create(spec(this.#now()));
+      this.#events.push({ pod: pod.id, event: "created" });
+      // The price on the kind of host the provider placed it on; the first offered when it says
+      // none.
+      const host = pod.host && prices.has(pod.host) ? pod.host : [...prices.keys()][0];
+      const listed =
+        (host && prices.get(host)) || (await this.#host.price(gpuType, host, priority));
+      const on = hosts.length > 1 || hosts[0] !== "secure" ? ` on ${host ?? hosts[0]} hosts` : "";
+      const waited = generatorsOnly ? `its generators (${generatorsOf(this.#settings)})` : model;
+      log.info(
+        `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed * 3600)} per hour; waiting for ${waited}.`,
+      );
+      return { pod, listed };
+    };
+    return { ...(await create()), again: create };
   }
 
   /** The kinds of host the pod may run on, by preference. */

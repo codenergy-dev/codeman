@@ -142,8 +142,9 @@ stateDiagram-v2
 | Claims while another task creates the pod | Every 10 seconds, 40 claims at most: about 7 minutes |
 | Run lease | An hour past the `agent` job's timeout: 2 hours 10 minutes with the default [agent time](../settings/reference.md#agent-time) |
 | Keep lease, and pool keep lease | 15 minutes |
-| The model served | Within 25 minutes of the pod's creation; on Salad, of its last [move to another node](#a-slow-node) |
+| The model served | Within 25 minutes of the pod's creation; on Salad, of its last [move to another node](#a-slow-node); on Runpod, of the creation of the pod that [replaced a slow one](#a-slow-runpod-host) |
 | A Salad node's download of the image | 2 minutes per GB of its compressed size; its pace judged after 5 minutes ([a slow node](#a-slow-node)) |
+| A Runpod pod's `STARTING` | 2 minutes per GB of the image's compressed size ([a slow Runpod host](#a-slow-runpod-host)) |
 | A failed start reported | 2 minutes, then the pod terminates itself |
 | A pod with no run served | 15 minutes, then it terminates itself |
 | A run without a request | 30 minutes, then the gateway stops it |
@@ -220,7 +221,7 @@ sequenceDiagram
 | This task's keep lease on a pod of other settings, as after a model change | The lease is dropped |
 | A pod without Codeman's environment, another pool's that another organization created, or a pod of another account | Never touched |
 
-Each termination is logged with its reason, and recorded as a `pod-terminated` event, with the pod's life. The sweep lists pods before it reads the documents, and a creator writes its document first, so a pod being created is always held.
+Each termination is logged with its reason, and recorded as a `pod-terminated` event, with the pod's life. The sweep lists pods before it reads the documents, and a creator writes its document first, so a pod being created is always held. A document being created holds every pod of its nonce, as while its creator [replaces a slow Runpod pod](#a-slow-runpod-host) with a new one that the document does not name yet.
 
 A Salad pod that [ended itself](#self-termination) has its life end at its instance's stop, not at the sweep, when Salad still tells it ([untracked time](../budget/spend.md#untracked-time)).
 
@@ -301,7 +302,7 @@ An Ollama pod whose model gets no byte of a GPU it fits fails its start the same
 
 A group's pod also asks for [the host's memory](#the-hosts-memory) its generators need.
 
-The run's cost starts with the pod, since Runpod bills the image and model pulls. Salad bills only once the container runs, so on Salad the run's cost and its gateway's limit start then, once `open-key` reads that time ([spend](../budget/spend.md#the-months)). `open-key` waits up to 25 minutes for the gateway to report the model served, and ends and terminates a pod that does not. On Salad, the 25 minutes, and the 10 minutes for a machine, count again from each [move to another node](#a-slow-node).
+The run's cost starts with the pod, since Runpod bills the image and model pulls. Salad bills only once the container runs, so on Salad the run's cost and its gateway's limit start then, once `open-key` reads that time ([spend](../budget/spend.md#the-months)). `open-key` waits up to 25 minutes for the gateway to report the model served, and ends and terminates a pod that does not. On Salad, the 25 minutes, and the 10 minutes for a machine, count again from each [move to another node](#a-slow-node). On Runpod, they count again from the creation of each pod that [replaced a slow one](#a-slow-runpod-host).
 
 A gateway that reports its start failed, such as for a model that does not fit the GPU, fails the run at once, with its reason. The tasks that waited for the pod fail with it rather than create another.
 
@@ -310,7 +311,7 @@ A gateway that reports its start failed, such as for a model that does not fit t
 
 ##### A Salad pod's phases
 
-While it waits, `open-key` reads where a Salad pod's instance is on its way to running, from its state in [list instances](../web/salad/list-container-group-instances.md): `allocating`, `downloading`, `creating`, `running` or `stopping`. Runpod says nothing of the kind, and its pods log nothing more.
+While it waits, `open-key` reads where a Salad pod's instance is on its way to running, from its state in [list instances](../web/salad/list-container-group-instances.md): `allocating`, `downloading`, `creating`, `running` or `stopping`. Runpod's states are logged the same way, in its own words ([a Runpod pod's states](#a-runpod-pods-states)).
 
 | The run's log shows | When |
 | --- | --- |
@@ -327,6 +328,20 @@ A start that ends names the phase it ended in, with the image's progress while i
 - "Pod … got no machine within 10 minutes.", unchanged: the run falls back ([no room](#no-room)).
 
 After a move to another node, both deadlines name it: "… within 25 minutes of its last move to another node: …".
+
+##### A Runpod pod's states
+
+A Runpod pod's `status` ([get a pod](../web/runpod/get-a-pod.md)) maps onto the same phases, which `RUNPOD_PHASE_WORDS` in [`gpu.ts`](../../src/inference/gpu.ts) names in Runpod's words:
+
+| Runpod's state | Phase | The run's log shows |
+| --- | --- | --- |
+| `PROVISIONING` | `allocating`, from the pod's creation | "Pod … is provisioning, 0 s after its creation." |
+| `STARTING`, without `startedAt` | `downloading`: it pulls the image, then starts the container | "Pod … is starting (pulling its image and starting its container), 40 s after its creation." |
+| `RUNNING`, or `STARTING` with `startedAt` | `running`, from `startedAt`, the container's start | "Pod … is running its container, 9 min after its creation." |
+
+- A Runpod pod has its host once created: `PROVISIONING` is no wait for a machine, and the 10 minutes for one do not apply.
+- Runpod gives no progress of the image's pull, and no state of its own for the container's creation.
+- A start that ends names the state the same way: "… was not ready within 25 minutes: it was still starting (pulling its image and starting its container)."
 
 ##### A slow node
 
@@ -356,6 +371,27 @@ A node's download counts from when Codeman first sees it downloading, at the ins
 - **The gateway's limits:** a Salad pod's `CODEMAN_START_BY` is 100 minutes after its creation, 4 times 25, the latest `open-key`'s deadline can reach. Its gateway must also serve within 25 minutes of its container's start (`CODEMAN_START_WITHIN_MINUTES`), when Salad begins billing, so a pod that `open-key` lost bills no longer than before ([self-termination](#self-termination)).
 - **Billing:** a machine the instance only downloaded on is no move for the [cost](../budget/spend.md#the-months): Salad billed nothing there.
 
+##### A slow Runpod host
+
+A Runpod pod cannot move to another host, and its Community Cloud hosts are third parties' machines too (decision 29 of [the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)). A pod still `STARTING` past the [budget](#a-slow-node) of its image, 2 minutes per GB, is replaced:
+
+1. **The new pod:** the creator marks the pod's document as being created again, creates a new pod of the same spec, on the same profile and GPU type, and the document names it. The old one is then terminated.
+2. **The budget:** it counts from the first read that shows the pod `STARTING`. Without progress from Runpod, there is no pace to judge.
+3. **The deadlines:** the 25 minutes to serve count from each new pod's creation, and so does the new pod's own `CODEMAN_START_BY`.
+4. **The last pod:** a start tries 4 pods at most. When the fourth is too slow too, it is terminated, the start ends as [no room](#no-room), and the run falls back to the next profile.
+5. **A creation that fails**, as for no room, is logged; the pod keeps starting, and the replacement is tried again a minute later.
+
+| The run's log shows | When |
+| --- | --- |
+| "Pod … is replaced by a new pod (2 of 4): it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB." | Before the new pod's creation, which "Created pod …" follows |
+| "Terminated pod …: it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB; pod … replaces it; it cost about US$ 0.21." | The old pod's end, a warning |
+| "Pod … could not be replaced, and keeps starting: …" | The new pod could not be created |
+| "Pod … found no host that starts its image fast enough: 4 pods, the last still starting after 18 min 30 s." | The start's end, as no room |
+| "Pod … was replaced by pod …; waiting for it." | In the log of a task that joined the pod while it started |
+
+- **Other tasks:** only the creator replaces the pod. A task that joined it follows the pod the document names once its own is gone, 3 times at most, its deadlines counted from the new pod's creation.
+- **Billing:** Runpod bills each pod from its creation, the pull included. The run's cost counts from the pod that served; each pod given up is recorded in the ledger with its life, on a document of its own, as [untracked time](../budget/spend.md#untracked-time) that the organization's month counts.
+
 #### No room
 
 When the provider has no room for the pod now, `open-key` refuses the run as `profile-unavailable`, at no cost, rather than fail the task. Its next run serves it with the next profile that holds ([fallback](../settings/profiles.md#fallback)).
@@ -364,6 +400,7 @@ When the provider has no room for the pod now, `open-key` refuses the run as `pr
 | --- | --- |
 | `runpod-pod` | No cloud of `hosts` that offers the GPU has room in the catalog, or a creation answers `400`, Runpod's only sign of no capacity, which a request that breaks a rule also gives ([create a pod](../web/runpod/create-a-pod.md#errors)) |
 | `runpod-pod`, vLLM or a group's pod | No host with the GPU and CUDA 13.0 or newer has room |
+| `runpod-pod`, a start | None of 4 pods starts the image fast enough ([a slow Runpod host](#a-slow-runpod-host)) |
 | `salad-pod` | No node downloads, creates or runs the group's instance within 10 minutes of its creation, or of its last move to another node ([list instances](../web/salad/list-container-group-instances.md)); or none of 4 nodes downloads the image fast enough ([a slow node](#a-slow-node)). Salad bills nothing meanwhile |
 
 - The creator's `open-key` ends the pod's document with `reason` starting `unavailable: `, then terminates the pod, if it was created.
@@ -592,7 +629,7 @@ A pod terminates itself, each provider its own way:
 
 | When | Why |
 | --- | --- |
-| Its model is not served within 25 minutes of its creation, 100 on Salad, whose pod may move to another node 3 times ([a slow node](#a-slow-node)); and at once when its container restarts after that | The start took too long |
+| Its model is not served within 25 minutes of its creation, 100 on Salad, whose pod may move to another node 3 times ([a slow node](#a-slow-node)); and at once when its container restarts after that. A Runpod pod that replaced a slow one counts from its own creation | The start took too long |
 | On Salad, also: its model is not served within 25 minutes of its container's start | The start took too long. Salad bills from the container's start, so a pod `open-key` lost bills 25 minutes at most |
 | 2 minutes after its start failed | The key jobs that wait for it have read why |
 | 15 minutes without a run being served | No run came to use it |

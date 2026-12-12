@@ -10,6 +10,7 @@ import type {
   GpuProvider,
   Pod,
   PodHost,
+  PodPhaseWords,
   PodSpec,
   PodStatus,
   ServerlessHost,
@@ -54,10 +55,14 @@ export class FakeGpu implements GpuProvider {
   /** Whether new pods get no machine, as on Salad: they stay starting, not allocated. */
   unallocated = false;
   /**
-   * Where a starting pod is on its way to running at its `get`-th read, as Salad says
-   * (`Pod.phase`); nothing by default, as Runpod.
+   * Where a starting pod is on its way to running at its `get`-th read, as Salad and Runpod say
+   * (`Pod.phase`); nothing by default.
    */
-  phases: ((get: number) => Pick<Pod, "phase" | "phaseSince" | "pullingProgress">) | undefined;
+  phases:
+    | ((get: number, id: string) => Pick<Pod, "phase" | "phaseSince" | "pullingProgress">)
+    | undefined;
+  /** How many `get`s each pod takes to run, by ID, in place of `startAfter`. */
+  readonly startAfterById = new Map<string, number>();
   /**
    * When each pod started running, by ID: set as a pod turns `running`, and what `billedSince`
    * reports on a cloud that bills only while a pod runs, as Salad. A test may change it, as a
@@ -91,12 +96,17 @@ export class FakeGpu implements GpuProvider {
       billsWhileRunning?: boolean;
       /** A cloud that moves a pod to another node, as Salad: `pods.reallocate` is set. */
       reallocates?: boolean;
+      /** A cloud whose slow pod is replaced with a new one, as Runpod, in its words. */
+      replacesSlowPods?: boolean;
+      phaseWords?: PodPhaseWords;
     } = {},
   ) {
     this.prices = options.prices ?? { "GPU-A": 0.0002 };
     this.now = options.now ?? (() => new Date("2026-10-03T12:00:00Z"));
     this.pods = {
       unservedImages: options.unservedImages,
+      ...(options.replacesSlowPods ? { replacesSlowPods: true } : {}),
+      ...(options.phaseWords ? { phaseWords: options.phaseWords } : {}),
       price: async (gpuType, host = "secure", priority) => {
         const price =
           (priority === undefined ? undefined : this.priorityPrices[priority]?.[gpuType]) ??
@@ -144,11 +154,11 @@ export class FakeGpu implements GpuProvider {
         if (!pod) return undefined;
         const gets = (this.#gets.get(id) ?? 0) + 1;
         this.#gets.set(id, gets);
-        const phase = pod.status === "starting" ? this.phases?.(gets) : undefined;
+        const phase = pod.status === "starting" ? this.phases?.(gets, id) : undefined;
         if (pod.status === "starting" && this.unallocated) {
           return { ...pod, allocated: false, ...phase };
         }
-        if (pod.status === "starting" && gets > this.startAfter) {
+        if (pod.status === "starting" && gets > (this.startAfterById.get(id) ?? this.startAfter)) {
           pod.status = "running";
           pod.cudaVersion = this.cudaVersion;
           this.runningSince.set(id, this.now());

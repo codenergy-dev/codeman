@@ -2568,6 +2568,23 @@ import { delimiter, join } from "node:path";
 
 // src/inference/gpu.ts
 var DEFAULT_HOSTS = ["secure"];
+var RUNPOD_PHASE_WORDS = {
+  order: ["allocating", "downloading", "running"],
+  doing: {
+    allocating: "provisioning",
+    downloading: "starting (pulling its image and starting its container)",
+    creating: "creating its container",
+    running: "running its container",
+    stopping: "stopping its container"
+  },
+  names: {
+    allocating: "provisioning",
+    downloading: "starting",
+    creating: "creating",
+    running: "running",
+    stopping: "stopping"
+  }
+};
 function compareCuda(a, b) {
   const [aMajor = 0, aMinor = 0] = a.split(".").map(Number);
   const [bMajor = 0, bMinor = 0] = b.split(".").map(Number);
@@ -2586,6 +2603,11 @@ var STATUS = {
   EXITED: "stopped",
   ERROR: "failed",
   TERMINATED: "terminated"
+};
+var PHASES = {
+  PROVISIONING: "allocating",
+  STARTING: "downloading",
+  RUNNING: "running"
 };
 var CLOUDS = {
   secure: "SECURE",
@@ -2610,6 +2632,8 @@ var Runpod = class {
     this.#fetch = fetchFn;
     this.#now = now;
     this.pods = {
+      phaseWords: RUNPOD_PHASE_WORDS,
+      replacesSlowPods: true,
       price: (gpuType, host) => this.#podPrice(gpuType, host),
       memory: async (gpuType) => {
         const memory = (await this.#gpu(gpuType))?.memory;
@@ -2649,6 +2673,73 @@ var Runpod = class {
       hours.set(hour, (hours.get(hour) ?? 0) + amount(record.totalAmount));
     }
     return hours;
+  }
+  /**
+   * The last lines of a pod's log, `GET /v2/pods/{id}/logs` (docs/web/runpod/stream-pod-logs.md):
+   * `source` `system`, the host's lifecycle stream, or `container`, its output; at most `tail` past
+   * lines. The stream stays open after them, so it is read until it is idle for `idleMs` or
+   * `timeoutMs` passes, then closed. Throws when Runpod answers an error, or nothing within
+   * `timeoutMs`; its message leaves out the pod's ID.
+   */
+  async podLog(id, options) {
+    const { source, tail, timeoutMs, idleMs } = options;
+    const controller = new AbortController();
+    const stopped = new Promise(
+      (resolve) => controller.signal.addEventListener("abort", () => resolve("stopped"), { once: true })
+    );
+    const total = setTimeout(() => controller.abort(), timeoutMs);
+    let idle;
+    const lines = [];
+    let reader;
+    try {
+      const answer2 = await Promise.race([
+        this.#fetch(
+          `${API}/pods/${encodeURIComponent(id)}/logs?source=${source}&tail=${Math.max(0, Math.min(5e3, Math.floor(tail)))}`,
+          {
+            headers: { Authorization: `Bearer ${this.#apiKey}`, Accept: "text/event-stream" },
+            signal: controller.signal
+          }
+        ),
+        stopped
+      ]);
+      if (answer2 === "stopped") {
+        throw new Error(
+          `Runpod GET /pods/.../logs did not answer within ${Math.round(timeoutMs / 1e3)} s.`
+        );
+      }
+      if (!answer2.ok) {
+        const problem = describeProblem(await answer2.text().catch(() => ""));
+        throw new RunpodError(
+          `Runpod GET /pods/.../logs failed with ${answer2.status}${problem ? `: ${problem}` : "."}`,
+          answer2.status
+        );
+      }
+      if (!answer2.body) return lines;
+      reader = answer2.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const arm = () => {
+        clearTimeout(idle);
+        idle = setTimeout(() => controller.abort(), idleMs);
+      };
+      arm();
+      while (lines.length < MAX_LOG_LINES) {
+        const chunk = await Promise.race([reader.read(), stopped]).catch(() => "stopped");
+        if (chunk === "stopped" || chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = events.pop() ?? "";
+        for (const event of events) lines.push(...logEvent(event));
+        arm();
+      }
+      lines.push(...logEvent(buffer));
+      return lines.slice(0, MAX_LOG_LINES);
+    } finally {
+      clearTimeout(total);
+      clearTimeout(idle);
+      controller.abort();
+      reader?.cancel().catch(() => void 0);
+    }
   }
   /** A GPU type from Runpod's catalog, read once per type; undefined when Runpod has none. */
   #gpu(gpuType) {
@@ -2882,6 +2973,19 @@ var Runpod = class {
     return response.status === 204 ? void 0 : response.json();
   }
 };
+var MAX_LOG_LINES = 5e3;
+function logEvent(event) {
+  const data = event.split(/\r?\n/).filter((field) => field.startsWith("data:")).map((field) => field.slice(5).replace(/^ /, "")).join("\n");
+  if (data === "") return [];
+  try {
+    const parsed = JSON.parse(data);
+    if (typeof parsed === "object" && parsed !== null && typeof parsed.line === "string") {
+      return [{ line: parsed.line, ...typeof parsed.ts === "string" ? { ts: parsed.ts } : {} }];
+    }
+  } catch {
+  }
+  return [{ line: data }];
+}
 var RunpodError = class extends Error {
   status;
   constructor(message3, status) {
@@ -2893,6 +2997,10 @@ function hasRoom(gpu) {
   return !!gpu.availability && gpu.availability !== "NONE";
 }
 function toPod(pod) {
+  const createdAt = new Date(pod.createdAt);
+  const started = typeof pod.startedAt === "string" ? Date.parse(pod.startedAt) : Number.NaN;
+  const phase = PHASES[pod.status] === "downloading" && Number.isFinite(started) ? "running" : PHASES[pod.status];
+  const phaseSince = phase === "allocating" ? createdAt : phase === "running" && Number.isFinite(started) ? new Date(started) : void 0;
   return {
     id: pod.id,
     name: pod.name,
@@ -2900,8 +3008,10 @@ function toPod(pod) {
     image: pod.image ?? "",
     env: pod.env ?? {},
     gpuType: pod.gpu?.id,
-    createdAt: new Date(pod.createdAt),
+    createdAt,
     pricePerSecond: typeof pod.cost === "number" && pod.cost > 0 ? pod.cost / 3600 : void 0,
+    ...phase ? { phase } : {},
+    ...phaseSince ? { phaseSince } : {},
     ...typeof pod.cudaVersion === "string" && pod.cudaVersion !== "" ? { cudaVersion: pod.cudaVersion } : {},
     ...pod.cloud === "SECURE" ? { host: "secure" } : {},
     ...pod.cloud === "COMMUNITY" ? { host: "community" } : {}

@@ -11,6 +11,7 @@ import {
   PodPhases,
   PodUnavailable,
   podCost,
+  RUNPOD_PHASE_WORDS,
   SlowNodes,
   waitUntilReady,
 } from "./gpu.ts";
@@ -633,4 +634,274 @@ test("a pod's history lists each move, and its phases add up over its nodes", ()
     downloading: 601_000,
     creating: 80_000,
   });
+});
+
+test("a Runpod pod's states are logged and measured in Runpod's words, without a creating phase", () => {
+  const phases = new PodPhases("p1", RUNPOD_PHASE_WORDS);
+  const lines: string[] = [];
+  const read = (seconds: number, more: Partial<Pod>) =>
+    lines.push(...phases.see({ ...starting, ...more }, after(seconds)));
+  read(2, { phase: "allocating", phaseSince: CREATED });
+  read(40, { phase: "downloading" });
+  read(50, { phase: "downloading" });
+  assert.equal(phases.ending("still"), `: it was still ${RUNPOD_PHASE_WORDS.doing.downloading}`);
+  assert.equal(phases.neverRan(), `: it was last seen ${RUNPOD_PHASE_WORDS.doing.downloading}`);
+  // `startedAt`: the container started at 9 min, read at 9 min 5 s.
+  read(545, { status: "running", phase: "running", phaseSince: after(540) });
+  assert.deepEqual(lines, [
+    "Pod p1 is provisioning, 0 s after its creation.",
+    "Pod p1 is starting (pulling its image and starting its container), 40 s after its creation.",
+    "Pod p1 is running its container, 9 min after its creation.",
+  ]);
+  assert.deepEqual(phases.lengths(), { allocating: 40_000, downloading: 500_000 });
+  assert.deepEqual(phases.history(), [
+    "      2 s  provisioning",
+    "     40 s  starting",
+    "9 min 5 s  running",
+  ]);
+  assert.ok(phases.ran);
+  // A pod still provisioning got its host: Runpod places a pod at its creation.
+  const provisioning = new PodPhases("p2", RUNPOD_PHASE_WORDS);
+  provisioning.see({ ...starting, phase: "allocating", phaseSince: CREATED }, after(5));
+  assert.equal(provisioning.neverRan(), ": it was last seen provisioning");
+  const salad = new PodPhases("p3");
+  salad.see({ ...starting, phase: "allocating", phaseSince: CREATED }, after(5));
+  assert.equal(salad.neverRan(), ": it got no machine");
+});
+
+test("a Runpod host still starting past the image's budget is too slow, with no pace to judge", () => {
+  const hosts = new SlowNodes("p1", VLLM_BYTES, "host");
+  const read = (seconds: number) =>
+    hosts.see({ ...starting, phase: "downloading" }, after(seconds));
+  assert.equal(read(40), undefined);
+  assert.equal(read(40 + 17 * 60), undefined);
+  const slow = read(40 + 18 * 60 + 30);
+  assert.equal(slow?.why, "budget");
+  assert.equal(
+    hosts.moveLine(slow as NonNullable<typeof slow>),
+    "Pod p1 is replaced by a new pod (2 of 4): it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+  );
+  hosts.moved(after(40 + 18 * 60 + 30), "p2");
+  assert.equal(hosts.reallocations, 1);
+  // The new pod's start is timed from its own first read.
+  assert.equal(hosts.see({ ...starting, id: "p2", phase: "allocating" }, after(1200)), undefined);
+  assert.equal(hosts.see({ ...starting, id: "p2", phase: "downloading" }, after(1210)), undefined);
+  const again = hosts.see({ ...starting, id: "p2", phase: "downloading" }, after(1210 + 1110));
+  assert.equal(
+    hosts.exhausted(again as NonNullable<typeof again>),
+    "Pod p2 found no host that starts its image fast enough: 2 pods, the last still starting after 18 min 30 s.",
+  );
+});
+
+/**
+ * A provider whose pods each go through `reads`, by their number from 1, the last one again, from
+ * their creation on the clock: as Runpod's pods, which a slow one's creator replaces. Each pod
+ * created, retired, and refused is recorded; `refuse` makes the next creations fail.
+ */
+function replacingHost(clock: ReturnType<typeof testClock>, reads: readonly NodeReads[]) {
+  const created = new Map<string, number>([["p1", CREATED.getTime()]]);
+  const gone = new Set<string>();
+  const host = {
+    retired: [] as string[],
+    why: [] as string[],
+    refuse: 0,
+    get: async (id: string): Promise<Pod | undefined> => {
+      const at = created.get(id);
+      if (at === undefined || gone.has(id)) return undefined;
+      const number = Number(id.slice(1));
+      const pod = reads[Math.min(number, reads.length) - 1] as NodeReads;
+      return { ...starting, id, createdAt: new Date(at), ...pod(clock.at() - at, at) };
+    },
+    replace: {
+      create: async (old: Pod): Promise<Pod> => {
+        if (host.refuse > 0) {
+          host.refuse--;
+          throw new Error("Runpod created no pod with GPU-A: Secure Cloud has no room.");
+        }
+        const id = `p${created.size + 1}`;
+        created.set(id, clock.at());
+        assert.ok(!gone.has(old.id));
+        return (await host.get(id)) as Pod;
+      },
+      retire: async (old: Pod, next: Pod, why: string) => {
+        assert.ok(created.has(next.id));
+        gone.add(old.id);
+        host.retired.push(old.id);
+        host.why.push(why);
+      },
+    },
+  };
+  return host;
+}
+
+/** A Runpod pod that provisions for 5 s, then starts, and runs its container at `runs` s. */
+const runpodPod =
+  (runs?: number): NodeReads =>
+  (ms, start) => {
+    if (ms < 5_000) return { phase: "allocating", phaseSince: new Date(start) };
+    if (runs !== undefined && ms >= runs * 1000) {
+      return { status: "running", phase: "running", phaseSince: new Date(start + runs * 1000) };
+    }
+    return { phase: "downloading" };
+  };
+
+/** What `waitUntilReady` takes for a Runpod pod's creator, as `open-key` gives it. */
+const runpodCreator = (
+  clock: ReturnType<typeof testClock>,
+  lines: string[],
+  host: ReturnType<typeof replacingHost>,
+) => ({
+  timeoutMs: 25 * MINUTE,
+  allocationMs: 10 * MINUTE,
+  wait: clock.wait,
+  now: clock.now,
+  log: (line: string) => lines.push(line),
+  nodes: {
+    moves: true,
+    imageBytes: VLLM_BYTES,
+    timeoutMs: 25 * MINUTE,
+    allocationMs: 10 * MINUTE,
+    replace: host.replace,
+  },
+});
+
+test("a Runpod pod still starting past its budget is replaced, and the new pod serves, its deadlines from then", async () => {
+  const clock = testClock();
+  const lines: string[] = [];
+  // The second pod runs its container 10 minutes after its creation: past the first's 25 minutes.
+  const host = replacingHost(clock, [runpodPod(), runpodPod(10 * 60)]);
+  const words = { phaseWords: RUNPOD_PHASE_WORDS };
+  const served: string[] = [];
+  const pod = await waitUntilReady(
+    { ...words, get: host.get },
+    "p1",
+    async (ready) => {
+      served.push(ready.id);
+      return true;
+    },
+    runpodCreator(clock, lines, host),
+  );
+  assert.equal(pod.id, "p2");
+  assert.deepEqual(served, ["p2"]);
+  assert.deepEqual(host.retired, ["p1"]);
+  assert.deepEqual(host.why, [
+    "it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB",
+  ]);
+  assert.ok(clock.at() - CREATED.getTime() > 28 * MINUTE);
+  assert.deepEqual(lines, [
+    "Pod p1 is provisioning, 0 s after its creation.",
+    "Pod p1 is starting (pulling its image and starting its container), 10 s after its creation.",
+    "Pod p1 is replaced by a new pod (2 of 4): it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+    // Read one interval after its creation.
+    "Pod p2 is starting (pulling its image and starting its container), 10 s after its creation.",
+    "Pod p2 is running its container, 10 min after its creation.",
+  ]);
+});
+
+test("a Runpod start that found no fast host in 4 pods is unavailable, each slow pod retired", async () => {
+  const clock = testClock();
+  const lines: string[] = [];
+  const host = replacingHost(clock, [runpodPod()]);
+  const error = await waitUntilReady(
+    { phaseWords: RUNPOD_PHASE_WORDS, get: host.get },
+    "p1",
+    async () => true,
+    runpodCreator(clock, lines, host),
+  ).catch((caught: unknown) => caught);
+  assert.ok(error instanceof PodUnavailable);
+  assert.equal(
+    error.message,
+    "Pod p4 found no host that starts its image fast enough: 4 pods, the last still starting after 18 min 30 s.",
+  );
+  // The last one is its creator's to end, as any pod whose start failed.
+  assert.deepEqual(host.retired, ["p1", "p2", "p3"]);
+  assert.ok(lines.includes(lines.find((line) => line.includes("(4 of 4)")) ?? "missing"));
+});
+
+test("a replacement Runpod cannot create is logged, and tried again a minute later", async () => {
+  const clock = testClock();
+  const lines: string[] = [];
+  const host = replacingHost(clock, [runpodPod(), runpodPod(60)]);
+  host.refuse = 1;
+  const pod = await waitUntilReady(
+    { phaseWords: RUNPOD_PHASE_WORDS, get: host.get },
+    "p1",
+    async () => true,
+    runpodCreator(clock, lines, host),
+  );
+  assert.equal(pod.id, "p2");
+  assert.ok(
+    lines.includes(
+      "Pod p1 could not be replaced, and keeps starting: Runpod created no pod with GPU-A: Secure Cloud has no room.",
+    ),
+    lines.join("\n"),
+  );
+  assert.equal(
+    lines.filter((line) => line.includes("is replaced by a new pod (2 of 4)")).length,
+    2,
+  );
+  // Tried again a minute after the refusal, at 19 min 30 s.
+  assert.deepEqual(host.retired, ["p1"]);
+  assert.ok(lines.includes("Pod p2 is running its container, 1 min after its creation."));
+});
+
+test("another task's wait follows the pod that replaced its pod, with deadlines from its creation", async () => {
+  const clock = testClock();
+  const lines: string[] = [];
+  const host = replacingHost(clock, [runpodPod(), runpodPod(10 * 60)]);
+  let reads = 0;
+  let next: Pod | undefined;
+  const pod = await waitUntilReady(
+    {
+      phaseWords: RUNPOD_PHASE_WORDS,
+      get: async (id) => {
+        // The creator replaces the pod at the 112th read, 18 min 30 s after its creation.
+        if (++reads === 112) {
+          const old = (await host.get("p1")) as Pod;
+          next = await host.replace.create(old);
+          await host.replace.retire(old, next, "slow");
+        }
+        return host.get(id);
+      },
+    },
+    "p1",
+    async () => true,
+    {
+      timeoutMs: 25 * MINUTE,
+      wait: clock.wait,
+      now: clock.now,
+      log: (line: string) => lines.push(line),
+      nodes: {
+        moves: false,
+        timeoutMs: 25 * MINUTE,
+        follow: async (gone) => (gone === "p1" && next ? next : undefined),
+      },
+    },
+  );
+  assert.equal(pod.id, "p2");
+  assert.ok(lines.includes("Pod p1 was replaced by pod p2; waiting for it."), lines.join("\n"));
+  // Without a pod to follow, the wait ends as before.
+  const lost = testClock();
+  const alone = replacingHost(lost, [runpodPod()]);
+  const error = await waitUntilReady(
+    {
+      get: async (id) => {
+        if (lost.at() - CREATED.getTime() >= 5 * MINUTE) return undefined;
+        return alone.get(id);
+      },
+    },
+    "p1",
+    async () => true,
+    {
+      timeoutMs: 25 * MINUTE,
+      wait: lost.wait,
+      now: lost.now,
+      nodes: { moves: false, timeoutMs: 25 * MINUTE, follow: async () => undefined },
+    },
+  ).catch((caught: unknown) => caught);
+  assert.ok(error instanceof Error);
+  assert.match(
+    error.message,
+    /^Pod p1 no longer exists: it was last seen downloading its image\.$/,
+  );
 });

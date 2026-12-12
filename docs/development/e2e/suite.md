@@ -247,7 +247,7 @@ With `--provider=salad`, the check runs the same checks, `generate` included, on
 - **Hosts:** Salad's are community ones, so `--community=false` is refused, as is an explicit `--gpu`.
 - **A lost node:** a check that fails after Salad moved its pod's instance to another machine, its container having been created on both, prints `<event>.infrastructure`, `result=infrastructure`: the node's failure, not Codeman's. `done` then says `infrastructure` if no other check failed. The exit code is still 1. A node lost with no replacement seen yet stays a plain failure.
 - **Cost:** Salad has no billing API, and bills an instance per second only while it is `running`: not while a node is allocated, the image downloads or the container is created ([billing](../../web/salad/saladcloud-pricing.md#billing)). At each read of a pod's state, the check also reads its group's [instances](../../web/salad/list-container-group-instances.md): the running instance's `update_time` is when it started running, and the first read that no longer shows it running ends it. `<check>.end` and `done` print `cost_usd` for that time at the listed price, with `cost_basis=billed`; when the check could not tell, because Salad gave no time or the pod moved, for the pod's whole life, with `cost_basis=upper_bound` (`mixed` when some pods are known). `<check>.end` adds `estimate_usd`, Codeman's own estimate of the run, which counts from when Salad began billing the pod when Codeman can tell, else from the pod's creation ([spend](../../budget/spend.md#the-months)). `done` keeps `pods_cost_usd`, every pod's whole life, which the run's cap counts.
-- **Phases:** each start line, `ollama.start`, `vllm.start` and `generate.start`, passed, failed or unavailable, gives the length of each phase of the pod's instance on its way to running ([a Salad pod's phases](../../inference/pods.md#a-salad-pods-phases)): `allocating_s`, from the group's creation; `downloading_s`, the image; and `creating_s`, to `running`; then `serve_s` as before, which holds them. Each phase starts at the instance's `update_time` as Codeman's reads give it, else at the read that first showed it; a running group's start is the running instance's `update_time` that the cost reads. A phase lasts until the next one starts or, for a start that ended in it, until the last read; a phase whose end fell between two reads, its next phase unseen, is left out. A start that ended while the image downloaded adds `pulling_progress`, the last seen, as a percentage in whole points, as the run's log says it. A start's `reason` names the phase it ended in. Runpod's lines have none of them. For example:
+- **Phases:** each start line, `ollama.start`, `vllm.start` and `generate.start`, passed, failed or unavailable, gives the length of each phase of the pod's instance on its way to running ([a Salad pod's phases](../../inference/pods.md#a-salad-pods-phases)): `allocating_s`, from the group's creation; `downloading_s`, the image; and `creating_s`, to `running`; then `serve_s` as before, which holds them. Each phase starts at the instance's `update_time` as Codeman's reads give it, else at the read that first showed it; a running group's start is the running instance's `update_time` that the cost reads. A phase lasts until the next one starts or, for a start that ended in it, until the last read; a phase whose end fell between two reads, its next phase unseen, is left out. A start that ended while the image downloaded adds `pulling_progress`, the last seen, as a percentage in whole points, as the run's log says it. A start's `reason` names the phase it ended in. Runpod's lines give theirs in its own words ([on Runpod](#on-runpod)). For example:
 
   ```text
   [pod-check] ollama.start result=pass engine=ollama ... create_s=0.4 allocating_s=8 downloading_s=392 creating_s=100 reallocations=0 serve_s=504
@@ -268,6 +268,20 @@ With `--provider=salad`, the check runs the same checks, `generate` included, on
 
 > [!NOTE]
 > The bootstrap runs nothing whose SHA-256 differs from its pod's environment. So the Node.js version and the gateway's SHA-256 that the gateway reports ([routes](../../inference/self-hosted.md#routes)) prove what it checked: `node` and `gateway_sha256_match` in the output.
+
+### On Runpod
+
+Runpod's pods are measured as Salad's, in Runpod's words ([a Runpod pod's states](../../inference/pods.md#a-runpod-pods-states)):
+
+- **States:** each start line, passed, failed or unavailable, gives `provisioning_s`, from the pod's creation to the first read that shows it `STARTING`, and `starting_s`, to its container's start (`startedAt`), or to the last read for a start that ended there. Runpod gives no image progress, so no `pulling_progress`.
+- **Slow hosts:** Codeman replaces a pod still `STARTING` past its image's budget with a new one, 3 times at most ([a slow Runpod host](../../inference/pods.md#a-slow-runpod-host)). Each start line gives `replacements`, 0 when none; the states' lengths add up over the pods of the start. A start whose 4 pods were all too slow is `result=unavailable error=PodUnavailable`, and the check tries its next GPU type. Every pod is tracked and terminated, the ones given up included, and each has its own file ([the pods' logs](#the-pods-logs)).
+- **Cost:** Runpod bills each pod from its creation. `<check>.end`'s `cost_usd` adds the pods given up for the start to Codeman's cost of the run, and gives them as `replaced_cost_usd`; `done`'s `pods_cost_usd` counts every pod. For example:
+
+  ```text
+  [pod-check] ollama.start result=pass engine=ollama ... create_s=0.6 provisioning_s=20 starting_s=460 replacements=1 serve_s=482
+  [pod-check] ollama.end result=pass cost_usd=0.044 replaced_cost_usd=0.032 total_s=500
+  [pod-check] ollama.start result=unavailable error=PodUnavailable message="Pod [hidden] found no host that starts its image fast enough: 4 pods, the last still starting after 6 min 50 s." ... pods=4 provisioning_s=40 starting_s=1640 replacements=3
+  ```
 
 ### Run it
 
@@ -338,7 +352,7 @@ What a pod printed explains what happened on it, which the check's lines only me
 3. It writes `<check>-<n>.log`, `n` the pod's rank in the run, readable by its owner only. A pod's ID never names the file. A log it cannot fetch writes one line that says why, cleaned as a message, and the check goes on.
 4. It prints one line, `<check>.log`, with the file's name and its count of lines, or `result=unavailable` and the gateway's HTTP status. The job's log never shows a pod's lines.
 
-A pod that never ran has no gateway to ask. When the provider says where its pods are on their way to running, as Salad ([its phases](#on-salad)), and no read saw the pod running, the check fetches nothing, and the line is `<check>.log result=unavailable file=<file> reason=never-ran`. The file says where the pod was last seen, then lists each read that changed its phase or its image's progress, timed from its creation, so that a slow download and a stalled one tell apart, and each move to another node. It keeps 200 reads at most: the first 100 and the last 100, with a line that counts those left out. For example:
+A pod that never ran has no gateway to ask. When the provider says where its pods are on their way to running, as Salad and Runpod do ([Salad's phases](#on-salad), [Runpod's states](#on-runpod)), and no read saw the pod running, the check fetches nothing, and the line is `<check>.log result=unavailable file=<file> reason=never-ran`. The file says where the pod was last seen, then lists each read that changed its phase or its image's progress, timed from its creation, so that a slow download and a stalled one tell apart, and each move to another node. It keeps 200 reads at most: the first 100 and the last 100, with a line that counts those left out. For example:
 
 ```text
 This pod never ran: it was last seen downloading its image (2%).
@@ -353,7 +367,16 @@ Each read that changed its phase or progress, timed from its creation:
        7 min  downloading 2%
 ```
 
+A Runpod pod's file names its states in Runpod's words, without progress, and a pod given up for a slow host ends its history with `replaced (pod 2 of 4)`.
+
 A pod that ran, then failed, is fetched as any other.
+
+On Runpod, the file then gets the pod's system log, the host's lifecycle stream, whether the pod ran or not, so that a slow start shows its pull ([stream pod logs](../../web/runpod/stream-pod-logs.md)):
+
+1. The check asks `GET /v2/pods/{id}/logs?source=system&tail=500`, and reads the stream until it is idle for 2 seconds, or for 15 seconds at most, then closes it.
+2. It leaves out each line that looks like it prints environment variables or a key (`NAME=`, `"NAME":`, or a key, token, secret, password or credentials followed by `=` or `:`), and counts them in a line: the pod's environment holds Runpod's pod-scoped key, which the check cannot hide, not knowing it.
+3. It writes the others under the heading `--- Runpod's system log: its last lines (source=system) ---`, each with its time, scrubbed with the rest of the file. A log it cannot read writes one line that says why.
+4. The `<check>.log` line adds `system_lines`, the lines kept.
 
 > [!WARNING]
 > The artifact is public to anyone signed in to GitHub for its day, as the job's log is. Both sides scrub what they know as secret, and tests check that no file shows a secret of the fakes. A secret printed by an engine that neither side knows, such as a header of a request, would still show.
@@ -392,7 +415,7 @@ In GitHub Actions (`GITHUB_ACTIONS=true`), each secret and identifier is masked 
 [pod-check] gateway result=pass commit=0123456789abcdef0123456789abcdef01234567
 [pod-check] ollama.gpu result=pass gpu="NVIDIA RTX A4000" cloud=community price_per_hour_usd=0.17 memory_gb=16 availability=HIGH data_centers=6 data_centers_with_room=2 candidates=16 eligible=5 no_room=1 missing=10 over_cap=0
 [pod-check] ollama.start result=unavailable error=PodUnavailable http_status=400 message="Runpod created no pod with NVIDIA RTX A4000: Community Cloud: Runpod POST /pods failed with 400: Bad Request There are no longer any instances available with the requested specifications.." engine=ollama attempt=1 gpu="NVIDIA RTX A4000" cloud=community price_per_hour_usd=0.17 memory_gb=16 availability=HIGH data_centers=6 data_centers_with_room=2 pods=0
-[pod-check] ollama.start result=pass engine=ollama model=qwen2.5:0.5b attempt=2 gpu="NVIDIA RTX A5000" cloud=community price_per_hour_usd=0.22 memory_gb=24 availability=MEDIUM data_centers=5 data_centers_with_room=1 create_s=2.1 serve_s=214.6
+[pod-check] ollama.start result=pass engine=ollama model=qwen2.5:0.5b attempt=2 gpu="NVIDIA RTX A5000" cloud=community price_per_hour_usd=0.22 memory_gb=24 availability=MEDIUM data_centers=5 data_centers_with_room=1 create_s=2.1 provisioning_s=10 starting_s=150 replacements=0 serve_s=214.6
 [pod-check] ollama.bootstrap result=pass node=v24.22.1 node_match=true gateway_sha256_match=true command=true image=true node_spec=true gateway_spec=true gateway_answered=true gateway_version=2
 [pod-check] ollama.health result=pass http_status=200 ready=true
 [pod-check] ollama.fit result=pass gpu_memory_gb=24 size_gb=1.2 vram_gb=1.2 context=32768 parallel=1 requested_parallel=1 source=search loads=1

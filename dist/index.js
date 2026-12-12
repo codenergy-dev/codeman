@@ -20527,6 +20527,41 @@ var POD_PHASES = ["allocating", "downloading", "creating", "running", "stopping"
 function isPodPhase(text2) {
   return POD_PHASES.includes(text2);
 }
+var SALAD_PHASE_WORDS = {
+  order: ["allocating", "downloading", "creating", "running"],
+  doing: {
+    allocating: "waiting for a machine",
+    downloading: "downloading its image",
+    creating: "creating its container",
+    running: "running its container",
+    stopping: "stopping its container"
+  },
+  names: {
+    allocating: "allocating",
+    downloading: "downloading",
+    creating: "creating",
+    running: "running",
+    stopping: "stopping"
+  },
+  noMachine: "it got no machine"
+};
+var RUNPOD_PHASE_WORDS = {
+  order: ["allocating", "downloading", "running"],
+  doing: {
+    allocating: "provisioning",
+    downloading: "starting (pulling its image and starting its container)",
+    creating: "creating its container",
+    running: "running its container",
+    stopping: "stopping its container"
+  },
+  names: {
+    allocating: "provisioning",
+    downloading: "starting",
+    creating: "creating",
+    running: "running",
+    stopping: "stopping"
+  }
+};
 var MAX_IDLE_TIMEOUT_SECONDS = 300;
 function endpointProblems(endpoint2) {
   const problems = [];
@@ -20580,6 +20615,7 @@ function downloadBudgetMs(imageBytes2) {
 }
 var SlowNodes = class {
   budgetMs;
+  kind;
   #id;
   #imageBytes;
   #reallocations = 0;
@@ -20588,12 +20624,13 @@ var SlowNodes = class {
   #start;
   #movedAt = Number.NEGATIVE_INFINITY;
   #retryAt = Number.NEGATIVE_INFINITY;
-  constructor(id, imageBytes2) {
+  constructor(id, imageBytes2, kind = "node") {
     this.#id = id;
     this.#imageBytes = imageBytes2;
+    this.kind = kind;
     this.budgetMs = downloadBudgetMs(imageBytes2);
   }
-  /** How many times the pod moved. */
+  /** How many times the pod moved, or was replaced. */
   get reallocations() {
     return this.#reallocations;
   }
@@ -20624,30 +20661,42 @@ var SlowNodes = class {
     }
     return void 0;
   }
-  /** The pod moved to another node at `at`: that node's download starts then, at the latest. */
-  moved(at) {
+  /**
+   * The pod moved to another node at `at`, or was replaced by the pod `id`: that node's download
+   * starts then, at the latest.
+   */
+  moved(at, id) {
     this.#reallocations++;
     this.#movedAt = at.getTime();
     this.#phase = void 0;
     this.#start = void 0;
+    if (id !== void 0) this.#id = id;
   }
   /** A move failed at `at`: the next try waits a minute. */
   failed(at) {
     this.#retryAt = at.getTime() + 6e4;
   }
-  /** The log's line for a move to the next node, before `moved` records it. */
+  /** The log's line for a move to the next node, or a new pod, before `moved` records it. */
   moveLine(slow) {
-    const node = `${this.#reallocations + 2} of ${MAX_REALLOCATIONS + 1}`;
-    return `Pod ${this.#id} moves to another node (${node}): ${this.#why(slow)}.`;
+    const next = `${this.#reallocations + 2} of ${MAX_REALLOCATIONS + 1}`;
+    return this.kind === "host" ? `Pod ${this.#id} is replaced by a new pod (${next}): ${this.why(slow)}.` : `Pod ${this.#id} moves to another node (${next}): ${this.why(slow)}.`;
   }
-  /** The message of a start that ran out of nodes. */
+  /** The message of a start that ran out of nodes, or of pods. */
   exhausted(slow) {
+    const tried = this.#reallocations + 1;
+    if (this.kind === "host") {
+      return `Pod ${this.#id} found no host that starts its image fast enough: ${tried} pods, the last still starting after ${elapsed(slow.downloadedMs)}.`;
+    }
     const last = slow.progress === void 0 ? `the last still downloading after ${elapsed(slow.downloadedMs)}` : `the last at ${percent(slow.progress)} after ${elapsed(slow.downloadedMs)}`;
-    return `Pod ${this.#id} found no node that downloads its image fast enough: ${this.#reallocations + 1} nodes, ${last}.`;
+    return `Pod ${this.#id} found no node that downloads its image fast enough: ${tried} nodes, ${last}.`;
   }
-  #why(slow) {
+  /** Why the node, or the host, is too slow, as `it pulled 4% of its image in 5 min, …`. */
+  why(slow) {
     const size = `${(this.#imageBytes / 1e9).toFixed(1)} GB`;
     const allowed = elapsed(this.budgetMs);
+    if (this.kind === "host") {
+      return `it was still starting after ${elapsed(slow.downloadedMs)}, past the ${allowed} allowed for ${size}`;
+    }
     const pulled = slow.progress === void 0 ? `it downloaded its image for ${elapsed(slow.downloadedMs)}` : `it pulled ${percent(slow.progress)} of its image in ${elapsed(slow.downloadedMs)}`;
     if (slow.why === "budget") return `${pulled}, past the ${allowed} allowed for ${size}`;
     if (slow.projectedMs === void 0 || !Number.isFinite(slow.projectedMs)) {
@@ -20659,16 +20708,9 @@ var SlowNodes = class {
 var PROGRESS_LOG_MS = 6e4;
 var PROGRESS_LOG_POINTS = 10;
 var HISTORY_READS = 200;
-var DOING = {
-  allocating: "waiting for a machine",
-  downloading: "downloading its image",
-  creating: "creating its container",
-  running: "running its container",
-  stopping: "stopping its container"
-};
-var TO_RUNNING = ["allocating", "downloading", "creating", "running"];
 var PodPhases = class {
   #id;
+  words;
   #createdAt;
   /** Each phase the reads showed, in order, and when it started. */
   #segments = [];
@@ -20677,6 +20719,8 @@ var PodPhases = class {
   #moves = 0;
   /** How many times Codeman moved the pod to another node. */
   #reallocations = 0;
+  /** Whether Codeman replaced the pod with a new one. */
+  #replaced = false;
   #progress;
   /** The last read, in ms. */
   #readAt;
@@ -20689,8 +20733,9 @@ var PodPhases = class {
   #history = [];
   /** How many reads the history left out between its first and its last ones. */
   #dropped = 0;
-  constructor(id) {
+  constructor(id, words = SALAD_PHASE_WORDS) {
     this.#id = id;
+    this.words = words;
   }
   /** The phase of the last read that said one. */
   get phase() {
@@ -20720,6 +20765,22 @@ var PodPhases = class {
       note: `reallocated (node ${this.#reallocations + 1} of ${MAX_REALLOCATIONS + 1})`
     });
   }
+  /** Whether Codeman replaced the pod with a new one (`replaced`). */
+  get replaced() {
+    return this.#replaced;
+  }
+  /**
+   * Codeman replaced the pod with a new one, the `pod`-th of the start, at `at`, as on Runpod: its
+   * history says so, as `18 min 30 s  replaced (pod 2 of 4)`.
+   */
+  replacedBy(at, pod) {
+    this.#replaced = true;
+    const now = at.getTime();
+    this.#push({
+      at: now - (this.#createdAt ?? now),
+      note: `replaced (pod ${pod} of ${MAX_REALLOCATIONS + 1})`
+    });
+  }
   /** The image's last progress seen, while the pod downloads it. */
   get pullingProgress() {
     return this.#phase === "downloading" ? this.#progress : void 0;
@@ -20746,7 +20807,7 @@ var PodPhases = class {
       this.#progress = progress;
       this.#logged = phase === "downloading" ? { at: now, progress: progress ?? 0 } : void 0;
       if (first && phase === "running") return [];
-      return [`Pod ${this.#id} is ${DOING[phase]}, ${this.#after(since)}.`];
+      return [`Pod ${this.#id} is ${this.words.doing[phase]}, ${this.#after(since)}.`];
     }
     if (progress === void 0) return [];
     this.#progress = progress;
@@ -20772,7 +20833,7 @@ var PodPhases = class {
     for (const [index2, { phase, start: start2 }] of segments2.entries()) {
       if (phase !== "allocating" && phase !== "downloading" && phase !== "creating") continue;
       const next = segments2[index2 + 1];
-      const end = next ? follows(phase, next.phase) ? next.start : void 0 : this.#readAt;
+      const end = next ? follows(this.words.order, phase, next.phase) ? next.start : void 0 : this.#readAt;
       if (end !== void 0) lengths[phase] = (lengths[phase] ?? 0) + Math.max(0, end - start2);
     }
     return lengths;
@@ -20785,9 +20846,18 @@ var PodPhases = class {
     const phase = this.#phase;
     if (phase === void 0) return "";
     const progress = this.pullingProgress;
-    const doing = `${DOING[phase]}${progress === void 0 ? "" : ` (${percent(progress)})`}`;
+    const doing = `${this.words.doing[phase]}${progress === void 0 ? "" : ` (${percent(progress)})`}`;
     if (how === "last") return `: it was last seen ${doing}`;
     return phase === "running" ? ": its container was running but did not serve yet" : `: it was still ${doing}`;
+  }
+  /**
+   * Why a pod the reads never saw running did not run, for the pod check's file: `: it got no
+   * machine` for one still waiting for a machine on a provider whose `allocating` means none, else
+   * where it was last seen. Empty when the provider said nothing.
+   */
+  neverRan() {
+    const { noMachine } = this.words;
+    return this.#phase === "allocating" && noMachine ? `: ${noMachine}` : this.ending("last");
   }
   /**
    * Each read that changed the phase or the image's progress, in whole points, as lines such as
@@ -20798,7 +20868,7 @@ var PodPhases = class {
     const times = this.#history.map((read2) => elapsed(read2.at));
     const width = Math.max(0, ...times.map((time) => time.length));
     const lines = this.#history.map(
-      (read2, index2) => `${times[index2].padStart(width)}  ${read2.note ?? read2.phase}${read2.progress === void 0 ? "" : ` ${percent(read2.progress)}`}`
+      (read2, index2) => `${times[index2].padStart(width)}  ${read2.note ?? (read2.phase && this.words.names[read2.phase])}${read2.progress === void 0 ? "" : ` ${percent(read2.progress)}`}`
     );
     if (this.#dropped > 0) {
       const reads = this.#dropped === 1 ? "read" : "reads";
@@ -20824,9 +20894,9 @@ var PodPhases = class {
     return `${elapsed(at - (this.#createdAt ?? at))} after its creation`;
   }
 };
-function follows(phase, next) {
-  const index2 = TO_RUNNING.indexOf(phase);
-  return next === "allocating" || index2 >= 0 && TO_RUNNING[index2 + 1] === next;
+function follows(order, phase, next) {
+  const index2 = order.indexOf(phase);
+  return next === "allocating" || index2 >= 0 && order[index2 + 1] === next;
 }
 function wholePercent(progress) {
   return Math.max(0, Math.min(100, Math.floor(progress)));
@@ -20849,22 +20919,38 @@ async function waitUntilReady(host, id, ready, options) {
   const wait = options.wait ?? sleep;
   const now = options.now ?? (() => /* @__PURE__ */ new Date());
   const interval = options.intervalMs ?? 1e4;
-  const phases = new PodPhases(id);
+  const words = host.phaseWords;
+  let phases = new PodPhases(id, words);
   const { nodes } = options;
   const reallocate = host.reallocate?.bind(host);
-  const slow = nodes?.moves && nodes.imageBytes !== void 0 && reallocate ? new SlowNodes(id, nodes.imageBytes) : void 0;
+  const replace = reallocate ? void 0 : nodes?.replace;
+  const slow = nodes?.moves && nodes.imageBytes !== void 0 && (reallocate || replace) ? new SlowNodes(id, nodes.imageBytes, reallocate ? "node" : "host") : void 0;
   let timeout = { at: options.timeoutMs, length: options.timeoutMs };
   let allocation = options.allocationMs === void 0 ? void 0 : { at: options.allocationMs, length: options.allocationMs };
   let restarted2 = 0;
-  const restart = (waited) => {
+  let restartedBy;
+  let followed = 0;
+  const restart = (waited, by, age = 0) => {
     if (!nodes) return;
-    restarted2++;
-    timeout = { at: waited + nodes.timeoutMs, length: nodes.timeoutMs };
-    allocation = nodes.allocationMs === void 0 ? void 0 : { at: waited + nodes.allocationMs, length: nodes.allocationMs };
+    restartedBy = by;
+    timeout = { at: waited + nodes.timeoutMs - age, length: nodes.timeoutMs };
+    allocation = nodes.allocationMs === void 0 ? void 0 : { at: waited + nodes.allocationMs - age, length: nodes.allocationMs };
   };
-  const since = () => restarted2 > 0 ? " of its last move to another node" : "";
+  const since = () => restartedBy === "move" ? " of its last move to another node" : "";
   for (let waited = 0; ; waited += interval) {
     const pod = await host.get(id);
+    if ((!pod || pod.status === "terminated") && nodes?.follow && followed < MAX_REALLOCATIONS) {
+      const next = await nodes.follow(id);
+      if (next && next.id !== id) {
+        followed++;
+        options.log?.(`Pod ${id} was replaced by pod ${next.id}; waiting for it.`);
+        id = next.id;
+        phases = new PodPhases(id, words);
+        restart(waited, "pod", Math.max(0, now().getTime() - next.createdAt.getTime()));
+        await wait(interval);
+        continue;
+      }
+    }
     if (!pod) throw new Error(`Pod ${id} no longer exists${phases.ending("last")}.`);
     const at = now();
     const moves = phases.moves;
@@ -20872,26 +20958,51 @@ async function waitUntilReady(host, id, ready, options) {
     if (pod.status === "failed" || pod.status === "stopped" || pod.status === "terminated") {
       throw new Error(`Pod ${id} is ${pod.status}${phases.ending("last")}.`);
     }
-    if (nodes && !slow && phases.moves > moves && restarted2 < MAX_REALLOCATIONS) restart(waited);
+    if (nodes && !slow && phases.moves > moves && restarted2 < MAX_REALLOCATIONS) {
+      restarted2++;
+      restart(waited, "move");
+    }
     const tooSlow = slow?.see(pod, at);
-    if (slow && tooSlow && reallocate) {
+    if (slow && tooSlow) {
       if (slow.reallocations >= MAX_REALLOCATIONS) {
         throw new PodUnavailable(slow.exhausted(tooSlow));
       }
-      let moved = false;
-      try {
-        moved = await reallocate(id);
-      } catch (error4) {
-        slow.failed(at);
-        options.log?.(
-          `Pod ${id} could not move to another node, and keeps downloading on this one: ${error4 instanceof Error ? error4.message : error4}`
-        );
-      }
-      if (moved) {
+      if (reallocate) {
+        let moved = false;
+        try {
+          moved = await reallocate(id);
+        } catch (error4) {
+          slow.failed(at);
+          options.log?.(
+            `Pod ${id} could not move to another node, and keeps downloading on this one: ${error4 instanceof Error ? error4.message : error4}`
+          );
+        }
+        if (moved) {
+          options.log?.(slow.moveLine(tooSlow));
+          slow.moved(at);
+          phases.reallocated(at);
+          restart(waited, "move");
+        }
+      } else if (replace) {
         options.log?.(slow.moveLine(tooSlow));
-        slow.moved(at);
-        phases.reallocated(at);
-        restart(waited);
+        let next;
+        try {
+          next = await replace.create(pod);
+        } catch (error4) {
+          slow.failed(at);
+          options.log?.(
+            `Pod ${id} could not be replaced, and keeps starting: ${error4 instanceof Error ? error4.message : error4}`
+          );
+        }
+        if (next) {
+          await replace.retire(pod, next, slow.why(tooSlow));
+          slow.moved(at, next.id);
+          id = next.id;
+          phases = new PodPhases(id, words);
+          restart(waited, "pod");
+          await wait(interval);
+          continue;
+        }
       }
     }
     if (pod.allocated === false && allocation !== void 0 && waited >= allocation.at) {
@@ -20900,7 +21011,7 @@ async function waitUntilReady(host, id, ready, options) {
       );
     }
     if (pod.status === "running") {
-      const served = await ready().catch((error4) => {
+      const served = await ready(pod).catch((error4) => {
         if (error4 instanceof PodStartFailure) throw error4;
         return false;
       });
@@ -21265,6 +21376,11 @@ var STATUS = {
   ERROR: "failed",
   TERMINATED: "terminated"
 };
+var PHASES = {
+  PROVISIONING: "allocating",
+  STARTING: "downloading",
+  RUNNING: "running"
+};
 var CLOUDS = {
   secure: "SECURE",
   community: "COMMUNITY"
@@ -21288,6 +21404,8 @@ var Runpod = class {
     this.#fetch = fetchFn;
     this.#now = now;
     this.pods = {
+      phaseWords: RUNPOD_PHASE_WORDS,
+      replacesSlowPods: true,
       price: (gpuType, host) => this.#podPrice(gpuType, host),
       memory: async (gpuType) => {
         const memory = (await this.#gpu(gpuType))?.memory;
@@ -21327,6 +21445,73 @@ var Runpod = class {
       hours.set(hour, (hours.get(hour) ?? 0) + amount(record.totalAmount));
     }
     return hours;
+  }
+  /**
+   * The last lines of a pod's log, `GET /v2/pods/{id}/logs` (docs/web/runpod/stream-pod-logs.md):
+   * `source` `system`, the host's lifecycle stream, or `container`, its output; at most `tail` past
+   * lines. The stream stays open after them, so it is read until it is idle for `idleMs` or
+   * `timeoutMs` passes, then closed. Throws when Runpod answers an error, or nothing within
+   * `timeoutMs`; its message leaves out the pod's ID.
+   */
+  async podLog(id, options) {
+    const { source, tail: tail2, timeoutMs, idleMs } = options;
+    const controller = new AbortController();
+    const stopped2 = new Promise(
+      (resolve2) => controller.signal.addEventListener("abort", () => resolve2("stopped"), { once: true })
+    );
+    const total = setTimeout(() => controller.abort(), timeoutMs);
+    let idle;
+    const lines = [];
+    let reader;
+    try {
+      const answer3 = await Promise.race([
+        this.#fetch(
+          `${API}/pods/${encodeURIComponent(id)}/logs?source=${source}&tail=${Math.max(0, Math.min(5e3, Math.floor(tail2)))}`,
+          {
+            headers: { Authorization: `Bearer ${this.#apiKey}`, Accept: "text/event-stream" },
+            signal: controller.signal
+          }
+        ),
+        stopped2
+      ]);
+      if (answer3 === "stopped") {
+        throw new Error(
+          `Runpod GET /pods/.../logs did not answer within ${Math.round(timeoutMs / 1e3)} s.`
+        );
+      }
+      if (!answer3.ok) {
+        const problem2 = describeProblem(await answer3.text().catch(() => ""));
+        throw new RunpodError(
+          `Runpod GET /pods/.../logs failed with ${answer3.status}${problem2 ? `: ${problem2}` : "."}`,
+          answer3.status
+        );
+      }
+      if (!answer3.body) return lines;
+      reader = answer3.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const arm = () => {
+        clearTimeout(idle);
+        idle = setTimeout(() => controller.abort(), idleMs);
+      };
+      arm();
+      while (lines.length < MAX_LOG_LINES) {
+        const chunk = await Promise.race([reader.read(), stopped2]).catch(() => "stopped");
+        if (chunk === "stopped" || chunk.done) break;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = events.pop() ?? "";
+        for (const event of events) lines.push(...logEvent(event));
+        arm();
+      }
+      lines.push(...logEvent(buffer));
+      return lines.slice(0, MAX_LOG_LINES);
+    } finally {
+      clearTimeout(total);
+      clearTimeout(idle);
+      controller.abort();
+      reader?.cancel().catch(() => void 0);
+    }
   }
   /** A GPU type from Runpod's catalog, read once per type; undefined when Runpod has none. */
   #gpu(gpuType) {
@@ -21560,6 +21745,19 @@ var Runpod = class {
     return response.status === 204 ? void 0 : response.json();
   }
 };
+var MAX_LOG_LINES = 5e3;
+function logEvent(event) {
+  const data = event.split(/\r?\n/).filter((field) => field.startsWith("data:")).map((field) => field.slice(5).replace(/^ /, "")).join("\n");
+  if (data === "") return [];
+  try {
+    const parsed = JSON.parse(data);
+    if (typeof parsed === "object" && parsed !== null && typeof parsed.line === "string") {
+      return [{ line: parsed.line, ...typeof parsed.ts === "string" ? { ts: parsed.ts } : {} }];
+    }
+  } catch {
+  }
+  return [{ line: data }];
+}
 var RunpodError = class extends Error {
   status;
   constructor(message, status2) {
@@ -21571,6 +21769,10 @@ function hasRoom(gpu) {
   return !!gpu.availability && gpu.availability !== "NONE";
 }
 function toPod(pod) {
+  const createdAt = new Date(pod.createdAt);
+  const started = typeof pod.startedAt === "string" ? Date.parse(pod.startedAt) : Number.NaN;
+  const phase = PHASES[pod.status] === "downloading" && Number.isFinite(started) ? "running" : PHASES[pod.status];
+  const phaseSince = phase === "allocating" ? createdAt : phase === "running" && Number.isFinite(started) ? new Date(started) : void 0;
   return {
     id: pod.id,
     name: pod.name,
@@ -21578,8 +21780,10 @@ function toPod(pod) {
     image: pod.image ?? "",
     env: pod.env ?? {},
     gpuType: pod.gpu?.id,
-    createdAt: new Date(pod.createdAt),
+    createdAt,
     pricePerSecond: typeof pod.cost === "number" && pod.cost > 0 ? pod.cost / 3600 : void 0,
+    ...phase ? { phase } : {},
+    ...phaseSince ? { phaseSince } : {},
     ...typeof pod.cudaVersion === "string" && pod.cudaVersion !== "" ? { cudaVersion: pod.cudaVersion } : {},
     ...pod.cloud === "SECURE" ? { host: "secure" } : {},
     ...pod.cloud === "COMMUNITY" ? { host: "community" } : {}
@@ -29198,6 +29402,33 @@ var PodRegistry = class {
     );
   }
   /**
+   * The creator replaces its serving pod `pod`, still starting too slowly, with a new one (decision
+   * 29 of the plan for generators): the pod is being created again, under a new creation lease, so
+   * no sweep terminates the new pod before `register` names it, nor the old one meanwhile, and new
+   * tasks wait for it; its leases and seats stay. False when the pod is no longer live and serving
+   * with that ID.
+   */
+  replacing(nonce, pod) {
+    return this.#store.transaction(
+      async (tx) => {
+        const document = await tx.get(this.#path(nonce));
+        const current = document && registered(document);
+        if (!current?.live || current.status !== "serving" || current.pod !== pod) return false;
+        tx.write({
+          op: "set",
+          path: this.#path(nonce),
+          fields: {
+            status: "creating",
+            creatingUntil: new Date(this.#now().getTime() + CREATE_LEASE_MS)
+          },
+          merge: true
+        });
+        return true;
+      },
+      { attempts: ATTEMPTS2 }
+    );
+  }
+  /**
    * The task leaves the pod: its lease becomes a keep lease until `keepUntil`, or ends; with
    * `onlyKeep`, only a keep lease ends, never a run's. With `abandon`, no task joins the pod any
    * more. When no unexpired lease remains, the pod ends, and the caller terminates it; unless
@@ -29951,9 +30182,7 @@ var PodInference = class {
     for (const pod of listed) {
       if (terminated.has(pod.id) || pod.status === "terminated") continue;
       const record = held.get(pod.env.CODEMAN_NONCE ?? "");
-      if (record && (record.pod === pod.id || record.status === "creating" && !record.pod)) {
-        continue;
-      }
+      if (record && (record.pod === pod.id || record.status === "creating")) continue;
       this.#events.push(
         await terminatePod(this.#host, pod.id, void 0, {
           reason: "it carries Codeman's environment, and the pod registry does not hold it",
@@ -30100,32 +30329,95 @@ var PodInference = class {
       createdAt: pod.createdAt,
       pricePerSecond: pod.pricePerSecond ?? listed
     });
-    const life = {
+    const lifeOfPod = (one, price2) => ({
       record: record.nonce,
       provider: this.#options.gpu.name,
-      from: pod.createdAt.getTime(),
-      pricePerSecond: pod.pricePerSecond ?? listed
-    };
+      from: one.createdAt.getTime(),
+      pricePerSecond: one.pricePerSecond ?? price2
+    });
     if (!registered2) {
       this.#events.push(
         await terminatePod(this.#host, pod.id, void 0, {
           reason: "another task created the pod for these settings first",
           log,
-          life: { ...life, to: this.#now().getTime() }
+          life: { ...lifeOfPod(pod, listed), to: this.#now().getTime() }
         })
       );
       return void 0;
     }
+    let current = { pod, listed };
+    const prices = /* @__PURE__ */ new Map([[pod.id, listed]]);
+    const replace = {
+      create: async (old) => {
+        const price2 = old.pricePerSecond ?? prices.get(old.id) ?? listed;
+        if (!await this.#registry.replacing(record.nonce, old.id)) {
+          throw new Error("the pod registry no longer holds it as serving");
+        }
+        let next;
+        try {
+          next = await launched.again();
+        } catch (error4) {
+          await this.#registry.register(record.nonce, {
+            pod: old.id,
+            createdAt: old.createdAt,
+            pricePerSecond: price2
+          });
+          throw error4;
+        }
+        prices.set(next.pod.id, next.listed);
+        const named2 = await this.#registry.register(record.nonce, {
+          pod: next.pod.id,
+          createdAt: next.pod.createdAt,
+          pricePerSecond: next.pod.pricePerSecond ?? next.listed
+        });
+        if (!named2) {
+          this.#events.push(
+            await terminatePod(this.#host, next.pod.id, void 0, {
+              reason: "the pod registry no longer holds the pod it was to replace",
+              log,
+              life: { ...lifeOfPod(next.pod, next.listed), to: this.#now().getTime() }
+            })
+          );
+          throw new Error("the pod registry ended it meanwhile");
+        }
+        current = next;
+        return next.pod;
+      },
+      retire: async (old, next, why) => {
+        const life = {
+          ...lifeOfPod(old, prices.get(old.id) ?? listed),
+          to: this.#now().getTime()
+        };
+        const cost = usd(podCost(new Date(life.from), new Date(life.to), life.pricePerSecond));
+        try {
+          this.#events.push(
+            await terminatePod(this.#host, old.id, void 0, {
+              reason: `${why}; pod ${next.id} replaces it; it cost about ${cost}`,
+              log,
+              // Its own document in the ledger: the registry's names the new pod now.
+              life: { ...life, record: `${record.nonce}-${old.id}` },
+              warning: true
+            })
+          );
+        } catch (error4) {
+          log.warning(
+            `Could not terminate pod ${old.id}, which pod ${next.id} replaces (${error4 instanceof Error ? error4.message : error4}); it ends itself at its start's limit, and the next sweep terminates it.`
+          );
+        }
+      }
+    };
     try {
-      return await this.#attach(registered2, run3, token, holder, 1, true, log);
+      return await this.#attach(registered2, run3, token, holder, 1, true, log, replace);
     } catch (error4) {
       await this.#registry.end(
         record.nonce,
         error4 instanceof PodStartFailure ? `${START_FAILED}${error4.message}` : error4 instanceof PodUnavailable ? `${UNAVAILABLE}${error4.message}` : `it did not serve ${this.#settings.model}`
       );
-      const from = await billedSince(this.#host, pod.id, life.from, this.#now()) ?? life.from;
+      const last = current.pod;
+      const life = lifeOfPod(last, current.listed);
+      const from = await billedSince(this.#host, last.id, life.from, this.#now()) ?? life.from;
       this.#events.push(
-        await terminatePod(this.#host, pod.id, void 0, {
+        await terminatePod(this.#host, last.id, void 0, {
           reason: `it did not serve ${this.#settings.model}; it cost about ${usd(podCost(new Date(from), this.#now(), life.pricePerSecond))}`,
           log,
           life: { ...life, from, to: this.#now().getTime() },
@@ -30140,19 +30432,23 @@ var PodInference = class {
    * pod's start shares it: its cost starts with the pod; one that joins a pod already serving
    * starts then. A pod whose image is not known to serve one run at a time must serve several.
    */
-  async #attach(record, run3, token, holder, seat, own, log) {
+  async #attach(record, run3, token, holder, seat, own, log, replace) {
     const { model, image: image2 } = this.#settings;
-    const podId = record.pod;
-    if (!podId) throw new Error("The pod registry holds no pod ID for these settings.");
-    const target = { url: "", nonce: record.nonce };
-    const created = record.createdAt?.getTime() ?? this.#now().getTime();
+    const first = record.pod;
+    if (!first) throw new Error("The pod registry holds no pod ID for these settings.");
+    const target = { url: "", nonce: record.nonce, pod: first };
+    const firstCreated = record.createdAt?.getTime() ?? this.#now().getTime();
     let checks2 = 0;
     let startedBefore = false;
+    const sizes = this.#options.imageSizes;
     const running = await waitUntilReady(
       this.#host,
-      podId,
-      async () => {
-        target.url ||= await this.#host.url(podId, GATEWAY_PORT);
+      first,
+      async (pod) => {
+        const podId2 = pod.id;
+        if (target.pod !== podId2) target.url = "";
+        target.pod = podId2;
+        target.url ||= await this.#host.url(podId2, GATEWAY_PORT);
         const response = await (this.#options.fetch ?? fetch)(`${target.url}/health`);
         const health = response.ok ? await response.json() : {};
         if (health.failed) {
@@ -30160,7 +30456,7 @@ var PodInference = class {
             () => ({})
           );
           throw new PodStartFailure(
-            `Pod ${podId} did not serve ${model}: ${status2.failure ?? "its gateway reported a failure"}`,
+            `Pod ${podId2} did not serve ${model}: ${status2.failure ?? "its gateway reported a failure"}`,
             status2.failureCode
           );
         }
@@ -30169,22 +30465,36 @@ var PodInference = class {
         return ready;
       },
       {
-        timeoutMs: Math.max(0, created + START_MINUTES * 6e4 - this.#now().getTime()),
-        allocationMs: Math.max(0, created + ALLOCATION_MINUTES * 6e4 - this.#now().getTime()),
+        timeoutMs: Math.max(0, firstCreated + START_MINUTES * 6e4 - this.#now().getTime()),
+        allocationMs: Math.max(
+          0,
+          firstCreated + ALLOCATION_MINUTES * 6e4 - this.#now().getTime()
+        ),
         wait: this.#options.wait,
         // Each change of the pod's phase and its image's progress, where the provider says them,
-        // and each move to another node.
+        // and each move to another node or new pod.
         log: (message) => log.info(message),
         now: () => this.#now(),
-        // Only the pod's creator moves it off a slow node; the deadlines count again from a move.
-        nodes: this.#host.reallocate ? {
+        // Only the pod's creator moves it off a slow node, or replaces it with a new pod where the
+        // provider cannot move it; the deadlines count again from a move or a new pod, which
+        // another task's wait follows through the registry.
+        nodes: {
           moves: own,
-          imageBytes: this.#options.imageSizes ? this.#options.imageSizes[image2] : imageBytes(image2),
+          imageBytes: sizes ? sizes[image2] : imageBytes(image2),
           timeoutMs: START_MINUTES * 6e4,
-          allocationMs: ALLOCATION_MINUTES * 6e4
-        } : void 0
+          allocationMs: ALLOCATION_MINUTES * 6e4,
+          ...own && replace && this.#host.replacesSlowPods ? { replace } : {},
+          ...own || !this.#host.replacesSlowPods ? {} : {
+            follow: async (gone) => {
+              const now = await this.#registry.pod(record.nonce).catch(() => void 0);
+              return now?.live && now.status === "serving" && now.pod && now.pod !== gone ? await this.#host.get(now.pod) : void 0;
+            }
+          }
+        }
       }
     );
+    const podId = running.id;
+    const created = podId === first ? firstCreated : running.createdAt.getTime();
     if (running.cudaVersion && (own || onVllm(this.#settings))) {
       log.info(`Pod ${podId} runs on a host with CUDA ${running.cudaVersion}.`);
     }
@@ -30309,8 +30619,7 @@ var PodInference = class {
     if (vllm2 || fits) await this.#estimate(vllm2?.weightsBytes, gpuMemory, log);
     const cached = vllm2 ? vllm2.cached : fits ? await this.#cachedFit(log) : void 0;
     const owner = this.#options.repository.owner.toLowerCase();
-    const now = this.#now();
-    const pod = await this.#host.create({
+    const spec = (now) => ({
       name: `codeman-${owner}-${record.settings}`.slice(0, 100),
       image: image2,
       command: bootstrap.command,
@@ -30354,15 +30663,19 @@ var PodInference = class {
       ...this.#settings.hosts ? { hosts } : {},
       ...priority ? { priority } : {}
     });
-    this.#events.push({ pod: pod.id, event: "created" });
-    const host = pod.host && prices.has(pod.host) ? pod.host : [...prices.keys()][0];
-    const listed = host && prices.get(host) || await this.#host.price(gpuType, host, priority);
-    const on = hosts.length > 1 || hosts[0] !== "secure" ? ` on ${host ?? hosts[0]} hosts` : "";
-    const waited = generatorsOnly ? `its generators (${generatorsOf2(this.#settings)})` : model;
-    log.info(
-      `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed * 3600)} per hour; waiting for ${waited}.`
-    );
-    return { pod, listed };
+    const create = async () => {
+      const pod = await this.#host.create(spec(this.#now()));
+      this.#events.push({ pod: pod.id, event: "created" });
+      const host = pod.host && prices.has(pod.host) ? pod.host : [...prices.keys()][0];
+      const listed = host && prices.get(host) || await this.#host.price(gpuType, host, priority);
+      const on = hosts.length > 1 || hosts[0] !== "secure" ? ` on ${host ?? hosts[0]} hosts` : "";
+      const waited = generatorsOnly ? `its generators (${generatorsOf2(this.#settings)})` : model;
+      log.info(
+        `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed * 3600)} per hour; waiting for ${waited}.`
+      );
+      return { pod, listed };
+    };
+    return { ...await create(), again: create };
   }
   /** The kinds of host the pod may run on, by preference. */
   get #hosts() {

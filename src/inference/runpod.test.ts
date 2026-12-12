@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Fetch } from "../budget.ts";
 import { podBootstrap } from "../gateway/bootstrap.ts";
 import { TEST_BOOTSTRAP } from "../testing/fake-releases.ts";
-import { PodUnavailable } from "./gpu.ts";
+import { PodUnavailable, RUNPOD_PHASE_WORDS } from "./gpu.ts";
 import { describeProblem, Runpod } from "./runpod.ts";
 
 function near(actual: number | undefined, expected: number): void {
@@ -540,4 +540,103 @@ test("a problem's validation errors are read as a list or by field", () => {
   );
   assert.equal(describeProblem(JSON.stringify({ errors: { replicas: 3 } })), undefined);
   assert.equal(describeProblem("<html>Bad Request</html>"), undefined);
+});
+
+test("a pod's state gives its phase in Runpod's words, and its container's start once it ran", async () => {
+  const { fetch } = fakeFetch([
+    pod,
+    { ...pod, status: "STARTING", startedAt: null },
+    { ...pod, status: "STARTING", startedAt: "2026-10-03T12:09:00Z" },
+    { ...pod, status: "RUNNING", startedAt: "2026-10-03T12:09:00Z" },
+    { ...pod, status: "RUNNING" },
+    { ...pod, status: "EXITED", startedAt: "2026-10-03T12:09:00Z" },
+  ]);
+  const runpod = new Runpod("rk", fetch);
+  assert.equal(runpod.pods.phaseWords, RUNPOD_PHASE_WORDS);
+  assert.equal(runpod.pods.replacesSlowPods, true);
+  const read = async () => {
+    const found = await runpod.pods.get("abc123");
+    return [found?.status, found?.phase, found?.phaseSince?.toISOString()];
+  };
+  assert.deepEqual(await read(), ["starting", "allocating", "2026-10-03T12:00:00.000Z"]);
+  assert.deepEqual(await read(), ["starting", "downloading", undefined]);
+  // Its container started: its image's pull is over, though Runpod still says `STARTING`.
+  assert.deepEqual(await read(), ["starting", "running", "2026-10-03T12:09:00.000Z"]);
+  assert.deepEqual(await read(), ["running", "running", "2026-10-03T12:09:00.000Z"]);
+  assert.deepEqual(await read(), ["running", "running", undefined]);
+  assert.deepEqual(await read(), ["stopped", undefined, undefined]);
+});
+
+/** Runpod's log stream: `events` as Server-Sent Events, closed after them unless `open`. */
+function logStream(events: string[], open = false): Response {
+  const encoder = new TextEncoder();
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const event of events) controller.enqueue(encoder.encode(event));
+        if (!open) controller.close();
+      },
+    }),
+    { status: 200, headers: { "Content-Type": "text/event-stream" } },
+  );
+}
+
+test("reads a pod's system log's last lines, and closes the stream once it is idle", async () => {
+  const data = (line: string, ts: string) =>
+    `id: ${ts}\ndata: ${JSON.stringify({ source: "system", line, ts })}\n\n`;
+  const { fetch, calls } = fakeFetch([
+    logStream(
+      [
+        data("Pulling image", "2026-12-12T10:00:00Z"),
+        ": a comment\n\n",
+        // An event split across chunks, and one whose data is not JSON.
+        data("start container", "2026-12-12T10:00:05Z").slice(0, 20),
+        data("start container", "2026-12-12T10:00:05Z").slice(20),
+        "data: plain text\n\n",
+      ],
+      true,
+    ),
+  ]);
+  const lines = await new Runpod("rk", fetch).podLog("abc123", {
+    source: "system",
+    tail: 500,
+    timeoutMs: 5_000,
+    idleMs: 20,
+  });
+  assert.deepEqual(lines, [
+    { line: "Pulling image", ts: "2026-12-12T10:00:00Z" },
+    { line: "start container", ts: "2026-12-12T10:00:05Z" },
+    { line: "plain text" },
+  ]);
+  assert.equal(calls[0]?.[0], "https://api.runpod.io/v2/pods/abc123/logs?source=system&tail=500");
+  assert.deepEqual(calls[0]?.[1].headers, {
+    Authorization: "Bearer rk",
+    Accept: "text/event-stream",
+  });
+  assert.ok(calls[0]?.[1].signal?.aborted, "the stream is closed");
+});
+
+test("a log Runpod refuses, or that never answers, throws without the pod's ID", async () => {
+  const refused = fakeFetch([
+    new Response('{"title":"Not Found","status":404,"detail":"No such pod."}', { status: 404 }),
+  ]);
+  await assert.rejects(
+    new Runpod("rk", refused.fetch).podLog("abc123", {
+      source: "system",
+      tail: 10,
+      timeoutMs: 1_000,
+      idleMs: 20,
+    }),
+    { message: "Runpod GET /pods/.../logs failed with 404: Not Found — No such pod." },
+  );
+  const silent = (async () => new Promise<Response>(() => {})) as unknown as Fetch;
+  await assert.rejects(
+    new Runpod("rk", silent).podLog("abc123", {
+      source: "system",
+      tail: 10,
+      timeoutMs: 30,
+      idleMs: 20,
+    }),
+    { message: "Runpod GET /pods/.../logs did not answer within 0 s." },
+  );
 });

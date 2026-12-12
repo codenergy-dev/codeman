@@ -39,6 +39,8 @@ export interface FakePod {
   createdAt: string;
   /** The host memory per GPU a Runpod pod asked for (`gpu.minRamPerGpu`). */
   minRamPerGpu?: number;
+  /** A Runpod pod's rank among the run's Runpod pods, from 0, which picks its timeline. */
+  rank?: number;
   /**
    * A Salad container group's: its priority, the machines its instance ran on, in order, and
    * whether it started when created.
@@ -63,6 +65,12 @@ export interface FakeGpuClass {
   /** The most memory a container on it may ask, in MB (MiB). */
   max_ram?: number;
 }
+
+/**
+ * The key Runpod gives each pod in its environment, which the fake's system log prints: the check
+ * cannot hide it, not knowing it, so it must leave the line out.
+ */
+export const POD_RUNPOD_KEY = "rpa_podkeyx9k0123";
 
 /** The ID of each Salad group's instance, which a reallocation keeps. */
 const INSTANCE_ID = "6f1c2a4e-0b7d-4c3e-9a51-2d8e7f6a1b90";
@@ -124,6 +132,17 @@ export interface FakeSaladOptions {
   nodes?: readonly (readonly FakeSaladPhase[])[];
   /** Salad's answer to a reallocation, with a problem's details; 202 by default. */
   reallocateStatus?: number;
+}
+
+/**
+ * A Runpod pod's state on its way to running, from `at` ms after its creation on the fake's clock;
+ * `started`, a `STARTING` pod's container having started then, which `RUNNING` implies at its own
+ * `at`.
+ */
+export interface FakeRunpodState {
+  status: "PROVISIONING" | "STARTING" | "RUNNING";
+  at: number;
+  started?: boolean;
 }
 
 /** A state of a Salad instance on its way to running, from `at` ms. */
@@ -198,6 +217,23 @@ export interface FakeOptions {
    * or a request that fails before any answer (`unreachable`).
    */
   podLog?: { text?: (pod: FakePod) => string; status?: number; unreachable?: boolean };
+  /**
+   * Each Runpod pod's way to running, by its rank among the run's Runpod pods, the last one for
+   * the pods past them; `RUNNING` from the creation by default, without `startedAt`.
+   */
+  runpodStates?: readonly (readonly FakeRunpodState[])[];
+  /**
+   * Runpod's `GET /v2/pods/{id}/logs?source=system`: by default, lines of the image's pull, one
+   * with the pod's ID and one that prints an environment variable; or these `lines`, this
+   * `status`, or a request that fails before any answer (`unreachable`). The stream ends after
+   * them, unless `open` keeps it open, as Runpod's.
+   */
+  systemLog?: {
+    lines?: (pod: FakePod) => string[];
+    status?: number;
+    unreachable?: boolean;
+    open?: boolean;
+  };
 }
 
 /** A file of each task's format, as the generator server writes it: only its signature matters. */
@@ -249,11 +285,14 @@ export class FakeRunpod {
   readonly saladBodies: Record<string, unknown>[] = [];
   /** Each Salad reallocation asked, by the group's name, refused ones included. */
   readonly saladReallocations: string[] = [];
+  /** Each Runpod system log asked, by the pod's ID. */
+  readonly systemLogReads: string[] = [];
   /** The generator jobs submitted to the pods' gateways, by ID. */
   readonly jobs = new Map<string, FakeJob>();
   readonly options: FakeOptions;
   readonly #lines: readonly string[];
   #next = 1;
+  #runpodPods = 0;
 
   /** `lines`: what the check has printed so far, read at each request. */
   constructor(lines: readonly string[], options: FakeOptions = {}) {
@@ -294,6 +333,10 @@ export class FakeRunpod {
     const saladKey = headers.get("salad-api-key");
     if (saladKey) this.bearers.push({ token: saladKey, printed: [...this.#lines] });
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    if (url.hostname === "api.runpod.io" && /^\/v2\/pods\/[^/]+\/logs$/.test(url.pathname)) {
+      if (this.options.systemLog?.unreachable) throw new TypeError(`fetch failed for ${url.href}`);
+      return this.#systemLog(url);
+    }
     if (url.hostname === "api.runpod.io") return this.#runpod(method, url, body);
     if (url.hostname === "api.salad.com") return this.#salad(method, url.pathname, body);
     const gateway = /^(.+)\.salad\.cloud$/.exec(url.hostname);
@@ -346,7 +389,7 @@ export class FakeRunpod {
     if (method === "GET" && path === "/pods") {
       const live = [...this.pods.values()].filter((pod) => pod.status !== "TERMINATED");
       return json(200, {
-        pods: live.map((pod) => runpodPod(pod)),
+        pods: live.map((pod) => this.#runpodPod(pod)),
         pagination: { hasNextPage: false },
       });
     }
@@ -374,18 +417,22 @@ export class FakeRunpod {
         command: [...spec.entrypoint, ...spec.cmd],
         env: spec.env,
         status: "RUNNING",
-        createdAt: new Date().toISOString(),
+        createdAt: (this.options.runpodStates
+          ? (this.options.now?.() ?? new Date())
+          : new Date()
+        ).toISOString(),
         ...(spec.gpu.minRamPerGpu ? { minRamPerGpu: spec.gpu.minRamPerGpu } : {}),
+        rank: this.#runpodPods++,
       };
       this.pods.set(pod.id, pod);
       this.options.onCreate?.(pod);
       if (this.options.loseCreateAnswer) throw new TypeError("fetch failed");
-      return json(200, runpodPod(pod, this.options.podsFail));
+      return json(200, this.#runpodPod(pod, this.options.podsFail));
     }
     const pod = this.pods.get(decodeURIComponent(path.slice("/pods/".length)));
     if (path.startsWith("/pods/") && method === "GET") {
       if (!pod || pod.status === "TERMINATED") return json(404, {});
-      return json(200, runpodPod(pod, this.options.podsFail));
+      return json(200, this.#runpodPod(pod, this.options.podsFail));
     }
     if (path.startsWith("/pods/") && method === "DELETE") {
       if (!pod) return json(404, {});
@@ -600,6 +647,64 @@ export class FakeRunpod {
               },
       networking: { dns: `${pod.id}.salad.cloud` },
     };
+  }
+
+  /** A Runpod pod as its API gives it: its state on its timeline, on the fake's clock. */
+  #runpodPod(pod: FakePod, failed = false) {
+    const states = this.options.runpodStates;
+    const answer = runpodPod(pod, failed);
+    if (!states || pod.status !== "RUNNING" || failed) return answer;
+    const timeline = states[Math.min(pod.rank ?? 0, states.length - 1)] ?? [];
+    const created = Date.parse(pod.createdAt);
+    const age = (this.options.now?.() ?? new Date()).getTime() - created;
+    const state = timeline.filter((one) => one.at <= age).at(-1) ?? timeline[0];
+    if (!state) return answer;
+    const started =
+      state.status === "RUNNING" || state.started
+        ? timeline.find((one) => one.status === "RUNNING" || one.started)
+        : undefined;
+    return {
+      ...answer,
+      status: state.status,
+      startedAt: started ? new Date(created + started.at).toISOString() : null,
+    };
+  }
+
+  /**
+   * Runpod's system log of a pod, as Server-Sent Events of `{source, line, ts}`: the lines it
+   * holds, then the end of the stream, or none while `open`.
+   */
+  #systemLog(url: URL): Response {
+    const id = decodeURIComponent(url.pathname.split("/")[3] ?? "");
+    const pod = this.pods.get(id);
+    this.systemLogReads.push(id);
+    const options = this.options.systemLog ?? {};
+    if (url.searchParams.get("source") !== "system") {
+      this.unexpected.push(`GET runpod logs source=${url.searchParams.get("source")}`);
+    }
+    if (!pod) return json(404, { title: "Not Found", status: 404, detail: "No such pod." });
+    if (options.status !== undefined && options.status !== 200) {
+      return json(options.status, { title: "Error", status: options.status, detail: "No logs." });
+    }
+    const lines = options.lines?.(pod) ?? [
+      "Pulling image docker.io/vllm/vllm-openai",
+      `Pod ${pod.id} placed on a host`,
+      `create container with env CODEMAN_NONCE=${pod.env.CODEMAN_NONCE} RUNPOD_API_KEY=${POD_RUNPOD_KEY}`,
+      "Digest: sha256:0123",
+      "start container",
+    ];
+    const encoder = new TextEncoder();
+    const events = lines.map(
+      (line, index) =>
+        `id: ${index}\ndata: ${JSON.stringify({ source: "system", line, ts: `2026-12-12T10:00:0${index % 10}Z` })}\n\n`,
+    );
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const event of events) controller.enqueue(encoder.encode(event));
+        if (!options.open) controller.close();
+      },
+    });
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
   }
 
   /** A pod's log, which the gateway replaced none of the check's secrets in. */

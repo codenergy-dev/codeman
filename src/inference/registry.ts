@@ -376,6 +376,34 @@ export class PodRegistry {
   }
 
   /**
+   * The creator replaces its serving pod `pod`, still starting too slowly, with a new one (decision
+   * 29 of the plan for generators): the pod is being created again, under a new creation lease, so
+   * no sweep terminates the new pod before `register` names it, nor the old one meanwhile, and new
+   * tasks wait for it; its leases and seats stay. False when the pod is no longer live and serving
+   * with that ID.
+   */
+  replacing(nonce: string, pod: string): Promise<boolean> {
+    return this.#store.transaction(
+      async (tx) => {
+        const document = await tx.get(this.#path(nonce));
+        const current = document && registered(document);
+        if (!current?.live || current.status !== "serving" || current.pod !== pod) return false;
+        tx.write({
+          op: "set",
+          path: this.#path(nonce),
+          fields: {
+            status: "creating",
+            creatingUntil: new Date(this.#now().getTime() + CREATE_LEASE_MS),
+          },
+          merge: true,
+        });
+        return true;
+      },
+      { attempts: ATTEMPTS },
+    );
+  }
+
+  /**
    * The task leaves the pod: its lease becomes a keep lease until `keepUntil`, or ends; with
    * `onlyKeep`, only a keep lease ends, never a run's. With `abandon`, no task joins the pod any
    * more. When no unexpired lease remains, the pod ends, and the caller terminates it; unless

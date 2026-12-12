@@ -23,7 +23,9 @@ import {
 import {
   type FakeOptions,
   FakeRunpod,
+  type FakeRunpodState,
   type FakeSaladPhase,
+  POD_RUNPOD_KEY,
   SALAD_CLASSES,
   SALAD_ORGANIZATION,
   SALAD_PROJECT,
@@ -31,6 +33,9 @@ import {
 import { NodeWatch } from "./salad.ts";
 
 const KEY = "rpa_TESTKEY0123456789abcdefghijklmnop";
+
+/** The heading of a Runpod pod's system log in its file. */
+const SYSTEM_HEADING = "\n--- Runpod's system log: its last lines (source=system) ---\n";
 
 /** A new directory for a run's pods' logs. */
 function logsDir(): string {
@@ -104,7 +109,7 @@ async function run(
     env,
   });
   const logs = readLogs(dir);
-  assertLogsClean(logs, secrets(runpod));
+  assertLogsClean(logs, [...secrets(runpod), POD_RUNPOD_KEY]);
   return { code, lines, runpod, logs };
 }
 
@@ -234,7 +239,7 @@ describe("the pod check", () => {
     assert.equal(code, 1);
     assert.match(
       line(lines, "ollama.start"),
-      /result=fail error=Error reason="The pod was failed before it served." .* pods=1$/,
+      /result=fail error=Error reason="The pod was failed before it served." .* pods=1 replacements=0$/,
     );
     assert.equal(runpod.pods.size, 1);
     assertAllTerminated(runpod);
@@ -262,10 +267,23 @@ describe("the pod check", () => {
       assert.match(text, /\[codeman\] Pod \[hidden\] at \[hidden\], nonce \[hidden\]\.\n/);
       // Runpod's key, the admin token and the run's credential, which the fake gateway left there.
       assert.ok((text.match(/Bearer \[hidden\] ✓/g) ?? []).length >= 3, text);
-      const count = text.split("\n").filter((one) => one !== "").length;
+      // Then Runpod's system log, scrubbed too, without the line that prints the environment.
+      const [gateway = "", system = ""] = text.split(SYSTEM_HEADING);
+      assert.equal(
+        system,
+        [
+          "2026-12-12T10:00:00Z  Pulling image docker.io/vllm/vllm-openai",
+          "2026-12-12T10:00:01Z  Pod [hidden] placed on a host",
+          "2026-12-12T10:00:03Z  Digest: sha256:0123",
+          "2026-12-12T10:00:04Z  start container",
+          "(1 line left out: they looked like environment variables or a key.)",
+          "",
+        ].join("\n"),
+      );
+      const count = gateway.split("\n").filter((one) => one !== "").length;
       assert.equal(
         line(lines, `${engine}.log`),
-        `[pod-check] ${engine}.log result=pass file=${file} lines=${count}`,
+        `[pod-check] ${engine}.log result=pass file=${file} lines=${count} system_lines=4`,
       );
       assert.ok(
         lines.indexOf(line(lines, `${engine}.log`)) < lines.indexOf(line(lines, `${engine}.end`)),
@@ -284,7 +302,11 @@ describe("the pod check", () => {
     });
     assert.equal(code, 0, lines.join("\n"));
     assertNothingLeaks(lines, runpod);
-    assert.equal(logs.get("ollama-1.log"), "run [hidden] key [hidden] admin [hidden]\n");
+    assert.ok(
+      logs
+        .get("ollama-1.log")
+        ?.startsWith(`run [hidden] key [hidden] admin [hidden]\n${SYSTEM_HEADING}`),
+    );
   });
 
   test("writes no log without a logs directory, and asks for none", async () => {
@@ -304,24 +326,30 @@ describe("the pod check", () => {
     const refused = await run(["--checks=ollama"], { podLog: { status: 500 } });
     assert.equal(refused.code, 0, refused.lines.join("\n"));
     assertNothingLeaks(refused.lines, refused.runpod);
-    assert.equal(
-      refused.logs.get("ollama-1.log"),
-      "The pod check could not fetch this pod's log: its gateway answered 500.\n",
+    assert.ok(
+      refused.logs
+        .get("ollama-1.log")
+        ?.startsWith(
+          `The pod check could not fetch this pod's log: its gateway answered 500.\n${SYSTEM_HEADING}`,
+        ),
     );
     assert.equal(
       line(refused.lines, "ollama.log"),
-      "[pod-check] ollama.log result=unavailable file=ollama-1.log http_status=500",
+      "[pod-check] ollama.log result=unavailable file=ollama-1.log http_status=500 system_lines=4",
     );
     const lost = await run(["--checks=ollama"], { podLog: { unreachable: true } });
     assert.equal(lost.code, 0, lost.lines.join("\n"));
     assertNothingLeaks(lost.lines, lost.runpod);
-    assert.equal(
-      lost.logs.get("ollama-1.log"),
-      "The pod check could not fetch this pod's log: fetch failed for [url]\n",
+    assert.ok(
+      lost.logs
+        .get("ollama-1.log")
+        ?.startsWith(
+          `The pod check could not fetch this pod's log: fetch failed for [url]\n${SYSTEM_HEADING}`,
+        ),
     );
     assert.equal(
       line(lost.lines, "ollama.log"),
-      "[pod-check] ollama.log result=unavailable file=ollama-1.log",
+      "[pod-check] ollama.log result=unavailable file=ollama-1.log system_lines=4",
     );
   });
 
@@ -337,6 +365,137 @@ describe("the pod check", () => {
     assert.match(line(lines, "vllm.log"), /result=pass file=vllm-1.log lines=\d+/);
   });
 
+  /** A clock that the check's waits move, from a fixed time, for Runpod's states. */
+  const runpodClock = () => {
+    let at = Date.parse("2026-12-12T12:00:00Z");
+    return {
+      now: () => new Date(at),
+      wait: async (ms: number) => {
+        at += ms;
+      },
+    };
+  };
+  /** A pod that provisions for 5 s, then starts, and runs from `runs` ms, if it does. */
+  const runpodStates = (runs?: number): FakeRunpodState[] => [
+    { status: "PROVISIONING", at: 0 },
+    { status: "STARTING", at: 5_000 },
+    ...(runs === undefined ? [] : [{ status: "RUNNING" as const, at: runs }]),
+  ];
+
+  test("each start line on Runpod gives the length of each of its states, in Runpod's words", async () => {
+    const clock = runpodClock();
+    const { code, lines } = await run(
+      ["--checks=ollama", "--gpu=NVIDIA RTX A5000"],
+      { now: clock.now, runpodStates: [runpodStates(60_000)] },
+      { now: clock.now, wait: clock.wait },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assert.match(
+      line(lines, "ollama.start"),
+      / create_s=\S+ provisioning_s=10 starting_s=50 replacements=0 serve_s=\S+$/,
+    );
+  });
+
+  test("a Runpod pod still starting past the image's budget is replaced, and the new one serves", async () => {
+    const clock = runpodClock();
+    const { code, lines, runpod, logs } = await run(
+      ["--checks=ollama", "--gpu=NVIDIA RTX A5000"],
+      { now: clock.now, runpodStates: [runpodStates(), runpodStates(60_000)] },
+      { now: clock.now, wait: clock.wait },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assertNothingLeaks(lines, runpod);
+    assertAllTerminated(runpod);
+    assert.equal(runpod.pods.size, 2);
+    const [first, second] = [...runpod.pods.values()];
+    assert.equal(second?.env.CODEMAN_NONCE, first?.env.CODEMAN_NONCE);
+    // Each state's length over both pods: 10 s and 6 min 50 s, then 10 s and 50 s.
+    assert.match(
+      line(lines, "ollama.start"),
+      /result=pass .* provisioning_s=20 starting_s=460 replacements=1 serve_s=\S+$/,
+    );
+    // The pod given up costs its 7 minutes at 0.27 USD an hour, in the run's cost.
+    const end = /cost_usd=(\S+) replaced_cost_usd=(\S+) /.exec(line(lines, "ollama.end"));
+    assert.ok(end, line(lines, "ollama.end"));
+    assert.equal(Number(end[2]), 0.032);
+    assert.equal(Number(end[1]), Math.round((0.0123 + 0.0315) * 1000) / 1000);
+    assert.match(line(lines, "cleanup"), / pods=2 leftover_pods=0$/);
+    // The pod given up never ran: its file lists its states and its replacement, then its system
+    // log, which shows its pull.
+    assert.equal(
+      logs.get("ollama-1.log"),
+      [
+        "This pod never ran: it was last seen starting (pulling its image and starting its container).",
+        "",
+        "Each read that changed its phase or progress, timed from its creation:",
+        "    0 s  provisioning",
+        "   10 s  starting",
+        "  7 min  replaced (pod 2 of 4)",
+        "",
+        SYSTEM_HEADING.slice(1, -1),
+        "2026-12-12T10:00:00Z  Pulling image docker.io/vllm/vllm-openai",
+        "2026-12-12T10:00:01Z  Pod [hidden] placed on a host",
+        "2026-12-12T10:00:03Z  Digest: sha256:0123",
+        "2026-12-12T10:00:04Z  start container",
+        "(1 line left out: they looked like environment variables or a key.)",
+        "",
+      ].join("\n"),
+    );
+    assert.equal(
+      lines.filter((one) => one.startsWith("[pod-check] ollama.log "))[0],
+      "[pod-check] ollama.log result=unavailable file=ollama-1.log reason=never-ran system_lines=4",
+    );
+    assert.match(logs.get("ollama-2.log") as string, /\[codeman\] Ready\.\n/);
+    assert.deepEqual(runpod.systemLogReads, [first?.id, second?.id]);
+  });
+
+  test("a Runpod start whose 4 pods all start too slowly is unavailable, each pod terminated", async () => {
+    const clock = runpodClock();
+    const { code, lines, runpod, logs } = await run(
+      ["--checks=ollama", "--gpu=NVIDIA RTX A5000"],
+      { now: clock.now, runpodStates: [runpodStates()] },
+      { now: clock.now, wait: clock.wait },
+    );
+    assert.equal(code, 1);
+    assertNothingLeaks(lines, runpod);
+    assertAllTerminated(runpod);
+    assert.equal(runpod.pods.size, 4);
+    assert.match(
+      line(lines, "ollama.start"),
+      /result=unavailable error=PodUnavailable message="Pod \[hidden\] found no host that starts its image fast enough: 4 pods, the last still starting after 6 min 50 s." .* pods=4 provisioning_s=40 starting_s=1640 replacements=3$/,
+    );
+    assert.match(line(lines, "cleanup"), /result=pass pods=4 leftover_pods=0$/);
+    assert.deepEqual(
+      [...logs.keys()],
+      ["ollama-1.log", "ollama-2.log", "ollama-3.log", "ollama-4.log"],
+    );
+    for (const file of logs.values()) assert.match(file, /^This pod never ran: /);
+    // Every pod's 7 minutes count in the run's pods' cost: 28 minutes at 0.27 USD an hour.
+    assert.match(line(lines, "done"), / pods_cost_usd=0\.126$/);
+  });
+
+  test("a system log Runpod refuses, or that cannot be reached, writes why in the pod's file", async () => {
+    for (const [systemLog, why] of [
+      [{ status: 500 }, "Runpod GET /pods/.../logs failed with 500: Error No logs."],
+      [{ unreachable: true }, "fetch failed for [url]"],
+    ] as const) {
+      const { code, lines, runpod, logs } = await run(["--checks=ollama"], { systemLog });
+      assert.equal(code, 0, lines.join("\n"));
+      assertNothingLeaks(lines, runpod);
+      const text = logs.get("ollama-1.log") as string;
+      assert.ok(
+        text.endsWith(
+          `${SYSTEM_HEADING}The pod check could not read this pod's system log: ${why}\n`,
+        ),
+        text,
+      );
+      assert.match(
+        line(lines, "ollama.log"),
+        /^\[pod-check\] ollama.log result=pass file=ollama-1.log lines=\d+$/,
+      );
+    }
+  });
+
   test("prints the GPU it chose, and the catalog's availability, before each pod", async () => {
     const { lines } = await run([]);
     assert.match(
@@ -345,12 +504,12 @@ describe("the pod check", () => {
     );
     assert.match(
       line(lines, "ollama.start"),
-      /result=pass engine=ollama model=qwen2.5:0.5b attempt=1 gpu="NVIDIA RTX A4000" cloud=secure price_per_hour_usd=0.27 memory_gb=24 availability=HIGH data_centers=2 data_centers_with_room=1 create_s=\S+ serve_s=\S+$/,
+      /result=pass engine=ollama model=qwen2.5:0.5b attempt=1 gpu="NVIDIA RTX A4000" cloud=secure price_per_hour_usd=0.27 memory_gb=24 availability=HIGH data_centers=2 data_centers_with_room=1 create_s=\S+ replacements=0 serve_s=\S+$/,
     );
     // Runpod says no phase on a pod's way to running: the line measures none.
     assert.match(
       line(lines, "vllm.start"),
-      /attempt=1 gpu="NVIDIA RTX A4000" cloud=secure .*create_s=\S+ serve_s=\S+$/,
+      /attempt=1 gpu="NVIDIA RTX A4000" cloud=secure .*create_s=\S+ replacements=0 serve_s=\S+$/,
     );
   });
 

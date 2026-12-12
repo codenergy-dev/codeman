@@ -29,7 +29,7 @@ import {
 } from "../testing/gguf.ts";
 import { seedRuns } from "../testing/ledger-runs.ts";
 import { generatorsAlone } from "./generators.ts";
-import { FitRefused, type PodSpec, PodStartFailure } from "./gpu.ts";
+import { FitRefused, type PodSpec, PodStartFailure, RUNPOD_PHASE_WORDS } from "./gpu.ts";
 import type { ModelHub } from "./huggingface.ts";
 import { ENGINE_RELEASES, IMAGES_BEFORE_SALAD } from "./images.ts";
 import { IMAGES_WITHOUT_OLLAMA_SETTINGS, ollama, SINGLE_RUN_IMAGES } from "./ollama.ts";
@@ -100,6 +100,7 @@ function setup(
     releases?: ReturnType<typeof fakeReleases>;
     generatorPeaks?: Readonly<Record<string, number>>;
     reallocates?: boolean;
+    replacesSlowPods?: boolean;
     imageSizes?: Readonly<Record<string, number>>;
   } = {},
 ) {
@@ -110,6 +111,7 @@ function setup(
     noBilling: options.noBilling === true,
     billsWhileRunning: options.billsWhileRunning === true,
     reallocates: options.reallocates === true,
+    ...(options.replacesSlowPods ? { replacesSlowPods: true, phaseWords: RUNPOD_PHASE_WORDS } : {}),
   });
   const gateways = new FakeGateways(gpu, { real: options.real === true });
   after(() => gateways.close());
@@ -1732,6 +1734,169 @@ test("a pod whose image's size is unknown is never moved", async () => {
     `Pod pod1 was not ready within ${START_MINUTES} minutes: it was still downloading its image (0%).`,
   );
   assert.deepEqual(gpu.reallocated, []);
+});
+
+test("a Runpod pod still starting past its image's budget is replaced by a new pod, which serves", async () => {
+  const sizes = { [ONE_RUN_IMAGE]: 9.21e9 };
+  const { gpu, registry, make, setWait, advance } = setup({
+    replacesSlowPods: true,
+    imageSizes: sizes,
+  });
+  setWait(async (ms) => advance(ms));
+  gpu.startAfterById.set("pod1", Number.POSITIVE_INFINITY);
+  gpu.startAfterById.set("pod2", 30);
+  gpu.phases = () => ({ phase: "downloading" });
+  const runtime = new FakeRuntime();
+  const opened = await make().open(
+    { task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 },
+    runtime,
+  );
+  const handle = JSON.parse(opened.handle) as PodHandle;
+  assert.equal(handle.podId, "pod2");
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  // The same settings and nonce, and a start limit of its own, 25 minutes from its creation.
+  const [first, second] = gpu.created;
+  assert.equal(second?.env.CODEMAN_NONCE, first?.env.CODEMAN_NONCE);
+  assert.equal(second?.env.CODEMAN_START_BY, "2026-10-03T12:43:30.000Z");
+  assert.equal(second?.env.CODEMAN_START_WITHIN_MINUTES, undefined);
+  assert.equal(second?.gpuType, first?.gpuType);
+  // The registry names the new pod, from its creation; the run counts from then.
+  const [record] = await registry.live();
+  assert.equal(record?.pod, "pod2");
+  assert.equal(record?.status, "serving");
+  assert.equal(record?.createdAt?.toISOString(), "2026-10-03T12:18:30.000Z");
+  assert.equal(handle.start, Date.parse("2026-10-03T12:18:30Z"));
+  const info = runtime.logged("info");
+  assert.ok(
+    info.includes(
+      "Pod pod1 is replaced by a new pod (2 of 4): it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+    ),
+    info.join("\n"),
+  );
+  assert.ok(info.some((line) => line.startsWith("Created pod pod2 with GPU-A")));
+  assert.ok(
+    runtime
+      .logged("warning")
+      .includes(
+        "Terminated pod pod1: it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB; pod pod2 replaces it; it cost about US$ 0.22.",
+      ),
+  );
+  // The pod given up reaches the ledger with its life, on a document of its own.
+  const nonce = first?.env.CODEMAN_NONCE ?? "";
+  assert.deepEqual(
+    opened.pods?.map(({ pod, event, life }) => [pod, event, life]),
+    [
+      ["pod1", "created", undefined],
+      ["pod2", "created", undefined],
+      [
+        "pod1",
+        "terminated",
+        {
+          record: `${nonce}-pod1`,
+          provider: "fake",
+          from: Date.parse("2026-10-03T12:00:00Z"),
+          to: Date.parse("2026-10-03T12:18:30Z"),
+          pricePerSecond: 0.0002,
+        },
+      ],
+    ],
+  );
+});
+
+test("a Runpod start that found no fast host in 4 pods terminates each, and the run falls back", async () => {
+  const sizes = { [SHARED_IMAGE]: 3.37e9 };
+  const { gpu, registry, make, setWait, advance } = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    replacesSlowPods: true,
+    imageSizes: sizes,
+  });
+  setWait(async (ms) => advance(ms));
+  gpu.startAfter = Number.POSITIVE_INFINITY;
+  gpu.phases = () => ({ phase: "downloading" });
+  const keyed: Partial<PodSettings> = { concurrency: { key: "0123456789abcdef", pods: 1 } };
+  const failure = await make(keyed)
+    .open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, new FakeRuntime())
+    .catch((error: unknown) => error);
+  assert.ok(failure instanceof ProfileUnavailable);
+  assert.equal(
+    failure.message,
+    "Pod pod4 found no host that starts its image fast enough: 4 pods, the last still starting after 6 min 50 s.",
+  );
+  assert.equal(gpu.created.length, 4);
+  assert.deepEqual(gpu.terminated, ["pod1", "pod2", "pod3", "pod4"]);
+  assert.equal(gpu.live.size, 0, "no pod left");
+  assert.deepEqual(await registry.live(), []);
+  assert.ok((await registry.instances()).get("0123456789abcdef")?.unavailableUntil);
+  // Each pod's life reaches the ledger: the three given up on documents of their own.
+  const nonce = gpu.created[0]?.env.CODEMAN_NONCE ?? "";
+  const lives = failure.pods.flatMap(({ event, life }) =>
+    event === "terminated" && life ? [life.record] : [],
+  );
+  assert.deepEqual(lives, [`${nonce}-pod1`, `${nonce}-pod2`, `${nonce}-pod3`, nonce]);
+});
+
+test("a task that joined a starting Runpod pod follows the pod that replaced it", async () => {
+  const sizes = { [SHARED_IMAGE]: 3.37e9 };
+  const { gpu, registry, open, setWait, advance } = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    replacesSlowPods: true,
+    imageSizes: sizes,
+  });
+  gpu.startAfterById.set("pod1", Number.POSITIVE_INFINITY);
+  gpu.startAfterById.set("pod2", 20);
+  gpu.phases = () => ({ phase: "downloading" });
+  let joining: ReturnType<typeof open> | undefined;
+  let joined = () => {};
+  const joinerWaits = new Promise<void>((resolve) => {
+    joined = resolve;
+  });
+  let waits = 0;
+  setWait(async (ms) => {
+    waits++;
+    // Task 8 joins the pod task 7 created, while it starts; then both wait, each half the time.
+    if (waits === 1) {
+      joining = open("8", "300", { parallel: 4 });
+      await joinerWaits;
+    } else if (waits === 2) {
+      joined();
+    }
+    advance(ms / 2);
+    // Each turn lets the other task's reads and its gateway's answers through.
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+  const creator = await open("7", "300", { parallel: 4 });
+  const joiner = await (joining as ReturnType<typeof open>);
+  assert.equal(creator.handle.podId, "pod2");
+  assert.equal(joiner.handle.podId, "pod2");
+  assert.equal(joiner.handle.nonce, creator.handle.nonce);
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  assert.equal(gpu.created.length, 2, "no other pod");
+  assert.ok(
+    joiner.runtime.logged("info").includes("Pod pod1 was replaced by pod pod2; waiting for it."),
+    joiner.runtime.logged("info").join("\n"),
+  );
+  assert.ok(joiner.runtime.logged("info").some((line) => line.startsWith("Sharing pod pod2, ")));
+  const [record] = await registry.live();
+  assert.deepEqual(record?.seats, ["o/r#7", "o/r#8"]);
+});
+
+test("while its creator replaces a pod, no sweep terminates the old pod or the new one", async () => {
+  const { gpu, registry, open } = setup({ real: true, image: SHARED_IMAGE });
+  const { handle } = await open("7", "300", { parallel: 4 });
+  assert.equal(await registry.replacing(handle.nonce, "pod9"), false, "not its pod");
+  assert.equal(await registry.replacing(handle.nonce, "pod1"), true);
+  // The new pod exists before the registry names it.
+  const spec = gpu.created[0] as NonNullable<(typeof gpu.created)[0]>;
+  await gpu.pods.create(spec);
+  // Another task on other settings sweeps.
+  await open("9", "301", { parallel: 2 });
+  assert.deepEqual(gpu.terminated, []);
+  assert.ok(gpu.live.has("pod1") && gpu.live.has("pod2"));
+  // New tasks on its settings wait for it meanwhile.
+  const [record] = (await registry.live()).filter((one) => one.nonce === handle.nonce);
+  assert.equal(record?.status, "creating");
 });
 
 test("a pod that gets no machine in time is deleted, and its creator and joiners fall back", async () => {
