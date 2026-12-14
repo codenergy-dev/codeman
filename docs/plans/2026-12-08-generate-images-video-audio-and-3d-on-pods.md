@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-14T15:59:02-03:00
+updated_at: 2026-12-14T16:56:57-03:00
 commit: ef8a9e6
 ---
 
@@ -307,6 +307,13 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
    - **Options:** (a) choose a GPU on Salad from the workflow's list, matched to Salad's classes by the GPU's model; (b) fix the check's records of a start; (c) let a Salad dispatch take up to 120 minutes, since vLLM's image alone may take 4 × 18 min 25 s on 4 nodes, which Salad does not bill; or keep 60 and accept that a dispatch with 3 reallocations never reaches the generators.
    - **Recommendation:** (a), (b) and (c), the cost cap (`max-usd`) unchanged.
    - **Answer (2026-12-14):** (a), (b) and (c) (step 37).
+31. **The generators' CUDA runtime on WSL2,** found by the `generate` dispatch on a Salad RTX 5090 of 2026-12-14 at `0cf816b` (step 38's probe): the host's driver supports CUDA 13.5 (`libcuda.so.1`'s `cuDriverGetVersion` gave 13050, and `cuInit` passed); `nvidia-smi` printed WSL's header, `NVIDIA-SMI 620.73.04  KMD Version: 621.40  CUDA UMD Version: 13.5`, which Codeman's patterns do not read. vLLM's engine mapped WSL's `libcuda` (`/usr/lib/wsl/drivers/…/libcuda.so.1.1`, through `/usr/lib/x86_64-linux-gnu/libcuda.so.1`). Both families' torch 2.15.0+cu132 still crashed in `torch._C._cuda_init()`. So the driver is not too old. A public report matches: on WSL2, the CUDA 13.2 runtime crashes in `cuInit`/`cudaGetDeviceCount` (in `libnvidia-ptxjitcompiler`, through the WSL driver's bridge), while 13.0 and 13.1 run, on Blackwell GPUs and several driver versions; NVIDIA has not answered it ([NVIDIA/cuda-samples#433](https://github.com/NVIDIA/cuda-samples/issues/433), read 2026-12-14, community reports only). vLLM's own torch, on CUDA 13.0, runs on the same hosts. PyTorch publishes torch 2.15.0 for `cu132` and `cu134` only; the newest `cu130` build is torch 2.14.1 (PyTorch's index, read 2026-12-14).
+   - **Options:**
+     - (a) **One build on CUDA 13.0:** the generators' torch becomes 2.14.1+cu130 on every pod, as vLLM's runtime, which runs on Runpod and Salad; the `cpu` variant follows to 2.14.1. A dependency change: the locks are made again, audited (OSV.dev, licenses), and the CPU suite's generators group and a Runpod `generate` dispatch check them again.
+     - (b) **Two builds:** cu130 on WSL2 hosts (WSL's `libcuda`), cu132 elsewhere: twice the locks, the checks and the downloads to keep.
+     - (c) **torch 2.15.0+cu134:** a newer runtime, which the report says still crashes some programs on 13.5; unproven.
+     - (d) **No generators on Salad:** a WSL2 host refuses the generators as the host's fault; Salad keeps serving models only.
+   - **Recommendation:** (a): the one runtime seen working on both providers, one build to keep, and no loss on Runpod, where CUDA 13.0 covers every GPU Codeman uses, Blackwell included. With it, Codeman reads WSL's `nvidia-smi` header too.
 
 ### Changes that need approval
 
@@ -723,6 +730,12 @@ The Secure Cloud dispatch, the first video on an Ollama pod and with the host's 
 - **vLLM** served 217 s after the gateway started, 124 s of them capturing CUDA graphs; its first chat took 0.4 s.
 - **The generators** downloaded their 182 files and installed in 12.3 minutes; both families' GPU check then crashed with `SIGSEGV` in `torch._C._cuda_init()`, and every kind failed with the check's message (decision 28).
 - **The pod's end** got `504` from Salad's `DELETE`; the cleanup deleted it 15 s later.
+
+**The same check again, 2026-12-14,** at `0cf816b`, on an RTX 5090: `result=fail`, 911 s, 0.094 USD.
+
+- **The node** came in 45 s and **downloaded the image in about 2 minutes,** reaching 100% 85 s after its first read; `downloading_s=138.2 creating_s=158.4`, with step 38's clamp. Both RTX 5090 nodes seen downloaded within a third of the budget or less; the RTX 3090 class's mostly did not.
+- **vLLM** served in 563 s from the pod's creation, and the generators downloaded and installed in 9 minutes.
+- **Step 38's probe:** `libcuda` says CUDA 13.5, `cuInit` passes; the GPU check of both families still crashed in `torch._C._cuda_init()` (decision 31).
 
 ## Out of scope
 
