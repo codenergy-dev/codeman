@@ -594,6 +594,8 @@ export class PodPhases {
   #progress: number | undefined;
   /** The last read, in ms. */
   #readAt: number | undefined;
+  /** The last read that said a phase, in ms: a later phase never starts before it. */
+  #phaseReadAt: number | undefined;
   /** When the image's progress was last logged, and at how much. */
   #logged: { at: number; progress: number } | undefined;
   /**
@@ -669,6 +671,10 @@ export class PodPhases {
    * Records one read of the pod, made at `at`, and gives the lines to log: a change of phase,
    * with the time since the pod's creation, but not a pod first seen already running; and, while
    * it downloads its image, the progress, at most once a minute unless it gained 10 points.
+   *
+   * A phase starts at the provider's `phaseSince`, or the read, whichever is earlier, but never
+   * before the last read that showed the phase before it: Salad's `update_time` may not move as
+   * an instance goes from `downloading` to `creating` (step 38 of the plan for generators).
    */
   see(pod: Pod, at: Date): string[] {
     const now = at.getTime();
@@ -676,6 +682,8 @@ export class PodPhases {
     this.#readAt = now;
     const { phase } = pod;
     if (phase === undefined) return [];
+    const previous = this.#phaseReadAt;
+    this.#phaseReadAt = now;
     const progress =
       phase === "downloading" && pod.pullingProgress !== undefined
         ? pod.pullingProgress
@@ -683,7 +691,8 @@ export class PodPhases {
     this.#record(now, phase, progress);
     if (phase !== this.#phase) {
       const first = this.#phase === undefined;
-      const since = Math.min(now, pod.phaseSince?.getTime() ?? now);
+      const said = Math.min(now, pod.phaseSince?.getTime() ?? now);
+      const since = first || previous === undefined ? said : Math.max(previous, said);
       if (phase === "allocating" && !first) this.#moves++;
       this.#segments.push({ phase, start: since });
       this.#phase = phase;

@@ -4,20 +4,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  cudaFromDriverVersion,
   cudaRefusal,
   driverLine,
   driverText,
   driverVersions,
   findCommand,
+  gpuCheckContext,
   gpuRefusal,
   HostGpuUnusable,
   hostFaultCode,
   hostGpu,
   hostMemoryText,
+  libcudaText,
   listenEverywhere,
+  mappedLibcuda,
   memoryLimit,
   memoryRoom,
+  nvidiaSmiSaid,
   oomKills,
+  type ProcFiles,
   providerTermination,
   readOnce,
 } from "./host.ts";
@@ -204,6 +210,130 @@ test("the gateway's line on the driver gives its versions, or says which nvidia-
     "nvidia-smi gave neither the driver's version nor its CUDA version.",
   );
   assert.equal(driverText(none), "no driver version, no CUDA version");
+});
+
+test("the driver's line adds what libcuda says, which wins over nvidia-smi when they differ", () => {
+  const wsl = "/usr/lib/wsl/lib/libcuda.so.1";
+  const both = driverVersions(
+    "| NVIDIA-SMI 580.102.01   Driver Version: 581.57   CUDA Version: 13.0 |",
+  );
+  assert.equal(
+    driverLine(both, { version: "13.0", paths: [wsl] }),
+    "The host's driver is 581.57, for CUDA 13.0; libcuda says CUDA 13.0 (/usr/lib/wsl/lib/libcuda.so.1).",
+  );
+  // As on a Salad host under WSL2, on 2026-12-14.
+  assert.equal(
+    driverLine(driverVersions("No version here"), { version: "13.0", paths: [wsl] }),
+    "nvidia-smi gave neither the driver's version nor its CUDA version; libcuda says CUDA 13.0 (/usr/lib/wsl/lib/libcuda.so.1).",
+  );
+  assert.equal(
+    driverLine(driverVersions(NVIDIA_SMI), {
+      version: "13.0",
+      paths: ["/usr/local/cuda/compat/libcuda.so.580.82.07"],
+    }),
+    "The host's driver is 550.127.05, for CUDA 12.4; libcuda says CUDA 13.0 (/usr/local/cuda/compat/libcuda.so.580.82.07), which the generators' version check takes.",
+  );
+  assert.equal(
+    driverLine(both, {
+      version: "13.0",
+      paths: [wsl],
+      error: "cuInit did not return: the probe exited with SIGSEGV",
+    }),
+    "The host's driver is 581.57, for CUDA 13.0; libcuda says CUDA 13.0 (/usr/lib/wsl/lib/libcuda.so.1), but cuInit did not return: the probe exited with SIGSEGV.",
+  );
+  assert.equal(
+    driverLine(both, { paths: [], error: "libcuda.so.1 could not be loaded: not found" }),
+    "The host's driver is 581.57, for CUDA 13.0; libcuda gave no CUDA version: libcuda.so.1 could not be loaded: not found.",
+  );
+  assert.equal(libcudaText({ version: "13.0", paths: [wsl] }), "libcuda: CUDA 13.0");
+  assert.equal(libcudaText({ paths: [], error: "x" }), "libcuda: no CUDA version");
+  assert.equal(libcudaText(undefined), "libcuda unread");
+  assert.deepEqual([13000, 12080, 13020, 0, Number.NaN].map(cudaFromDriverVersion), [
+    "13.0",
+    "12.8",
+    "13.2",
+    undefined,
+    undefined,
+  ]);
+});
+
+/** A `/proc` of the given processes: each its parent, its name and its mapped files. */
+function fakeProc(processes: Record<number, { parent: number; comm: string; maps: string[] }>): {
+  proc: ProcFiles;
+  read: string[];
+} {
+  const read: string[] = [];
+  return {
+    read,
+    proc: {
+      entries: async () => ["self", "cpuinfo", ...Object.keys(processes)],
+      read: async (path) => {
+        read.push(path);
+        const [, pid, file] = /^\/proc\/(\d+)\/(\w+)$/.exec(path) ?? [];
+        const one = processes[Number(pid)];
+        if (!one) throw new Error("ENOENT");
+        if (file === "stat") return `${pid} (${one.comm}) S ${one.parent} ${pid} ${pid} 0 -1\n`;
+        return one.maps
+          .map(
+            (file, index) =>
+              `7f00000${index}000-7f00000${index}fff r-xp 00000000 08:01 12345   ${file}`,
+          )
+          .concat("7ffd0000-7ffd1000 rw-p 00000000 00:00 0                          [stack]")
+          .join("\n");
+      },
+    },
+  };
+}
+
+test("a failed GPU check logs the libcuda the engine's processes mapped, and what nvidia-smi printed", async () => {
+  const wsl = "/usr/lib/wsl/lib/libcuda.so.1";
+  const { proc } = fakeProc({
+    1: { parent: 0, comm: "bootstrap", maps: ["/usr/bin/bash"] },
+    100: { parent: 1, comm: "vllm", maps: ["/usr/bin/python3.12"] },
+    // vLLM's engine process, a child of its server, and its own child.
+    120: {
+      parent: 100,
+      comm: "VLLM::EngineCore (x)",
+      maps: [wsl, "/usr/lib/wsl/drivers/nv.inf_amd64/libcuda.so.1.1", "/usr/lib/libcudart.so.13"],
+    },
+    130: { parent: 120, comm: "python3", maps: [wsl] },
+    // Not the engine's: its libcuda is left out.
+    200: { parent: 1, comm: "python3", maps: ["/other/libcuda.so.1"] },
+  });
+  assert.deepEqual(await mappedLibcuda(100, proc), [
+    wsl,
+    "/usr/lib/wsl/drivers/nv.inf_amd64/libcuda.so.1.1",
+  ]);
+  assert.deepEqual(await mappedLibcuda(undefined, proc), []);
+  assert.deepEqual(
+    await mappedLibcuda(100, {
+      entries: async () => Promise.reject(new Error("EACCES")),
+      read: async () => Promise.reject(new Error("EACCES")),
+    }),
+    [],
+  );
+  assert.deepEqual(await gpuCheckContext({ enginePid: 100, smi: async () => NVIDIA_SMI, proc }), [
+    "the engine's processes mapped /usr/lib/wsl/lib/libcuda.so.1, /usr/lib/wsl/drivers/nv.inf_amd64/libcuda.so.1.1.",
+    "nvidia-smi printed: Thu Dec 11 21:02:13 2026 / NVIDIA-SMI 550.127.05 Driver Version: 550.127.05 CUDA Version: 12.4 / GPU Name Persistence-M | Bus-Id Disp.A | Volatile Uncorr. ECC / Fan Temp Perf Pwr:Usage/Cap | Memory-Usage | GPU-Util Compute M. / MIG M. / 0 NVIDIA GeForce RTX 4090 On | 00000000:81:00.0 Off | Off.",
+  ]);
+  // An Ollama pod's engine may map none; nvidia-smi may fail.
+  assert.deepEqual(
+    await gpuCheckContext({
+      enginePid: 200,
+      smi: async () =>
+        Promise.reject(new Error("Command failed: nvidia-smi\nNVIDIA-SMI has failed")),
+      proc: fakeProc({ 200: { parent: 1, comm: "ollama", maps: [] } }).proc,
+    }),
+    [
+      "no engine process mapped libcuda.",
+      "nvidia-smi failed: Command failed: nvidia-smi NVIDIA-SMI has failed.",
+    ],
+  );
+  assert.equal(nvidiaSmiSaid({ text: "\n" }), "nvidia-smi printed nothing");
+  assert.equal(
+    nvidiaSmiSaid({ text: "x".repeat(1000) }).length,
+    "nvidia-smi printed: ".length + 400,
+  );
 });
 
 test("nvidia-smi is read once for every reader, its error too", async () => {

@@ -16,6 +16,7 @@ import {
   checkGeneratorsGpu,
   familyCommand,
   type GeneratorsVariable,
+  generatorsCudaRefusal,
   generatorsPeakBytes,
   generatorsVariable,
   generatorVariant,
@@ -24,6 +25,7 @@ import {
   nvidiaSmiOutput,
   type PreparedGenerators,
   prepareGenerators,
+  probeLibcuda,
   servicesSwap,
   startBeside,
   vllmSleeps,
@@ -33,9 +35,12 @@ import {
   driverText,
   driverVersions,
   findCommand,
+  gpuCheckContext,
   HostCudaTooOld,
   hostFaultCode,
   hostGpu,
+  type LibcudaReading,
+  libcudaText,
   listenEverywhere,
   memoryLimit,
   memoryRoom,
@@ -155,18 +160,24 @@ async function main(): Promise<void> {
   });
   await listenEverywhere((host) => gateway.listen(host, GATEWAY_PORT));
   log(`Gateway listening on port ${GATEWAY_PORT}.`);
-  // `nvidia-smi`, read once: its line on the driver, logged before any other reader's, then
-  // vLLM's check, the generators' variant and a GPU's fault (decision 28 of the plan for
-  // generators). A failed read logs nothing here: each reader says what it does without it.
+  // `nvidia-smi`, read once: its line on the driver, then vLLM's check, the generators' variant
+  // and a GPU's fault (decision 28 of the plan for generators). A failed read logs nothing here:
+  // each reader says what it does without it. On a pod with generators, the line waits for what
+  // `libcuda` says too, which the generators read (step 38).
   const smi = readOnce(nvidiaSmiOutput);
+  const libcuda = generators ? settled<LibcudaReading | undefined>() : undefined;
   void smi().then(
-    (output) => log(driverLine(driverVersions(output))),
+    async (output) => log(driverLine(driverVersions(output), await libcuda?.value)),
     () => undefined,
   );
   let prepared: Promise<void> | undefined;
-  if (generators) {
+  if (generators && libcuda) {
     // The third stage runs beside the primary's start, and never stops it (generators.ts).
-    ({ supervisor, prepared } = startGenerators(generators, gateway, log, smi));
+    ({ supervisor, prepared } = startGenerators(generators, gateway, log, {
+      smi,
+      libcuda,
+      enginePid: () => engineProcess?.pid,
+    }));
     const measuring = supervisor;
     void gpuMemoryTotal().then((mib) => {
       if (mib !== undefined) measuring.gpuTotalMib = mib;
@@ -244,17 +255,40 @@ async function main(): Promise<void> {
   }
 }
 
+/** A value given once, later: `set` settles `value`, and later calls change nothing. */
+interface Settled<T> {
+  value: Promise<T>;
+  set: (value: T) => void;
+}
+
+function settled<T>(): Settled<T> {
+  let set: (value: T) => void = () => {};
+  const value = new Promise<T>((resolve) => {
+    set = resolve;
+  });
+  return { value, set };
+}
+
 /**
  * Starts the pod's third stage in the background (generators.ts), and the supervisor that serves
  * the generators once it is done (supervisor.ts). A failure fails the generators alone: the
- * gateway reports it, and the primary goes on.
+ * gateway reports it, and the primary goes on. On a GPU, it first reads the driver's CUDA through
+ * `libcuda` (step 38 of the plan for generators), with the earliest Python the pod has: the
+ * image's `python3`, as vLLM's has, at once; else the generators' own, once installed and before
+ * the rest downloads. `libcuda` gets the reading, or undefined when there is none.
  */
 function startGenerators(
   variable: GeneratorsVariable,
   gateway: Gateway,
   log: (message: string) => void,
-  smi: () => Promise<string>,
+  host: {
+    smi: () => Promise<string>;
+    libcuda: Settled<LibcudaReading | undefined>;
+    /** The primary engine's process, whose descendants' `libcuda` a failed GPU check logs. */
+    enginePid: () => number | undefined;
+  },
 ): { supervisor: Supervisor; prepared: Promise<void> } {
+  const { smi, libcuda } = host;
   const base = process.env[HOME_VARIABLE] || "/tmp/codeman";
   const home = join(base, "generators");
   const supervisor = new Supervisor({
@@ -268,12 +302,28 @@ function startGenerators(
   });
   gateway.generators = supervisor;
   const prepare = async (): Promise<PreparedGenerators> => {
-    const variant = await generatorVariant(smi);
+    const python3 = await findCommand("python3", process.env);
+    const probe = async (python: string) => {
+      const reading = await probeLibcuda(python, { home });
+      libcuda.set(reading);
+      return reading;
+    };
+    const variant = await generatorVariant(smi, python3 ? () => probe(python3) : undefined);
+    if (variant !== "cu132") libcuda.set(undefined);
     log(`Generators: installing ${variant} builds for ${variable.models.join(", ")}.`);
     return prepareGenerators({
       variable,
       home,
       variant,
+      // Without the image's `python3`, the generators' own reads the driver, and refuses an old
+      // one before the wheels and the models download.
+      installedPython:
+        variant === "cu132" && !python3
+          ? async (python) => {
+              const refusal = generatorsCudaRefusal(await smi(), await probe(python));
+              if (refusal) throw refusal;
+            }
+          : undefined,
       // The e2e build's pods reach the fakes (src/e2e.ts); the published build, the internet.
       fetch: E2E?.fetch ?? fetch,
       log,
@@ -285,16 +335,19 @@ function startGenerators(
   const started = Date.now();
   const done = prepare().then(
     async (prepared) => {
+      libcuda.set(undefined);
       log(`Generators: ready after ${((Date.now() - started) / 60_000).toFixed(1)} minutes.`);
       // Before any server starts, beside the primary, which holds the GPU: a family whose check
       // fails serves no jobs, and the others and the primary go on (decision 28).
       if (prepared.variant === "cu132") {
         supervisor.step = "checking the generators' GPU";
-        const driver = await smi().then(
+        const said = await smi().then(
           (output) => driverText(driverVersions(output)),
           () => "unread",
         );
-        const failures = await checkGeneratorsGpu(prepared, { home, driver, log }).catch(
+        const driver = `${said}; ${libcudaText(await libcuda.value)}`;
+        const context = () => gpuCheckContext({ enginePid: host.enginePid(), smi });
+        const failures = await checkGeneratorsGpu(prepared, { home, driver, log, context }).catch(
           (error: unknown) => {
             log(
               `Generators: the GPU check could not run: ${error instanceof Error ? error.message : error}`,
@@ -318,6 +371,7 @@ function startGenerators(
       });
     },
     (error: unknown) => {
+      libcuda.set(undefined);
       supervisor.fail(
         error instanceof Error ? error.message : String(error),
         error instanceof HostCudaTooOld ? error.code : undefined,

@@ -21,6 +21,53 @@ import { describeProblem } from "./runpod.ts";
 const API = "https://api.salad.com/api/public";
 const GB = 1024 ** 3;
 
+/**
+ * The waits before each new try of a `GET` or a `DELETE` that Salad answered 502, 503 or 504, or
+ * that failed on the network, in ms: 3 more tries (step 38 of the plan for generators).
+ */
+export const SALAD_RETRY_MS: readonly number[] = [2_000, 4_000, 8_000];
+
+/** The answers of Salad's that a `GET` or a `DELETE` tries again after: its gateway's, for a moment. */
+const RETRIED_STATUSES = new Set([502, 503, 504]);
+
+/** Waits `ms`; tests give their own. */
+export type Wait = (ms: number) => Promise<void>;
+
+const sleep: Wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Sends a request to Salad's API, `init()` making it anew for each try: a `GET` or a `DELETE`,
+ * which ask again for the same, is tried again after each of `SALAD_RETRY_MS`'s waits when Salad
+ * answers 502, 503 or 504, or when `fetch` fails on the network (a `TypeError`); a `POST` never
+ * is, since it may have created a group or moved an instance. Gives the last answer, and how many
+ * tries it took; throws the last network error.
+ */
+export async function saladFetch(
+  fetchFn: Fetch,
+  url: string,
+  init: () => RequestInit & { method: string },
+  wait: Wait = sleep,
+): Promise<{ response: Response; tries: number }> {
+  const request = init();
+  const retried = request.method === "GET" || request.method === "DELETE";
+  for (let tries = 1; ; tries++) {
+    const delay = retried ? SALAD_RETRY_MS[tries - 1] : undefined;
+    let response: Response;
+    try {
+      response = await fetchFn(url, tries === 1 ? request : init());
+    } catch (error) {
+      if (delay === undefined || !(error instanceof TypeError)) throw error;
+      await wait(delay);
+      continue;
+    }
+    if (delay === undefined || !RETRIED_STATUSES.has(response.status)) {
+      return { response, tries };
+    }
+    await response.body?.cancel().catch(() => {});
+    await wait(delay);
+  }
+}
+
 /** The priorities of a container group, highest first, as Salad's API names them. */
 export const SALAD_PRIORITIES = ["high", "medium", "low", "batch"] as const;
 
@@ -98,7 +145,10 @@ export class Salad implements GpuProvider {
   /** What this process saw of each group's instance, for when Salad began billing it. */
   readonly #nodes = new NodeWatch();
 
-  constructor(account: GpuAccount, fetchFn: Fetch = fetch) {
+  /** Waits before a request's next try (`saladFetch`). */
+  readonly #wait: Wait;
+
+  constructor(account: GpuAccount, fetchFn: Fetch = fetch, wait: Wait = sleep) {
     if (!account.organization || !account.project) {
       throw new Error(
         "Salad needs its organization and project names beside its key: set CODEMAN_SALAD_ORGANIZATION and CODEMAN_SALAD_PROJECT.",
@@ -106,6 +156,7 @@ export class Salad implements GpuProvider {
     }
     this.#apiKey = account.key;
     this.#fetch = fetchFn;
+    this.#wait = wait;
     this.#organization = account.organization;
     this.#project = account.project;
     this.pods = {
@@ -313,21 +364,27 @@ export class Salad implements GpuProvider {
     body?: unknown,
     absent: readonly number[] = [],
   ): Promise<unknown> {
-    const response = await this.#fetch(`${API}${path}`, {
-      method,
-      headers: {
-        "Salad-Api-Key": this.#apiKey,
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
-      body: body === undefined ? null : JSON.stringify(body),
-    });
+    const { response, tries } = await saladFetch(
+      this.#fetch,
+      `${API}${path}`,
+      () => ({
+        method,
+        headers: {
+          "Salad-Api-Key": this.#apiKey,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        body: body === undefined ? null : JSON.stringify(body),
+      }),
+      this.#wait,
+    );
     if (absent.includes(response.status)) return undefined;
     // Salad's errors are problem details, or sometimes an HTML page, which is left out.
     const text = await response.text().catch(() => "");
     if (!response.ok) {
       const problem = describeProblem(text);
+      const after = tries > 1 ? ` after ${tries} tries` : "";
       throw new Error(
-        `Salad ${method} ${path.split("?")[0]} failed with ${response.status}${problem ? `: ${problem}` : "."}`,
+        `Salad ${method} ${path.split("?")[0]} failed with ${response.status}${after}${problem ? `: ${problem}` : "."}`,
       );
     }
     return text.trim() === "" ? undefined : JSON.parse(text);

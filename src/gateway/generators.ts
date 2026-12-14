@@ -20,7 +20,13 @@ import {
 } from "../inference/generator-manifest.ts";
 import type { GeneratorKind } from "../kinds.ts";
 import { type FamilyCommand, keptLines, outputExcerpt } from "./family.ts";
-import { cudaRefusal, driverCudaVersion } from "./host.ts";
+import {
+  cudaFromDriverVersion,
+  cudaRefusal,
+  generatorsDriverCuda,
+  type HostCudaTooOld,
+  type LibcudaReading,
+} from "./host.ts";
 import { generatorServerFiles } from "./server-code.ts";
 
 // The pod's third stage (step 7 of the plan to generate images, video, audio and 3D on pods):
@@ -241,6 +247,12 @@ export interface PrepareOptions {
   parallel?: number | undefined;
   /** Waits between a download's tries. */
   retryMs?: number | undefined;
+  /**
+   * Runs once Python is installed, before the other files download, with its interpreter: the
+   * gateway reads the driver's CUDA with it when the pod's image has no `python3` (step 38 of the
+   * plan for generators). What it throws fails the generators, as a `HostCudaTooOld` does.
+   */
+  installedPython?: ((python: string) => Promise<void>) | undefined;
 }
 
 /** Runs `command` with `args` in a bare environment; rejects with its output's end when it fails. */
@@ -255,8 +267,8 @@ const STALL_MS = 120_000;
 
 /**
  * The third stage: downloads the manifest, checks it against `CODEMAN_GENERATORS`, then
- * downloads Python, each family's wheels for the pod's variant, the models' files and the
- * families' code, each checked by its SHA-256, and installs the wheels offline with
+ * downloads and installs Python, then each family's wheels for the pod's variant, the models'
+ * files and the families' code, each checked by its SHA-256, and installs the wheels offline with
  * `pip --require-hashes --no-deps`. Throws `TamperedFile` on a file that does not match, and
  * `DiskFull` when the pod's disk cannot hold it; nothing it downloaded runs before its check.
  */
@@ -310,7 +322,6 @@ export async function prepareGenerators(options: PrepareOptions): Promise<Prepar
   const wheels = join(downloads, "wheels");
   const files: { url: string; sha256: string; file: string; size?: number | undefined }[] = [];
   const python = join(downloads, "python.tar.gz");
-  files.push({ url: manifest.python.url, sha256: manifest.python.sha256, file: python });
   const wheelFiles = new Map<string, string>();
   for (const lock of locks.values()) {
     for (const one of lock.packages) {
@@ -339,15 +350,9 @@ export async function prepareGenerators(options: PrepareOptions): Promise<Prepar
     );
   }
 
-  step(`downloading ${files.length} files`);
-  let done = 0;
-  await inParallel(files, options.parallel ?? 4, async (one) => {
-    await download(fetchFn, one.url, one.sha256, one.file, options);
-    done++;
-    if (done % 25 === 0) options.step?.(`downloaded ${done} of ${files.length} files`);
-  });
-  log(`Generators: checked the SHA-256 of ${files.length} files.`);
-
+  // Python first, alone: the gateway may read the driver with it before the rest downloads.
+  step("downloading Python");
+  await download(fetchFn, manifest.python.url, manifest.python.sha256, python, options);
   step("installing Python");
   const runtime = join(home, "python");
   await mkdir(runtime, { recursive: true });
@@ -355,6 +360,17 @@ export async function prepareGenerators(options: PrepareOptions): Promise<Prepar
   await run("tar", ["-xzf", python, "-C", home, "--no-same-owner"], bareEnvironment(home));
   await rm(python);
   const interpreter = join(runtime, "bin", "python3");
+  await options.installedPython?.(interpreter);
+
+  step(`downloading ${files.length} files`);
+  let done = 0;
+  await inParallel(files, options.parallel ?? 4, async (one) => {
+    await download(fetchFn, one.url, one.sha256, one.file, options);
+    done++;
+    if (done % 25 === 0) options.step?.(`downloaded ${done} of ${files.length} files`);
+  });
+  log(`Generators: checked the SHA-256 of ${files.length + 1} files, Python's included.`);
+
   const pythons: Record<string, string> = {};
   for (const family of families) {
     step(`installing the ${variant} wheels of ${family}`);
@@ -590,20 +606,148 @@ function spawnRun(log: (message: string) => void): Run {
  * The variant of the pod's torch: `cu132` when the GPU's driver supports CUDA 13.0 or newer,
  * which PyTorch's CUDA 13.2 builds need; `cpu` when the pod has no `nvidia-smi`. A GPU whose
  * driver is older throws a `HostCudaTooOld`, which names both versions and blames the host
- * (decision 20 of the plan for generators): its generators would run on the CPU, unseen.
+ * (decision 20 of the plan for generators): its generators would run on the CPU, unseen. The
+ * driver's version is `libcuda`'s, when `libcuda` gives the reading, else `nvidia-smi`'s
+ * (`generatorsCudaRefusal`).
  */
-export async function generatorVariant(read: () => Promise<string>): Promise<GeneratorVariant> {
+export async function generatorVariant(
+  read: () => Promise<string>,
+  libcuda?: () => Promise<LibcudaReading | undefined>,
+): Promise<GeneratorVariant> {
   let output: string;
   try {
     output = await read();
   } catch {
     return "cpu";
   }
-  const version = driverCudaVersion(output);
-  if (!version) return "cu132";
-  const refusal = cudaRefusal(version, GENERATORS_MIN_CUDA, "the generators' torch");
+  const refusal = generatorsCudaRefusal(output, await libcuda?.());
   if (refusal) throw refusal;
   return "cu132";
+}
+
+/**
+ * The refusal of a host whose driver's CUDA is older than the generators' torch needs, from
+ * `libcuda`'s version, which is what the CUDA runtime sees, else from `nvidia-smi`'s `output`
+ * (step 38 of the plan for generators); undefined when it is new enough, or neither gave one.
+ */
+export function generatorsCudaRefusal(
+  output: string,
+  libcuda: LibcudaReading | undefined,
+): HostCudaTooOld | undefined {
+  const version = generatorsDriverCuda(output, libcuda);
+  return version === undefined
+    ? undefined
+    : cudaRefusal(version, GENERATORS_MIN_CUDA, "the generators' torch");
+}
+
+/** How long the probe of `libcuda` may take: Python's start, the library's load and `cuInit`. */
+export const LIBCUDA_PROBE_MS = 30_000;
+
+/**
+ * The probe of `libcuda` (step 38 of the plan for generators), in Python with `ctypes` only, no
+ * torch: it loads `libcuda.so.1` as the CUDA runtime would, prints the paths its process mapped,
+ * then `cuDriverGetVersion`'s number, then `cuInit(0)`'s result, each on a line of its own as
+ * `libcuda.<key>=<value>`, at once, so that a crash in `cuInit` leaves the version printed. A
+ * library that does not load, or a `CUresult` other than 0, is printed as `libcuda.error`.
+ */
+export const LIBCUDA_PROBE_CODE = `import ctypes, os, sys
+def say(key, value):
+    print(f"libcuda.{key}={value}", flush=True)
+try:
+    cuda = ctypes.CDLL("libcuda.so.1")
+except OSError as error:
+    say("error", f"libcuda.so.1 could not be loaded: {error}")
+    sys.exit(0)
+try:
+    with open("/proc/self/maps") as maps:
+        seen = []
+        for line in maps:
+            fields = line.split(None, 5)
+            path = fields[5].strip() if len(fields) == 6 else ""
+            if os.path.basename(path).startswith("libcuda.so") and path not in seen:
+                seen.append(path)
+                say("path", path)
+except OSError:
+    pass
+def name(result):
+    text = ctypes.c_char_p()
+    try:
+        if cuda.cuGetErrorName(result, ctypes.byref(text)) == 0 and text.value:
+            return f"{text.value.decode()} ({result})"
+    except Exception:
+        pass
+    return str(result)
+version = ctypes.c_int(0)
+result = cuda.cuDriverGetVersion(ctypes.byref(version))
+if result != 0:
+    say("error", f"cuDriverGetVersion returned {name(result)}")
+else:
+    say("version", version.value)
+result = cuda.cuInit(0)
+say("init", "ok" if result == 0 else name(result))
+`;
+
+/** The most of a probe's error kept. */
+const PROBE_ERROR_CHARS = 200;
+
+/**
+ * Reads the driver's CUDA version through `libcuda` with `python`, as a process of its own that
+ * a crash or a hang cannot take the gateway with: `LIBCUDA_PROBE_CODE`, isolated as the
+ * generators' Python runs, in their bare environment, killed after `LIBCUDA_PROBE_MS`. Never
+ * rejects: what failed is in the reading's `error`.
+ */
+export async function probeLibcuda(
+  python: string,
+  options: { home: string; run?: CheckRun | undefined; timeoutMs?: number | undefined },
+): Promise<LibcudaReading> {
+  const timeoutMs = options.timeoutMs ?? LIBCUDA_PROBE_MS;
+  const end = await (options.run ?? spawnCheck)(
+    python,
+    [...PYTHON_ISOLATED, "-c", LIBCUDA_PROBE_CODE],
+    bareEnvironment(options.home),
+    timeoutMs,
+  );
+  return libcudaReading(end, timeoutMs);
+}
+
+/** The probe's reading, from its printed lines and its end. */
+export function libcudaReading(end: CheckEnd, timeoutMs: number): LibcudaReading {
+  const printed = new Map<string, string[]>();
+  for (const line of end.stdout.split("\n")) {
+    const match = /^libcuda\.(\w+)=(.*)$/.exec(line.trim());
+    if (match)
+      printed.set(match[1] as string, [
+        ...(printed.get(match[1] as string) ?? []),
+        match[2] as string,
+      ]);
+  }
+  const paths = [...new Set(printed.get("path") ?? [])].filter((path) => path !== "");
+  const version = cudaFromDriverVersion(Number(printed.get("version")?.[0] ?? ""));
+  const init = printed.get("init")?.[0];
+  const ended = end.timedOut
+    ? `the probe did not end within ${timeoutMs / 1000} s`
+    : end.error !== undefined
+      ? `the probe could not start (${end.error})`
+      : end.code !== 0
+        ? `the probe exited with ${end.signal ?? `code ${end.code}`}`
+        : undefined;
+  const error =
+    printed.get("error")?.[0] ??
+    (init !== undefined && init !== "ok" ? `cuInit returned ${init}` : undefined) ??
+    (ended && version !== undefined && init === undefined
+      ? `cuInit did not return: ${ended}`
+      : ended) ??
+    (version === undefined ? "the probe printed no version" : undefined);
+  return {
+    ...(version === undefined ? {} : { version }),
+    paths,
+    ...(error === undefined
+      ? {}
+      : {
+          error:
+            error.length > PROBE_ERROR_CHARS ? `${error.slice(0, PROBE_ERROR_CHARS - 1)}…` : error,
+        }),
+  };
 }
 
 /** `nvidia-smi`'s output, as the gateway reads it for vLLM too. */
@@ -711,8 +855,9 @@ export type CheckRun = (
  * (decision 28 of the plan for generators): only on a `cu132` pod, after the third stage and
  * before any server starts, beside the primary engine, which holds the GPU then. Logs each
  * result, and gives the families whose check failed, crashed or timed out, each with why, which
- * names the exit or signal, the driver as `nvidia-smi` gave it (`driver`, as `driverText` in
- * host.ts says it) and the check's last lines; the supervisor then retires them.
+ * names the exit or signal, the driver as `nvidia-smi` and `libcuda` gave it (`driver`, as
+ * `driverText` and `libcudaText` in host.ts say it) and the check's last lines; the supervisor
+ * then retires them.
  */
 export async function checkGeneratorsGpu(
   prepared: PreparedGenerators,
@@ -722,6 +867,11 @@ export async function checkGeneratorsGpu(
     log: (message: string) => void;
     run?: CheckRun | undefined;
     timeoutMs?: number | undefined;
+    /**
+     * What else to log once when a family's check failed: the `libcuda` the engine mapped and
+     * what `nvidia-smi` printed (`gpuCheckContext` in host.ts; step 38).
+     */
+    context?: (() => Promise<string[]>) | undefined;
   },
 ): Promise<Map<string, string>> {
   const failures = new Map<string, string>();
@@ -757,6 +907,14 @@ export async function checkGeneratorsGpu(
     const failure = `its GPU check ${how} (nvidia-smi: ${options.driver})${excerpt ? `: ${excerpt}` : "."}`;
     options.log(`Generators: the ${family} family's GPU check failed.`);
     failures.set(family, failure);
+  }
+  if (failures.size > 0 && options.context) {
+    const lines = await options
+      .context()
+      .catch((error: unknown) => [
+        `could not read what the engine and nvidia-smi say: ${message(error)}`,
+      ]);
+    for (const line of lines) options.log(`Generators: ${line}`);
   }
   return failures;
 }

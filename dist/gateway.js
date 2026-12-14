@@ -2563,7 +2563,7 @@ import { dirname, isAbsolute, join as join3, normalize, sep } from "node:path";
 
 // src/gateway/host.ts
 import { constants } from "node:fs";
-import { access, readFile } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 
 // src/inference/gpu.ts
@@ -3099,14 +3099,89 @@ function driverVersions(output) {
     cuda: driverCudaVersion(output)
   };
 }
-function driverLine({ driver, cuda }) {
-  if (driver && cuda) return `The host's driver is ${driver}, for CUDA ${cuda}.`;
-  if (driver) return `The host's driver is ${driver}; nvidia-smi gave no CUDA version.`;
-  if (cuda) return `The host's driver is for CUDA ${cuda}; nvidia-smi gave no driver version.`;
-  return "nvidia-smi gave neither the driver's version nor its CUDA version.";
+function cudaFromDriverVersion(value) {
+  if (!Number.isSafeInteger(value) || value <= 0) return void 0;
+  return `${Math.floor(value / 1e3)}.${Math.floor(value % 1e3 / 10)}`;
+}
+function generatorsDriverCuda(output, libcuda) {
+  return libcuda?.version ?? driverCudaVersion(output);
+}
+function driverLine({ driver, cuda }, libcuda) {
+  const line = driver && cuda ? `The host's driver is ${driver}, for CUDA ${cuda}` : driver ? `The host's driver is ${driver}; nvidia-smi gave no CUDA version` : cuda ? `The host's driver is for CUDA ${cuda}; nvidia-smi gave no driver version` : "nvidia-smi gave neither the driver's version nor its CUDA version";
+  return libcuda ? `${line}; ${libcudaClause(libcuda, cuda)}.` : `${line}.`;
+}
+function libcudaClause({ version, paths, error: error3 }, smiCuda) {
+  const where2 = paths.length > 0 ? ` (${paths.join(", ")})` : "";
+  if (!version) return `libcuda${where2} gave no CUDA version: ${error3 ?? "the probe said nothing"}`;
+  const differs = smiCuda && smiCuda !== version ? ", which the generators' version check takes" : "";
+  return `libcuda says CUDA ${version}${where2}${differs}${error3 ? `, but ${error3}` : ""}`;
+}
+function libcudaText(libcuda) {
+  if (!libcuda) return "libcuda unread";
+  return libcuda.version ? `libcuda: CUDA ${libcuda.version}` : "libcuda: no CUDA version";
 }
 function driverText({ driver, cuda }) {
   return `${driver ? `driver ${driver}` : "no driver version"}, ${cuda ? `CUDA ${cuda}` : "no CUDA version"}`;
+}
+var PROC = {
+  entries: () => readdir("/proc"),
+  read: (path) => readFile(path, "utf8")
+};
+var PROC_ENTRIES = 4096;
+var ENGINE_PROCESSES = 64;
+async function mappedLibcuda(root, proc = PROC) {
+  if (root === void 0) return [];
+  const children = /* @__PURE__ */ new Map();
+  const entries = await proc.entries().catch(() => []);
+  for (const name of entries.filter((entry) => /^\d+$/.test(entry)).slice(0, PROC_ENTRIES)) {
+    const stat2 = await proc.read(`/proc/${name}/stat`).catch(() => "");
+    const parent = Number(stat2.slice(stat2.lastIndexOf(")") + 2).split(" ")[1]);
+    if (!Number.isSafeInteger(parent)) continue;
+    children.set(parent, [...children.get(parent) ?? [], Number(name)]);
+  }
+  const tree = [];
+  const next = [root];
+  while (next.length > 0 && tree.length < ENGINE_PROCESSES) {
+    const pid = next.shift();
+    if (tree.includes(pid)) continue;
+    tree.push(pid);
+    next.push(...children.get(pid) ?? []);
+  }
+  const paths = [];
+  for (const pid of tree) {
+    const maps = await proc.read(`/proc/${pid}/maps`).catch(() => "");
+    for (const line of maps.split("\n")) {
+      const path = /^\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S.*)$/.exec(line)?.[1]?.trim();
+      if (path && /^libcuda\.so/.test(path.split("/").pop() ?? "") && !paths.includes(path)) {
+        paths.push(path);
+      }
+    }
+  }
+  return paths;
+}
+var SMI_LINES = 6;
+var SMI_CHARS = 400;
+function nvidiaSmiSaid(result) {
+  const cut = (text) => text.length > SMI_CHARS ? `${text.slice(0, SMI_CHARS - 1)}\u2026` : text;
+  if ("error" in result)
+    return `nvidia-smi failed: ${cut(result.error.replace(/\s+/g, " ").trim())}`;
+  const lines = result.text.split("\n").map(
+    (line) => line.replace(/\s+/g, " ").replace(/^[\s|]+|[\s|]+$/g, "").trim()
+  ).filter((line) => line !== "" && !/^[-+=|\s]*$/.test(line)).slice(0, SMI_LINES);
+  return lines.length > 0 ? `nvidia-smi printed: ${cut(lines.join(" / "))}` : "nvidia-smi printed nothing";
+}
+async function gpuCheckContext(options) {
+  const [paths, said] = await Promise.all([
+    mappedLibcuda(options.enginePid, options.proc).catch(() => []),
+    options.smi().then(
+      (text) => nvidiaSmiSaid({ text }),
+      (error3) => nvidiaSmiSaid({ error: error3 instanceof Error ? error3.message : String(error3) })
+    )
+  ]);
+  return [
+    paths.length > 0 ? `the engine's processes mapped ${paths.join(", ")}.` : "no engine process mapped libcuda.",
+    /[.…]$/.test(said) ? said : `${said}.`
+  ];
 }
 function readOnce(read) {
   let pending;
@@ -3363,7 +3438,6 @@ async function prepareGenerators(options) {
   const wheels = join3(downloads, "wheels");
   const files = [];
   const python = join3(downloads, "python.tar.gz");
-  files.push({ url: manifest.python.url, sha256: manifest.python.sha256, file: python });
   const wheelFiles = /* @__PURE__ */ new Map();
   for (const lock of locks.values()) {
     for (const one of lock.packages) {
@@ -3391,6 +3465,15 @@ async function prepareGenerators(options) {
       `The models' files take ${gb(known)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`
     );
   }
+  step("downloading Python");
+  await download(fetchFn, manifest.python.url, manifest.python.sha256, python, options);
+  step("installing Python");
+  const runtime = join3(home, "python");
+  await mkdir(runtime, { recursive: true });
+  await run("tar", ["-xzf", python, "-C", home, "--no-same-owner"], bareEnvironment(home));
+  await rm2(python);
+  const interpreter = join3(runtime, "bin", "python3");
+  await options.installedPython?.(interpreter);
   step(`downloading ${files.length} files`);
   let done = 0;
   await inParallel(files, options.parallel ?? 4, async (one) => {
@@ -3398,13 +3481,7 @@ async function prepareGenerators(options) {
     done++;
     if (done % 25 === 0) options.step?.(`downloaded ${done} of ${files.length} files`);
   });
-  log(`Generators: checked the SHA-256 of ${files.length} files.`);
-  step("installing Python");
-  const runtime = join3(home, "python");
-  await mkdir(runtime, { recursive: true });
-  await run("tar", ["-xzf", python, "-C", home, "--no-same-owner"], bareEnvironment(home));
-  await rm2(python);
-  const interpreter = join3(runtime, "bin", "python3");
+  log(`Generators: checked the SHA-256 of ${files.length + 1} files, Python's included.`);
   const pythons = {};
   for (const family of families) {
     step(`installing the ${variant} wheels of ${family}`);
@@ -3598,18 +3675,91 @@ function spawnRun(log) {
     });
   });
 }
-async function generatorVariant(read) {
+async function generatorVariant(read, libcuda) {
   let output;
   try {
     output = await read();
   } catch {
     return "cpu";
   }
-  const version = driverCudaVersion(output);
-  if (!version) return "cu132";
-  const refusal2 = cudaRefusal(version, GENERATORS_MIN_CUDA, "the generators' torch");
+  const refusal2 = generatorsCudaRefusal(output, await libcuda?.());
   if (refusal2) throw refusal2;
   return "cu132";
+}
+function generatorsCudaRefusal(output, libcuda) {
+  const version = generatorsDriverCuda(output, libcuda);
+  return version === void 0 ? void 0 : cudaRefusal(version, GENERATORS_MIN_CUDA, "the generators' torch");
+}
+var LIBCUDA_PROBE_MS = 3e4;
+var LIBCUDA_PROBE_CODE = `import ctypes, os, sys
+def say(key, value):
+    print(f"libcuda.{key}={value}", flush=True)
+try:
+    cuda = ctypes.CDLL("libcuda.so.1")
+except OSError as error:
+    say("error", f"libcuda.so.1 could not be loaded: {error}")
+    sys.exit(0)
+try:
+    with open("/proc/self/maps") as maps:
+        seen = []
+        for line in maps:
+            fields = line.split(None, 5)
+            path = fields[5].strip() if len(fields) == 6 else ""
+            if os.path.basename(path).startswith("libcuda.so") and path not in seen:
+                seen.append(path)
+                say("path", path)
+except OSError:
+    pass
+def name(result):
+    text = ctypes.c_char_p()
+    try:
+        if cuda.cuGetErrorName(result, ctypes.byref(text)) == 0 and text.value:
+            return f"{text.value.decode()} ({result})"
+    except Exception:
+        pass
+    return str(result)
+version = ctypes.c_int(0)
+result = cuda.cuDriverGetVersion(ctypes.byref(version))
+if result != 0:
+    say("error", f"cuDriverGetVersion returned {name(result)}")
+else:
+    say("version", version.value)
+result = cuda.cuInit(0)
+say("init", "ok" if result == 0 else name(result))
+`;
+var PROBE_ERROR_CHARS = 200;
+async function probeLibcuda(python, options) {
+  const timeoutMs = options.timeoutMs ?? LIBCUDA_PROBE_MS;
+  const end = await (options.run ?? spawnCheck)(
+    python,
+    [...PYTHON_ISOLATED, "-c", LIBCUDA_PROBE_CODE],
+    bareEnvironment(options.home),
+    timeoutMs
+  );
+  return libcudaReading(end, timeoutMs);
+}
+function libcudaReading(end, timeoutMs) {
+  const printed = /* @__PURE__ */ new Map();
+  for (const line of end.stdout.split("\n")) {
+    const match = /^libcuda\.(\w+)=(.*)$/.exec(line.trim());
+    if (match)
+      printed.set(match[1], [
+        ...printed.get(match[1]) ?? [],
+        match[2]
+      ]);
+  }
+  const paths = [...new Set(printed.get("path") ?? [])].filter((path) => path !== "");
+  const version = cudaFromDriverVersion(Number(printed.get("version")?.[0] ?? ""));
+  const init = printed.get("init")?.[0];
+  const ended = end.timedOut ? `the probe did not end within ${timeoutMs / 1e3} s` : end.error !== void 0 ? `the probe could not start (${end.error})` : end.code !== 0 ? `the probe exited with ${end.signal ?? `code ${end.code}`}` : void 0;
+  const error3 = printed.get("error")?.[0] ?? (init !== void 0 && init !== "ok" ? `cuInit returned ${init}` : void 0) ?? (ended && version !== void 0 && init === void 0 ? `cuInit did not return: ${ended}` : ended) ?? (version === void 0 ? "the probe printed no version" : void 0);
+  return {
+    ...version === void 0 ? {} : { version },
+    paths,
+    ...error3 === void 0 ? {} : {
+      error: error3.length > PROBE_ERROR_CHARS ? `${error3.slice(0, PROBE_ERROR_CHARS - 1)}\u2026` : error3
+    }
+  };
 }
 function nvidiaSmiOutput() {
   const run = (file) => new Promise(
@@ -3690,6 +3840,12 @@ async function checkGeneratorsGpu(prepared, options) {
     const failure = `its GPU check ${how} (nvidia-smi: ${options.driver})${excerpt ? `: ${excerpt}` : "."}`;
     options.log(`Generators: the ${family} family's GPU check failed.`);
     failures.set(family, failure);
+  }
+  if (failures.size > 0 && options.context) {
+    const lines = await options.context().catch((error3) => [
+      `could not read what the engine and nvidia-smi say: ${message(error3)}`
+    ]);
+    for (const line of lines) options.log(`Generators: ${line}`);
   }
   return failures;
 }
@@ -5534,13 +5690,18 @@ async function main() {
   await listenEverywhere((host) => gateway.listen(host, GATEWAY_PORT));
   log(`Gateway listening on port ${GATEWAY_PORT}.`);
   const smi = readOnce(nvidiaSmiOutput);
+  const libcuda = generators ? settled() : void 0;
   void smi().then(
-    (output) => log(driverLine(driverVersions(output))),
+    async (output) => log(driverLine(driverVersions(output), await libcuda?.value)),
     () => void 0
   );
   let prepared;
-  if (generators) {
-    ({ supervisor, prepared } = startGenerators(generators, gateway, log, smi));
+  if (generators && libcuda) {
+    ({ supervisor, prepared } = startGenerators(generators, gateway, log, {
+      smi,
+      libcuda,
+      enginePid: () => engineProcess?.pid
+    }));
     const measuring = supervisor;
     void gpuMemoryTotal().then((mib) => {
       if (mib !== void 0) measuring.gpuTotalMib = mib;
@@ -5599,7 +5760,16 @@ async function main() {
     await terminate(reason);
   }
 }
-function startGenerators(variable, gateway, log, smi) {
+function settled() {
+  let set = () => {
+  };
+  const value = new Promise((resolve) => {
+    set = resolve;
+  });
+  return { value, set };
+}
+function startGenerators(variable, gateway, log, host) {
+  const { smi, libcuda } = host;
   const base = process.env[HOME_VARIABLE] || "/tmp/codeman";
   const home = join6(base, "generators");
   const supervisor = new Supervisor({
@@ -5613,12 +5783,25 @@ function startGenerators(variable, gateway, log, smi) {
   });
   gateway.generators = supervisor;
   const prepare = async () => {
-    const variant = await generatorVariant(smi);
+    const python3 = await findCommand("python3", process.env);
+    const probe2 = async (python) => {
+      const reading = await probeLibcuda(python, { home });
+      libcuda.set(reading);
+      return reading;
+    };
+    const variant = await generatorVariant(smi, python3 ? () => probe2(python3) : void 0);
+    if (variant !== "cu132") libcuda.set(void 0);
     log(`Generators: installing ${variant} builds for ${variable.models.join(", ")}.`);
     return prepareGenerators({
       variable,
       home,
       variant,
+      // Without the image's `python3`, the generators' own reads the driver, and refuses an old
+      // one before the wheels and the models download.
+      installedPython: variant === "cu132" && !python3 ? async (python) => {
+        const refusal2 = generatorsCudaRefusal(await smi(), await probe2(python));
+        if (refusal2) throw refusal2;
+      } : void 0,
       // The e2e build's pods reach the fakes (src/e2e.ts); the published build, the internet.
       fetch: E2E?.fetch ?? fetch,
       log,
@@ -5630,14 +5813,17 @@ function startGenerators(variable, gateway, log, smi) {
   const started = Date.now();
   const done = prepare().then(
     async (prepared) => {
+      libcuda.set(void 0);
       log(`Generators: ready after ${((Date.now() - started) / 6e4).toFixed(1)} minutes.`);
       if (prepared.variant === "cu132") {
         supervisor.step = "checking the generators' GPU";
-        const driver = await smi().then(
+        const said = await smi().then(
           (output) => driverText(driverVersions(output)),
           () => "unread"
         );
-        const failures = await checkGeneratorsGpu(prepared, { home, driver, log }).catch(
+        const driver = `${said}; ${libcudaText(await libcuda.value)}`;
+        const context = () => gpuCheckContext({ enginePid: host.enginePid(), smi });
+        const failures = await checkGeneratorsGpu(prepared, { home, driver, log, context }).catch(
           (error3) => {
             log(
               `Generators: the GPU check could not run: ${error3 instanceof Error ? error3.message : error3}`
@@ -5661,6 +5847,7 @@ function startGenerators(variable, gateway, log, smi) {
       });
     },
     (error3) => {
+      libcuda.set(void 0);
       supervisor.fail(
         error3 instanceof Error ? error3.message : String(error3),
         error3 instanceof HostCudaTooOld ? error3.code : void 0

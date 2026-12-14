@@ -11,6 +11,7 @@ import {
   Salad,
   type SaladGpuClass,
   type SeenInstance,
+  saladFetch,
 } from "../../src/inference/salad.ts";
 import type { Candidate, CheckProvider } from "./check.ts";
 
@@ -91,8 +92,9 @@ export function saladProvider(
   gpuType = "auto",
 ): CheckProvider {
   const salad = new Salad(account, fetchFn);
+  // A `GET` that Salad answers 502, 503 or 504 is tried again, as the adapter's (`saladFetch`).
   const request = async (path: string, method = "GET", body?: unknown): Promise<unknown> => {
-    const response = await fetchFn(`${API}${path}`, {
+    const { response } = await saladFetch(fetchFn, `${API}${path}`, () => ({
       method,
       headers: {
         "Salad-Api-Key": account.key,
@@ -100,7 +102,7 @@ export function saladProvider(
       },
       body: body === undefined ? null : JSON.stringify(body),
       signal: AbortSignal.timeout(30_000),
-    });
+    }));
     if (!response.ok) {
       await response.body?.cancel();
       // No path: it names the organization and the project.

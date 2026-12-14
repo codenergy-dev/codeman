@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access, readFile } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { E2E } from "../e2e.ts";
 import { compareCuda } from "../inference/gpu.ts";
@@ -106,19 +106,185 @@ export function driverVersions(output: string): DriverVersions {
 }
 
 /**
- * The gateway's line on the host's driver, logged once (decision 28 of the plan for generators):
- * its version and CUDA version, and which of them `nvidia-smi` did not give.
+ * What `libcuda` itself says of the driver, read without torch by a small Python probe
+ * (`probeLibcuda` in generators.ts; step 38 of the plan for generators).
  */
-export function driverLine({ driver, cuda }: DriverVersions): string {
-  if (driver && cuda) return `The host's driver is ${driver}, for CUDA ${cuda}.`;
-  if (driver) return `The host's driver is ${driver}; nvidia-smi gave no CUDA version.`;
-  if (cuda) return `The host's driver is for CUDA ${cuda}; nvidia-smi gave no driver version.`;
-  return "nvidia-smi gave neither the driver's version nor its CUDA version.";
+export interface LibcudaReading {
+  /** The CUDA version the driver supports, from `cuDriverGetVersion`, such as `13.0`. */
+  version?: string | undefined;
+  /** The absolute paths of the `libcuda` the probe's process mapped, from its `/proc/self/maps`. */
+  paths: string[];
+  /** What failed: the library's load, a `CUresult`, or the probe's own end, such as a signal. */
+  error?: string | undefined;
+}
+
+/** The CUDA version of `cuDriverGetVersion`'s number: `13000` is `13.0`, `12080` is `12.8`. */
+export function cudaFromDriverVersion(value: number): string | undefined {
+  if (!Number.isSafeInteger(value) || value <= 0) return undefined;
+  return `${Math.floor(value / 1000)}.${Math.floor((value % 1000) / 10)}`;
+}
+
+/**
+ * The driver's CUDA version the generators' version check takes: `libcuda`'s, which is what the
+ * CUDA runtime sees, else `nvidia-smi`'s; undefined when neither gave one.
+ */
+export function generatorsDriverCuda(
+  output: string,
+  libcuda: LibcudaReading | undefined,
+): string | undefined {
+  return libcuda?.version ?? driverCudaVersion(output);
+}
+
+/**
+ * The gateway's line on the host's driver, logged once (decision 28 of the plan for generators):
+ * its version and CUDA version, and which of them `nvidia-smi` did not give; on a pod with
+ * generators, also what `libcuda` says (step 38).
+ */
+export function driverLine({ driver, cuda }: DriverVersions, libcuda?: LibcudaReading): string {
+  const line =
+    driver && cuda
+      ? `The host's driver is ${driver}, for CUDA ${cuda}`
+      : driver
+        ? `The host's driver is ${driver}; nvidia-smi gave no CUDA version`
+        : cuda
+          ? `The host's driver is for CUDA ${cuda}; nvidia-smi gave no driver version`
+          : "nvidia-smi gave neither the driver's version nor its CUDA version";
+  return libcuda ? `${line}; ${libcudaClause(libcuda, cuda)}.` : `${line}.`;
+}
+
+/**
+ * What `libcuda` says, in the driver's line: `libcuda says CUDA 13.0 (/usr/lib/wsl/lib/libcuda.so.1)`,
+ * noting when its version, which the generators' check takes, differs from `nvidia-smi`'s
+ * (`smiCuda`), and what failed.
+ */
+function libcudaClause({ version, paths, error }: LibcudaReading, smiCuda?: string): string {
+  const where = paths.length > 0 ? ` (${paths.join(", ")})` : "";
+  if (!version) return `libcuda${where} gave no CUDA version: ${error ?? "the probe said nothing"}`;
+  const differs =
+    smiCuda && smiCuda !== version ? ", which the generators' version check takes" : "";
+  return `libcuda says CUDA ${version}${where}${differs}${error ? `, but ${error}` : ""}`;
+}
+
+/** What `libcuda` said, in a failed GPU check's message: `libcuda: CUDA 13.0`. */
+export function libcudaText(libcuda: LibcudaReading | undefined): string {
+  if (!libcuda) return "libcuda unread";
+  return libcuda.version ? `libcuda: CUDA ${libcuda.version}` : "libcuda: no CUDA version";
 }
 
 /** The driver's versions in a message: `driver 581.57, CUDA 13.0`, or what is missing. */
 export function driverText({ driver, cuda }: DriverVersions): string {
   return `${driver ? `driver ${driver}` : "no driver version"}, ${cuda ? `CUDA ${cuda}` : "no CUDA version"}`;
+}
+
+/** How the gateway reads `/proc`: its entries and a file of it. Tests give their own. */
+export interface ProcFiles {
+  entries: () => Promise<string[]>;
+  read: (path: string) => Promise<string>;
+}
+
+const PROC: ProcFiles = {
+  entries: () => readdir("/proc"),
+  read: (path) => readFile(path, "utf8"),
+};
+
+/** The most entries of `/proc` read for the engine's processes, and the most processes read. */
+const PROC_ENTRIES = 4096;
+const ENGINE_PROCESSES = 64;
+
+/**
+ * The paths of the `libcuda` that the process `root` and its descendants mapped, from their
+ * `/proc/<pid>/maps`, each once (step 38 of the plan for generators): the engine's, such as vLLM's
+ * engine process, which its server starts as a child. Its descendants come from each process's
+ * parent in `/proc/<pid>/stat`. Bounded, and empty when nothing can be read.
+ */
+export async function mappedLibcuda(
+  root: number | undefined,
+  proc: ProcFiles = PROC,
+): Promise<string[]> {
+  if (root === undefined) return [];
+  const children = new Map<number, number[]>();
+  const entries = await proc.entries().catch(() => [] as string[]);
+  for (const name of entries.filter((entry) => /^\d+$/.test(entry)).slice(0, PROC_ENTRIES)) {
+    const stat = await proc.read(`/proc/${name}/stat`).catch(() => "");
+    // `pid (comm) state ppid …`, where `comm` may hold spaces and parentheses.
+    const parent = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    if (!Number.isSafeInteger(parent)) continue;
+    children.set(parent, [...(children.get(parent) ?? []), Number(name)]);
+  }
+  const tree: number[] = [];
+  const next = [root];
+  while (next.length > 0 && tree.length < ENGINE_PROCESSES) {
+    const pid = next.shift() as number;
+    if (tree.includes(pid)) continue;
+    tree.push(pid);
+    next.push(...(children.get(pid) ?? []));
+  }
+  const paths: string[] = [];
+  for (const pid of tree) {
+    const maps = await proc.read(`/proc/${pid}/maps`).catch(() => "");
+    for (const line of maps.split("\n")) {
+      // `address perms offset dev inode path`
+      const path = /^\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\S.*)$/.exec(line)?.[1]?.trim();
+      if (path && /^libcuda\.so/.test(path.split("/").pop() ?? "") && !paths.includes(path)) {
+        paths.push(path);
+      }
+    }
+  }
+  return paths;
+}
+
+/** The most of `nvidia-smi`'s output a failed GPU check's line quotes: its first lines, cut. */
+const SMI_LINES = 6;
+const SMI_CHARS = 400;
+
+/**
+ * What `nvidia-smi` printed, for a failed GPU check's line: its first lines that are not a
+ * table's border, each in one line of single spaces and joined with ` / `, cut short; or its error.
+ */
+export function nvidiaSmiSaid(result: { text: string } | { error: string }): string {
+  const cut = (text: string) =>
+    text.length > SMI_CHARS ? `${text.slice(0, SMI_CHARS - 1)}…` : text;
+  if ("error" in result)
+    return `nvidia-smi failed: ${cut(result.error.replace(/\s+/g, " ").trim())}`;
+  const lines = result.text
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/\s+/g, " ")
+        .replace(/^[\s|]+|[\s|]+$/g, "")
+        .trim(),
+    )
+    .filter((line) => line !== "" && !/^[-+=|\s]*$/.test(line))
+    .slice(0, SMI_LINES);
+  return lines.length > 0
+    ? `nvidia-smi printed: ${cut(lines.join(" / "))}`
+    : "nvidia-smi printed nothing";
+}
+
+/**
+ * What a failed GPU check also logs (step 38 of the plan for generators): the `libcuda` the
+ * engine's processes mapped, from `enginePid` and its descendants, and what `nvidia-smi` printed,
+ * or its error. Never an environment.
+ */
+export async function gpuCheckContext(options: {
+  enginePid: number | undefined;
+  smi: () => Promise<string>;
+  proc?: ProcFiles | undefined;
+}): Promise<string[]> {
+  const [paths, said] = await Promise.all([
+    mappedLibcuda(options.enginePid, options.proc).catch(() => [] as string[]),
+    options.smi().then(
+      (text) => nvidiaSmiSaid({ text }),
+      (error: unknown) =>
+        nvidiaSmiSaid({ error: error instanceof Error ? error.message : String(error) }),
+    ),
+  ]);
+  return [
+    paths.length > 0
+      ? `the engine's processes mapped ${paths.join(", ")}.`
+      : "no engine process mapped libcuda.",
+    /[.…]$/.test(said) ? said : `${said}.`,
+  ];
 }
 
 /**

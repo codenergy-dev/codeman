@@ -20724,6 +20724,8 @@ var PodPhases = class {
   #progress;
   /** The last read, in ms. */
   #readAt;
+  /** The last read that said a phase, in ms: a later phase never starts before it. */
+  #phaseReadAt;
   /** When the image's progress was last logged, and at how much. */
   #logged;
   /**
@@ -20789,6 +20791,10 @@ var PodPhases = class {
    * Records one read of the pod, made at `at`, and gives the lines to log: a change of phase,
    * with the time since the pod's creation, but not a pod first seen already running; and, while
    * it downloads its image, the progress, at most once a minute unless it gained 10 points.
+   *
+   * A phase starts at the provider's `phaseSince`, or the read, whichever is earlier, but never
+   * before the last read that showed the phase before it: Salad's `update_time` may not move as
+   * an instance goes from `downloading` to `creating` (step 38 of the plan for generators).
    */
   see(pod, at) {
     const now = at.getTime();
@@ -20796,11 +20802,14 @@ var PodPhases = class {
     this.#readAt = now;
     const { phase } = pod;
     if (phase === void 0) return [];
+    const previous = this.#phaseReadAt;
+    this.#phaseReadAt = now;
     const progress = phase === "downloading" && pod.pullingProgress !== void 0 ? pod.pullingProgress : void 0;
     this.#record(now, phase, progress);
     if (phase !== this.#phase) {
       const first = this.#phase === void 0;
-      const since = Math.min(now, pod.phaseSince?.getTime() ?? now);
+      const said = Math.min(now, pod.phaseSince?.getTime() ?? now);
+      const since = first || previous === void 0 ? said : Math.max(previous, said);
       if (phase === "allocating" && !first) this.#moves++;
       this.#segments.push({ phase, start: since });
       this.#phase = phase;
@@ -21825,6 +21834,30 @@ function amount(value) {
 // src/inference/salad.ts
 var API2 = "https://api.salad.com/api/public";
 var GB = 1024 ** 3;
+var SALAD_RETRY_MS = [2e3, 4e3, 8e3];
+var RETRIED_STATUSES = /* @__PURE__ */ new Set([502, 503, 504]);
+var sleep2 = (ms) => new Promise((resolve2) => setTimeout(resolve2, ms));
+async function saladFetch(fetchFn, url, init, wait = sleep2) {
+  const request2 = init();
+  const retried = request2.method === "GET" || request2.method === "DELETE";
+  for (let tries = 1; ; tries++) {
+    const delay = retried ? SALAD_RETRY_MS[tries - 1] : void 0;
+    let response;
+    try {
+      response = await fetchFn(url, tries === 1 ? request2 : init());
+    } catch (error4) {
+      if (delay === void 0 || !(error4 instanceof TypeError)) throw error4;
+      await wait(delay);
+      continue;
+    }
+    if (delay === void 0 || !RETRIED_STATUSES.has(response.status)) {
+      return { response, tries };
+    }
+    await response.body?.cancel().catch(() => {
+    });
+    await wait(delay);
+  }
+}
 var SALAD_PRIORITIES = ["high", "medium", "low", "batch"];
 var VCPU = 8;
 var MEMORY_MB = 32 * 1024;
@@ -21849,7 +21882,9 @@ var Salad = class {
   #classes;
   /** What this process saw of each group's instance, for when Salad began billing it. */
   #nodes = new NodeWatch();
-  constructor(account, fetchFn = fetch) {
+  /** Waits before a request's next try (`saladFetch`). */
+  #wait;
+  constructor(account, fetchFn = fetch, wait = sleep2) {
     if (!account.organization || !account.project) {
       throw new Error(
         "Salad needs its organization and project names beside its key: set CODEMAN_SALAD_ORGANIZATION and CODEMAN_SALAD_PROJECT."
@@ -21857,6 +21892,7 @@ var Salad = class {
     }
     this.#apiKey = account.key;
     this.#fetch = fetchFn;
+    this.#wait = wait;
     this.#organization = account.organization;
     this.#project = account.project;
     this.pods = {
@@ -22031,20 +22067,26 @@ var Salad = class {
     return name2 === void 0 ? base : `${base}/${encodeURIComponent(name2)}`;
   }
   async #request(path, method = "GET", body, absent = []) {
-    const response = await this.#fetch(`${API2}${path}`, {
-      method,
-      headers: {
-        "Salad-Api-Key": this.#apiKey,
-        ...body === void 0 ? {} : { "Content-Type": "application/json" }
-      },
-      body: body === void 0 ? null : JSON.stringify(body)
-    });
+    const { response, tries } = await saladFetch(
+      this.#fetch,
+      `${API2}${path}`,
+      () => ({
+        method,
+        headers: {
+          "Salad-Api-Key": this.#apiKey,
+          ...body === void 0 ? {} : { "Content-Type": "application/json" }
+        },
+        body: body === void 0 ? null : JSON.stringify(body)
+      }),
+      this.#wait
+    );
     if (absent.includes(response.status)) return void 0;
     const text2 = await response.text().catch(() => "");
     if (!response.ok) {
       const problem2 = describeProblem(text2);
+      const after = tries > 1 ? ` after ${tries} tries` : "";
       throw new Error(
-        `Salad ${method} ${path.split("?")[0]} failed with ${response.status}${problem2 ? `: ${problem2}` : "."}`
+        `Salad ${method} ${path.split("?")[0]} failed with ${response.status}${after}${problem2 ? `: ${problem2}` : "."}`
       );
     }
     return text2.trim() === "" ? void 0 : JSON.parse(text2);
@@ -25981,7 +26023,7 @@ var OpenRouterProvider = class {
     };
   }
 };
-async function runCost(router, hash, used, wait = sleep2) {
+async function runCost(router, hash, used, wait = sleep3) {
   let cost = await router.keyUsage(hash);
   for (let attempt = 0; attempt < (used ? 12 : 6); attempt++) {
     await wait(5e3);
@@ -26012,7 +26054,7 @@ function rounded(costs) {
   );
 }
 var KEY_LIFETIME_MS = 48 * 36e5;
-async function runTokens(router, hash, spent, log, wait = sleep2) {
+async function runTokens(router, hash, spent, log, wait = sleep3) {
   try {
     for (let attempt = 0; ; attempt++) {
       const now = /* @__PURE__ */ new Date();
@@ -26032,7 +26074,7 @@ async function runTokens(router, hash, spent, log, wait = sleep2) {
     return void 0;
   }
 }
-async function runStats(router, hash, generated, log, wait = sleep2) {
+async function runStats(router, hash, generated, log, wait = sleep3) {
   try {
     for (let attempt = 0; ; attempt++) {
       const now = /* @__PURE__ */ new Date();
@@ -26051,7 +26093,7 @@ async function runStats(router, hash, generated, log, wait = sleep2) {
     return void 0;
   }
 }
-function sleep2(ms) {
+function sleep3(ms) {
   return new Promise((resolve2) => setTimeout(resolve2, ms));
 }
 
@@ -31643,7 +31685,7 @@ function selfHosted(choice2, repository, inputs) {
 }
 
 // src/ledger.ts
-import { setTimeout as sleep3 } from "node:timers/promises";
+import { setTimeout as sleep4 } from "node:timers/promises";
 var RETRY_MS = [1e3, 3e3, 9e3];
 var RESERVE_ATTEMPTS = 20;
 var SPLIT_ATTEMPTS = 20;
@@ -31661,7 +31703,7 @@ var Ledger = class {
     this.#store = store;
     this.#source = source;
     this.#now = options.now ?? (() => /* @__PURE__ */ new Date());
-    this.#wait = options.wait ?? ((ms) => sleep3(ms));
+    this.#wait = options.wait ?? ((ms) => sleep4(ms));
   }
   /**
    * Reads the organization's document, to fail before anything else when the store cannot be
@@ -38919,7 +38961,7 @@ function hookResultsOf(value) {
 }
 
 // src/inference/access.ts
-import { setTimeout as sleep6 } from "node:timers/promises";
+import { setTimeout as sleep7 } from "node:timers/promises";
 
 // src/gateway/queue.ts
 var POLL_MS = 500;
@@ -38992,7 +39034,7 @@ var RunpodQueue = class {
       let page = await this.#poll(id, request2.signal);
       let outputs = (page.stream ?? []).map((chunk) => chunk.output);
       while (outputs.length === 0 && !this.#ended(id, page)) {
-        await sleep4(this.#pollMs, request2.signal);
+        await sleep5(this.#pollMs, request2.signal);
         page = await this.#poll(id, request2.signal);
         outputs = (page.stream ?? []).map((chunk) => chunk.output);
       }
@@ -39032,7 +39074,7 @@ var RunpodQueue = class {
           if (page.status !== "COMPLETED") throw new Error(jobFailure(id, page));
           return;
         }
-        await sleep4(this.#pollMs, signal);
+        await sleep5(this.#pollMs, signal);
         page = await this.#poll(id, signal);
         outputs = (page.stream ?? []).map((chunk) => chunk.output);
       }
@@ -39054,7 +39096,7 @@ var RunpodQueue = class {
         problem2 = error4 instanceof Error ? error4.message : String(error4);
       }
       if (failures >= MAX_POLL_FAILURES) throw new Error(`Runpod GET /stream failed: ${problem2}`);
-      await sleep4(this.#pollMs, signal);
+      await sleep5(this.#pollMs, signal);
     }
   }
   /**
@@ -39126,7 +39168,7 @@ function failed2(status2, text2) {
     })()
   };
 }
-function sleep4(ms, signal) {
+function sleep5(ms, signal) {
   return new Promise((resolve2, reject) => {
     if (signal.aborted) return reject(signal.reason);
     const timer = setTimeout(() => {
@@ -39142,7 +39184,7 @@ function sleep4(ms, signal) {
 }
 
 // src/watch.ts
-import { setTimeout as sleep5 } from "node:timers/promises";
+import { setTimeout as sleep6 } from "node:timers/promises";
 var Unsupported = class extends Error {
 };
 var WATCH_MS = 3e4;
@@ -39245,7 +39287,7 @@ var Watch = class {
   }
 };
 function pause2(ms, signal) {
-  return sleep5(ms, void 0, { signal }).catch(() => void 0);
+  return sleep6(ms, void 0, { signal }).catch(() => void 0);
 }
 function gatewaySpend(baseUrl2, token, fetchFn = fetch) {
   const url = `${baseUrl2.replace(/\/v1\/?$/, "")}${RUN_ROUTE}`;
@@ -39395,7 +39437,7 @@ function sampleWorkers(read2, observe, everyMs, now) {
       const workers = await read2(stop.signal);
       if (stop.signal.aborted) return;
       observe({ at: now(), workers });
-      await sleep6(everyMs, void 0, { signal: stop.signal }).catch(() => void 0);
+      await sleep7(everyMs, void 0, { signal: stop.signal }).catch(() => void 0);
     }
   })();
   return async () => {
@@ -42411,11 +42453,11 @@ function listFormats(formats) {
 }
 
 // src/tools/openrouter.ts
-import { setTimeout as sleep8 } from "node:timers/promises";
+import { setTimeout as sleep9 } from "node:timers/promises";
 
 // src/tools/pod.ts
 import { createHash as createHash10 } from "node:crypto";
-import { setTimeout as sleep7 } from "node:timers/promises";
+import { setTimeout as sleep8 } from "node:timers/promises";
 var FIRST_POLL_MS = 2e3;
 var MOST_POLL_MS = 1e4;
 var POLL_FAILURES = 5;
@@ -42648,7 +42690,7 @@ var PodJob = class {
   }
   async #poll(id, generation) {
     const deadline = this.#now() + generation.waitMs;
-    const wait = this.#access.wait ?? ((ms, signal) => sleep7(ms, void 0, { signal }));
+    const wait = this.#access.wait ?? ((ms, signal) => sleep8(ms, void 0, { signal }));
     let pause4 = FIRST_POLL_MS;
     let failures = 0;
     for (; ; ) {
@@ -43201,7 +43243,7 @@ var OpenRouterJob = class {
   }
   async #poll(job, generation) {
     const deadline = this.#now() + generation.waitMs;
-    const wait = this.#access.wait ?? ((ms, signal) => sleep8(ms, void 0, { signal }));
+    const wait = this.#access.wait ?? ((ms, signal) => sleep9(ms, void 0, { signal }));
     let pause4 = FIRST_POLL_MS2;
     let failures = 0;
     for (; ; ) {
@@ -50103,7 +50145,7 @@ async function checkRunner(services, probe = realRunner) {
 }
 
 // src/store/firestore.ts
-import { setTimeout as sleep9 } from "node:timers/promises";
+import { setTimeout as sleep10 } from "node:timers/promises";
 
 // src/store/store.ts
 var StoreConflict = class extends Error {
@@ -50149,7 +50191,7 @@ var Firestore = class _Firestore {
     this.#baseUrl = options.baseUrl ?? API4;
     this.#token = options.token;
     this.#fetch = options.fetch ?? fetch;
-    this.#wait = options.wait ?? ((ms) => sleep9(ms));
+    this.#wait = options.wait ?? ((ms) => sleep10(ms));
   }
   /** Firestore's emulator at `host` (`host:port`), as `FIRESTORE_EMULATOR_HOST` names it. */
   static emulator(host, project, fetchFn) {

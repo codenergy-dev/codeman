@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Fetch } from "../budget.ts";
 import { podBootstrap } from "../gateway/bootstrap.ts";
 import { TEST_BOOTSTRAP } from "../testing/fake-releases.ts";
-import { containerMemoryMb, instancePhase, memoryGb, Salad } from "./salad.ts";
+import { containerMemoryMb, instancePhase, memoryGb, Salad, saladFetch } from "./salad.ts";
 
 function near(actual: number | undefined, expected: number): void {
   assert.ok(actual !== undefined && Math.abs(actual - expected) < 1e-12, `${actual} ≉ ${expected}`);
@@ -24,6 +24,8 @@ function fakeFetch(responses: (unknown | Response)[]): {
 }
 
 const ACCOUNT = { key: "sk", organization: "acme", project: "codeman" };
+/** Waits nothing, between a request's tries. */
+const NO_WAIT = async () => {};
 const BASE = "https://api.salad.com/api/public/organizations/acme";
 const CONTAINERS = `${BASE}/projects/codeman/containers`;
 
@@ -211,11 +213,12 @@ test("prices a class by name, ignoring case, per host kind and priority, reading
 });
 
 test("a failed read of the classes is read again", async () => {
-  const { fetch, calls } = fakeFetch([new Response("", { status: 503 }), classes]);
-  const salad = new Salad(ACCOUNT, fetch);
+  const unavailable = () => new Response("", { status: 503 });
+  const { fetch, calls } = fakeFetch([...Array.from({ length: 4 }, unavailable), classes]);
+  const salad = new Salad(ACCOUNT, fetch, NO_WAIT);
   await assert.rejects(salad.pods.price("RTX 4090 (24 GB)", "community"), /failed with 503/);
   near(await salad.pods.price("RTX 4090 (24 GB)", "community"), 0.44 / 3600);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 5);
 });
 
 test("reads a GPU's memory from its class's name", async () => {
@@ -446,8 +449,12 @@ test("errors say what Salad's problem details say, never an HTML page nor the ke
     JSON.stringify({ type: "x", title: "Bad Request", detail: "The image is not valid." }),
     { status: 400 },
   );
-  const page = new Response("<html><body>sk Gateway error</body></html>", { status: 502 });
-  const salad = new Salad(ACCOUNT, fakeFetch([classes, problem, page]).fetch);
+  const page = () => new Response("<html><body>sk Gateway error</body></html>", { status: 502 });
+  const salad = new Salad(
+    ACCOUNT,
+    fakeFetch([classes, problem, ...Array.from({ length: 4 }, page)]).fetch,
+    NO_WAIT,
+  );
   await assert.rejects(
     salad.pods.create(spec),
     (error: Error) =>
@@ -456,7 +463,8 @@ test("errors say what Salad's problem details say, never an HTML page nor the ke
   );
   await assert.rejects(
     salad.pods.get(group.name),
-    (error: Error) => error.message.endsWith("failed with 502.") && !error.message.includes("html"),
+    (error: Error) =>
+      error.message.endsWith("failed with 502 after 4 tries.") && !error.message.includes("html"),
   );
 });
 
@@ -553,4 +561,89 @@ test("a machine the instance only downloaded on is no move: Salad billed nothing
   const salad = new Salad(ACCOUNT, fetch);
   await salad.pods.get(group.name);
   assert.deepEqual(await salad.pods.billedSince?.(group.name), new Date(T));
+});
+
+/** Records each wait between a request's tries, in ms. */
+function waits(): { wait: (ms: number) => Promise<void>; seen: number[] } {
+  const seen: number[] = [];
+  return { seen, wait: async (ms) => void seen.push(ms) };
+}
+
+test("a DELETE that Salad's gateway answers 504 is tried again, after a wait", async () => {
+  const { fetch, calls } = fakeFetch([
+    new Response("", { status: 504 }),
+    new Response("", { status: 202 }),
+  ]);
+  const { wait, seen } = waits();
+  await new Salad(ACCOUNT, fetch, wait).pods.terminate(group.name);
+  assert.deepEqual(
+    calls.map(([url, init]) => [init.method, url]),
+    [
+      ["DELETE", `${CONTAINERS}/${group.name}`],
+      ["DELETE", `${CONTAINERS}/${group.name}`],
+    ],
+  );
+  assert.deepEqual(seen, [2_000]);
+  // A 404 is no group to delete, as before: never tried again.
+  const gone = fakeFetch([new Response("", { status: 404 })]);
+  await new Salad(ACCOUNT, gone.fetch, wait).pods.terminate(group.name);
+  assert.equal(gone.calls.length, 1);
+});
+
+test("a GET answered 503 three times, then 200, waits 2, 4 and 8 s, and reads the answer", async () => {
+  const unavailable = () => new Response("", { status: 503 });
+  const { fetch, calls } = fakeFetch([...Array.from({ length: 3 }, unavailable), group]);
+  const { wait, seen } = waits();
+  const pod = await new Salad(ACCOUNT, fetch, wait).pods.url(group.name, 8080);
+  assert.equal(pod, "https://codeman-0123-abcd.salad.cloud");
+  assert.equal(calls.length, 4);
+  assert.deepEqual(seen, [2_000, 4_000, 8_000]);
+  // The key goes with each try.
+  for (const [, init] of calls) {
+    assert.equal((init.headers as Record<string, string>)["Salad-Api-Key"], "sk");
+  }
+});
+
+test("a POST answered 503 is never tried again: it may have created the group", async () => {
+  const { fetch, calls } = fakeFetch([classes, new Response("", { status: 503 })]);
+  const { wait, seen } = waits();
+  await assert.rejects(new Salad(ACCOUNT, fetch, wait).pods.create(spec), (error: Error) =>
+    /^Salad POST \S+ failed with 503\.$/.test(error.message),
+  );
+  assert.deepEqual(
+    calls.map(([, init]) => init.method),
+    ["GET", "POST"],
+  );
+  assert.deepEqual(seen, []);
+});
+
+test("a request that keeps failing gives up after 4 tries, its error keeping the last status", async () => {
+  const failing = () => new Response("", { status: 504 });
+  const { fetch, calls } = fakeFetch(Array.from({ length: 4 }, failing));
+  const { wait, seen } = waits();
+  await assert.rejects(new Salad(ACCOUNT, fetch, wait).pods.terminate(group.name), (error: Error) =>
+    /^Salad DELETE \S+ failed with 504 after 4 tries\.$/.test(error.message),
+  );
+  assert.equal(calls.length, 4);
+  assert.deepEqual(seen, [2_000, 4_000, 8_000]);
+  // A network error on a GET is tried again too; on a POST, it is thrown at once.
+  let tries = 0;
+  const flaky = (async () => {
+    tries++;
+    if (tries === 1) throw new TypeError("fetch failed");
+    return new Response("{}", { status: 200 });
+  }) as Fetch;
+  const { response } = await saladFetch(
+    flaky,
+    "https://api.salad.com/x",
+    () => ({ method: "GET" }),
+    wait,
+  );
+  assert.deepEqual([response.status, tries], [200, 2]);
+  tries = 0;
+  await assert.rejects(
+    saladFetch(flaky, "https://api.salad.com/x", () => ({ method: "POST" }), wait),
+    TypeError,
+  );
+  assert.equal(tries, 1);
 });

@@ -16,12 +16,16 @@ import {
   DiskFull,
   familyCommand,
   GPU_CHECK_CODE,
+  generatorsCudaRefusal,
   generatorsPeakBytes,
   generatorsVariable,
   generatorVariant,
   gpuMemoryUsed,
+  LIBCUDA_PROBE_CODE,
+  libcudaReading,
   type PreparedGenerators,
   prepareGenerators,
+  probeLibcuda,
   servicesSwap,
   spawnCheck,
   startBeside,
@@ -246,9 +250,13 @@ test("a file whose SHA-256 differs is refused, and never kept", async () => {
       (error: unknown) => error instanceof TamperedFile && error.message.includes(tampered),
       tampered,
     );
-    // Tried once, and nothing ran.
+    // Tried once, and nothing ran but Python, checked and installed before the other files.
     assert.equal(served.requests.filter((path) => path === tampered).length, 1, tampered);
-    assert.deepEqual(commands.commands, [], tampered);
+    assert.deepEqual(
+      commands.commands.map(({ command }) => command),
+      tampered.startsWith("/painter/") || tampered.startsWith("/wheels/") ? ["tar"] : [],
+      tampered,
+    );
     const kept = existsSync(join(home, "downloads"))
       ? readdirSync(join(home, "downloads"), { recursive: true }).map(String)
       : [];
@@ -274,6 +282,60 @@ test("a disk without room for the models fails before any download", async () =>
     (error: unknown) => error instanceof DiskFull && /give the pod more disk/.test(error.message),
   );
   assert.ok(!served.requests.includes("/python.tar.gz"));
+});
+
+test("Python installs before the other files, and what reads the driver with it may stop them", async () => {
+  const { served, variable } = await world();
+  const home = join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators");
+  const commands = runner();
+  const steps: string[] = [];
+  let seen: { python: string; requests: string[] } | undefined;
+  await prepareGenerators({
+    variable,
+    home,
+    variant: "cu132",
+    log: () => {},
+    step: (step) => steps.push(step),
+    run: commands.run,
+    free: FREE,
+    installedPython: async (python) => {
+      seen = { python, requests: [...served.requests] };
+    },
+  });
+  // The manifest, the locks and Python only: no wheel nor model yet.
+  assert.equal(seen?.python, join(home, "python/bin/python3"));
+  assert.deepEqual(seen?.requests.slice(-1), ["/python.tar.gz"]);
+  assert.ok(
+    seen?.requests.every((path) => !path.startsWith("/wheels/") && !path.startsWith("/painter/")),
+  );
+  assert.deepEqual(steps.slice(2, 5), [
+    "downloading Python",
+    "installing Python",
+    "downloading 8 files",
+  ]);
+  // A refusal there downloads nothing more, and installs no wheel.
+  const refused = await world();
+  const again = runner();
+  await assert.rejects(
+    prepareGenerators({
+      variable: refused.variable,
+      home: join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators"),
+      variant: "cu132",
+      log: () => {},
+      run: again.run,
+      free: FREE,
+      installedPython: async () => {
+        throw generatorsCudaRefusal("", { version: "12.8", paths: [] });
+      },
+    }),
+    (error: unknown) =>
+      error instanceof HostCudaTooOld && /CUDA 12\.8, older than the 13\.0/.test(error.message),
+  );
+  assert.ok(refused.served.requests.every((path) => !path.startsWith("/wheels/")));
+  assert.deepEqual(
+    again.commands.map(({ command }) => command),
+    ["tar"],
+  );
 });
 
 test("CODEMAN_GENERATORS names the manifest by URL and SHA-256, and the models", () => {
@@ -385,6 +447,117 @@ test("the variant is cu132 on a GPU whose driver has CUDA 13, cpu without nvidia
     return true;
   });
   assert.equal(await generatorVariant(async () => Promise.reject(new Error("ENOENT"))), "cpu");
+});
+
+test("libcuda's version, when read, decides the generators' check of the driver over nvidia-smi's", async () => {
+  const smi = (version?: string) => async () =>
+    `| NVIDIA-SMI 580.82 Driver Version: 581.57 ${version ? `CUDA Version: ${version}` : ""} |`;
+  const reading = (version?: string) => async () => ({
+    ...(version ? { version } : {}),
+    paths: ["/usr/lib/wsl/lib/libcuda.so.1"],
+  });
+  // nvidia-smi gives no CUDA version, as on Salad: libcuda's decides.
+  assert.equal(await generatorVariant(smi(), reading("13.0")), "cu132");
+  await assert.rejects(
+    generatorVariant(smi(), reading("12.8")),
+    (error: unknown) =>
+      error instanceof HostCudaTooOld &&
+      error.message.startsWith("The host's driver supports CUDA 12.8, older than the 13.0"),
+  );
+  // Both: libcuda's, which the CUDA runtime sees.
+  assert.equal(await generatorVariant(smi("12.8"), reading("13.0")), "cu132");
+  await assert.rejects(generatorVariant(smi("13.0"), reading("12.8")), HostCudaTooOld);
+  // Neither, or a probe that read nothing: no check.
+  assert.equal(await generatorVariant(smi(), reading()), "cu132");
+  assert.equal(await generatorVariant(smi(), async () => undefined), "cu132");
+  // No nvidia-smi: the CPU, and libcuda is not read.
+  let read = false;
+  const none = async () => Promise.reject(new Error("ENOENT"));
+  assert.equal(
+    await generatorVariant(none, async () => {
+      read = true;
+      return undefined;
+    }),
+    "cpu",
+  );
+  assert.equal(read, false);
+});
+
+test("the probe of libcuda runs Python's ctypes alone, isolated, and reads what it printed or how it ended", async () => {
+  const calls: {
+    command: string;
+    args: string[];
+    env: Record<string, string>;
+    timeoutMs: number;
+  }[] = [];
+  const end = (more: Partial<CheckEnd>): CheckEnd => ({
+    code: 0,
+    signal: null,
+    timedOut: false,
+    stdout: "",
+    lines: [],
+    ...more,
+  });
+  const reading = await probeLibcuda("/usr/bin/python3", {
+    home: "/g",
+    run: async (command, args, env, timeoutMs) => {
+      calls.push({ command, args, env, timeoutMs });
+      return end({
+        stdout:
+          "libcuda.path=/usr/lib/wsl/lib/libcuda.so.1\nlibcuda.path=/usr/lib/wsl/drivers/nv/libcuda.so.1.1\nlibcuda.version=13000\nlibcuda.init=ok\n",
+      });
+    },
+  });
+  assert.deepEqual(reading, {
+    version: "13.0",
+    paths: ["/usr/lib/wsl/lib/libcuda.so.1", "/usr/lib/wsl/drivers/nv/libcuda.so.1.1"],
+  });
+  assert.deepEqual(calls, [
+    {
+      command: "/usr/bin/python3",
+      args: ["-X", "faulthandler", "-I", "-c", LIBCUDA_PROBE_CODE],
+      env: bareEnvironment("/g"),
+      timeoutMs: 30_000,
+    },
+  ]);
+  assert.match(LIBCUDA_PROBE_CODE, /ctypes\.CDLL\("libcuda\.so\.1"\)/);
+  assert.match(LIBCUDA_PROBE_CODE, /cuDriverGetVersion[\s\S]*cuInit\(0\)/);
+  assert.doesNotMatch(LIBCUDA_PROBE_CODE, /torch|environ/);
+  const wsl = "libcuda.path=/usr/lib/wsl/lib/libcuda.so.1\n";
+  assert.deepEqual(
+    [
+      // A crash in cuInit, after the version.
+      end({ code: null, signal: "SIGSEGV", stdout: `${wsl}libcuda.version=13000\n` }),
+      end({ stdout: `${wsl}libcuda.version=13000\nlibcuda.init=CUDA_ERROR_NO_DEVICE (100)\n` }),
+      end({ stdout: "libcuda.error=libcuda.so.1 could not be loaded: not found\n" }),
+      end({ stdout: `${wsl}libcuda.error=cuDriverGetVersion returned 999\nlibcuda.init=ok\n` }),
+      end({ code: null, signal: "SIGSEGV", stdout: wsl }),
+      end({ code: null, signal: "SIGKILL", timedOut: true }),
+      end({ code: null, error: "spawn python3 ENOENT" }),
+      end({ stdout: "nothing\n" }),
+    ].map((one) => libcudaReading(one, 30_000)),
+    [
+      {
+        version: "13.0",
+        paths: ["/usr/lib/wsl/lib/libcuda.so.1"],
+        error: "cuInit did not return: the probe exited with SIGSEGV",
+      },
+      {
+        version: "13.0",
+        paths: ["/usr/lib/wsl/lib/libcuda.so.1"],
+        error: "cuInit returned CUDA_ERROR_NO_DEVICE (100)",
+      },
+      { paths: [], error: "libcuda.so.1 could not be loaded: not found" },
+      {
+        paths: ["/usr/lib/wsl/lib/libcuda.so.1"],
+        error: "cuDriverGetVersion returned 999",
+      },
+      { paths: ["/usr/lib/wsl/lib/libcuda.so.1"], error: "the probe exited with SIGSEGV" },
+      { paths: [], error: "the probe did not end within 30 s" },
+      { paths: [], error: "the probe could not start (spawn python3 ENOENT)" },
+      { paths: [], error: "the probe printed no version" },
+    ],
+  );
 });
 
 test("the processes it starts get no variable of the pod's own", () => {
@@ -574,6 +747,49 @@ test("a GPU check that fails, crashes or times out names its family's end, the d
     "Generators: the qwen-tts family's GPU check failed.",
     "Generators: the triposr family's GPU check failed.",
   ]);
+});
+
+test("a failed GPU check logs its context once, after the families' results; a passed one does not", async () => {
+  const context = async () => [
+    "the engine's processes mapped /usr/lib/wsl/lib/libcuda.so.1.",
+    "nvidia-smi printed: Mon Dec 14 12:00:00 2026.",
+  ];
+  const log: string[] = [];
+  const failed = fakeCheck({ diffusers: { code: null, signal: "SIGSEGV" } });
+  await checkGeneratorsGpu(ON_GPU, {
+    home: "/g",
+    driver: "no driver version, no CUDA version; libcuda: CUDA 13.0",
+    log: (line) => log.push(line),
+    run: failed.run,
+    context,
+  });
+  assert.deepEqual(log.slice(-2), [
+    "Generators: the engine's processes mapped /usr/lib/wsl/lib/libcuda.so.1.",
+    "Generators: nvidia-smi printed: Mon Dec 14 12:00:00 2026.",
+  ]);
+  assert.equal(log.filter((line) => line.includes("nvidia-smi printed")).length, 1);
+  const passed: string[] = [];
+  await checkGeneratorsGpu(ON_GPU, {
+    home: "/g",
+    driver: "",
+    log: (line) => passed.push(line),
+    run: fakeCheck({}).run,
+    context,
+  });
+  assert.ok(passed.every((line) => !line.includes("nvidia-smi")));
+  // A context that cannot be read says so.
+  const broken: string[] = [];
+  await checkGeneratorsGpu(ON_GPU, {
+    home: "/g",
+    driver: "",
+    log: (line) => broken.push(line),
+    run: failed.run,
+    context: async () => Promise.reject(new Error("EACCES")),
+  });
+  assert.equal(
+    broken.at(-1),
+    "Generators: could not read what the engine and nvidia-smi say: EACCES",
+  );
 });
 
 test("a check's process gives its exit, its signal with a faulthandler's dump, or its timeout", async () => {

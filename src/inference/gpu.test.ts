@@ -150,6 +150,56 @@ test("logs each change of a pod's phase, and its image's progress once a minute 
   assert.equal(phases.pullingProgress, undefined, "only while it downloads");
 });
 
+test("a phase never starts before the last read that showed the phase before it", () => {
+  // Salad's RTX 5090 of 2026-12-14: its instance's `update_time` did not move from downloading
+  // to creating, which gave `downloading_s=0 creating_s=483.9`.
+  const phases = new PodPhases("p1");
+  const lines: string[] = [];
+  const read = (seconds: number, more: Partial<Pod>) =>
+    lines.push(...phases.see({ ...starting, ...more }, after(seconds)));
+  read(10, { phase: "allocating", phaseSince: after(0) });
+  read(45, { phase: "downloading", phaseSince: after(45), pullingProgress: 0 });
+  read(200, { phase: "downloading", phaseSince: after(45), pullingProgress: 50 });
+  read(365, { phase: "downloading", phaseSince: after(45), pullingProgress: 100 });
+  read(398, { phase: "creating", phaseSince: after(45) });
+  read(460, { phase: "creating", phaseSince: after(45) });
+  // A running group's instances are not read: the read's time.
+  read(531, { status: "running", phase: "running" });
+  assert.deepEqual(lines, [
+    "Pod p1 is waiting for a machine, 0 s after its creation.",
+    "Pod p1 is downloading its image, 45 s after its creation.",
+    "Pod p1 has pulled 50% of its image, 3 min 20 s after its creation.",
+    "Pod p1 has pulled 100% of its image, 6 min 5 s after its creation.",
+    "Pod p1 is creating its container, 6 min 5 s after its creation.",
+    "Pod p1 is running its container, 8 min 51 s after its creation.",
+  ]);
+  assert.deepEqual(phases.lengths(), {
+    allocating: 45_000,
+    downloading: 320_000,
+    creating: 166_000,
+  });
+  assert.deepEqual(phases.history(), [
+    "      10 s  allocating",
+    "      45 s  downloading 0%",
+    "3 min 20 s  downloading 50%",
+    " 6 min 5 s  downloading 100%",
+    "6 min 38 s  creating",
+    "8 min 51 s  running",
+  ]);
+  // On Runpod, a `startedAt` older than the last read that still said `STARTING` starts the
+  // container at that read; one after it is kept.
+  const runpod = new PodPhases("p2", RUNPOD_PHASE_WORDS);
+  runpod.see({ ...starting, phase: "allocating", phaseSince: CREATED }, after(2));
+  runpod.see({ ...starting, phase: "downloading" }, after(40));
+  runpod.see({ ...starting, phase: "downloading" }, after(530));
+  const running = runpod.see(
+    { ...starting, status: "running", phase: "running", phaseSince: after(520) },
+    after(545),
+  );
+  assert.deepEqual(running, ["Pod p2 is running its container, 8 min 50 s after its creation."]);
+  assert.deepEqual(runpod.lengths(), { allocating: 40_000, downloading: 490_000 });
+});
+
 test("a pod's history lists each read that changed its phase or progress, from its creation", () => {
   const phases = new PodPhases("p1");
   const read = (seconds: number, more: Partial<Pod>) =>

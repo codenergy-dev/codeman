@@ -258,6 +258,9 @@ The pod runs the official image of its [engine](../glossary.md#engine), pinned b
 | `runpod-pod` | The first cloud of `hosts`, Secure or Community, that offers the GPU and has room. With one kind, the pod is created there without asking |
 | `salad-pod` | A container group of one replica, in the account's organization and project, on the GPU class `gpu` names, at the settings' `priority`. Its restart policy is `never`, and its Container Gateway, without Salad's authentication, reaches the gateway, which the run tokens guard |
 
+> [!NOTE]
+> Salad's API answers 502, 503 or 504 for a moment at times; the pod check's end once got `504` from a `DELETE`. Codeman's Salad adapter (`saladFetch` in [`salad.ts`](../../src/inference/salad.ts)) tries a `GET` or a `DELETE` that gets one of them, or that fails on the network, 3 more times, after 2, 4 and 8 seconds; its error then says "failed with 504 after 4 tries". A `POST` is never tried again: it may have created a group or moved an instance. A `404` still means no such group.
+
 Its command, in place of the image's, is the [bootstrap](../glossary.md#bootstrap). Its environment holds:
 
 | Variable | Value |
@@ -286,15 +289,18 @@ A group's pod's disk also holds its generators: their models' files, and 16 GB p
 A vLLM pod also gets a container disk sized for its model, and `open-key` checks that Hugging Face serves the model publicly. Its host's CUDA must be 13.0 or newer ([vLLM settings](../settings/vllm.md#cuda)), and so must a [group's pod's](#a-groups-pod), whatever its engine, for its generators' torch:
 
 - **On Runpod,** the pod asks for such a host (`minCudaVersion`), and `open-key` checks that one has room. Otherwise it stops the run, at no cost.
-- **On Salad,** which cannot pick hosts by CUDA version, the gateway reads the driver's version before it starts vLLM, and before it prepares the generators. An older one fails the pod's start, or its generators ([the third stage](#the-third-stage)).
+- **On Salad,** which cannot pick hosts by CUDA version, the gateway reads the driver's version before it starts vLLM, and before it downloads the generators' wheels and models. An older one fails the pod's start, or its generators ([the third stage](#the-third-stage)).
 
-On any provider, the gateway reads `nvidia-smi` once, for every use above, and logs what it says of the driver ([decision 28 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)):
+On any provider, the gateway reads `nvidia-smi` once, for every use above, and logs what it says of the driver once ([decision 28 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)):
 
 | `nvidia-smi` gives | The pod's log shows |
 | --- | --- |
 | Both versions | "The host's driver is 581.57, for CUDA 13.0." |
-| No CUDA version, as on a Salad host under WSL2 | "The host's driver is 581.57; nvidia-smi gave no CUDA version." vLLM and the generators then start without the check of CUDA |
+| No CUDA version | "The host's driver is 581.57; nvidia-smi gave no CUDA version." vLLM then starts without the check of CUDA |
+| Neither version, as on a Salad host under WSL2 | "nvidia-smi gave neither the driver's version nor its CUDA version." vLLM likewise starts without the check |
 | Nothing, as without a GPU | No line of its own; vLLM says "Could not read the driver's CUDA version (…); starting vLLM anyway.", and the generators install their `cpu` builds |
+
+On a pod with generators, the line also says [what libcuda says](#what-libcuda-says).
 
 A refusal for the host's CUDA names the host's version and the one needed, and says that the host is at fault, so another attempt may land on a host that fits. The gateway's status marks it with `failureCode: host-cuda`, which `open-key` keeps on its start failure (`PodStartFailure.code`).
 
@@ -315,7 +321,7 @@ While it waits, `open-key` reads where a Salad pod's instance is on its way to r
 
 | The run's log shows | When |
 | --- | --- |
-| "Pod … is downloading its image, 8 s after its creation."; likewise "is waiting for a machine", "is creating its container", "is running its container" and "is stopping its container" | At each change of state, timed from the group's creation to the instance's `update_time`, else to the read. A pod first seen running logs nothing |
+| "Pod … is downloading its image, 8 s after its creation."; likewise "is waiting for a machine", "is creating its container", "is running its container" and "is stopping its container" | At each change of state, timed from the group's creation to the instance's `update_time`, else to the read, but never before the last read that showed the state before it, since Salad's `update_time` may not move from `downloading` to `creating`. A pod first seen running logs nothing |
 | "Pod … has pulled 42% of its image, 6 min 10 s after its creation." | While it downloads, from `pulling_progress`: at most once a minute, or sooner once it gained 10 points |
 
 > [!NOTE]
@@ -457,13 +463,14 @@ A [group's pod](#a-groups-pod) serves its generators beside its model, through i
 
 After the bootstrap's two stages, the gateway prepares the generators ([`generators.ts`](../../src/gateway/generators.ts)) in the background, while it starts and serves the primary engine:
 
-1. **The variant:** `cu132` when `nvidia-smi` reports a driver with CUDA 13.0 or newer, `cpu` when the pod has no `nvidia-smi`. An older driver fails the generators, as the host's fault, rather than run them on the CPU unseen.
+1. **The variant:** `cu132` when `nvidia-smi` runs, `cpu` when the pod has no `nvidia-smi`. A driver older than CUDA 13.0, by [what libcuda says](#what-libcuda-says) else by `nvidia-smi`, fails the generators, as the host's fault, rather than run them on the CPU unseen.
 2. **The manifest**, from `CODEMAN_GENERATORS`, checked by its SHA-256; then each family's lock for the variant, beside it at the same commit, checked by the manifest's SHA-256.
 3. **The disk:** the models' files and 2 GB must fit in what is free. Each download checks its own size too.
-4. **The downloads:** Python, the wheels, the models' files and the families' code, 4 at once. Each is hashed as it is written, and kept only when its SHA-256 matches. A download that fails on the way is tried 3 times.
-5. **The installs:** Python is unpacked, each family gets its virtual environment, and pip installs its wheels offline, with `--no-index --no-deps --require-hashes --only-binary=:all:`. The wheels are deleted after.
-6. **The server's code**, from the gateway's own bundle, which the bootstrap checked.
-7. **The GPU check**, on a `cu132` pod only: see [the generators' GPU check](#the-generators-gpu-check).
+4. **Python**, downloaded alone, checked by its SHA-256, and unpacked. Without the image's `python3`, it reads [what libcuda says](#what-libcuda-says) then.
+5. **The downloads:** the wheels, the models' files and the families' code, 4 at once. Each is hashed as it is written, and kept only when its SHA-256 matches. A download that fails on the way is tried 3 times.
+6. **The installs:** each family gets its virtual environment, and pip installs its wheels offline, with `--no-index --no-deps --require-hashes --only-binary=:all:`. The wheels are deleted after.
+7. **The server's code**, from the gateway's own bundle, which the bootstrap checked.
+8. **The GPU check**, on a `cu132` pod only: see [the generators' GPU check](#the-generators-gpu-check).
 
 | Outcome | Then |
 | --- | --- |
@@ -476,6 +483,19 @@ After the bootstrap's two stages, the gateway prepares the generators ([`generat
 
 Python, pip and the generator servers run in a bare environment: `PATH`, `HOME`, the libraries' path and NVIDIA's variables. They never get the pod's own variables, such as Runpod's key.
 
+##### What libcuda says
+
+On a GPU pod with generators, the gateway also asks the driver itself, without torch ([step 38 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps)): a Python process of its own, with `ctypes` only, loads `libcuda.so.1`, prints the paths of the `libcuda` its process mapped, then `cuDriverGetVersion`'s version, then `cuInit(0)`'s result (`LIBCUDA_PROBE_CODE` in [`generators.ts`](../../src/gateway/generators.ts)). It runs isolated, in the generators' bare environment, and is killed after 30 seconds; a crash, a hang or a library that does not load is reported, never the gateway's failure.
+
+| The Python that runs it | When |
+| --- | --- |
+| The image's `python3`, as vLLM's image has | At the third stage's start, before the manifest downloads |
+| Else the generators' own, as on Ollama's image | Once Python is downloaded and installed, alone, before the wheels and the models download |
+
+- **The version check:** `libcuda`'s version, when it gives one, is the driver's for the generators, since the CUDA runtime sees it; else `nvidia-smi`'s. Older than 13.0, the generators fail as the host's fault (`host-cuda`), as for `nvidia-smi`'s.
+- **The driver's line** waits for it, and adds it: "The host's driver is 581.57, for CUDA 13.0; libcuda says CUDA 13.0 (/usr/lib/wsl/lib/libcuda.so.1)." or "nvidia-smi gave neither the driver's version nor its CUDA version; libcuda says CUDA 13.0 (/usr/lib/wsl/lib/libcuda.so.1).". When both versions differ, it adds ", which the generators' version check takes"; when something failed, ", but cuInit returned CUDA_ERROR_NO_DEVICE (100)", or "libcuda gave no CUDA version: libcuda.so.1 could not be loaded: …".
+- vLLM's check of CUDA reads `nvidia-smi` only, as before.
+
 ##### The generators' GPU check
 
 Before any generator server starts, the gateway runs each family's Python once, one family after the other, as it starts its server (`-X faulthandler -I`, the same bare environment and `HOME`), on a tiny CUDA operation: `torch.zeros(1, device="cuda")`, then `torch.cuda.synchronize()`. It runs beside the primary engine, which holds the GPU then; the allocation is a few bytes ([decision 28 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)). Its output goes to the pod's log; meanwhile, jobs get `503` `generators_preparing`, at the step "checking the generators' GPU".
@@ -483,7 +503,14 @@ Before any generator server starts, the gateway runs each family's Python once, 
 | The check | Then |
 | --- | --- |
 | Passes | "Generators: the diffusers family's torch 2.11.0+cu132 (CUDA 13.2) runs on the GPU NVIDIA GeForce RTX 3090 Ti." |
-| Exits with an error, dies by a signal, or runs past 120 s | The family serves no jobs, as one whose server stopped too often ([the supervisor](#the-supervisor)): "The diffusers generators serve no more jobs: its GPU check exited with SIGSEGV (nvidia-smi: driver 581.57, no CUDA version): Fatal Python error: Segmentation fault, most recent call first: …". Its jobs get `503`: "The diffusers generators failed: its GPU check …". The other families and the primary go on |
+| Exits with an error, dies by a signal, or runs past 120 s | The family serves no jobs, as one whose server stopped too often ([the supervisor](#the-supervisor)): "The diffusers generators serve no more jobs: its GPU check exited with SIGSEGV (nvidia-smi: driver 581.57, no CUDA version; libcuda: CUDA 13.0): Fatal Python error: Segmentation fault, most recent call first: …". Its jobs get `503`: "The diffusers generators failed: its GPU check …". The other families and the primary go on |
+
+When any family's check failed, the gateway also logs, once, what to compare it with (`gpuCheckContext` in [`host.ts`](../../src/gateway/host.ts)):
+
+- **The engine's `libcuda`:** the paths of `libcuda` in the `/proc/<pid>/maps` of the primary engine's process and its descendants, such as vLLM's engine process: "Generators: the engine's processes mapped /usr/lib/wsl/lib/libcuda.so.1.", or "Generators: no engine process mapped libcuda.", as for an engine that has not loaded CUDA. At most 64 processes are read.
+- **`nvidia-smi`:** its first 6 lines that are not a table's border, joined with " / " and cut to 400 characters: "Generators: nvidia-smi printed: Mon Dec 14 12:00:00 2026 / NVIDIA-SMI 581.57 Driver Version: 581.57 CUDA Version: 13.0 / …", or "Generators: nvidia-smi failed: …".
+
+Neither reads a process's environment.
 
 Whether a host whose check crashes is at fault waits for the diagnosis, so a failed check carries no marker of the host.
 
