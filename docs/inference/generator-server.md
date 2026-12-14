@@ -36,7 +36,7 @@ The gateway installs each family's environment in the pod's [third stage](pods.m
 | `--fake music` | The e2e suite's fake music generator, a chord through the real encoder ([decision 11](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)) |
 
 - **A crash's stack:** `-X faulthandler` makes a fatal signal, such as `SIGSEGV`, print Python's stack of each thread to standard error, which `-I` would not turn on from `PYTHONFAULTHANDLER`. The pod's log keeps the whole dump, and the job's error quotes its first line and the crashed thread's last calls ([the supervisor](pods.md#the-supervisor)).
-- **Checked on the GPU first:** on a `cu132` pod, before any server starts, the gateway runs each family's Python, started the same way, on a tiny CUDA operation ([the generators' GPU check](pods.md#the-generators-gpu-check)).
+- **Checked on the GPU first:** on a `cu130` pod, before any server starts, the gateway runs each family's Python, started the same way, on a tiny CUDA operation ([the generators' GPU check](pods.md#the-generators-gpu-check)).
 - **Ready** when `GET /health` answers: the socket listens before any model loads. Models load at their first job, or with `--preload`; `/health` gives each one's state.
 - **Stop** with `SIGTERM`: running jobs are cancelled, the socket and the outputs are removed, and the process exits 0. Stopping the process is also the surest way to free a GPU.
 - **Offline:** the server sets `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE` and `HF_DATASETS_OFFLINE` before any library loads, and loads models from `--models` only, with safetensors, or `weights_only=True` for TripoSR's and VoxCPM2's pickles. It makes no network request.

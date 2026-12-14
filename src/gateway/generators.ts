@@ -233,7 +233,7 @@ export interface PrepareOptions {
   variable: GeneratorsVariable;
   /** Where everything goes: the bootstrap's working area's `generators/`. */
   home: string;
-  /** `cu132` on a GPU, `cpu` without one (`generatorVariant`). */
+  /** `cu130` on a GPU, `cpu` without one (`generatorVariant`). */
   variant: GeneratorVariant;
   fetch?: typeof fetch | undefined;
   log: (message: string) => void;
@@ -603,8 +603,8 @@ function spawnRun(log: (message: string) => void): Run {
 }
 
 /**
- * The variant of the pod's torch: `cu132` when the GPU's driver supports CUDA 13.0 or newer,
- * which PyTorch's CUDA 13.2 builds need; `cpu` when the pod has no `nvidia-smi`. A GPU whose
+ * The variant of the pod's torch: `cu130` when the GPU's driver supports CUDA 13.0 or newer,
+ * which PyTorch's CUDA 13.0 builds need (decision 31 of the plan for generators); `cpu` when the pod has no `nvidia-smi`. A GPU whose
  * driver is older throws a `HostCudaTooOld`, which names both versions and blames the host
  * (decision 20 of the plan for generators): its generators would run on the CPU, unseen. The
  * driver's version is `libcuda`'s, when `libcuda` gives the reading, else `nvidia-smi`'s
@@ -622,7 +622,7 @@ export async function generatorVariant(
   }
   const refusal = generatorsCudaRefusal(output, await libcuda?.());
   if (refusal) throw refusal;
-  return "cu132";
+  return "cu130";
 }
 
 /**
@@ -809,7 +809,7 @@ export function familyCommand(
       "--manifest",
       prepared.manifest,
       "--device",
-      prepared.variant === "cu132" ? "cuda" : "cpu",
+      prepared.variant === "cu130" ? "cuda" : "cpu",
       "--outputs",
       places.outputs,
     ],
@@ -852,7 +852,7 @@ export type CheckRun = (
 
 /**
  * Runs each family's Python on the GPU once, one family after the other, isolated as its server
- * (decision 28 of the plan for generators): only on a `cu132` pod, after the third stage and
+ * (decision 28 of the plan for generators): only on a `cu130` pod, after the third stage and
  * before any server starts, beside the primary engine, which holds the GPU then. Logs each
  * result, and gives the families whose check failed, crashed or timed out, each with why, which
  * names the exit or signal, the driver as `nvidia-smi` and `libcuda` gave it (`driver`, as
@@ -875,7 +875,7 @@ export async function checkGeneratorsGpu(
   },
 ): Promise<Map<string, string>> {
   const failures = new Map<string, string>();
-  if (prepared.variant !== "cu132") return failures;
+  if (prepared.variant !== "cu130") return failures;
   const run = options.run ?? spawnCheck;
   const timeoutMs = options.timeoutMs ?? GPU_CHECK_MS;
   const families = [...new Set(prepared.served.map((one) => one.family))].sort();

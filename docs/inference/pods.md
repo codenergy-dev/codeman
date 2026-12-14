@@ -39,7 +39,7 @@ A profile of a [group](../settings/profiles.md#groups) on a pod gets the group's
   | Otherwise, or when Codeman cannot estimate the model, or a generator's peak is not measured yet | Swap: the model unloads while a generator runs | 1 task |
   | A generator's peak alone exceeds the GPU's memory | No pod: `open-key` refuses the run | — |
 
-- **What it downloads**, resolved by `open-key` before any pod: Codeman's [generators manifest](../development/dependencies.md#re-lock-the-generators), `generators/manifest.json`, names Python, each family's wheel locks for `cpu` and `cu132`, and each model's files at a pinned revision, all by URL and SHA-256. The [release policy](../security/release-policy.md#a-groups-generators) checks the families' whole tree. The pod gets the manifest's URL at Codeman's commit and its SHA-256, and the models it serves, in `CODEMAN_GENERATORS`, within Salad's 1,000 characters per variable; the gateway downloads and checks the rest in its [third stage](#the-third-stage). The manifest's SHA-256 is part of the pod settings.
+- **What it downloads**, resolved by `open-key` before any pod: Codeman's [generators manifest](../development/dependencies.md#re-lock-the-generators), `generators/manifest.json`, names Python, each family's wheel locks for `cpu` and `cu130`, and each model's files at a pinned revision, all by URL and SHA-256. The [release policy](../security/release-policy.md#a-groups-generators) checks the families' whole tree. The pod gets the manifest's URL at Codeman's commit and its SHA-256, and the models it serves, in `CODEMAN_GENERATORS`, within Salad's 1,000 characters per variable; the gateway downloads and checks the rest in its [third stage](#the-third-stage). The manifest's SHA-256 is part of the pod settings.
 - **What serves them:** Codeman's [generator server](generator-server.md), one process per family, which the gateway's [supervisor](#the-supervisor) starts and alone reaches.
 
 > [!NOTE]
@@ -296,8 +296,9 @@ On any provider, the gateway reads `nvidia-smi` once, for every use above, and l
 | `nvidia-smi` gives | The pod's log shows |
 | --- | --- |
 | Both versions | "The host's driver is 581.57, for CUDA 13.0." |
+| WSL2's header, as on a Salad host: `KMD Version: 621.40  CUDA UMD Version: 13.5` | The same, from those: "The host's driver is 621.40, for CUDA 13.5." |
 | No CUDA version | "The host's driver is 581.57; nvidia-smi gave no CUDA version." vLLM then starts without the check of CUDA |
-| Neither version, as on a Salad host under WSL2 | "nvidia-smi gave neither the driver's version nor its CUDA version." vLLM likewise starts without the check |
+| Neither version | "nvidia-smi gave neither the driver's version nor its CUDA version." vLLM likewise starts without the check |
 | Nothing, as without a GPU | No line of its own; vLLM says "Could not read the driver's CUDA version (…); starting vLLM anyway.", and the generators install their `cpu` builds |
 
 On a pod with generators, the line also says [what libcuda says](#what-libcuda-says).
@@ -463,14 +464,14 @@ A [group's pod](#a-groups-pod) serves its generators beside its model, through i
 
 After the bootstrap's two stages, the gateway prepares the generators ([`generators.ts`](../../src/gateway/generators.ts)) in the background, while it starts and serves the primary engine:
 
-1. **The variant:** `cu132` when `nvidia-smi` runs, `cpu` when the pod has no `nvidia-smi`. A driver older than CUDA 13.0, by [what libcuda says](#what-libcuda-says) else by `nvidia-smi`, fails the generators, as the host's fault, rather than run them on the CPU unseen.
+1. **The variant:** `cu130`, torch 2.14.1 on the CUDA 13.0 runtime as vLLM's image (the CUDA 13.2 runtime crashed under Salad's WSL2, [decision 31 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)), when `nvidia-smi` runs, `cpu` when the pod has no `nvidia-smi`. A driver older than CUDA 13.0, by [what libcuda says](#what-libcuda-says) else by `nvidia-smi`, fails the generators, as the host's fault, rather than run them on the CPU unseen.
 2. **The manifest**, from `CODEMAN_GENERATORS`, checked by its SHA-256; then each family's lock for the variant, beside it at the same commit, checked by the manifest's SHA-256.
 3. **The disk:** the models' files and 2 GB must fit in what is free. Each download checks its own size too.
 4. **Python**, downloaded alone, checked by its SHA-256, and unpacked. Without the image's `python3`, it reads [what libcuda says](#what-libcuda-says) then.
 5. **The downloads:** the wheels, the models' files and the families' code, 4 at once. Each is hashed as it is written, and kept only when its SHA-256 matches. A download that fails on the way is tried 3 times.
 6. **The installs:** each family gets its virtual environment, and pip installs its wheels offline, with `--no-index --no-deps --require-hashes --only-binary=:all:`. The wheels are deleted after.
 7. **The server's code**, from the gateway's own bundle, which the bootstrap checked.
-8. **The GPU check**, on a `cu132` pod only: see [the generators' GPU check](#the-generators-gpu-check).
+8. **The GPU check**, on a `cu130` pod only: see [the generators' GPU check](#the-generators-gpu-check).
 
 | Outcome | Then |
 | --- | --- |
@@ -502,7 +503,7 @@ Before any generator server starts, the gateway runs each family's Python once, 
 
 | The check | Then |
 | --- | --- |
-| Passes | "Generators: the diffusers family's torch 2.11.0+cu132 (CUDA 13.2) runs on the GPU NVIDIA GeForce RTX 3090 Ti." |
+| Passes | "Generators: the diffusers family's torch 2.14.1+cu130 (CUDA 13.0) runs on the GPU NVIDIA GeForce RTX 3090 Ti." |
 | Exits with an error, dies by a signal, or runs past 120 s | The family serves no jobs, as one whose server stopped too often ([the supervisor](#the-supervisor)): "The diffusers generators serve no more jobs: its GPU check exited with SIGSEGV (nvidia-smi: driver 581.57, no CUDA version; libcuda: CUDA 13.0): Fatal Python error: Segmentation fault, most recent call first: …". Its jobs get `503`: "The diffusers generators failed: its GPU check …". The other families and the primary go on |
 
 When any family's check failed, the gateway also logs, once, what to compare it with (`gpuCheckContext` in [`host.ts`](../../src/gateway/host.ts)):

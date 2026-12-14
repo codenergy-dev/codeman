@@ -26355,7 +26355,7 @@ var VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
 var VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
 var GENERATORS_MIN_CUDA = "13.0";
 var FAMILY_DISK_GB = 16;
-var GENERATOR_VARIANTS = ["cpu", "cu132"];
+var GENERATOR_VARIANTS = ["cpu", "cu130"];
 var HOST_MEMORY_MARGIN_BYTES = 2 * 2 ** 30;
 function withHelpers(manifest, served) {
   const families = new Set(served.map((model) => manifest.models[model]?.family));

@@ -12,8 +12,8 @@
     "pillow",
     "timm==1.0.31",
     "kornia==0.9.2",
-    "torchvision",
-    "torch==2.15.0+cpu"
+    "torchvision==0.29.1",
+    "torch==2.14.1+cpu"
   ],
   "resolvedWith": "pip 26.3, python:3.12-slim for linux/amd64, --only-binary=:all:; PyPI uploaded prior to 2026-12-01T00:00:00Z, then https://download.pytorch.org/whl/cpu",
   "packages": [
@@ -271,15 +271,15 @@
     },
     {
       "name": "torch",
-      "version": "2.15.0+cpu",
-      "url": "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl",
-      "sha256": "0955c7e3446326293f48af18fad67872fa31dee5a36a87690eb9e5be8b465be3"
+      "version": "2.14.1+cpu",
+      "url": "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "sha256": "5a6363570c753812540a05eb82380e329469cbe668643e88111414c12627711f"
     },
     {
       "name": "torchvision",
-      "version": "0.29.2+cpu",
-      "url": "https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.2%2Bcpu-py3-none-manylinux_2_28_x86_64.whl",
-      "sha256": "87631236a47be98ab21301e8cb4fc1cbb9325fe0aa7a022e18d2f894087b68c3"
+      "version": "0.29.1+cpu",
+      "url": "https://download-r2.pytorch.org/whl/cpu/torchvision-0.29.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "sha256": "ef220d4b21878c58947851beb7337382897159105f012f0c9c07bf7e84174d7e"
     },
     {
       "name": "tqdm",

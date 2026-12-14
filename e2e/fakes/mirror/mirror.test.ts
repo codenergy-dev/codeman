@@ -52,7 +52,7 @@ function smallCodeman(root: string): { codeman: Promise<Codeman>; bodies: Map<st
     "torch cpu wheel",
   );
   const torchCuda = wheel(
-    "https://download-r2.pytorch.org/whl/cu132/torch-1.0%2Bcu132-cp312-manylinux_x86_64.whl",
+    "https://download-r2.pytorch.org/whl/cu130/torch-1.0%2Bcu130-cp312-manylinux_x86_64.whl",
     "torch",
     "torch cuda wheel",
   );
@@ -66,7 +66,7 @@ function smallCodeman(root: string): { codeman: Promise<Codeman>; bodies: Map<st
   });
   const locks = {
     "generators/locks/diffusers-cpu.json": JSON.stringify(lock("cpu", [pypiWheel, torchCpu])),
-    "generators/locks/diffusers-cu132.json": JSON.stringify(lock("cu132", [pypiWheel, torchCuda])),
+    "generators/locks/diffusers-cu130.json": JSON.stringify(lock("cu130", [pypiWheel, torchCuda])),
   };
   const hub = (id: string, path: string, body: string) => ({
     path,
@@ -79,7 +79,7 @@ function smallCodeman(root: string): { codeman: Promise<Codeman>; bodies: Map<st
       diffusers: {
         locks: Object.fromEntries(
           Object.entries(locks).map(([path, text]) => [
-            path.includes("cpu") ? "cpu" : "cu132",
+            path.includes("cpu") ? "cpu" : "cu130",
             { path, sha256: sha256(text) },
           ]),
         ),
@@ -150,7 +150,7 @@ function hosts(bodies: Map<string, string>, urls: string[]): Fetch {
         ],
       });
     }
-    const page = /^https:\/\/download\.pytorch\.org\/whl\/(cpu|cu132)\/torch\/$/.exec(url);
+    const page = /^https:\/\/download\.pytorch\.org\/whl\/(cpu|cu130)\/torch\/$/.exec(url);
     if (page) {
       const name = `torch-1.0+${page[1]}-cp312-manylinux_x86_64.whl`;
       return new Response(
@@ -208,7 +208,7 @@ test("the e2e manifest has the tiny generators, the fake music and TripoSR, from
   );
   assert.ok(files.some((one) => one.url.includes("triposr") || one.url.includes("TripoSR")));
   assert.ok(!files.some((one) => one.url.includes("FLUX.2-klein-4B")));
-  assert.ok(!files.some((one) => one.url.includes("cu132")));
+  assert.ok(!files.some((one) => one.url.includes("cu130")));
   assert.deepEqual(
     pinnedModels(codeman.manifest).sort(),
     [
@@ -242,7 +242,7 @@ test("the fill checks every file, reads both variants' indexes, and a filled vol
   );
   assert.ok(
     !urls.includes(
-      "https://download-r2.pytorch.org/whl/cu132/torch-1.0%2Bcu132-cp312-manylinux_x86_64.whl",
+      "https://download-r2.pytorch.org/whl/cu130/torch-1.0%2Bcu130-cp312-manylinux_x86_64.whl",
     ),
   );
   const index = JSON.parse(readFileSync(join(volume, INDEX_FILE), "utf8"));
@@ -254,7 +254,7 @@ test("the fill checks every file, reads both variants' indexes, and a filled vol
       uploaded: "2026-11-01T10:00:00.000000Z",
     },
   ]);
-  assert.deepEqual(Object.keys(index.pytorch).sort(), ["cpu/torch", "cu132/torch"]);
+  assert.deepEqual(Object.keys(index.pytorch).sort(), ["cpu/torch", "cu130/torch"]);
 
   const again: string[] = [];
   assert.deepEqual(await fill(volume, small, { fetch: hosts(bodies, again) }), {
@@ -302,7 +302,7 @@ test("the tiny VoxCPM2 is made offline from the volume, once, and the e2e manife
         requirements,
         /wheels\/torch-1\.0\+cpu-cp312-manylinux_x86_64\.whl --hash=sha256:[0-9a-f]{64}\n/,
       );
-      assert.ok(!requirements.includes("cu132"));
+      assert.ok(!requirements.includes("cu130"));
     }
   };
   assert.equal(await makeTiny(volume, small, { script: "/opt/tiny_voxcpm2.py", run }), true);
@@ -371,8 +371,8 @@ test("the indexes answer as PyPI and PyTorch's index do, for open-key", async ()
       ],
     ],
   );
-  const page = await (await job("https://download.pytorch.org/whl/cu132/torch/")).text();
-  assert.deepEqual(pytorchLinks(page).get("torch-1.0+cu132-cp312-manylinux_x86_64.whl"), {
+  const page = await (await job("https://download.pytorch.org/whl/cu130/torch/")).text();
+  assert.deepEqual(pytorchLinks(page).get("torch-1.0+cu130-cp312-manylinux_x86_64.whl"), {
     sha256: sha256("torch cuda wheel"),
     uploaded: "2026-10-01T00:00:00Z",
   });

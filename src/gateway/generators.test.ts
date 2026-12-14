@@ -90,7 +90,7 @@ async function world(options: { tamper?: string; failOnce?: string } = {}) {
     ["diffusers", ["torch", "diffusers"]],
     ["triposr", ["torch", "trimesh"]],
   ] as const) {
-    for (const variant of ["cpu", "cu132"]) {
+    for (const variant of ["cpu", "cu130"]) {
       const path = `generators/locks/${family}-${variant}.json`;
       const text = `${JSON.stringify(lock(family, variant, [...wheels]))}\n`;
       files.set(`/commit/${path}`, text);
@@ -102,9 +102,9 @@ async function world(options: { tamper?: string; failOnce?: string } = {}) {
     version: 1,
     python: { version: "3.12.16", release: "1", publishedAt: "2026-12-01T00:00:00Z", ...python },
     families: {
-      diffusers: { locks: { cpu: locks["diffusers-cpu"], cu132: locks["diffusers-cu132"] } },
+      diffusers: { locks: { cpu: locks["diffusers-cpu"], cu130: locks["diffusers-cu130"] } },
       triposr: {
-        locks: { cpu: locks["triposr-cpu"], cu132: locks["triposr-cu132"] },
+        locks: { cpu: locks["triposr-cpu"], cu130: locks["triposr-cu130"] },
         sources: [{ path: "tsr/system.py", ...content("/tsr/system.py", "# tsr") }],
       },
     },
@@ -168,7 +168,7 @@ test("the third stage downloads, checks and installs everything for its variant"
   const prepared = await prepareGenerators({
     variable,
     home,
-    variant: "cu132",
+    variant: "cu130",
     log: () => {},
     step: (step) => steps.push(step),
     run: commands.run,
@@ -180,7 +180,7 @@ test("the third stage downloads, checks and installs everything for its variant"
     { model: "org/mesher", kind: "3d", family: "triposr", bytes: 12 + 8 },
     { model: "org/painter", kind: "image", family: "diffusers", bytes: 2 + 7 },
   ]);
-  assert.equal(prepared.variant, "cu132");
+  assert.equal(prepared.variant, "cu130");
   // Only the variant's wheels, and the weights where the server reads them.
   assert.ok(served.requests.every((path) => !path.includes("-cpu")));
   assert.equal(
@@ -208,7 +208,7 @@ test("the third stage downloads, checks and installs everything for its variant"
   }
   assert.match(
     commands.requirements[0] ?? "",
-    /torch-cu132-py3-none-any\.whl --hash=sha256:[0-9a-f]{64}\n/,
+    /torch-cu130-py3-none-any\.whl --hash=sha256:[0-9a-f]{64}\n/,
   );
   assert.equal(commands.requirements[0]?.split("\n").filter(Boolean).length, 2);
   // Nothing of the pod's environment but what finding programs needs.
@@ -293,7 +293,7 @@ test("Python installs before the other files, and what reads the driver with it 
   await prepareGenerators({
     variable,
     home,
-    variant: "cu132",
+    variant: "cu130",
     log: () => {},
     step: (step) => steps.push(step),
     run: commands.run,
@@ -320,7 +320,7 @@ test("Python installs before the other files, and what reads the driver with it 
     prepareGenerators({
       variable: refused.variable,
       home: join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators"),
-      variant: "cu132",
+      variant: "cu130",
       log: () => {},
       run: again.run,
       free: FREE,
@@ -431,11 +431,11 @@ test("vLLM sleeps unless the pod asks for restarts, and nvidia-smi's memory read
   assert.equal(gpuMemoryUsed(""), undefined);
 });
 
-test("the variant is cu132 on a GPU whose driver has CUDA 13, cpu without nvidia-smi", async () => {
+test("the variant is cu130 on a GPU whose driver has CUDA 13, cpu without nvidia-smi", async () => {
   const smi = (version: string) => async () =>
     `| NVIDIA-SMI 580.82 Driver Version: 580.82 CUDA Version: ${version} |`;
-  assert.equal(await generatorVariant(smi("13.0")), "cu132");
-  assert.equal(await generatorVariant(smi("13.2")), "cu132");
+  assert.equal(await generatorVariant(smi("13.0")), "cu130");
+  assert.equal(await generatorVariant(smi("13.2")), "cu130");
   // The refusal names both versions and blames the host, with its marker (decision 20).
   await assert.rejects(generatorVariant(smi("12.8")), (error: unknown) => {
     assert.ok(error instanceof HostCudaTooOld);
@@ -457,7 +457,7 @@ test("libcuda's version, when read, decides the generators' check of the driver 
     paths: ["/usr/lib/wsl/lib/libcuda.so.1"],
   });
   // nvidia-smi gives no CUDA version, as on Salad: libcuda's decides.
-  assert.equal(await generatorVariant(smi(), reading("13.0")), "cu132");
+  assert.equal(await generatorVariant(smi(), reading("13.0")), "cu130");
   await assert.rejects(
     generatorVariant(smi(), reading("12.8")),
     (error: unknown) =>
@@ -465,11 +465,11 @@ test("libcuda's version, when read, decides the generators' check of the driver 
       error.message.startsWith("The host's driver supports CUDA 12.8, older than the 13.0"),
   );
   // Both: libcuda's, which the CUDA runtime sees.
-  assert.equal(await generatorVariant(smi("12.8"), reading("13.0")), "cu132");
+  assert.equal(await generatorVariant(smi("12.8"), reading("13.0")), "cu130");
   await assert.rejects(generatorVariant(smi("13.0"), reading("12.8")), HostCudaTooOld);
   // Neither, or a probe that read nothing: no check.
-  assert.equal(await generatorVariant(smi(), reading()), "cu132");
-  assert.equal(await generatorVariant(smi(), async () => undefined), "cu132");
+  assert.equal(await generatorVariant(smi(), reading()), "cu130");
+  assert.equal(await generatorVariant(smi(), async () => undefined), "cu130");
   // No nvidia-smi: the CPU, and libcuda is not read.
   let read = false;
   const none = async () => Promise.reject(new Error("ENOENT"));
@@ -616,7 +616,7 @@ test("a family's server serves its own generators, and fakes only the kinds it i
 
 /** A pod's generators of three families, on a GPU. */
 const ON_GPU: PreparedGenerators = {
-  variant: "cu132",
+  variant: "cu130",
   python: {
     diffusers: "/g/venv/diffusers/bin/python",
     "qwen-tts": "/g/venv/qwen-tts/bin/python",
@@ -671,7 +671,7 @@ function fakeCheck(ends: Record<string, Partial<CheckEnd>>): {
 
 test("the GPU check runs each family's Python, isolated as its server, one after the other", async () => {
   const log: string[] = [];
-  const ok = { stdout: "2.11.0+cu132\t13.2\tNVIDIA GeForce RTX 3090 Ti\n" };
+  const ok = { stdout: "2.14.1+cu130\t13.0\tNVIDIA GeForce RTX 3090 Ti\n" };
   const check = fakeCheck({ diffusers: ok, "qwen-tts": ok, triposr: ok });
   const failures = await checkGeneratorsGpu(ON_GPU, {
     home: "/g",
@@ -692,9 +692,9 @@ test("the GPU check runs each family's Python, isolated as its server, one after
   }
   assert.match(GPU_CHECK_CODE, /torch\.zeros\(1, device="cuda"\); torch\.cuda\.synchronize\(\)/);
   assert.deepEqual(log, [
-    "Generators: the diffusers family's torch 2.11.0+cu132 (CUDA 13.2) runs on the GPU NVIDIA GeForce RTX 3090 Ti.",
-    "Generators: the qwen-tts family's torch 2.11.0+cu132 (CUDA 13.2) runs on the GPU NVIDIA GeForce RTX 3090 Ti.",
-    "Generators: the triposr family's torch 2.11.0+cu132 (CUDA 13.2) runs on the GPU NVIDIA GeForce RTX 3090 Ti.",
+    "Generators: the diffusers family's torch 2.14.1+cu130 (CUDA 13.0) runs on the GPU NVIDIA GeForce RTX 3090 Ti.",
+    "Generators: the qwen-tts family's torch 2.14.1+cu130 (CUDA 13.0) runs on the GPU NVIDIA GeForce RTX 3090 Ti.",
+    "Generators: the triposr family's torch 2.14.1+cu130 (CUDA 13.0) runs on the GPU NVIDIA GeForce RTX 3090 Ti.",
   ]);
   // A pod without a GPU checks nothing.
   const cpu = fakeCheck({});

@@ -30,7 +30,15 @@ const PIP = "26.3";
 const IMAGE = "python:3.12-slim";
 /** Versions pip would otherwise take too young on PyPI for the CUDA tree (the audit). */
 const CUDA_CONSTRAINTS = ["cuda-bindings==13.5.0", "nvidia-nvjitlink==13.5.37"];
-const TORCH = "2.15.0";
+/**
+ * torch's build on the CUDA 13.0 runtime, as vLLM's image: the 13.2 runtime crashed in CUDA's
+ * initialization under WSL2 (decision 31 of the plan for generators). Its companions are pinned to
+ * the releases PyTorch built for `cu130`: unpinned, pip takes torchvision 0.29.2 and torchaudio
+ * 2.11.1 from PyPI, CUDA 13.2 builds, the first with its own CUDA 13.2 runtime.
+ */
+const TORCH = "2.14.1";
+const TORCHVISION = "torchvision==0.29.1";
+const TORCHAUDIO = "torchaudio==2.11.0";
 
 /** Each family's requirements, beside torch; `noDeps` are installed without their own. */
 const FAMILIES: Record<string, { requirements: string[]; noDeps?: string[] }> = {
@@ -43,7 +51,7 @@ const FAMILIES: Record<string, { requirements: string[]; noDeps?: string[] }> = 
       "accelerate==1.16.0",
       "ftfy==6.3.1",
       "imageio-ffmpeg==0.8.2",
-      "torchaudio",
+      TORCHAUDIO,
       "einops",
       "pydantic",
       "safetensors",
@@ -67,7 +75,7 @@ const FAMILIES: Record<string, { requirements: string[]; noDeps?: string[] }> = 
       "pillow",
       "timm==1.0.31",
       "kornia==0.9.2",
-      "torchvision",
+      TORCHVISION,
     ],
   },
 };
@@ -269,7 +277,7 @@ for family in $FAMILIES; do
 import json, sys
 family = sys.argv[1]
 report = json.load(open(f"/tmp/{family}-pypi.json"))
-# A version without a local label also admits PyTorch's builds of it, such as 2.15.0+cpu.
+# A version without a local label also admits PyTorch's builds of it, such as 2.14.1+cpu.
 with open(f"/tmp/{family}-constraints.txt", "w") as out:
     for item in report["install"]:
         name = item["metadata"]["name"].lower()

@@ -3091,11 +3091,11 @@ function cudaRefusal(version, needed, what) {
   );
 }
 function driverCudaVersion(output) {
-  return /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
+  return /CUDA (?:UMD )?Version:\s*(\d+\.\d+)/.exec(output)?.[1];
 }
 function driverVersions(output) {
   return {
-    driver: /Driver Version:\s*([\w.]+)/.exec(output)?.[1],
+    driver: /(?:Driver|KMD) Version:\s*([\w.]+)/.exec(output)?.[1],
     cuda: driverCudaVersion(output)
   };
 }
@@ -3684,7 +3684,7 @@ async function generatorVariant(read, libcuda) {
   }
   const refusal2 = generatorsCudaRefusal(output, await libcuda?.());
   if (refusal2) throw refusal2;
-  return "cu132";
+  return "cu130";
 }
 function generatorsCudaRefusal(output, libcuda) {
   const version = generatorsDriverCuda(output, libcuda);
@@ -3802,7 +3802,7 @@ function familyCommand(prepared, family, places, fakes = []) {
       "--manifest",
       prepared.manifest,
       "--device",
-      prepared.variant === "cu132" ? "cuda" : "cpu",
+      prepared.variant === "cu130" ? "cuda" : "cpu",
       "--outputs",
       places.outputs
     ],
@@ -3814,7 +3814,7 @@ var GPU_CHECK_MS = 12e4;
 var GPU_CHECK_CODE = String.raw`import torch; torch.zeros(1, device="cuda"); torch.cuda.synchronize(); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0), sep="\t")`;
 async function checkGeneratorsGpu(prepared, options) {
   const failures = /* @__PURE__ */ new Map();
-  if (prepared.variant !== "cu132") return failures;
+  if (prepared.variant !== "cu130") return failures;
   const run = options.run ?? spawnCheck;
   const timeoutMs = options.timeoutMs ?? GPU_CHECK_MS;
   const families = [...new Set(prepared.served.map((one) => one.family))].sort();
@@ -5790,7 +5790,7 @@ function startGenerators(variable, gateway, log, host) {
       return reading;
     };
     const variant = await generatorVariant(smi, python3 ? () => probe2(python3) : void 0);
-    if (variant !== "cu132") libcuda.set(void 0);
+    if (variant !== "cu130") libcuda.set(void 0);
     log(`Generators: installing ${variant} builds for ${variable.models.join(", ")}.`);
     return prepareGenerators({
       variable,
@@ -5798,7 +5798,7 @@ function startGenerators(variable, gateway, log, host) {
       variant,
       // Without the image's `python3`, the generators' own reads the driver, and refuses an old
       // one before the wheels and the models download.
-      installedPython: variant === "cu132" && !python3 ? async (python) => {
+      installedPython: variant === "cu130" && !python3 ? async (python) => {
         const refusal2 = generatorsCudaRefusal(await smi(), await probe2(python));
         if (refusal2) throw refusal2;
       } : void 0,
@@ -5815,7 +5815,7 @@ function startGenerators(variable, gateway, log, host) {
     async (prepared) => {
       libcuda.set(void 0);
       log(`Generators: ready after ${((Date.now() - started) / 6e4).toFixed(1)} minutes.`);
-      if (prepared.variant === "cu132") {
+      if (prepared.variant === "cu130") {
         supervisor.step = "checking the generators' GPU";
         const said = await smi().then(
           (output) => driverText(driverVersions(output)),

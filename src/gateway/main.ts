@@ -309,7 +309,7 @@ function startGenerators(
       return reading;
     };
     const variant = await generatorVariant(smi, python3 ? () => probe(python3) : undefined);
-    if (variant !== "cu132") libcuda.set(undefined);
+    if (variant !== "cu130") libcuda.set(undefined);
     log(`Generators: installing ${variant} builds for ${variable.models.join(", ")}.`);
     return prepareGenerators({
       variable,
@@ -318,7 +318,7 @@ function startGenerators(
       // Without the image's `python3`, the generators' own reads the driver, and refuses an old
       // one before the wheels and the models download.
       installedPython:
-        variant === "cu132" && !python3
+        variant === "cu130" && !python3
           ? async (python) => {
               const refusal = generatorsCudaRefusal(await smi(), await probe(python));
               if (refusal) throw refusal;
@@ -339,7 +339,7 @@ function startGenerators(
       log(`Generators: ready after ${((Date.now() - started) / 60_000).toFixed(1)} minutes.`);
       // Before any server starts, beside the primary, which holds the GPU: a family whose check
       // fails serves no jobs, and the others and the primary go on (decision 28).
-      if (prepared.variant === "cu132") {
+      if (prepared.variant === "cu130") {
         supervisor.step = "checking the generators' GPU";
         const said = await smi().then(
           (output) => driverText(driverVersions(output)),

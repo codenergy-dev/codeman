@@ -99,7 +99,7 @@ test("a pod's generators download from the fakes, and its indexes too", async ()
     "https://files.pythonhosted.org/packages/ab/cd/diffusers-0.38.0-py3-none-any.whl",
   );
   await redirected("https://download.pytorch.org/whl/cpu/torch/");
-  await redirected("https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312.whl");
+  await redirected("https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312.whl");
   await redirected(
     "https://github.com/astral-sh/python-build-standalone/releases/download/1/a.tar.gz",
   );
@@ -107,7 +107,7 @@ test("a pod's generators download from the fakes, and its indexes too", async ()
     `${mirror}/pypi/diffusers/0.38.0/json`,
     `${mirror}/packages/ab/cd/diffusers-0.38.0-py3-none-any.whl`,
     `${mirror}/whl/cpu/torch/`,
-    `${mirror}/whl/cpu/torch-2.15.0%2Bcpu-cp312.whl`,
+    `${mirror}/whl/cpu/torch-2.14.1%2Bcpu-cp312.whl`,
     `${mirror}/astral-sh/python-build-standalone/releases/download/1/a.tar.gz`,
   ]);
 });

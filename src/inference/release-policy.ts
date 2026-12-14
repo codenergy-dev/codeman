@@ -491,7 +491,7 @@ function formatAge(days: number): string {
 /** OSV's events carry no leading "v" (`0.32.0`, Go's included), so the query drops it. */
 function osvVersion(version: string, ecosystem: string): string {
   const bare = version.replace(/^v(?=\d)/, "");
-  // A PEP 440 local label, such as PyTorch's `+cu132`, names a build of the same release.
+  // A PEP 440 local label, such as PyTorch's `+cu130`, names a build of the same release.
   return ecosystem === "PyPI" ? bare.replace(/\+[a-z0-9.]+$/i, "") : bare;
 }
 

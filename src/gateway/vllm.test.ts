@@ -484,6 +484,10 @@ test("vLLM starts only on a driver with the CUDA its image needs, or one that do
     `| NVIDIA-SMI 580.65.06   Driver Version: 580.65.06   CUDA Version: ${version}     |`;
   assert.equal(driverCudaVersion(header("13.0")), "13.0");
   assert.equal(driverCudaVersion("No devices were found"), undefined);
+  // WSL2's header, on Salad's hosts, names the user-mode driver's CUDA version.
+  const wsl = (version: string) =>
+    `| NVIDIA-SMI 620.73.04   KMD Version: 621.40   CUDA UMD Version: ${version}     |`;
+  assert.equal(driverCudaVersion(wsl("13.5")), "13.5");
   const logs: string[] = [];
   const log = (message: string) => logs.push(message);
   await checkDriverCuda(async () => header("13.1"), log);
@@ -503,6 +507,11 @@ test("vLLM starts only on a driver with the CUDA its image needs, or one that do
   );
   await assert.rejects(
     checkDriverCuda(async () => header("12.10"), log),
+    HostCudaTooOld,
+  );
+  await checkDriverCuda(async () => wsl("13.5"), log);
+  await assert.rejects(
+    checkDriverCuda(async () => wsl("12.8"), log),
     HostCudaTooOld,
   );
   await checkDriverCuda(async () => "No devices were found", log);

@@ -43,22 +43,22 @@ export const VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
 export const VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
 
 /**
- * The CUDA version the generators' torch needs of the host's driver: its `cu132` builds run on
- * CUDA 13.0 or newer (decision 20 of the plan for generators).
+ * The CUDA version the generators' torch needs of the host's driver: its `cu130` builds, on the
+ * CUDA 13.0 runtime, run on CUDA 13.0 or newer (decisions 20 and 31 of the plan for generators).
  */
 export const GENERATORS_MIN_CUDA = "13.0";
 
 /**
- * The disk a family needs on a pod beside its models' files, in GB: its wheels for `cu132`,
+ * The disk a family needs on a pod beside its models' files, in GB: its wheels for `cu130`,
  * downloaded then installed, which torch's CUDA libraries make the largest part of.
  */
 export const FAMILY_DISK_GB = 16;
 
 /**
- * The builds of torch a family is locked for: `cu132` on a GPU, `cpu` without one, as in the
+ * The builds of torch a family is locked for: `cu130` on a GPU, `cpu` without one, as in the
  * e2e suite. The pod picks its own; `open-key` checks both.
  */
-export const GENERATOR_VARIANTS = ["cpu", "cu132"] as const;
+export const GENERATOR_VARIANTS = ["cpu", "cu130"] as const;
 export type GeneratorVariant = (typeof GENERATOR_VARIANTS)[number];
 
 /** One wheel of a lock: what pip installs, by URL and SHA-256. */

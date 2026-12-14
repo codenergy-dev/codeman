@@ -12,7 +12,7 @@ import { TEST_COMMIT } from "./fake-releases.ts";
 interface TestWheel extends LockedPackage {
   file: string;
   /** Where its upload time is read: PyPI, or a variant of PyTorch's index. */
-  index: "pypi" | "cpu" | "cu132";
+  index: "pypi" | "cpu" | "cu130";
 }
 
 function pypi(name: string, version: string, digit: string): TestWheel {
@@ -27,11 +27,11 @@ function pypi(name: string, version: string, digit: string): TestWheel {
   };
 }
 
-function torch(variant: "cpu" | "cu132", digit: string): TestWheel {
-  const file = `torch-2.15.0+${variant}-cp312-cp312-manylinux_2_28_x86_64.whl`;
+function torch(variant: "cpu" | "cu130", digit: string): TestWheel {
+  const file = `torch-2.14.1+${variant}-cp312-cp312-manylinux_2_28_x86_64.whl`;
   return {
     name: "torch",
-    version: `2.15.0+${variant}`,
+    version: `2.14.1+${variant}`,
     file,
     url: `https://download-r2.pytorch.org/whl/${variant}/${file.replace("+", "%2B")}`,
     sha256: digit.repeat(64),
@@ -45,7 +45,7 @@ export const TEST_WHEELS = {
   qwenTts: pypi("qwen-tts", "0.1.1", "4"),
   trimesh: pypi("trimesh", "5.2.2", "5"),
   torchCpu: torch("cpu", "2"),
-  torchCu132: torch("cu132", "3"),
+  torchCu130: torch("cu130", "3"),
 };
 
 const FAMILIES: Record<string, TestWheel[]> = {
@@ -82,8 +82,8 @@ export function fakeGeneratorFiles(
   const wheels = new Map<string, TestWheel>();
   for (const [family, own] of Object.entries(FAMILIES)) {
     families[family] = { locks: {} };
-    for (const variant of ["cpu", "cu132"] as const) {
-      const all = [...own, variant === "cpu" ? TEST_WHEELS.torchCpu : TEST_WHEELS.torchCu132];
+    for (const variant of ["cpu", "cu130"] as const) {
+      const all = [...own, variant === "cpu" ? TEST_WHEELS.torchCpu : TEST_WHEELS.torchCu130];
       for (const wheel of all) wheels.set(wheel.file, wheel);
       const lock: GeneratorLock = {
         version: 1,

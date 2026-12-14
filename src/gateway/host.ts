@@ -86,9 +86,12 @@ export function cudaRefusal(
   );
 }
 
-/** The CUDA version the GPU's driver supports, from `nvidia-smi`'s header: `CUDA Version: 13.0`. */
+/**
+ * The CUDA version the GPU's driver supports, from `nvidia-smi`'s header: `CUDA Version: 13.0`,
+ * or `CUDA UMD Version: 13.5` under WSL2, whose header names the user-mode driver's.
+ */
 export function driverCudaVersion(output: string): string | undefined {
-  return /CUDA Version:\s*(\d+\.\d+)/.exec(output)?.[1];
+  return /CUDA (?:UMD )?Version:\s*(\d+\.\d+)/.exec(output)?.[1];
 }
 
 /** What `nvidia-smi`'s header says of the host's driver: its version and its CUDA version. */
@@ -97,10 +100,14 @@ export interface DriverVersions {
   cuda?: string | undefined;
 }
 
-/** The driver's versions, from `nvidia-smi`'s header: `Driver Version: 581.57`, `CUDA Version: 13.0`. */
+/**
+ * The driver's versions, from `nvidia-smi`'s header: `Driver Version: 581.57`,
+ * `CUDA Version: 13.0`; under WSL2, `KMD Version: 621.40` (the Windows kernel-mode driver's) and
+ * `CUDA UMD Version: 13.5`.
+ */
 export function driverVersions(output: string): DriverVersions {
   return {
-    driver: /Driver Version:\s*([\w.]+)/.exec(output)?.[1],
+    driver: /(?:Driver|KMD) Version:\s*([\w.]+)/.exec(output)?.[1],
     cuda: driverCudaVersion(output),
   };
 }

@@ -204,6 +204,12 @@ test("the gateway's line on the driver gives its versions, or says which nvidia-
   assert.deepEqual(noCuda, { driver: "581.57", cuda: undefined });
   assert.equal(driverLine(noCuda), "The host's driver is 581.57; nvidia-smi gave no CUDA version.");
   assert.equal(driverText(noCuda), "driver 581.57, no CUDA version");
+  // WSL2's header on a Salad RTX 5090: the Windows driver's KMD version and the CUDA UMD one.
+  const wsl = driverVersions(
+    "| NVIDIA-SMI 620.73.04              KMD Version: 621.40         CUDA UMD Version: 13.5     |",
+  );
+  assert.deepEqual(wsl, { driver: "621.40", cuda: "13.5" });
+  assert.equal(driverLine(wsl), "The host's driver is 621.40, for CUDA 13.5.");
   const none = driverVersions("No devices were found");
   assert.equal(
     driverLine(none),

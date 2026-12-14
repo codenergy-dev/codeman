@@ -42,18 +42,18 @@ test("a lock that passes: Python and every wheel of both variants are checked, t
       "node 24.22.1",
       "python-build-standalone 20261201",
       "pillow 12.0.0",
-      "torch 2.15.0+cpu",
-      "torch 2.15.0+cu132",
+      "torch 2.14.1+cpu",
+      "torch 2.14.1+cu130",
     ],
   );
   assert.deepEqual(
     releases.osv.asked.map(({ package: { name }, version }) => `${name} ${version}`),
-    ["github.com/ollama/ollama 0.40.10", "pillow 12.0.0", "torch 2.15.0"],
+    ["github.com/ollama/ollama 0.40.10", "pillow 12.0.0", "torch 2.14.1"],
   );
   // PyPI's release once, and PyTorch's index once per variant.
   assert.deepEqual(files.asked.sort(), [
     "https://download.pytorch.org/whl/cpu/torch/",
-    "https://download.pytorch.org/whl/cu132/torch/",
+    "https://download.pytorch.org/whl/cu130/torch/",
     "https://pypi.org/pypi/pillow/12.0.0/json",
   ]);
   const manifest = {
@@ -72,7 +72,7 @@ test("a lock that passes: Python and every wheel of both variants are checked, t
 });
 
 test("a lock with a wheel younger than the minimum age blocks, its date read from its index", async () => {
-  for (const wheel of [TEST_WHEELS.pillow, TEST_WHEELS.torchCu132]) {
+  for (const wheel of [TEST_WHEELS.pillow, TEST_WHEELS.torchCu130]) {
     const files = fakeGeneratorFiles({ uploaded: { [wheel.file]: "2026-12-05T00:00:00Z" } });
     const { resolution } = resolve(files);
     await assert.rejects(resolution, (error: unknown) => {
@@ -91,11 +91,11 @@ test("a lock with a wheel younger than the minimum age blocks, its date read fro
 
 test("a lock with a high advisory blocks", async () => {
   const releases = fakeReleases({ generators: () => fakeGeneratorFiles() });
-  releases.osv.advise("PyPI", "torch", "2.15.0", { id: "GHSA-aaaa-bbbb-cccc", fixed: "2.15.1" });
+  releases.osv.advise("PyPI", "torch", "2.14.1", { id: "GHSA-aaaa-bbbb-cccc", fixed: "2.14.2" });
   await assert.rejects(resolve(undefined, releases).resolution, (error: unknown) => {
     assert.ok(error instanceof ReleaseBlocked);
-    assert.match(error.message, /torch 2\.15\.0\+cpu: it has GHSA-aaaa-bbbb-cccc/);
-    assert.match(error.message, /torch 2\.15\.0\+cu132: it has GHSA-aaaa-bbbb-cccc/);
+    assert.match(error.message, /torch 2\.14\.1\+cpu: it has GHSA-aaaa-bbbb-cccc/);
+    assert.match(error.message, /torch 2\.14\.1\+cu130: it has GHSA-aaaa-bbbb-cccc/);
     return true;
   });
 });
@@ -149,12 +149,12 @@ test("a family's helper comes with it; the pod's variable stays within Salad's l
 
 test("PyTorch's index: each link's file, SHA-256 and upload time", () => {
   const links = pytorchLinks(
-    '<a href="https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=0955c7e3446326293f48af18fad67872fa31dee5a36a87690eb9e5be8b465be3" data-dist-info-metadata="sha256=ab" data-upload-time="2026-10-28T13:18:39Z">torch</a><a href="/whl/x.whl">x</a>',
+    '<a href="https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=5a6363570c753812540a05eb82380e329469cbe668643e88111414c12627711f" data-dist-info-metadata="sha256=ab" data-upload-time="2026-09-30T19:47:44Z">torch</a><a href="/whl/x.whl">x</a>',
   );
   assert.deepEqual(Object.fromEntries(links), {
-    "torch-2.15.0+cpu-cp312-cp312-manylinux_2_28_x86_64.whl": {
-      sha256: "0955c7e3446326293f48af18fad67872fa31dee5a36a87690eb9e5be8b465be3",
-      uploaded: "2026-10-28T13:18:39Z",
+    "torch-2.14.1+cpu-cp312-cp312-manylinux_2_28_x86_64.whl": {
+      sha256: "5a6363570c753812540a05eb82380e329469cbe668643e88111414c12627711f",
+      uploaded: "2026-09-30T19:47:44Z",
     },
     "x.whl": {},
   });

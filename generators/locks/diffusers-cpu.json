@@ -8,7 +8,7 @@
     "accelerate==1.16.0",
     "ftfy==6.3.1",
     "imageio-ffmpeg==0.8.2",
-    "torchaudio",
+    "torchaudio==2.11.0",
     "einops",
     "pydantic",
     "safetensors",
@@ -17,7 +17,7 @@
     "soundfile",
     "huggingface-hub",
     "numpy",
-    "torch==2.15.0+cpu"
+    "torch==2.14.1+cpu"
   ],
   "noDeps": [
     "voxcpm==2.0.3"
@@ -392,15 +392,15 @@
     },
     {
       "name": "torch",
-      "version": "2.15.0+cpu",
-      "url": "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl",
-      "sha256": "0955c7e3446326293f48af18fad67872fa31dee5a36a87690eb9e5be8b465be3"
+      "version": "2.14.1+cpu",
+      "url": "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "sha256": "5a6363570c753812540a05eb82380e329469cbe668643e88111414c12627711f"
     },
     {
       "name": "torchaudio",
-      "version": "2.11.1+cpu",
-      "url": "https://download-r2.pytorch.org/whl/cpu/torchaudio-2.11.1%2Bcpu-py3-none-manylinux_2_28_x86_64.whl",
-      "sha256": "fc050a1aeb556f8a7f5ee01531e6ae9f130aed81452da6d9052d3429e3a68d9e"
+      "version": "2.11.0+cpu",
+      "url": "https://download-r2.pytorch.org/whl/cpu/torchaudio-2.11.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl",
+      "sha256": "2354248848d06a9ae1e7a12165f800f0dda7df60ecac9fca892322b722b922c0"
     },
     {
       "name": "tqdm",
