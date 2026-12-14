@@ -21,6 +21,7 @@ import {
   UNFIT_KV_GB,
 } from "./check.ts";
 import {
+  type FakeGpuClass,
   type FakeOptions,
   FakeRunpod,
   type FakeRunpodState,
@@ -36,6 +37,11 @@ const KEY = "rpa_TESTKEY0123456789abcdefghijklmnop";
 
 /** The heading of a Runpod pod's system log in its file. */
 const SYSTEM_HEADING = "\n--- Runpod's system log: its last lines (source=system) ---\n";
+/** The heading of a pod's history in its file, whether it ran or not. */
+const HISTORY_HEADING =
+  "\nEach read that changed its phase or progress, timed from its creation:\n";
+/** The history of a fake Runpod pod that runs from its creation. */
+const RAN_HISTORY = `${HISTORY_HEADING}  0 s  running\n`;
 
 /** A new directory for a run's pods' logs. */
 function logsDir(): string {
@@ -267,8 +273,11 @@ describe("the pod check", () => {
       assert.match(text, /\[codeman\] Pod \[hidden\] at \[hidden\], nonce \[hidden\]\.\n/);
       // Runpod's key, the admin token and the run's credential, which the fake gateway left there.
       assert.ok((text.match(/Bearer \[hidden\] ✓/g) ?? []).length >= 3, text);
-      // Then Runpod's system log, scrubbed too, without the line that prints the environment.
-      const [gateway = "", system = ""] = text.split(SYSTEM_HEADING);
+      // Then the pod's history, and Runpod's system log, scrubbed too, without the line that
+      // prints the environment.
+      const [logged = "", system = ""] = text.split(SYSTEM_HEADING);
+      const [gateway = "", history] = logged.split(HISTORY_HEADING);
+      assert.equal(history, "  0 s  running\n");
       assert.equal(
         system,
         [
@@ -305,7 +314,7 @@ describe("the pod check", () => {
     assert.ok(
       logs
         .get("ollama-1.log")
-        ?.startsWith(`run [hidden] key [hidden] admin [hidden]\n${SYSTEM_HEADING}`),
+        ?.startsWith(`run [hidden] key [hidden] admin [hidden]\n${RAN_HISTORY}${SYSTEM_HEADING}`),
     );
   });
 
@@ -325,12 +334,14 @@ describe("the pod check", () => {
   test("a log it cannot fetch writes why, and the check goes on", async () => {
     const refused = await run(["--checks=ollama"], { podLog: { status: 500 } });
     assert.equal(refused.code, 0, refused.lines.join("\n"));
+    // Only a 503 is asked again.
+    assert.equal(refused.runpod.podLogRequests, 1);
     assertNothingLeaks(refused.lines, refused.runpod);
     assert.ok(
       refused.logs
         .get("ollama-1.log")
         ?.startsWith(
-          `The pod check could not fetch this pod's log: its gateway answered 500.\n${SYSTEM_HEADING}`,
+          `The pod check could not fetch this pod's log: its gateway answered 500.\n${RAN_HISTORY}${SYSTEM_HEADING}`,
         ),
     );
     assert.equal(
@@ -344,7 +355,7 @@ describe("the pod check", () => {
       lost.logs
         .get("ollama-1.log")
         ?.startsWith(
-          `The pod check could not fetch this pod's log: fetch failed for [url]\n${SYSTEM_HEADING}`,
+          `The pod check could not fetch this pod's log: fetch failed for [url]\n${RAN_HISTORY}${SYSTEM_HEADING}`,
         ),
     );
     assert.equal(
@@ -584,7 +595,7 @@ describe("the pod check", () => {
     assert.equal(starts.length, 2);
     assert.match(
       starts[0] ?? "",
-      /result=unavailable error=PodUnavailable http_status=400 message=".*no longer any instances available.*" engine=ollama attempt=1 gpu="NVIDIA RTX A4000" cloud=secure/,
+      /result=unavailable error=PodUnavailable http_status=400 message=".*no longer any instances available.*" engine=ollama model=qwen2.5:0.5b attempt=1 gpu="NVIDIA RTX A4000" cloud=secure/,
     );
     assert.match(starts[1] ?? "", /result=pass .*attempt=2 gpu="NVIDIA RTX A5000" cloud=secure/);
     assert.equal(runpod.pods.size, 1);
@@ -1470,7 +1481,10 @@ describe("the pod check on Salad", () => {
       assert.equal(pod.status, "TERMINATED");
     }
     assertNothingLeaksOnSalad(lines, salad);
-    assert.match(line(lines, "inputs"), /result=pass provider=salad gpu=auto community=true/);
+    assert.match(
+      line(lines, "inputs"),
+      /result=pass provider=salad gpu=auto community=true checks=ollama,vllm max_minutes=120 /,
+    );
     // Only the NVIDIA classes of 16 to 24 GB are read: not the 32 GB, 12 GB or AMD ones.
     assert.equal(new Set(salad.availabilityReads).size, 2);
     assert.match(
@@ -1720,6 +1734,150 @@ describe("the pod check on Salad", () => {
     );
   });
 
+  test("a pod that ran keeps its history in its file too, after its gateway's log", async () => {
+    const clock = phaseClock();
+    const phases = downloads({ state: "creating", at: 400_000 }, { state: "running", at: 500_000 });
+    const { code, lines, logs } = await saladRun(
+      ["--checks=ollama"],
+      { now: clock.now, salad: { phases } },
+      clock.now,
+      { wait: clock.wait },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    const [gateway = "", history] = (logs.get("ollama-1.log") as string).split(HISTORY_HEADING);
+    assert.match(gateway, /\[codeman\] Ready\.\n$/);
+    assert.equal(
+      history,
+      [
+        "         0 s  allocating",
+        "        10 s  downloading 0%",
+        "       2 min  downloading 30%",
+        "       5 min  downloading 90%",
+        "  6 min 40 s  creating",
+        "  8 min 20 s  running",
+        "",
+      ].join("\n"),
+    );
+    // Only the gateway's lines are counted.
+    const count = gateway.split("\n").filter((one) => one !== "").length;
+    assert.match(
+      line(lines, "ollama.log"),
+      new RegExp(`result=pass file=ollama-1.log lines=${count}$`),
+    );
+  });
+
+  test("a log Salad's gateway answers 503 for is asked again for a minute, then kept", async () => {
+    const clock = phaseClock();
+    const phases = downloads({ state: "creating", at: 400_000 }, { state: "running", at: 500_000 });
+    const busy = await saladRun(
+      ["--checks=ollama"],
+      { now: clock.now, salad: { phases }, podLog: { busy: 2 } },
+      clock.now,
+      { wait: clock.wait },
+    );
+    assert.equal(busy.code, 0, busy.lines.join("\n"));
+    assert.equal(busy.salad.podLogRequests, 3);
+    assert.match(line(busy.lines, "ollama.log"), /result=pass file=ollama-1.log lines=\d+$/);
+    assert.match(busy.logs.get("ollama-1.log") as string, /\[codeman\] Ready\./);
+    // Never ready: 7 requests 10 s apart, then the file says so, with the pod's history.
+    const never = await saladRun(["--checks=ollama"], { podLog: { busy: 100 } });
+    assert.equal(never.code, 0, never.lines.join("\n"));
+    assert.equal(never.salad.podLogRequests, 7);
+    assert.match(
+      line(never.lines, "ollama.log"),
+      /result=unavailable file=ollama-1.log http_status=503$/,
+    );
+    assert.ok(
+      (never.logs.get("ollama-1.log") as string).startsWith(
+        `The pod check could not fetch this pod's log: its gateway answered 503, asked 7 times 10 s apart.\n${HISTORY_HEADING}`,
+      ),
+    );
+    assertNothingLeaksOnSalad(never.lines, never.salad);
+  });
+
+  test("a start the run's stop cuts short still prints its line, with its phases so far", async () => {
+    const stop = new AbortController();
+    const start = Date.parse("2026-12-11T12:00:00Z");
+    let at = start;
+    const now = () => new Date(at);
+    const { code, lines, salad, logs } = await saladRun(
+      ["--checks=ollama,vllm"],
+      { now, salad: { phases: downloads() } },
+      now,
+      {
+        signal: stop.signal,
+        wait: async (ms) => {
+          at += ms;
+          // Stopped 4 minutes into the start, while the image downloads.
+          if (at - start >= 240_000) stop.abort();
+        },
+      },
+    );
+    assert.equal(code, 1);
+    assert.equal(salad.pods.size, 1);
+    const cut = line(lines, "ollama.start");
+    assert.match(
+      cut,
+      /^\[pod-check\] ollama.start result=stopped reason="The run was interrupted." engine=ollama model=qwen2.5:0.5b attempt=1 gpu="RTX 3090 \(24 GB\)" cloud=community .* pods=1 allocating_s=8 downloading_s=\d+ pulling_progress=\d+ reallocations=0$/,
+    );
+    assert.equal(lines.indexOf(cut) + 1, lines.indexOf(line(lines, "ollama")));
+    assert.match(line(lines, "ollama"), /result=stopped reason="The run was interrupted."$/);
+    assert.ok(!lines.some((one) => one.startsWith("[pod-check] vllm")));
+    // Its file keeps its history, though it never ran.
+    assert.match(
+      logs.get("ollama-1.log") as string,
+      /^This pod never ran: .*\n {2,}10 s {2}downloading 0%\n/s,
+    );
+    assertNothingLeaksOnSalad(lines, salad);
+  });
+
+  test("an explicit GPU type takes the Salad classes of its model, whatever their memory", async () => {
+    const [, rtx3090] = SALAD_CLASSES;
+    const classes = [
+      ...SALAD_CLASSES,
+      // Cheaper, but another model: never taken for an RTX 3090.
+      {
+        ...(rtx3090 as FakeGpuClass),
+        id: "0000f6-0000-4000-8000-000000000000",
+        name: "RTX 3090 Ti (24 GB)",
+        prices: [{ priority: "high", price: "0.050" }],
+      },
+    ];
+    const large = await saladRun(["--checks=ollama", "--gpu=NVIDIA GeForce RTX 5090"], {
+      salad: { classes },
+    });
+    assert.equal(large.code, 0, large.lines.join("\n"));
+    // A 32 GB class, which `auto` never takes for Ollama, read alone.
+    assert.equal([...large.salad.pods.values()][0]?.gpu, "RTX 5090 (32 GB)");
+    assert.equal(large.salad.availabilityReads.length, 1);
+    assert.match(line(large.lines, "inputs"), / gpu="NVIDIA GeForce RTX 5090" /);
+    assert.match(
+      line(large.lines, "ollama.gpu"),
+      /result=pass gpu="RTX 5090 \(32 GB\)" .* classes="RTX 5090 \(32 GB\)" candidates=1 eligible=1 /,
+    );
+    assertNothingLeaksOnSalad(large.lines, large.salad);
+    const exact = await saladRun(["--checks=ollama", "--gpu=NVIDIA GeForce RTX 3090"], {
+      salad: { classes },
+    });
+    assert.equal(exact.code, 0, exact.lines.join("\n"));
+    assert.equal([...exact.salad.pods.values()][0]?.gpu, "RTX 3090 (24 GB)");
+    assert.match(line(exact.lines, "ollama.gpu"), / classes="RTX 3090 \(24 GB\)" candidates=1 /);
+  });
+
+  test("an explicit GPU type Salad lists no class of creates no pod, and says so", async () => {
+    const { code, lines, salad } = await saladRun(["--checks=ollama,generate", "--gpu=NVIDIA L4"]);
+    assert.equal(code, 1);
+    assert.equal(salad.pods.size, 0);
+    assert.equal(salad.availabilityReads.length, 0);
+    for (const check of ["ollama", "generate"]) {
+      assert.equal(
+        line(lines, `${check}.gpu`),
+        `[pod-check] ${check}.gpu result=fail reason="Salad lists no GPU class for NVIDIA L4."`,
+      );
+    }
+    assert.ok(!lines.some((one) => one.includes(".start ")));
+  });
+
   test("skips classes without nodes available at High priority", async () => {
     const { code, lines, salad } = await saladRun(["--checks=ollama"], {
       salad: { available: { "RTX 3090 (24 GB)": 0 } },
@@ -1872,10 +2030,10 @@ describe("the pod check on Salad", () => {
     assertNothingLeaksOnSalad(lines, salad);
   });
 
-  test("refuses a GPU type, Secure hosts only, or a missing account, before any request", async () => {
+  test("refuses Secure hosts only, more than 120 minutes, or a missing account, before any request", async () => {
     for (const [argv, env, reason] of [
-      [["--gpu=NVIDIA L4"], SALAD_ENV, /On Salad, the GPU type must be auto/],
       [["--community=false"], SALAD_ENV, /On Salad, community must be true/],
+      [["--max-minutes=121"], SALAD_ENV, /from 15 to 120 on Salad/],
       [[], { ...SALAD_ENV, CODEMAN_SALAD_PROJECT: "" }, /CODEMAN_SALAD_PROJECT must hold/],
       [[], { ...SALAD_ENV, CODEMAN_SALAD_ORGANIZATION: "Acme Corp" }, /must hold Salad's names/],
       [[], { ...SALAD_ENV, CODEMAN_SALAD_API_KEY: "" }, /CODEMAN_SALAD_API_KEY must hold/],
@@ -2216,15 +2374,38 @@ describe("parseInputs", () => {
     );
     const salad = parseInputs(["--provider=salad", "--checks=generate"], {});
     assert.ok("inputs" in salad, JSON.stringify(salad));
-    // An explicit GPU type: the 32 and 96 GB ones on Runpod, never on Salad.
-    assert.ok("inputs" in parseInputs(["--gpu=NVIDIA GeForce RTX 5090"], {}));
-    for (const gpu of [
-      "NVIDIA RTX PRO 6000 Blackwell Server Edition",
-      "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
-    ]) {
-      assert.ok("inputs" in parseInputs([`--gpu=${gpu}`], {}), gpu);
+    // An explicit GPU type, the 32 and 96 GB ones included, on either provider (decision 30).
+    for (const provider of ["runpod", "salad"]) {
+      for (const gpu of [
+        "NVIDIA GeForce RTX 5090",
+        "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+        "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+      ]) {
+        const parsed = parseInputs([`--provider=${provider}`, `--gpu=${gpu}`], {});
+        assert.ok("inputs" in parsed && parsed.inputs.gpu === gpu, `${provider} ${gpu}`);
+      }
     }
-    assert.ok("problem" in parseInputs(["--provider=salad", "--gpu=NVIDIA GeForce RTX 5090"], {}));
+    assert.ok("problem" in parseInputs(["--provider=salad", "--gpu=RTX 5090 (32 GB)"], {}));
+  });
+
+  test("takes up to 60 minutes on Runpod and 120 on Salad, the most by default", () => {
+    const minutes = (argv: string[]) => {
+      const parsed = parseInputs(argv, {});
+      return "inputs" in parsed ? parsed.inputs.maxMinutes : parsed.problem;
+    };
+    assert.equal(minutes([]), 60);
+    assert.equal(minutes(["--provider=salad"]), 120);
+    assert.equal(minutes(["--provider=salad", "--max-minutes=90"]), 90);
+    assert.equal(minutes(["--provider=salad", "--max-minutes=15"]), 15);
+    assert.equal(
+      minutes(["--max-minutes=61"]),
+      "The max minutes must be a whole number from 15 to 60 on Runpod.",
+    );
+    assert.equal(
+      minutes(["--provider=salad", "--max-minutes=121"]),
+      "The max minutes must be a whole number from 15 to 120 on Salad.",
+    );
+    assert.match(String(minutes(["--provider=salad", "--max-minutes=14"])), /from 15 to 120/);
   });
 
   test("refuses what its patterns do not match", () => {

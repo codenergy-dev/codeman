@@ -214,9 +214,15 @@ export interface FakeOptions {
   /**
    * The gateway's `GET /admin/log`: by default, lines that hold what the check must scrub, the
    * pod's ID, address and nonce and every bearer token seen so far; or this `text`, this `status`,
-   * or a request that fails before any answer (`unreachable`).
+   * or a request that fails before any answer (`unreachable`). `busy` answers `503` to that many
+   * requests first, as Salad's Container Gateway while no ready instance takes them.
    */
-  podLog?: { text?: (pod: FakePod) => string; status?: number; unreachable?: boolean };
+  podLog?: {
+    text?: (pod: FakePod) => string;
+    status?: number;
+    unreachable?: boolean;
+    busy?: number;
+  };
   /**
    * Each Runpod pod's way to running, by its rank among the run's Runpod pods, the last one for
    * the pods past them; `RUNNING` from the creation by default, without `startedAt`.
@@ -287,6 +293,8 @@ export class FakeRunpod {
   readonly saladReallocations: string[] = [];
   /** Each Runpod system log asked, by the pod's ID. */
   readonly systemLogReads: string[] = [];
+  /** How many times a pod's `GET /admin/log` was asked, by any pod. */
+  podLogRequests = 0;
   /** The generator jobs submitted to the pods' gateways, by ID. */
   readonly jobs = new Map<string, FakeJob>();
   readonly options: FakeOptions;
@@ -710,6 +718,9 @@ export class FakeRunpod {
   /** A pod's log, which the gateway replaced none of the check's secrets in. */
   #podLog(pod: FakePod): Response {
     const options = this.options.podLog ?? {};
+    if (this.podLogRequests++ < (options.busy ?? 0)) {
+      return json(503, { error: { message: `no instance of ${pod.id} is ready` } });
+    }
     if (options.status !== undefined && options.status !== 200) {
       return json(options.status, { error: { message: `secret body of ${pod.id}` } });
     }

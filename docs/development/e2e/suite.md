@@ -192,7 +192,7 @@ It measures what decisions 6 and 19 of the [plan for generators](../../plans/202
 The 3D model's source is the image made before, or the check's own PNG of a red disc, with either settings.
 
 > [!NOTE]
-> At `default`, a video may need more than 24 GB, and much longer than at `cheap`. The tool waits up to 60 minutes for it, but the run stops at its own 60 minutes and cost cap, which still hold. Dispatch a video at `default` alone (`generate-kinds=video`), on a 32 GB GPU.
+> At `default`, a video may need more than 24 GB, and much longer than at `cheap`. The tool waits up to 60 minutes for it, but the run stops at its own max minutes, 60 on Runpod and 120 on Salad, and cost cap, which still hold. Dispatch a video at `default` alone (`generate-kinds=video`), on a 32 GB GPU.
 
 **A host whose CUDA is too old** for vLLM's image or the generators' torch ([CUDA](../../inference/pods.md#creating)) ends `generate.start` or `generate.install` with `result=infrastructure`, `error=HostCudaTooOld`, and the host's version and the one needed (`host_cuda`, `needed_cuda`): the host's fault, as Salad's [lost node](#on-salad). `done` then says `infrastructure` if no other check failed.
 
@@ -241,17 +241,32 @@ The pod is created on the chosen cloud through Codeman's own `hosts` setting, `[
 With `--provider=salad`, the check runs the same checks, `generate` included, on SaladCloud, through Codeman's [Salad adapter](../../installation/salad.md), each pod a container group of one replica reached through the Container Gateway ([`salad.ts`](../../../e2e/live/salad.ts)):
 
 - **Priority:** High, which no other workload preempts. A node can still be lost.
-- **GPU:** always `auto`. It reads the organization's [GPU classes](../../web/salad/list-the-gpu-classes.md), keeps the NVIDIA ones of 16 to 24 GB with a price at High (of 24 GB or more for `generate`), and asks [GPU availability](../../web/salad/get-gpu-availability.md) for each: those with nodes available at High have room. Then it keeps, ranks and falls back as on Runpod, a video at `default` preferring 32 GB classes too. The `<check>.gpu` line gives `available_nodes` instead of Runpod's availability.
+- **GPU:** with `auto`, it reads the organization's [GPU classes](../../web/salad/list-the-gpu-classes.md), keeps the NVIDIA ones of 16 to 24 GB with a price at High (of 24 GB or more for `generate`), and asks [GPU availability](../../web/salad/get-gpu-availability.md) for each: those with nodes available at High have room. Then it keeps, ranks and falls back as on Runpod, a video at `default` preferring 32 GB classes too. The `<check>.gpu` line gives `available_nodes` instead of Runpod's availability.
+- **A chosen GPU:** `--gpu=<id>` takes one of the Runpod IDs in `GPU_TYPES`, and the check keeps only the classes of that GPU's model, whatever their memory, as an explicit GPU type on Runpod: the ID without `NVIDIA` and `GeForce` must equal the class's name before its memory, case and spaces aside. `NVIDIA GeForce RTX 5090` takes `RTX 5090 (32 GB)`; `NVIDIA GeForce RTX 3090` takes `RTX 3090 (24 GB)`, never `RTX 3090 Ti (24 GB)`. It tries one class, once, and the `<check>.gpu` line names the classes it read in `classes`. When Salad lists none, the check creates no pod and says so:
+
+  ```text
+  [pod-check] ollama.gpu result=pass gpu="RTX 5090 (32 GB)" cloud=community price_per_hour_usd=0.6 memory_gb=32 available_nodes=5 classes="RTX 5090 (32 GB)" candidates=1 eligible=1 no_room=0 missing=0 over_cap=0
+  [pod-check] generate.gpu result=fail reason="Salad lists no GPU class for NVIDIA L4."
+  ```
+
+- **Time:** the run's max minutes are 120 by default and at most, against 60 on Runpod: a slow node is moved after downloading its image for up to 2 minutes per GB, 3 times at most, which Salad does not bill ([decision 30](../../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)). The cost cap counts the price over those 120 minutes.
 - **Disk:** the adapter keeps a container's `storage_amount` within its class's `max_storage`. When the pod's disk, which `generate`'s generators raise, exceeds it, the check creates no pod and says so.
 - **Memory:** for `generate`, a class whose `max_ram` (or Salad's 60 GB) is below the pod's host memory has no room: `no_room` counts it, as on Runpod.
-- **Hosts:** Salad's are community ones, so `--community=false` is refused, as is an explicit `--gpu`.
+- **Hosts:** Salad's are community ones, so `--community=false` is refused.
 - **A lost node:** a check that fails after Salad moved its pod's instance to another machine, its container having been created on both, prints `<event>.infrastructure`, `result=infrastructure`: the node's failure, not Codeman's. `done` then says `infrastructure` if no other check failed. The exit code is still 1. A node lost with no replacement seen yet stays a plain failure.
 - **Cost:** Salad has no billing API, and bills an instance per second only while it is `running`: not while a node is allocated, the image downloads or the container is created ([billing](../../web/salad/saladcloud-pricing.md#billing)). At each read of a pod's state, the check also reads its group's [instances](../../web/salad/list-container-group-instances.md): the running instance's `update_time` is when it started running, and the first read that no longer shows it running ends it. `<check>.end` and `done` print `cost_usd` for that time at the listed price, with `cost_basis=billed`; when the check could not tell, because Salad gave no time or the pod moved, for the pod's whole life, with `cost_basis=upper_bound` (`mixed` when some pods are known). `<check>.end` adds `estimate_usd`, Codeman's own estimate of the run, which counts from when Salad began billing the pod when Codeman can tell, else from the pod's creation ([spend](../../budget/spend.md#the-months)). `done` keeps `pods_cost_usd`, every pod's whole life, which the run's cap counts.
-- **Phases:** each start line, `ollama.start`, `vllm.start` and `generate.start`, passed, failed or unavailable, gives the length of each phase of the pod's instance on its way to running ([a Salad pod's phases](../../inference/pods.md#a-salad-pods-phases)): `allocating_s`, from the group's creation; `downloading_s`, the image; and `creating_s`, to `running`; then `serve_s` as before, which holds them. Each phase starts at the instance's `update_time` as Codeman's reads give it, else at the read that first showed it; a running group's start is the running instance's `update_time` that the cost reads. A phase lasts until the next one starts or, for a start that ended in it, until the last read; a phase whose end fell between two reads, its next phase unseen, is left out. A start that ended while the image downloaded adds `pulling_progress`, the last seen, as a percentage in whole points, as the run's log says it. A start's `reason` names the phase it ended in. Runpod's lines give theirs in its own words ([on Runpod](#on-runpod)). For example:
+- **Phases:** each start line, `ollama.start`, `vllm.start` and `generate.start`, passed, failed, unavailable or stopped, gives the length of each phase of the pod's instance on its way to running ([a Salad pod's phases](../../inference/pods.md#a-salad-pods-phases)): `allocating_s`, from the group's creation; `downloading_s`, the image; and `creating_s`, to `running`; then `serve_s` as before, which holds them. Each phase starts at the instance's `update_time` as Codeman's reads give it, else at the read that first showed it; a running group's start is the running instance's `update_time` that the cost reads. A phase lasts until the next one starts or, for a start that ended in it, until the last read; a phase whose end fell between two reads, its next phase unseen, is left out. A start that ended while the image downloaded adds `pulling_progress`, the last seen, as a percentage in whole points, as the run's log says it. A start's `reason` names the phase it ended in. Runpod's lines give theirs in its own words ([on Runpod](#on-runpod)). For example:
 
   ```text
   [pod-check] ollama.start result=pass engine=ollama ... create_s=0.4 allocating_s=8 downloading_s=392 creating_s=100 reallocations=0 serve_s=504
   [pod-check] ollama.start result=fail error=Error reason="The pod did not serve within 25 minutes: it was still creating its container." ... pods=1 allocating_s=8 downloading_s=392 creating_s=1100 reallocations=0
+  ```
+
+  A start that the run's stop cuts short, at its max minutes or on a signal, still prints its line, with `result=stopped` and the phases so far, before the check's own `stopped` line:
+
+  ```text
+  [pod-check] ollama.start result=stopped reason="The run reached its max minutes." engine=ollama model=qwen2.5:0.5b attempt=1 gpu="RTX 3090 (24 GB)" ... pods=1 allocating_s=8 downloading_s=222 pulling_progress=30 reallocations=0
+  [pod-check] ollama result=stopped reason="The run reached its max minutes."
   ```
 
 - **Slow nodes:** Codeman moves a pod off a node that downloads its image too slowly, 3 times at most ([a slow node](../../inference/pods.md#a-slow-node)). Each start line gives `reallocations`, the moves made, 0 when none; the phases' lengths add up over the nodes. A start whose 4 nodes were all too slow is `result=unavailable error=PodUnavailable`, as one that got no machine, and the check tries its next GPU class. The pod's file lists each move among the reads ([the pods' logs](#the-pods-logs)). A machine the pod only downloaded on is no lost node: it bills nothing, and makes no failure `infrastructure`. For example:
@@ -273,7 +288,7 @@ With `--provider=salad`, the check runs the same checks, `generate` included, on
 
 Runpod's pods are measured as Salad's, in Runpod's words ([a Runpod pod's states](../../inference/pods.md#a-runpod-pods-states)):
 
-- **States:** each start line, passed, failed or unavailable, gives `provisioning_s`, from the pod's creation to the first read that shows it `STARTING`, and `starting_s`, to its container's start (`startedAt`), or to the last read for a start that ended there. Runpod gives no image progress, so no `pulling_progress`.
+- **States:** each start line, passed, failed, unavailable or [stopped](#on-salad), gives `provisioning_s`, from the pod's creation to the first read that shows it `STARTING`, and `starting_s`, to its container's start (`startedAt`), or to the last read for a start that ended there. Runpod gives no image progress, so no `pulling_progress`.
 - **Slow hosts:** Codeman replaces a pod still `STARTING` past its image's budget with a new one, 3 times at most ([a slow Runpod host](../../inference/pods.md#a-slow-runpod-host)). Each start line gives `replacements`, 0 when none; the states' lengths add up over the pods of the start. A start whose 4 pods were all too slow is `result=unavailable error=PodUnavailable`, and the check tries its next GPU type. Every pod is tracked and terminated, the ones given up included, and each has its own file ([the pods' logs](#the-pods-logs)).
 - **Cost:** Runpod bills each pod from its creation. `<check>.end`'s `cost_usd` adds the pods given up for the start to Codeman's cost of the run, and gives them as `replaced_cost_usd`; `done`'s `pods_cost_usd` counts every pod. For example:
 
@@ -307,12 +322,12 @@ Runpod's pods are measured as Salad's, in Runpod's words ([a Runpod pod's states
 | Option | Environment variable | Default |
 | --- | --- | --- |
 | `--provider=<name>` | `CODEMAN_POD_CHECK_PROVIDER` | `runpod`. Or `salad` |
-| `--gpu=<id>` | `CODEMAN_POD_CHECK_GPU` | `auto`: [the cheapest with room](#how-it-chooses-the-gpu). Or, on Runpod, one of the IDs in `GPU_TYPES` ([`check.ts`](../../../e2e/live/check.ts)) |
+| `--gpu=<id>` | `CODEMAN_POD_CHECK_GPU` | `auto`: [the cheapest with room](#how-it-chooses-the-gpu). Or one of the Runpod IDs in `GPU_TYPES` ([`check.ts`](../../../e2e/live/check.ts)), which on Salad takes [the classes of its model](#on-salad) |
 | `--community=<bool>` | `CODEMAN_POD_CHECK_COMMUNITY` | `true`: Community Cloud too. `false`: Secure Cloud only, on Runpod |
 | `--checks=<list>` | `CODEMAN_POD_CHECK_CHECKS` | `ollama,vllm` |
 | `--ollama-model=<name>` | `CODEMAN_POD_CHECK_OLLAMA_MODEL` | `qwen2.5:0.5b` |
 | `--vllm-model=<id>` | `CODEMAN_POD_CHECK_VLLM_MODEL` | `Qwen/Qwen2.5-0.5B-Instruct` |
-| `--max-minutes=<n>` | `CODEMAN_POD_CHECK_MAX_MINUTES` | `60`, from 15 to 60: the run stops there, and terminates its pods |
+| `--max-minutes=<n>` | `CODEMAN_POD_CHECK_MAX_MINUTES` | `60` on Runpod and `120` on Salad, the most on each, from 15: the run stops there, and terminates its pods |
 | `--max-usd=<n>` | `CODEMAN_POD_CHECK_MAX_USD` | `2`, above 0 and at most 5, with two decimals at most: the run's [cost cap](#how-it-chooses-the-gpu); the workflow's `max-usd` |
 | `--generate-kinds=<list>` | `CODEMAN_POD_CHECK_GENERATE_KINDS` | `image`. Any of `image`, `video`, `speech`, `music` and `3d`, each once, for the `generate` check |
 | `--generate-engine=<engine>` | `CODEMAN_POD_CHECK_GENERATE_ENGINE` | `vllm`. Or `ollama`, for the `generate` check |
@@ -337,19 +352,19 @@ gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f 
   -f generate-kinds=image,speech,music,3d -f generate-engine=ollama
 ```
 
-- **Inputs:** `provider`, `runpod` by default, or `salad`; `gpu`, `auto` by default, or on Runpod one of the IDs in `GPU_TYPES`; `community`, true by default, and required on Salad; `pod-checks`, `ollama` by default; for the `generate` check, `generate-kinds`, `image` by default, `generate-engine`, `vllm` or `ollama`, `generate-settings`, `cheap` or `default`, and `vllm-swap`, `sleep` or `restart`. The models and the max minutes keep the script's defaults.
+- **Inputs:** `provider`, `runpod` by default, or `salad`; `gpu`, `auto` by default, or one of the IDs in `GPU_TYPES`, which on Salad takes the classes of its model; `community`, true by default, and required on Salad; `pod-checks`, `ollama` by default; for the `generate` check, `generate-kinds`, `image` by default, `generate-engine`, `vllm` or `ollama`, `generate-settings`, `cheap` or `default`, and `vllm-swap`, `sleep` or `restart`. The models and the max minutes keep the script's defaults.
 - **The account:** in the `E2E` environment, which admits only `main`, `features/*` and `fixes/*`: the secret `CODEMAN_RUNPOD_API_KEY`, or the secret `CODEMAN_SALAD_API_KEY` with the variables `CODEMAN_SALAD_ORGANIZATION` and `CODEMAN_SALAD_PROJECT`. Only the pod job names the environment, and only its two steps that call the provider get the chosen provider's account, the other's values being empty; `npm ci` runs before, without them.
 - **One at a time:** the job's `concurrency` group is `pod-check`, and a second run waits.
-- **Cleanup:** a step, `if: always()`, runs `--cleanup`. The job stops at 75 minutes, after the script's own 60.
+- **Cleanup:** a step, `if: always()`, runs `--cleanup`. The check's step stops at 130 minutes, after the script's own 60 on Runpod or 120 on Salad and its pods' end, and the job at 145, so that the cleanup and the upload still run.
 - **Output:** only the [allowlisted lines](#what-it-prints) in the job's log. [The pods' logs](#the-pods-logs) go to `$RUNNER_TEMP/pod-logs`, which a last step, `if: always()`, uploads as the artifact `pod-logs-attempt-<attempt>`, kept 1 day (`retention-days: 1`, as the organization's own setting), with `actions/upload-artifact` at `043fb46` (v7.0.1), as Codeman's other workflows pin it. [`e2e/workflow.test.ts`](../../../e2e/workflow.test.ts) holds these rules.
 
 #### The pods' logs
 
 What a pod printed explains what happened on it, which the check's lines only measure. With a logs directory, before the check terminates each pod it created, on success, on a failure, at a failed start, or in the cleanup:
 
-1. It fetches the gateway's [log](../../inference/pods.md#the-pods-log) with `GET /admin/log` and the pod's admin token, within 20 seconds, once per pod.
+1. It fetches the gateway's [log](../../inference/pods.md#the-pods-log) with `GET /admin/log` and the pod's admin token, within 20 seconds, once per pod. An answer `503`, which Salad's Container Gateway gives while no ready instance takes the request ([troubleshooting](../../web/salad/troubleshooting-salad-container-engine-workloads.md#my-container-group-is-running-but-i-get-503-errors-with-the-container-gateway)), is asked again every 10 seconds, for a minute at most; no other answer is.
 2. It replaces again, with `[hidden]`, every value the run hides: the providers' keys, Salad's organization and project, any variable of its environment named as a key, a token, a password, a secret or credentials, each admin token and nonce, the run's token, and each pod's ID and address. The gateway already replaced the secrets it holds, which the check does not know, such as Runpod's pod-scoped key.
-3. It writes `<check>-<n>.log`, `n` the pod's rank in the run, readable by its owner only. A pod's ID never names the file. A log it cannot fetch writes one line that says why, cleaned as a message, and the check goes on.
+3. It writes `<check>-<n>.log`, `n` the pod's rank in the run, readable by its owner only. A pod's ID never names the file. A log it cannot fetch writes one line that says why, cleaned as a message, and the check goes on. Then, where the provider says where its pods are, comes the pod's history, as for a pod that never ran (below).
 4. It prints one line, `<check>.log`, with the file's name and its count of lines, or `result=unavailable` and the gateway's HTTP status. The job's log never shows a pod's lines.
 
 A pod that never ran has no gateway to ask. When the provider says where its pods are on their way to running, as Salad and Runpod do ([Salad's phases](#on-salad), [Runpod's states](#on-runpod)), and no read saw the pod running, the check fetches nothing, and the line is `<check>.log result=unavailable file=<file> reason=never-ran`. The file says where the pod was last seen, then lists each read that changed its phase or its image's progress, timed from its creation, so that a slow download and a stalled one tell apart, and each move to another node. It keeps 200 reads at most: the first 100 and the last 100, with a line that counts those left out. For example:
@@ -369,7 +384,7 @@ Each read that changed its phase or progress, timed from its creation:
 
 A Runpod pod's file names its states in Runpod's words, without progress, and a pod given up for a slow host ends its history with `replaced (pod 2 of 4)`.
 
-A pod that ran, then failed, is fetched as any other.
+A pod that ran, then failed, is fetched as any other. Its file gives the same history after the gateway's log, under the same heading, ending with `running`.
 
 On Runpod, the file then gets the pod's system log, the host's lifecycle stream, whether the pod ran or not, so that a slow start shows its pull ([stream pod logs](../../web/runpod/stream-pod-logs.md)):
 
@@ -404,7 +419,7 @@ The Salad figures are upper bounds, measured before the check counted only the t
 
 Only allowlisted values: times, memory, prices, statuses, the GPU type, engine, model, commit, the GPU type's availability, and pass or fail per check. Never a pod's ID, URL or environment, a token, a key, or a response's headers or body. Codeman's own log lines name pods, so none is printed.
 
-- **Before each pod,** the `<check>.gpu` line gives the chosen GPU type, its `cloud`, price and catalog `availability` (`NONE`, `LOW`, `MEDIUM` or `HIGH`) and how many data centers have room, and counts the candidates: `eligible`, `no_room`, `missing` (unknown to the catalog, or not offered on that cloud) and `over_cap`. Each `<check>.start` line repeats the GPU type it tried, with its `attempt`.
+- **Before each pod,** the `<check>.gpu` line gives the chosen GPU type, its `cloud`, price and catalog `availability` (`NONE`, `LOW`, `MEDIUM` or `HIGH`) and how many data centers have room, and counts the candidates: `eligible`, `no_room`, `missing` (unknown to the catalog, or not offered on that cloud) and `over_cap`. On Salad, a chosen GPU adds `classes`. Each `<check>.start` line repeats the GPU type it tried, with its `attempt`.
 - **A failure** prints its kind and an HTTP status. A pod's start failure, such as the fit's, and the provider's own message, such as a refused creation's `detail`, print cleaned of every hidden value and URL, cut to 400 characters. A Salad message leaves out its path, which names the organization and the project.
 - **A creation refused with 400** is `unavailable` when the catalog listed no room, and `fail` when it listed some: Runpod gives no capacity no code of its own, and a request that breaks a rule is a 400 too ([create a pod](../../web/runpod/create-a-pod.md#errors)). Runpod's own words for no room, "no instances available" or "no longer any instances available", stay `unavailable`: room can go between the catalog's answer and the creation.
 

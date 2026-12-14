@@ -12,6 +12,7 @@ import {
   GENERATE_SETTINGS,
   GPU_TYPES,
   PROVIDERS,
+  SALAD_MINUTES,
   VLLM_SWAPS,
 } from "./live/check.ts";
 import { OPENROUTER_KINDS } from "./live/openrouter-check.ts";
@@ -29,11 +30,13 @@ interface Step {
   uses?: string;
   if?: string;
   run?: string;
+  "timeout-minutes"?: number;
   env?: Record<string, string>;
   with?: Record<string, unknown>;
 }
 interface Job {
   if?: string;
+  "timeout-minutes"?: number;
   strategy?: { matrix?: { group?: string } };
   environment?: string;
   steps: Step[];
@@ -143,6 +146,22 @@ test("the pod job uploads its pods' logs, after the cleanup, whatever happened, 
   assert.ok(
     !workflow.jobs.openrouter?.steps.some((step) => step.uses?.includes("upload-artifact")),
   );
+});
+
+test("the pod job outlasts the check's longest run, so that its cleanup and upload still run", () => {
+  const pod = workflow.jobs.pod as Job;
+  const check = pod.steps.find((step) => step.run === "node e2e/live/pod.ts");
+  const cleanup = pod.steps.find((step) => step.run === "node e2e/live/pod.ts --cleanup");
+  const [checkMinutes, cleanupMinutes, jobMinutes] = [
+    check?.["timeout-minutes"],
+    cleanup?.["timeout-minutes"],
+    pod["timeout-minutes"],
+  ];
+  assert.ok(checkMinutes !== undefined && cleanupMinutes !== undefined && jobMinutes !== undefined);
+  // The run's own stop, on Salad, then its pods' end and logs.
+  assert.ok(checkMinutes >= SALAD_MINUTES + 10, `${checkMinutes}`);
+  // npm ci and the upload fit in what is left.
+  assert.ok(jobMinutes >= checkMinutes + cleanupMinutes + 10, `${jobMinutes}`);
 });
 
 test("the workflow's providers and GPU types are the pod check's, after auto", () => {

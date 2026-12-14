@@ -49,6 +49,23 @@ export const SALAD_NAME = /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 /** Classes of AMD GPUs, which vLLM's and Ollama's CUDA images cannot use. */
 const NOT_NVIDIA = /\b(AMD|Radeon|Instinct|RX ?\d{3,4})\b/i;
 
+/**
+ * A GPU's model, as both names give it: a Runpod ID without `NVIDIA` and `GeForce`, or a Salad
+ * class's name without its memory, each in lower case with single spaces. `NVIDIA GeForce RTX
+ * 5090` and `RTX 5090 (32 GB)` are both `rtx 5090`; `RTX 3090 Ti (24 GB)` is `rtx 3090 ti`.
+ */
+export function gpuModel(name: string): string {
+  return name
+    .replace(/ \(.*$/, "")
+    .replace(/\b(?:nvidia|geforce)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/** Salad lists no GPU class of the model the run chose: the check creates no pod. */
+export class NoGpuClass extends Error {}
+
 /** The fields of Salad's `GpuClass` the check reads. */
 interface GpuClass {
   id?: unknown;
@@ -61,11 +78,17 @@ interface GpuClass {
   max_ram?: unknown;
 }
 
-/** The check's view of Salad, for `podCheck`. */
+/**
+ * The check's view of Salad, for `podCheck`. `gpuType`, a Runpod ID of the check's `GPU_TYPES`, makes
+ * it take only the classes of that GPU's model (`gpuModel`), whatever their memory, as an explicit
+ * GPU type on Runpod is read whatever its memory (decision 30 of the plan for generators); `auto`
+ * takes those of the check's memory.
+ */
 export function saladProvider(
   account: Required<GpuAccount>,
   fetchFn: Fetch,
   now: () => number = Date.now,
+  gpuType = "auto",
 ): CheckProvider {
   const salad = new Salad(account, fetchFn);
   const request = async (path: string, method = "GET", body?: unknown): Promise<unknown> => {
@@ -99,18 +122,18 @@ export function saladProvider(
     async read(check, _engine, hostMemoryGb): Promise<(Candidate | undefined)[]> {
       const [least, most] =
         check === "generate" ? [SALAD_GENERATE_MIN_GB, Infinity] : [SALAD_MIN_GB, SALAD_MAX_GB];
+      const chosen = gpuType === "auto" ? undefined : gpuModel(gpuType);
       const listed = (await request(`${organization}/gpu-classes`)) as { items?: GpuClass[] };
-      const classes = (listed.items ?? []).filter((gpu) => {
-        const memory = typeof gpu.name === "string" ? memoryGb(gpu.name) : undefined;
-        return (
-          typeof gpu.id === "string" &&
-          typeof gpu.name === "string" &&
-          !NOT_NVIDIA.test(gpu.name) &&
-          memory !== undefined &&
-          memory >= least &&
-          memory <= most
-        );
+      const classes = (listed.items ?? []).filter((one) => {
+        if (typeof one.id !== "string" || typeof one.name !== "string") return false;
+        if (NOT_NVIDIA.test(one.name)) return false;
+        if (chosen !== undefined) return gpuModel(one.name) === chosen;
+        const memory = memoryGb(one.name);
+        return memory !== undefined && memory >= least && memory <= most;
       });
+      if (chosen !== undefined && classes.length === 0) {
+        throw new NoGpuClass(`Salad lists no GPU class for ${gpuType}.`);
+      }
       return Promise.all(
         classes.map(async (gpu): Promise<Candidate | undefined> => {
           const name = gpu.name as string;

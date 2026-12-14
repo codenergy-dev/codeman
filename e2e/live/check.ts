@@ -69,6 +69,7 @@ import { podBackend } from "../../src/tools/pod.ts";
 import { type Fields, Report } from "./report.ts";
 import {
   type BilledSpan,
+  NoGpuClass,
   type ProbeAnswer,
   type ProbeOutcome,
   SALAD_NAME,
@@ -178,7 +179,7 @@ type PodCheck = "ollama" | "vllm" | "unfit" | "generate";
 
 /**
  * The Runpod GPU types `--gpu=<id>` may name: those of the lists, and the 96 GB ones. On Salad,
- * only `auto`.
+ * the check takes the classes of the same model (decision 30 of the plan for generators).
  */
 export const GPU_TYPES: readonly string[] = [
   ...new Set([...Object.values(CANDIDATES).flat(), ...Object.keys(EXPLICIT_GPU_MEMORY_GB)]),
@@ -199,8 +200,14 @@ const RUNPOD_API = "https://api.runpod.io/v2";
 export const MAX_RUN_USD = 2;
 /** The most `--max-usd` may ask, so that a slip of the keyboard cannot cost much. */
 export const MAX_RUN_USD_CEILING = 5;
-/** The run's time bound, in minutes: when reached, it stops and terminates its pods. */
+/**
+ * The run's time bound, in minutes: when reached, it stops and terminates its pods. The default is
+ * also the most a run may ask: 60 on Runpod, and 120 on Salad, whose nodes may download an image
+ * for 18 minutes each before Codeman moves the pod to another, which Salad does not bill (decision
+ * 30 of the plan for generators).
+ */
 export const DEFAULT_MINUTES = 60;
+export const SALAD_MINUTES = 120;
 const MIN_MINUTES = 15;
 
 /**
@@ -284,7 +291,7 @@ type Option = keyof typeof OPTIONS;
 
 export interface Inputs {
   provider: ProviderName;
-  /** `auto`, or one GPU type of `GPU_TYPES` on Runpod. */
+  /** `auto`, or one GPU type of `GPU_TYPES`: on Salad, the classes of its model. */
   gpu: string;
   /** Whether pods may run on community hosts too: Runpod's Community Cloud, or Salad's. */
   community: boolean;
@@ -352,9 +359,6 @@ export function parseInputs(
       problem: "The GPU type must be auto, or one of the Runpod IDs of GPU_TYPES in check.ts.",
     };
   }
-  if (provider === "salad" && gpu !== "auto") {
-    return { problem: "On Salad, the GPU type must be auto (decision 15)." };
-  }
   const community = value("community") ?? "true";
   if (community !== "true" && community !== "false") {
     return { problem: "Community must be true or false." };
@@ -409,11 +413,12 @@ export function parseInputs(
       problem: "The vLLM model must be a Hugging Face ID, such as Qwen/Qwen2.5-0.5B-Instruct.",
     };
   }
-  const minutes = value("max-minutes") ?? String(DEFAULT_MINUTES);
+  const most = provider === "salad" ? SALAD_MINUTES : DEFAULT_MINUTES;
+  const minutes = value("max-minutes") ?? String(most);
   const maxMinutes = Number(minutes);
-  if (!/^\d{1,3}$/.test(minutes) || maxMinutes < MIN_MINUTES || maxMinutes > DEFAULT_MINUTES) {
+  if (!/^\d{1,3}$/.test(minutes) || maxMinutes < MIN_MINUTES || maxMinutes > most) {
     return {
-      problem: `The max minutes must be a whole number from ${MIN_MINUTES} to ${DEFAULT_MINUTES}.`,
+      problem: `The max minutes must be a whole number from ${MIN_MINUTES} to ${most} on ${provider === "salad" ? "Salad" : "Runpod"}.`,
     };
   }
   const logsDir = value("logs-dir");
@@ -673,12 +678,14 @@ export async function podCheck(options: CheckOptions): Promise<number> {
       } catch (error) {
         results.push("fail");
         if (error instanceof Stopped) {
-          report.line(check, {
-            result: "stopped",
-            reason: deadline.signal.aborted
-              ? "The run reached its max minutes."
-              : "The run was interrupted.",
-          });
+          const reason = deadline.signal.aborted
+            ? "The run reached its max minutes."
+            : "The run was interrupted.";
+          // A start the stop cut short still gives its phases so far (decision 30 of the plan
+          // for generators).
+          const cut = context.starting;
+          if (cut) report.line(cut.event, { result: "stopped", reason, ...cut.fields() });
+          report.line(check, { result: "stopped", reason });
           break;
         }
         report.line(check, { result: "fail", ...failure(report, error) });
@@ -735,7 +742,12 @@ function checkProvider(
           "CODEMAN_SALAD_ORGANIZATION and CODEMAN_SALAD_PROJECT must hold Salad's names of an organization and a project.",
       };
     }
-    return saladProvider({ key, organization, project }, fetchFn, () => now().getTime());
+    return saladProvider(
+      { key, organization, project },
+      fetchFn,
+      () => now().getTime(),
+      inputs.gpu,
+    );
   }
   const key = env.CODEMAN_RUNPOD_API_KEY ?? "";
   if (!API_KEY.test(key)) {
@@ -791,6 +803,11 @@ interface Context {
   deadlineAt: number;
   runId: string;
   generatorPeaks: Readonly<Record<string, number>> | undefined;
+  /**
+   * The start an attempt is making now (`startPod`): its line's event, and its fields after its
+   * result, read when asked.
+   */
+  starting?: { event: string; fields: () => Fields } | undefined;
 }
 
 function runCheck(context: Context, check: CheckName): Promise<Outcome> {
@@ -878,12 +895,7 @@ async function serveCheck(context: Context, engine: "ollama" | "vllm"): Promise<
     const host = hostFault(context.report, started.error);
     say(`${engine}.start`, {
       ...(host ?? startFailure(context.report, started.error, candidate)),
-      engine,
-      model,
-      attempt,
-      ...candidateFields(candidate),
-      pods: context.pods.count,
-      ...context.pods.phaseFields(started.pod, true),
+      ...started.fields,
     });
     if (host) return "infrastructure";
     return interrupted(context, `${engine}.start`, context.pods.idsSince(before));
@@ -1209,13 +1221,7 @@ async function generateCheck(context: Context): Promise<Outcome> {
     const host = hostFault(context.report, started.error);
     say("generate.start", {
       ...(host ?? startFailure(context.report, started.error, candidate)),
-      engine,
-      model,
-      settings: inputs.generateSettings,
-      attempt,
-      ...candidateFields(candidate),
-      pods: context.pods.count,
-      ...context.pods.phaseFields(started.pod, true),
+      ...started.fields,
     });
     if (host) return "infrastructure";
     return interrupted(context, "generate.start", context.pods.idsSince(before));
@@ -1811,6 +1817,8 @@ type Started =
       attempt: number;
       /** The pod the attempt created, if any. */
       pod: string | undefined;
+      /** The start line's fields after its result (`attemptFields`), read when it failed. */
+      fields: Fields;
     }
   | { kind: "none" };
 
@@ -1818,6 +1826,8 @@ type Started =
  * Starts the check's pod on the cheapest GPU type and cloud with room within the run's cost cap,
  * and, with `--gpu=auto`, on the next ones when Runpod has no room after all, `MAX_ATTEMPTS` at
  * most. Prints the choice, and each attempt that found no room; the caller prints the last one.
+ * While an attempt runs, `Context.starting` gives its start line's fields, for the line the run's
+ * stop prints in its place (decision 30 of the plan for generators).
  */
 async function startPod(
   context: Context,
@@ -1846,9 +1856,19 @@ async function startPod(
     );
     const start = context.now().getTime();
     const before = context.pods.count;
+    const fields = () =>
+      attemptFields(
+        context,
+        check,
+        engine,
+        attempt,
+        candidate,
+        context.pods.idsSince(before).at(-1),
+      );
     context.pods.allowCreate = true;
     context.pods.pendingHourly = candidate.hourly;
     context.pods.pendingMaxDiskGb = candidate.maxDiskGb;
+    context.starting = { event: `${check}.start`, fields };
     try {
       const opened = await inference.open(runRequest(context), SILENT);
       return { kind: "opened", opened, inference, candidate, start, attempt };
@@ -1856,18 +1876,12 @@ async function startPod(
       const found = startFailure(context.report, error, candidate);
       const pod = context.pods.idsSince(before).at(-1);
       if (found.result !== "unavailable") {
-        return { kind: "failed", error, candidate, start, attempt, pod };
+        return { kind: "failed", error, candidate, start, attempt, pod, fields: fields() };
       }
-      say(`${check}.start`, {
-        ...found,
-        engine,
-        attempt,
-        ...candidateFields(candidate),
-        pods: context.pods.count,
-        ...context.pods.phaseFields(pod, true),
-      });
+      say(`${check}.start`, { ...found, ...fields() });
     } finally {
       context.pods.allowCreate = false;
+      context.starting = undefined;
     }
   }
   if (attempt === 0 && ranked.length > 0) {
@@ -1877,6 +1891,32 @@ async function startPod(
     });
   }
   return { kind: "none" };
+}
+
+/**
+ * The fields of a start line that did not serve, after its result: the engine, its model and, for
+ * `generate`, its settings; the attempt and its GPU type; the pods the run created; and the phases
+ * of the attempt's last pod so far, as for a start that ended in its last one. Failed, unavailable
+ * and stopped starts give the same.
+ */
+function attemptFields(
+  context: Context,
+  check: PodCheck,
+  engine: "ollama" | "vllm",
+  attempt: number,
+  candidate: Candidate,
+  pod: string | undefined,
+): Fields {
+  const { inputs } = context;
+  return {
+    engine,
+    model: engine === "ollama" ? inputs.ollamaModel : inputs.vllmModel,
+    settings: check === "generate" ? inputs.generateSettings : undefined,
+    attempt,
+    ...candidateFields(candidate),
+    pods: context.pods.count,
+    ...context.pods.phaseFields(pod, true),
+  };
 }
 
 /**
@@ -1896,7 +1936,13 @@ async function rankedCandidates(
   try {
     read = await context.provider.read(check, engine, hostMemoryGb);
   } catch (error) {
-    context.say(`${label}.gpu`, { ...failure(context.report, error), result: "fail" });
+    context.say(
+      `${label}.gpu`,
+      // The GPU type comes from `GPU_TYPES`: its sentence names nothing else.
+      error instanceof NoGpuClass
+        ? { result: "fail", reason: error.message }
+        : { ...failure(context.report, error), result: "fail" },
+    );
     return [];
   }
   let missing = 0;
@@ -1918,9 +1964,15 @@ async function rankedCandidates(
   // Stable: ties keep the list's order, Secure Cloud first.
   eligible.sort((a, b) => rank(a) - rank(b) || a.hourly - b.hourly);
   const [first] = eligible;
+  // On Salad, the classes an explicit GPU type took: those of its model.
+  const classes =
+    context.provider.name === "salad" && context.inputs.gpu !== "auto"
+      ? [...new Set(read.flatMap((candidate) => (candidate ? [candidate.gpu] : [])))].join(",")
+      : undefined;
   context.say(`${label}.gpu`, {
     result: first ? "pass" : overCap > 0 ? "fail" : "unavailable",
     ...(first ? candidateFields(first) : {}),
+    classes: classes || undefined,
     candidates: read.length,
     eligible: eligible.length,
     no_room: noRoom,
@@ -2180,6 +2232,14 @@ async function servedGateway(
 
 /** How long the check waits for a pod's log before it terminates the pod all the same. */
 const LOG_FETCH_MS = 20_000;
+/**
+ * How often, and for how long at most, the check asks again for a pod's log its gateway's address
+ * answered with `503`: Salad's Container Gateway does so while no ready instance takes the request
+ * (docs/web/salad/troubleshooting-salad-container-engine-workloads.md), as after the run's stop
+ * cut a start short (decision 30 of the plan for generators).
+ */
+const LOG_RETRY_MS = 10_000;
+const LOG_RETRIES = 6;
 /** How many of a Runpod pod's system log's last lines the check asks for. */
 const SYSTEM_LOG_LINES = 500;
 /** How long the check reads a Runpod pod's system log at most, and after its last line. */
@@ -2500,13 +2560,14 @@ class TrackedPods {
   }
 
   /**
-   * Fetches a pod's log from its gateway's `GET /admin/log`, once, and writes it as
-   * `<check>-<n>.log`, `n` the pod's rank in the run, with every value the report hides replaced
-   * again: the gateway replaced its own secrets, and the run's tokens, keys, pods' IDs, URLs and
-   * nonces are the check's. A log it cannot fetch writes why; a pod the reads never saw running,
-   * on a provider that says where its pods are (`PodPhases`), is not asked, and its file says so,
-   * with the phase it was last seen in, then each read that changed its phase or progress
-   * (`PodPhases.history`). On Runpod, the pod's system log follows, whether it ran or not
+   * Fetches a pod's log from its gateway's `GET /admin/log`, once, asked again for a minute at
+   * most while the answer is `503` (`LOG_RETRIES`), and writes it as `<check>-<n>.log`, `n` the
+   * pod's rank in the run, with every value the report hides replaced again: the gateway replaced
+   * its own secrets, and the run's tokens, keys, pods' IDs, URLs and nonces are the check's. A log
+   * it cannot fetch writes why; a pod the reads never saw running, on a provider that says where
+   * its pods are (`PodPhases`), is not asked, and its file says so, with the phase it was last
+   * seen in. Each file then lists each read that changed the pod's phase or progress
+   * (`PodPhases.history`), whether the pod ran or not, and, on Runpod, the pod's system log
    * (`#systemLogSection`). Only a line with the file's name and its counts of lines is printed:
    * the job's log never shows the pod's. Nothing without a logs directory, nor for a pod this run
    * did not create.
@@ -2521,17 +2582,19 @@ class TrackedPods {
     this.#logged.add(id);
     const [, { nonce, check }] = found;
     const file = `${check}-${rank + 1}.log`;
-    // A pod whose provider says it never ran, as one Salad gave no machine, has no gateway.
+    // Where the provider says where its pods are, the reads that changed its phase or progress.
     const phases = this.#phases.get(id);
+    const history =
+      phases?.phase === undefined
+        ? ""
+        : [
+            "\nEach read that changed its phase or progress, timed from its creation:\n",
+            ...phases.history().map((read) => `  ${read}\n`),
+          ].join("");
+    // A pod whose provider says it never ran, as one Salad gave no machine, has no gateway.
     if (phases?.phase !== undefined && !phases.ran) {
-      const reads = phases.history().map((read) => `  ${read}\n`);
       const system = await this.#systemLogSection(id);
-      const text = [
-        `This pod never ran${phases.neverRan()}.\n`,
-        "\nEach read that changed its phase or progress, timed from its creation:\n",
-        ...reads,
-        system.text,
-      ].join("");
+      const text = [`This pod never ran${phases.neverRan()}.\n`, history, system.text].join("");
       await this.#writeLog(check, file, this.#report.scrub(text), {
         result: "unavailable",
         file,
@@ -2549,10 +2612,25 @@ class TrackedPods {
         url = await this.#host.url(id, GATEWAY_PORT);
         this.#report.hide(url);
       }
-      const response = await fetchFn(`${url}/admin/log`, {
-        headers: { Authorization: `Bearer ${adminToken(this.#key, nonce)}` },
-        signal: AbortSignal.timeout(LOG_FETCH_MS),
-      });
+      const ask = () =>
+        fetchFn(`${url}/admin/log`, {
+          headers: { Authorization: `Bearer ${adminToken(this.#key, nonce)}` },
+          signal: AbortSignal.timeout(LOG_FETCH_MS),
+        });
+      const first = this.#now().getTime();
+      let response = await ask();
+      let tries = 1;
+      // Within a minute of the first answer, however long each one took.
+      while (
+        response.status === 503 &&
+        tries <= LOG_RETRIES &&
+        this.#now().getTime() - first < LOG_RETRIES * LOG_RETRY_MS
+      ) {
+        await response.body?.cancel().catch(() => undefined);
+        await this.#wait(LOG_RETRY_MS);
+        response = await ask();
+        tries++;
+      }
       status = response.status;
       if (response.ok) {
         text = await response.text();
@@ -2560,7 +2638,8 @@ class TrackedPods {
         fetched = true;
       } else {
         await response.body?.cancel().catch(() => undefined);
-        text = `The pod check could not fetch this pod's log: its gateway answered ${status}.\n`;
+        const asked = tries > 1 ? `, asked ${tries} times ${LOG_RETRY_MS / 1000} s apart` : "";
+        text = `The pod check could not fetch this pod's log: its gateway answered ${status}${asked}.\n`;
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -2570,8 +2649,9 @@ class TrackedPods {
       .scrub(text)
       .split("\n")
       .filter((line) => line !== "").length;
+    if (history !== "" && !text.endsWith("\n")) text += "\n";
     const system = await this.#systemLogSection(id);
-    await this.#writeLog(check, file, this.#report.scrub(text + system.text), {
+    await this.#writeLog(check, file, this.#report.scrub(text + history + system.text), {
       result: fetched ? "pass" : "unavailable",
       file,
       lines: fetched ? lines : undefined,

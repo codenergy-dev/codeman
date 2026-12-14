@@ -30,7 +30,7 @@ on:
         type: string
         required: false
       gpu:
-        description: The pod check's GPU type on Runpod; auto takes the cheapest with room for each check, under its cost cap. On Salad, always auto. The 32 and 96 GB ones are for the generate check only; auto never takes a 96 GB one.
+        description: The pod check's GPU type; auto takes the cheapest with room for each check, under its cost cap. On Salad, an ID takes Salad's classes of that GPU's model, such as RTX 5090 (32 GB). The 32 and 96 GB ones are for the generate check only; auto never takes a 96 GB one.
         type: choice
         options:
           - auto
@@ -71,7 +71,7 @@ on:
         options: [sleep, restart]
         default: sleep
       max-usd:
-        description: The pod check's cost cap for this run, in USD, at most 5; a GPU whose price over the run's 60 minutes would pass it is skipped.
+        description: The pod check's cost cap for this run, in USD, at most 5; a GPU whose price over the run's max minutes (60, or 120 on Salad) would pass it is skipped.
         type: string
         default: '2'
       openrouter-kinds:
@@ -180,8 +180,8 @@ jobs:
     concurrency:
       group: pod-check
       cancel-in-progress: false
-    # Above the script's own limit of 60 minutes, so its cleanup still runs.
-    timeout-minutes: 75
+    # Above the run's step and the cleanup's, so that the cleanup still runs.
+    timeout-minutes: 145
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -195,8 +195,10 @@ jobs:
       # The script checks each input against a pattern, never repeats one, and prints only an
       # allowlist of values; it masks the key and every token it makes before using them. Each
       # provider's key, and Salad's organization and project, reach it only for that provider.
+      # Its timeout is above the script's own limit, 60 minutes on Runpod and 120 on Salad, with
+      # time for the pods' end and logs after it.
       - name: Run the pod check
-        timeout-minutes: 65
+        timeout-minutes: 130
         env:
           CODEMAN_RUNPOD_API_KEY: ${{ inputs.provider == 'runpod' && secrets.CODEMAN_RUNPOD_API_KEY || '' }}
           CODEMAN_SALAD_API_KEY: ${{ inputs.provider == 'salad' && secrets.CODEMAN_SALAD_API_KEY || '' }}

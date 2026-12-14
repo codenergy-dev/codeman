@@ -39,6 +39,8 @@ const TEXT_FIELDS: Readonly<Record<string, RegExp>> = {
   engine: /^(ollama|vllm)$/,
   /** A Runpod GPU ID, or a Salad GPU class's name, such as `RTX 3090 (24 GB)`. */
   gpu: /^[A-Za-z0-9][A-Za-z0-9 .()-]{0,63}$/,
+  /** The Salad GPU classes of an explicit GPU type's model, separated by commas. */
+  classes: /^[A-Za-z0-9][A-Za-z0-9 .()-]{0,63}(,[A-Za-z0-9][A-Za-z0-9 .()-]{0,63}){0,9}$/,
   model: /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/,
   commit: /^[0-9a-f]{40}$/,
   /** A Node.js version, as `process.version` gives it. */
