@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-15T14:06:05-03:00
+updated_at: 2026-12-15T18:01:55-03:00
 commit: ef8a9e6
 ---
 
@@ -326,6 +326,19 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (c) **Leave Runpod's rule as it is,** knowing that it never acts.
    - **Recommendation:** (a): one rule for any provider, on what the gateway itself tells.
    - **Answer (2026-12-14):** (a) (step 42).
+33. **A Runpod host whose image never starts downloading,** found by the Ollama `generate` dispatch on Secure Cloud RTX 5090s of 2026-12-15 at `c862b83`: three pods in turn were replaced at the budget, 6 min 48 s to 6 min 55 s each, 0.482 of the run's 0.695 USD. Their system logs show every layer `Waiting` and none `Downloading`, from the first second to the last; the fourth pod's layers were downloading within 2 s, and its pull took 37.5 s. `Waiting` most likely means that the host's Docker had other pulls ahead. Runpod's API names no host, so whether the three pods shared one is unknown.
+   - **Options:**
+     - (a) **Replace such a pod after 2 minutes:** `open-key` reads the pod's system log once ([stream pod logs](../web/runpod/stream-pod-logs.md)), 2 minutes after its creation, when its gateway has not answered. A pod with layers `Waiting`, and no line of a layer `Downloading`, `Extracting` or complete, is replaced at once; a log that cannot be read, or says anything else, leaves the budget to judge. The check reads this log already; Codeman itself would for the first time. The three pods would have cost about a third as much.
+     - (b) **The budget alone,** as now: simpler, and about 0.16 USD a stuck pod at this price.
+     - (c) **A shorter budget for every pod:** it would also replace hosts that download slowly but would finish.
+   - **Recommendation:** (a), still within the 3 replacements of a start.
+   - **Answer:** open.
+34. **A GPU that fails during a job,** found by the video's dispatch of the same day on a Community Cloud RTX 5090: 129 s into the job, Wan2.2's transformer failed with `CUDA error: unspecified launch failure`; vLLM, asleep in another process, then failed to wake up with `invalid device ordinal`, and to shut down with the same launch failure. Two processes losing the GPU at once points to the host's GPU or driver, not to the generator or its memory, whose lack has an error of its own. It is one case, and nothing asked the GPU afterwards. The check said `fail`, and the tool's answer did not name the host.
+   - **Options:**
+     - (a) **Ask the GPU after such a failure:** when a job fails with a CUDA error other than out of memory, the supervisor runs the family's [GPU check](../inference/pods.md#the-generators-gpu-check) again, in a new process. If it fails too, the job fails as the host's fault, `host-gpu` (decision 24), and the check ends as `infrastructure`; if it passes, the job's own error stands. The log gets what `nvidia-smi` says either way, and the check's line gives a failed job's measures, its GPU peak among them.
+     - (b) **Leave it:** the error is shown as it is.
+   - **Recommendation:** (a): the next such failure then tells the host's fault from Codeman's.
+   - **Answer:** open.
 
 ### Changes that need approval
 
@@ -360,6 +373,8 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | A GPU chosen for the pod check on Salad, and a Salad dispatch of up to 120 minutes, with the job's timeout to match | CI; runner minutes | 30 | Approved 2026-12-14 |
 | The generators' torch 2.14.1, `+cu130` and `+cpu`, instead of 2.15.0 `+cu132` and `+cpu`, with the families' trees resolved and audited again | Dependencies, on pods | 31 | Approved 2026-12-14 |
 | A Runpod pod replaced when its gateway has not answered past its image's budget, and Ollama's first prompt sent in its start, billed as the start | Pods' behavior; money | 32, 25 | Approved 2026-12-14 |
+| A Runpod pod's system log read once by `open-key`, and a pod whose image never starts downloading replaced after 2 minutes | Pods' behavior; external service already in use, new API | 33 | Open |
+| A failed job blamed on the host when its GPU no longer answers | Pods' behavior | 34 | Open |
 
 ## Steps
 
@@ -623,7 +638,7 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The prompt** asks 2 tokens instead of 1 (`num_predict: 2`), so the start also pays for the pass that gives every token after the first (decision 25).
     - **The misses:** the `generate` check ended a Salad run after 46.8 minutes of the third stage with "The gateway did not answer its status 5 times in a row", but its counter never went back to 0: 5 misses anywhere in the wait, about 94 reads, ended it. It now counts those in a row, and its line gives the last HTTP status and what the provider says of the pod (`http_status`, `pod_status`), so that a pod that stopped, as when the credits run out, shows.
     - Done when unit tests cover both and the docs say so.
-    - **Done** (this commit): [the first prompt](../settings/ollama.md#the-first-prompt) and [the generate check](../development/e2e/suite.md#the-generate-check). Unconfirmed on a pod: the chat before any job then taking about a second.
+    - **Done** (this commit): [the first prompt](../settings/ollama.md#the-first-prompt) and [the generate check](../development/e2e/suite.md#the-generate-check). Confirmed on 2026-12-15, on a Runpod RTX 5090 at `c862b83`: the start's prompt took 44.9 s, and the check's chat before any job 0.9 s.
 
 ### The E2E workflow's parameters
 
@@ -817,6 +832,19 @@ The Secure Cloud dispatch, the first video on an Ollama pod and with the host's 
 - **The third stage** took 4.1 minutes more on Runpod and 16.9 on Salad, whose node took 19 minutes to download the generators' 182 files, about 68 GB of models in them. No download broke off on either, so step 40's resume is still unseen on a pod.
 
 **A Salad dispatch that failed the same day,** the first attempt, on another RTX 5090 at `f7106f2`: `result=fail`, 3,651 s, 0.508 USD. Its node came after one reallocation and downloaded the image in 437 s; the third stage had not ended after 46.8 minutes when the check gave up on the gateway's status, and the pod's log got `403`. The maintainer found the account out of credits, at which Salad stops every group ([troubleshooting](../web/salad/troubleshooting-salad-container-engine-workloads.md#my-container-group-stopped-on-its-own)). The check's counter was wrong too (step 44), and no log remains, so why the stage took so long is unknown.
+
+**The video at the server's defaults on a Runpod RTX 5090, 2026-12-15** (step 24), at `c862b83`, Community Cloud at 0.69 USD an hour, with vLLM: `result=fail`, 831 s, 0.158 USD. The GPU failed 129 s into the job (decision 34), so there is no peak yet. The image was on the host already: the gateway answered 23.6 s after the pod's creation.
+
+**The other kinds at the server's defaults on a Runpod RTX 5090, 2026-12-15** (step 24), at `c862b83`, Secure Cloud at 1.39 USD an hour, with Ollama: `result=pass`, 1,797 s, 0.695 USD, of which 0.482 for three pods replaced (decision 33).
+
+| Kind | Peak over the GPU's memory before the job | At the cheap settings, on an A5000 | Load | Run |
+| --- | --- | --- | --- | --- |
+| `image` | 9,299 MiB | 8,286 MiB | 7.8 s | 27.6 s |
+| `speech` | 6,083 MiB | 5,688 MiB | 69.6 s | 73.1 s |
+| `music` | 8,743 MiB | 8,316 MiB | 7.3 s | 23.1 s |
+| `3d` | 5,255 MiB | 4,522 MiB | 29.1 s | 56.1 s |
+
+- **Step 42's rule acted for the first time on Runpod,** three times in one start, and the fourth pod served 1,375 s after the first one's creation. Runpod's proxy answers `404` for a container that does not listen yet.
 
 ## Out of scope
 
