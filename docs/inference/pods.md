@@ -468,7 +468,7 @@ After the bootstrap's two stages, the gateway prepares the generators ([`generat
 2. **The manifest**, from `CODEMAN_GENERATORS`, checked by its SHA-256; then each family's lock for the variant, beside it at the same commit, checked by the manifest's SHA-256.
 3. **The disk:** the models' files and 2 GB must fit in what is free. Each download checks its own size too.
 4. **Python**, downloaded alone, checked by its SHA-256, and unpacked. Without the image's `python3`, it reads [what libcuda says](#what-libcuda-says) then.
-5. **The downloads:** the wheels, the models' files and the families' code, 4 at once. Each is hashed as it is written, and kept only when its SHA-256 matches. A download that fails on the way is tried 3 times.
+5. **The downloads:** the wheels, the models' files and the families' code, 4 at once. Each is hashed as it is written, and kept only when its SHA-256 matches. A download that breaks on the way resumes: see [a download that breaks](#a-download-that-breaks).
 6. **The installs:** each family gets its virtual environment, and pip installs its wheels offline, with `--no-index --no-deps --require-hashes --only-binary=:all:`. The wheels are deleted after.
 7. **The server's code**, from the gateway's own bundle, which the bootstrap checked.
 8. **The GPU check**, on a `cu130` pod only: see [the generators' GPU check](#the-generators-gpu-check).
@@ -477,12 +477,39 @@ After the bootstrap's two stages, the gateway prepares the generators ([`generat
 | --- | --- |
 | Done | The [supervisor](#the-supervisor) serves jobs |
 | A file whose SHA-256 differs | Refused at once and deleted, before anything downloaded runs; the generators fail |
-| A disk too small, a download that fails 3 times, or an install that fails | The generators fail |
+| A disk too small, a download that adds no byte in 3 tries in a row or that reaches 20 tries, or an install that fails | The generators fail |
 
 > [!IMPORTANT]
 > A failure fails the generators alone. The gateway goes on serving the primary, reports the reason in `/admin/status` (`generators.failure`), and answers new jobs with `503` `generators_failed`. For a host's driver older than CUDA 13.0, the status adds `generators.failureCode: host-cuda`, and jobs get `503` `host_cuda`: the tool tells the agent that the pod's host cannot run them, and to go on without it.
 
 Python, pip and the generator servers run in a bare environment: `PATH`, `HOME`, the libraries' path and NVIDIA's variables. They never get the pod's own variables, such as Runpod's key.
+
+##### A download that breaks
+
+Home connections, as Salad's hosts have, break off multi-GB downloads from Hugging Face ([step 40 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#steps)). So a try that breaks keeps what it wrote (`download` in [`generators.ts`](../../src/gateway/generators.ts)):
+
+1. **What is kept:** the partial file, and the SHA-256 of exactly its bytes. A chunk is counted and hashed only once written whole; a partial file whose size on disk differs from the count starts again.
+2. **The next try** asks the rest with `Range: bytes=<n>-`. Node.js's `fetch` keeps the header across a redirect to another origin, as Hugging Face's `resolve` URLs make to its CDN.
+3. **The answer:**
+
+   | Answer | Then |
+   | --- | --- |
+   | `206` with a `Content-Range` that starts at `n` | The bytes are added to the partial file |
+   | `200`, the whole file | The file starts again with it |
+   | `206` with another or a malformed `Content-Range`, or `416` | The file starts again at the next try |
+
+4. **The disk** must hold what is left, by the answer's `Content-Length`, and 2 GB.
+5. **The end:** the SHA-256 is checked over the whole file, as for a download in one go.
+
+- **Tries:** a download fails after 3 tries in a row that add no byte, or after 20 tries in all.
+- **The wait** between tries is 5 seconds, times the tries in a row that added no byte when there are several, and at most 60 seconds.
+- **The partial file** is deleted when the download fails, and at once on a refused file or a full disk.
+- **The log** gives each failed try, with how far it got:
+
+```text
+Generators: downloading https://huggingface.co/…/diffusion_pytorch_model-00001-of-00005.safetensors failed at 1.2 of 2.3 GB (terminated); trying again from there.
+Generators: downloading https://huggingface.co/…/model_index.json failed (fetch failed); trying again.
+```
 
 ##### What libcuda says
 

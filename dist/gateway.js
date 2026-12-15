@@ -1644,7 +1644,7 @@ function podSplit(runs, kept, now, pricePerSecond) {
     changes.push({ at: from, apply: enter }, { at: end, apply: leave });
   };
   const waiting = /* @__PURE__ */ new Set();
-  const open = /* @__PURE__ */ new Set();
+  const open2 = /* @__PURE__ */ new Set();
   const openByTask = /* @__PURE__ */ new Map();
   const processing = /* @__PURE__ */ new Map();
   let inProcess = 0;
@@ -1667,11 +1667,11 @@ function podSplit(runs, kept, now, pricePerSecond) {
       opened,
       end,
       () => {
-        open.add(run);
+        open2.add(run);
         count2(openByTask, run.task, 1);
       },
       () => {
-        open.delete(run);
+        open2.delete(run);
         count2(openByTask, run.task, -1);
       }
     );
@@ -1719,8 +1719,8 @@ function podSplit(runs, kept, now, pricePerSecond) {
       for (const [run, requests3] of processing) {
         add(run, "processing", seconds2 * run.pricePerSecond * requests3 / inProcess);
       }
-    } else if (open.size > 0) {
-      for (const run of open) {
+    } else if (open2.size > 0) {
+      for (const run of open2) {
         const runsOfTask = openByTask.get(run.task) ?? 1;
         add(run, "idle", seconds2 * run.pricePerSecond / (openByTask.size * runsOfTask));
       }
@@ -2557,8 +2557,7 @@ function runSettings(body) {
 // src/gateway/generators.ts
 import { execFile, spawn as spawn2 } from "node:child_process";
 import { createHash as createHash2, randomBytes } from "node:crypto";
-import { createWriteStream } from "node:fs";
-import { mkdir, readFile as readFile2, rename, rm as rm2, statfs, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile as readFile2, rename, rm as rm2, stat, statfs, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join as join3, normalize, sep } from "node:path";
 
 // src/gateway/host.ts
@@ -3134,8 +3133,8 @@ async function mappedLibcuda(root, proc = PROC) {
   const children = /* @__PURE__ */ new Map();
   const entries = await proc.entries().catch(() => []);
   for (const name of entries.filter((entry) => /^\d+$/.test(entry)).slice(0, PROC_ENTRIES)) {
-    const stat2 = await proc.read(`/proc/${name}/stat`).catch(() => "");
-    const parent = Number(stat2.slice(stat2.lastIndexOf(")") + 2).split(" ")[1]);
+    const stat3 = await proc.read(`/proc/${name}/stat`).catch(() => "");
+    const parent = Number(stat3.slice(stat3.lastIndexOf(")") + 2).split(" ")[1]);
     if (!Number.isSafeInteger(parent)) continue;
     children.set(parent, [...children.get(parent) ?? [], Number(name)]);
   }
@@ -3237,7 +3236,7 @@ async function memoryRoom(read = (path) => readFile(path, "utf8")) {
   const meminfo = await text("/proc/meminfo");
   const kib = meminfo && /^MemAvailable:\s+(\d+)\s*kB/m.exec(meminfo)?.[1];
   const available = kib ? Number(kib) * 1024 : void 0;
-  const inactive = (stat2, key) => Number(new RegExp(`^${key} (\\d+)$`, "m").exec(stat2 ?? "")?.[1] ?? 0);
+  const inactive = (stat3, key) => Number(new RegExp(`^${key} (\\d+)$`, "m").exec(stat3 ?? "")?.[1] ?? 0);
   let cgroup;
   const max = (await text("/sys/fs/cgroup/memory.max"))?.trim();
   if (max !== void 0) {
@@ -3250,8 +3249,8 @@ async function memoryRoom(read = (path) => readFile(path, "utf8")) {
     const limit = Number((await text("/sys/fs/cgroup/memory/memory.limit_in_bytes"))?.trim());
     const usage = Number((await text("/sys/fs/cgroup/memory/memory.usage_in_bytes"))?.trim());
     if (Number.isFinite(limit) && limit < CGROUP_V1_UNLIMITED && Number.isFinite(usage)) {
-      const stat2 = await text("/sys/fs/cgroup/memory/memory.stat");
-      cgroup = Math.max(0, limit - (usage - inactive(stat2, "total_inactive_file")));
+      const stat3 = await text("/sys/fs/cgroup/memory/memory.stat");
+      cgroup = Math.max(0, limit - (usage - inactive(stat3, "total_inactive_file")));
     }
   }
   const bounds = [available, cgroup].filter((one) => one !== void 0);
@@ -3393,7 +3392,9 @@ var TamperedFile = class extends Error {
 var DiskFull = class extends Error {
 };
 var RESERVE_BYTES = 2 * 2 ** 30;
-var TRIES = 3;
+var MAX_TRIES = 20;
+var IDLE_TRIES = 3;
+var MAX_RETRY_WAIT_MS = 6e4;
 var STALL_MS = 12e4;
 async function prepareGenerators(options) {
   const { variable, home, variant, log } = options;
@@ -3553,15 +3554,42 @@ async function download(fetchFn, url, sha2562, file, options) {
   const free = options.free ?? freeBytes;
   await mkdir(dirname(file), { recursive: true, mode: 448 });
   const partial = `${file}.${randomBytes(4).toString("hex")}.part`;
+  let kept = 0;
+  let hash = createHash2("sha256");
+  let total;
+  const restart = async () => {
+    kept = 0;
+    hash = createHash2("sha256");
+    await rm2(partial, { force: true });
+  };
   let lastError;
-  for (let attempt = 1; attempt <= TRIES; attempt++) {
+  let idle = 0;
+  for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
+    let added = 0;
     const stall = new AbortController();
     let timer = setTimeout(() => stall.abort(), STALL_MS);
     try {
-      const response = await fetchFn(url, { redirect: "follow", signal: stall.signal });
+      const asked = kept;
+      const response = await fetchFn(url, {
+        redirect: "follow",
+        signal: stall.signal,
+        ...asked > 0 ? { headers: { Range: `bytes=${asked}-` } } : {}
+      });
+      const contentRange = response.headers.get("content-range");
+      if (response.status === 416 || response.status === 206 && contentRangeStart(contentRange) !== asked) {
+        await response.body?.cancel().catch(() => {
+        });
+        await restart();
+        throw new Error(
+          `it answered ${response.status} ${contentRange ?? "without Content-Range"} to bytes=${asked}-`
+        );
+      }
       if (!response.ok || !response.body) throw new Error(`it answered ${response.status}`);
+      if (response.status !== 206 && kept > 0) await restart();
       const length = Number(response.headers.get("content-length") ?? "");
-      if (Number.isFinite(length) && length > 0) {
+      const known = Number.isFinite(length) && length > 0;
+      total = response.status === 206 ? contentRangeTotal(contentRange) ?? total : known ? length : void 0;
+      if (known) {
         const available = await free(dirname(file));
         if (length + RESERVE_BYTES > available) {
           await response.body.cancel().catch(() => {
@@ -3571,44 +3599,74 @@ async function download(fetchFn, url, sha2562, file, options) {
           );
         }
       }
-      const hash = createHash2("sha256");
-      const out = createWriteStream(partial, { mode: 384 });
-      const closed = new Promise((resolve, reject) => {
-        out.once("close", resolve);
-        out.once("error", reject);
-      });
+      const out = await open(partial, kept > 0 ? "r+" : "w", 384);
       try {
         for await (const chunk of response.body) {
           clearTimeout(timer);
           timer = setTimeout(() => stall.abort(), STALL_MS);
+          for (let offset = 0; offset < chunk.length; ) {
+            const { bytesWritten } = await out.write(
+              chunk,
+              offset,
+              chunk.length - offset,
+              kept + offset
+            );
+            offset += bytesWritten;
+          }
           hash.update(chunk);
-          if (!out.write(chunk))
-            await new Promise((resolve) => out.once("drain", () => resolve()));
+          kept += chunk.length;
+          added += chunk.length;
         }
       } finally {
-        out.end();
-        await closed;
+        await out.close();
       }
       const actual = hash.digest("hex");
       if (actual !== sha2562) {
-        await rm2(partial, { force: true });
         throw new TamperedFile(`Refused ${url}: its SHA-256 is ${actual}, not ${sha2562}.`);
       }
       await rename(partial, file);
       return;
     } catch (error3) {
-      await rm2(partial, { force: true });
-      if (error3 instanceof TamperedFile || error3 instanceof DiskFull) throw error3;
-      lastError = stall.signal.aborted ? new Error("it stalled") : error3;
-      if (attempt < TRIES) {
-        options.log(`Generators: downloading ${url} failed (${message(lastError)}); trying again.`);
-        await new Promise((resolve) => setTimeout(resolve, (options.retryMs ?? 5e3) * attempt));
+      if (error3 instanceof TamperedFile || error3 instanceof DiskFull) {
+        await rm2(partial, { force: true });
+        throw error3;
       }
+      lastError = stall.signal.aborted ? new Error("it stalled") : error3;
+      if (kept > 0 && await fileSize(partial) !== kept) await restart();
+      idle = added > 0 ? 0 : idle + 1;
+      if (idle >= IDLE_TRIES || attempt === MAX_TRIES) break;
+      options.log(
+        kept > 0 ? `Generators: downloading ${url} failed at ${progress(kept, total)} (${message(lastError)}); trying again from there.` : `Generators: downloading ${url} failed (${message(lastError)}); trying again.`
+      );
+      const wait = (options.retryMs ?? 5e3) * Math.max(1, idle);
+      await new Promise((resolve) => setTimeout(resolve, Math.min(wait, MAX_RETRY_WAIT_MS)));
     } finally {
       clearTimeout(timer);
     }
   }
+  await rm2(partial, { force: true });
   throw new Error(`Could not download ${url}: ${message(lastError)}.`);
+}
+function contentRangeStart(header2) {
+  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(header2?.trim() ?? "");
+  if (!match || Number(match[2]) < Number(match[1])) return void 0;
+  return Number(match[1]);
+}
+function contentRangeTotal(header2) {
+  const match = /\/(\d+)$/.exec(header2?.trim() ?? "");
+  return match ? Number(match[1]) : void 0;
+}
+async function fileSize(file) {
+  try {
+    return (await stat(file)).size;
+  } catch {
+    return -1;
+  }
+}
+function progress(done, total) {
+  const unit = (total ?? done) < 1e9 ? { name: "MB", size: 1e6 } : { name: "GB", size: 1e9 };
+  const amount2 = (bytes) => (bytes / unit.size).toFixed(1);
+  return total ? `${amount2(done)} of ${amount2(total)} ${unit.name}` : `${amount2(done)} ${unit.name}`;
 }
 async function inParallel(items, parallel, task) {
   let next = 0;
@@ -4417,8 +4475,8 @@ function replacedRoots(base, roots) {
 
 // src/gateway/supervisor.ts
 import { createHash as createHash3, randomBytes as randomBytes2 } from "node:crypto";
-import { createReadStream, createWriteStream as createWriteStream2 } from "node:fs";
-import { mkdir as mkdir3, rm as rm4, stat } from "node:fs/promises";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdir as mkdir3, rm as rm4, stat as stat2 } from "node:fs/promises";
 import { join as join5 } from "node:path";
 var TASKS = {
   image: "image",
@@ -4724,7 +4782,7 @@ var Supervisor = class {
     if (job.state !== "succeeded" || !job.file) {
       return send2(response, 409, error2(`The job is ${job.state}.`));
     }
-    const size = (await stat(job.file)).size;
+    const size = (await stat2(job.file)).size;
     response.writeHead(200, {
       "Content-Type": String(job.output?.media_type ?? "application/octet-stream"),
       "Content-Length": String(size),
@@ -5115,7 +5173,7 @@ var Supervisor = class {
     const file = join5(this.#options.outputs, job.id);
     const hash = createHash3("sha256");
     let size = 0;
-    const out = createWriteStream2(file, { mode: 384 });
+    const out = createWriteStream(file, { mode: 384 });
     const closed = new Promise((resolve, reject) => {
       out.once("close", resolve);
       out.once("error", reject);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,7 @@ import {
   type CheckRun,
   checkGeneratorsGpu,
   DiskFull,
+  download,
   familyCommand,
   GPU_CHECK_CODE,
   generatorsCudaRefusal,
@@ -282,6 +283,204 @@ test("a disk without room for the models fails before any download", async () =>
     (error: unknown) => error instanceof DiskFull && /give the pod more disk/.test(error.message),
   );
   assert.ok(!served.requests.includes("/python.tar.gz"));
+});
+
+/**
+ * A file server that `answer` decides for each request, by its number from 1 and its `Range`,
+ * behind a redirect from another origin, as Hugging Face's `resolve` URLs redirect to its CDN.
+ */
+async function rangeServer(
+  answer: (index: number, start: number, response: ServerResponse) => void,
+): Promise<{ url: string; ranges: (string | undefined)[] }> {
+  const ranges: (string | undefined)[] = [];
+  const files = createServer((request, response) => {
+    ranges.push(request.headers.range);
+    const start = Number(/^bytes=(\d+)-$/.exec(request.headers.range ?? "")?.[1] ?? 0);
+    answer(ranges.length, start, response);
+  });
+  await new Promise<void>((resolve) => files.listen(0, "127.0.0.1", resolve));
+  const port = (files.address() as AddressInfo).port;
+  const redirect = createServer((request, response) => {
+    response.writeHead(302, { Location: `http://localhost:${port}${request.url}` });
+    response.end();
+  });
+  await new Promise<void>((resolve) => redirect.listen(0, "127.0.0.1", resolve));
+  servers.push(files, redirect);
+  return { url: `http://127.0.0.1:${(redirect.address() as AddressInfo).port}/file`, ranges };
+}
+
+/**
+ * Sends `body` from `start`: a `206` with its `Content-Range` when `start` is past 0, unless
+ * `whole`. With `cut`, the connection breaks after that many bytes.
+ */
+function send(
+  response: ServerResponse,
+  body: Buffer,
+  options: { start?: number; whole?: boolean; contentRange?: string; cut?: number } = {},
+): void {
+  const start = options.whole ? 0 : (options.start ?? 0);
+  const rest = body.subarray(start);
+  const headers: Record<string, string | number> = { "Content-Length": rest.length };
+  if (start > 0 || options.contentRange) {
+    headers["Content-Range"] =
+      options.contentRange ?? `bytes ${start}-${body.length - 1}/${body.length}`;
+  }
+  response.writeHead(headers["Content-Range"] ? 206 : 200, headers);
+  if (options.cut === undefined) return void response.end(rest);
+  response.write(rest.subarray(0, options.cut), () =>
+    setTimeout(() => response.socket?.destroy(), 30),
+  );
+}
+
+/** `size` bytes that differ from one place to the next. */
+const bytes = (size: number) => Buffer.from(Array.from({ length: size }, (_, i) => (i * 7) % 251));
+
+/** Downloads `url` into a new directory; returns the file, the directory's files and the log. */
+async function downloaded(url: string, sha256: string, free = FREE) {
+  const directory = mkdtempSync(join(tmpdir(), "codeman-download-"));
+  const file = join(directory, "model.safetensors");
+  const log: string[] = [];
+  const result = await download(fetch, url, sha256, file, {
+    free,
+    retryMs: 1,
+    log: (line) => log.push(line),
+  }).then(
+    () => undefined,
+    (error: unknown) => error,
+  );
+  return {
+    error: result,
+    content: existsSync(file) ? readFileSync(file) : undefined,
+    files: readdirSync(directory),
+    log,
+  };
+}
+
+test("a download that breaks goes on from its last byte, through the redirect", async () => {
+  const body = bytes(3_000_000);
+  const server = await rangeServer((index, start, response) =>
+    send(response, body, { start, ...(index === 1 ? { cut: 1_200_000 } : {}) }),
+  );
+  const result = await downloaded(server.url, sha(body));
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.content, body);
+  assert.deepEqual(result.files, ["model.safetensors"]);
+  // Range survived the redirect to the other origin.
+  assert.deepEqual(server.ranges, [undefined, "bytes=1200000-"]);
+  assert.deepEqual(result.log, [
+    `Generators: downloading ${server.url} failed at 1.2 of 3.0 MB (terminated); trying again from there.`,
+  ]);
+});
+
+test("a server that ignores Range sends the whole file again, and it is kept", async () => {
+  const body = bytes(100_000);
+  const server = await rangeServer((index, start, response) =>
+    send(response, body, index === 1 ? { cut: 40_000 } : { start, whole: true }),
+  );
+  const result = await downloaded(server.url, sha(body));
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.content, body);
+  assert.deepEqual(server.ranges, [undefined, "bytes=40000-"]);
+});
+
+test("another range, a malformed one or a 416 starts the file again", async () => {
+  const body = bytes(100_000);
+  for (const second of [
+    { contentRange: "bytes 0-99999/100000" },
+    { contentRange: "bytes 39000-99999/100000" },
+    { contentRange: "bytes 40000-99999" },
+    { contentRange: "items 40000-99999/100000" },
+    { status: 416 },
+  ]) {
+    const server = await rangeServer((index, start, response) => {
+      if (index === 1) return send(response, body, { cut: 40_000 });
+      if (index === 2 && second.status) {
+        response.writeHead(second.status, { "Content-Range": `bytes */${body.length}` });
+        return void response.end();
+      }
+      if (index === 2) return send(response, body, { start: 0, contentRange: second.contentRange });
+      send(response, body, { start });
+    });
+    const result = await downloaded(server.url, sha(body));
+    assert.equal(result.error, undefined, JSON.stringify(second));
+    assert.deepEqual(result.content, body, JSON.stringify(second));
+    assert.deepEqual(result.files, ["model.safetensors"], JSON.stringify(second));
+    // The third try asks the whole file.
+    assert.deepEqual(server.ranges, [undefined, "bytes=40000-", undefined], JSON.stringify(second));
+    assert.match(
+      result.log[1] ?? "",
+      /failed \(it answered (206|416) .* to bytes=40000-\); trying again\.$/,
+    );
+  }
+});
+
+test("a download fails after 3 tries in a row that add no byte, and keeps nothing", async () => {
+  const body = bytes(100_000);
+  const server = await rangeServer((index, _, response) => {
+    if (index === 1) return send(response, body, { cut: 40_000 });
+    response.writeHead(503);
+    response.end();
+  });
+  const result = await downloaded(server.url, sha(body));
+  assert.equal(
+    (result.error as Error).message,
+    `Could not download ${server.url}: it answered 503.`,
+  );
+  assert.deepEqual(server.ranges, [undefined, "bytes=40000-", "bytes=40000-", "bytes=40000-"]);
+  assert.deepEqual(result.files, []);
+});
+
+test("a download that adds bytes on each try goes on past 3 tries", async () => {
+  const body = bytes(100_000);
+  const server = await rangeServer((index, start, response) =>
+    send(response, body, { start, ...(index < 10 ? { cut: 10_000 } : {}) }),
+  );
+  const result = await downloaded(server.url, sha(body));
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.content, body);
+  assert.equal(server.ranges.length, 10);
+  assert.equal(server.ranges.at(-1), "bytes=90000-");
+});
+
+test("a download stops at 20 tries, however far each goes", async () => {
+  const body = bytes(100_000);
+  const server = await rangeServer((_, start, response) =>
+    send(response, body, { start, cut: 1_000 }),
+  );
+  const result = await downloaded(server.url, sha(body));
+  assert.equal((result.error as Error).message, `Could not download ${server.url}: terminated.`);
+  assert.equal(server.ranges.length, 20);
+  assert.equal(result.log.length, 19);
+  assert.deepEqual(result.files, []);
+});
+
+test("a resumed file whose SHA-256 differs is refused, and never kept", async () => {
+  const body = bytes(100_000);
+  const other = Buffer.from(body).fill(0, 60_000);
+  const server = await rangeServer((index, start, response) =>
+    send(response, index === 1 ? body : other, { start, ...(index === 1 ? { cut: 40_000 } : {}) }),
+  );
+  const result = await downloaded(server.url, sha(body));
+  assert.ok(result.error instanceof TamperedFile);
+  assert.equal(server.ranges.length, 2);
+  assert.deepEqual(result.files, []);
+});
+
+test("the disk must hold what is left of a resumed download, and 2 GB", async () => {
+  const body = bytes(100_000);
+  const server = await rangeServer((index, start, response) =>
+    send(response, body, { start, ...(index === 1 ? { cut: 40_000 } : {}) }),
+  );
+  // Room for the 60,000 bytes left, not for the whole file.
+  let asked = 0;
+  const free = async () => (++asked === 1 ? 100e9 : 2 * 2 ** 30 + 60_000);
+  const result = await downloaded(server.url, sha(body), free);
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.content, body);
+  const full = await rangeServer((_, start, response) => send(response, body, { start }));
+  const refused = await downloaded(full.url, sha(body), async () => 2 * 2 ** 30 + 60_000);
+  assert.ok(refused.error instanceof DiskFull);
+  assert.deepEqual(refused.files, []);
 });
 
 test("Python installs before the other files, and what reads the driver with it may stop them", async () => {

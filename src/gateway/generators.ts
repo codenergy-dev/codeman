@@ -1,7 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { createWriteStream } from "node:fs";
-import { mkdir, readFile, rename, rm, statfs, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, sep } from "node:path";
 import {
   GENERATORS_MANIFEST,
@@ -260,8 +259,12 @@ export type Run = (command: string, args: string[], env: Record<string, string>)
 
 /** Bytes kept free beside any download, for the installs and the outputs. */
 const RESERVE_BYTES = 2 * 2 ** 30;
-/** Tries of a download that fails on the way; a file with the wrong SHA-256 is never tried again. */
-const TRIES = 3;
+/** Tries of a download in all; a file with the wrong SHA-256 is never tried again. */
+const MAX_TRIES = 20;
+/** Tries in a row that add no byte to a download before it fails. */
+const IDLE_TRIES = 3;
+/** The longest wait between a download's tries. */
+const MAX_RETRY_WAIT_MS = 60_000;
 /** A download that receives nothing for this long has stalled. */
 const STALL_MS = 120_000;
 
@@ -447,8 +450,10 @@ function placed(one: ModelFile, directory: string) {
 
 /**
  * Downloads `url` to `file`, hashing as it writes, and keeps it only when its SHA-256 is
- * `sha256`. A failure on the way is tried again; a file with other bytes throws `TamperedFile`
- * at once. Checks that the disk keeps room for it first.
+ * `sha256`. A try that breaks keeps the bytes written, and the next asks the rest with `Range`;
+ * a server that answers another range, or the whole file, starts it again. The download fails
+ * after `IDLE_TRIES` tries in a row that add no byte, or `MAX_TRIES` in all. A file with other
+ * bytes throws `TamperedFile` at once. Checks that the disk keeps room for what is left first.
  */
 export async function download(
   fetchFn: typeof fetch,
@@ -460,15 +465,51 @@ export async function download(
   const free = options.free ?? freeBytes;
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   const partial = `${file}.${randomBytes(4).toString("hex")}.part`;
+  // `partial` holds exactly `kept` bytes, and `hash` has seen exactly those.
+  let kept = 0;
+  let hash = createHash("sha256");
+  let total: number | undefined;
+  const restart = async () => {
+    kept = 0;
+    hash = createHash("sha256");
+    await rm(partial, { force: true });
+  };
   let lastError: unknown;
-  for (let attempt = 1; attempt <= TRIES; attempt++) {
+  let idle = 0;
+  for (let attempt = 1; attempt <= MAX_TRIES; attempt++) {
+    let added = 0;
     const stall = new AbortController();
     let timer = setTimeout(() => stall.abort(), STALL_MS);
     try {
-      const response = await fetchFn(url, { redirect: "follow", signal: stall.signal });
+      const asked = kept;
+      const response = await fetchFn(url, {
+        redirect: "follow",
+        signal: stall.signal,
+        ...(asked > 0 ? { headers: { Range: `bytes=${asked}-` } } : {}),
+      });
+      const contentRange = response.headers.get("content-range");
+      if (
+        response.status === 416 ||
+        (response.status === 206 && contentRangeStart(contentRange) !== asked)
+      ) {
+        await response.body?.cancel().catch(() => {});
+        await restart();
+        throw new Error(
+          `it answered ${response.status} ${contentRange ?? "without Content-Range"} to bytes=${asked}-`,
+        );
+      }
       if (!response.ok || !response.body) throw new Error(`it answered ${response.status}`);
+      // A 200 sends the whole file, whatever was asked.
+      if (response.status !== 206 && kept > 0) await restart();
       const length = Number(response.headers.get("content-length") ?? "");
-      if (Number.isFinite(length) && length > 0) {
+      const known = Number.isFinite(length) && length > 0;
+      total =
+        response.status === 206
+          ? (contentRangeTotal(contentRange) ?? total)
+          : known
+            ? length
+            : undefined;
+      if (known) {
         const available = await free(dirname(file));
         if (length + RESERVE_BYTES > available) {
           await response.body.cancel().catch(() => {});
@@ -477,44 +518,88 @@ export async function download(
           );
         }
       }
-      const hash = createHash("sha256");
-      const out = createWriteStream(partial, { mode: 0o600 });
-      const closed = new Promise<void>((resolve, reject) => {
-        out.once("close", resolve);
-        out.once("error", reject);
-      });
+      const out = await open(partial, kept > 0 ? "r+" : "w", 0o600);
       try {
         for await (const chunk of response.body as AsyncIterable<Uint8Array>) {
           clearTimeout(timer);
           timer = setTimeout(() => stall.abort(), STALL_MS);
+          // Written whole before it is hashed and counted: a chunk is in both or in neither.
+          for (let offset = 0; offset < chunk.length; ) {
+            const { bytesWritten } = await out.write(
+              chunk,
+              offset,
+              chunk.length - offset,
+              kept + offset,
+            );
+            offset += bytesWritten;
+          }
           hash.update(chunk);
-          if (!out.write(chunk))
-            await new Promise<void>((resolve) => out.once("drain", () => resolve()));
+          kept += chunk.length;
+          added += chunk.length;
         }
       } finally {
-        out.end();
-        await closed;
+        await out.close();
       }
       const actual = hash.digest("hex");
       if (actual !== sha256) {
-        await rm(partial, { force: true });
         throw new TamperedFile(`Refused ${url}: its SHA-256 is ${actual}, not ${sha256}.`);
       }
       await rename(partial, file);
       return;
     } catch (error) {
-      await rm(partial, { force: true });
-      if (error instanceof TamperedFile || error instanceof DiskFull) throw error;
-      lastError = stall.signal.aborted ? new Error("it stalled") : error;
-      if (attempt < TRIES) {
-        options.log(`Generators: downloading ${url} failed (${message(lastError)}); trying again.`);
-        await new Promise((resolve) => setTimeout(resolve, (options.retryMs ?? 5_000) * attempt));
+      if (error instanceof TamperedFile || error instanceof DiskFull) {
+        await rm(partial, { force: true });
+        throw error;
       }
+      lastError = stall.signal.aborted ? new Error("it stalled") : error;
+      // Bytes on disk that the count does not know of: the file starts again.
+      if (kept > 0 && (await fileSize(partial)) !== kept) await restart();
+      idle = added > 0 ? 0 : idle + 1;
+      if (idle >= IDLE_TRIES || attempt === MAX_TRIES) break;
+      options.log(
+        kept > 0
+          ? `Generators: downloading ${url} failed at ${progress(kept, total)} (${message(lastError)}); trying again from there.`
+          : `Generators: downloading ${url} failed (${message(lastError)}); trying again.`,
+      );
+      const wait = (options.retryMs ?? 5_000) * Math.max(1, idle);
+      await new Promise((resolve) => setTimeout(resolve, Math.min(wait, MAX_RETRY_WAIT_MS)));
     } finally {
       clearTimeout(timer);
     }
   }
+  await rm(partial, { force: true });
   throw new Error(`Could not download ${url}: ${message(lastError)}.`);
+}
+
+/** Where a `Content-Range` such as `bytes 100-199/200` starts, or `undefined` when malformed. */
+function contentRangeStart(header: string | null): number | undefined {
+  const match = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(header?.trim() ?? "");
+  if (!match || Number(match[2]) < Number(match[1])) return undefined;
+  return Number(match[1]);
+}
+
+/** The whole file's length in a `Content-Range`, when it says. */
+function contentRangeTotal(header: string | null): number | undefined {
+  const match = /\/(\d+)$/.exec(header?.trim() ?? "");
+  return match ? Number(match[1]) : undefined;
+}
+
+/** The size of `file`, or -1 when it is not there. */
+async function fileSize(file: string): Promise<number> {
+  try {
+    return (await stat(file)).size;
+  } catch {
+    return -1;
+  }
+}
+
+/** How far a download got: "1.2 of 2.3 GB", or in MB below a GB. */
+function progress(done: number, total: number | undefined): string {
+  const unit = (total ?? done) < 1e9 ? { name: "MB", size: 1e6 } : { name: "GB", size: 1e9 };
+  const amount = (bytes: number) => (bytes / unit.size).toFixed(1);
+  return total
+    ? `${amount(done)} of ${amount(total)} ${unit.name}`
+    : `${amount(done)} ${unit.name}`;
 }
 
 /** Runs `task` on each item, `parallel` at once; the first failure stops the rest from starting. */
