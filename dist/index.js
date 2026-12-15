@@ -20634,11 +20634,20 @@ var SlowNodes = class {
   get reallocations() {
     return this.#reallocations;
   }
-  /** Records one read of the pod, made at `at`, and says why its node is too slow, if it is. */
-  see(pod, at) {
+  /**
+   * Records one read of the pod, made at `at`, and says why its node is too slow, if it is;
+   * `answered`: whether the pod's gateway answered since its creation, which ends a `host`'s
+   * start.
+   */
+  see(pod, at, answered = false) {
     const now = at.getTime();
     const previous = this.#phase;
     this.#phase = pod.phase;
+    if (this.kind === "host") {
+      if (answered || now < this.#retryAt) return void 0;
+      const silentMs = now - pod.createdAt.getTime();
+      return silentMs >= this.budgetMs ? { why: "budget", downloadedMs: silentMs, progress: void 0, projectedMs: void 0 } : void 0;
+    }
     if (pod.phase !== "downloading") {
       this.#start = void 0;
       return void 0;
@@ -20685,7 +20694,7 @@ var SlowNodes = class {
   exhausted(slow) {
     const tried = this.#reallocations + 1;
     if (this.kind === "host") {
-      return `Pod ${this.#id} found no host that starts its image fast enough: ${tried} pods, the last still starting after ${elapsed(slow.downloadedMs)}.`;
+      return `Pod ${this.#id} found no host that starts its image fast enough: ${tried} pods, the last with no answer from its gateway after ${elapsed(slow.downloadedMs)}.`;
     }
     const last = slow.progress === void 0 ? `the last still downloading after ${elapsed(slow.downloadedMs)}` : `the last at ${percent(slow.progress)} after ${elapsed(slow.downloadedMs)}`;
     return `Pod ${this.#id} found no node that downloads its image fast enough: ${tried} nodes, ${last}.`;
@@ -20695,7 +20704,7 @@ var SlowNodes = class {
     const size = `${(this.#imageBytes / 1e9).toFixed(1)} GB`;
     const allowed = elapsed(this.budgetMs);
     if (this.kind === "host") {
-      return `it was still starting after ${elapsed(slow.downloadedMs)}, past the ${allowed} allowed for ${size}`;
+      return `its gateway had not answered after ${elapsed(slow.downloadedMs)}, past the ${allowed} allowed for ${size}`;
     }
     const pulled = slow.progress === void 0 ? `it downloaded its image for ${elapsed(slow.downloadedMs)}` : `it pulled ${percent(slow.progress)} of its image in ${elapsed(slow.downloadedMs)}`;
     if (slow.why === "budget") return `${pulled}, past the ${allowed} allowed for ${size}`;
@@ -20939,6 +20948,7 @@ async function waitUntilReady(host, id, ready, options) {
   let restarted2 = 0;
   let restartedBy;
   let followed = 0;
+  let answered = false;
   const restart = (waited, by, age = 0) => {
     if (!nodes) return;
     restartedBy = by;
@@ -20955,6 +20965,7 @@ async function waitUntilReady(host, id, ready, options) {
         options.log?.(`Pod ${id} was replaced by pod ${next.id}; waiting for it.`);
         id = next.id;
         phases = new PodPhases(id, words);
+        answered = false;
         restart(waited, "pod", Math.max(0, now().getTime() - next.createdAt.getTime()));
         await wait(interval);
         continue;
@@ -20971,7 +20982,20 @@ async function waitUntilReady(host, id, ready, options) {
       restarted2++;
       restart(waited, "move");
     }
-    const tooSlow = slow?.see(pod, at);
+    if (pod.status === "running") {
+      const readiness = await ready(pod).catch((error4) => {
+        if (error4 instanceof PodStartFailure) throw error4;
+        return false;
+      });
+      if (readiness === true) return pod;
+      if (readiness === "answered" && !answered) {
+        options.log?.(
+          `Pod ${id}'s gateway answered, ${elapsed(at.getTime() - pod.createdAt.getTime())} after its creation; it does not serve yet.`
+        );
+      }
+      answered ||= readiness === "answered";
+    }
+    const tooSlow = slow?.see(pod, at, answered);
     if (slow && tooSlow) {
       if (slow.reallocations >= MAX_REALLOCATIONS) {
         throw new PodUnavailable(slow.exhausted(tooSlow));
@@ -21008,6 +21032,7 @@ async function waitUntilReady(host, id, ready, options) {
           slow.moved(at, next.id);
           id = next.id;
           phases = new PodPhases(id, words);
+          answered = false;
           restart(waited, "pod");
           await wait(interval);
           continue;
@@ -21018,13 +21043,6 @@ async function waitUntilReady(host, id, ready, options) {
       throw new PodUnavailable(
         `Pod ${id} got no machine within ${Math.round(allocation.length / 6e4)} minutes${since()}.`
       );
-    }
-    if (pod.status === "running") {
-      const served = await ready(pod).catch((error4) => {
-        if (error4 instanceof PodStartFailure) throw error4;
-        return false;
-      });
-      if (served) return pod;
     }
     if (waited >= timeout.at) {
       throw new Error(
@@ -29445,8 +29463,8 @@ var PodRegistry = class {
     );
   }
   /**
-   * The creator replaces its serving pod `pod`, still starting too slowly, with a new one (decision
-   * 29 of the plan for generators): the pod is being created again, under a new creation lease, so
+   * The creator replaces its serving pod `pod`, whose gateway has not answered in time, with a new
+   * one (decisions 29 and 32 of the plan for generators): the pod is being created again, under a new creation lease, so
    * no sweep terminates the new pod before `register` names it, nor the old one meanwhile, and new
    * tasks wait for it; its leases and seats stay. False when the pod is no longer live and serving
    * with that ID.
@@ -30505,7 +30523,7 @@ var PodInference = class {
         }
         const ready = health.ready === true;
         if (checks2++ === 0) startedBefore = ready;
-        return ready;
+        return ready || (typeof health.ready === "boolean" ? "answered" : false);
       },
       {
         timeoutMs: Math.max(0, firstCreated + START_MINUTES * 6e4 - this.#now().getTime()),

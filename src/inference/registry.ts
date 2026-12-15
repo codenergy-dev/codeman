@@ -376,8 +376,8 @@ export class PodRegistry {
   }
 
   /**
-   * The creator replaces its serving pod `pod`, still starting too slowly, with a new one (decision
-   * 29 of the plan for generators): the pod is being created again, under a new creation lease, so
+   * The creator replaces its serving pod `pod`, whose gateway has not answered in time, with a new
+   * one (decisions 29 and 32 of the plan for generators): the pod is being created again, under a new creation lease, so
    * no sweep terminates the new pod before `register` names it, nor the old one meanwhile, and new
    * tasks wait for it; its leases and seats stay. False when the pod is no longer live and serving
    * with that ID.

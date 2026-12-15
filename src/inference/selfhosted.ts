@@ -1410,7 +1410,7 @@ export class PodInference implements InferenceProvider {
         target.url ||= await this.#host.url(podId, GATEWAY_PORT);
         const response = await (this.#options.fetch ?? fetch)(`${target.url}/health`);
         const health = (response.ok ? await response.json() : {}) as {
-          ready?: boolean;
+          ready?: unknown;
           failed?: boolean;
         };
         if (health.failed) {
@@ -1425,7 +1425,10 @@ export class PodInference implements InferenceProvider {
         }
         const ready = health.ready === true;
         if (checks++ === 0) startedBefore = ready;
-        return ready;
+        // Only the gateway itself says whether it is ready: a provider's proxy answering for a
+        // container not listening yet, as Runpod's, is no answer (decision 32 of the plan for
+        // generators).
+        return ready || (typeof health.ready === "boolean" ? "answered" : false);
       },
       {
         timeoutMs: Math.max(0, firstCreated + START_MINUTES * 60_000 - this.#now().getTime()),

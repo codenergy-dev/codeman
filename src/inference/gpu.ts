@@ -139,7 +139,9 @@ export const SALAD_PHASE_WORDS: PodPhaseWords = {
  * Runpod's pod states (docs/web/runpod/get-a-pod.md): `PROVISIONING` as `allocating`, `STARTING`,
  * which pulls the image and starts the container, as `downloading`, and `RUNNING`, or a container
  * that started (`startedAt`), as `running`. A Runpod pod has its host once created, and goes
- * through no state of its own for the container's creation.
+ * through no state of its own for the container's creation. Runpod may say `RUNNING`, with
+ * `startedAt`, from the first read while the host still pulls the image (decision 32 of the plan
+ * for generators): the states are logged as given, and the start ends at the gateway's answer.
  */
 export const RUNPOD_PHASE_WORDS: PodPhaseWords = {
   order: ["allocating", "downloading", "running"],
@@ -202,9 +204,10 @@ export interface PodHost {
   /** How the provider names its pods' phases (`Pod.phase`); Salad's words when undefined. */
   readonly phaseWords?: PodPhaseWords | undefined;
   /**
-   * Whether a pod still `downloading` past its image's budget is replaced with a new pod, as on
-   * Runpod, whose pod cannot move to another host and whose `STARTING` pulls the image (decision
-   * 29 of the plan for generators). Never when undefined.
+   * Whether a pod whose gateway has not answered past its image's budget, counted from its
+   * creation, is replaced with a new pod, as on Runpod, whose pod cannot move to another host and
+   * whose status may say `RUNNING` while it still pulls its image (decisions 29 and 32 of the plan
+   * for generators). Never when undefined.
    */
   readonly replacesSlowPods?: boolean | undefined;
   /**
@@ -403,9 +406,15 @@ export function downloadBudgetMs(imageBytes: number): number {
 
 /** Why a node is too slow, as `SlowNodes` found it. */
 export interface SlowNode {
-  /** `budget`: it downloaded for the whole budget; `pace`: its pace would take over twice it. */
+  /**
+   * `budget`: it downloaded for the whole budget, or a host's gateway did not answer within it;
+   * `pace`: its pace would take over twice it.
+   */
   why: "budget" | "pace";
-  /** How long the node has downloaded, in ms. */
+  /**
+   * How long the node has downloaded, in ms; for a `host`, how long since the pod's creation its
+   * gateway has not answered.
+   */
   downloadedMs: number;
   /** Its last progress, from 0 to 100; undefined when the provider gave none. */
   progress: number | undefined;
@@ -424,9 +433,10 @@ export interface SlowNode {
  * when the provider gives it, else at that read; a later `phaseSince`, as a new node's, starts it
  * again, and so does a move, for a provider still showing the old node's download.
  *
- * A `host` is a Runpod pod's (decision 29): it cannot move, so its creator replaces it with a new
- * pod, whose ID the reads then follow (`moved`); `downloading` is its `STARTING`, which pulls the
- * image and starts the container, and gives no progress.
+ * A `host` is a Runpod pod's (decisions 29 and 32): it cannot move, so its creator replaces it
+ * with a new pod, whose ID the reads then follow (`moved`). Its start ends at its gateway's first
+ * answer, since Runpod's status may say `RUNNING` from the first read while the host still pulls
+ * the image: the pod may go without one for the budget from its creation, whatever its phase.
  */
 export class SlowNodes {
   readonly budgetMs: number;
@@ -452,11 +462,22 @@ export class SlowNodes {
     return this.#reallocations;
   }
 
-  /** Records one read of the pod, made at `at`, and says why its node is too slow, if it is. */
-  see(pod: Pod, at: Date): SlowNode | undefined {
+  /**
+   * Records one read of the pod, made at `at`, and says why its node is too slow, if it is;
+   * `answered`: whether the pod's gateway answered since its creation, which ends a `host`'s
+   * start.
+   */
+  see(pod: Pod, at: Date, answered = false): SlowNode | undefined {
     const now = at.getTime();
     const previous = this.#phase;
     this.#phase = pod.phase;
+    if (this.kind === "host") {
+      if (answered || now < this.#retryAt) return undefined;
+      const silentMs = now - pod.createdAt.getTime();
+      return silentMs >= this.budgetMs
+        ? { why: "budget", downloadedMs: silentMs, progress: undefined, projectedMs: undefined }
+        : undefined;
+    }
     if (pod.phase !== "downloading") {
       this.#start = undefined;
       return undefined;
@@ -519,7 +540,7 @@ export class SlowNodes {
   exhausted(slow: SlowNode): string {
     const tried = this.#reallocations + 1;
     if (this.kind === "host") {
-      return `Pod ${this.#id} found no host that starts its image fast enough: ${tried} pods, the last still starting after ${elapsed(slow.downloadedMs)}.`;
+      return `Pod ${this.#id} found no host that starts its image fast enough: ${tried} pods, the last with no answer from its gateway after ${elapsed(slow.downloadedMs)}.`;
     }
     const last =
       slow.progress === undefined
@@ -533,7 +554,7 @@ export class SlowNodes {
     const size = `${(this.#imageBytes / 1e9).toFixed(1)} GB`;
     const allowed = elapsed(this.budgetMs);
     if (this.kind === "host") {
-      return `it was still starting after ${elapsed(slow.downloadedMs)}, past the ${allowed} allowed for ${size}`;
+      return `its gateway had not answered after ${elapsed(slow.downloadedMs)}, past the ${allowed} allowed for ${size}`;
     }
     const pulled =
       slow.progress === undefined
@@ -834,6 +855,13 @@ function elapsed(ms: number): string {
 }
 
 /**
+ * What `waitUntilReady`'s `ready` tells of a running pod's service: `true` once it serves,
+ * `"answered"` when it answered but does not serve yet, as a gateway still starting its engine,
+ * and `false` when it did not answer, or not as itself (a provider's proxy answering for it).
+ */
+export type Readiness = boolean | "answered";
+
+/**
  * Waits until the pod runs and `ready` says its service answers, polling every `interval`.
  * Throws when the pod fails, stops or disappears, or `timeoutMs` passes; a `PodUnavailable` when
  * the provider has allocated it no machine once `allocationMs` passes. A failure's message names
@@ -848,17 +876,19 @@ function elapsed(ms: number): string {
  * that does not move the pod, another task's, counts them again from each move it sees, the pod
  * back to waiting for a machine, as many times at most.
  *
- * On a provider that cannot move a pod, as Runpod (decision 29 of the plan for generators), the
- * creator's wait replaces a pod still starting past its image's budget with a new one instead
- * (`nodes.replace`): it logs why, has the new pod created, retires the slow one, and waits for the
- * new one, whose deadlines count from then, as many times at most. Another task's wait follows the
- * pod that replaced its pod once that one is gone (`nodes.follow`), its deadlines counted from the
- * new pod's creation. The pod returned is the one that serves.
+ * On a provider that cannot move a pod, as Runpod (decisions 29 and 32 of the plan for
+ * generators), the creator's wait replaces a pod whose service has not answered (`ready` never
+ * gave `"answered"` nor `true`) past its image's budget from its creation, whatever the provider's
+ * status says, with a new one instead (`nodes.replace`): it logs why, has the new pod created,
+ * retires the slow one, and waits for the new one, whose deadlines count from then, as many times
+ * at most. Another task's wait follows the pod that replaced its pod once that one is gone
+ * (`nodes.follow`), its deadlines counted from the new pod's creation. Every wait logs the
+ * service's first answer that does not serve yet. The pod returned is the one that serves.
  */
 export async function waitUntilReady(
   host: Pick<PodHost, "get" | "reallocate" | "phaseWords">,
   id: string,
-  ready: (pod: Pod) => Promise<boolean>,
+  ready: (pod: Pod) => Promise<Readiness>,
   options: {
     timeoutMs: number;
     allocationMs?: number | undefined;
@@ -912,6 +942,8 @@ export async function waitUntilReady(
   let restartedBy: "move" | "pod" | undefined;
   /** How many new pods another task's wait followed. */
   let followed = 0;
+  /** Whether the service of the pod waited for, `id`, answered. */
+  let answered = false;
   /** Counts the deadlines again from `waited`, less the `age` of a pod created before. */
   const restart = (waited: number, by: "move" | "pod", age = 0) => {
     if (!nodes) return;
@@ -933,6 +965,7 @@ export async function waitUntilReady(
         options.log?.(`Pod ${id} was replaced by pod ${next.id}; waiting for it.`);
         id = next.id;
         phases = new PodPhases(id, words);
+        answered = false;
         restart(waited, "pod", Math.max(0, now().getTime() - next.createdAt.getTime()));
         await wait(interval);
         continue;
@@ -950,7 +983,21 @@ export async function waitUntilReady(
       restarted++;
       restart(waited, "move");
     }
-    const tooSlow = slow?.see(pod, at);
+    // Before the slow pod's rule, which a first answer of its service stops.
+    if (pod.status === "running") {
+      const readiness = await ready(pod).catch((error: unknown) => {
+        if (error instanceof PodStartFailure) throw error;
+        return false;
+      });
+      if (readiness === true) return pod;
+      if (readiness === "answered" && !answered) {
+        options.log?.(
+          `Pod ${id}'s gateway answered, ${elapsed(at.getTime() - pod.createdAt.getTime())} after its creation; it does not serve yet.`,
+        );
+      }
+      answered ||= readiness === "answered";
+    }
+    const tooSlow = slow?.see(pod, at, answered);
     if (slow && tooSlow) {
       if (slow.reallocations >= MAX_REALLOCATIONS) {
         throw new PodUnavailable(slow.exhausted(tooSlow));
@@ -987,6 +1034,7 @@ export async function waitUntilReady(
           slow.moved(at, next.id);
           id = next.id;
           phases = new PodPhases(id, words);
+          answered = false;
           restart(waited, "pod");
           await wait(interval);
           continue;
@@ -997,13 +1045,6 @@ export async function waitUntilReady(
       throw new PodUnavailable(
         `Pod ${id} got no machine within ${Math.round(allocation.length / 60_000)} minutes${since()}.`,
       );
-    }
-    if (pod.status === "running") {
-      const served = await ready(pod).catch((error: unknown) => {
-        if (error instanceof PodStartFailure) throw error;
-        return false;
-      });
-      if (served) return pod;
     }
     if (waited >= timeout.at) {
       throw new Error(

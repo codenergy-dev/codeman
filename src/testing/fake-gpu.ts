@@ -244,6 +244,11 @@ export interface FakeGatewayState {
   version?: number | undefined;
   /** Whether it answers at all. */
   reachable: boolean;
+  /**
+   * Whether the provider's proxy answers for it while it does not (`reachable` false), with a
+   * `502` and a page of its own, not the gateway's JSON.
+   */
+  proxied?: boolean | undefined;
   /** The last run it was given, and the usage `/admin/end` reports. */
   run?: Record<string, unknown> | undefined;
   usage: Record<string, unknown>;
@@ -332,6 +337,12 @@ export class FakeGateways {
     const pod = this.gpu.live.get(id);
     this.calls.push(`${init?.method ?? "GET"} ${id} ${url.pathname}`);
     const state = this.state(id);
+    if (pod && !state.reachable && state.proxied) {
+      return new Response("<html><body>502 Bad Gateway</body></html>", {
+        status: 502,
+        headers: { "Content-Type": "text/html" },
+      });
+    }
     if (!pod || !state.reachable) throw new TypeError("fetch failed");
     if (this.#real) {
       const { gateway, url: base } = await this.#serve(id, pod);

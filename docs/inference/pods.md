@@ -144,7 +144,7 @@ stateDiagram-v2
 | Keep lease, and pool keep lease | 15 minutes |
 | The model served | Within 25 minutes of the pod's creation; on Salad, of its last [move to another node](#a-slow-node); on Runpod, of the creation of the pod that [replaced a slow one](#a-slow-runpod-host) |
 | A Salad node's download of the image | 2 minutes per GB of its compressed size; its pace judged after 5 minutes ([a slow node](#a-slow-node)) |
-| A Runpod pod's `STARTING` | 2 minutes per GB of the image's compressed size ([a slow Runpod host](#a-slow-runpod-host)) |
+| A Runpod pod's gateway's first answer | Within 2 minutes per GB of the image's compressed size of the pod's creation ([a slow Runpod host](#a-slow-runpod-host)) |
 | A failed start reported | 2 minutes, then the pod terminates itself |
 | A pod with no run served | 15 minutes, then it terminates itself |
 | A run without a request | 30 minutes, then the gateway stops it |
@@ -351,6 +351,9 @@ A Runpod pod's `status` ([get a pod](../web/runpod/get-a-pod.md)) maps onto the 
 - Runpod gives no progress of the image's pull, and no state of its own for the container's creation.
 - A start that ends names the state the same way: "… was not ready within 25 minutes: it was still starting (pulling its image and starting its container)."
 
+> [!IMPORTANT]
+> Runpod's state may say `RUNNING`, with `startedAt`, from the first read, 1 s after the creation, while the host still pulls the image (decision 32 of [the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)). The states are logged as Runpod gives them, but a Runpod pod's start ends at its gateway's first answer, not at `RUNNING` ([a slow Runpod host](#a-slow-runpod-host)).
+
 ##### A slow node
 
 A Salad node often downloads over a home connection, and a slow one may never finish in time. Salad's advice is to reallocate a node that downloads for more than 2 minutes per GB of the image ([stuck downloading](../web/salad/troubleshooting-salad-container-engine-workloads.md#my-container-group-is-stuck-downloading)). The pod's creator does so, as `SlowNodes` in [`gpu.ts`](../../src/inference/gpu.ts) decides:
@@ -381,23 +384,25 @@ A node's download counts from when Codeman first sees it downloading, at the ins
 
 ##### A slow Runpod host
 
-A Runpod pod cannot move to another host, and its Community Cloud hosts are third parties' machines too (decision 29 of [the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)). A pod still `STARTING` past the [budget](#a-slow-node) of its image, 2 minutes per GB, is replaced:
+A Runpod pod cannot move to another host, and its Community Cloud hosts are third parties' machines too (decisions 29 and 32 of [the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)). A pod whose gateway has not answered past the [budget](#a-slow-node) of its image, 2 minutes per GB from the pod's creation, is replaced, whatever Runpod's state says:
 
-1. **The new pod:** the creator marks the pod's document as being created again, creates a new pod of the same spec, on the same profile and GPU type, and the document names it. The old one is then terminated.
-2. **The budget:** it counts from the first read that shows the pod `STARTING`. Without progress from Runpod, there is no pace to judge.
-3. **The deadlines:** the 25 minutes to serve count from each new pod's creation, and so does the new pod's own `CODEMAN_START_BY`.
-4. **The last pod:** a start tries 4 pods at most. When the fourth is too slow too, it is terminated, the start ends as [no room](#no-room), and the run falls back to the next profile.
-5. **A creation that fails**, as for no room, is logged; the pod keeps starting, and the replacement is tried again a minute later.
+1. **The gateway's first answer:** the gateway's own JSON on `GET /health`, `ready` true or false, ends the start. Runpod's proxy answering for a container that does not listen yet, as a `502` page, is no answer. Until Runpod says `RUNNING`, Codeman does not ask the gateway, so a pod still `STARTING` has not answered either.
+2. **The new pod:** the creator marks the pod's document as being created again, creates a new pod of the same spec, on the same profile and GPU type, and the document names it. The old one is then terminated.
+3. **The budget:** it counts from the pod's creation, its pull and its container's start included. Without progress from Runpod, there is no pace to judge. A gateway that answered in time is never replaced, however long its engine then takes to serve: the 25 minutes judge that.
+4. **The deadlines:** the 25 minutes to serve count from each new pod's creation, and so does the new pod's own `CODEMAN_START_BY`.
+5. **The last pod:** a start tries 4 pods at most. When the fourth is too slow too, it is terminated, the start ends as [no room](#no-room), and the run falls back to the next profile.
+6. **A creation that fails**, as for no room, is logged; the pod keeps starting, and the replacement is tried again a minute later.
 
 | The run's log shows | When |
 | --- | --- |
-| "Pod … is replaced by a new pod (2 of 4): it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB." | Before the new pod's creation, which "Created pod …" follows |
-| "Terminated pod …: it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB; pod … replaces it; it cost about US$ 0.21." | The old pod's end, a warning |
+| "Pod …'s gateway answered, 1 min 20 s after its creation; it does not serve yet." | The gateway's first answer, before it serves; on any provider, in every waiting task's log |
+| "Pod … is replaced by a new pod (2 of 4): its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB." | Before the new pod's creation, which "Created pod …" follows |
+| "Terminated pod …: its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB; pod … replaces it; it cost about US$ 0.21." | The old pod's end, a warning |
 | "Pod … could not be replaced, and keeps starting: …" | The new pod could not be created |
-| "Pod … found no host that starts its image fast enough: 4 pods, the last still starting after 18 min 30 s." | The start's end, as no room |
+| "Pod … found no host that starts its image fast enough: 4 pods, the last with no answer from its gateway after 18 min 30 s." | The start's end, as no room |
 | "Pod … was replaced by pod …; waiting for it." | In the log of a task that joined the pod while it started |
 
-- **Other tasks:** only the creator replaces the pod. A task that joined it follows the pod the document names once its own is gone, 3 times at most, its deadlines counted from the new pod's creation.
+- **Other tasks:** only the creator replaces the pod, from its own reads of the gateway. A task that joined it asks the gateway too, and logs its first answer, but never replaces it: it follows the pod the document names once its own is gone, 3 times at most, its deadlines counted from the new pod's creation.
 - **Billing:** Runpod bills each pod from its creation, the pull included. The run's cost counts from the pod that served; each pod given up is recorded in the ledger with its life, on a document of its own, as [untracked time](../budget/spend.md#untracked-time) that the organization's month counts.
 
 #### No room

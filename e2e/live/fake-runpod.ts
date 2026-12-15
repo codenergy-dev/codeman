@@ -231,13 +231,20 @@ export interface FakeOptions {
    */
   runpodStates?: readonly (readonly FakeRunpodState[])[];
   /**
+   * When each Runpod pod's gateway starts listening, in ms after its creation, by its rank as
+   * `runpodStates`, or never (`undefined`): before it, Runpod's proxy answers for it with a `502`
+   * and a page of its own (decision 32 of the plan for generators). From the creation when unset.
+   */
+  runpodGatewayAt?: readonly (number | undefined)[];
+  /**
    * Runpod's `GET /v2/pods/{id}/logs?source=system`: by default, lines of the image's pull, one
    * with the pod's ID and one that prints an environment variable; or these `lines`, this
    * `status`, or a request that fails before any answer (`unreachable`). The stream ends after
-   * them, unless `open` keeps it open, as Runpod's.
+   * them, unless `open` keeps it open, as Runpod's. A line given with its `ts` keeps it; the others
+   * get one second apart, from 2026-12-12T10:00:00Z.
    */
   systemLog?: {
-    lines?: (pod: FakePod) => string[];
+    lines?: (pod: FakePod) => (string | { line: string; ts: string })[];
     status?: number;
     unreachable?: boolean;
     open?: boolean;
@@ -704,10 +711,11 @@ export class FakeRunpod {
       "start container",
     ];
     const encoder = new TextEncoder();
-    const events = lines.map(
-      (line, index) =>
-        `id: ${index}\ndata: ${JSON.stringify({ source: "system", line, ts: `2026-12-12T10:00:0${index % 10}Z` })}\n\n`,
-    );
+    const events = lines.map((one, index) => {
+      const { line, ts } =
+        typeof one === "string" ? { line: one, ts: `2026-12-12T10:00:0${index % 10}Z` } : one;
+      return `id: ${index}\ndata: ${JSON.stringify({ source: "system", line, ts })}\n\n`;
+    });
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         for (const event of events) controller.enqueue(encoder.encode(event));
@@ -770,6 +778,17 @@ export class FakeRunpod {
   ): Response {
     const pod = this.pods.get(id);
     if (!pod || pod.status === "TERMINATED") return json(502, {});
+    const listens = this.options.runpodGatewayAt;
+    if (listens && !pod.salad) {
+      const at = listens[Math.min(pod.rank ?? 0, listens.length - 1)];
+      const age = (this.options.now?.() ?? new Date()).getTime() - Date.parse(pod.createdAt);
+      if (at === undefined || age < at) {
+        return new Response("<html><body>502 Bad Gateway</body></html>", {
+          status: 502,
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+    }
     const failure = this.options.startFailure;
     if (path === "/health")
       return json(200, { ready: !failure, ...(failure ? { failed: true } : {}) });

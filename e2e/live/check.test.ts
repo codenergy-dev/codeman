@@ -17,6 +17,7 @@ import {
   objectPng,
   parseInputs,
   podCheck,
+  pullFields,
   runCommit,
   UNFIT_KV_GB,
 } from "./check.ts";
@@ -403,7 +404,7 @@ describe("the pod check", () => {
     assert.equal(code, 0, lines.join("\n"));
     assert.match(
       line(lines, "ollama.start"),
-      / create_s=\S+ provisioning_s=10 starting_s=50 replacements=0 serve_s=\S+$/,
+      / create_s=\S+ provisioning_s=10 starting_s=50 replacements=0 gateway_s=60 serve_s=\S+$/,
     );
   });
 
@@ -420,16 +421,18 @@ describe("the pod check", () => {
     assert.equal(runpod.pods.size, 2);
     const [first, second] = [...runpod.pods.values()];
     assert.equal(second?.env.CODEMAN_NONCE, first?.env.CODEMAN_NONCE);
-    // Each state's length over both pods: 10 s and 6 min 50 s, then 10 s and 50 s.
+    // Each state's length over both pods: 10 s and 6 min 40 s, the first replaced at 6 min 50 s
+    // from its creation, its gateway silent, then 10 s and 50 s; the second pod's gateway first
+    // answered 60 s after its creation.
     assert.match(
       line(lines, "ollama.start"),
-      /result=pass .* provisioning_s=20 starting_s=460 replacements=1 serve_s=\S+$/,
+      /result=pass .* provisioning_s=20 starting_s=450 replacements=1 gateway_s=60 serve_s=\S+$/,
     );
-    // The pod given up costs its 7 minutes at 0.27 USD an hour, in the run's cost.
+    // The pod given up costs its 6 min 50 s at 0.27 USD an hour, in the run's cost.
     const end = /cost_usd=(\S+) replaced_cost_usd=(\S+) /.exec(line(lines, "ollama.end"));
     assert.ok(end, line(lines, "ollama.end"));
-    assert.equal(Number(end[2]), 0.032);
-    assert.equal(Number(end[1]), Math.round((0.0123 + 0.0315) * 1000) / 1000);
+    assert.equal(Number(end[2]), 0.031);
+    assert.equal(Number(end[1]), Math.round((0.0123 + 0.03075) * 1000) / 1000);
     assert.match(line(lines, "cleanup"), / pods=2 leftover_pods=0$/);
     // The pod given up never ran: its file lists its states and its replacement, then its system
     // log, which shows its pull.
@@ -439,9 +442,9 @@ describe("the pod check", () => {
         "This pod never ran: it was last seen starting (pulling its image and starting its container).",
         "",
         "Each read that changed its phase or progress, timed from its creation:",
-        "    0 s  provisioning",
-        "   10 s  starting",
-        "  7 min  replaced (pod 2 of 4)",
+        "         0 s  provisioning",
+        "        10 s  starting",
+        "  6 min 50 s  replaced (pod 2 of 4)",
         "",
         SYSTEM_HEADING.slice(1, -1),
         "2026-12-12T10:00:00Z  Pulling image docker.io/vllm/vllm-openai",
@@ -473,7 +476,7 @@ describe("the pod check", () => {
     assert.equal(runpod.pods.size, 4);
     assert.match(
       line(lines, "ollama.start"),
-      /result=unavailable error=PodUnavailable message="Pod \[hidden\] found no host that starts its image fast enough: 4 pods, the last still starting after 6 min 50 s." .* pods=4 provisioning_s=40 starting_s=1640 replacements=3$/,
+      /result=unavailable error=PodUnavailable message="Pod \[hidden\] found no host that starts its image fast enough: 4 pods, the last with no answer from its gateway after 6 min 50 s." .* pods=4 provisioning_s=40 starting_s=1600 replacements=3$/,
     );
     assert.match(line(lines, "cleanup"), /result=pass pods=4 leftover_pods=0$/);
     assert.deepEqual(
@@ -481,8 +484,121 @@ describe("the pod check", () => {
       ["ollama-1.log", "ollama-2.log", "ollama-3.log", "ollama-4.log"],
     );
     for (const file of logs.values()) assert.match(file, /^This pod never ran: /);
-    // Every pod's 7 minutes count in the run's pods' cost: 28 minutes at 0.27 USD an hour.
-    assert.match(line(lines, "done"), / pods_cost_usd=0\.126$/);
+    // Every pod's 6 min 50 s count in the run's pods' cost: 27 min 20 s at 0.27 USD an hour.
+    assert.match(line(lines, "done"), / pods_cost_usd=0\.123$/);
+  });
+
+  /** A Runpod system log's lines of a pull, at their seconds from the pod's creation. */
+  const pullLog =
+    (pulled: boolean) =>
+    (pod: { createdAt: string }): { line: string; ts: string }[] => {
+      const at = (seconds: number) =>
+        new Date(Date.parse(pod.createdAt) + seconds * 1000).toISOString();
+      return [
+        { ts: at(2), line: "e21023191ed2 Pulling fs layer" },
+        { ts: at(3), line: "e21023191ed2 Downloading" },
+        { ts: at(9), line: "4f4fb700ef54 Downloading" },
+        { ts: at(40), line: "create container: still fetching image docker.io/ollama/ollama" },
+        ...(pulled
+          ? [
+              { ts: at(60), line: "e21023191ed2 Extracting" },
+              { ts: at(70), line: "4f4fb700ef54 Pull complete" },
+              { ts: at(71), line: "e21023191ed2 Pull complete" },
+              { ts: at(72), line: "start container for docker.io/ollama/ollama: begin" },
+            ]
+          : []),
+      ];
+    };
+
+  test("a Runpod pod running from its first read whose gateway stays silent is replaced, and the system log times the pull", async () => {
+    const clock = runpodClock();
+    const { code, lines, runpod, logs } = await run(
+      ["--checks=ollama", "--gpu=NVIDIA RTX A5000"],
+      {
+        now: clock.now,
+        // Runpod says running from the creation, as on 2026-12-14 (decision 32).
+        runpodStates: [[{ status: "RUNNING", at: 0 }]],
+        runpodGatewayAt: [undefined, 75_000],
+        systemLog: { lines: (pod) => pullLog(pod.rank === 1)(pod) },
+      },
+      { now: clock.now, wait: clock.wait },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assertNothingLeaks(lines, runpod);
+    assertAllTerminated(runpod);
+    assert.equal(runpod.pods.size, 2);
+    // No state but running to measure; the second pod's gateway first answered at its first read
+    // past 75 s.
+    assert.match(
+      line(lines, "ollama.start"),
+      /result=pass .* create_s=0 replacements=1 gateway_s=80 serve_s=490$/,
+    );
+    // The first pod's 6 min 50 s at 0.27 USD an hour.
+    assert.match(line(lines, "ollama.end"), / replaced_cost_usd=0\.031 /);
+    const logLines = lines.filter((one) => one.startsWith("[pod-check] ollama.log "));
+    // Still pulling when it was replaced: the pull's start, but no end and no container.
+    assert.equal(
+      logLines[0],
+      "[pod-check] ollama.log result=unavailable file=ollama-1.log http_status=502 system_lines=4 pull_start_s=3",
+    );
+    assert.match(
+      logLines[1] ?? "",
+      /^\[pod-check\] ollama\.log result=pass file=ollama-2\.log lines=\d+ system_lines=8 pull_start_s=3 pull_s=71 container_start_s=72$/,
+    );
+    assert.equal(logLines.length, 2);
+    assert.match(
+      logs.get("ollama-1.log") as string,
+      /\n {2}6 min 50 s {2}replaced \(pod 2 of 4\)\n/,
+    );
+  });
+
+  test("a system log's pull and container's start, in seconds from the pod's creation", () => {
+    const created = Date.parse("2026-12-15T00:01:51.500Z");
+    const log = pullLog(true)({ createdAt: new Date(created).toISOString() });
+    assert.deepEqual(pullFields(log, created), {
+      pull_start_s: 3,
+      pull_s: 71,
+      container_start_s: 72,
+    });
+    // A time at the line's start, when the stream gives none apart, as in the pod's file.
+    assert.deepEqual(
+      pullFields(
+        [
+          { line: "2026-12-15T00:01:55Z  e21023191ed2 Downloading" },
+          { line: "2026-12-15T00:03:03Z  e21023191ed2 Pull complete" },
+          { line: "2026-12-15T00:03:04Z  start container for docker.io/vllm/vllm-openai: begin" },
+        ],
+        created,
+      ),
+      { pull_start_s: 3.5, pull_s: 71.5, container_start_s: 72.5 },
+    );
+    // An image the host had: no pull, only the container's start.
+    assert.deepEqual(
+      pullFields(
+        [{ ts: "2026-12-15T00:02:01.500Z", line: "start container for docker.io/x: begin" }],
+        created,
+      ),
+      { pull_start_s: undefined, pull_s: undefined, container_start_s: 10 },
+    );
+    // A pull whose layers' ends are past the last lines kept: its end is the container's start.
+    assert.deepEqual(
+      pullFields(
+        [
+          { ts: "2026-12-15T00:02:31.500Z", line: "create container: still fetching image x" },
+          { ts: "2026-12-15T00:03:01.500Z", line: "start container for x: begin" },
+        ],
+        created,
+      ),
+      { pull_start_s: undefined, pull_s: 70, container_start_s: 70 },
+    );
+    assert.deepEqual(
+      pullFields([{ line: "Pulling image x" }, { line: "start container" }], created),
+      {
+        pull_start_s: undefined,
+        pull_s: undefined,
+        container_start_s: undefined,
+      },
+    );
   });
 
   test("a system log Runpod refuses, or that cannot be reached, writes why in the pod's file", async () => {
@@ -515,12 +631,12 @@ describe("the pod check", () => {
     );
     assert.match(
       line(lines, "ollama.start"),
-      /result=pass engine=ollama model=qwen2.5:0.5b attempt=1 gpu="NVIDIA RTX A4000" cloud=secure price_per_hour_usd=0.27 memory_gb=24 availability=HIGH data_centers=2 data_centers_with_room=1 create_s=\S+ replacements=0 serve_s=\S+$/,
+      /result=pass engine=ollama model=qwen2.5:0.5b attempt=1 gpu="NVIDIA RTX A4000" cloud=secure price_per_hour_usd=0.27 memory_gb=24 availability=HIGH data_centers=2 data_centers_with_room=1 create_s=\S+ replacements=0 gateway_s=\S+ serve_s=\S+$/,
     );
     // Runpod says no phase on a pod's way to running: the line measures none.
     assert.match(
       line(lines, "vllm.start"),
-      /attempt=1 gpu="NVIDIA RTX A4000" cloud=secure .*create_s=\S+ replacements=0 serve_s=\S+$/,
+      /attempt=1 gpu="NVIDIA RTX A4000" cloud=secure .*create_s=\S+ replacements=0 gateway_s=\S+ serve_s=\S+$/,
     );
   });
 
@@ -1601,7 +1717,7 @@ describe("the pod check on Salad", () => {
     for (const engine of ["ollama", "vllm"]) {
       assert.match(
         line(lines, `${engine}.start`),
-        / create_s=\S+ allocating_s=8 downloading_s=392 creating_s=100 reallocations=0 serve_s=\S+$/,
+        / create_s=\S+ allocating_s=8 downloading_s=392 creating_s=100 reallocations=0 gateway_s=500 serve_s=\S+$/,
       );
     }
   });
@@ -1627,7 +1743,7 @@ describe("the pod check on Salad", () => {
     assert.equal(salad.saladReallocations.length, 1);
     assert.match(
       line(lines, "ollama.start"),
-      /result=pass .* allocating_s=50 downloading_s=480 creating_s=60 reallocations=1 serve_s=\S+$/,
+      /result=pass .* allocating_s=50 downloading_s=480 creating_s=60 reallocations=1 gateway_s=590 serve_s=\S+$/,
     );
     // The node it only downloaded on billed nothing: the pod did not move as a lost node does.
     assert.match(line(lines, "ollama.end"), / cost_basis=billed /);
@@ -1746,7 +1862,7 @@ describe("the pod check on Salad", () => {
     assert.equal(code, 0, lines.join("\n"));
     assert.match(
       line(lines, "generate.start"),
-      / create_s=\S+ allocating_s=8 downloading_s=392 creating_s=100 reallocations=0 serve_s=\S+$/,
+      / create_s=\S+ allocating_s=8 downloading_s=392 creating_s=100 reallocations=0 gateway_s=500 serve_s=\S+$/,
     );
   });
 

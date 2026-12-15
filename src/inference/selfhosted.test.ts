@@ -1769,7 +1769,7 @@ test("a Runpod pod still starting past its image's budget is replaced by a new p
   const info = runtime.logged("info");
   assert.ok(
     info.includes(
-      "Pod pod1 is replaced by a new pod (2 of 4): it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+      "Pod pod1 is replaced by a new pod (2 of 4): its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
     ),
     info.join("\n"),
   );
@@ -1778,7 +1778,7 @@ test("a Runpod pod still starting past its image's budget is replaced by a new p
     runtime
       .logged("warning")
       .includes(
-        "Terminated pod pod1: it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB; pod pod2 replaces it; it cost about US$ 0.22.",
+        "Terminated pod pod1: its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB; pod pod2 replaces it; it cost about US$ 0.22.",
       ),
   );
   // The pod given up reaches the ledger with its life, on a document of its own.
@@ -1803,6 +1803,66 @@ test("a Runpod pod still starting past its image's budget is replaced by a new p
   );
 });
 
+test("a Runpod pod running from its first read whose gateway stays silent past the budget is replaced", async () => {
+  const sizes = { [ONE_RUN_IMAGE]: 9.21e9 };
+  const { gpu, gateways, make, setWait, advance } = setup({
+    replacesSlowPods: true,
+    imageSizes: sizes,
+  });
+  setWait(async (ms) => advance(ms));
+  // Runpod says running at once; its proxy answers for the first pod's gateway, which never
+  // listens: a 502 of its own is no answer of the gateway's.
+  gpu.phases = () => ({ phase: "running" });
+  gateways.state("pod1").reachable = false;
+  gateways.state("pod1").proxied = true;
+  const runtime = new FakeRuntime();
+  const opened = await make().open(
+    { task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 },
+    runtime,
+  );
+  const handle = JSON.parse(opened.handle) as PodHandle;
+  assert.equal(handle.podId, "pod2");
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  assert.ok(gateways.calls.includes("GET pod1 /health"), "the silent gateway was asked");
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "Pod pod1 is replaced by a new pod (2 of 4): its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+      ),
+    runtime.logged("info").join("\n"),
+  );
+});
+
+test("a Runpod pod whose gateway answered within the budget is not replaced while it starts its engine", async () => {
+  const sizes = { [ONE_RUN_IMAGE]: 9.21e9 };
+  const { gpu, gateways, make, setWait, advance, now } = setup({
+    replacesSlowPods: true,
+    imageSizes: sizes,
+  });
+  const created = Date.parse("2026-10-03T12:00:00Z");
+  // The gateway answers not ready from its first read, and serves at 22 minutes.
+  gateways.state("pod1").ready = false;
+  setWait(async (ms) => {
+    advance(ms);
+    if (now().getTime() - created >= 22 * 60_000) gateways.state("pod1").ready = true;
+  });
+  gpu.phases = () => ({ phase: "running" });
+  const runtime = new FakeRuntime();
+  const opened = await make().open(
+    { task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 },
+    runtime,
+  );
+  assert.equal((JSON.parse(opened.handle) as PodHandle).podId, "pod1");
+  assert.deepEqual(gpu.terminated, []);
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes("Pod pod1's gateway answered, 0 s after its creation; it does not serve yet."),
+    runtime.logged("info").join("\n"),
+  );
+});
+
 test("a Runpod start that found no fast host in 4 pods terminates each, and the run falls back", async () => {
   const sizes = { [SHARED_IMAGE]: 3.37e9 };
   const { gpu, registry, make, setWait, advance } = setup({
@@ -1821,7 +1881,7 @@ test("a Runpod start that found no fast host in 4 pods terminates each, and the 
   assert.ok(failure instanceof ProfileUnavailable);
   assert.equal(
     failure.message,
-    "Pod pod4 found no host that starts its image fast enough: 4 pods, the last still starting after 6 min 50 s.",
+    "Pod pod4 found no host that starts its image fast enough: 4 pods, the last with no answer from its gateway after 6 min 50 s.",
   );
   assert.equal(gpu.created.length, 4);
   assert.deepEqual(gpu.terminated, ["pod1", "pod2", "pod3", "pod4"]);

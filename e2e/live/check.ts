@@ -872,7 +872,8 @@ function podInference(
     store: context.store,
     pool: context.pool,
     now: context.now,
-    fetch: context.fetch,
+    // The check notes each gateway's first answer, which the start line gives as `gateway_s`.
+    fetch: context.pods.watch(context.fetch),
     ...(context.wait ? { wait: context.wait } : {}),
     ...(context.generatorPeaks ? { generatorPeaks: context.generatorPeaks } : {}),
     releases,
@@ -2281,6 +2282,59 @@ const ENVIRONMENT_LINE: readonly RegExp[] = [
 /** The most characters of a pod's log the check writes: the gateway keeps about 4 MiB. */
 const LOG_FILE_CHARS = 8 * 2 ** 20;
 
+/** A system log's line that starts with its time, when the stream gave none apart. */
+const TIMED_LINE = /^(\d{4}-\d{2}-\d{2}T\S+)\s+(.*)$/;
+/** The system log's lines of a pull, as Runpod printed them on 2026-12-14 (decision 32). */
+const PULL_LINE = {
+  /** A layer's download, as `e21023191ed2 Downloading`: the pull's start, at the first. */
+  downloading: /\bDownloading\b/,
+  /** A layer pulled, as `e21023191ed2 Pull complete`: the pull's end, at the last. */
+  complete: /\bPull complete\b/,
+  /** Runpod waiting for the pull before it creates the container. */
+  fetching: /\bstill fetching image\b/,
+  /** The container's start, as `start container for docker.io/...: begin`. */
+  start: /\bstart container\b.*:\s*begin\b/,
+};
+
+/**
+ * What a Runpod pod's system log tells of its start, in seconds from the pod's creation as Runpod
+ * gives it (`createdAt`, the clock of the log's times): `pull_start_s`, its first layer's
+ * download; `pull_s`, the end of its pull, its last `Pull complete`, else the container's start
+ * after a pull; and `container_start_s`, the first `start container ...: begin`. A field whose
+ * lines the log lacks, as for an image the host had already, or past its last lines, is left
+ * out. Only times and the fixed words above are read, never a line's text.
+ */
+export function pullFields(lines: readonly PodLogLine[], createdAt: number): Fields {
+  let first: number | undefined;
+  let complete: number | undefined;
+  let start: number | undefined;
+  let pulled = false;
+  for (const { line, ts } of lines) {
+    const timed = ts === undefined ? TIMED_LINE.exec(line) : undefined;
+    const at = Date.parse(ts ?? timed?.[1] ?? "");
+    if (!Number.isFinite(at)) continue;
+    const text = timed?.[2] ?? line;
+    if (PULL_LINE.downloading.test(text)) {
+      pulled = true;
+      first ??= at;
+    } else if (PULL_LINE.complete.test(text)) {
+      pulled = true;
+      complete = Math.max(complete ?? at, at);
+    } else if (PULL_LINE.fetching.test(text)) {
+      pulled = true;
+    } else if (PULL_LINE.start.test(text)) {
+      start ??= at;
+    }
+  }
+  const since = (at: number | undefined) =>
+    at === undefined ? undefined : Math.round((at - createdAt) / 100) / 10;
+  return {
+    pull_start_s: since(first),
+    pull_s: since(complete ?? (pulled ? start : undefined)),
+    container_start_s: since(start),
+  };
+}
+
 /**
  * The provider's pods, as the check gives them to Codeman: it records every pod created, with the
  * spec it was created with, refuses to create one outside a check that may, and registers each
@@ -2311,7 +2365,12 @@ class TrackedPods {
    * The pods this run created, by ID, in order: their nonce, shared by a pod and those that
    * replaced it, when, and by which check.
    */
-  readonly #created = new Map<string, { nonce: string; at: number; check: string }>();
+  readonly #created = new Map<
+    string,
+    { nonce: string; at: number; check: string; createdAt: number }
+  >();
+  /** When each pod's gateway first answered `/health` as itself, ready or not, by ID. */
+  readonly #answers = new Map<string, number>();
   /** Each pod's gateway's URL, once read. */
   readonly #urls = new Map<string, string>();
   /** The pods whose log was fetched or tried. */
@@ -2387,6 +2446,27 @@ class TrackedPods {
     return [...this.#created.keys()].slice(count);
   }
 
+  /**
+   * `fetchFn`, also noting when each pod's gateway first answers `GET /health` as itself: its own
+   * JSON with `ready`, whether true or not, which ends a Runpod pod's start (decision 32 of the plan
+   * for generators); a provider's proxy answering for it is no answer.
+   */
+  watch(fetchFn: typeof fetch): typeof fetch {
+    return async (input, init) => {
+      const response = await fetchFn(input, init);
+      const url = input instanceof Request ? input.url : String(input);
+      if (!response.ok || (init?.method ?? "GET").toUpperCase() !== "GET") return response;
+      const id = [...this.#urls].find(([, base]) => url === `${base}/health`)?.[0];
+      if (id === undefined || this.#answers.has(id)) return response;
+      const body = (await response
+        .clone()
+        .json()
+        .catch(() => undefined)) as { ready?: unknown } | undefined;
+      if (typeof body?.ready === "boolean") this.#answers.set(id, this.#now().getTime());
+      return response;
+    };
+  }
+
   /** When the first pod of a nonce was created: a start's, before any pod replaced it. */
   createdAt(nonce: string): number | undefined {
     for (const pod of this.#created.values()) if (pod.nonce === nonce) return pod.at;
@@ -2449,14 +2529,21 @@ class TrackedPods {
    * through, and over the pods it replaced; for a start that `failed` while the pod downloaded
    * its image, its last progress, as a percentage in whole points, as the log says it; on a
    * provider that moves a pod off a slow node, how many times Codeman moved it, and on one that
-   * replaces a slow pod, how many pods it replaced.
+   * replaces a slow pod, how many pods it replaced; and, once the pod's gateway answered, when it
+   * first did, in seconds from the pod's creation as the check saw it (`gateway_s`, from `watch`).
    */
   phaseFields(id: string | undefined, failed: boolean): Fields {
     if (id === undefined) return {};
     const start = this.#startOf(id);
     const replacements = this.#host.replacesSlowPods ? start.length - 1 : undefined;
+    const answered = this.#answers.get(id);
+    const created = this.#created.get(id)?.at;
+    const gateway =
+      answered === undefined || created === undefined
+        ? undefined
+        : Math.round((answered - created) / 100) / 10;
     const phases = this.#phases.get(id);
-    if (!phases) return { replacements };
+    if (!phases) return { replacements, gateway_s: gateway };
     const lengths: PhaseLengths = {};
     for (const one of start) {
       for (const [phase, ms] of Object.entries(this.#phases.get(one)?.lengths() ?? {})) {
@@ -2475,6 +2562,7 @@ class TrackedPods {
       pulling_progress: progress === undefined ? undefined : wholePercent(progress),
       reallocations: this.#host.reallocate ? phases.reallocations : undefined,
       replacements,
+      gateway_s: gateway,
     };
   }
 
@@ -2516,7 +2604,12 @@ class TrackedPods {
     });
     this.#report.hide(pod.id);
     const before = [...this.#created].filter(([, one]) => one.nonce === nonce).map(([id]) => id);
-    this.#created.set(pod.id, { nonce, at: this.#now().getTime(), check: this.check });
+    this.#created.set(pod.id, {
+      nonce,
+      at: this.#now().getTime(),
+      check: this.check,
+      createdAt: pod.createdAt.getTime(),
+    });
     // A pod of the same nonce replaces a slow one, as on Runpod: the slow one's history says so.
     const replaced = before.at(-1);
     if (replaced !== undefined) {
@@ -2603,7 +2696,7 @@ class TrackedPods {
     const found = created[rank];
     if (!found) return;
     this.#logged.add(id);
-    const [, { nonce, check }] = found;
+    const [, { nonce, check, createdAt }] = found;
     const file = `${check}-${rank + 1}.log`;
     // Where the provider says where its pods are, the reads that changed its phase or progress.
     const phases = this.#phases.get(id);
@@ -2616,13 +2709,14 @@ class TrackedPods {
           ].join("");
     // A pod whose provider says it never ran, as one Salad gave no machine, has no gateway.
     if (phases?.phase !== undefined && !phases.ran) {
-      const system = await this.#systemLogSection(id);
+      const system = await this.#systemLogSection(id, createdAt);
       const text = [`This pod never ran${phases.neverRan()}.\n`, history, system.text].join("");
       await this.#writeLog(check, file, this.#report.scrub(text), {
         result: "unavailable",
         file,
         reason: "never-ran",
         system_lines: system.lines,
+        ...system.pull,
       });
       return;
     }
@@ -2673,13 +2767,14 @@ class TrackedPods {
       .split("\n")
       .filter((line) => line !== "").length;
     if (history !== "" && !text.endsWith("\n")) text += "\n";
-    const system = await this.#systemLogSection(id);
+    const system = await this.#systemLogSection(id, createdAt);
     await this.#writeLog(check, file, this.#report.scrub(text + history + system.text), {
       result: fetched ? "pass" : "unavailable",
       file,
       lines: fetched ? lines : undefined,
       http_status: fetched ? undefined : status,
       system_lines: system.lines,
+      ...system.pull,
     });
   }
 
@@ -2687,9 +2782,14 @@ class TrackedPods {
    * A Runpod pod's system log, the host's lifecycle stream, as a section of its file: its last
    * lines, each with its time, without those that look like environment variables or a key
    * (`ENVIRONMENT_LINE`), and a line counting them; or one line saying why it could not be read.
-   * The caller scrubs it with the rest. Empty on a provider without one.
+   * The caller scrubs it with the rest. Empty on a provider without one. `pull`: what its lines
+   * tell of the pod's pull and its container's start, from its creation at `createdAt`
+   * (`pullFields`).
    */
-  async #systemLogSection(id: string): Promise<{ text: string; lines?: number | undefined }> {
+  async #systemLogSection(
+    id: string,
+    createdAt: number,
+  ): Promise<{ text: string; lines?: number | undefined; pull?: Fields | undefined }> {
     const read = this.#systemLog;
     if (!read) return { text: "" };
     const heading = "\n--- Runpod's system log: its last lines (source=system) ---\n";
@@ -2713,7 +2813,11 @@ class TrackedPods {
         ? ""
         : `(${dropped} ${dropped === 1 ? "line" : "lines"} left out: they looked like environment variables or a key.)\n`;
     const empty = found.length === 0 ? "(No line.)\n" : "";
-    return { text: `${heading}${kept.join("")}${left}${empty}`, lines: kept.length };
+    return {
+      text: `${heading}${kept.join("")}${left}${empty}`,
+      lines: kept.length,
+      pull: pullFields(found, createdAt),
+    };
   }
 
   /** Writes a pod's log file, already scrubbed, and prints `fields` as `<check>.log`, or why not. */

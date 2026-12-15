@@ -719,27 +719,36 @@ test("a Runpod pod's states are logged and measured in Runpod's words, without a
   assert.equal(salad.neverRan(), ": it got no machine");
 });
 
-test("a Runpod host still starting past the image's budget is too slow, with no pace to judge", () => {
+test("a Runpod host whose gateway is silent past the image's budget from its creation is too slow, whatever its phase", () => {
   const hosts = new SlowNodes("p1", VLLM_BYTES, "host");
-  const read = (seconds: number) =>
-    hosts.see({ ...starting, phase: "downloading" }, after(seconds));
-  assert.equal(read(40), undefined);
-  assert.equal(read(40 + 17 * 60), undefined);
-  const slow = read(40 + 18 * 60 + 30);
+  // Runpod's status says running from the first read, while the host still pulls the image.
+  const read = (seconds: number, answered = false) =>
+    hosts.see({ ...starting, status: "running", phase: "running" }, after(seconds), answered);
+  assert.equal(read(1), undefined);
+  assert.equal(read(18 * 60), undefined);
+  const slow = read(18 * 60 + 30);
   assert.equal(slow?.why, "budget");
+  assert.equal(slow?.progress, undefined);
   assert.equal(
     hosts.moveLine(slow as NonNullable<typeof slow>),
-    "Pod p1 is replaced by a new pod (2 of 4): it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+    "Pod p1 is replaced by a new pod (2 of 4): its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
   );
-  hosts.moved(after(40 + 18 * 60 + 30), "p2");
+  // A gateway that answered ends the start, even one that does not serve yet.
+  assert.equal(read(19 * 60, true), undefined);
+  // Seen starting, as step 36 knew it, the rule is the same.
+  const seenStarting = new SlowNodes("p1", VLLM_BYTES, "host");
+  assert.equal(seenStarting.see({ ...starting, phase: "downloading" }, after(1000)), undefined);
+  assert.equal(seenStarting.see({ ...starting, phase: "downloading" }, after(1110))?.why, "budget");
+  hosts.moved(after(18 * 60 + 30), "p2");
   assert.equal(hosts.reallocations, 1);
-  // The new pod's start is timed from its own first read.
-  assert.equal(hosts.see({ ...starting, id: "p2", phase: "allocating" }, after(1200)), undefined);
-  assert.equal(hosts.see({ ...starting, id: "p2", phase: "downloading" }, after(1210)), undefined);
-  const again = hosts.see({ ...starting, id: "p2", phase: "downloading" }, after(1210 + 1110));
+  // The new pod's start is timed from its own creation.
+  const second = { ...starting, id: "p2", createdAt: after(18 * 60 + 30) };
+  assert.equal(hosts.see({ ...second, phase: "allocating" }, after(1200)), undefined);
+  assert.equal(hosts.see({ ...second, phase: "downloading" }, after(1110 + 1100)), undefined);
+  const again = hosts.see({ ...second, phase: "running" }, after(1110 + 1110));
   assert.equal(
     hosts.exhausted(again as NonNullable<typeof again>),
-    "Pod p2 found no host that starts its image fast enough: 2 pods, the last still starting after 18 min 30 s.",
+    "Pod p2 found no host that starts its image fast enough: 2 pods, the last with no answer from its gateway after 18 min 30 s.",
   );
 });
 
@@ -835,13 +844,13 @@ test("a Runpod pod still starting past its budget is replaced, and the new pod s
   assert.deepEqual(served, ["p2"]);
   assert.deepEqual(host.retired, ["p1"]);
   assert.deepEqual(host.why, [
-    "it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB",
+    "its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB",
   ]);
   assert.ok(clock.at() - CREATED.getTime() > 28 * MINUTE);
   assert.deepEqual(lines, [
     "Pod p1 is provisioning, 0 s after its creation.",
     "Pod p1 is starting (pulling its image and starting its container), 10 s after its creation.",
-    "Pod p1 is replaced by a new pod (2 of 4): it was still starting after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+    "Pod p1 is replaced by a new pod (2 of 4): its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
     // Read one interval after its creation.
     "Pod p2 is starting (pulling its image and starting its container), 10 s after its creation.",
     "Pod p2 is running its container, 10 min after its creation.",
@@ -861,11 +870,84 @@ test("a Runpod start that found no fast host in 4 pods is unavailable, each slow
   assert.ok(error instanceof PodUnavailable);
   assert.equal(
     error.message,
-    "Pod p4 found no host that starts its image fast enough: 4 pods, the last still starting after 18 min 30 s.",
+    "Pod p4 found no host that starts its image fast enough: 4 pods, the last with no answer from its gateway after 18 min 30 s.",
   );
   // The last one is its creator's to end, as any pod whose start failed.
   assert.deepEqual(host.retired, ["p1", "p2", "p3"]);
   assert.ok(lines.includes(lines.find((line) => line.includes("(4 of 4)")) ?? "missing"));
+});
+
+/** A Runpod pod whose status says running from its first read, as on 2026-12-14 (decision 32). */
+const runningAtOnce: NodeReads = (_ms, start) => ({
+  status: "running",
+  phase: "running",
+  phaseSince: new Date(start + 1000),
+});
+
+test("a Runpod pod running from its first read, its gateway silent past the budget, is replaced, and the next one serves", async () => {
+  const clock = testClock();
+  const lines: string[] = [];
+  const host = replacingHost(clock, [runningAtOnce]);
+  const asked: string[] = [];
+  const pod = await waitUntilReady(
+    { phaseWords: RUNPOD_PHASE_WORDS, get: host.get },
+    "p1",
+    async (one) => {
+      asked.push(one.id);
+      if (one.id === "p1") return false;
+      // The second pod's gateway answers 80 s after its creation, and serves 2 minutes later.
+      const age = clock.at() - one.createdAt.getTime();
+      return age >= 200_000 ? true : age >= 80_000 ? "answered" : false;
+    },
+    runpodCreator(clock, lines, host),
+  );
+  assert.equal(pod.id, "p2");
+  assert.deepEqual(host.retired, ["p1"]);
+  assert.deepEqual(host.why, [
+    "its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB",
+  ]);
+  // Its status said nothing of the pull: no phase but running, which a first read never logs.
+  assert.deepEqual(lines, [
+    "Pod p1 is replaced by a new pod (2 of 4): its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+    "Pod p2's gateway answered, 1 min 20 s after its creation; it does not serve yet.",
+  ]);
+  assert.ok(asked.includes("p1"), "the silent pod's gateway was asked");
+  // The 4th silent pod is the last.
+  const late = testClock();
+  const silent = replacingHost(late, [runningAtOnce]);
+  const error = await waitUntilReady(
+    { phaseWords: RUNPOD_PHASE_WORDS, get: silent.get },
+    "p1",
+    async () => false,
+    runpodCreator(late, [], silent),
+  ).catch((caught: unknown) => caught);
+  assert.ok(error instanceof PodUnavailable);
+  assert.equal(
+    error.message,
+    "Pod p4 found no host that starts its image fast enough: 4 pods, the last with no answer from its gateway after 18 min 30 s.",
+  );
+  assert.deepEqual(silent.retired, ["p1", "p2", "p3"]);
+});
+
+test("a Runpod pod whose gateway answered within the budget is not replaced, however long it takes to serve", async () => {
+  const clock = testClock();
+  const lines: string[] = [];
+  const host = replacingHost(clock, [runningAtOnce]);
+  // The gateway answers 75 s after the creation, and serves at 22 minutes, past the budget.
+  const pod = await waitUntilReady(
+    { phaseWords: RUNPOD_PHASE_WORDS, get: host.get },
+    "p1",
+    async () => {
+      const age = clock.at() - CREATED.getTime();
+      return age >= 22 * MINUTE ? true : age >= 75_000 ? "answered" : false;
+    },
+    runpodCreator(clock, lines, host),
+  );
+  assert.equal(pod.id, "p1");
+  assert.deepEqual(host.retired, []);
+  assert.deepEqual(lines, [
+    "Pod p1's gateway answered, 1 min 20 s after its creation; it does not serve yet.",
+  ]);
 });
 
 test("a replacement Runpod cannot create is logged, and tried again a minute later", async () => {
