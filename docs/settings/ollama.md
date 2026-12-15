@@ -153,6 +153,14 @@ first try  = 51 × 4096                             = 208896
 
 With `kv-cache-type: q8_0`, the same GPU holds about 397000 tokens, so the first try is the model's own, 262144.
 
+### The first prompt
+
+Once the model is served at its fitted context, the gateway sends it one short prompt before the pod says it is ready: `POST /api/generate` with the prompt `Hi`, `stream: false`, `keep_alive: -1` and `options.num_predict: 1` ([generate a response](../web/ollama/generate-a-response.md)). The first prompt Ollama runs on a pod took 41.9 s on a Runpod RTX A5000, the later ones 1 to 3 s: Ollama's CUDA 13 library compiles its kernels on first use (decision 25 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)). So the start pays for it, billed as the start is, rather than the first run's first request.
+
+- **No reload:** the prompt sets no `num_ctx` and keeps the load's `keep_alive`; Ollama reloads a model only when the runner's options differ (`needsReload` in Ollama's `server/sched.go`), and `num_predict` is not one of them.
+- **Its time** is logged: "Ollama ran its first prompt in 41.2 s."
+- **A failure,** an error or no answer within 5 minutes, is a warning, and the pod serves anyway: the model is loaded and fitted, and only its first request may be slower. "Warning: Ollama's first prompt failed after 300.0 s (no answer within 300 s); the pod serves anyway, and its first request may be slower."
+
 ### When it fails
 
 A start that fails stops the run with the gateway's message, in `open-key`'s log ([context and the GPU](pod-engines.md#context-and-the-gpu)).
@@ -192,6 +200,7 @@ A refusal ends the pod's registry document as a failed start, so the tasks waiti
 | Where | Example |
 | --- | --- |
 | The gateway, at each load | "Loaded qwen3-coder:30b with 4 parallel request(s) and a context of 131072 tokens: wholly on the GPU." |
+| The gateway, once served | "Ollama ran its first prompt in 41.2 s." |
 | `open-key`, the result | "Pod … serves qwen3-coder:30b with 4 parallel request(s) and a context of 131072 tokens (the model's own is 262144), wholly on the GPU; found in 5 load(s)." |
 
 ## Pod images

@@ -282,6 +282,7 @@ Its command, in place of the image's, is the [bootstrap](../glossary.md#bootstra
 | `CODEMAN_GENERATORS_SWAP` | A group's pod only: `1` when its services swap, `0` when they coexist |
 | `CODEMAN_GENERATORS_PEAK_BYTES` | A group's pod whose services coexist only: the sum of its generators' peaks, which its engine keeps free ([side by side](#side-by-side)) |
 | `CODEMAN_VLLM_WEIGHTS_BYTES` | A vLLM group's pod only: its weights' bytes, as `open-key` summed them on Hugging Face ([vLLM's sleep](#vllms-sleep)) |
+| `CODEMAN_HOST_MEMORY_GB` | A group's pod only: the host memory it asked for, in GB, which tells whose fault a generator the host's memory killed is ([the host's memory](#the-hosts-memory)) |
 | `CODEMAN_VLLM_SWAP` | `restart`, from the [`generate` check](../development/e2e/suite.md#the-generate-check) only: vLLM stops for each swap rather than sleep |
 
 A group's pod's disk also holds its generators: their models' files, and 16 GB per family for its wheels.
@@ -427,7 +428,7 @@ The command is one item per line of the script, within Salad's limits: at most 1
 
 The gateway then reports, in its status, the Node.js version it runs on and its own file's SHA-256 ([routes](self-hosted.md#routes)): what the bootstrap checked, which [the pod check](../development/e2e/suite.md#the-pod-check) compares with the pinned ones.
 
-In the pod, the gateway starts the engine with the pod's settings, finds the largest context that fits the GPU, and reports that [fit](../glossary.md#fit) in its status. How it fits is in [context and the GPU](../settings/pod-engines.md#context-and-the-gpu), and in [Ollama's memory](../settings/ollama.md#memory) and [vLLM's](../settings/vllm.md#memory).
+In the pod, the gateway starts the engine with the pod's settings, finds the largest context that fits the GPU, and reports that [fit](../glossary.md#fit) in its status. How it fits is in [context and the GPU](../settings/pod-engines.md#context-and-the-gpu), and in [Ollama's memory](../settings/ollama.md#memory) and [vLLM's](../settings/vllm.md#memory). Ollama then runs one short prompt before the pod says it is ready, so that the start, not the first request, pays for its first prompt ([the first prompt](../settings/ollama.md#the-first-prompt)).
 
 `open-key` logs the fit and gives the agent its context length, and whether its model reads images ([images](../settings/pod-engines.md#images)). For a pod the task created after a search, it records the fit in the cache of fits. A start that fails is reported in the status for 2 minutes, then the pod terminates itself.
 
@@ -585,10 +586,13 @@ For example, Wan2.2 (34.2 GB of files) asks for 37 GB; beside a sleeping vLLM wh
 
 | The count | The job's error |
 | --- | --- |
-| Rose | "The host ran out of memory (its limit: N GiB) while `<model>` loaded or ran: a fault of this host, so another attempt may land on a host with more memory.", with `error_code: host-memory`. N is the cgroup's limit, else the host's `MemTotal` |
+| Rose, the limit below what the pod asked, or either unknown | The host's fault: "The host ran out of memory (its limit: N GiB) while `<model>` loaded or ran: a fault of this host, so another attempt may land on a host with more memory.", with `error_code: host-memory` |
+| Rose, the limit at or above what the pod asked | Codeman's estimate's fault: "The host ran out of memory at its limit of 46.6 GiB, above the 37 GB Codeman asked for, while `<model>` loaded or ran: Codeman's estimate of the host memory it needs falls short, not a fault of this host, so another attempt would likely fail again.", with `error_code: memory-estimate` |
 | Did not rise, or cannot be read | The signal first, the model, and the server's last line rather than its last three, which loading fills with progress bars |
 
-A family that the host's memory stopped 3 times answers new jobs with `503` `host_memory`. The tool tells the agent that the host lacked memory and not to ask the same job again on this pod.
+The limit is the cgroup's, else the host's `MemTotal`; what the pod asked is `CODEMAN_HOST_MEMORY_GB`, the need above (step 41 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)).
+
+A family that the host's memory stopped 3 times answers new jobs with `503` `host_memory`, or `memory_estimate` for the estimate. The tool tells the agent that the host lacked memory, or that it ran out of what Codeman asked, and not to ask the same job again on this pod; only for the host does it add that another run may get a host with more memory.
 
 #### Swapping
 

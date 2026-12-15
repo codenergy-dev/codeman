@@ -1078,6 +1078,22 @@ describe("the generate check", () => {
     assert.match(line(lines, "done"), /result=infrastructure/);
   });
 
+  test("a job the host's memory failed at what Codeman asked is a failure, naming the limit and the ask", async () => {
+    const { code, lines, runpod } = await run(
+      ["--checks=generate", "--generate-kinds=video"],
+      { generators: { memoryEstimateJobs: true } },
+      { generatorFiles: files },
+    );
+    assert.equal(code, 1);
+    assertAllTerminated(runpod);
+    assertNothingLeaks(lines, runpod);
+    assert.match(
+      line(lines, "generate.video"),
+      /^\[pod-check\] generate.video result=fail kind=video model=Wan-AI\/Wan2.2-TI2V-5B-Diffusers error=MemoryEstimate host_memory_limit_gib=46.6 host_memory_asked_gb=37 message="The job failed on the pod: its host ran out of the memory Codeman asked for it\. The host ran out of memory at its limit of 46\.6 GiB, above the 37 GB .*" generate_s=[\d.]+ swaps=true reason="The host ran out of the memory Codeman asked for while the generator loaded or ran: Codeman's estimate falls short, not the host's fault."$/,
+    );
+    assert.match(line(lines, "done"), /result=fail/);
+  });
+
   test("restarts vLLM when asked, and fails when a job fails, terminating the pod", async () => {
     const { code, lines, runpod } = await run(
       ["--checks=generate", "--generate-kinds=3d", "--vllm-swap=restart"],

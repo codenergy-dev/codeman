@@ -15,6 +15,7 @@ import {
   HostGpuUnusable,
   hostFaultCode,
   hostGpu,
+  hostMemoryBlame,
   hostMemoryText,
   libcudaText,
   listenEverywhere,
@@ -419,4 +420,24 @@ test("a generator the host's memory killed names the limit, and blames the host"
     "The host ran out of memory (its limit: 31.5 GiB) while Wan-AI/Wan2.2-TI2V-5B-Diffusers loaded or ran: a fault of this host, so another attempt may land on a host with more memory.",
   );
   assert.match(hostMemoryText("x", undefined), /\(its limit unknown\) while x loaded or ran/);
+});
+
+test("a generator the host's memory killed blames Codeman's estimate at or above the ask, else the host", () => {
+  const what = "Wan-AI/Wan2.2-TI2V-5B-Diffusers";
+  assert.deepEqual(hostMemoryBlame(what, 46.57 * 2 ** 30, 37), {
+    text: "The host ran out of memory at its limit of 46.6 GiB, above the 37 GB Codeman asked for, while Wan-AI/Wan2.2-TI2V-5B-Diffusers loaded or ran: Codeman's estimate of the host memory it needs falls short, not a fault of this host, so another attempt would likely fail again.",
+    code: "memory-estimate",
+  });
+  assert.match(hostMemoryBlame(what, 37e9, 37).text, /at its limit of 34\.5 GiB, at the 37 GB/);
+  // Below the ask, or with the limit or the ask unknown: the host, as before.
+  for (const [limit, asked] of [
+    [37e9 - 1, 37],
+    [undefined, 37],
+    [31.5 * 2 ** 30, undefined],
+  ] as const) {
+    assert.deepEqual(hostMemoryBlame(what, limit, asked), {
+      text: hostMemoryText(what, limit),
+      code: "host-memory",
+    });
+  }
 });

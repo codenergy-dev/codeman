@@ -198,7 +198,7 @@ The 3D model's source is the image made before, or the check's own PNG of a red 
 
 **A GPU Ollama cannot use,** a model with no byte on a GPU it fits ([wholly on the GPU](../../settings/ollama.md#wholly-on-the-gpu)), ends `generate.start` with `result=infrastructure`, `error=HostGpuUnusable`, and the gateway's message, which names the GPU as `nvidia-smi` describes it. The `ollama` and `vllm` checks' `<engine>.start` end the same way for either fault of the host.
 
-**A host that runs out of memory** while a generator loads or runs, as the gateway tells from the cgroup's OOM kills ([the host's memory](../../inference/pods.md#the-hosts-memory)), ends that kind's `generate.<kind>` line with `result=infrastructure`, `error=HostMemory` and `host_memory_limit_gib`, the pod's memory limit. The other kinds still run; the check ends as `infrastructure` when no other line failed.
+**A host that runs out of memory** while a generator loads or runs, as the gateway tells from the cgroup's OOM kills ([the host's memory](../../inference/pods.md#the-hosts-memory)), ends that kind's `generate.<kind>` line with `result=infrastructure`, `error=HostMemory` and `host_memory_limit_gib`, the pod's memory limit. The other kinds still run; the check ends as `infrastructure` when no other line failed. When the limit was at or above what the pod asked, the fault is Codeman's estimate: the line has `result=fail`, `error=MemoryEstimate`, `host_memory_limit_gib` and `host_memory_asked_gb`.
 
 Each `generate.<kind>` line gives what the maintainer records:
 

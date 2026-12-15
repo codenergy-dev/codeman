@@ -175,24 +175,33 @@ const SIZE = 18_000_000_000;
 /**
  * Ollama for the gateway's start: it pulls, shows the model, lists it, and loads it with the
  * context it was restarted with, wholly on the GPU only when `fits` says so, or wholly off it with
- * `offGpu`, as when it finds no GPU it can use. `calls` lists the routes it answered, and
- * `restarts` each context the gateway restarted it with.
+ * `offGpu`, as when it finds no GPU it can use. `calls` lists the routes it answered, `prompts`
+ * the bodies of the `/api/generate` that hold a prompt, and `restarts` each context the gateway
+ * restarted it with. `promptFails` answers a prompt with 500.
  */
 async function fakeOllama(options: {
   fits: (context: number) => boolean;
   show?: unknown;
   configured?: number;
   offGpu?: boolean;
+  promptFails?: boolean;
 }) {
   const calls: string[] = [];
+  const prompts: unknown[] = [];
   const restarts: (number | undefined)[] = [];
   let context = options.configured;
   let loaded = false;
   const server: Server = createServer(async (request, response) => {
-    for await (const _ of request) {
-      // Drain the body.
-    }
+    let body = "";
+    for await (const chunk of request) body += chunk;
     calls.push(`${request.method} ${request.url}`);
+    if (request.url === "/api/generate" && body.includes('"prompt"')) {
+      prompts.push(JSON.parse(body));
+      if (options.promptFails) {
+        response.writeHead(500, { "Content-Type": "application/json" });
+        return response.end('{"error":"CUDA error: out of memory"}');
+      }
+    }
     response.writeHead(200, { "Content-Type": "application/json" });
     if (request.url === "/api/pull") return response.end('{"status":"success"}\n');
     if (request.url === "/api/show") return response.end(JSON.stringify(options.show ?? SHOW));
@@ -234,7 +243,7 @@ async function fakeOllama(options: {
       loaded = false;
     },
   };
-  return { ollama, calls, restarts, close: () => server.close() };
+  return { ollama, calls, prompts, restarts, close: () => server.close() };
 }
 
 test("with a context in the pod's settings, it loads once and checks the GPU", async () => {
@@ -253,6 +262,11 @@ test("with a context in the pod's settings, it loads once and checks the GPU", a
     "GET /api/tags",
     "POST /api/generate",
     "GET /api/ps",
+    // The first prompt, once loaded (decision 25 of the plan for generators).
+    "POST /api/generate",
+  ]);
+  assert.deepEqual(fake.prompts, [
+    { model: MODEL, prompt: "Hi", stream: false, keep_alive: -1, options: { num_predict: 1 } },
   ]);
   assert.deepEqual(fit, {
     contextLength: 65536,
@@ -270,6 +284,48 @@ test("with a context in the pod's settings, it loads once and checks the GPU", a
   assert.ok(
     logs.includes(`Serving ${MODEL} with a context length of 65536, from the pod's settings.`),
   );
+  const last = logs.at(-1) ?? "";
+  assert.match(last, /^Ollama ran its first prompt in \d+\.\d s\.$/);
+});
+
+test("Ollama's first prompt runs once the fitted context is served, and its failure is a warning", async () => {
+  // A search: the prompt comes after the last load, at the context served, with no restart after.
+  const fake = await fakeOllama({ fits: (context) => context <= 65536 });
+  const logs: string[] = [];
+  const fit = await prepareOllama(fake.ollama, MODEL, (message) => logs.push(message), {
+    parallel: 4,
+    gpuMemoryGb: 48,
+  });
+  fake.close();
+  assert.equal(fake.prompts.length, 1);
+  assert.equal(fake.calls.at(-1), "POST /api/generate");
+  assert.equal(fake.restarts.at(-1), fit.contextLength);
+  const serving = logs.findIndex((line) => line.startsWith(`Serving ${MODEL}`));
+  assert.ok(serving >= 0);
+  assert.match(logs[serving + 1] ?? "", /^Ollama ran its first prompt in \d+\.\d s\.$/);
+
+  // A prompt that fails leaves the start serving, with a warning.
+  const failing = await fakeOllama({ fits: () => true, configured: 65536, promptFails: true });
+  const warned: string[] = [];
+  const served = await prepareOllama(failing.ollama, MODEL, (message) => warned.push(message), {
+    configured: 65536,
+    parallel: 1,
+  });
+  failing.close();
+  assert.equal(served.contextLength, 65536);
+  assert.equal(failing.prompts.length, 1);
+  assert.match(
+    warned.at(-1) ?? "",
+    /^Warning: Ollama's first prompt failed after \d+\.\d s \(it answered 500: CUDA error: out of memory\); the pod serves anyway, and its first request may be slower\.$/,
+  );
+  // A start whose model does not fit sends no prompt.
+  const unfit = await fakeOllama({ fits: () => false, configured: 262144 });
+  await assert.rejects(
+    prepareOllama(unfit.ollama, MODEL, () => undefined, { configured: 262144, parallel: 4 }),
+    FitFailure,
+  );
+  unfit.close();
+  assert.deepEqual(unfit.prompts, []);
 });
 
 test("the fit says the model reads images when Ollama lists its vision capability", async () => {

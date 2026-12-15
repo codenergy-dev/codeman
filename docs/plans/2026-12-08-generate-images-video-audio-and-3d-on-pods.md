@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-14T21:31:44-03:00
+updated_at: 2026-12-14T22:00:25-03:00
 commit: ef8a9e6
 ---
 
@@ -288,6 +288,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
    - **Answer (2026-12-11):** measure first: the `generate` check sends a chat before any job (step 31). Once confirmed, choose between a short prompt at the end of Ollama's start, which moves the cost there, and `OLLAMA_LLM_LIBRARY=cuda_v12`, which removes it but changes how every Ollama pod runs.
    - **Measured (2026-12-14):** on a Runpod RTX A5000 at `ec704fc`, the check's chat before any job took 41.9 s, the chats after each job 1.1 to 2.9 s: the first prompt Ollama runs on a pod is the slow one, whatever ran before it.
    - **Recommendation:** a short prompt at the end of Ollama's start, which moves those 40 s into the start, billed as the start is, rather than `OLLAMA_LLM_LIBRARY=cuda_v12`, which changes the CUDA library of every Ollama pod.
+   - **Answer (2026-12-14):** the short prompt (step 43).
 26. **The pods' logs in the checks' reports,** asked by the maintainer on 2026-12-11: what the gateway, the engine and the generators print, which Runpod's and Salad's consoles show while a pod runs, kept with each live check's run to explain what happened. Everything the pod prints goes to its container's standard output: the gateway's `[codeman]` lines, and Ollama's, vLLM's and the generator servers' own, which the gateway passes on. The repository is public, and so are its runs' logs and artifacts to anyone signed in to GitHub, so nothing secret may reach them.
    - **Options:**
      - (a) **The gateway keeps its output and the check fetches it.** The gateway keeps the last lines of its standard output and error in memory, with the values it knows to be secret replaced (the run's tokens, the provider's and registry's credentials it holds); `GET /admin/log`, behind the admin API's credential as `/admin/status` is, serves them. Before the pod ends, the check fetches them, scrubs them again with the run's own secrets, and writes one file per pod; the workflow uploads them as an artifact kept a few days (`actions/upload-artifact`, pinned to a full SHA). One way for both providers, and Codeman decides what leaves the pod. It needs a new admin route, a CI change and a new action.
@@ -323,6 +324,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (b) **The system log during the start:** Codeman reads it every minute while the pod starts, and the phases come from its lines; more calls to a stream with no progress in it.
      - (c) **Leave Runpod's rule as it is,** knowing that it never acts.
    - **Recommendation:** (a): one rule for any provider, on what the gateway itself tells.
+   - **Answer (2026-12-14):** (a) (step 42).
 
 ### Changes that need approval
 
@@ -356,6 +358,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | A Runpod pod's states measured, its system log read by the live pod checks, and a slow host's pod created again up to 3 times, each billed | Pods' behavior; external service already in use, new API; money | 29 | Approved 2026-12-12 |
 | A GPU chosen for the pod check on Salad, and a Salad dispatch of up to 120 minutes, with the job's timeout to match | CI; runner minutes | 30 | Approved 2026-12-14 |
 | The generators' torch 2.14.1, `+cu130` and `+cpu`, instead of 2.15.0 `+cu132` and `+cpu`, with the families' trees resolved and audited again | Dependencies, on pods | 31 | Approved 2026-12-14 |
+| A Runpod pod replaced when its gateway has not answered past its image's budget, and Ollama's first prompt sent in its start, billed as the start | Pods' behavior; money | 32, 25 | Approved 2026-12-14 |
 
 ## Steps
 
@@ -608,6 +611,11 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The fix:** the image-to-video pipeline shares the text pipeline's components without any cast: bfloat16 on a GPU, the VAE kept in float32 as the card asks, and the modules diffusers keeps in float32 left so.
     - **The blame:** a job that runs the host out of memory when its limit is at or above what Codeman asked is Codeman's estimate's fault, a `fail`, not the host's; below it, the host's, as now.
     - Done when the generator server's tests cover the components' dtypes after the load, the gateway's tests cover both blames, and the docs say so.
+    - **Done** (this commit): [the generator server's families](../inference/generator-server.md#families), [the host's memory](../inference/pods.md#the-hosts-memory), the pod's [variables](../inference/pods.md#creating), the [routes](../inference/self-hosted.md#generator-routes), [the `generate` check](../development/e2e/suite.md#the-generate-check) and the troubleshooting of [Runpod](../installation/runpod.md#troubleshooting) and [Salad](../installation/salad.md#troubleshooting). `Wan.load` builds `WanImageToVideoPipeline` itself from `text.components`, with `image_encoder=None`, `image_processor=None`, the text pipeline's `boundary_ratio` (`null` for TI2V-5B) and `expand_timesteps=True`, the keyword arguments of its `__init__` at diffusers 0.43.0: no `from_pipe`, so no `to(dtype=…)`; each component is the one `from_pretrained` loaded, in bfloat16 on a GPU and float32 on a CPU, the VAE in float32. The server's unit tests load Wan on stand-ins for torch and diffusers whose `from_pipe` casts as 0.43.0's does: no component is cast, on `cuda` or `cpu`, and both pipelines share the same objects; they fail on the old code. `open-key` gives a group's pod `CODEMAN_HOST_MEMORY_GB`, its ask, and the supervisor's `hostMemoryBlame` compares the cgroup's limit (else `MemTotal`) with it: at or above, "The host ran out of memory at its limit of 46.6 GiB, above the 37 GB Codeman asked for, while … loaded or ran: Codeman's estimate of the host memory it needs falls short, not a fault of this host, so another attempt would likely fail again.", `error_code: memory-estimate` and, after 3 kills, `503` `memory_estimate`; below it, or with either unknown, the host's message and `host-memory` as before. The tool's text for the estimate drops "another run may get a host with more memory"; the check gives `result=fail error=MemoryEstimate host_memory_limit_gib=46.6 host_memory_asked_gb=37`. Unconfirmed on a pod: Wan2.2's host memory and GPU peak in bfloat16, and whether bfloat16 with the float32 VAE runs both pipelines on a GPU, never run so before (the old cast made every component float32); and whether 37 GB then suffices.
+
+42. **A Runpod pod's start ends at its gateway's first answer** (decision 32): on Runpod, a pod whose gateway has not answered past its image's budget (2 minutes per GB, step 35) is replaced as step 36 says, whatever Runpod's status; the status's phases stay when Runpod gives them. The check reads the system log's `Pull complete` and `start container …: begin` lines and gives the pull's length and the container's start. Done when unit tests cover a pod whose status says running from the first read, replaced for a silent gateway, and the check's lengths from a system log, and the docs say so.
+43. **Ollama's first prompt in its start** (decision 25): once Ollama has loaded the primary at its fitted context, the gateway sends it one short prompt before it says the pod is ready, and logs how long it took. Done when unit tests cover it and the docs say so.
+    - **Done** (this commit): [the first prompt](../settings/ollama.md#the-first-prompt) and [starting](../inference/pods.md#starting). `prepareOllama` ends, once the model is served at its fitted context, from the settings or the search, with `firstPrompt`: `POST /api/generate` `{ prompt: "Hi", stream: false, keep_alive: -1, options: { num_predict: 1 } }`, no `num_ctx`, so the model does not reload (`needsReload` in Ollama's `server/sched.go` at v0.40.10 compares the runner's options only, read at the tag; not yet in `docs/web/`). It logs "Ollama ran its first prompt in 41.2 s."; an error or no answer within 5 minutes (`FIRST_PROMPT_MS`) logs "Warning: Ollama's first prompt failed after … s (…); the pod serves anyway, and its first request may be slower." and the start goes on, since the model is loaded and fitted and only its first request would be slower. A start that does not fit sends no prompt; one that swaps after a refusal beside the generators sends it once, after its last fit. The fake Ollama of the gateway's tests records the prompts and can fail them. Unconfirmed on a pod: that the first prompt takes the 40 s there and the check's `generate.warm` chat then about a second.
 
 ### The E2E workflow's parameters
 

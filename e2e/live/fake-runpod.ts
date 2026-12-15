@@ -208,6 +208,8 @@ export interface FakeOptions {
     failJobs?: boolean;
     /** Jobs fail for the host's memory, with `error_code: host-memory`. */
     hostMemoryJobs?: boolean;
+    /** Jobs fail for Codeman's estimate of the host memory, with `error_code: memory-estimate`. */
+    memoryEstimateJobs?: boolean;
     /** The GPU's total memory the supervisor reports, in MiB; none by default. */
     gpuTotalMib?: number;
   };
@@ -918,6 +920,14 @@ export class FakeRunpod {
         state: "failed",
         error: `The host ran out of memory (its limit: 31.5 GiB) while ${job.model} loaded or ran: a fault of this host, so another attempt may land on a host with more memory.`,
         error_code: "host-memory",
+      });
+    }
+    if (this.options.generators?.memoryEstimateJobs) {
+      return json(200, {
+        id: match[1],
+        state: "failed",
+        error: `The host ran out of memory at its limit of 46.6 GiB, above the 37 GB Codeman asked for, while ${job.model} loaded or ran: Codeman's estimate of the host memory it needs falls short, not a fault of this host, so another attempt would likely fail again.`,
+        error_code: "memory-estimate",
       });
     }
     if (this.options.generators?.failJobs) {

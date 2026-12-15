@@ -12,6 +12,7 @@ import {
   type GeneratorManifest,
   type GeneratorVariant,
   generatorBytes,
+  HOST_MEMORY_VARIABLE,
   type ModelFile,
   parseLock,
   parseManifest,
@@ -97,6 +98,18 @@ export function generatorsPeakBytes(
   const text = env[GENERATORS_PEAK_VARIABLE] ?? "";
   const value = Number(text);
   return /^\d{1,16}$/.test(text) && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+}
+
+/**
+ * The host memory the pod asked for, in GB, from `HOST_MEMORY_VARIABLE`; undefined when unset or
+ * not a positive whole number.
+ */
+export function hostMemoryAskGb(
+  env: Readonly<Record<string, string | undefined>>,
+): number | undefined {
+  const text = env[HOST_MEMORY_VARIABLE] ?? "";
+  const value = Number(text);
+  return /^\d{1,6}$/.test(text) && value > 0 ? value : undefined;
 }
 
 /**

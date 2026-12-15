@@ -10,7 +10,7 @@ import {
 } from "../../src/action.ts";
 import { BOOTSTRAP_VARIABLES, bootstrapCommand } from "../../src/gateway/bootstrap.ts";
 import { GATEWAY_VERSION } from "../../src/gateway/gateway.ts";
-import { HOST_CUDA, HOST_GPU, HOST_MEMORY } from "../../src/gateway/host.ts";
+import { HOST_CUDA, HOST_GPU, HOST_MEMORY, MEMORY_ESTIMATE } from "../../src/gateway/host.ts";
 import { type FitReport, GATEWAY_PORT } from "../../src/gateway/pod.ts";
 import type { VllmFitReport } from "../../src/gateway/vllm.ts";
 import type { InferenceEngine } from "../../src/inference/engine.ts";
@@ -1347,6 +1347,10 @@ async function generateHostMemory(
 /** The words of `hostMemoryText` (src/gateway/host.ts) that name the pod's memory limit. */
 const HOST_MEMORY_TEXT = /ran out of memory \(its limit: (\d{1,6}(?:\.\d)?) GiB\)/;
 
+/** The words of `hostMemoryBlame`'s (src/gateway/host.ts) that name the limit and the ask. */
+const MEMORY_ESTIMATE_TEXT =
+  /ran out of memory at its limit of (\d{1,6}(?:\.\d)?) GiB, (?:above|at) the (\d{1,6}) GB Codeman asked for/;
+
 /** The words of `HostCudaTooOld`'s message (src/gateway/host.ts) that name both versions. */
 const HOST_CUDA_TEXT = /supports CUDA (\d{1,3}\.\d{1,3}), older than the (\d{1,3}\.\d{1,3}) that/;
 
@@ -1550,6 +1554,25 @@ async function generateOne(
           ...beside,
           reason:
             "The host ran out of memory while the generator loaded or ran: the host's fault, not Codeman's.",
+        },
+      };
+    }
+    // The host gave what Codeman asked, and ran out of it: Codeman's estimate (step 41).
+    if (error instanceof GenerationError && error.code === MEMORY_ESTIMATE) {
+      const said = MEMORY_ESTIMATE_TEXT.exec(error.message);
+      return {
+        fields: {
+          result: "fail",
+          kind,
+          model,
+          error: "MemoryEstimate",
+          host_memory_limit_gib: said ? Number(said[1]) : undefined,
+          host_memory_asked_gb: said ? Number(said[2]) : undefined,
+          message: context.report.cleanMessage(error.message),
+          generate_s: seconds(start, context.now().getTime()),
+          ...beside,
+          reason:
+            "The host ran out of the memory Codeman asked for while the generator loaded or ran: Codeman's estimate falls short, not the host's fault.",
         },
       };
     }

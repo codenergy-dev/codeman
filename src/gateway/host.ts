@@ -498,6 +498,32 @@ export function hostMemoryText(what: string, limitBytes: number | undefined): st
   return `The host ran out of memory (${limit}) while ${what} loaded or ran: a fault of this host, so another attempt may land on a host with more memory.`;
 }
 
+/**
+ * The marker of a generator server the host's memory killed though the host gave what `open-key`
+ * asked: Codeman's estimate of the host memory, not the host (step 41 of the plan for generators).
+ */
+export const MEMORY_ESTIMATE = "memory-estimate";
+
+/**
+ * Who a generator server the OOM killer killed blames: Codeman's estimate when the host's limit is
+ * at or above the `askedGb` GB the pod asked for, else the host (`hostMemoryText`), as when the
+ * limit or the ask is unknown.
+ */
+export function hostMemoryBlame(
+  what: string,
+  limitBytes: number | undefined,
+  askedGb: number | undefined,
+): { text: string; code: string } {
+  if (limitBytes === undefined || askedGb === undefined || limitBytes < askedGb * 1e9) {
+    return { text: hostMemoryText(what, limitBytes), code: HOST_MEMORY };
+  }
+  const where = limitBytes > askedGb * 1e9 ? "above" : "at";
+  return {
+    text: `The host ran out of memory at its limit of ${gibText(limitBytes)} GiB, ${where} the ${askedGb} GB Codeman asked for, while ${what} loaded or ran: Codeman's estimate of the host memory it needs falls short, not a fault of this host, so another attempt would likely fail again.`,
+    code: MEMORY_ESTIMATE,
+  };
+}
+
 function gibText(bytes: number): string {
   return (bytes / 2 ** 30).toFixed(1);
 }

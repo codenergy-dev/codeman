@@ -445,6 +445,7 @@ export async function prepareOllama(
       throw new FitFailure(explicitMessage(model, parallel, context, placement, error));
     }
     log(`Serving ${model} with a context length of ${context}, from the pod's settings.`);
+    await firstPrompt(server, model, log);
     return report(context, placement, "settings");
   }
 
@@ -484,7 +485,58 @@ export async function prepareOllama(
     throw new FitFailure(explicitMessage(model, parallel, best, placement, error));
   }
   log(`Serving ${model} with a context length of ${best}.`);
+  await firstPrompt(server, model, log);
   return report(best, placement, cached === best && loads === 1 ? "cache" : "search");
+}
+
+/** How long the gateway waits for Ollama's first prompt before it gives up on it. */
+export const FIRST_PROMPT_MS = 300_000;
+
+/**
+ * Sends the loaded model one short prompt, of one token, before the pod says it is ready (decision
+ * 25 of the plan for generators): the first prompt Ollama runs on a pod compiles its CUDA kernels,
+ * about 40 s, which the start then pays instead of the first run's request. It asks nothing that
+ * reloads the model: no `num_ctx`, and `keep_alive: -1` as the load (`needsReload` in Ollama's
+ * server/sched.go compares the runner's options only; `num_predict` is not one). A failure is a
+ * warning: the model is loaded, and only its first request is slower.
+ */
+async function firstPrompt(
+  server: Pick<OllamaServer, "url" | "fetch">,
+  model: string,
+  log: (message: string) => void,
+): Promise<void> {
+  const started = performance.now();
+  const took = () => ((performance.now() - started) / 1000).toFixed(1);
+  try {
+    const response = await (server.fetch ?? fetch)(`${server.url}/api/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        prompt: "Hi",
+        stream: false,
+        keep_alive: -1,
+        options: { num_predict: 1 },
+      }),
+      signal: AbortSignal.timeout(FIRST_PROMPT_MS),
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      const error = /"error"\s*:\s*"([^"]*)"/.exec(text)?.[1];
+      throw new Error(`it answered ${response.status}${error ? `: ${error}` : ""}`);
+    }
+    log(`Ollama ran its first prompt in ${took()} s.`);
+  } catch (failure) {
+    const why =
+      failure instanceof Error && failure.name === "TimeoutError"
+        ? `no answer within ${FIRST_PROMPT_MS / 1000} s`
+        : failure instanceof Error
+          ? failure.message
+          : String(failure);
+    log(
+      `Warning: Ollama's first prompt failed after ${took()} s (${why}); the pod serves anyway, and its first request may be slower.`,
+    );
+  }
 }
 
 /** The model's digest and size on disk, from `GET /api/tags` (docs/web/ollama/list-models.md). */

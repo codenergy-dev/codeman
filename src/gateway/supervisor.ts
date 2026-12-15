@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { GeneratorKind } from "../kinds.ts";
 import { type FamilyProcess, killed, type Launch, lastOutput, readJson } from "./family.ts";
 import type { ServedGenerator } from "./generators.ts";
-import { HOST_MEMORY, hostMemoryText } from "./host.ts";
+import { HOST_MEMORY, hostMemoryBlame, MEMORY_ESTIMATE } from "./host.ts";
 import type { RequestRecord } from "./usage.ts";
 
 // Step 9 of the plan to generate images, video, audio and 3D on pods: the supervisor in the
@@ -159,6 +159,12 @@ export interface SwapMeasures {
   gpu_after_load_mib?: number;
 }
 
+/** The `503`'s code of a failed family, by its failure's marker. */
+const FAILED_CODES: Readonly<Record<string, string>> = {
+  [HOST_MEMORY]: "host_memory",
+  [MEMORY_ESTIMATE]: "memory_estimate",
+};
+
 /** The measured jobs `/admin/status` lists, the newest last. */
 const MEASURED_JOBS = 16;
 
@@ -166,10 +172,13 @@ const MEASURED_JOBS = 16;
  * What tells a generator server killed for the host's memory (decision 23 of the plan for
  * generators): the cgroup's OOM kills (`oomKills` in host.ts), read before each server starts
  * and after it is killed, and the pod's memory limit (`memoryLimit`), which the jobs' error names.
+ * `askedGb`, the host memory the pod asked for (`hostMemoryAskGb`), tells whose fault it is: at or
+ * above it, Codeman's estimate's (`hostMemoryBlame`).
  */
 export interface HostMemoryReaders {
   kills: () => Promise<number | undefined>;
   limit: () => Promise<number | undefined>;
+  askedGb?: number | undefined;
 }
 
 /** Why a server stopped, for its jobs and its family, and the cause's marker when one is known. */
@@ -427,7 +436,7 @@ export class Supervisor {
         503,
         error(
           `The ${served.family} generators failed: ${failed}`,
-          this.#failedCodes.get(served.family) === HOST_MEMORY ? "host_memory" : undefined,
+          FAILED_CODES[this.#failedCodes.get(served.family) ?? ""],
         ),
       );
     }
@@ -695,7 +704,8 @@ export class Supervisor {
   /**
    * Why a server stopped, once it did: when it was killed (`killed` in family.ts) and the cgroup's
    * OOM kills rose since it started, the host's memory, marked `HOST_MEMORY` (decision 23 of the
-   * plan for generators). Otherwise its end, its signal first and, when killed, a short excerpt
+   * plan for generators), or `MEMORY_ESTIMATE` when the host gave what the pod asked for (step
+   * 41). Otherwise its end, its signal first and, when killed, a short excerpt
    * of its output rather than its last lines, which loading fills with progress bars.
    */
   #why(server: FamilyProcess): Promise<Stopped> {
@@ -711,10 +721,7 @@ export class Supervisor {
         const after = await readers?.kills().catch(() => undefined);
         if (before !== undefined && after !== undefined && after > before) {
           const limit = await readers?.limit().catch(() => undefined);
-          return {
-            text: hostMemoryText(model ?? `the ${family} generators`, limit),
-            code: HOST_MEMORY,
-          };
+          return hostMemoryBlame(model ?? `the ${family} generators`, limit, readers?.askedGb);
         }
         const how = end.signal ?? `code ${end.code}`;
         const output = lastOutput(end.lines);

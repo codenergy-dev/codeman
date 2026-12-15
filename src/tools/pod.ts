@@ -10,6 +10,7 @@ import {
   type GeneratorBackend,
   HOST_MEMORY_CODE,
   MAX_GENERATED_BYTES,
+  MEMORY_ESTIMATE_CODE,
   type ToolSpec,
 } from "./generators.ts";
 import { providerText } from "./media.ts";
@@ -348,6 +349,15 @@ class PodJob {
           HOST_MEMORY_CODE,
         );
       }
+      if (job.state === "failed" && job.error_code === MEMORY_ESTIMATE_CODE) {
+        // Codeman's estimate of the host memory, not the host (step 41 of the plan for generators).
+        const reason = typeof job.error === "string" ? ` ${providerText(job.error)}` : "";
+        throw new GenerationError(
+          `The job failed on the pod: its host ran out of the memory Codeman asked for it.${reason} The same job would likely fail again: go on without it, or ask for a smaller one.`,
+          false,
+          MEMORY_ESTIMATE_CODE,
+        );
+      }
       if (job.state === "failed" || job.state === "cancelled") {
         const reason = typeof job.error === "string" ? `: ${providerText(job.error)}` : ".";
         throw new GenerationError(`The job ${job.state} on the pod${reason}`);
@@ -406,6 +416,14 @@ class PodJob {
         `The pod's host has too little memory for this generator${said} No job of it on this pod can succeed: go on without this tool; another run may get a host with more memory.`,
         false,
         HOST_MEMORY_CODE,
+      );
+    }
+    if (status === 503 && error?.code === "memory_estimate") {
+      // The host's memory killed this model's server again and again, at what Codeman asked for.
+      return new GenerationError(
+        `The pod's host ran out of the memory Codeman asked for this generator${said} No job of it on this pod can succeed: go on without this tool.`,
+        false,
+        MEMORY_ESTIMATE_CODE,
       );
     }
     if (when === "submit" && (status === 400 || status === 404 || status === 413)) {

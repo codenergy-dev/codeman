@@ -22,6 +22,7 @@ import {
   generatorsVariable,
   generatorVariant,
   gpuMemoryUsed,
+  hostMemoryAskGb,
   LIBCUDA_PROBE_CODE,
   libcudaReading,
   type PreparedGenerators,
@@ -562,6 +563,10 @@ test("CODEMAN_GENERATORS names the manifest by URL and SHA-256, and the models",
   assert.equal(generatorsPeakBytes({ CODEMAN_GENERATORS_PEAK_BYTES: "8589934592" }), 2 ** 33);
   for (const bad of [undefined, "", "0", "-1", "1e9", "1.5", "x"]) {
     assert.equal(generatorsPeakBytes({ CODEMAN_GENERATORS_PEAK_BYTES: bad }), undefined, bad);
+  }
+  assert.equal(hostMemoryAskGb({ CODEMAN_HOST_MEMORY_GB: "37" }), 37);
+  for (const bad of [undefined, "", "0", "-1", "37.5", "1e3", "x"]) {
+    assert.equal(hostMemoryAskGb({ CODEMAN_HOST_MEMORY_GB: bad }), undefined, bad);
   }
 });
 

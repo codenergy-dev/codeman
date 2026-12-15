@@ -11,6 +11,8 @@ One process per family, each with its family's Python environment from Codeman's
 | `diffusers` | `image`, `video`, `music`, `speech` | FLUX.2 klein 4B, Wan2.2 TI2V-5B, ACE-Step 1.5 XL turbo, VoxCPM2 | diffusers' `Flux2KleinPipeline`, `WanPipeline` and `WanImageToVideoPipeline`, `AceStepPipeline`; voxcpm's `VoxCPM` |
 | `triposr` | `3d` | TripoSR, with BiRefNet as its helper | TripoSR's own code, with [Codeman's patches](../development/dependencies.md#triposrs-patches) |
 
+**The diffusers pipelines' dtypes:** bfloat16 with CPU offload on a GPU, float32 on a CPU. Wan2.2's VAE stays in float32, as its card asks, and the modules diffusers keeps in float32 stay so. `WanImageToVideoPipeline` is built on `WanPipeline`'s own components, with `expand_timesteps` and no image encoder, and not with `from_pipe`: diffusers 0.43.0's `from_pipe` casts the shared components to its `dtype`, float32 when none is given, which doubled Wan2.2's transformer and text encoder in the host's memory and on the GPU (step 41 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)).
+
 ## Starting and stopping
 
 The gateway installs each family's environment in the pod's [third stage](pods.md#the-third-stage), then starts a family's server when it first needs it ([the supervisor](pods.md#the-supervisor)), with a command such as:

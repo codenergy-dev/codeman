@@ -3167,6 +3167,8 @@ test("a group's pod asks for the host memory its largest generator needs, and vL
   const both = setup({ real: true, image: SHARED_IMAGE, releases: releases() });
   await both.open("7", "300", { generators: [image, video] });
   assert.equal(both.gpu.created[0]?.hostMemoryGb, 37);
+  // Its gateway gets the ask, to tell whose fault a generator the host's memory killed is.
+  assert.equal(both.gpu.created[0]?.env.CODEMAN_HOST_MEMORY_GB, "37");
   // vLLM sleeps beside the generators, its 23.4 GB of weights in the host's memory.
   const sleeping = vllmSetup(undefined, undefined, { releases: releases() });
   await sleeping.open("7", "300", { ...onVllm, generators: [image] });
@@ -3178,6 +3180,7 @@ test("a group's pod asks for the host memory its largest generator needs, and vL
   const alone = vllmSetup();
   await alone.open("7", "300", onVllm);
   assert.equal(alone.gpu.created[0]?.hostMemoryGb, undefined);
+  assert.equal(alone.gpu.created[0]?.env.CODEMAN_HOST_MEMORY_GB, undefined);
 
   // A GPU type whose hosts with that memory have no room creates no pod: the next profile serves.
   const small = setup({ real: true, image: SHARED_IMAGE, releases: releases() });

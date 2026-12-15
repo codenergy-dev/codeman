@@ -25,6 +25,7 @@ import {
   GENERATORS_SWAP_VARIABLE,
   GENERATORS_VARIABLE,
   HOST_MEMORY_MARGIN_BYTES,
+  HOST_MEMORY_VARIABLE,
   hostMemoryGb,
   VLLM_SWAP_VARIABLE,
   VLLM_WEIGHTS_VARIABLE,
@@ -1644,6 +1645,8 @@ export class PodInference implements InferenceProvider {
                 : {}),
               // What the gateway checks the host's memory holds before vLLM sleeps (step 19).
               ...(vllm ? { [VLLM_WEIGHTS_VARIABLE]: String(vllm.weightsBytes) } : {}),
+              // Whose fault a generator the host's memory killed is (step 41).
+              ...(hostMemory ? { [HOST_MEMORY_VARIABLE]: String(hostMemory.gb) } : {}),
             }
           : {}),
         CODEMAN_ORGANIZATION: owner,

@@ -43,6 +43,13 @@ export const VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
 export const VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
 
 /**
+ * The host memory a group's pod asked for, in GB (`podHostMemory` in selfhosted.ts): the gateway
+ * blames Codeman's estimate, not the host, for a generator the host's memory killed at or above it
+ * (step 41 of the plan for generators).
+ */
+export const HOST_MEMORY_VARIABLE = "CODEMAN_HOST_MEMORY_GB";
+
+/**
  * The CUDA version the generators' torch needs of the host's driver: its `cu130` builds, on the
  * CUDA 13.0 runtime, run on CUDA 13.0 or newer (decisions 20 and 31 of the plan for generators).
  */

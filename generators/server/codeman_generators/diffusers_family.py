@@ -143,11 +143,26 @@ class Wan(Pipeline):
         )
         text = WanPipeline.from_pretrained(self.directory, vae=vae, **options)
         text.set_progress_bar_config(disable=True)
-        image = WanImageToVideoPipeline.from_pipe(text, expand_timesteps=True)
+        image = self.image_pipeline(WanImageToVideoPipeline, text)
         image.set_progress_bar_config(disable=True)
         self.pipes = {"text": text, "image": image}
         self.placed = None
         self.pipe = text
+
+    @staticmethod
+    def image_pipeline(cls, text):
+        """The image-to-video pipeline on the text pipeline's own components, as they are.
+
+        Not `from_pipe`: in diffusers 0.43.0 it ends with `to(dtype=...)`, float32 when no dtype
+        is given, which casts the shared transformer and text encoder in place, keep-in-fp32
+        modules included. Wan2.2 TI2V-5B has no image encoder and one transformer."""
+        return cls(
+            **text.components,
+            image_encoder=None,
+            image_processor=None,
+            boundary_ratio=text.config.get("boundary_ratio"),
+            expand_timesteps=True,
+        )
 
     def unload(self):
         self.pipes = None

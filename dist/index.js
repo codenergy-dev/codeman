@@ -26353,6 +26353,7 @@ var GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
 var GENERATORS_PEAK_VARIABLE = "CODEMAN_GENERATORS_PEAK_BYTES";
 var VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
 var VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
+var HOST_MEMORY_VARIABLE = "CODEMAN_HOST_MEMORY_GB";
 var GENERATORS_MIN_CUDA = "13.0";
 var FAMILY_DISK_GB = 16;
 var GENERATOR_VARIANTS = ["cpu", "cu130"];
@@ -30678,7 +30679,9 @@ var PodInference = class {
           ...!swaps && peakBytes !== void 0 && !generatorsOnly ? { [GENERATORS_PEAK_VARIABLE]: String(peakBytes) } : {},
           ...vllm2 && this.#settings.vllmSwap ? { [VLLM_SWAP_VARIABLE]: this.#settings.vllmSwap } : {},
           // What the gateway checks the host's memory holds before vLLM sleeps (step 19).
-          ...vllm2 ? { [VLLM_WEIGHTS_VARIABLE]: String(vllm2.weightsBytes) } : {}
+          ...vllm2 ? { [VLLM_WEIGHTS_VARIABLE]: String(vllm2.weightsBytes) } : {},
+          // Whose fault a generator the host's memory killed is (step 41).
+          ...hostMemory ? { [HOST_MEMORY_VARIABLE]: String(hostMemory.gb) } : {}
         } : {},
         CODEMAN_ORGANIZATION: owner,
         CODEMAN_POOL: this.#pool.id,
@@ -42196,6 +42199,7 @@ var GenerationError = class extends Error {
   }
 };
 var HOST_MEMORY_CODE = "host-memory";
+var MEMORY_ESTIMATE_CODE = "memory-estimate";
 var BUDGET_SPENT = "The run's budget is spent: no generation can run any more. Finish with what you have.";
 function pathProblem(path) {
   if (path === "" || path.length > MAX_PATH_CHARS) {
@@ -42730,6 +42734,14 @@ var PodJob = class {
           HOST_MEMORY_CODE
         );
       }
+      if (job.state === "failed" && job.error_code === MEMORY_ESTIMATE_CODE) {
+        const reason = typeof job.error === "string" ? ` ${providerText(job.error)}` : "";
+        throw new GenerationError(
+          `The job failed on the pod: its host ran out of the memory Codeman asked for it.${reason} The same job would likely fail again: go on without it, or ask for a smaller one.`,
+          false,
+          MEMORY_ESTIMATE_CODE
+        );
+      }
       if (job.state === "failed" || job.state === "cancelled") {
         const reason = typeof job.error === "string" ? `: ${providerText(job.error)}` : ".";
         throw new GenerationError(`The job ${job.state} on the pod${reason}`);
@@ -42781,6 +42793,13 @@ var PodJob = class {
         `The pod's host has too little memory for this generator${said} No job of it on this pod can succeed: go on without this tool; another run may get a host with more memory.`,
         false,
         HOST_MEMORY_CODE
+      );
+    }
+    if (status2 === 503 && error4?.code === "memory_estimate") {
+      return new GenerationError(
+        `The pod's host ran out of the memory Codeman asked for this generator${said} No job of it on this pod can succeed: go on without this tool.`,
+        false,
+        MEMORY_ESTIMATE_CODE
       );
     }
     if (when === "submit" && (status2 === 400 || status2 === 404 || status2 === 413)) {

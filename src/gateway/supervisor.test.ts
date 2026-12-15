@@ -433,6 +433,56 @@ test("a server the OOM killer killed fails its job as the host's memory, with it
   assert.ok(log.some((line) => line.startsWith("The host ran out of memory (its limit: 31.5")));
 });
 
+test("a server the OOM killer killed at or above the memory the pod asked for blames Codeman's estimate", async () => {
+  let kills = 0;
+  const { url, gateway, log } = await setup({
+    hostMemory: { kills: async () => kills, limit: async () => 46.57 * 2 ** 30, askedGb: 37 },
+  });
+  startRun(gateway, "alpha", "1");
+  for (let crash = 1; crash <= 3; crash++) {
+    const posted = await call(url, "alpha", "POST", "/generators/jobs", {
+      model: "org/painter",
+      task: "image",
+      prompt: "kill",
+    });
+    kills++;
+    const failed = await finished(url, "alpha", posted.json.id as string);
+    assert.equal(failed.state, "failed");
+    assert.equal(
+      failed.error,
+      "The host ran out of memory at its limit of 46.6 GiB, above the 37 GB Codeman asked for, while org/painter loaded or ran: Codeman's estimate of the host memory it needs falls short, not a fault of this host, so another attempt would likely fail again.",
+    );
+    assert.equal(failed.error_code, "memory-estimate");
+  }
+  assert.ok(log.some((line) => line.startsWith("The host ran out of memory at its limit of 46.6")));
+  const refused = await until(async () => {
+    const answer = await call(url, "alpha", "POST", "/generators/jobs", {
+      model: "org/painter",
+      task: "image",
+      prompt: "after",
+    });
+    return answer.status === 503 ? answer : undefined;
+  });
+  assert.equal((refused.json.error as { code?: string }).code, "memory_estimate");
+});
+
+test("a server the OOM killer killed below the memory the pod asked for still blames the host", async () => {
+  let kills = 4;
+  const { url, gateway } = await setup({
+    hostMemory: { kills: async () => kills, limit: async () => 31.5 * 2 ** 30, askedGb: 37 },
+  });
+  startRun(gateway, "alpha", "1");
+  const posted = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/painter",
+    task: "image",
+    prompt: "kill",
+  });
+  kills = 5;
+  const failed = await finished(url, "alpha", posted.json.id as string);
+  assert.equal(failed.error_code, "host-memory");
+  assert.match(failed.error as string, /^The host ran out of memory \(its limit: 31\.5 GiB\)/);
+});
+
 test("a server killed without an OOM kill, or when the count cannot be read, names its signal first", async () => {
   for (const kills of [async () => 7, async () => undefined]) {
     const { url, gateway } = await setup({

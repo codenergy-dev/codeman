@@ -22,6 +22,7 @@ import {
   generatorVariant,
   gpuMemory,
   gpuMemoryTotal,
+  hostMemoryAskGb,
   nvidiaSmiOutput,
   type PreparedGenerators,
   prepareGenerators,
@@ -295,7 +296,11 @@ function startGenerators(
     swaps: servicesSwap(process.env),
     gpuMemory,
     // The cgroup's OOM kills tell a server the host's memory killed (decision 23).
-    hostMemory: { kills: () => oomKills(), limit: () => memoryLimit() },
+    hostMemory: {
+      kills: () => oomKills(),
+      limit: () => memoryLimit(),
+      askedGb: hostMemoryAskGb(process.env),
+    },
     outputs: join(base, "outputs"),
     queue: gateway.primaryQueue,
     log,
