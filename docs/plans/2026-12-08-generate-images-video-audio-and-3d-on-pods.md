@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-14T22:13:26-03:00
+updated_at: 2026-12-15T14:06:05-03:00
 commit: ef8a9e6
 ---
 
@@ -289,6 +289,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
    - **Measured (2026-12-14):** on a Runpod RTX A5000 at `ec704fc`, the check's chat before any job took 41.9 s, the chats after each job 1.1 to 2.9 s: the first prompt Ollama runs on a pod is the slow one, whatever ran before it.
    - **Recommendation:** a short prompt at the end of Ollama's start, which moves those 40 s into the start, billed as the start is, rather than `OLLAMA_LLM_LIBRARY=cuda_v12`, which changes the CUDA library of every Ollama pod.
    - **Answer (2026-12-14):** the short prompt (step 43).
+   - **Measured (2026-12-15):** with step 43, on a Runpod RTX A5000 at `f7106f2`, the start's prompt took 32.0 s and the check's next chat still 9.1 s, 8.9 s of them after its first token; the chats after each job took 0.8 to 4.2 s. A prompt of one token never runs the pass of one token that gives the later ones (step 44).
 26. **The pods' logs in the checks' reports,** asked by the maintainer on 2026-12-11: what the gateway, the engine and the generators print, which Runpod's and Salad's consoles show while a pod runs, kept with each live check's run to explain what happened. Everything the pod prints goes to its container's standard output: the gateway's `[codeman]` lines, and Ollama's, vLLM's and the generator servers' own, which the gateway passes on. The repository is public, and so are its runs' logs and artifacts to anyone signed in to GitHub, so nothing secret may reach them.
    - **Options:**
      - (a) **The gateway keeps its output and the check fetches it.** The gateway keeps the last lines of its standard output and error in memory, with the values it knows to be secret replaced (the run's tokens, the provider's and registry's credentials it holds); `GET /admin/log`, behind the admin API's credential as `/admin/status` is, serves them. Before the pod ends, the check fetches them, scrubs them again with the run's own secrets, and writes one file per pod; the workflow uploads them as an artifact kept a few days (`actions/upload-artifact`, pinned to a full SHA). One way for both providers, and Codeman decides what leaves the pod. It needs a new admin route, a CI change and a new action.
@@ -618,6 +619,12 @@ The steps run through to the end without stopping between them, as the maintaine
 43. **Ollama's first prompt in its start** (decision 25): once Ollama has loaded the primary at its fitted context, the gateway sends it one short prompt before it says the pod is ready, and logs how long it took. Done when unit tests cover it and the docs say so.
     - **Done** (this commit): [the first prompt](../settings/ollama.md#the-first-prompt) and [starting](../inference/pods.md#starting). `prepareOllama` ends, once the model is served at its fitted context, from the settings or the search, with `firstPrompt`: `POST /api/generate` `{ prompt: "Hi", stream: false, keep_alive: -1, options: { num_predict: 1 } }`, no `num_ctx`, so the model does not reload (`needsReload` in Ollama's `server/sched.go` at v0.40.10 compares the runner's options only, read at the tag; not yet in `docs/web/`). It logs "Ollama ran its first prompt in 41.2 s."; an error or no answer within 5 minutes (`FIRST_PROMPT_MS`) logs "Warning: Ollama's first prompt failed after … s (…); the pod serves anyway, and its first request may be slower." and the start goes on, since the model is loaded and fitted and only its first request would be slower. A start that does not fit sends no prompt; one that swaps after a refusal beside the generators sends it once, after its last fit. The fake Ollama of the gateway's tests records the prompts and can fail them. Unconfirmed on a pod: that the first prompt takes the 40 s there and the check's `generate.warm` chat then about a second.
 
+44. **Ollama's first prompt, of two tokens, and the check's misses counted in a row,** found by the two dispatches of 2026-12-15 at `f7106f2`.
+    - **The prompt** asks 2 tokens instead of 1 (`num_predict: 2`), so the start also pays for the pass that gives every token after the first (decision 25).
+    - **The misses:** the `generate` check ended a Salad run after 46.8 minutes of the third stage with "The gateway did not answer its status 5 times in a row", but its counter never went back to 0: 5 misses anywhere in the wait, about 94 reads, ended it. It now counts those in a row, and its line gives the last HTTP status and what the provider says of the pod (`http_status`, `pod_status`), so that a pod that stopped, as when the credits run out, shows.
+    - Done when unit tests cover both and the docs say so.
+    - **Done** (this commit): [the first prompt](../settings/ollama.md#the-first-prompt) and [the generate check](../development/e2e/suite.md#the-generate-check). Unconfirmed on a pod: the chat before any job then taking about a second.
+
 ### The E2E workflow's parameters
 
 | Run | Inputs of `e2e.yml` | Secrets and variables, in the `E2E` environment | Cost |
@@ -789,6 +796,27 @@ The Secure Cloud dispatch, the first video on an Ollama pod and with the host's 
 - **The video ran the host out of memory** (step 41).
 - **The pod** served in 121 s; its first read already said running (decision 32); the system log showed the pull's end 72 s after the creation. The generators installed in 5.2 minutes.
 - **The chat before any job took 41.9 s,** the later ones 1.1 to 2.9 s (decision 25).
+
+**The `generate` check with Ollama on Runpod, 2026-12-15,** at `f7106f2`, every kind at `generate-settings=cheap`, on a Secure Cloud RTX A5000 at 0.27 USD an hour: `result=pass`, 779 s, 0.057 USD.
+
+**The `generate` check with vLLM on a Salad RTX 5090, 2026-12-15,** at `f7106f2`, every kind at `generate-settings=cheap`, `vllm-swap=sleep`, at 0.60 USD an hour: `result=pass`, 1,790 s, 0.244 USD. The generators' first pass on Salad.
+
+| Kind | Peak over the GPU's memory before the job: A5000, 5090 | Load | Run | The chat after it |
+| --- | --- | --- | --- | --- |
+| `image` | 8,286, 8,692 MiB | 9.9, 4.5 s | 41, 33 s | 1.1, 0.3 s |
+| `video` | 11,258, 11,642 MiB | 31.0, 11.7 s | 76, 48 s | 4.2, 0.4 s |
+| `speech` | 5,688, 6,414 MiB | 38.8, 14.0 s | 43, 29 s | 0.8, 0.4 s |
+| `music` | 8,316, 8,704 MiB | 10.0, 6.5 s | 27, 25 s | 1.0, 0.4 s |
+| `3d` | 4,522, 5,030 MiB | 15.5, 8.4 s | 26, 25 s | 1.2, 0.3 s |
+
+- **Decision 31 holds:** torch 2.14.1+cu130 passed both families' GPU check on Salad's WSL2, on a driver for CUDA 13.4 (617.14), and ran every kind; on Runpod, on one for CUDA 13.2. So `SIGSEGV` came from the CUDA 13.2 runtime on WSL2 (decision 28).
+- **The video in bfloat16** (step 41) peaks at half its former 22,224 to 22,308 MiB, about its text encoder's size, 11.4 GB, and runs in 76 s where an RTX 3090 took 179 s.
+- **The host's memory:** Runpod's system log warned "very high memory utilization: 45.98GiB / 46.57GiB (98 %)" during the video, which passed. Its figure likely counts the files' cache, which the kernel frees at need: it still said 39.67 GiB during the music, whose files take 10.3 GiB, after the video's server had gone. By the files' sizes, Wan2.2 in bfloat16 needs about 24 GB, its transformer's 20 GB on disk being float32, against the 37 GB asked. Neither host tested that ask: one had 46.6 GiB, the other 57 GiB available.
+- **The Runpod pod's way** (step 42): its gateway first answered 150.2 s after its creation, the pull from 78.8 s to 133.8 s and the container's start at 135.8 s, and it served at 249.5 s, 32 s of them Ollama's first prompt.
+- **The Salad pod's way:** 23 s to get a node, 181 s to download the image, 118 s to create the container, the gateway's first answer at 334 s, and it served at 561 s.
+- **The third stage** took 4.1 minutes more on Runpod and 16.9 on Salad, whose node took 19 minutes to download the generators' 182 files, about 68 GB of models in them. No download broke off on either, so step 40's resume is still unseen on a pod.
+
+**A Salad dispatch that failed the same day,** the first attempt, on another RTX 5090 at `f7106f2`: `result=fail`, 3,651 s, 0.508 USD. Its node came after one reallocation and downloaded the image in 437 s; the third stage had not ended after 46.8 minutes when the check gave up on the gateway's status, and the pod's log got `403`. The maintainer found the account out of credits, at which Salad stops every group ([troubleshooting](../web/salad/troubleshooting-salad-container-engine-workloads.md#my-container-group-stopped-on-its-own)). The check's counter was wrong too (step 44), and no log remains, so why the stage took so long is unknown.
 
 ## Out of scope
 

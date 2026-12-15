@@ -266,7 +266,7 @@ test("with a context in the pod's settings, it loads once and checks the GPU", a
     "POST /api/generate",
   ]);
   assert.deepEqual(fake.prompts, [
-    { model: MODEL, prompt: "Hi", stream: false, keep_alive: -1, options: { num_predict: 1 } },
+    { model: MODEL, prompt: "Hi", stream: false, keep_alive: -1, options: { num_predict: 2 } },
   ]);
   assert.deepEqual(fit, {
     contextLength: 65536,

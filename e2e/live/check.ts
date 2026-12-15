@@ -1432,12 +1432,20 @@ function manifestGenerators(
   return found;
 }
 
-/** Waits for the pod's third stage to end, reading the gateway's status, until the deadline. */
+/**
+ * Waits for the pod's third stage to end, reading the gateway's status, until the deadline. A
+ * gateway that gives none 5 times in a row ends the wait with its last HTTP status and what the
+ * provider says of the pod: `stopped` is a pod that ended on its own, as when the provider's
+ * credits run out.
+ */
 async function untilInstalled(context: Context, handle: PodHandle): Promise<Fields> {
   const wait = context.wait ?? ((ms: number) => new Promise((done) => setTimeout(done, ms)));
   let failures = 0;
   for (;;) {
-    const status = await adminStatus(context, handle).catch(() => undefined);
+    let http: number | undefined;
+    const status = await adminStatus(context, handle, (code) => {
+      http = code;
+    }).catch(() => undefined);
     const state = status?.generators?.state;
     if (state === "ready") return { result: "pass" };
     if (state === "failed") {
@@ -1449,8 +1457,18 @@ async function untilInstalled(context: Context, handle: PodHandle): Promise<Fiel
         }
       );
     }
-    if (status === undefined && ++failures >= 5) {
-      return { result: "fail", reason: "The gateway did not answer its status 5 times in a row." };
+    failures = status === undefined ? failures + 1 : 0;
+    if (failures >= 5) {
+      const pod = await context.pods.provider.pods
+        ?.get(handle.podId)
+        .then((found) => found?.status ?? "gone")
+        .catch(() => undefined);
+      return {
+        result: "fail",
+        reason: "The gateway did not answer its status 5 times in a row.",
+        http_status: http,
+        pod_status: pod,
+      };
     }
     if (status !== undefined && !status.generators) {
       return { result: "fail", reason: "The gateway reported no generators." };
@@ -2050,12 +2068,20 @@ interface GatewayStatus {
 /** A job the supervisor measured (`JobMeasures` in src/gateway/supervisor.ts). */
 type MeasuredJob = Record<string, unknown> & { model?: unknown };
 
-/** The gateway's status, with the admin token the account key derives for the pod. */
-async function adminStatus(context: Context, handle: PodHandle): Promise<GatewayStatus> {
+/**
+ * The gateway's status, with the admin token the account key derives for the pod. `answered` gets
+ * its HTTP status, when it answers at all.
+ */
+async function adminStatus(
+  context: Context,
+  handle: PodHandle,
+  answered?: (status: number) => void,
+): Promise<GatewayStatus> {
   const response = await context.fetch(`${handle.url}/admin/status`, {
     headers: { Authorization: `Bearer ${adminToken(context.key, handle.nonce)}` },
     signal: AbortSignal.timeout(30_000),
   });
+  answered?.(response.status);
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error(`The gateway answered ${response.status}.`);

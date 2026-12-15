@@ -4356,7 +4356,7 @@ async function firstPrompt(server, model, log) {
         prompt: "Hi",
         stream: false,
         keep_alive: -1,
-        options: { num_predict: 1 }
+        options: { num_predict: 2 }
       }),
       signal: AbortSignal.timeout(FIRST_PROMPT_MS)
     });

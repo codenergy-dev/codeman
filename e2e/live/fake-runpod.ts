@@ -203,6 +203,11 @@ export interface FakeOptions {
    */
   generators?: {
     state?: "preparing" | "ready" | "failed";
+    /**
+     * What each `GET /admin/status` gives before `state`, in turn: an HTTP error, or a third stage
+     * still preparing.
+     */
+    statuses?: (number | "preparing")[];
     failure?: string;
     failureCode?: string;
     failJobs?: boolean;
@@ -799,6 +804,8 @@ export class FakeRunpod {
         return json(200, { cost: 0.0123, inputTokens: 20, outputTokens: 2, requests: 1 });
       }
       if (path === "/admin/log") return this.#podLog(pod);
+      const next = this.options.generators?.statuses?.shift();
+      if (typeof next === "number") return json(next, {});
       const engine = pod.env.CODEMAN_ENGINE;
       return json(200, {
         version: 2,
@@ -809,7 +816,7 @@ export class FakeRunpod {
         failure,
         failureCode: failure ? this.options.startFailureCode : undefined,
         ...(pod.env.CODEMAN_GENERATORS
-          ? { generators: this.#generators(id, engine, pod.env) }
+          ? { generators: this.#generators(id, engine, pod.env, next) }
           : {}),
         ollama: JSON.parse(pod.env.CODEMAN_OLLAMA ?? "{}"),
         vllm: pod.env.CODEMAN_VLLM ? JSON.parse(pod.env.CODEMAN_VLLM) : undefined,
@@ -867,13 +874,18 @@ export class FakeRunpod {
    * The supervisor's status on a group's pod, with measures of each job: its services swap unless
    * `open-key` found that they coexist, as the gateway does.
    */
-  #generators(pod: string, engine: string | undefined, env: Record<string, string>) {
+  #generators(
+    pod: string,
+    engine: string | undefined,
+    env: Record<string, string>,
+    state = this.options.generators?.state ?? "ready",
+  ) {
     const jobs = [...this.jobs.values()].filter((job) => job.pod === pod);
     const { failure, failureCode, gpuTotalMib } = this.options.generators ?? {};
     const swaps = env.CODEMAN_GENERATORS_SWAP !== "0";
     const vllmSwap = env.CODEMAN_VLLM_SWAP;
     return {
-      state: this.options.generators?.state ?? "ready",
+      state,
       ...(failure ? { failure } : {}),
       ...(failureCode ? { failureCode } : {}),
       swaps,

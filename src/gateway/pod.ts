@@ -493,9 +493,11 @@ export async function prepareOllama(
 export const FIRST_PROMPT_MS = 300_000;
 
 /**
- * Sends the loaded model one short prompt, of one token, before the pod says it is ready (decision
+ * Sends the loaded model one short prompt, of two tokens, before the pod says it is ready (decision
  * 25 of the plan for generators): the first prompt Ollama runs on a pod compiles its CUDA kernels,
- * about 40 s, which the start then pays instead of the first run's request. It asks nothing that
+ * about 40 s, which the start then pays instead of the first run's request. Two tokens, since the
+ * prompt's own pass gives the first: only the second runs the pass of one token that every later
+ * one takes, whose kernels took the next request 9 s more. It asks nothing that
  * reloads the model: no `num_ctx`, and `keep_alive: -1` as the load (`needsReload` in Ollama's
  * server/sched.go compares the runner's options only; `num_predict` is not one). A failure is a
  * warning: the model is loaded, and only its first request is slower.
@@ -516,7 +518,7 @@ async function firstPrompt(
         prompt: "Hi",
         stream: false,
         keep_alive: -1,
-        options: { num_predict: 1 },
+        options: { num_predict: 2 },
       }),
       signal: AbortSignal.timeout(FIRST_PROMPT_MS),
     });

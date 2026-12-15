@@ -43,13 +43,17 @@ describe("Report", () => {
     ]);
   });
 
-  test("prints the generate check's settings, swap and CUDA versions, and nothing else there", () => {
+  test("prints the generate check's settings, swap, CUDA versions and pod state, and nothing else there", () => {
     const { lines, report: out } = report(false);
     out.line("generate.start", { settings: "default", vllm_swap: "ignored", host_cuda: "12.4" });
     out.line("generate.start", { settings: "max", vllm_swap: "never", needed_cuda: "13.0; x" });
+    out.line("generate.install", { pod_status: "stopped" });
+    out.line("generate.install", { pod_status: "pod-123" });
     assert.deepEqual(lines, [
       "[pod-check] generate.start settings=default vllm_swap=ignored host_cuda=12.4",
       "[pod-check] generate.start settings=withheld vllm_swap=withheld needed_cuda=withheld",
+      "[pod-check] generate.install pod_status=stopped",
+      "[pod-check] generate.install pod_status=withheld",
     ]);
   });
 

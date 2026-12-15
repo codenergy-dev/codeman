@@ -46,6 +46,8 @@ const TEXT_FIELDS: Readonly<Record<string, RegExp>> = {
   /** A Node.js version, as `process.version` gives it. */
   node: /^v\d{1,3}\.\d{1,3}\.\d{1,3}$/,
   source: /^(settings|cache|search)$/,
+  /** A pod's state at its provider (`PodStatus`), or `gone` when the provider no longer has it. */
+  pod_status: /^(starting|running|stopped|failed|terminated|gone)$/,
   cloud: /^(secure|community)$/,
   availability: /^(NONE|LOW|MEDIUM|HIGH|unknown)$/,
   error: /^[A-Za-z]{1,40}$/,

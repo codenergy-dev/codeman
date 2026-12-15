@@ -1259,6 +1259,31 @@ describe("the generate check", () => {
     );
   });
 
+  test("waits through a gateway that misses its status now and then, not 5 times in a row", async () => {
+    // The pod's start reads the status too, before the check waits.
+    const start = ["preparing", "preparing", "preparing"] as const;
+    const missed = [503, 503, 503, 503, "preparing"] as const;
+    const through = await run(
+      ["--checks=generate", "--generate-kinds=image"],
+      { generators: { statuses: [...start, ...missed, ...missed] } },
+      { generatorFiles: files },
+    );
+    assert.equal(through.code, 0);
+    assert.match(line(through.lines, "generate.install"), /result=pass/);
+
+    const silent = await run(
+      ["--checks=generate", "--generate-kinds=image"],
+      { generators: { statuses: [...start, 503, 503, 503, 503, 403] } },
+      { generatorFiles: files },
+    );
+    assert.equal(silent.code, 1);
+    assertAllTerminated(silent.runpod);
+    assert.match(
+      line(silent.lines, "generate.install"),
+      /result=fail reason="The gateway did not answer its status 5 times in a row." http_status=403 pod_status=running/,
+    );
+  });
+
   test("on Ollama: its model swaps with keep_alive 0, vLLM's swap ignored, on a host with CUDA 13.0", async () => {
     const { code, lines, runpod } = await run(
       [
