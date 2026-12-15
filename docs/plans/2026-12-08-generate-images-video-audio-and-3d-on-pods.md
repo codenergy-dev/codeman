@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-14T21:15:16-03:00
+updated_at: 2026-12-14T21:31:44-03:00
 commit: ef8a9e6
 ---
 
@@ -286,6 +286,8 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
    - **Answer:** decision 20's, from the maintainer on 2026-12-10: Codeman says when the host is at fault, so that the reason is clear and another attempt may land on a working host (step 30).
 25. **Ollama's slow first prompt,** found by the Ollama `generate` dispatches of 2026-12-11: the chat after the first job took 49.8 s and 65 s, the later ones about 1 s, though Ollama loaded again in under 3 s each time. The likely cause, from reading the code and Ollama's build presets at v0.40.10 (not yet in `docs/web/`): the check's first chat is the first prompt Ollama runs on the pod, since its loads run none, and Ollama's CUDA 13 library ships PTX only, so the driver compiles its kernels on first use and caches them; its CUDA 12 library ships compiled code for sm_80 to sm_120. The fix waits for the measure.
    - **Answer (2026-12-11):** measure first: the `generate` check sends a chat before any job (step 31). Once confirmed, choose between a short prompt at the end of Ollama's start, which moves the cost there, and `OLLAMA_LLM_LIBRARY=cuda_v12`, which removes it but changes how every Ollama pod runs.
+   - **Measured (2026-12-14):** on a Runpod RTX A5000 at `ec704fc`, the check's chat before any job took 41.9 s, the chats after each job 1.1 to 2.9 s: the first prompt Ollama runs on a pod is the slow one, whatever ran before it.
+   - **Recommendation:** a short prompt at the end of Ollama's start, which moves those 40 s into the start, billed as the start is, rather than `OLLAMA_LLM_LIBRARY=cuda_v12`, which changes the CUDA library of every Ollama pod.
 26. **The pods' logs in the checks' reports,** asked by the maintainer on 2026-12-11: what the gateway, the engine and the generators print, which Runpod's and Salad's consoles show while a pod runs, kept with each live check's run to explain what happened. Everything the pod prints goes to its container's standard output: the gateway's `[codeman]` lines, and Ollama's, vLLM's and the generator servers' own, which the gateway passes on. The repository is public, and so are its runs' logs and artifacts to anyone signed in to GitHub, so nothing secret may reach them.
    - **Options:**
      - (a) **The gateway keeps its output and the check fetches it.** The gateway keeps the last lines of its standard output and error in memory, with the values it knows to be secret replaced (the run's tokens, the provider's and registry's credentials it holds); `GET /admin/log`, behind the admin API's credential as `/admin/status` is, serves them. Before the pod ends, the check fetches them, scrubs them again with the run's own secrets, and writes one file per pod; the workflow uploads them as an artifact kept a few days (`actions/upload-artifact`, pinned to a full SHA). One way for both providers, and Codeman decides what leaves the pod. It needs a new admin route, a CI change and a new action.
@@ -315,6 +317,12 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (d) **No generators on Salad:** a WSL2 host refuses the generators as the host's fault; Salad keeps serving models only.
    - **Recommendation:** (a): the one runtime seen working on both providers, one build to keep, and no loss on Runpod, where CUDA 13.0 covers every GPU Codeman uses, Blackwell included. With it, Codeman reads WSL's `nvidia-smi` header too.
    - **Answer (2026-12-14):** (a) (step 39).
+32. **A Runpod pod's pull, unseen,** found by the Ollama `generate` dispatch on a Runpod RTX A5000 of 2026-12-14 at `ec704fc`: the first read of the pod, 1 s after its creation, already said it was running, so the check printed neither `provisioning_s` nor `starting_s`, and step 36's rule, which replaces a pod still `STARTING` past its image's budget, could never act. Runpod's system log tells the pull: each layer's `Downloading` and `Extracting`, `Pull complete`, then `start container …: begin` (here 72 s after the pod's creation and 3 s before the gateway listened); it gives no progress.
+   - **Options:**
+     - (a) **The gateway's first answer ends the start on Runpod:** a pod whose gateway has not answered past its image's budget is replaced, as step 36 meant; the check reads the system log's `Pull complete` and `start container` lines for the lengths.
+     - (b) **The system log during the start:** Codeman reads it every minute while the pod starts, and the phases come from its lines; more calls to a stream with no progress in it.
+     - (c) **Leave Runpod's rule as it is,** knowing that it never acts.
+   - **Recommendation:** (a): one rule for any provider, on what the gateway itself tells.
 
 ### Changes that need approval
 
@@ -596,6 +604,11 @@ The steps run through to the end without stopping between them, as the maintaine
     - Done when unit tests cover a download that resumes, a server that ignores `Range`, one that answers another `Content-Range`, the tries without progress, and the docs say so.
     - **Done** (this commit): [the third stage](../inference/pods.md#the-third-stage) and [a download that breaks](../inference/pods.md#a-download-that-breaks). `download` in `generators.ts` keeps its partial file and the SHA-256 of exactly its bytes: each chunk is written whole, through a file handle at its offset, before it is hashed and counted, and a partial file whose size on disk differs from the count after a failure starts again. A try after `n` kept bytes sends `Range: bytes=<n>-`; a `206` whose `Content-Range` starts at `n` goes on, a `200` starts the file again with its body, and a `206` with another or a malformed `Content-Range`, or a `416`, starts it again at the next try. The disk check takes the answer's `Content-Length`, the rest on a `206`, with the 2 GB kept. `TRIES = 3` gives way to `IDLE_TRIES = 3`, tries in a row that add no byte, and `MAX_TRIES = 20`; the wait is `retryMs` (5 s) times the idle tries in a row, at least once, at most 60 s. A failed try logs "failed at 1.2 of 2.3 GB (terminated); trying again from there.", in MB below a GB, or "failed (…); trying again." when nothing is kept; the final error keeps its form, and the partial file is deleted on it, on `TamperedFile` and on `DiskFull`. Node.js 24's `fetch` keeps `Range` across a redirect to another origin (it drops `Authorization` only), checked locally and by the tests, which serve the file behind a `302` from another origin. Hugging Face's CDN answered a range of Wan2.2's first transformer shard with `206`, after the `resolve` redirect (curl, 2026-12-14). Unconfirmed until the maintainer's Salad `generate` dispatch: whether the shards then finish on a home connection.
 
+41. **The video in bfloat16, and the host's memory blamed rightly,** found by the same dispatch: the video's job ran the host out of memory at its limit of 46.6 GiB, 9.6 GiB above the 37 GB that Codeman asked; Runpod's system log said "high memory utilization - 38.41GiB / 46.57GiB" once Wan2.2 had loaded. `WanImageToVideoPipeline.from_pipe(text, …)`, given no dtype, casts the pipelines' shared components to float32 (diffusers 0.43.0's `from_pipe` defaults to it and calls `new_pipeline.to(dtype=dtype)`), so Wan2.2's transformer and text encoder held float32 weights, twice their bfloat16 size, on the host and on the GPU; diffusers warned so ("Casting directly with `to()` …"). The video's measures so far, its GPU peak included, were of float32 weights.
+    - **The fix:** the image-to-video pipeline shares the text pipeline's components without any cast: bfloat16 on a GPU, the VAE kept in float32 as the card asks, and the modules diffusers keeps in float32 left so.
+    - **The blame:** a job that runs the host out of memory when its limit is at or above what Codeman asked is Codeman's estimate's fault, a `fail`, not the host's; below it, the host's, as now.
+    - Done when the generator server's tests cover the components' dtypes after the load, the gateway's tests cover both blames, and the docs say so.
+
 ### The E2E workflow's parameters
 
 | Run | Inputs of `e2e.yml` | Secrets and variables, in the `E2E` environment | Cost |
@@ -760,6 +773,13 @@ The Secure Cloud dispatch, the first video on an Ollama pod and with the host's 
 - **The first node was slow:** 76% of the image after 18 min 51 s, reallocated at the budget; the second downloaded it in 6 min. Of the 3 RTX 5090 nodes seen, 2 were fast.
 - **vLLM** served 37.6 minutes after the pod's creation, 398 s after the gateway started.
 - **The generators' download failed** after 28 minutes: Hugging Face's connections broke off again and again (`terminated`, `fetch failed`), and the first of Wan2.2's transformer shards failed its three tries, each from its first byte (step 40). The GPU check never ran: decision 31's fix is not yet seen on Salad.
+
+**The `generate` check with Ollama on Runpod, 2026-12-14,** at `ec704fc`, on a Secure Cloud RTX A5000 at 0.27 USD an hour: `result=infrastructure`, 728 s, 0.054 USD.
+
+- **torch 2.14.1+cu130 ran on the GPU** for both families, on a driver for CUDA 13.2 (595.112.07); `image`, `speech`, `music` and `3d` passed, at GPU peaks of 8,287, 5,689, 8,317 and 4,523 MiB.
+- **The video ran the host out of memory** (step 41).
+- **The pod** served in 121 s; its first read already said running (decision 32); the system log showed the pull's end 72 s after the creation. The generators installed in 5.2 minutes.
+- **The chat before any job took 41.9 s,** the later ones 1.1 to 2.9 s (decision 25).
 
 ## Out of scope
 
