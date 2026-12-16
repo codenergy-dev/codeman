@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-16T11:07:20-03:00
+updated_at: 2026-12-16T11:17:13-03:00
 commit: ef8a9e6
 ---
 
@@ -332,13 +332,13 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (b) **The budget alone,** as now: simpler, and about 0.16 USD a stuck pod at this price.
      - (c) **A shorter budget for every pod:** it would also replace hosts that download slowly but would finish.
    - **Recommendation:** (a), still within the 3 replacements of a start.
-   - **Answer:** open.
+   - **Answer (2026-12-16):** (a) (step 45).
 34. **A GPU that fails during a job,** found by the video's dispatch of the same day on a Community Cloud RTX 5090: 129 s into the job, Wan2.2's transformer failed with `CUDA error: unspecified launch failure`; vLLM, asleep in another process, then failed to wake up with `invalid device ordinal`, and to shut down with the same launch failure. Two processes losing the GPU at once points to the host's GPU or driver, not to the generator or its memory, whose lack has an error of its own. The same job passed on another host's RTX 5090 on 2026-12-16, at the same commit. It is one case, and nothing asked the GPU afterwards. The check said `fail`, and the tool's answer did not name the host.
    - **Options:**
      - (a) **Ask the GPU after such a failure:** when a job fails with a CUDA error other than out of memory, the supervisor runs the family's [GPU check](../inference/pods.md#the-generators-gpu-check) again, in a new process. If it fails too, the job fails as the host's fault, `host-gpu` (decision 24), and the check ends as `infrastructure`; if it passes, the job's own error stands. The log gets what `nvidia-smi` says either way, and the check's line gives a failed job's measures, its GPU peak among them.
      - (b) **Leave it:** the error is shown as it is.
    - **Recommendation:** (a): the next such failure then tells the host's fault from Codeman's.
-   - **Answer:** open.
+   - **Answer (2026-12-16):** (a) (step 46).
 
 35. **What a generator's peak means,** found by the video's dispatch of 2026-12-16 on an RTX 5090: the GPU's memory reached 31,317 of its 32,607 MiB, and PyTorch logged an allocation of 2.6 GiB that failed with 1.7 GiB free, then went on. So `nvidia-smi`'s figure counts the memory PyTorch keeps for reuse, which grows with the GPU and which it gives back when an allocation fails: it is at or above what the job needs, and on a 96 GB GPU it may be higher still. Step 25's rule would then do harm: 30,535 MiB plus 10% is 33,588 MiB, more than the RTX 5090 has, and a generator whose peak exceeds the GPU refuses the pod (decision 6, `servicesFit` and `generatorsAlone`). Filling the table would refuse a group with video on the GPU where it just ran, and on the 24 GB ones, where smaller videos run.
    - **The measure:**
@@ -348,7 +348,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (a) **A peak never refuses a pod:** it only decides whether the services coexist or swap. A job too large for the GPU fails with its own message, as today, with the table empty.
      - (b) **Keep it,** with the better measure: it would still refuse a 24 GB GPU for every video if only the largest did not fit.
    - **Recommendation:** (a) and (a). Step 24's peaks then come from one dispatch on the RTX PRO 6000, every kind together, since the video took 6.5 minutes and not most of an hour; the RTX 5090 needs no other.
-   - **Answer:** open.
+   - **Answer (2026-12-16):** (a) and (a) (step 47). It changes decision 6: a peak above the GPU's memory no longer refuses a pod.
 
 ### Changes that need approval
 
@@ -383,9 +383,9 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | A GPU chosen for the pod check on Salad, and a Salad dispatch of up to 120 minutes, with the job's timeout to match | CI; runner minutes | 30 | Approved 2026-12-14 |
 | The generators' torch 2.14.1, `+cu130` and `+cpu`, instead of 2.15.0 `+cu132` and `+cpu`, with the families' trees resolved and audited again | Dependencies, on pods | 31 | Approved 2026-12-14 |
 | A Runpod pod replaced when its gateway has not answered past its image's budget, and Ollama's first prompt sent in its start, billed as the start | Pods' behavior; money | 32, 25 | Approved 2026-12-14 |
-| A Runpod pod's system log read once by `open-key`, and a pod whose image never starts downloading replaced after 2 minutes | Pods' behavior; external service already in use, new API | 33 | Open |
-| A failed job blamed on the host when its GPU no longer answers | Pods' behavior | 34 | Open |
-| A generator's peak read from PyTorch, and no pod refused for a peak above its GPU's memory | Pods' behavior | 35, 6 | Open |
+| A Runpod pod's system log read once by `open-key`, and a pod whose image never starts downloading replaced after 2 minutes | Pods' behavior; external service already in use, new API | 33 | Approved 2026-12-16 |
+| A failed job blamed on the host when its GPU no longer answers | Pods' behavior | 34 | Approved 2026-12-16 |
+| A generator's peak read from PyTorch, and no pod refused for a peak above its GPU's memory | Pods' behavior | 35, 6 | Approved 2026-12-16 |
 
 ## Steps
 
@@ -650,6 +650,20 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The misses:** the `generate` check ended a Salad run after 46.8 minutes of the third stage with "The gateway did not answer its status 5 times in a row", but its counter never went back to 0: 5 misses anywhere in the wait, about 94 reads, ended it. It now counts those in a row, and its line gives the last HTTP status and what the provider says of the pod (`http_status`, `pod_status`), so that a pod that stopped, as when the credits run out, shows.
     - Done when unit tests cover both and the docs say so.
     - **Done** (this commit): [the first prompt](../settings/ollama.md#the-first-prompt) and [the generate check](../development/e2e/suite.md#the-generate-check). Confirmed on 2026-12-15, on a Runpod RTX 5090 at `c862b83`: the start's prompt took 44.9 s, and the check's chat before any job 0.9 s.
+
+45. **A Runpod pod whose image never starts downloading, replaced early** (decision 33).
+    - **The read:** once per pod, 2 minutes after its creation, when its gateway has not answered, the creator reads the pod's system log. Layers `Waiting` with no layer `Downloading`, `Extracting` or complete mean a stuck pull, and the pod is replaced at once, as a slow host's is. Anything else, a failed read included, leaves the image's budget to judge.
+    - **The last pod** of a start is judged by the budget alone: with no replacement left, giving it up early could only end the start sooner.
+    - No line of the system log reaches the run's log: only Codeman's own sentence does.
+    - Done when unit tests cover a stuck pull, a slow one that downloads, a log that cannot be read and the last pod, and the docs say so.
+46. **A GPU asked again after a job's CUDA error** (decision 34).
+    - **The blame:** a job that fails with a CUDA error other than out of memory makes the supervisor run its family's GPU check in a new process. If it fails, the job fails as the host's fault, `host-gpu`, and the check ends as `infrastructure`; if it passes, the job's error stands. What `nvidia-smi` says is logged either way.
+    - **The check's line** gives a failed job's measures too.
+    - Done when unit tests cover both answers, an out-of-memory error that asks nothing, and the docs say so.
+47. **A generator's peak from PyTorch** (decision 35).
+    - **The measure:** the generator server gives each job's peak of allocated and of reserved memory, from PyTorch, and the check prints both beside `nvidia-smi`'s. The table's figure (step 25) is the allocated peak, plus what `nvidia-smi`'s peak has beyond the memory before the job and the reserved peak, plus the margin.
+    - **No refusal:** `servicesFit` and `generatorsAlone` no longer refuse a pod for a peak above its GPU's memory; its services take turns.
+    - Done when unit tests cover the measures on a stand-in for torch, and a peak above the GPU's memory that swaps, and the docs say so. Step 24's remaining dispatch is then one, every kind at `generate-settings=default` on an RTX PRO 6000.
 
 ### The E2E workflow's parameters
 
