@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-16T11:30:11-03:00
+updated_at: 2026-12-16T11:48:00-03:00
 commit: ef8a9e6
 ---
 
@@ -356,7 +356,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (b) **A cap per process,** `torch.cuda.set_per_process_memory_fraction` at its family's peak: both run at once, but a job larger than the defaults the peaks come from fails even when the GPU has room.
      - (c) **Leave it:** it takes a 3D job during a video, on a GPU large enough to coexist.
    - **Recommendation:** (a), before step 27's check.
-   - **Answer:** open.
+   - **Answer (2026-12-16):** (a), with the memory kept free lowered to what one job at a time needs: the largest peak, plus what the other family holds while idle, instead of the peaks' sum (step 48). Running several jobs at once when the GPU and the host have room is a [plan of its own](2026-12-16-run-generators-in-parallel.md).
 
 ### Changes that need approval
 
@@ -393,7 +393,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | A Runpod pod replaced when its gateway has not answered past its image's budget, and Ollama's first prompt sent in its start, billed as the start | Pods' behavior; money | 32, 25 | Approved 2026-12-14 |
 | A Runpod pod's system log read once by `open-key`, and a pod whose image never starts downloading replaced after 2 minutes | Pods' behavior; external service already in use, new API | 33 | Approved 2026-12-16 |
 | A failed job blamed on the host when its GPU no longer answers | Pods' behavior | 34 | Approved 2026-12-16 |
-| One generator job at a time on a pod whose services coexist | Pods' behavior | 36 | Open |
+| One generator job at a time on a pod whose services coexist, with the largest peak kept free instead of the sum | Pods' behavior | 36 | Approved 2026-12-16 |
 | A generator's peak read from PyTorch, and no pod refused for a peak above its GPU's memory | Pods' behavior | 35, 6 | Approved 2026-12-16 |
 
 ## Steps
@@ -676,6 +676,13 @@ The steps run through to the end without stopping between them, as the maintaine
     - **No refusal:** `servicesFit` and `generatorsAlone` no longer refuse a pod for a peak above its GPU's memory; its services take turns.
     - Done when unit tests cover the measures on a stand-in for torch, and a peak above the GPU's memory that swaps, and the docs say so. Step 24's remaining dispatch is then one, every kind at `generate-settings=default` on an RTX PRO 6000.
     - **Done** (this commit): [the GPU's memory](../inference/generator-server.md#the-gpus-memory), [a group's pod](../inference/pods.md#a-groups-pod) and [the `generate` check](../development/e2e/suite.md#the-generate-check). `generators/server/codeman_generators/gpu.py`, for both families, resets the peaks before each job, once CUDA has started in the process (before, they are 0, and torch 2.14.1's reset fails), and gives `gpu_allocated_peak_bytes` and `gpu_reserved_peak_bytes` in the job's status once it ended, failed or not; `null` on a CPU, or when the read fails, which is logged. The supervisor keeps them as `gpu_allocated_peak_mib` and `gpu_reserved_peak_mib`, rounded up, and the check prints them after `gpu_peak_mib`. `servicesFit` lost its `gpuMemory`, which only the refusal read: a peak above the GPU's memory never fits the primary's room. `FitRefused` stays for Codeman's estimate. **The cache:** VoxCPM2 and TripoSR kept what PyTorch caches after a job; diffusers 0.43.0's pipelines give it back when they succeed (`maybe_free_model_hooks`), not when they fail or are cancelled. The server now calls `torch.cuda.empty_cache()` after each job. Unconfirmed on a GPU: the figures themselves, and that the cache goes back to the other services.
+
+48. **One generator job at a time beside the model** (decision 36).
+    - **The rule:** on a pod whose services coexist, and on one of generators only, the supervisor starts a job only when no other job runs, whatever its family; the primary goes on answering. One place in the supervisor decides whether a job may start now, for the plan of several at once to extend.
+    - **The GPU's memory kept free:** for each family, its largest peak plus what each other family holds while idle; the largest of these sums. A family whose idle memory is not known counts at its peak. `servicesFit`, `generatorsAlone` and `CODEMAN_GENERATORS_PEAK_BYTES` take it instead of the peaks' sum.
+    - **The host's memory asked:** when the services coexist, the families' servers stay up together, each with its last model in the host's memory, so the need counts the largest model of each family, not of the pod.
+    - **The measures:** for each job, what its family's process still holds on the GPU once the job ended and its cache was released, which fills the idle figure; and the pod's host memory before the job and at its peak, the files' cache left out. The check prints both.
+    - Done when unit tests cover two families' jobs that wait for each other beside a primary that answers, the memory kept free and asked with one and two families, and the measures, and the docs say so.
 
 ### The E2E workflow's parameters
 
