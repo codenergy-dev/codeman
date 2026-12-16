@@ -1,9 +1,12 @@
 import sys
 import types
 import unittest
+import weakref
 from unittest import mock
 
-from codeman_generators.diffusers_family import Wan
+from codeman_generators.diffusers_family import FluxKlein, VoxCPM2, Wan, decode_image
+from codeman_generators.jobs import Refused
+from codeman_generators.triposr_family import TripoSR
 
 from .helpers import FakeRuntime
 
@@ -35,6 +38,13 @@ class FakePipeline:
 
     def set_progress_bar_config(self, **options):
         pass
+
+    def enable_model_cpu_offload(self):
+        """Hooks that refer to each other, their models and their pipeline, as accelerate's."""
+        self.hooks = [types.SimpleNamespace(module=module, pipe=self) for module in self.modules.values()]
+        for hook, module in zip(self.hooks, self.modules.values()):
+            if isinstance(module, FakeModel):
+                module.hook = hook
 
     def to(self, *args, dtype=None, **kwargs):
         for module in self.modules.values():
@@ -141,6 +151,61 @@ class WanLoad(unittest.TestCase):
         for name in ("transformer", "text_encoder", "vae"):
             self.assertEqual(text.modules[name].dtype, FLOAT32, name)
             self.assertEqual(text.modules[name].casts, [], name)
+
+
+class Unload(unittest.TestCase):
+    """What an adapter held is gone once it unloads: nothing in the process refers to it."""
+
+    def check(self, adapter, held):
+        gone = [weakref.ref(one) for one in held()]
+        self.assertTrue(adapter.loaded)
+        adapter.unload()
+        self.assertFalse(adapter.loaded)
+        self.assertEqual([one() for one in gone], [None] * len(gone))
+        # Again, as after a load that failed.
+        adapter.unload()
+
+    def test_wans_two_pipelines_and_their_components(self):
+        wan = load_wan("cuda")
+        # Both placed, one after the other, as a job from text then one from an image leave them.
+        wan.use("text")
+        wan.use("image")
+
+        def held():
+            models = [one for one in wan.pipes["text"].modules.values() if isinstance(one, FakeModel)]
+            self.assertEqual(len(models), 3)
+            return [*models, *wan.pipes.values()]
+
+        self.check(wan, held)
+
+    def test_a_pipeline_with_its_offload_hooks(self):
+        runtime = FakeRuntime()
+        runtime.device = "cuda"
+        flux = FluxKlein("a/b", runtime)
+        flux.pipe = flux.place(FakePipeline(transformer=FakeModel(BFLOAT16)))
+        self.check(flux, lambda: [flux.pipe.modules["transformer"], flux.pipe])
+
+    def test_voxcpm2(self):
+        speech = VoxCPM2("a/b", FakeRuntime())
+        speech.tts = FakeModel(BFLOAT16)
+        self.check(speech, lambda: [speech.tts])
+
+    def test_triposr_and_birefnet(self):
+        runtime = FakeRuntime()
+        runtime.helper = lambda family: "c/d"
+        mesh = TripoSR("a/b", runtime)
+        mesh.tsr, mesh.birefnet = FakeModel(FLOAT32), FakeModel(FLOAT32)
+        self.check(mesh, lambda: [mesh.tsr, mesh.birefnet])
+
+    def test_an_unreadable_image_is_refused_before_the_model_runs(self):
+        image = types.ModuleType("PIL.Image")
+        image.DecompressionBombError = type("DecompressionBombError", (Exception,), {})
+        image.open = mock.Mock(side_effect=OSError("cannot identify image file"))
+        pil = types.ModuleType("PIL")
+        pil.Image = image
+        with mock.patch.dict(sys.modules, {"PIL": pil, "PIL.Image": image}):
+            with self.assertRaisesRegex(Refused, "the input image cannot be read: cannot identify"):
+                decode_image(b"x")
 
 
 if __name__ == "__main__":

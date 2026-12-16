@@ -903,6 +903,9 @@ export class FakeRunpod {
           gpu_peak_mib: swaps ? 14_336 : 35_840,
           gpu_allocated_peak_mib: 11_264,
           gpu_reserved_peak_mib: 12_800,
+          gpu_idle_mib: 620,
+          host_memory_before_mib: 3_072,
+          host_memory_peak_mib: 19_456,
         })),
         ...(gpuTotalMib === undefined ? {} : { gpu_total_mib: gpuTotalMib }),
         swap:

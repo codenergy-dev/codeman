@@ -20,8 +20,9 @@ export const GENERATORS_SWAP_VARIABLE = "CODEMAN_GENERATORS_SWAP";
 
 /**
  * The bytes of GPU memory a group's pod keeps free for its generators when its services coexist:
- * the sum of their peaks (`GENERATOR_PEAKS`), as `open-key` found them to fit (decision 21 of the
- * plan for generators, step 26). Only such a pod gets it; the gateway caps its engine's memory by
+ * what they need at most, one job at a time, from their measured peaks and idle memory
+ * (`servicesFit` in generators.ts), as `open-key` found it to fit (decisions 21 and 36 of the plan
+ * for generators, steps 26 and 48). Only such a pod gets it; the gateway caps its engine's memory by
  * it, or swaps instead when it cannot.
  */
 export const GENERATORS_PEAK_VARIABLE = "CODEMAN_GENERATORS_PEAK_BYTES";
@@ -174,13 +175,35 @@ export function generatorBytes(
 }
 
 /**
- * The host memory a group's pod asks of its provider, in GB (10^9 bytes), rounded up (decision 23
- * of the plan for generators, step 29): its largest generator's files, which diffusers' CPU
- * offload keeps in the host's memory, plus vLLM's weights when vLLM sleeps beside it, plus
- * `HOST_MEMORY_MARGIN_BYTES`.
+ * What the generators of `models` may hold in the host's memory at once, in bytes: the largest one,
+ * as on a pod whose services swap; and the largest of each family, summed, as when they coexist,
+ * since the families' servers stay up together, each with one model (step 48 of the plan for
+ * generators).
  */
-export function hostMemoryGb(largestGeneratorBytes: number, vllmWeightsBytes = 0): number {
-  return Math.ceil((largestGeneratorBytes + vllmWeightsBytes + HOST_MEMORY_MARGIN_BYTES) / 1e9);
+export function heldGeneratorBytes(
+  manifest: GeneratorManifest,
+  models: readonly string[],
+): { largestGeneratorBytes: number; familiesGeneratorBytes: number } {
+  const families = new Map<string, number>();
+  for (const [model, bytes] of generatorBytes(manifest, models)) {
+    const family = manifest.models[model]?.family ?? model;
+    families.set(family, Math.max(families.get(family) ?? 0, bytes));
+  }
+  const largest = [...families.values()];
+  return {
+    largestGeneratorBytes: Math.max(0, ...largest),
+    familiesGeneratorBytes: largest.reduce((total, bytes) => total + bytes, 0),
+  };
+}
+
+/**
+ * The host memory a group's pod asks of its provider, in GB (10^9 bytes), rounded up (decision 23
+ * of the plan for generators, step 29): the files of the generators it holds at once, which
+ * diffusers' CPU offload keeps in the host's memory, plus vLLM's weights when vLLM sleeps beside
+ * them, plus `HOST_MEMORY_MARGIN_BYTES`.
+ */
+export function hostMemoryGb(generatorsBytes: number, vllmWeightsBytes = 0): number {
+  return Math.ceil((generatorsBytes + vllmWeightsBytes + HOST_MEMORY_MARGIN_BYTES) / 1e9);
 }
 
 const SHA256 = /^[0-9a-f]{64}$/;

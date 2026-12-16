@@ -17,10 +17,11 @@ import {
 import type { RequestRecord } from "./usage.ts";
 
 // Step 9 of the plan to generate images, video, audio and 3D on pods: the supervisor in the
-// gateway. It takes the generators' jobs under the run token, holds them in a queue per family,
-// starts each family's generator server on demand, and, when the pod's services swap, unloads the
-// primary engine while a generator runs (decision 6). Each job is a request of its run, which the
-// pod's split prices as today. See docs/inference/pods.md#generators-on-the-pod.
+// gateway. It takes the generators' jobs under the run token, holds them in one queue, runs them
+// one at a time whatever their family (decision 36), starts each family's generator server on
+// demand, and, when the pod's services swap, unloads the primary engine while a generator runs
+// (decision 6). Each job is a request of its run, which the pod's split prices as today. See
+// docs/inference/pods.md#generators-on-the-pod.
 
 /** The generator a swap makes room for: its model, and the bytes of its files in the manifest. */
 export interface GeneratorNeed {
@@ -102,6 +103,13 @@ const CRASHES = 3;
 const CRASH_WINDOW_MS = 30 * 60_000;
 /** How long a family's server may take to stop before its GPU is asked again. */
 const STOP_MS = 35_000;
+/** How long a job waits for the reading of the memory before it, which its measures start from. */
+const BEFORE_MS = 1_000;
+/**
+ * How long a cancelled or late job may go on in its server, up to its pipeline's next step, before
+ * the server is stopped so that the next job starts, when the services coexist.
+ */
+const SETTLE_MS = 60_000;
 /** Polls of a running job that may fail in a row before the job fails. */
 const POLL_FAILURES = 5;
 
@@ -148,7 +156,17 @@ interface Job {
  * the primary's unload it waited for, its server's start, its model's load as the generator server
  * reports it, its run, and the GPU's memory in use before it and at its peak, sampled at each poll;
  * then PyTorch's own peaks in the generator server, of the memory its tensors took and of what it
- * reserved for them (decision 35). Times in seconds, memory in MiB.
+ * reserved for them (decision 35).
+ *
+ * `gpu_idle_mib` is what the family's process still holds on the GPU once the job ended and gave
+ * its cache back (step 48): the GPU's memory then, less what others had before the job, which is
+ * the memory before it less what the process held from its last job. So it is the process's whole
+ * holding, whatever else is on the GPU, whether the job kept the model loaded before it or
+ * unloaded it for its own; none when one of these is not known, as after a cancelled job. A failed
+ * job's model is unloaded, so its figure is the process's without one. `host_memory_before_mib` and `host_memory_peak_mib` are the pod's host memory,
+ * every process's, without the files' cache (`hostMemoryUsed` in host.ts), sampled with the GPU's.
+ *
+ * Times in seconds, memory in MiB.
  */
 export interface JobMeasures {
   unload_s?: number;
@@ -159,6 +177,9 @@ export interface JobMeasures {
   gpu_peak_mib?: number;
   gpu_allocated_peak_mib?: number;
   gpu_reserved_peak_mib?: number;
+  gpu_idle_mib?: number;
+  host_memory_before_mib?: number;
+  host_memory_peak_mib?: number;
 }
 
 /**
@@ -215,12 +236,15 @@ export interface SupervisorOptions {
   hostMemory?: HostMemoryReaders | undefined;
   /** The GPU's memory in use, in MiB; undefined when it cannot be read, as without a GPU. */
   gpuMemory?: () => Promise<number | undefined>;
+  /** The host's memory the pod uses, in bytes (`hostMemoryUsed`); undefined when unreadable. */
+  hostMemoryUsed?: () => Promise<number | undefined>;
   /** Where the gateway keeps the jobs' outputs. */
   outputs: string;
   queue: PrimaryQueue;
   log: (message: string) => void;
   now?: () => number;
   pollMs?: number;
+  settleMs?: number;
   wait?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
@@ -244,7 +268,7 @@ export class Supervisor {
   /** The GPU's total memory, in MiB, for the live checks; undefined until read. */
   #gpuTotalMib: number | undefined;
   readonly #jobs = new Map<string, Job>();
-  /** The jobs waiting, oldest first; each family takes its own in order. */
+  /** The jobs waiting, of every family, oldest first. */
   readonly #queue: Job[] = [];
   readonly #processes = new Map<string, Promise<FamilyProcess>>();
   readonly #stopped = new WeakSet<FamilyProcess>();
@@ -262,8 +286,15 @@ export class Supervisor {
   readonly #serving = new WeakMap<FamilyProcess, string>();
   /** Why each server stopped, worked out once. */
   readonly #whyStopped = new WeakMap<FamilyProcess, Promise<Stopped>>();
-  /** The families running a job, or, when the services swap, `*` while one does. */
-  readonly #working = new Set<string>();
+  /** The jobs taken from the queue whose servers are not done with them (`#next`). */
+  readonly #active = new Set<Job>();
+  /** Whether the primary is out, or on its way out or back, for jobs (`#swapWorker`). */
+  #swapping = false;
+  /**
+   * What each server held on the GPU once its last job ended, in MiB; undefined when it is not
+   * known. A server without an entry ran no job, and holds nothing.
+   */
+  readonly #held = new WeakMap<FamilyProcess, number | undefined>();
   /** The jobs measured, the newest last, and the last swap's measures. */
   readonly #measured: (JobMeasures & { model: string; task: string })[] = [];
   #swap: SwapMeasures = {};
@@ -552,27 +583,77 @@ export class Supervisor {
     });
   }
 
-  /** Starts the jobs that can run now: one per family, or one in all when the services swap. */
+  /** Starts the jobs that may run now, beside the primary or in its place. */
   #pump(): void {
     if (this.#state !== "ready" || !this.#primary) return;
     if (this.#swaps) {
       void this.#swapWorker();
       return;
     }
-    for (const family of new Set(this.#queue.map((job) => job.family))) {
-      void this.#laneWorker(family);
+    for (let job = this.#next(); job; job = this.#next()) void this.#runBeside(job);
+  }
+
+  /**
+   * Takes the next job from the queue, or nothing while none may start: the only place that
+   * decides whether a job starts now. One runs at a time on the pod, whatever its family, the
+   * oldest first (decision 36): PyTorch's cache in one family's process may grow into all the
+   * memory left, which another's job could not take back. Whoever takes a job removes it from
+   * `#active` once its server is done with it.
+   */
+  #next(): Job | undefined {
+    if (this.#active.size > 0) return undefined;
+    const job = this.#queue.shift();
+    if (job) this.#active.add(job);
+    return job;
+  }
+
+  /** Runs a job beside the primary, then lets the next one start, however it ended. */
+  async #runBeside(job: Job): Promise<void> {
+    try {
+      await this.#run(job);
+      await this.#settle(job.family);
+    } finally {
+      this.#active.delete(job);
+      this.#pump();
     }
   }
 
-  /** Runs a family's jobs in order, beside the primary. */
-  async #laneWorker(family: string): Promise<void> {
-    if (this.#working.has(family)) return;
-    this.#working.add(family);
-    try {
-      for (let job = this.#take(family); job; job = this.#take(family)) await this.#run(job);
-    } finally {
-      this.#working.delete(family);
+  /**
+   * Waits until a family's server runs no job: a cancelled or late one, finished for its caller,
+   * goes on until its pipeline's next step, with its memory. One that goes on too long loses its
+   * server, which the family's next job starts again.
+   */
+  async #settle(family: string): Promise<void> {
+    const started = this.#processes.get(family);
+    const server = await started?.catch(() => undefined);
+    if (!server) return;
+    let gone = false;
+    void server.exited.then(() => {
+      gone = true;
+    });
+    const never = new AbortController().signal;
+    const limit = this.#options.settleMs ?? SETTLE_MS;
+    const deadline = this.#now() + limit;
+    for (;;) {
+      const health = await server
+        .request("GET", "/health", undefined, AbortSignal.timeout(limit))
+        .then(readJson)
+        .catch(() => undefined);
+      if (gone) {
+        // The next job starts a new one.
+        if (this.#processes.get(family) === started) this.#processes.delete(family);
+        return;
+      }
+      const jobs = (health?.value as { jobs?: { queued?: unknown; running?: unknown } } | undefined)
+        ?.jobs;
+      if (health?.status === 200 && jobs?.queued === 0 && jobs.running === 0) return;
+      if (this.#now() >= deadline) break;
+      await this.#wait(this.#options.pollMs ?? 1_000, never, server);
     }
+    this.#options.log(
+      `The ${family} generator server still runs a job that ended ${limit / 1000} s ago: it stops, for the next job.`,
+    );
+    await this.#stopFamily(family);
   }
 
   /**
@@ -581,35 +662,39 @@ export class Supervisor {
    * last, and the primary loads again once none waits.
    */
   async #swapWorker(): Promise<void> {
-    if (this.#working.has("*")) return;
-    this.#working.add("*");
+    if (this.#swapping) return;
+    this.#swapping = true;
     try {
-      for (let job = this.#take(); job; job = this.#take()) {
-        // The job that needs the GPU pays for the swap.
-        job.record.forwarded ??= this.#now();
-        if (this.#gpu === "primary") {
-          const unload = await this.#toGenerators(job);
-          if (unload !== undefined) job.measured.unload_s = unload;
+      for (let job = this.#next(); job; job = this.#next()) {
+        try {
+          await this.#runSwapped(job);
+        } finally {
+          this.#active.delete(job);
         }
-        for (const family of [...this.#processes.keys()]) {
-          if (family !== job.family) await this.#stopFamily(family, true);
-        }
-        const need = this.#need([job]);
-        if (need && need.bytes > this.#madeRoom) await this.#moreRoom(need);
-        await this.#run(job);
-        if (this.#queue[0]?.family !== job.family) await this.#stopFamily(job.family, true);
       }
       if (this.#gpu === "generators") await this.#toPrimary();
     } finally {
-      this.#working.delete("*");
+      this.#swapping = false;
     }
     // A job that came while the primary loaded again.
     if (this.#queue.length > 0) this.#pump();
   }
 
-  #take(family?: string): Job | undefined {
-    const index = this.#queue.findIndex((job) => family === undefined || job.family === family);
-    return index < 0 ? undefined : this.#queue.splice(index, 1)[0];
+  /** Runs a job with the GPU to itself, the primary and the other families' servers out of it. */
+  async #runSwapped(job: Job): Promise<void> {
+    // The job that needs the GPU pays for the swap.
+    job.record.forwarded ??= this.#now();
+    if (this.#gpu === "primary") {
+      const unload = await this.#toGenerators(job);
+      if (unload !== undefined) job.measured.unload_s = unload;
+    }
+    for (const family of [...this.#processes.keys()]) {
+      if (family !== job.family) await this.#stopFamily(family, true);
+    }
+    const need = this.#need([job]);
+    if (need && need.bytes > this.#madeRoom) await this.#moreRoom(need);
+    await this.#run(job);
+    if (this.#queue[0]?.family !== job.family) await this.#stopFamily(job.family, true);
   }
 
   /** The largest generator of `jobs`, by its files' bytes. */
@@ -670,6 +755,13 @@ export class Supervisor {
     } catch {
       return undefined;
     }
+  }
+
+  /** The GPU's memory in use and the host's the pod uses, in MiB, each undefined when unread. */
+  async #memory(): Promise<{ gpu: number | undefined; host: number | undefined }> {
+    const host = async () => mib(await this.#options.hostMemoryUsed?.());
+    const [gpu, used] = await Promise.all([this.#gpuMemory(), host().catch(() => undefined)]);
+    return { gpu, host: used };
   }
 
   async #toPrimary(): Promise<void> {
@@ -833,6 +925,13 @@ export class Supervisor {
     });
     // What the server loads now, which its end names.
     this.#serving.set(server, job.model);
+    // Before the server has the job, which may take the GPU at once when its model is loaded; a
+    // slow reading does not hold it.
+    const reading = this.#memory();
+    await Promise.race([
+      reading,
+      new Promise<void>((resolve) => setTimeout(resolve, BEFORE_MS).unref()),
+    ]);
     let id: string;
     try {
       const submitted = await readJson(await server.request("POST", "/jobs", job.body));
@@ -855,8 +954,16 @@ export class Supervisor {
     }
     job.state = "running";
     job.started = this.#now();
-    const before = await this.#gpuMemory();
-    if (before !== undefined) job.measured.gpu_before_mib = job.measured.gpu_peak_mib = before;
+    const before = await reading;
+    if (before.gpu !== undefined) {
+      job.measured.gpu_before_mib = job.measured.gpu_peak_mib = before.gpu;
+    }
+    if (before.host !== undefined) {
+      job.measured.host_memory_before_mib = job.measured.host_memory_peak_mib = before.host;
+    }
+    // What the server held before this job; unknown from now on, until the job's end is read.
+    const held = this.#held.has(server) ? this.#held.get(server) : 0;
+    this.#held.set(server, undefined);
     const deadline = job.started + job.timeout * 1000 + LOAD_GRACE_MS;
     const forget = () =>
       server
@@ -896,11 +1003,29 @@ export class Supervisor {
           );
         }
       }
-      const used = await this.#gpuMemory();
-      if (used !== undefined) {
-        job.measured.gpu_peak_mib = Math.max(job.measured.gpu_peak_mib ?? 0, used);
+      const used = await this.#memory();
+      if (used.gpu !== undefined) {
+        job.measured.gpu_peak_mib = Math.max(job.measured.gpu_peak_mib ?? 0, used.gpu);
+      }
+      if (used.host !== undefined) {
+        job.measured.host_memory_peak_mib = Math.max(
+          job.measured.host_memory_peak_mib ?? 0,
+          used.host,
+        );
       }
       if (polled) {
+        // The server gives its cache back before it says that a job ended: this reading, after
+        // its answer, is of what its process keeps.
+        if (
+          FINAL.has(polled.state as JobState) &&
+          used.gpu !== undefined &&
+          before.gpu !== undefined &&
+          held !== undefined
+        ) {
+          const idle = Math.max(0, used.gpu - before.gpu + held);
+          job.measured.gpu_idle_mib = idle;
+          this.#held.set(server, idle);
+        }
         job.progress = polled.progress;
         if (typeof polled.load_seconds === "number") job.measured.load_s = polled.load_seconds;
         const allocated = mib(polled.gpu_allocated_peak_bytes);

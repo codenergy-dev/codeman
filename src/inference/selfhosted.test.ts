@@ -99,6 +99,7 @@ function setup(
     billsWhileRunning?: boolean;
     releases?: ReturnType<typeof fakeReleases>;
     generatorPeaks?: Readonly<Record<string, number>>;
+    generatorIdle?: Readonly<Record<string, number>>;
     reallocates?: boolean;
     replacesSlowPods?: boolean;
     imageSizes?: Readonly<Record<string, number>>;
@@ -131,6 +132,7 @@ function setup(
         ...(options.hub ? { hub: options.hub } : {}),
         ...(options.ollamaModels ? { ollamaModels: options.ollamaModels } : {}),
         ...(options.generatorPeaks ? { generatorPeaks: options.generatorPeaks } : {}),
+        ...(options.generatorIdle ? { generatorIdle: options.generatorIdle } : {}),
         ...(options.imageSizes ? { imageSizes: options.imageSizes } : {}),
         releases,
       },
@@ -3178,7 +3180,7 @@ test("a group's pod records its manifest; its services swap, and it takes one ta
     [shared?.fields.capacity, shared?.fields.manifest],
     [4, { generators: [image], swaps: false }],
   );
-  // Its gateway keeps the peaks' total free of its engine (step 26), which its hash names: it
+  // Its gateway keeps the generators' need free of its engine (step 26), which its hash names: it
   // never mixes with a pod of the same settings that swaps.
   const env = roomy.gpu.created[0]?.env ?? {};
   assert.deepEqual(
@@ -3307,19 +3309,80 @@ test("a group's pod asks for the host memory its largest generator needs, and vL
   assert.deepEqual(small.gpu.created, []);
 });
 
-test("the host memory of a group's pod: the largest generator, vLLM's weights when it sleeps, a margin", () => {
-  const gb = (largest: number, weights: number | undefined, swaps: boolean, vllmSwap?: string) =>
-    podHostMemory(largest, weights, { swaps, vllmSwap }).gb;
+test("the host memory of a group's pod: the largest generator and a sleeping vLLM, or each family's largest", () => {
+  const files = { largestGeneratorBytes: 30e9, familiesGeneratorBytes: 45e9 };
+  const gb = (weights: number | undefined, swaps: boolean, vllmSwap?: string) =>
+    podHostMemory(files, weights, { swaps, vllmSwap }).gb;
   // 30 GB of files, and 2 GiB (2.147 GB): 32.15 GB, rounded up.
-  assert.equal(gb(30e9, undefined, true), 33);
-  assert.equal(gb(30e9, 10e9, true), 43, "vLLM sleeps with its weights in the host's memory");
-  assert.equal(gb(30e9, 10e9, true, "restart"), 33, "vLLM stops instead");
-  assert.equal(gb(30e9, 10e9, false), 33, "vLLM stays on the GPU beside the generators");
-  assert.equal(gb(0, undefined, true), 3);
+  assert.equal(gb(undefined, true), 33);
+  assert.equal(gb(10e9, true), 43, "vLLM sleeps with its weights in the host's memory");
+  assert.equal(gb(10e9, true, "restart"), 33, "vLLM stops instead");
+  // Side by side, each family's server keeps a model, and vLLM never sleeps.
+  assert.equal(gb(undefined, false), 48);
+  assert.equal(gb(10e9, false), 48);
+  const none = { largestGeneratorBytes: 0, familiesGeneratorBytes: 0 };
+  assert.equal(podHostMemory(none, undefined, { swaps: true }).gb, 3);
   assert.match(
-    podHostMemory(30e9, 10e9, { swaps: true }).why,
+    podHostMemory(files, 10e9, { swaps: true }).why,
     /^its largest generator's files \(30\.0 GB\), vLLM's weights while it sleeps \(10\.0 GB\), a margin of 2 GiB$/,
   );
+  assert.match(
+    podHostMemory(files, 10e9, { swaps: false }).why,
+    /^the largest generator's files of each family \(45\.0 GB\), a margin of 2 GiB$/,
+  );
+});
+
+test("side by side: a group's pod keeps one job's need free on the GPU, and asks memory for a model of each family", async () => {
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const video = { kind: "video" as const, model: "Wan-AI/Wan2.2-TI2V-5B-Diffusers" };
+  const mesh = { kind: "3d" as const, model: "stabilityai/TripoSR" };
+  const gib = 2 ** 30;
+  const files = () =>
+    fakeGeneratorFiles({
+      models: {
+        [video.model]: { kind: "video", family: "diffusers" },
+      },
+      sizes: {
+        [image.model]: 15_980_131_745,
+        [video.model]: 34_201_418_400,
+        [mesh.model]: 1_677_247_729,
+        "ZhengPeng7/BiRefNet": 444_566_195,
+      },
+    });
+  const pods = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    releases: fakeReleases({ generators: files }),
+    generatorPeaks: {
+      [image.model]: 14 * gib,
+      [video.model]: 20 * gib,
+      [mesh.model]: 6 * gib,
+    },
+    generatorIdle: { [image.model]: gib, [video.model]: gib, [mesh.model]: 3 * gib },
+    ollamaModels: {
+      model: async () => ({ weightsBytes: QWEN25_05B_WEIGHTS, info: QWEN25_05B_INFO }),
+    },
+  });
+  pods.gpu.memories["GPU-A"] = 96;
+  const group = { generators: [image, video, mesh] };
+  await pods.open("7", "300", group);
+  const created = pods.gpu.created[0];
+  assert.equal(created?.env.CODEMAN_GENERATORS_SWAP, "0");
+  // The video's peak, beside what the mesh's family holds: the image's and it share a process.
+  assert.equal(created?.env.CODEMAN_GENERATORS_PEAK_BYTES, String(23 * gib));
+  // The video's 34.20 GB, TripoSR's 1.68 with BiRefNet's 0.44, and 2 GiB: 38.47 GB.
+  assert.equal(created?.hostMemoryGb, 39);
+  assert.equal(created?.env.CODEMAN_HOST_MEMORY_GB, "39");
+
+  // The same group swapping asks for its largest generator only.
+  const swapping = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    releases: fakeReleases({ generators: files }),
+  });
+  await swapping.open("7", "300", group);
+  assert.equal(swapping.gpu.created[0]?.env.CODEMAN_GENERATORS_SWAP, "1");
+  assert.equal(swapping.gpu.created[0]?.hostMemoryGb, 37);
 });
 
 test("a tool's pod of generators only starts no engine, takes its profile's tasks, and has a hash of its own", async () => {
@@ -3381,17 +3444,27 @@ test("a tool's pod of generators only starts no engine, takes its profile's task
 test("generators alone: one keeps its server, several take turns unless they fit together", () => {
   const image = { kind: "image" as const, model: "a/image" };
   const mesh = { kind: "3d" as const, model: "a/mesh" };
+  const families = { [image.model]: "diffusers", [mesh.model]: "triposr" };
   const gib = 2 ** 30;
   const swaps = (facts: Parameters<typeof generatorsAlone>[0]) => generatorsAlone(facts).swaps;
-  assert.deepEqual(generatorsAlone({ generators: [image], peaks: {} }), {
+  assert.deepEqual(generatorsAlone({ generators: [image], peaks: {}, idle: {}, families }), {
     swaps: false,
     why: "it serves one generator",
   });
-  assert.equal(swaps({ generators: [image, mesh], peaks: {} }), true);
+  assert.equal(swaps({ generators: [image, mesh], peaks: {}, idle: {}, families }), true);
   const peaks = { [image.model]: 10 * gib, [mesh.model]: 6 * gib };
-  assert.equal(swaps({ generators: [image, mesh], peaks, gpuMemory: 24 * gib }), false);
-  assert.equal(swaps({ generators: [image, mesh], peaks, gpuMemory: 12 * gib }), true);
-  assert.equal(swaps({ generators: [image], peaks, gpuMemory: 8 * gib }), false);
+  assert.equal(
+    swaps({ generators: [image, mesh], peaks, idle: {}, families, gpuMemory: 24 * gib }),
+    false,
+  );
+  assert.equal(
+    swaps({ generators: [image, mesh], peaks, idle: {}, families, gpuMemory: 12 * gib }),
+    true,
+  );
+  assert.equal(
+    swaps({ generators: [image], peaks, idle: {}, families, gpuMemory: 8 * gib }),
+    false,
+  );
 });
 
 test("a group's pod gets disk for its generators' files and each family's wheels", () => {

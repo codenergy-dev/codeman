@@ -18,7 +18,7 @@ import { ENGINES } from "../../src/inference/engines.ts";
 import {
   GENERATORS_MIN_CUDA,
   type GeneratorManifest,
-  generatorBytes,
+  heldGeneratorBytes,
   withHelpers,
 } from "../../src/inference/generator-manifest.ts";
 import {
@@ -1313,7 +1313,8 @@ async function generateCheck(context: Context): Promise<Outcome> {
 }
 
 /**
- * The host memory the `generate` check's pod asks for, in GB, as `open-key` sizes it
+ * The host memory the `generate` check's pod asks for, in GB, as `open-key` sizes it when its
+ * services swap
  * (`podHostMemory` in src/inference/selfhosted.ts): the largest of the generators asked, with
  * its family's helpers, plus vLLM's weights on Hugging Face when it sleeps beside them, plus the
  * margin. The check reads the GPU types whose hosts give it. Undefined when the manifest cannot be
@@ -1331,7 +1332,7 @@ async function generateHostMemory(
   } catch {
     return undefined;
   }
-  const largest = Math.max(0, ...generatorBytes(manifest, withHelpers(manifest, served)).values());
+  const models = withHelpers(manifest, served);
   const { inputs } = context;
   const vllm = inputs.generateEngine === "vllm";
   const weights = vllm
@@ -1340,9 +1341,12 @@ async function generateHostMemory(
         .then(({ weightsBytes }) => weightsBytes)
         .catch(() => undefined)
     : undefined;
-  // A group's pod swaps until the generators' peaks are measured; one that coexists keeps vLLM
-  // awake, which asks less.
-  return podHostMemory(largest, weights, { swaps: true, vllmSwap: inputs.vllmSwap }).gb;
+  // A group's pod swaps until the generators' peaks are measured. One that coexists may ask more,
+  // for which `open-key` then reads the GPU type's room again, before any pod.
+  return podHostMemory(heldGeneratorBytes(manifest, models), weights, {
+    swaps: true,
+    vllmSwap: inputs.vllmSwap,
+  }).gb;
 }
 
 /** The words of `hostMemoryText` (src/gateway/host.ts) that name the pod's memory limit. */
@@ -1677,8 +1681,9 @@ async function measuredFields(
   const number = (value: unknown) => (typeof value === "number" ? value : undefined);
   return {
     // The job's: the engine's unload it waited for, its family's server's start, its model's load,
-    // its run, and the GPU's memory before it and at its peak, with PyTorch's own peaks, against
-    // its total, as nvidia-smi gives it, else as the catalog lists it.
+    // its run, and the GPU's memory before it and at its peak, with PyTorch's own peaks and what
+    // its family's process keeps once it ended, against its total, as nvidia-smi gives it, else as
+    // the catalog lists it; then the pod's host memory before it and at its peak.
     unload_s: number(job?.unload_s),
     server_start_s: number(job?.server_start_s),
     load_s: number(job?.load_s),
@@ -1687,8 +1692,11 @@ async function measuredFields(
     gpu_peak_mib: number(job?.gpu_peak_mib),
     gpu_allocated_peak_mib: number(job?.gpu_allocated_peak_mib),
     gpu_reserved_peak_mib: number(job?.gpu_reserved_peak_mib),
+    gpu_idle_mib: number(job?.gpu_idle_mib),
     gpu_memory_mib:
       number(measured?.gpu_total_mib) ?? (memoryGb === undefined ? undefined : memoryGb * 1024),
+    host_memory_before_mib: number(job?.host_memory_before_mib),
+    host_memory_peak_mib: number(job?.host_memory_peak_mib),
     // The engine's swap: vLLM's way (a sleep may turn into a restart), the GPU's memory once
     // it unloaded, its load again and the memory after.
     vllm_swap_way: swap.way === "sleep" || swap.way === "restart" ? swap.way : undefined,

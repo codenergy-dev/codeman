@@ -26487,8 +26487,20 @@ function generatorBytes(manifest, models) {
   }
   return bytes;
 }
-function hostMemoryGb(largestGeneratorBytes, vllmWeightsBytes = 0) {
-  return Math.ceil((largestGeneratorBytes + vllmWeightsBytes + HOST_MEMORY_MARGIN_BYTES) / 1e9);
+function heldGeneratorBytes(manifest, models) {
+  const families = /* @__PURE__ */ new Map();
+  for (const [model, bytes] of generatorBytes(manifest, models)) {
+    const family = manifest.models[model]?.family ?? model;
+    families.set(family, Math.max(families.get(family) ?? 0, bytes));
+  }
+  const largest = [...families.values()];
+  return {
+    largestGeneratorBytes: Math.max(0, ...largest),
+    familiesGeneratorBytes: largest.reduce((total, bytes) => total + bytes, 0)
+  };
+}
+function hostMemoryGb(generatorsBytes, vllmWeightsBytes = 0) {
+  return Math.ceil((generatorsBytes + vllmWeightsBytes + HOST_MEMORY_MARGIN_BYTES) / 1e9);
 }
 var SHA256 = /^[0-9a-f]{64}$/;
 function isObject(value) {
@@ -26627,7 +26639,10 @@ async function resolveGenerators(generators, files) {
     families,
     variable,
     modelBytes,
-    largestGeneratorBytes: Math.max(0, ...generatorBytes(manifest, models).values()),
+    ...heldGeneratorBytes(manifest, models),
+    familyOf: Object.fromEntries(
+      models.map((model) => [model, manifest.models[model]?.family ?? model])
+    ),
     artifacts: [...unique.values()],
     problems
   };
@@ -28602,8 +28617,23 @@ var FAILURE_GRACE_MS = 2 * 6e4;
 
 // src/inference/generators.ts
 var GENERATOR_PEAKS = {};
+var GENERATOR_IDLE = {};
+function generatorsNeed(generators, peaks, idle, families) {
+  const models = /* @__PURE__ */ new Map();
+  for (const { model } of generators) {
+    const family = families[model] ?? model;
+    models.set(family, [...models.get(family) ?? [], model]);
+  }
+  const held = [...models.values()].map((own) => {
+    const peak = Math.max(...own.map((model) => peaks[model] ?? 0));
+    const known = own.every((model) => idle[model] !== void 0);
+    return { peak, idle: known ? Math.max(...own.map((model) => idle[model] ?? 0)) : peak };
+  });
+  const allIdle = held.reduce((total, family) => total + family.idle, 0);
+  return Math.max(0, ...held.map((family) => allIdle - family.idle + family.peak));
+}
 function servicesFit(facts) {
-  const { generators, peaks, primary } = facts;
+  const { generators, peaks, idle, families, primary } = facts;
   if (generators.length === 0) return { swaps: false, why: "the pod serves no generator" };
   const unknown = generators.filter(({ model }) => !(peaks[model] !== void 0));
   if (unknown.length > 0) {
@@ -28612,36 +28642,34 @@ function servicesFit(facts) {
       why: `the peak memory of ${list5(unknown.map(({ model }) => model))} is not measured yet`
     };
   }
-  const peakOf = (model) => peaks[model] ?? 0;
   if (!primary) {
     return { swaps: true, why: "Codeman cannot estimate how the pod's model fits the GPU" };
   }
-  const peaksTotal = generators.reduce((total, { model }) => total + peakOf(model), 0);
-  const fits = primary.needed + peaksTotal <= primary.room;
+  const need = generatorsNeed(generators, peaks, idle, families);
+  const fits = primary.needed + need <= primary.room;
   return {
     swaps: !fits,
-    why: `its model's K/V cache needs ${gib2(primary.needed)} GiB and its generators ${gib2(peaksTotal)} GiB at their peaks, of the ${gib2(primary.room)} GiB the GPU leaves beside the model's weights`,
-    ...fits ? { peakBytes: peaksTotal } : {}
+    why: `its model's K/V cache needs ${gib2(primary.needed)} GiB and its generators ${gib2(need)} GiB, one job at a time, of the ${gib2(primary.room)} GiB the GPU leaves beside the model's weights`,
+    ...fits ? { peakBytes: need } : {}
   };
 }
 function generatorsAlone(facts) {
-  const { generators, peaks, gpuMemory } = facts;
-  const peakOf = (model) => peaks[model];
+  const { generators, peaks, idle, families, gpuMemory } = facts;
   if (generators.length <= 1) return { swaps: false, why: "it serves one generator" };
-  const unknown = generators.filter(({ model }) => peakOf(model) === void 0);
+  const unknown = generators.filter(({ model }) => peaks[model] === void 0);
   if (unknown.length > 0) {
     return {
       swaps: true,
       why: `the peak memory of ${list5(unknown.map(({ model }) => model))} is not measured yet`
     };
   }
-  const total = generators.reduce((sum, { model }) => sum + (peakOf(model) ?? 0), 0);
   if (gpuMemory === void 0) {
     return { swaps: true, why: "the provider does not give the GPU's memory" };
   }
+  const need = generatorsNeed(generators, peaks, idle, families);
   return {
-    swaps: total > gpuMemory,
-    why: `their peaks need ${gib2(total)} GiB of the GPU's ${gib2(gpuMemory)} GiB`
+    swaps: need > gpuMemory,
+    why: `they need ${gib2(need)} GiB, one job at a time, of the GPU's ${gib2(gpuMemory)} GiB`
   };
 }
 function gib2(bytes) {
@@ -29913,13 +29941,14 @@ function podSettingsKey(settings, holder, coexistPeakBytes) {
   ];
   return sha2562(parts.join("\n")).slice(0, 16);
 }
-function podHostMemory(largestGeneratorBytes, vllmWeightsBytes, pod) {
+function podHostMemory(generators, vllmWeightsBytes, pod) {
   const sleeps = vllmWeightsBytes !== void 0 && pod.swaps && pod.vllmSwap !== "restart";
   const gb = (bytes) => (bytes / 1e9).toFixed(1);
+  const held = pod.swaps ? generators.largestGeneratorBytes : generators.familiesGeneratorBytes;
   return {
-    gb: hostMemoryGb(largestGeneratorBytes, sleeps ? vllmWeightsBytes : 0),
+    gb: hostMemoryGb(held, sleeps ? vllmWeightsBytes : 0),
     why: [
-      `its largest generator's files (${gb(largestGeneratorBytes)} GB)`,
+      pod.swaps ? `its largest generator's files (${gb(held)} GB)` : `the largest generator's files of each family (${gb(held)} GB)`,
       ...sleeps ? [`vLLM's weights while it sleeps (${gb(vllmWeightsBytes)} GB)`] : [],
       `a margin of ${HOST_MEMORY_MARGIN_BYTES / 2 ** 30} GiB`
     ].join(", ")
@@ -30063,7 +30092,7 @@ var PodInference = class {
         log,
         manifestOf(this.#settings)
       );
-      const services = await this.#services(log);
+      const services = await this.#services(resolution.generators?.familyOf ?? {}, log);
       this.#coexistPeakBytes = services.swaps ? void 0 : services.peakBytes;
       const settings = podSettingsKey(
         { ...this.#settings, bootstrap: resolution.artifacts },
@@ -30740,7 +30769,7 @@ var PodInference = class {
         needsCuda.map(({ what }) => what)
       );
     const vllm2 = onVllm(this.#settings) && !generatorsOnly ? await this.#prepareVllm(log) : void 0;
-    const hostMemory = resolution.generators ? podHostMemory(resolution.generators.largestGeneratorBytes, vllm2?.weightsBytes, {
+    const hostMemory = resolution.generators ? podHostMemory(resolution.generators, vllm2?.weightsBytes, {
       swaps,
       vllmSwap: this.#settings.vllmSwap
     }) : void 0;
@@ -30899,18 +30928,21 @@ var PodInference = class {
   }
   /**
    * Whether the pod's services coexist or swap (decision 6 of the plan for generators), before
-   * any pod: from each generator's peak, the GPU's memory and Codeman's estimate of the primary's
+   * any pod: from each generator's peak, its family (`families`), the GPU's memory and Codeman's estimate of the primary's
    * fit, which alone may refuse the pod (`FitRefused`).
    */
-  async #services(log) {
+  async #services(families, log) {
     const generators = manifestOf(this.#settings);
     if (generators.length === 0) return { swaps: false };
     const peaks = this.#options.generatorPeaks ?? GENERATOR_PEAKS;
+    const idle = this.#options.generatorIdle ?? GENERATOR_IDLE;
     if (this.#settings.generatorsOnly) {
       const gpuMemoryGb2 = await this.#host.memory?.(this.#settings.gpuType).catch(() => void 0);
       const fit2 = generatorsAlone({
         generators,
         peaks,
+        idle,
+        families,
         gpuMemory: gpuMemoryGb2 ? gpuMemoryGb2 * 2 ** 30 : void 0
       });
       log.info(
@@ -30925,6 +30957,8 @@ var PodInference = class {
     const fit = servicesFit({
       generators,
       peaks,
+      idle,
+      families,
       primary: estimate
     });
     log.info(

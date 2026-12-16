@@ -119,7 +119,10 @@ def adapters_of(family):
 
 
 class Models:
-    """The served models, each with its adapter, loaded on its first job."""
+    """The served models, each with its adapter, loaded on its first job: one at a time.
+
+    The host's memory and the GPU's are asked for one model of each family (docs/inference/pods.md),
+    so a model's load first unloads the one before it. The same model asked again stays loaded."""
 
     def __init__(self, runtime, served, fake=()):
         self.runtime = runtime
@@ -153,6 +156,7 @@ class Models:
 
     def ensure(self, model):
         adapter = self.adapters[model]
+        self.make_room(model)
         if not adapter.loaded:
             self._state(model, "loading")
             try:
@@ -162,6 +166,19 @@ class Models:
                 raise
             self._state(model, "loaded")
         return adapter
+
+    def make_room(self, model):
+        """Unloads every other model, before `model` loads."""
+        for other, adapter in self.adapters.items():
+            if other != model and adapter.loaded:
+                self.discard(other)
+
+    def discard(self, model):
+        """Unloads a model, whatever is left of it; one that failed to load stays `failed`."""
+        self.adapters[model].unload()
+        with self._lock:
+            if self.states[model] == "loaded":
+                self.states[model] = "unloaded"
 
     def run(self, job):
         if not self.adapters[job.model].loaded:
@@ -382,7 +399,15 @@ def build(server, runtime, models, outputs, **jobs):
     """Attaches the models and the jobs to a listening server."""
     server.runtime = runtime
     server.models = models
-    server.jobs = Jobs(models.run, outputs, log=log, memory=gpu.Memory(runtime.device, log), **jobs)
+    server.jobs = Jobs(
+        models.run,
+        outputs,
+        log=log,
+        memory=gpu.Memory(runtime.device, log),
+        prepare=models.make_room,
+        unload=models.discard,
+        **jobs,
+    )
     server.jobs.start()
     return server
 
@@ -399,7 +424,7 @@ def parse(argv):
     parser.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda"))
     parser.add_argument("--threads", type=int, help="torch's CPU threads")
     parser.add_argument("--fake", action="append", default=[], choices=("music",), help="a kind served by a fake model, for the e2e suite")
-    parser.add_argument("--preload", action="store_true", help="load every model before the first job")
+    parser.add_argument("--preload", action="store_true", help="load the first model served before its first job")
     arguments = parser.parse_args(argv)
     served = []
     for one in arguments.serve:
@@ -449,12 +474,13 @@ def main(argv):
     if arguments.preload:
 
         def preload():
-            for model in models.adapters:
-                with server.jobs.running:
-                    try:
-                        models.ensure(model)
-                    except Exception as error:  # noqa: BLE001 - /health reports it as failed
-                        log(f"{model} failed to load: {type(error).__name__}: {error}")
+            # One: the process holds one model at a time.
+            model = arguments.served[0][1]
+            with server.jobs.running:
+                try:
+                    models.ensure(model)
+                except Exception as error:  # noqa: BLE001 - /health reports it as failed
+                    log(f"{model} failed to load: {type(error).__name__}: {error}")
 
         threading.Thread(target=preload, name="preload", daemon=True).start()
     log(f"{arguments.family} on {device}, listening on {arguments.listen}")

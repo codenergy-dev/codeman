@@ -10,6 +10,7 @@ import { fakeEngine } from "../testing/fake-gpu.ts";
 import { type Launch, readJson, socketRequest, startFamily } from "./family.ts";
 import { Gateway, sha256 } from "./gateway.ts";
 import type { ServedGenerator } from "./generators.ts";
+import { NO_PRIMARY } from "./pod.ts";
 import {
   type GpuCheck,
   type HostMemoryReaders,
@@ -85,13 +86,20 @@ async function setup(
     clock?: boolean;
     gpuMemory?: () => Promise<number | undefined>;
     hostMemory?: HostMemoryReaders;
+    hostMemoryUsed?: () => Promise<number | undefined>;
+    settleMs?: number;
+    /** Whether a family's server fails to start, the `start`th time, from 1. */
+    startFails?: (family: string, start: number) => boolean;
     gpuCheck?: GpuCheck;
     /** The primary, instead of one that records its unloads and loads in `primary`. */
     primary?: Primary;
+    /** The models served; `SERVED` by default. */
+    served?: ServedGenerator[];
     /** What the gateway does once the third stage is done, before the supervisor is ready. */
     beforeReady?: (supervisor: Supervisor) => void;
   } = {},
 ): Promise<Setup> {
+  const served = options.served ?? SERVED;
   const dir = mkdtempSync(join(tmpdir(), "codeman-sup-"));
   const events = join(dir, "events");
   writeFileSync(events, "");
@@ -116,6 +124,8 @@ async function setup(
     pollMs: 20,
     ...(options.gpuMemory ? { gpuMemory: options.gpuMemory } : {}),
     ...(options.hostMemory ? { hostMemory: options.hostMemory } : {}),
+    ...(options.hostMemoryUsed ? { hostMemoryUsed: options.hostMemoryUsed } : {}),
+    ...(options.settleMs === undefined ? {} : { settleMs: options.settleMs }),
   });
   supervisors.push(supervisor);
   gateway.generators = supervisor;
@@ -125,8 +135,12 @@ async function setup(
   const primary: string[] = [];
   if (options.ready ?? true) {
     options.beforeReady?.(supervisor);
-    const launch: Launch = (family) =>
-      startFamily(
+    const starts = new Map<string, number>();
+    const launch: Launch = (family) => {
+      const start = (starts.get(family) ?? 0) + 1;
+      starts.set(family, start);
+      if (options.startFails?.(family, start)) return Promise.reject(new Error("no such file"));
+      return startFamily(
         family,
         {
           command: process.execPath,
@@ -134,10 +148,9 @@ async function setup(
             FAKE,
             "--listen",
             `unix:${join(sockets, `${family}.sock`)}`,
-            ...SERVED.filter((one) => one.family === family).flatMap((one) => [
-              "--serve",
-              `${one.kind}:${one.model}`,
-            ]),
+            ...served
+              .filter((one) => one.family === family)
+              .flatMap((one) => ["--serve", `${one.kind}:${one.model}`]),
             "--events",
             events,
           ],
@@ -149,7 +162,8 @@ async function setup(
           wait: (ms) => new Promise((done) => setTimeout(done, Math.min(ms, 50))),
         },
       );
-    supervisor.ready(SERVED, launch, options.gpuCheck);
+    };
+    supervisor.ready(served, launch, options.gpuCheck);
     const fake: Primary = {
       unload: async () => {
         primary.push("unload");
@@ -860,4 +874,268 @@ test("the gateway makes coexisting services swap before the primary serves, neve
   assert.throws(() => {
     supervisor.swaps = false;
   }, /before the primary serves/);
+});
+
+/** Posts a job of the painter's or the sculptor's, and gives its ID. */
+async function post(url: string, family: "diffusers" | "triposr", prompt: string): Promise<string> {
+  const body =
+    family === "diffusers"
+      ? { model: "org/painter", task: "image", prompt }
+      : { model: "org/sculptor", task: "3d", prompt };
+  const posted = await call(url, "alpha", "POST", "/generators/jobs", body);
+  assert.equal(posted.status, 202, posted.text);
+  return posted.json.id as string;
+}
+
+/** The prompts of the jobs that started, in order. */
+const startedJobs = (file: string) =>
+  events(file)
+    .filter((line) => line.startsWith("start "))
+    .map((line) => line.slice("start ".length));
+
+const releaseJob = (sockets: string, family = "diffusers") =>
+  socketRequest(join(sockets, `${family}.sock`), "POST", "/release").then(readJson);
+
+/** The supervisor's measures of its jobs, the newest last. */
+const measuredJobs = (supervisor: Supervisor) =>
+  (supervisor.status() as { measured: { jobs: Record<string, unknown>[] } }).measured.jobs;
+
+test("side by side: one job runs at a time across families, in order, while the primary answers", async () => {
+  // Beside a primary, and on a pod of generators only.
+  for (const primary of [undefined, NO_PRIMARY]) {
+    const pod = await setup(primary ? { primary } : {});
+    const { url, gateway, supervisor, events: file, sockets } = pod;
+    startRun(gateway, "alpha", "1");
+    const ids = [
+      await post(url, "diffusers", "hold"),
+      await post(url, "triposr", "mesh 1"),
+      await post(url, "diffusers", "image 2"),
+      await post(url, "triposr", "mesh 2"),
+    ];
+    await until(() => (events(file).includes("start hold") ? true : undefined));
+    const completion = await fetch(`${url}/v1/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: "Bearer alpha", "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "m", messages: [] }),
+    });
+    assert.equal(completion.status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.deepEqual(startedJobs(file), ["hold"], "the other family waits");
+    const status = supervisor.status() as { running: number; queued: number };
+    assert.deepEqual([status.running, status.queued], [1, 3]);
+    await releaseJob(sockets);
+    for (const id of ids) assert.equal((await finished(url, "alpha", id)).state, "succeeded");
+    // Arrival order, so that neither family starves the other; each job ends before the next.
+    assert.deepEqual(
+      events(file).filter((line) => line !== "up"),
+      ["hold", "mesh 1", "image 2", "mesh 2"].flatMap((prompt) => [
+        `start ${prompt}`,
+        `end ${prompt} succeeded`,
+      ]),
+    );
+    assert.deepEqual(pod.primary, [], "the primary never unloads");
+  }
+});
+
+test("side by side: a cancelled job lets the next one start, once its server is done with it", async () => {
+  const { url, gateway, events: file, sockets } = await setup();
+  startRun(gateway, "alpha", "1");
+  const running = await post(url, "diffusers", "slow cancel");
+  const waiting = await post(url, "triposr", "never");
+  const next = await post(url, "triposr", "a mesh");
+  await until(() => (startedJobs(file).length === 1 ? true : undefined));
+  // A queued one leaves the queue; a running one, the caller at once.
+  await call(url, "alpha", "DELETE", `/generators/jobs/${waiting}`);
+  await call(url, "alpha", "DELETE", `/generators/jobs/${running}`);
+  await until(() => (events(file).includes("cancel slow cancel") ? true : undefined));
+  // Its pipeline still runs its step, with its memory: the other family's job waits for it.
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.deepEqual(startedJobs(file), ["slow cancel"]);
+  await releaseJob(sockets);
+  assert.equal((await finished(url, "alpha", next)).state, "succeeded");
+  assert.deepEqual(startedJobs(file), ["slow cancel", "a mesh"]);
+  assert.ok(!events(file).includes("stopped"), "its server stays up");
+});
+
+test("side by side: a cancelled job that goes on too long loses its server, and the next starts", async () => {
+  const { url, gateway, events: file, log } = await setup({ settleMs: 100 });
+  startRun(gateway, "alpha", "1");
+  const running = await post(url, "diffusers", "slow cancel");
+  const next = await post(url, "triposr", "a mesh");
+  const after = await post(url, "diffusers", "after");
+  await until(() => (startedJobs(file).length === 1 ? true : undefined));
+  await call(url, "alpha", "DELETE", `/generators/jobs/${running}`);
+  assert.equal((await finished(url, "alpha", next)).state, "succeeded");
+  assert.equal((await finished(url, "alpha", after)).state, "succeeded");
+  const order = events(file);
+  assert.ok(order.indexOf("stopped") < order.indexOf("start a mesh"), order.join(", "));
+  assert.ok(log.some((line) => /still runs a job that ended 0\.1 s ago: it stops/.test(line)));
+});
+
+test("side by side: a crash, a failed start and a late job each let the next one start", async () => {
+  const {
+    url,
+    gateway,
+    clock,
+    events: file,
+    sockets,
+  } = await setup({
+    clock: true,
+    // The painter's server does not start again after its crash, the first time.
+    startFails: (family, start) => family === "diffusers" && start === 2,
+  });
+  startRun(gateway, "alpha", "1");
+  // Every job is checked, and waits, before the first crash.
+  const first = await post(url, "triposr", "hold");
+  const crashed = await post(url, "diffusers", "crash");
+  const unstarted = await post(url, "diffusers", "unstarted");
+  const late = await post(url, "triposr", "hold");
+  await until(() => (startedJobs(file).length === 1 ? true : undefined));
+  await releaseJob(sockets, "triposr");
+  assert.equal((await finished(url, "alpha", first)).state, "succeeded");
+  assert.match((await finished(url, "alpha", crashed)).error as string, /exited with code 3/);
+  assert.match(
+    (await finished(url, "alpha", unstarted)).error as string,
+    /^The diffusers generator server did not start: no such file/,
+  );
+  await until(() => (startedJobs(file).length === 3 ? true : undefined));
+  const last = await post(url, "diffusers", "last");
+  // Past its timeout of 900 s and the load's 20 minutes.
+  clock.now += 2_101_000;
+  assert.match((await finished(url, "alpha", late)).error as string, /ran past its 900 s/);
+  assert.equal((await finished(url, "alpha", last)).state, "succeeded");
+  assert.deepEqual(startedJobs(file), ["hold", "crash", "hold", "last"]);
+});
+
+test("a job's measures: what its server keeps on the GPU, whether it was up before or not", async () => {
+  // The GPU's memory after each job's end: 900 MiB of others' before the first. The painter's
+  // server keeps 600 MiB, then 650, while the primary takes 100 more between its two jobs.
+  const levels = [900, 1_500, 1_650];
+  let file = "";
+  const ends = () => (file ? events(file).filter((line) => line.startsWith("end ")).length : 0);
+  let extra = 0;
+  const pod = await setup({
+    gpuMemory: async () => (ends() === 1 ? 1_500 + extra : (levels[ends()] as number)),
+  });
+  file = pod.events;
+  startRun(pod.gateway, "alpha", "1");
+  await finished(pod.url, "alpha", await post(pod.url, "diffusers", "one"));
+  extra = 100;
+  // A failed job is measured as another.
+  await finished(pod.url, "alpha", await post(pod.url, "diffusers", "fail"));
+  const [one, two] = measuredJobs(pod.supervisor);
+  assert.deepEqual([one?.gpu_before_mib, one?.gpu_idle_mib], [900, 600]);
+  assert.deepEqual([two?.gpu_before_mib, two?.gpu_idle_mib], [1_600, 650]);
+});
+
+test("a job's measures: a server that unloads a model for the next gives each one's own", async () => {
+  // 900 MiB of others', and the server's context of 600, with the speech's model on the GPU, 5,000,
+  // from its job's end until another model's job unloads it.
+  let file = "";
+  const pod = await setup({
+    served: [...SERVED, { model: "org/speaker", kind: "speech", family: "diffusers" }],
+    gpuMemory: async () => {
+      const last = file ? events(file).findLast((line) => line.startsWith("end ")) : undefined;
+      if (!last) return 900;
+      return last.startsWith("end speech") ? 6_500 : 1_500;
+    },
+  });
+  file = pod.events;
+  startRun(pod.gateway, "alpha", "1");
+  for (const [model, task, prompt] of [
+    ["org/speaker", "speech", "speech 1"],
+    ["org/painter", "image", "an image"],
+    ["org/speaker", "speech", "speech 2"],
+  ]) {
+    const posted = await call(pod.url, "alpha", "POST", "/generators/jobs", {
+      model,
+      task,
+      prompt,
+    });
+    await finished(pod.url, "alpha", posted.json.id as string);
+  }
+  assert.equal(events(file).filter((line) => line === "up").length, 1, "one server");
+  assert.deepEqual(
+    measuredJobs(pod.supervisor).map((job) => [job.gpu_before_mib, job.gpu_idle_mib]),
+    [
+      [900, 5_600],
+      [6_500, 600],
+      [1_500, 5_600],
+    ],
+  );
+});
+
+test("swapping: what each server keeps is read before it stops, from the memory without it", async () => {
+  // 300 MiB once the primary is out; a server that ran a job adds 500, until it stops.
+  let file = "";
+  const pod = await setup({
+    swaps: true,
+    gpuMemory: async () => {
+      const last = file ? events(file).findLast((line) => /^(end |stopped)/.test(line)) : undefined;
+      return last?.startsWith("end ") ? 800 : 300;
+    },
+  });
+  file = pod.events;
+  startRun(pod.gateway, "alpha", "1");
+  await finished(pod.url, "alpha", await post(pod.url, "diffusers", "one"));
+  await finished(pod.url, "alpha", await post(pod.url, "triposr", "a mesh"));
+  await until(() => (pod.primary.at(-1) === "load" ? true : undefined));
+  assert.deepEqual(
+    measuredJobs(pod.supervisor).map((job) => [job.gpu_before_mib, job.gpu_idle_mib]),
+    [
+      [300, 500],
+      [300, 500],
+    ],
+  );
+});
+
+test("a job's measures leave out what cannot be known, and never fail it", async () => {
+  const MIB = 2 ** 20;
+  let host = 3_000;
+  const pod = await setup({
+    gpuMemory: async () => 900,
+    hostMemoryUsed: async () => {
+      host = host === 3_000 ? 19_000 : 3_000;
+      return host * MIB;
+    },
+  });
+  startRun(pod.gateway, "alpha", "1");
+  const held = await post(pod.url, "diffusers", "hold");
+  await until(() => (startedJobs(pod.events).length === 1 ? true : undefined));
+  await call(pod.url, "alpha", "DELETE", `/generators/jobs/${held}`);
+  await finished(pod.url, "alpha", await post(pod.url, "diffusers", "fail"));
+  const [cancelled, failed] = measuredJobs(pod.supervisor);
+  // Its server still ran it: what it keeps is not known, nor what the next one found there.
+  assert.equal(cancelled?.gpu_before_mib, 900);
+  assert.equal(cancelled?.gpu_idle_mib, undefined);
+  assert.equal(failed?.gpu_idle_mib, undefined);
+  for (const job of [cancelled, failed]) {
+    assert.ok([3_000, 19_000].includes(job?.host_memory_before_mib as number));
+    assert.equal(job?.host_memory_peak_mib, 19_000);
+  }
+  const unread = await setup({
+    gpuMemory: async () => undefined,
+    hostMemoryUsed: () => Promise.reject(new Error("EACCES")),
+  });
+  startRun(unread.gateway, "alpha", "1");
+  const id = await post(unread.url, "diffusers", "one");
+  assert.equal((await finished(unread.url, "alpha", id)).state, "succeeded");
+  const keys = Object.keys(measuredJobs(unread.supervisor)[0] ?? {});
+  assert.ok(!keys.some((key) => /^(gpu_(before|peak|idle)|host_memory)/.test(key)), keys.join());
+});
+
+test("a slow reading of the memory does not hold a job", async () => {
+  let readings = 0;
+  const pod = await setup({
+    // The first reading, before the job, takes long.
+    gpuMemory: async () => {
+      if (readings++ === 0) await new Promise((resolve) => setTimeout(resolve, 2_500));
+      return 900;
+    },
+  });
+  startRun(pod.gateway, "alpha", "1");
+  const started = Date.now();
+  await post(pod.url, "diffusers", "one");
+  await until(() => (events(pod.events).includes("end one succeeded") ? true : undefined));
+  assert.ok(Date.now() - started < 2_400, "the job ran before the reading came");
 });

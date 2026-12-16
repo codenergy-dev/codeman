@@ -34,12 +34,14 @@ The gateway installs each family's environment in the pod's [third stage](pods.m
 | `--outputs` | Where the server creates its own output directory; the system's temporary directory by default |
 | `--device` | `auto` (the default: CUDA when torch sees a GPU), `cpu` or `cuda` |
 | `--threads` | torch's CPU threads |
-| `--preload` | Load every model at start, in the background, instead of at its first job |
+| `--preload` | Load the first model served at start, in the background, instead of at its first job |
 | `--fake music` | The e2e suite's fake music generator, a chord through the real encoder ([decision 11](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)) |
 
 - **A crash's stack:** `-X faulthandler` makes a fatal signal, such as `SIGSEGV`, print Python's stack of each thread to standard error, which `-I` would not turn on from `PYTHONFAULTHANDLER`. The pod's log keeps the whole dump, and the job's error quotes its first line and the crashed thread's last calls ([the supervisor](pods.md#the-supervisor)).
 - **Checked on the GPU first:** on a `cu130` pod, before any server starts, the gateway runs each family's Python, started the same way, on a tiny CUDA operation ([the generators' GPU check](pods.md#the-generators-gpu-check)).
 - **Ready** when `GET /health` answers: the socket listens before any model loads. Models load at their first job, or with `--preload`; `/health` gives each one's state.
+- **One model at a time:** a model's load first unloads the one the process holds, so that its memory never counts two ([the host's memory](pods.md#the-hosts-memory), [the GPU's](pods.md#what-the-generators-need)). The same model asked again stays loaded, as after its job: in the host's memory for diffusers' pipelines, on the GPU for the others.
+- **A job that fails or is cancelled** unloads its model too: a pipeline interrupted under CPU offload may leave a part of it on the GPU. An input image refused before the model runs does not. An unload that fails is logged, and the job ends as it did.
 - **Stop** with `SIGTERM`: running jobs are cancelled, the socket and the outputs are removed, and the process exits 0. Stopping the process is also the surest way to free a GPU.
 - **Offline:** the server sets `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE` and `HF_DATASETS_OFFLINE` before any library loads, and loads models from `--models` only, with safetensors, or `weights_only=True` for TripoSR's and VoxCPM2's pickles. It makes no network request.
 
@@ -98,7 +100,7 @@ The job, as `GET /jobs/<id>` answers it:
 }
 ```
 
-- Jobs run one at a time, in order. A job's first run of its model includes the model's load, which `load_seconds` gives; it is `null` for a job whose model was already loaded.
+- Jobs run one at a time, in order. A job's first run of its model includes the model's load, which `load_seconds` gives, without the unload of the model before it; it is `null` for a job whose model was already loaded.
 - `gpu_allocated_peak_bytes` and `gpu_reserved_peak_bytes` give [the GPU's memory](#the-gpus-memory) at its peak, once the job ended, failed or not.
 - `progress` follows the pipeline's steps; a cancelled or late job stops at the next step.
 - `error` gives the exception's type and message, at most 500 characters; the traceback goes to the server's standard error.
@@ -113,9 +115,9 @@ PyTorch keeps the memory it frees, to use it again. So `nvidia-smi`'s figure gro
 | `gpu_allocated_peak_bytes` | `torch.cuda.max_memory_allocated()` | The tensors: what the job needs |
 | `gpu_reserved_peak_bytes` | `torch.cuda.max_memory_reserved()` | The tensors, and what PyTorch keeps for reuse |
 
-- **Per job:** the peaks restart before each job, so they include its model's load, and the weights of the process's other models that are on the GPU.
+- **Per job:** the peaks restart before each job, so they include its model's load, but not the model unloaded for it.
 - **`null`** before the job ends, on a CPU, and when they cannot be read: a failed read is logged, and never fails the job.
-- **After each job,** the server gives the memory kept for reuse back to the GPU (`torch.cuda.empty_cache()`), since its process stays up beside the [other services](pods.md#side-by-side). VoxCPM2, TripoSR and BiRefNet stay loaded on the GPU; diffusers' pipelines move back to the host's memory when they succeed.
+- **After each job,** the server gives the memory kept for reuse back to the GPU (`torch.cuda.empty_cache()`), since its process stays up beside the [other services](pods.md#side-by-side). After a job that succeeds, VoxCPM2, TripoSR and BiRefNet stay loaded on the GPU, and diffusers' pipelines move back to the host's memory.
 
 ## Encoding
 

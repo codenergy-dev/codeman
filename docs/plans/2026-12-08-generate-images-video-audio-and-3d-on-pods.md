@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-16T11:48:00-03:00
+updated_at: 2026-12-16T12:07:57-03:00
 commit: ef8a9e6
 ---
 
@@ -358,6 +358,13 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
    - **Recommendation:** (a), before step 27's check.
    - **Answer (2026-12-16):** (a), with the memory kept free lowered to what one job at a time needs: the largest peak, plus what the other family holds while idle, instead of the peaks' sum (step 48). Running several jobs at once when the GPU and the host have room is a [plan of its own](2026-12-16-run-generators-in-parallel.md).
 
+37. **A generator's cache beside the model,** found by step 48: side by side, PyTorch's cache in the job's process may still grow past the memory kept free for the generators, into the 8% of the GPU that vLLM leaves unused and may need for a moment while it answers. vLLM could then fail, and with it every task on the pod. It needs no decision until the table of peaks is filled: every pod swaps before that.
+   - **Options:**
+     - (a) **A cap on the job's process** at the memory kept free for the generators (`torch.cuda.set_per_process_memory_fraction`), side by side only. PyTorch gives its cache back before it fails an allocation, so a job within the measured peak runs as before, and a larger one fails alone, with its own out-of-memory error. It brings forward step 3 of the [plan to run several at once](2026-12-16-run-generators-in-parallel.md).
+     - (b) **Leave it,** and see whether step 27's check shows it.
+   - **Recommendation:** (a), with step 25.
+   - **Answer:** open.
+
 ### Changes that need approval
 
 | Change | Kind | Decision | Status |
@@ -394,6 +401,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | A Runpod pod's system log read once by `open-key`, and a pod whose image never starts downloading replaced after 2 minutes | Pods' behavior; external service already in use, new API | 33 | Approved 2026-12-16 |
 | A failed job blamed on the host when its GPU no longer answers | Pods' behavior | 34 | Approved 2026-12-16 |
 | One generator job at a time on a pod whose services coexist, with the largest peak kept free instead of the sum | Pods' behavior | 36 | Approved 2026-12-16 |
+| A cap on a generator's GPU memory on a pod whose services coexist | Pods' behavior | 37 | Open |
 | A generator's peak read from PyTorch, and no pod refused for a peak above its GPU's memory | Pods' behavior | 35, 6 | Approved 2026-12-16 |
 
 ## Steps
@@ -683,6 +691,12 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The host's memory asked:** when the services coexist, the families' servers stay up together, each with its last model in the host's memory, so the need counts the largest model of each family, not of the pod.
     - **The measures:** for each job, what its family's process still holds on the GPU once the job ended and its cache was released, which fills the idle figure; and the pod's host memory before the job and at its peak, the files' cache left out. The check prints both.
     - Done when unit tests cover two families' jobs that wait for each other beside a primary that answers, the memory kept free and asked with one and two families, and the measures, and the docs say so.
+    - **Done** (this commit): [the supervisor](../inference/pods.md#the-supervisor), [what the generators need](../inference/pods.md#what-the-generators-need), [the host's memory](../inference/pods.md#the-hosts-memory), [swapping](../inference/pods.md#swapping), [the generator server](../inference/generator-server.md#starting-and-stopping) and [the `generate` check](../development/e2e/suite.md#the-generate-check). The supervisor has one queue, and `#next` alone decides whether a job starts: none while another is active, the oldest first, swapping or not. Beside the primary, the next job also waits until the last one's server runs none (`/health`), since a cancelled or late job goes on until its pipeline's next step; after 60 seconds the server is stopped.
+    - **One model at a time,** found on the way: the generator server unloaded no model, so a family's process kept every one it ran. That was wrong when the services swap too: an image and a video queued together, one family's, stayed both in the host's memory, where only the largest was asked for. A model's load now unloads the one before it, outside `load_seconds`, and a job that fails or is cancelled unloads its own, since a pipeline interrupted under CPU offload may leave a part of it on the GPU; an input image refused before the model runs does not. `--preload` loads the first model served only. Every adapter's `unload` already dropped all it held, which tests now cover.
+    - **The needs:** `generatorsNeed` gives the GPU's, by family from the manifest, with `GENERATOR_IDLE` empty beside `GENERATOR_PEAKS`: while it is, each family counts at its largest peak. `heldGeneratorBytes` gives the host's: the manifest's five generators ask 39 GB side by side, 37 when they swap, without a sleeping vLLM. `open-key` already decided coexistence before the host's memory; Runpod's `minRamPerGpu`, its availability's filter, Salad's container and `CODEMAN_HOST_MEMORY_GB` take the same figure. The engine's own host memory, side by side, is covered by the 2 GiB margin only.
+    - **No fallback to swapping for the host's memory:** a coexisting pod whose need no host gives is not created. The choice is in the pod's hash, which the leases, the sweep and the waiting tasks go by before the provider's room is read, and that room changes from one read to the next: tasks of one group would split between two pods. Side by side asks 2 GB more than swapping at most today, and less when vLLM's weights, which it keeps in the host's memory to sleep, are larger than that.
+    - **The measures:** `gpu_idle_mib`, from the poll that sees the job ended, is the GPU's memory then, less the memory before the job, now read before the server gets the job, plus what the process held from its last job; it stays right when the job unloads another model first. None after a cancelled or late job. `host_memory_before_mib` and `host_memory_peak_mib` (`hostMemoryUsed` in `host.ts`) come from the same polls; the check prints the three, failed jobs included.
+    - **Unconfirmed on a pod:** the figures themselves, that an unloaded model's memory goes back to the host and the GPU with the real libraries, whether a provider's container sees its own cgroup's `memory.stat`, and two families side by side on a GPU.
 
 ### The E2E workflow's parameters
 
@@ -722,7 +736,7 @@ The steps run through to the end without stopping between them, as the maintaine
      -f generate-settings=default -f gpu="NVIDIA GeForce RTX 5090" -f generate-kinds=image,speech,music,3d
    ```
 
-4. Step 24's peaks at the server's defaults, for step 25: since step 47, one dispatch on an RTX PRO 6000 Server Edition (96 GB), every kind together, with `-f max-usd=3` on Secure Cloud, where it costs US$ 2.69 an hour. Each line should give `gpu_allocated_peak_mib` and `gpu_reserved_peak_mib`. The check refuses a GPU whose price would take the hour past the cap (`over_cap`).
+4. Step 24's peaks at the server's defaults, for step 25: since step 47, one dispatch on an RTX PRO 6000 Server Edition (96 GB), every kind together, with `-f max-usd=3` on Secure Cloud, where it costs US$ 2.69 an hour. Each line should give `gpu_allocated_peak_mib` and `gpu_reserved_peak_mib`, and since step 48 `gpu_idle_mib`, for `GENERATOR_IDLE`. The check refuses a GPU whose price would take the hour past the cap (`over_cap`).
 
    ```sh
    gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \

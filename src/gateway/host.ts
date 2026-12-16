@@ -477,6 +477,28 @@ export async function memoryRoom(
   return { bytes: Math.min(...bounds), available, cgroup };
 }
 
+/**
+ * The host's memory the pod's processes use, in bytes, without the files' cache, which the kernel
+ * takes back when it needs: their anonymous and shared memory, from the `anon` and `shmem` of
+ * cgroup v2's `memory.stat`, else v1's `total_rss` and `total_shmem` (step 48 of the plan for
+ * generators). Undefined when neither can be read. `read` reads a file; tests give their own.
+ */
+export async function hostMemoryUsed(
+  read: (path: string) => Promise<string> = (path) => readFile(path, "utf8"),
+): Promise<number | undefined> {
+  for (const [path, ...keys] of [
+    ["/sys/fs/cgroup/memory.stat", "anon", "shmem"],
+    ["/sys/fs/cgroup/memory/memory.stat", "total_rss", "total_shmem"],
+  ] as const) {
+    const stat = (await read(path).catch(() => undefined)) ?? "";
+    const values = keys.map((key) => new RegExp(`^${key} (\\d+)$`, "m").exec(stat)?.[1]);
+    if (values.every((value) => value !== undefined)) {
+      return values.reduce((total, value) => total + Number(value), 0);
+    }
+  }
+  return undefined;
+}
+
 /** The marker of a generator server the host's memory killed, in its jobs and their answers. */
 export const HOST_MEMORY = "host-memory";
 

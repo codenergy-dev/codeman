@@ -14,7 +14,9 @@ import { createServer, type ServerResponse } from "node:http";
  * - `kill`: the process kills itself with `SIGKILL` when the job runs, as the OOM killer would;
  * - `segfault`: the process prints a dump of Python's `faulthandler` (`FAULT_DUMP`), after an
  *   unfinished progress bar, then kills itself with `SIGSEGV`, as a crash in CUDA would;
- * - `hold`: the job runs until `POST /release`, which is not the real server's.
+ * - `hold`: the job runs until `POST /release`, which is not the real server's;
+ * - `slow cancel`: as `hold`, and its cancellation waits for that release too, as a pipeline's for
+ *   its next step.
  *
  * Each job's start and end, and the process's start, go to the events file, one per line.
  */
@@ -117,7 +119,8 @@ function main(argv: string[]): void {
       );
       return;
     }
-    if (job.prompt === "hold") await new Promise<void>((resolve) => (release = resolve));
+    if (job.prompt === "hold" || job.prompt === "slow cancel")
+      await new Promise<void>((resolve) => (release = resolve));
     await new Promise((resolve) => setTimeout(resolve, 20));
     if (job.state === "running") {
       const error =
@@ -189,7 +192,10 @@ function main(argv: string[]): void {
       }
       return { job: { model, task, prompt } };
     };
-    if (route === "GET /health") return send(response, 200, { status: "ok", family: "fake" });
+    if (route === "GET /health") {
+      const counts = { queued: queue.length, running: running ? 1 : 0 };
+      return send(response, 200, { status: "ok", family: "fake", jobs: counts });
+    }
     if (route === "POST /release") {
       release?.();
       release = undefined;
@@ -219,8 +225,8 @@ function main(argv: string[]): void {
       if (job.state === "queued" || job.state === "running") {
         job.state = "cancelled";
         event(`cancel ${job.prompt}`);
-        queue.splice(queue.indexOf(job), 1);
-        release?.();
+        if (queue.includes(job)) queue.splice(queue.indexOf(job), 1);
+        if (job.prompt !== "slow cancel") release?.();
       }
       jobs.delete(job.id);
       return send(response, 200, { deleted: job.id });

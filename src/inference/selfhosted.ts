@@ -30,7 +30,14 @@ import {
   VLLM_SWAP_VARIABLE,
   VLLM_WEIGHTS_VARIABLE,
 } from "./generator-manifest.ts";
-import { GENERATOR_PEAKS, generatorsAlone, type PodGenerator, servicesFit } from "./generators.ts";
+import type { GeneratorsResolution } from "./generator-releases.ts";
+import {
+  GENERATOR_IDLE,
+  GENERATOR_PEAKS,
+  generatorsAlone,
+  type PodGenerator,
+  servicesFit,
+} from "./generators.ts";
 import {
   compareCuda,
   DEFAULT_HOSTS,
@@ -466,21 +473,26 @@ export function podSettingsKey(
 
 /**
  * The host memory a group's pod asks for, in GB (`hostMemoryGb`), and what it holds, for the log:
- * its largest generator's files, plus vLLM's weights when vLLM sleeps beside its generators, which
- * keeps them in the host's memory: vLLM is its engine (`vllmWeightsBytes` is given), its services
- * swap, and `vllmSwap` is not `restart`.
+ * - when its services swap, its largest generator's files, plus vLLM's weights when vLLM sleeps
+ *   beside its generators, which keeps them in the host's memory: vLLM is its engine
+ *   (`vllmWeightsBytes` is given), and `vllmSwap` is not `restart`;
+ * - when they coexist, the largest generator's files of each family: the families' servers stay up
+ *   together, each with one model at a time. vLLM never sleeps.
  */
 export function podHostMemory(
-  largestGeneratorBytes: number,
+  generators: Pick<GeneratorsResolution, "largestGeneratorBytes" | "familiesGeneratorBytes">,
   vllmWeightsBytes: number | undefined,
   pod: { swaps: boolean; vllmSwap?: string | undefined },
 ): { gb: number; why: string } {
   const sleeps = vllmWeightsBytes !== undefined && pod.swaps && pod.vllmSwap !== "restart";
   const gb = (bytes: number) => (bytes / 1e9).toFixed(1);
+  const held = pod.swaps ? generators.largestGeneratorBytes : generators.familiesGeneratorBytes;
   return {
-    gb: hostMemoryGb(largestGeneratorBytes, sleeps ? vllmWeightsBytes : 0),
+    gb: hostMemoryGb(held, sleeps ? vllmWeightsBytes : 0),
     why: [
-      `its largest generator's files (${gb(largestGeneratorBytes)} GB)`,
+      pod.swaps
+        ? `its largest generator's files (${gb(held)} GB)`
+        : `the largest generator's files of each family (${gb(held)} GB)`,
       ...(sleeps ? [`vLLM's weights while it sleeps (${gb(vllmWeightsBytes)} GB)`] : []),
       `a margin of ${HOST_MEMORY_MARGIN_BYTES / 2 ** 30} GiB`,
     ].join(", "),
@@ -671,6 +683,8 @@ export interface SelfHostedOptions {
   releases: PodReleases;
   /** For tests: each generator's peak GPU memory, by model; `GENERATOR_PEAKS` by default. */
   generatorPeaks?: Readonly<Record<string, number>>;
+  /** Each generator's idle GPU memory, by model; `GENERATOR_IDLE` by default. */
+  generatorIdle?: Readonly<Record<string, number>>;
   /** For tests: each pod image's compressed size, in bytes; the catalog's by default (`imageBytes`). */
   imageSizes?: Readonly<Record<string, number>>;
 }
@@ -778,7 +792,7 @@ export class PodInference implements InferenceProvider {
         log,
         manifestOf(this.#settings),
       );
-      const services = await this.#services(log);
+      const services = await this.#services(resolution.generators?.familyOf ?? {}, log);
       this.#coexistPeakBytes = services.swaps ? undefined : services.peakBytes;
       const settings = podSettingsKey(
         { ...this.#settings, bootstrap: resolution.artifacts },
@@ -1607,7 +1621,7 @@ export class PodInference implements InferenceProvider {
     const vllm =
       onVllm(this.#settings) && !generatorsOnly ? await this.#prepareVllm(log) : undefined;
     const hostMemory = resolution.generators
-      ? podHostMemory(resolution.generators.largestGeneratorBytes, vllm?.weightsBytes, {
+      ? podHostMemory(resolution.generators, vllm?.weightsBytes, {
           swaps,
           vllmSwap: this.#settings.vllmSwap,
         })
@@ -1798,18 +1812,21 @@ export class PodInference implements InferenceProvider {
 
   /**
    * Whether the pod's services coexist or swap (decision 6 of the plan for generators), before
-   * any pod: from each generator's peak, the GPU's memory and Codeman's estimate of the primary's
+   * any pod: from each generator's peak, its family (`families`), the GPU's memory and Codeman's estimate of the primary's
    * fit, which alone may refuse the pod (`FitRefused`).
    */
-  async #services(log: Log): Promise<Services> {
+  async #services(families: Readonly<Record<string, string>>, log: Log): Promise<Services> {
     const generators = manifestOf(this.#settings);
     if (generators.length === 0) return { swaps: false };
     const peaks = this.#options.generatorPeaks ?? GENERATOR_PEAKS;
+    const idle = this.#options.generatorIdle ?? GENERATOR_IDLE;
     if (this.#settings.generatorsOnly) {
       const gpuMemoryGb = await this.#host.memory?.(this.#settings.gpuType).catch(() => undefined);
       const fit = generatorsAlone({
         generators,
         peaks,
+        idle,
+        families,
         gpuMemory: gpuMemoryGb ? gpuMemoryGb * 2 ** 30 : undefined,
       });
       log.info(
@@ -1837,6 +1854,8 @@ export class PodInference implements InferenceProvider {
     const fit = servicesFit({
       generators,
       peaks,
+      idle,
+      families,
       primary: estimate,
     });
     log.info(

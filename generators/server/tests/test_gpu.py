@@ -83,14 +83,14 @@ class Peaks(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def start(self, adapter, device="cuda"):
+    def start(self, adapter, device="cuda", **options):
         def run(job):
             if not adapter.loaded:
                 adapter.load()
             return adapter.run(job)
 
         log = self.logged.append
-        jobs = Jobs(run, tempfile.mkdtemp(), log=log, memory=Memory(device, log))
+        jobs = Jobs(run, tempfile.mkdtemp(), log=log, memory=Memory(device, log), **options)
         jobs.start()
         self.addCleanup(jobs.stop)
 
@@ -111,6 +111,15 @@ class Peaks(unittest.TestCase):
         self.assertEqual(one(), ("succeeded", (24 * MIB, 28 * MIB)))
         painter.peak = 1
         self.assertEqual(one(), ("succeeded", (5 * MIB, 9 * MIB)))
+
+    def test_the_peaks_leave_out_the_model_unloaded_for_the_job(self):
+        self.cuda.use(50 * MIB, 50 * MIB)
+
+        def prepare(model):
+            self.cuda.use(0, 0)
+            self.cuda.empty_cache()
+
+        self.assertEqual(self.start(Painter(self.cuda), prepare=prepare)(), ("succeeded", (14 * MIB, 18 * MIB)))
 
     def test_a_failed_job_gives_its_peaks(self):
         painter = Painter(self.cuda)

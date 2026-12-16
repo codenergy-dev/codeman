@@ -10,7 +10,7 @@ import random
 
 from . import encode, tasks
 from .gpu import free
-from .jobs import Output
+from .jobs import Output, Refused
 
 
 def decode_image(data, mode="RGB"):
@@ -22,7 +22,7 @@ def decode_image(data, mode="RGB"):
         image = Image.open(io.BytesIO(data))
         image.load()
     except (Image.DecompressionBombError, OSError, ValueError) as error:
-        raise ValueError(f"the input image cannot be read: {error}") from None
+        raise Refused(f"the input image cannot be read: {error}") from None
     return image if mode is None else image.convert(mode)
 
 

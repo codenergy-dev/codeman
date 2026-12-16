@@ -5,7 +5,7 @@ import {
   GENERATORS_MANIFEST,
   GENERATORS_VARIABLE,
   type GeneratorVariant,
-  generatorBytes,
+  heldGeneratorBytes,
   type LockedPackage,
   parseLock,
   parseManifest,
@@ -62,9 +62,17 @@ export interface GeneratorsResolution {
   modelBytes: number;
   /**
    * The bytes of the largest generator's files and its family's helpers', which it may hold in
-   * the host's memory as it loads (`generatorBytes`): what the pod's host memory is sized by.
+   * the host's memory as it loads (`generatorBytes`): what the pod's host memory is sized by when
+   * its services swap.
    */
   largestGeneratorBytes: number;
+  /**
+   * The same of each family's largest generator, summed: what the pod's host memory is sized by
+   * when its services coexist (`heldGeneratorBytes`).
+   */
+  familiesGeneratorBytes: number;
+  /** Each served model's family, from the manifest. */
+  familyOf: Record<string, string>;
   /** What the release policy checks: Python, then every wheel of every variant. */
   artifacts: ReleaseArtifact[];
   /** Files whose digest or date could not be confirmed: each blocks the pod. */
@@ -176,7 +184,10 @@ export async function resolveGenerators(
     families,
     variable,
     modelBytes,
-    largestGeneratorBytes: Math.max(0, ...generatorBytes(manifest, models).values()),
+    ...heldGeneratorBytes(manifest, models),
+    familyOf: Object.fromEntries(
+      models.map((model) => [model, manifest.models[model]?.family ?? model]),
+    ),
     artifacts: [...unique.values()],
     problems,
   };

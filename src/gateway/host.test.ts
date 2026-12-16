@@ -18,6 +18,7 @@ import {
   hostGpu,
   hostMemoryBlame,
   hostMemoryText,
+  hostMemoryUsed,
   libcudaText,
   listenEverywhere,
   mappedLibcuda,
@@ -134,6 +135,22 @@ test("the pod's memory room reads cgroup v1, unlimited or not, and nothing when 
   // The kernel's no limit, a page count's maximum.
   assert.equal((await v1("9223372036854771712"))?.bytes, 50 * GIB);
   assert.equal(await memoryRoom(files({})), undefined);
+});
+
+test("the host's memory the pod uses is its anonymous and shared memory, not the files' cache", async () => {
+  const v2 = { "/sys/fs/cgroup/memory.stat": `anon 3000\nfile 90000\nshmem 500\nfile_mapped 7\n` };
+  const v1 = {
+    "/sys/fs/cgroup/memory/memory.stat": `cache 90000\nrss 1\nshmem 2\ntotal_cache 90000\ntotal_rss 4000\ntotal_shmem 600\n`,
+  };
+  assert.equal(await hostMemoryUsed(files(v2)), 3500);
+  assert.equal(await hostMemoryUsed(files(v1)), 4600);
+  assert.equal(await hostMemoryUsed(files({ ...v1, ...v2 })), 3500, "v2 first");
+  // Nothing rather than a part of it, and nothing when neither can be read.
+  assert.equal(
+    await hostMemoryUsed(files({ "/sys/fs/cgroup/memory.stat": "anon 3000\n" })),
+    undefined,
+  );
+  assert.equal(await hostMemoryUsed(files({})), undefined);
 });
 
 test("a host's CUDA is refused when older than needed, naming both versions", () => {

@@ -41,6 +41,7 @@ import {
   HostCudaTooOld,
   hostFaultCode,
   hostGpu,
+  hostMemoryUsed,
   type LibcudaReading,
   libcudaText,
   listenEverywhere,
@@ -296,6 +297,7 @@ function startGenerators(
   const supervisor = new Supervisor({
     swaps: servicesSwap(process.env),
     gpuMemory,
+    hostMemoryUsed: () => hostMemoryUsed(),
     // The cgroup's OOM kills tell a server the host's memory killed (decision 23).
     hostMemory: {
       kills: () => oomKills(),

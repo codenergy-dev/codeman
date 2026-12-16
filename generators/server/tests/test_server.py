@@ -12,7 +12,7 @@ import unittest
 import unittest.mock
 
 from codeman_generators import server as generators
-from codeman_generators.jobs import MAX_QUEUED
+from codeman_generators.jobs import MAX_QUEUED, Refused
 from codeman_generators.server import Models, Runtime, build, check_code, listen
 
 from .helpers import FakeImage
@@ -27,6 +27,11 @@ class UnixConnection(http.client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(10)
         self.sock.connect(self.unix)
+
+
+def _prompted(job):
+    job.params["prompt"] = job.params["text"]
+    return job
 
 
 class Server(unittest.TestCase):
@@ -161,6 +166,83 @@ class Server(unittest.TestCase):
             time.sleep(0.01)
         self.assertEqual(self.request("POST", "/unload", {})[0], 409)
         self.gate.set()
+
+    def run_job(self, model, **body):
+        task = "image" if model != "org/speaker" else "speech"
+        prompt = {"prompt": "a"} if task == "image" else {"text": "a"}
+        _, job, _ = self.request("POST", "/jobs", {"model": model, "task": task, **prompt, **body})
+        return self.wait(job["id"])
+
+    def states(self):
+        return {model: one["state"] for model, one in self.request("GET", "/health")[1]["models"].items()}
+
+    def test_the_process_holds_one_model_at_a_time(self):
+        order = []
+        speaker = FakeImage("org/speaker")
+        speaker.kind = "speech"
+        self.models.adapters["org/speaker"] = speaker
+        self.models.states["org/speaker"] = "unloaded"
+        for adapter in (self.adapter, speaker):
+            load, unload = adapter.load, adapter.unload
+
+            def loading(load=load, model=adapter.model):
+                self.assertFalse(any(one.loaded for one in (self.adapter, speaker)))
+                order.append(f"load {model}")
+                load()
+
+            def unloading(unload=unload, model=adapter.model):
+                order.append(f"unload {model}")
+                time.sleep(0.3)
+                unload()
+
+            adapter.load, adapter.unload = loading, unloading
+        speaker.run = lambda job: FakeImage.run(speaker, _prompted(job))
+        self.assertEqual(self.run_job("org/speaker")["state"], "succeeded")
+        self.assertEqual(self.states(), {"org/painter": "unloaded", "org/speaker": "loaded"})
+        painted = self.run_job("org/painter")
+        self.assertEqual(painted["state"], "succeeded")
+        self.assertEqual(self.states(), {"org/painter": "loaded", "org/speaker": "unloaded"})
+        # The unload's 0.3 s are not the load's.
+        self.assertLess(painted["load_seconds"], 0.2)
+        # The same model again stays loaded.
+        self.assertIsNone(self.run_job("org/painter")["load_seconds"])
+        self.run_job("org/speaker")
+        self.assertEqual(
+            order,
+            ["load org/speaker", "unload org/speaker", "load org/painter", "unload org/painter", "load org/speaker"],
+        )
+
+    def test_a_failed_job_unloads_its_model_and_ends_as_it_did(self):
+        self.adapter.fail = "no"
+        self.assertEqual(self.run_job("org/painter")["error"], "RuntimeError: no")
+        self.assertFalse(self.adapter.loaded)
+        self.assertEqual(self.states(), {"org/painter": "unloaded"})
+        # An unload that fails changes nothing of the job.
+        with unittest.mock.patch.object(self.adapter, "unload", side_effect=RuntimeError("CUDA error")):
+            self.assertEqual(self.run_job("org/painter")["error"], "RuntimeError: no")
+        self.adapter.fail = None
+        self.assertEqual(self.run_job("org/painter")["state"], "succeeded")
+        # A load that fails is cleaned up too, and its model still says so.
+        self.adapter.unload()
+        with unittest.mock.patch.object(self.adapter, "load", side_effect=RuntimeError("no weights")):
+            self.assertEqual(self.run_job("org/painter")["error"], "RuntimeError: no weights")
+        self.assertEqual(self.states(), {"org/painter": "failed"})
+
+    def test_a_cancelled_job_unloads_its_model(self):
+        self.gate.clear()
+        _, job, _ = self.request("POST", "/jobs", {"model": "org/painter", "task": "image", "prompt": "a"})
+        self.adapter.started.wait(5)
+        self.request("DELETE", f"/jobs/{job['id']}")
+        self.gate.set()
+        while self.request("GET", "/health")[1]["jobs"]["running"]:
+            time.sleep(0.01)
+        self.assertFalse(self.adapter.loaded)
+
+    def test_an_input_refused_before_the_model_runs_keeps_it_loaded(self):
+        self.run_job("org/painter")
+        with unittest.mock.patch.object(self.adapter, "run", side_effect=Refused("the input image cannot be read: x")):
+            self.assertEqual(self.run_job("org/painter")["error"], "ValueError: the input image cannot be read: x")
+        self.assertTrue(self.adapter.loaded)
 
     def test_a_body_a_route_does_not_take_keeps_the_connection_in_step(self):
         if self.unix:

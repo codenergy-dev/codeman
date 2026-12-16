@@ -1141,7 +1141,7 @@ describe("the generate check", () => {
       assert.match(
         line(lines, `generate.${kind}`),
         new RegExp(
-          `result=pass kind=${kind} model=\\S+ format=${format} bytes=\\d+ generate_s=[\\d.]+ swaps=true unload_s=4.2 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=900 gpu_peak_mib=14336 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_memory_mib=24576 vllm_swap_way=sleep gpu_after_unload_mib=900 engine_load_s=48.7 gpu_after_load_mib=21504 chat_http_status=200`,
+          `result=pass kind=${kind} model=\\S+ format=${format} bytes=\\d+ generate_s=[\\d.]+ swaps=true unload_s=4.2 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=900 gpu_peak_mib=14336 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_idle_mib=620 gpu_memory_mib=24576 host_memory_before_mib=3072 host_memory_peak_mib=19456 vllm_swap_way=sleep gpu_after_unload_mib=900 engine_load_s=48.7 gpu_after_load_mib=21504 chat_http_status=200`,
         ),
       );
     }
@@ -1221,7 +1221,7 @@ describe("the generate check", () => {
     assertNothingLeaks(lines, runpod);
     assert.match(
       line(lines, "generate.video"),
-      /^\[pod-check\] generate.video result=infrastructure kind=video model=Wan-AI\/Wan2.2-TI2V-5B-Diffusers error=HostMemory host_memory_limit_gib=31.5 message="The job failed on the pod: its host ran out of memory. The host ran out of memory \(its limit: 31.5 GiB\) .*" generate_s=[\d.]+ swaps=true unload_s=4.2 .* gpu_peak_mib=14336 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_memory_mib=24576 .* reason="The host ran out of memory while the generator loaded or ran: the host's fault, not Codeman's."$/,
+      /^\[pod-check\] generate.video result=infrastructure kind=video model=Wan-AI\/Wan2.2-TI2V-5B-Diffusers error=HostMemory host_memory_limit_gib=31.5 message="The job failed on the pod: its host ran out of memory. The host ran out of memory \(its limit: 31.5 GiB\) .*" generate_s=[\d.]+ swaps=true unload_s=4.2 .* gpu_peak_mib=14336 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_idle_mib=620 gpu_memory_mib=24576 host_memory_before_mib=3072 host_memory_peak_mib=19456 .* reason="The host ran out of memory while the generator loaded or ran: the host's fault, not Codeman's."$/,
     );
     // Each kind still runs.
     assert.match(line(lines, "generate.image"), /result=infrastructure kind=image /);
@@ -1239,7 +1239,7 @@ describe("the generate check", () => {
     assertNothingLeaks(lines, runpod);
     assert.match(
       line(lines, "generate.video"),
-      /^\[pod-check\] generate.video result=infrastructure kind=video model=Wan-AI\/Wan2.2-TI2V-5B-Diffusers error=HostGpuUnusable message="The job failed on the pod: its host's GPU stopped working\. The host's GPU failed while .* \(AcceleratorError: CUDA error: unspecified launch failure\), and still fails: a fault of this host, .*" generate_s=[\d.]+ swaps=true unload_s=4.2 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=900 gpu_peak_mib=14336 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_memory_mib=24576 vllm_swap_way=sleep .* reason="The GPU failed the job, then a check in a new process: the host's fault, not Codeman's."$/,
+      /^\[pod-check\] generate.video result=infrastructure kind=video model=Wan-AI\/Wan2.2-TI2V-5B-Diffusers error=HostGpuUnusable message="The job failed on the pod: its host's GPU stopped working\. The host's GPU failed while .* \(AcceleratorError: CUDA error: unspecified launch failure\), and still fails: a fault of this host, .*" generate_s=[\d.]+ swaps=true unload_s=4.2 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=900 gpu_peak_mib=14336 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_idle_mib=620 gpu_memory_mib=24576 host_memory_before_mib=3072 host_memory_peak_mib=19456 vllm_swap_way=sleep .* reason="The GPU failed the job, then a check in a new process: the host's fault, not Codeman's."$/,
     );
     // Each kind still runs.
     assert.match(line(lines, "generate.image"), /result=infrastructure kind=image /);
@@ -1257,7 +1257,7 @@ describe("the generate check", () => {
     assertNothingLeaks(lines, runpod);
     assert.match(
       line(lines, "generate.video"),
-      /^\[pod-check\] generate.video result=fail kind=video model=Wan-AI\/Wan2.2-TI2V-5B-Diffusers error=MemoryEstimate host_memory_limit_gib=46.6 host_memory_asked_gb=37 message="The job failed on the pod: its host ran out of the memory Codeman asked for it\. The host ran out of memory at its limit of 46\.6 GiB, above the 37 GB .*" generate_s=[\d.]+ swaps=true unload_s=4.2 .* gpu_peak_mib=14336 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_memory_mib=24576 .* reason="The host ran out of the memory Codeman asked for while the generator loaded or ran: Codeman's estimate falls short, not the host's fault."$/,
+      /^\[pod-check\] generate.video result=fail kind=video model=Wan-AI\/Wan2.2-TI2V-5B-Diffusers error=MemoryEstimate host_memory_limit_gib=46.6 host_memory_asked_gb=37 message="The job failed on the pod: its host ran out of the memory Codeman asked for it\. The host ran out of memory at its limit of 46\.6 GiB, above the 37 GB .*" generate_s=[\d.]+ swaps=true unload_s=4.2 .* gpu_peak_mib=14336 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_idle_mib=620 gpu_memory_mib=24576 host_memory_before_mib=3072 host_memory_peak_mib=19456 .* reason="The host ran out of the memory Codeman asked for while the generator loaded or ran: Codeman's estimate falls short, not the host's fault."$/,
     );
     assert.match(line(lines, "done"), /result=fail/);
   });
@@ -1471,14 +1471,15 @@ describe("the generate check", () => {
     assertAllTerminated(runpod);
     assertNothingLeaks(lines, runpod);
     const [pod] = runpod.pods.values();
-    // `open-key` found that they coexist, and gives the gateway the peaks' total.
+    // `open-key` found that they coexist, and gives the gateway what they need: their
+    // peaks' sum, since none's idle memory is known.
     assert.equal(pod?.env.CODEMAN_GENERATORS_SWAP, "0");
     assert.equal(pod?.env.CODEMAN_GENERATORS_PEAK_BYTES, String(14 * GIB));
     for (const kind of ["image", "3d"]) {
       const made = line(lines, `generate.${kind}`);
       assert.match(
         made,
-        /result=pass .* swaps=false chat_during_job_s=[\d.]+ chat_during_job_http_status=200 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=21504 gpu_peak_mib=35840 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_memory_mib=97887$/,
+        /result=pass .* swaps=false chat_during_job_s=[\d.]+ chat_during_job_http_status=200 server_start_s=21.5 load_s=35.1 run_s=12.3 gpu_before_mib=21504 gpu_peak_mib=35840 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_idle_mib=620 gpu_memory_mib=97887 host_memory_before_mib=3072 host_memory_peak_mib=19456$/,
       );
       assert.ok(!made.includes("unload_s") && !made.includes("chat_http_status"), made);
     }
@@ -1516,13 +1517,13 @@ describe("the generate check", () => {
     assert.equal([...chat.runpod.pods.values()][0]?.env.CODEMAN_GENERATORS_SWAP, "0");
     assert.match(
       line(chat.lines, "generate.image"),
-      /result=fail kind=image .* swaps=false chat_during_job_s=[\d.]+ chat_during_job_http_status=500 .* gpu_memory_mib=24576 reason="The engine did not answer a chat during the job."$/,
+      /result=fail kind=image .* swaps=false chat_during_job_s=[\d.]+ chat_during_job_http_status=500 .* gpu_memory_mib=24576 host_memory_before_mib=3072 host_memory_peak_mib=19456 reason="The engine did not answer a chat during the job."$/,
     );
     const job = await run(["--checks=generate"], { generators: { failJobs: true } }, options);
     assert.equal(job.code, 1);
     assert.match(
       line(job.lines, "generate.image"),
-      /result=fail kind=image .* error=GenerationError .* swaps=false chat_during_job_s=[\d.]+ chat_during_job_http_status=200 server_start_s=21.5 .* gpu_peak_mib=35840 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_memory_mib=\d+$/,
+      /result=fail kind=image .* error=GenerationError .* swaps=false chat_during_job_s=[\d.]+ chat_during_job_http_status=200 server_start_s=21.5 .* gpu_peak_mib=35840 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_idle_mib=620 gpu_memory_mib=\d+ host_memory_before_mib=3072 host_memory_peak_mib=19456$/,
     );
   });
 

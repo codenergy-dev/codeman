@@ -32,6 +32,10 @@ class Cancelled(Exception):
     """The job was cancelled, or ran past its timeout."""
 
 
+class Refused(ValueError):
+    """The job's input is refused before its model runs on it: the model stays as it was."""
+
+
 class Output:
     """A job's result: its file, media type and metadata (width, seconds, vertices...)."""
 
@@ -124,10 +128,12 @@ class Jobs:
 
     `run(job)` loads the job's model if needed, generates, writes the output under
     `job.output_base` and returns an `Output`. `outputs` is a directory the server owns.
-    `memory` measures each job's GPU memory (`gpu.Memory`).
+    `memory` measures each job's GPU memory (`gpu.Memory`). `prepare(model)` runs before a job's
+    model loads, to unload the others; `unload(model)` after a job that failed or was cancelled
+    once its model was at work, which may have left a part of it on the GPU.
     """
 
-    def __init__(self, run, outputs, max_queued=MAX_QUEUED, keep_seconds=KEEP_SECONDS, clock=time.time, log=None, memory=None):
+    def __init__(self, run, outputs, max_queued=MAX_QUEUED, keep_seconds=KEEP_SECONDS, clock=time.time, log=None, memory=None, prepare=None, unload=None):
         self._run = run
         self._outputs = os.path.realpath(outputs)
         self._max_queued = max_queued
@@ -135,6 +141,8 @@ class Jobs:
         self._clock = clock
         self._log = log or (lambda line: print(line, file=sys.stderr, flush=True))
         self._memory = memory
+        self._prepare = prepare
+        self._unload = unload
         self._jobs = {}
         self._queue = collections.deque()
         self._changed = threading.Condition()
@@ -225,16 +233,25 @@ class Jobs:
                         continue
                     job.state = RUNNING
                     job.started_at = self._clock()
-                result, error, state = None, None, SUCCEEDED
+                result, error, state, touched = None, None, SUCCEEDED, False
                 if self._memory:
                     self._memory.start()
                 try:
                     job.check()
+                    if self._prepare:
+                        self._prepare(job.model)
+                        # Again: the job's peaks do not count the model unloaded for it.
+                        if self._memory:
+                            self._memory.start()
+                    touched = True
                     result = self._run(job)
                     self._check_output(job, result)
                 except Cancelled as stop:
                     state = FAILED if job._timed_out else CANCELLED
                     error = f"The job {stop}." if job._timed_out else None
+                except Refused as refusal:
+                    state, touched = FAILED, False
+                    error = f"ValueError: {refusal}"[:MAX_ERROR]
                 except Exception as failure:  # noqa: BLE001 - any failure ends the job, not the server
                     state = FAILED
                     error = f"{type(failure).__name__}: {failure}"[:MAX_ERROR]
@@ -244,6 +261,8 @@ class Jobs:
                     size, sha256 = _digest(result.path)
                 # Once the job's error is gone, whose frames hold its tensors.
                 peaks = self._memory.end() if self._memory else (None, None)
+                if touched and state != SUCCEEDED:
+                    self._unload_after(job)
             with self._changed:
                 job.size, job.sha256 = size, sha256
                 job.gpu_allocated_peak_bytes, job.gpu_reserved_peak_bytes = peaks
@@ -253,6 +272,15 @@ class Jobs:
                 self._log(
                     f"job {job.id} {job.task} on {job.model}: {job.state} in {job.finished_at - job.started_at:.1f} s"
                 )
+
+    def _unload_after(self, job):
+        """Unloads the model of a job that failed or was cancelled; the job ends as it did."""
+        if not self._unload:
+            return
+        try:
+            self._unload(job.model)
+        except Exception as failure:  # noqa: BLE001 - the job's own end stands
+            self._log(f"could not unload {job.model} after job {job.id}: {type(failure).__name__}: {failure}")
 
     def _check_output(self, job, output):
         if not isinstance(output, Output):
