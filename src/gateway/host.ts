@@ -307,7 +307,10 @@ export function readOnce<T>(read: () => Promise<T>): () => Promise<T> {
   };
 }
 
-/** The marker of a GPU Ollama could not use, in the gateway's status and its errors. */
+/**
+ * The marker of a GPU the host gave that does not work: one Ollama could not use, in the gateway's
+ * status and its errors, or one that failed during a generator's job, in the job's answer.
+ */
 export const HOST_GPU = "host-gpu";
 
 /**
@@ -393,6 +396,33 @@ export function gpuRefusal(
   return new HostGpuUnusable(
     `Ollama found no GPU it could use on this host and loaded \`${model}\` (${gb(sizeBytes)} GB) in the host's memory instead, though the GPU has ${gb(gpuBytes)} GB (${said}): a fault of this host, not of the settings, so another attempt may land on a working host.`,
   );
+}
+
+/**
+ * Whether a failed job's error is CUDA's (decision 34 of the plan for generators), as
+ * `AcceleratorError: CUDA error: unspecified launch failure`, or older torch's `RuntimeError: CUDA
+ * error: …`. A lack of GPU memory is not: it is the job's.
+ */
+export function cudaFailed(error: string): boolean {
+  return /\bAcceleratorError\b|\bCUDA (?:unknown )?error\b/.test(error) && !gpuMemoryShort(error);
+}
+
+/** Whether an error says the GPU has no memory left, as torch words it. */
+export function gpuMemoryShort(error: string): boolean {
+  return /\bOutOfMemoryError\b|\bCUDA (?:error: )?out of memory\b/i.test(error);
+}
+
+/** The most a failed GPU's message quotes of the job's error: its first line, cut. */
+const JOB_ERROR_CHARS = 120;
+
+/**
+ * Why a job failed whose CUDA error was followed by a failed GPU check: the host's GPU, a fault of
+ * the host, marked `HOST_GPU`. `failure` is the check's, as `checkGeneratorsGpu` words it.
+ */
+export function hostGpuText(model: string, error: string, failure: string): string {
+  const first = (error.split("\n")[0] as string).trim();
+  const said = first.length > JOB_ERROR_CHARS ? `${first.slice(0, JOB_ERROR_CHARS - 1)}…` : first;
+  return `The host's GPU failed while ${model} loaded or ran (${said}), and still fails: a fault of this host, so another attempt may land on a working host. Asked again, ${failure}`;
 }
 
 /**

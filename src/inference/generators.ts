@@ -11,7 +11,8 @@ export interface PodGenerator {
 
 /**
  * Each generator's peak GPU memory, in bytes, by model (decision 6 of the plan for generators):
- * filled by the live checks' measurements (step 13). A generator without one makes its pod swap.
+ * filled by the live checks' measurements (steps 24 and 25): PyTorch's own peak, plus what the
+ * process holds outside it and a margin (decision 35). A generator without one makes its pod swap.
  */
 export const GENERATOR_PEAKS: Readonly<Record<string, number>> = {};
 
@@ -24,20 +25,21 @@ export interface PrimaryNeed {
 }
 
 /** Whether a pod's services coexist or swap, and why. */
-export type ServicesFit =
+export interface ServicesFit {
+  swaps: boolean;
+  why: string;
   /**
-   * `peakBytes`: when a primary coexists with generators, the sum of their peaks, which the pod's
-   * gateway keeps free of its engine's memory (`GENERATORS_PEAK_VARIABLE`).
+   * When a primary coexists with generators, the sum of their peaks, which the pod's gateway keeps
+   * free of its engine's memory (`GENERATORS_PEAK_VARIABLE`).
    */
-  | { swaps: boolean; why: string; peakBytes?: number }
-  /** A generator does not fit the GPU even alone: no pod is created. */
-  | { refused: string };
+  peakBytes?: number;
+}
 
 /**
  * Decision 6 of the plan for generators: a pod's services coexist when the primary at its floor
  * context and every generator at its peak fit the GPU together; otherwise they swap, and the pod
- * takes one task at a time. A generator whose peak is not known swaps; one that does not fit even
- * alone refuses the pod.
+ * takes one task at a time. A generator whose peak is not known swaps, and so does one whose peak
+ * is above the GPU's memory: a peak never refuses a pod (decision 35), since a smaller job may fit.
  *
  * The arithmetic is the gateway's when it caps its engine for coexisting services (step 26): the
  * engine's budget less its weights and the peaks must leave its K/V cache's floor. So `open-key`
@@ -47,12 +49,10 @@ export type ServicesFit =
 export function servicesFit(facts: {
   generators: readonly PodGenerator[];
   peaks: Readonly<Record<string, number>>;
-  /** The GPU's memory, in bytes; undefined when the provider does not give it. */
-  gpuMemory?: number | undefined;
   /** The primary's need; undefined when Codeman cannot estimate it. */
   primary?: PrimaryNeed | undefined;
 }): ServicesFit {
-  const { generators, peaks, gpuMemory, primary } = facts;
+  const { generators, peaks, primary } = facts;
   if (generators.length === 0) return { swaps: false, why: "the pod serves no generator" };
   const unknown = generators.filter(({ model }) => !(peaks[model] !== undefined));
   if (unknown.length > 0) {
@@ -62,14 +62,6 @@ export function servicesFit(facts: {
     };
   }
   const peakOf = (model: string) => peaks[model] ?? 0;
-  if (gpuMemory !== undefined) {
-    const over = generators.find(({ model }) => peakOf(model) > gpuMemory);
-    if (over) {
-      return {
-        refused: `${over.model} needs ${gib(peakOf(over.model))} GiB of GPU memory at its peak, more than the GPU's ${gib(gpuMemory)} GiB, even alone: choose a GPU with more memory.`,
-      };
-    }
-  }
   if (!primary) {
     return { swaps: true, why: "Codeman cannot estimate how the pod's model fits the GPU" };
   }
@@ -84,8 +76,8 @@ export function servicesFit(facts: {
 
 /**
  * How a pod of generators only runs them (decision 4 of the plan for generators): one generator
- * keeps its server up; several take turns on the GPU unless their measured peaks fit it together.
- * One that does not fit even alone refuses the pod, as `servicesFit` does.
+ * keeps its server up, whatever its peak; several take turns on the GPU unless their measured peaks
+ * fit it together.
  */
 export function generatorsAlone(facts: {
   generators: readonly PodGenerator[];
@@ -94,14 +86,6 @@ export function generatorsAlone(facts: {
 }): ServicesFit {
   const { generators, peaks, gpuMemory } = facts;
   const peakOf = (model: string) => peaks[model];
-  if (gpuMemory !== undefined) {
-    const over = generators.find(({ model }) => (peakOf(model) ?? 0) > gpuMemory);
-    if (over) {
-      return {
-        refused: `${over.model} needs ${gib(peakOf(over.model) ?? 0)} GiB of GPU memory at its peak, more than the GPU's ${gib(gpuMemory)} GiB, even alone: choose a GPU with more memory.`,
-      };
-    }
-  }
   if (generators.length <= 1) return { swaps: false, why: "it serves one generator" };
   const unknown = generators.filter(({ model }) => peakOf(model) === undefined);
   if (unknown.length > 0) {

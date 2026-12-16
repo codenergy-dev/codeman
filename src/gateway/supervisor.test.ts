@@ -7,10 +7,16 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fakeEngine } from "../testing/fake-gpu.ts";
-import { readJson, socketRequest, startFamily } from "./family.ts";
+import { type Launch, readJson, socketRequest, startFamily } from "./family.ts";
 import { Gateway, sha256 } from "./gateway.ts";
 import type { ServedGenerator } from "./generators.ts";
-import { type HostMemoryReaders, type Primary, RUN_PENDING, Supervisor } from "./supervisor.ts";
+import {
+  type GpuCheck,
+  type HostMemoryReaders,
+  type Primary,
+  RUN_PENDING,
+  Supervisor,
+} from "./supervisor.ts";
 
 const FAKE = fileURLToPath(new URL("../testing/fake-generator-server.ts", import.meta.url));
 const SERVED: ServedGenerator[] = [
@@ -79,6 +85,7 @@ async function setup(
     clock?: boolean;
     gpuMemory?: () => Promise<number | undefined>;
     hostMemory?: HostMemoryReaders;
+    gpuCheck?: GpuCheck;
     /** The primary, instead of one that records its unloads and loads in `primary`. */
     primary?: Primary;
     /** What the gateway does once the third stage is done, before the supervisor is ready. */
@@ -118,7 +125,7 @@ async function setup(
   const primary: string[] = [];
   if (options.ready ?? true) {
     options.beforeReady?.(supervisor);
-    supervisor.ready(SERVED, (family) =>
+    const launch: Launch = (family) =>
       startFamily(
         family,
         {
@@ -141,8 +148,8 @@ async function setup(
           log: (line) => log.push(line),
           wait: (ms) => new Promise((done) => setTimeout(done, Math.min(ms, 50))),
         },
-      ),
-    );
+      );
+    supervisor.ready(SERVED, launch, options.gpuCheck);
     const fake: Primary = {
       unload: async () => {
         primary.push("unload");
@@ -344,6 +351,92 @@ test("a family whose server crashes fails the job, and starts again for the next
   const plain = await post("fail");
   const answer = await finished(url, "alpha", plain.json.id as string);
   assert.deepEqual([answer.state, answer.error], ["failed", "RuntimeError: the fake failed"]);
+});
+
+test("a job's CUDA error asks the GPU again, and blames the host when it fails too", async () => {
+  const asked: string[] = [];
+  const {
+    url,
+    gateway,
+    supervisor,
+    events: file,
+    log,
+  } = await setup({
+    swaps: true,
+    gpuMemory: async () => 31_317,
+    gpuCheck: async (family) => {
+      // The family's server is gone: the check has its memory, and the next job a new process.
+      asked.push(`${family} ${events(file).at(-1)}`);
+      return "its GPU check did not end within 120 s (nvidia-smi: failed).";
+    },
+  });
+  startRun(gateway, "alpha", "1");
+  const run = async (prompt: string) => {
+    const body = { model: "org/painter", task: "image", prompt };
+    const posted = await call(url, "alpha", "POST", "/generators/jobs", body);
+    return finished(url, "alpha", posted.json.id as string);
+  };
+  for (const prompt of ["cuda", "old cuda"]) {
+    const failed = await run(prompt);
+    const kind = prompt === "cuda" ? "AcceleratorError" : "RuntimeError";
+    assert.equal(failed.state, "failed");
+    assert.equal(
+      failed.error,
+      `The host's GPU failed while org/painter loaded or ran (${kind}: CUDA error: unspecified launch failure), and still fails: a fault of this host, so another attempt may land on a working host. Asked again, its GPU check did not end within 120 s (nvidia-smi: failed).`,
+    );
+    assert.equal(failed.error_code, "host-gpu");
+  }
+  assert.deepEqual(asked, ["diffusers stopped", "diffusers stopped"]);
+  // The job's own error stays in the log, whole.
+  assert.ok(
+    log.some((line) => line.includes("failed with: AcceleratorError") && /Search/.test(line)),
+  );
+  // A failed job is measured too, with PyTorch's peaks.
+  const { measured } = supervisor.status() as { measured: { jobs: Record<string, unknown>[] } };
+  assert.equal(measured.jobs.length, 2);
+  assert.deepEqual(
+    [
+      measured.jobs[0]?.gpu_peak_mib,
+      measured.jobs[0]?.gpu_allocated_peak_mib,
+      measured.jobs[0]?.gpu_reserved_peak_mib,
+    ],
+    [31_317, 3_001, 4_000],
+  );
+});
+
+test("a CUDA error stands when the GPU check passes or cannot run; other errors ask nothing", async () => {
+  let asked = 0;
+  for (const gpuCheck of [
+    async () => undefined,
+    async () => Promise.reject(new Error("EAGAIN")),
+    undefined,
+  ]) {
+    const counted =
+      gpuCheck &&
+      (() => {
+        asked++;
+        return gpuCheck();
+      });
+    const { url, gateway } = await setup(counted ? { gpuCheck: counted } : {});
+    startRun(gateway, "alpha", "1");
+    const run = async (prompt: string) => {
+      const body = { model: "org/painter", task: "image", prompt };
+      const posted = await call(url, "alpha", "POST", "/generators/jobs", body);
+      return finished(url, "alpha", posted.json.id as string);
+    };
+    const before = asked;
+    const failed = await run("old cuda");
+    assert.equal(failed.error, "RuntimeError: CUDA error: unspecified launch failure");
+    assert.equal(failed.error_code, undefined);
+    assert.equal(asked - before, gpuCheck ? 1 : 0);
+    // Out of memory is the job's, not the GPU's.
+    const short = await run("cuda memory");
+    assert.match(short.error as string, /^OutOfMemoryError: CUDA out of memory/);
+    assert.equal(short.error_code, undefined);
+    assert.match((await run("fail")).error as string, /the fake failed/);
+    assert.equal(asked - before, gpuCheck ? 1 : 0);
+    assert.equal((await run("after")).state, "succeeded");
+  }
 });
 
 test("a server that crashes with a faulthandler's dump fails its job with the crashed thread's last calls", async () => {

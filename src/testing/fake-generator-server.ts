@@ -9,6 +9,7 @@ import { createServer, type ServerResponse } from "node:http";
  * bytes as the output, unless the prompt says otherwise:
  *
  * - `fail`: the job fails;
+ * - `cuda`, `old cuda` and `cuda memory`: the job fails with that error of CUDA's (`CUDA_ERRORS`);
  * - `crash`: the process exits with code 3 when the job runs;
  * - `kill`: the process kills itself with `SIGKILL` when the job runs, as the OOM killer would;
  * - `segfault`: the process prints a dump of Python's `faulthandler` (`FAULT_DUMP`), after an
@@ -45,6 +46,13 @@ const FAULT_DUMP = [
   "",
 ].join("\n");
 
+/** CUDA's errors, as the real server gives them: torch 2.14's, an older torch's, and no memory. */
+const CUDA_ERRORS: Record<string, string> = {
+  cuda: "AcceleratorError: CUDA error: unspecified launch failure\nSearch for `cudaErrorLaunchFailure' in https://docs.nvidia.com/cuda/ for more information.",
+  "old cuda": "RuntimeError: CUDA error: unspecified launch failure",
+  "cuda memory": "OutOfMemoryError: CUDA out of memory. Tried to allocate 2.60 GiB.",
+};
+
 interface FakeJob {
   id: string;
   model: string;
@@ -54,6 +62,9 @@ interface FakeJob {
   output?: Buffer | undefined;
   error?: string | undefined;
 }
+
+/** The states whose job gives its peaks. */
+const PEAKS_AFTER = new Set<FakeJob["state"]>(["succeeded", "failed"]);
 
 const TASKS: Record<string, string> = {
   image: "image",
@@ -109,9 +120,11 @@ function main(argv: string[]): void {
     if (job.prompt === "hold") await new Promise<void>((resolve) => (release = resolve));
     await new Promise((resolve) => setTimeout(resolve, 20));
     if (job.state === "running") {
-      if (job.prompt === "fail") {
+      const error =
+        job.prompt === "fail" ? "RuntimeError: the fake failed" : CUDA_ERRORS[job.prompt];
+      if (error) {
         job.state = "failed";
-        job.error = "RuntimeError: the fake failed";
+        job.error = error;
       } else {
         job.state = "succeeded";
         job.output = Buffer.from(job.prompt);
@@ -131,6 +144,9 @@ function main(argv: string[]): void {
     error: job.error ?? null,
     // As the real server: the seconds its model took to load, for the job that loaded it.
     load_seconds: job.state === "queued" ? null : 0.5,
+    // PyTorch's peaks, once the job ended: 3,000 MiB and a byte, and 4,000 MiB.
+    gpu_allocated_peak_bytes: PEAKS_AFTER.has(job.state) ? 3_000 * 2 ** 20 + 1 : null,
+    gpu_reserved_peak_bytes: PEAKS_AFTER.has(job.state) ? 4_000 * 2 ** 20 : null,
     output: job.output
       ? {
           media_type: "image/webp",

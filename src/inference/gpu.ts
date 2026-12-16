@@ -276,6 +276,12 @@ export interface PodHost {
    * (`waitUntilReady`'s `nodes.replace`).
    */
   reallocate?(id: string): Promise<boolean>;
+  /**
+   * Whether the pod's host has not started downloading its image: layers wait, and none has
+   * progressed (decision 33 of the plan for generators), as Runpod's system log tells. Bounded in
+   * time; throws when it cannot tell. Absent when the provider has no such log.
+   */
+  pullStuck?(id: string): Promise<boolean>;
 }
 
 export interface Endpoint {
@@ -393,6 +399,11 @@ export const DOWNLOAD_MINUTES_PER_GB = 2;
 /** How long a node downloads before its pace is judged. */
 export const PACE_MINUTES = 5;
 /**
+ * How long after a pod's creation its creator asks whether its image's download started
+ * (`PodHost.pullStuck`), once, when its gateway has not answered.
+ */
+export const PULL_CHECK_MINUTES = 2;
+/**
  * How many times a pod moves to another node at most, or its creator replaces it with a new pod on
  * a provider that cannot move it: 4 nodes or pods in all (decisions 27 and 29 of the plan for
  * generators).
@@ -408,9 +419,9 @@ export function downloadBudgetMs(imageBytes: number): number {
 export interface SlowNode {
   /**
    * `budget`: it downloaded for the whole budget, or a host's gateway did not answer within it;
-   * `pace`: its pace would take over twice it.
+   * `pace`: its pace would take over twice it; `pull`: a host had not started the download.
    */
-  why: "budget" | "pace";
+  why: "budget" | "pace" | "pull";
   /**
    * How long the node has downloaded, in ms; for a `host`, how long since the pod's creation its
    * gateway has not answered.
@@ -436,7 +447,10 @@ export interface SlowNode {
  * A `host` is a Runpod pod's (decisions 29 and 32): it cannot move, so its creator replaces it
  * with a new pod, whose ID the reads then follow (`moved`). Its start ends at its gateway's first
  * answer, since Runpod's status may say `RUNNING` from the first read while the host still pulls
- * the image: the pod may go without one for the budget from its creation, whatever its phase.
+ * the image: the pod may go without one for the budget from its creation, whatever its phase. A
+ * host that has not started the download `PULL_CHECK_MINUTES` after the creation is too slow at
+ * once (decision 33): the wait asks the provider once per pod (`asksPull`), but not for the last
+ * pod, which no other would replace.
  */
 export class SlowNodes {
   readonly budgetMs: number;
@@ -449,6 +463,10 @@ export class SlowNodes {
   #start: number | undefined;
   #movedAt = Number.NEGATIVE_INFINITY;
   #retryAt = Number.NEGATIVE_INFINITY;
+  /** Whether the current pod's pull was asked about. */
+  #pullAsked = false;
+  /** How long after its creation the current pod's pull was found stuck, in ms. */
+  #stuckMs: number | undefined;
 
   constructor(id: string, imageBytes: number, kind: "node" | "host" = "node") {
     this.#id = id;
@@ -474,9 +492,11 @@ export class SlowNodes {
     if (this.kind === "host") {
       if (answered || now < this.#retryAt) return undefined;
       const silentMs = now - pod.createdAt.getTime();
-      return silentMs >= this.budgetMs
-        ? { why: "budget", downloadedMs: silentMs, progress: undefined, projectedMs: undefined }
-        : undefined;
+      const found = { progress: undefined, projectedMs: undefined };
+      if (silentMs >= this.budgetMs) return { why: "budget", downloadedMs: silentMs, ...found };
+      return this.#stuckMs === undefined
+        ? undefined
+        : { why: "pull", downloadedMs: this.#stuckMs, ...found };
     }
     if (pod.phase !== "downloading") {
       this.#start = undefined;
@@ -512,6 +532,31 @@ export class SlowNodes {
   }
 
   /**
+   * Whether to ask now, at the read of `at`, if a `host`'s pull is stuck: once per pod, and never
+   * for the last one.
+   */
+  asksPull(pod: Pod, at: Date, answered: boolean): boolean {
+    const now = at.getTime();
+    if (
+      this.kind !== "host" ||
+      this.#pullAsked ||
+      answered ||
+      this.#reallocations >= MAX_REALLOCATIONS ||
+      now < this.#retryAt ||
+      now - pod.createdAt.getTime() < PULL_CHECK_MINUTES * 60_000
+    ) {
+      return false;
+    }
+    this.#pullAsked = true;
+    return true;
+  }
+
+  /** The pod's pull was found stuck at `at`: `see` then says so until its gateway answers. */
+  stuck(pod: Pod, at: Date): void {
+    this.#stuckMs = at.getTime() - pod.createdAt.getTime();
+  }
+
+  /**
    * The pod moved to another node at `at`, or was replaced by the pod `id`: that node's download
    * starts then, at the latest.
    */
@@ -520,6 +565,8 @@ export class SlowNodes {
     this.#movedAt = at.getTime();
     this.#phase = undefined;
     this.#start = undefined;
+    this.#pullAsked = false;
+    this.#stuckMs = undefined;
     if (id !== undefined) this.#id = id;
   }
 
@@ -553,6 +600,9 @@ export class SlowNodes {
   why(slow: SlowNode): string {
     const size = `${(this.#imageBytes / 1e9).toFixed(1)} GB`;
     const allowed = elapsed(this.budgetMs);
+    if (slow.why === "pull") {
+      return `its image had not started downloading after ${elapsed(slow.downloadedMs)}`;
+    }
     if (this.kind === "host") {
       return `its gateway had not answered after ${elapsed(slow.downloadedMs)}, past the ${allowed} allowed for ${size}`;
     }
@@ -881,12 +931,15 @@ export type Readiness = boolean | "answered";
  * gave `"answered"` nor `true`) past its image's budget from its creation, whatever the provider's
  * status says, with a new one instead (`nodes.replace`): it logs why, has the new pod created,
  * retires the slow one, and waits for the new one, whose deadlines count from then, as many times
- * at most. Another task's wait follows the pod that replaced its pod once that one is gone
- * (`nodes.follow`), its deadlines counted from the new pod's creation. Every wait logs the
- * service's first answer that does not serve yet. The pod returned is the one that serves.
+ * at most. It replaces a pod sooner when the provider says, asked once `PULL_CHECK_MINUTES` after
+ * its creation, that its image's download has not started (`PodHost.pullStuck`, decision 33); an
+ * answer that fails leaves the budget to judge. Another task's wait follows the pod that replaced
+ * its pod once that one is gone (`nodes.follow`), its deadlines counted from the new pod's
+ * creation. Every wait logs the service's first answer that does not serve yet. The pod returned
+ * is the one that serves.
  */
 export async function waitUntilReady(
-  host: Pick<PodHost, "get" | "reallocate" | "phaseWords">,
+  host: Pick<PodHost, "get" | "reallocate" | "phaseWords" | "pullStuck">,
   id: string,
   ready: (pod: Pod) => Promise<Readiness>,
   options: {
@@ -997,7 +1050,18 @@ export async function waitUntilReady(
       }
       answered ||= readiness === "answered";
     }
-    const tooSlow = slow?.see(pod, at, answered);
+    let tooSlow = slow?.see(pod, at, answered);
+    if (slow && !tooSlow && host.pullStuck && slow.asksPull(pod, at, answered)) {
+      try {
+        if (await host.pullStuck(id)) slow.stuck(pod, at);
+      } catch {
+        // Without the error, which may name the pod's address.
+        options.log?.(
+          `Could not read whether pod ${id}'s image is downloading; its gateway has ${elapsed(slow.budgetMs)} from its creation to answer.`,
+        );
+      }
+      tooSlow = slow.see(pod, at, answered);
+    }
     if (slow && tooSlow) {
       if (slow.reallocations >= MAX_REALLOCATIONS) {
         throw new PodUnavailable(slow.exhausted(tooSlow));

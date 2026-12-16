@@ -23,9 +23,13 @@ import { type FamilyCommand, keptLines, outputExcerpt } from "./family.ts";
 import {
   cudaFromDriverVersion,
   cudaRefusal,
+  driverText,
+  driverVersions,
   generatorsDriverCuda,
+  gpuMemoryShort,
   type HostCudaTooOld,
   type LibcudaReading,
+  nvidiaSmiSaid,
 } from "./host.ts";
 import { generatorServerFiles } from "./server-code.ts";
 
@@ -1017,14 +1021,62 @@ export async function checkGeneratorsGpu(
   return failures;
 }
 
+/** How long `nvidia-smi` may take to say what it sees after a job's CUDA error. */
+const SMI_MS = 30_000;
+
+/**
+ * Asks the GPU again after a job of `family` failed with a CUDA error (decision 34 of the plan for
+ * generators): runs the family's GPU check once, in a new process, and logs what `nvidia-smi` says
+ * now, whatever the check gives. Resolves with why the check failed, or undefined when it passed.
+ * A check that finds no GPU memory left, which another service may hold, says nothing of the host.
+ */
+export async function recheckGeneratorsGpu(
+  prepared: PreparedGenerators,
+  family: string,
+  options: {
+    home: string;
+    log: (message: string) => void;
+    /** Reads `nvidia-smi` now, never an earlier answer. */
+    smi?: (() => Promise<string>) | undefined;
+    smiMs?: number | undefined;
+    run?: CheckRun | undefined;
+  },
+): Promise<string | undefined> {
+  const { home, log, run } = options;
+  const smiMs = options.smiMs ?? SMI_MS;
+  let timer: NodeJS.Timeout | undefined;
+  // A process stuck in the driver may outlive its own timeout's signal.
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer within ${smiMs / 1000} s`)), smiMs);
+  });
+  const said = await Promise.race([(options.smi ?? nvidiaSmiOutput)(), late])
+    .then(
+      (text) => ({ text }),
+      (error: unknown) => ({ error: message(error) }),
+    )
+    .finally(() => clearTimeout(timer));
+  log(`Generators: after a job's CUDA error, ${nvidiaSmiSaid(said)}`);
+  const served = prepared.served.filter((one) => one.family === family);
+  const failures = await checkGeneratorsGpu(
+    { ...prepared, served },
+    { home, log, run, driver: "text" in said ? driverText(driverVersions(said.text)) : "failed" },
+  );
+  const failure = failures.get(family);
+  if (failure === undefined || !gpuMemoryShort(failure)) return failure;
+  log(`Generators: the ${family} family's GPU check found no GPU memory left: ${failure}`);
+  return undefined;
+}
+
 /** Lines of a check's output kept for its failure. */
 const CHECK_LINES = 40;
+/** How long a killed check may take to end: one stuck in the driver may never. */
+const CHECK_END_MS = 5_000;
 /** The most of a check's standard output kept, for its result. */
 const CHECK_STDOUT_CHARS = 4096;
 
 /**
  * Runs a check in its own process group, its output in the pod's log, and kills the group once
- * `timeoutMs` passes.
+ * `timeoutMs` passes; it resolves soon after, even if the process does not end.
  */
 export const spawnCheck: CheckRun = (command, args, env, timeoutMs) =>
   new Promise((resolve) => {
@@ -1056,6 +1108,10 @@ export const spawnCheck: CheckRun = (command, args, env, timeoutMs) =>
       } catch {
         child.kill("SIGKILL");
       }
+      setTimeout(
+        () => resolve({ code: null, signal: null, timedOut, stdout, lines: kept() }),
+        CHECK_END_MS,
+      ).unref();
     }, timeoutMs);
     const kept = () => lines.filter((line) => line.trim() !== "");
     child.once("error", (error) => {

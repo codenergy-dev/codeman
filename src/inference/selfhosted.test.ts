@@ -1834,6 +1834,47 @@ test("a Runpod pod running from its first read whose gateway stays silent past t
   );
 });
 
+test("a Runpod pod whose image never starts downloading is replaced 2 minutes after its creation", async () => {
+  const { gpu, gateways, registry, make, setWait, advance } = setup({
+    replacesSlowPods: true,
+    imageSizes: { [ONE_RUN_IMAGE]: 9.21e9 },
+  });
+  setWait(async (ms) => advance(ms));
+  gpu.phases = () => ({ phase: "running" });
+  gpu.stuckPull = (id) => id === "pod1";
+  gateways.state("pod1").reachable = false;
+  const runtime = new FakeRuntime();
+  const opened = await make().open(
+    { task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 },
+    runtime,
+  );
+  assert.equal((JSON.parse(opened.handle) as PodHandle).podId, "pod2");
+  assert.deepEqual(gpu.pullReads, ["pod1"]);
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  assert.equal((await registry.live())[0]?.pod, "pod2");
+  assert.equal(gpu.created[1]?.env.CODEMAN_START_BY, "2026-10-03T12:27:00.000Z");
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "Pod pod1 is replaced by a new pod (2 of 4): its image had not started downloading after 2 min.",
+      ),
+    runtime.logged("info").join("\n"),
+  );
+  assert.ok(
+    runtime
+      .logged("warning")
+      .includes(
+        "Terminated pod pod1: its image had not started downloading after 2 min; pod pod2 replaces it; it cost about US$ 0.02.",
+      ),
+    runtime.logged("warning").join("\n"),
+  );
+  // The pod given up reaches the ledger as a slow host's does.
+  const life = opened.pods?.find(({ event }) => event === "terminated")?.life;
+  assert.equal(life?.record, `${gpu.created[0]?.env.CODEMAN_NONCE}-pod1`);
+  assert.equal(life?.to, Date.parse("2026-10-03T12:02:00Z"));
+});
+
 test("a Runpod pod whose gateway answered within the budget is not replaced while it starts its engine", async () => {
   const sizes = { [ONE_RUN_IMAGE]: 9.21e9 };
   const { gpu, gateways, make, setWait, advance, now } = setup({
@@ -1933,6 +1974,7 @@ test("a task that joined a starting Runpod pod follows the pod that replaced it"
   assert.equal(joiner.handle.nonce, creator.handle.nonce);
   assert.deepEqual(gpu.terminated, ["pod1"]);
   assert.equal(gpu.created.length, 2, "no other pod");
+  assert.deepEqual(gpu.pullReads, ["pod1"], "the creator alone asks about the pull, once");
   assert.ok(
     joiner.runtime.logged("info").includes("Pod pod1 was replaced by pod pod2; waiting for it."),
     joiner.runtime.logged("info").join("\n"),
@@ -3145,11 +3187,20 @@ test("a group's pod records its manifest; its services swap, and it takes one ta
   );
   assert.notEqual(shared?.fields.settings, pod?.fields.settings);
 
-  // A generator that does not fit the GPU even alone creates no pod.
-  const small = setup({ image: SHARED_IMAGE, generatorPeaks: { [image.model]: 30 * 2 ** 30 } });
+  // A peak above the GPU's memory refuses no pod: its services swap (decision 35).
+  const small = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    generatorPeaks: { [image.model]: 30 * 2 ** 30 },
+    ollamaModels: {
+      model: async () => ({ weightsBytes: QWEN25_05B_WEIGHTS, info: QWEN25_05B_INFO }),
+    },
+  });
   small.gpu.memories["GPU-A"] = 24;
-  await assert.rejects(small.open("7", "300", more), /needs 30\.00 GiB of GPU memory at its peak/);
-  assert.equal(small.gpu.created.length, 0);
+  await small.open("7", "300", more);
+  assert.equal(small.gpu.created.length, 1);
+  assert.equal(small.gpu.created[0]?.env.CODEMAN_GENERATORS_SWAP, "1");
+  assert.equal(small.gpu.created[0]?.env.CODEMAN_GENERATORS_PEAK_BYTES, undefined);
 });
 
 test("a group's pod asks for CUDA 13.0 whatever its engine, and stops before any pod without a host that offers it", async () => {
@@ -3331,10 +3382,7 @@ test("generators alone: one keeps its server, several take turns unless they fit
   const image = { kind: "image" as const, model: "a/image" };
   const mesh = { kind: "3d" as const, model: "a/mesh" };
   const gib = 2 ** 30;
-  const swaps = (facts: Parameters<typeof generatorsAlone>[0]) => {
-    const fit = generatorsAlone(facts);
-    return "swaps" in fit ? fit.swaps : undefined;
-  };
+  const swaps = (facts: Parameters<typeof generatorsAlone>[0]) => generatorsAlone(facts).swaps;
   assert.deepEqual(generatorsAlone({ generators: [image], peaks: {} }), {
     swaps: false,
     why: "it serves one generator",
@@ -3343,13 +3391,7 @@ test("generators alone: one keeps its server, several take turns unless they fit
   const peaks = { [image.model]: 10 * gib, [mesh.model]: 6 * gib };
   assert.equal(swaps({ generators: [image, mesh], peaks, gpuMemory: 24 * gib }), false);
   assert.equal(swaps({ generators: [image, mesh], peaks, gpuMemory: 12 * gib }), true);
-  assert.match(
-    String(
-      (generatorsAlone({ generators: [image], peaks, gpuMemory: 8 * gib }) as { refused?: string })
-        .refused,
-    ),
-    /a\/image needs 10\.00 GiB of GPU memory at its peak, more than the GPU's 8\.00 GiB, even alone/,
-  );
+  assert.equal(swaps({ generators: [image], peaks, gpuMemory: 8 * gib }), false);
 });
 
 test("a group's pod gets disk for its generators' files and each family's wheels", () => {

@@ -59,6 +59,9 @@ class Job:
         self.finished_at = None
         # Seconds its model took to load, when this job loaded it: the live checks measure it.
         self.load_seconds = None
+        # PyTorch's peaks on the GPU during the job, its model's load included, once it ended.
+        self.gpu_allocated_peak_bytes = None
+        self.gpu_reserved_peak_bytes = None
         self._clock = clock
         self._cancel = threading.Event()
         self._timed_out = False
@@ -95,6 +98,8 @@ class Job:
             "progress": {"step": self.steps[0], "steps": self.steps[1]} if self.steps else None,
             "error": self.error,
             "load_seconds": self.load_seconds,
+            "gpu_allocated_peak_bytes": self.gpu_allocated_peak_bytes,
+            "gpu_reserved_peak_bytes": self.gpu_reserved_peak_bytes,
             "output": (
                 {
                     "media_type": self.output.media_type,
@@ -119,15 +124,17 @@ class Jobs:
 
     `run(job)` loads the job's model if needed, generates, writes the output under
     `job.output_base` and returns an `Output`. `outputs` is a directory the server owns.
+    `memory` measures each job's GPU memory (`gpu.Memory`).
     """
 
-    def __init__(self, run, outputs, max_queued=MAX_QUEUED, keep_seconds=KEEP_SECONDS, clock=time.time, log=None):
+    def __init__(self, run, outputs, max_queued=MAX_QUEUED, keep_seconds=KEEP_SECONDS, clock=time.time, log=None, memory=None):
         self._run = run
         self._outputs = os.path.realpath(outputs)
         self._max_queued = max_queued
         self._keep = keep_seconds
         self._clock = clock
         self._log = log or (lambda line: print(line, file=sys.stderr, flush=True))
+        self._memory = memory
         self._jobs = {}
         self._queue = collections.deque()
         self._changed = threading.Condition()
@@ -219,6 +226,8 @@ class Jobs:
                     job.state = RUNNING
                     job.started_at = self._clock()
                 result, error, state = None, None, SUCCEEDED
+                if self._memory:
+                    self._memory.start()
                 try:
                     job.check()
                     result = self._run(job)
@@ -233,8 +242,11 @@ class Jobs:
                 size = sha256 = None
                 if state == SUCCEEDED:
                     size, sha256 = _digest(result.path)
+                # Once the job's error is gone, whose frames hold its tensors.
+                peaks = self._memory.end() if self._memory else (None, None)
             with self._changed:
                 job.size, job.sha256 = size, sha256
+                job.gpu_allocated_peak_bytes, job.gpu_reserved_peak_bytes = peaks
                 self._finish(job, state, error, result if state == SUCCEEDED else None)
                 if job._cancel.is_set():
                     self._forget(job)

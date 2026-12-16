@@ -77,6 +77,10 @@ export class FakeGpu implements GpuProvider {
   readonly stoppedAt = new Map<string, Date>();
   /** Each pod Codeman moved to another node, by ID, in order, on a cloud that `reallocates`. */
   readonly reallocated: string[] = [];
+  /** Whether a pod's pull is stuck, by ID, on a cloud that `replacesSlowPods`; it may throw. */
+  stuckPull: (id: string) => boolean = () => false;
+  /** Each pod whose pull was asked about, by ID, in order. */
+  readonly pullReads: string[] = [];
   now: () => Date;
   #next = 1;
   #gets = new Map<string, number>();
@@ -105,7 +109,15 @@ export class FakeGpu implements GpuProvider {
     this.now = options.now ?? (() => new Date("2026-10-03T12:00:00Z"));
     this.pods = {
       unservedImages: options.unservedImages,
-      ...(options.replacesSlowPods ? { replacesSlowPods: true } : {}),
+      ...(options.replacesSlowPods
+        ? {
+            replacesSlowPods: true,
+            pullStuck: async (id: string) => {
+              this.pullReads.push(id);
+              return this.stuckPull(id);
+            },
+          }
+        : {}),
       ...(options.phaseWords ? { phaseWords: options.phaseWords } : {}),
       price: async (gpuType, host = "secure", priority) => {
         const price =

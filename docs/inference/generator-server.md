@@ -93,14 +93,29 @@ The job, as `GET /jobs/<id>` answers it:
   "id": "3f2a…", "model": "black-forest-labs/FLUX.2-klein-4B", "task": "image",
   "state": "succeeded", "created_at": "…Z", "started_at": "…Z", "finished_at": "…Z",
   "progress": { "step": 4, "steps": 4 }, "load_seconds": 41.2, "error": null,
+  "gpu_allocated_peak_bytes": 13207024435, "gpu_reserved_peak_bytes": 13958643712,
   "output": { "media_type": "image/webp", "bytes": 81234, "sha256": "…", "width": 1024, "height": 1024, "seed": 7 }
 }
 ```
 
 - Jobs run one at a time, in order. A job's first run of its model includes the model's load, which `load_seconds` gives; it is `null` for a job whose model was already loaded.
+- `gpu_allocated_peak_bytes` and `gpu_reserved_peak_bytes` give [the GPU's memory](#the-gpus-memory) at its peak, once the job ended, failed or not.
 - `progress` follows the pipeline's steps; a cancelled or late job stops at the next step.
 - `error` gives the exception's type and message, at most 500 characters; the traceback goes to the server's standard error.
 - `output` adds `width`, `height`, `frames`, `fps`, `seconds`, `sample_rate`, `channels`, `vertices` or `faces`, as the kind has them, and the `seed` used.
+
+### The GPU's memory
+
+PyTorch keeps the memory it frees, to use it again. So `nvidia-smi`'s figure grows with the GPU, above what the job needs (decision 35 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)). The server gives PyTorch's own figures ([`gpu.py`](../../generators/server/codeman_generators/gpu.py)):
+
+| Figure | From | What it counts |
+| --- | --- | --- |
+| `gpu_allocated_peak_bytes` | `torch.cuda.max_memory_allocated()` | The tensors: what the job needs |
+| `gpu_reserved_peak_bytes` | `torch.cuda.max_memory_reserved()` | The tensors, and what PyTorch keeps for reuse |
+
+- **Per job:** the peaks restart before each job, so they include its model's load, and the weights of the process's other models that are on the GPU.
+- **`null`** before the job ends, on a CPU, and when they cannot be read: a failed read is logged, and never fails the job.
+- **After each job,** the server gives the memory kept for reuse back to the GPU (`torch.cuda.empty_cache()`), since its process stays up beside the [other services](pods.md#side-by-side). VoxCPM2, TripoSR and BiRefNet stay loaded on the GPU; diffusers' pipelines move back to the host's memory when they succeed.
 
 ## Encoding
 

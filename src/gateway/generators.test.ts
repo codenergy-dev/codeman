@@ -28,6 +28,7 @@ import {
   type PreparedGenerators,
   prepareGenerators,
   probeLibcuda,
+  recheckGeneratorsGpu,
   servicesSwap,
   spawnCheck,
   startBeside,
@@ -994,6 +995,54 @@ test("a failed GPU check logs its context once, after the families' results; a p
     broken.at(-1),
     "Generators: could not read what the engine and nvidia-smi say: EACCES",
   );
+});
+
+test("after a job's CUDA error, its family's check runs again alone, and nvidia-smi is read afresh", async () => {
+  const ask = async (
+    end: Partial<CheckEnd>,
+    smi: () => Promise<string> = async () => "Driver Version: 581.57  CUDA Version: 13.0",
+  ) => {
+    const log: string[] = [];
+    const check = fakeCheck({ diffusers: end });
+    const failure = await recheckGeneratorsGpu(ON_GPU, "diffusers", {
+      home: "/g",
+      log: (line) => log.push(line),
+      run: check.run,
+      smi,
+      smiMs: 50,
+    });
+    assert.deepEqual(
+      check.calls.map((one) => [one.command, one.timeoutMs]),
+      [["/g/venv/diffusers/bin/python", 120_000]],
+    );
+    return { failure, log };
+  };
+  const said =
+    "Generators: after a job's CUDA error, nvidia-smi printed: Driver Version: 581.57 CUDA Version: 13.0";
+  const passed = await ask({});
+  assert.equal(passed.failure, undefined);
+  assert.equal(passed.log[0], said);
+  const lines = ["torch.AcceleratorError: CUDA error: unspecified launch failure"];
+  const failed = await ask({ code: 1, lines });
+  assert.equal(
+    failed.failure,
+    "its GPU check exited with code 1 (nvidia-smi: driver 581.57, CUDA 13.0): torch.AcceleratorError: CUDA error: unspecified launch failure",
+  );
+  assert.equal(failed.log[0], said);
+  // A driver that answers nothing holds neither the check nor the job.
+  const silent = await ask(
+    { code: null, signal: "SIGKILL", timedOut: true },
+    () => new Promise(() => {}),
+  );
+  assert.equal(silent.failure, "its GPU check did not end within 120 s (nvidia-smi: failed).");
+  assert.equal(
+    silent.log[0],
+    "Generators: after a job's CUDA error, nvidia-smi failed: no answer within 0.05 s",
+  );
+  // No memory left for the check, as beside another service: not the host's fault.
+  const full = await ask({ code: 1, lines: ["torch.OutOfMemoryError: CUDA out of memory."] });
+  assert.equal(full.failure, undefined);
+  assert.match(full.log.at(-1) ?? "", /found no GPU memory left/);
 });
 
 test("a check's process gives its exit, its signal with a faulthandler's dump, or its timeout", async () => {

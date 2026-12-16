@@ -5,11 +5,11 @@ Each adapter loads its pipeline from the model's local directory only, with safe
 imports torch, diffusers and voxcpm when it loads, so the server starts without them.
 """
 
-import gc
 import io
 import random
 
 from . import encode, tasks
+from .gpu import free
 from .jobs import Output
 
 
@@ -28,14 +28,6 @@ def decode_image(data, mode="RGB"):
 
 def seed_of(params):
     return params["seed"] if params["seed"] is not None else random.randrange(2**32)
-
-
-def free(device):
-    gc.collect()
-    if device == "cuda":
-        import torch
-
-        torch.cuda.empty_cache()
 
 
 class Pipeline:

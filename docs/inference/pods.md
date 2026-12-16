@@ -36,14 +36,15 @@ A profile of a [group](../settings/profiles.md#groups) on a pod gets the group's
   | When | The services | Capacity |
   | --- | --- | --- |
   | The model's K/V cache at its context, the floor by default, and every generator at its peak fit the GPU beside the model's weights, by [Codeman's estimate](../settings/pod-engines.md) | Coexist: the engine keeps the peaks free ([side by side](#side-by-side)) | As above |
-  | Otherwise, or when Codeman cannot estimate the model, or a generator's peak is not measured yet | Swap: the model unloads while a generator runs | 1 task |
-  | A generator's peak alone exceeds the GPU's memory | No pod: `open-key` refuses the run | — |
+  | Otherwise, as for a generator whose peak alone exceeds the GPU's memory, or when Codeman cannot estimate the model, or a generator's peak is not measured yet | Swap: the model unloads while a generator runs | 1 task |
+
+- **A peak never refuses a pod** (decision 35 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)): it is measured at the generator server's defaults, and a smaller job may fit. A job too large for the GPU fails with its own out-of-memory error.
 
 - **What it downloads**, resolved by `open-key` before any pod: Codeman's [generators manifest](../development/dependencies.md#re-lock-the-generators), `generators/manifest.json`, names Python, each family's wheel locks for `cpu` and `cu130`, and each model's files at a pinned revision, all by URL and SHA-256. The [release policy](../security/release-policy.md#a-groups-generators) checks the families' whole tree. The pod gets the manifest's URL at Codeman's commit and its SHA-256, and the models it serves, in `CODEMAN_GENERATORS`, within Salad's 1,000 characters per variable; the gateway downloads and checks the rest in its [third stage](#the-third-stage). The manifest's SHA-256 is part of the pod settings.
 - **What serves them:** Codeman's [generator server](generator-server.md), one process per family, which the gateway's [supervisor](#the-supervisor) starts and alone reaches.
 
 > [!NOTE]
-> The generators' peaks are measured by the live checks of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) (step 13). Until then, every group's pod swaps.
+> The generators' peaks are measured by the live checks of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) (steps 24 and 25), from [PyTorch's own peak](generator-server.md#the-gpus-memory). Until then, every group's pod swaps.
 
 ### A tool's pod
 
@@ -145,6 +146,7 @@ stateDiagram-v2
 | The model served | Within 25 minutes of the pod's creation; on Salad, of its last [move to another node](#a-slow-node); on Runpod, of the creation of the pod that [replaced a slow one](#a-slow-runpod-host) |
 | A Salad node's download of the image | 2 minutes per GB of its compressed size; its pace judged after 5 minutes ([a slow node](#a-slow-node)) |
 | A Runpod pod's gateway's first answer | Within 2 minutes per GB of the image's compressed size of the pod's creation ([a slow Runpod host](#a-slow-runpod-host)) |
+| A Runpod pod's image starts downloading | Read once, 2 minutes after the pod's creation ([a slow Runpod host](#a-slow-runpod-host)) |
 | A failed start reported | 2 minutes, then the pod terminates itself |
 | A pod with no run served | 15 minutes, then it terminates itself |
 | A run without a request | 30 minutes, then the gateway stops it |
@@ -393,16 +395,27 @@ A Runpod pod cannot move to another host, and its Community Cloud hosts are thir
 5. **The last pod:** a start tries 4 pods at most. When the fourth is too slow too, it is terminated, the start ends as [no room](#no-room), and the run falls back to the next profile.
 6. **A creation that fails**, as for no room, is logged; the pod keeps starting, and the replacement is tried again a minute later.
 
+Some hosts never start the download: every layer stays `Waiting` in the pod's system log for the whole budget (decision 33). Such a pod is replaced sooner, the same way:
+
+1. **The read:** 2 minutes after the pod's creation, when its gateway has not answered, the creator reads the log once ([stream pod logs](../web/runpod/stream-pod-logs.md)): its last 5,000 lines, until the stream is idle for 2 seconds, or for 10 seconds at most.
+2. **A stuck pull:** at least one layer is `Waiting`, and no line shows `Downloading`, `Verifying Checksum`, `Download complete`, `Extracting`, `Pull complete`, `Status:` or `start container`. `Already exists` is no progress: the host had that layer from another image.
+3. **Anything else** leaves the budget to judge, as does a log that Runpod refuses, or that was cut by the time, its size or a broken connection, since a missing line may be the progress.
+4. **The last pod** is not read: no other pod could replace it.
+
+No line of the system log reaches the run's log.
+
 | The run's log shows | When |
 | --- | --- |
 | "Pod …'s gateway answered, 1 min 20 s after its creation; it does not serve yet." | The gateway's first answer, before it serves; on any provider, in every waiting task's log |
 | "Pod … is replaced by a new pod (2 of 4): its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB." | Before the new pod's creation, which "Created pod …" follows |
 | "Terminated pod …: its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB; pod … replaces it; it cost about US$ 0.21." | The old pod's end, a warning |
+| "Pod … is replaced by a new pod (2 of 4): its image had not started downloading after 2 min 5 s.", then "Terminated pod …: its image had not started downloading after 2 min 5 s; pod … replaces it; it cost about US$ 0.02." | A stuck pull |
+| "Could not read whether pod …'s image is downloading; its gateway has 18 min 25 s from its creation to answer." | The system log could not be read, or not wholly |
 | "Pod … could not be replaced, and keeps starting: …" | The new pod could not be created |
 | "Pod … found no host that starts its image fast enough: 4 pods, the last with no answer from its gateway after 18 min 30 s." | The start's end, as no room |
 | "Pod … was replaced by pod …; waiting for it." | In the log of a task that joined the pod while it started |
 
-- **Other tasks:** only the creator replaces the pod, from its own reads of the gateway. A task that joined it asks the gateway too, and logs its first answer, but never replaces it: it follows the pod the document names once its own is gone, 3 times at most, its deadlines counted from the new pod's creation.
+- **Other tasks:** only the creator replaces the pod, from its own reads of the gateway and of the system log. A task that joined it asks the gateway too, and logs its first answer, but never replaces it: it follows the pod the document names once its own is gone, 3 times at most, its deadlines counted from the new pod's creation.
 - **Billing:** Runpod bills each pod from its creation, the pull included. The run's cost counts from the pod that served; each pod given up is recorded in the ledger with its life, on a document of its own, as [untracked time](../budget/spend.md#untracked-time) that the organization's month counts.
 
 #### No room
@@ -548,6 +561,21 @@ Neither reads a process's environment.
 
 Whether a host whose check crashes is at fault waits for the diagnosis, so a failed check carries no marker of the host.
 
+##### After a job's CUDA error
+
+A GPU may fail during a job: an RTX 5090 failed a video's with `CUDA error: unspecified launch failure`, and vLLM lost it at the same time (decision 34 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)). So when a job fails with a CUDA error other than out of memory, on a `cu130` pod, the supervisor asks the GPU again (`recheckGeneratorsGpu` in [`generators.ts`](../../src/gateway/generators.ts)):
+
+1. **The family's server stops:** CUDA serves nothing more to a process it failed, and the memory it holds could starve the check. The next job starts it again.
+2. **`nvidia-smi` is read afresh,** for at most 30 seconds, and logged whatever the check gives: "Generators: after a job's CUDA error, nvidia-smi printed: …", or "… nvidia-smi failed: …".
+3. **The family's GPU check** runs, in a new process, with its 120 seconds.
+
+| The check | The job's error |
+| --- | --- |
+| Passes, or finds no GPU memory left, as beside another service | Its own, with no marker |
+| Fails otherwise, or runs past its time | The host's fault, with `error_code: host-gpu`: "The host's GPU failed while `<model>` loaded or ran (AcceleratorError: CUDA error: unspecified launch failure), and still fails: a fault of this host, so another attempt may land on a working host. Asked again, its GPU check …". The job's own error goes to the pod's log, and the tool tells the agent to go on without it |
+
+Out of memory (`OutOfMemoryError`, `CUDA out of memory`, `CUDA error: out of memory`) asks nothing: it is the job's. The job stays `running` meanwhile; its run's measure does not count the check.
+
 #### The supervisor
 
 The gateway's supervisor ([`supervisor.ts`](../../src/gateway/supervisor.ts)) runs the generators' jobs:
@@ -558,6 +586,7 @@ The gateway's supervisor ([`supervisor.ts`](../../src/gateway/supervisor.ts)) ru
 - **Outputs:** once a job succeeds, the gateway copies its output, checks its size and SHA-256 against the server's, deletes it from the server, and streams the copy to the caller.
 - **Cancellation:** deleting a job, or the end or stop of its run, cancels it on its server and deletes its output.
 - **A crash** fails the running job, with the server's last lines; after a dump of Python's `faulthandler`, as on `SIGSEGV`, with its first line and the crashed thread's last 4 calls instead, the dump kept whole in the pod's log. The next job starts the server again. A family whose server stops 3 times in 30 minutes serves no more jobs. A server killed for [the host's memory](#the-hosts-memory) says so instead.
+- **A CUDA error** that a job reports, other than out of memory, makes it [ask the GPU again](#after-a-jobs-cuda-error), to tell the host's fault from the job's.
 
 | Cap | Value |
 | --- | --- |
@@ -624,9 +653,9 @@ sequenceDiagram
 - **Loading again:** Ollama with `keep_alive: -1`, at the context it was fitted with; vLLM wakes up, or starts with the context it fitted, without a new fit.
 - **Between families,** a family's server stops before another family's job runs: a process that ran a job holds GPU memory until it exits. A server that only checked jobs holds none, and stays up.
 
-The supervisor measures each job and the last swap, for the live checks, in `/admin/status` (`generators.measured`): the primary's unload and load, the family's server's start, the model's load as the generator server reports it (`load_seconds`), the job's run, and the GPU's memory in use, read with `nvidia-smi` before the job, at each poll for its peak, and after each swap. With vLLM, the swap's `way` is `sleep` or `restart`, and `reason` says why a restart replaced a sleep.
+The supervisor measures each job and the last swap, for the live checks, in `/admin/status` (`generators.measured`): the primary's unload and load, the family's server's start, the model's load as the generator server reports it (`load_seconds`), the job's run, and the GPU's memory in use, read with `nvidia-smi` before the job, at each poll for its peak, and after each swap. It adds the job's peaks [as PyTorch counts them](generator-server.md#the-gpus-memory), in MiB (`gpu_allocated_peak_mib`, `gpu_reserved_peak_mib`). A failed job is measured too. With vLLM, the swap's `way` is `sleep` or `restart`, and `reason` says why a restart replaced a sleep.
 
-When the services coexist (`0`), jobs run beside the primary, each family's queue at once, and the servers stay up ([side by side](#side-by-side)).
+When the services coexist (`0`), jobs run beside the primary, each family's queue at once, and the servers stay up ([side by side](#side-by-side)), each giving back PyTorch's cache after every job.
 
 **Cost:** each job is a request of its run ([splitting](#splitting)). It is processed from when it takes its place, its swap included, to its end; its time in the queue costs nothing. Loading the primary again after the jobs is idle time.
 

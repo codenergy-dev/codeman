@@ -213,6 +213,8 @@ export interface FakeOptions {
     failJobs?: boolean;
     /** Jobs fail for the host's memory, with `error_code: host-memory`. */
     hostMemoryJobs?: boolean;
+    /** Jobs fail for the host's GPU, with `error_code: host-gpu`. */
+    hostGpuJobs?: boolean;
     /** Jobs fail for Codeman's estimate of the host memory, with `error_code: memory-estimate`. */
     memoryEstimateJobs?: boolean;
     /** The GPU's total memory the supervisor reports, in MiB; none by default. */
@@ -899,6 +901,8 @@ export class FakeRunpod {
           run_s: 12.3,
           gpu_before_mib: swaps ? 900 : 21_504,
           gpu_peak_mib: swaps ? 14_336 : 35_840,
+          gpu_allocated_peak_mib: 11_264,
+          gpu_reserved_peak_mib: 12_800,
         })),
         ...(gpuTotalMib === undefined ? {} : { gpu_total_mib: gpuTotalMib }),
         swap:
@@ -951,6 +955,14 @@ export class FakeRunpod {
         state: "failed",
         error: `The host ran out of memory (its limit: 31.5 GiB) while ${job.model} loaded or ran: a fault of this host, so another attempt may land on a host with more memory.`,
         error_code: "host-memory",
+      });
+    }
+    if (this.options.generators?.hostGpuJobs) {
+      return json(200, {
+        id: match[1],
+        state: "failed",
+        error: `The host's GPU failed while ${job.model} loaded or ran (AcceleratorError: CUDA error: unspecified launch failure), and still fails: a fault of this host, so another attempt may land on a working host. Asked again, its GPU check exited with code 1 (nvidia-smi: failed).`,
+        error_code: "host-gpu",
       });
     }
     if (this.options.generators?.memoryEstimateJobs) {

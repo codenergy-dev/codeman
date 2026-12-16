@@ -22,7 +22,7 @@ import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 
-from . import encode, tasks
+from . import encode, gpu, tasks
 from .jobs import Busy, Jobs
 
 # No network at run time: the libraries read only the local directories they are given.
@@ -382,7 +382,7 @@ def build(server, runtime, models, outputs, **jobs):
     """Attaches the models and the jobs to a listening server."""
     server.runtime = runtime
     server.models = models
-    server.jobs = Jobs(models.run, outputs, log=log, **jobs)
+    server.jobs = Jobs(models.run, outputs, log=log, memory=gpu.Memory(runtime.device, log), **jobs)
     server.jobs.start()
     return server
 

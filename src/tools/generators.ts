@@ -109,7 +109,7 @@ export interface Generated {
 /**
  * A generation that failed, with Codeman's text for the agent; `budget` when the run is spent.
  * `code` marks a cause its callers tell apart: `host-memory` when the pod's host ran out of memory,
- * `memory-estimate` when it did with the memory Codeman asked for.
+ * `memory-estimate` when it did with the memory Codeman asked for, `host-gpu` when its GPU failed.
  */
 export class GenerationError extends Error {
   readonly budget: boolean;
@@ -133,6 +133,9 @@ export const HOST_MEMORY_CODE = "host-memory";
  * Codeman's estimate's fault (`MEMORY_ESTIMATE` in src/gateway/host.ts).
  */
 export const MEMORY_ESTIMATE_CODE = "memory-estimate";
+
+/** The marker of a job the pod's GPU failed (`HOST_GPU` in src/gateway/host.ts). */
+export const HOST_GPU_CODE = "host-gpu";
 
 /** The run's budget is spent: as the gateway's `402`, no generation can run any more. */
 export const BUDGET_SPENT =

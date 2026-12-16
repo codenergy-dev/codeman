@@ -20,7 +20,8 @@ import sys
 import tempfile
 import types
 
-from .diffusers_family import decode_image, free, seed_of
+from .diffusers_family import decode_image, seed_of
+from .gpu import free
 from .jobs import Output
 
 # facebook/dino-vitb16's architecture, which DINOSingleImageTokenizer would download; its

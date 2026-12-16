@@ -46,7 +46,7 @@ import { Osv } from "../../src/inference/osv.ts";
 import { type OpenedRun, OpenFailure, ProfileUnavailable } from "../../src/inference/provider.ts";
 import { isBlocking, MemoryReleaseCheckCache } from "../../src/inference/release-policy.ts";
 import { type PodReleases, ReleaseBlocked } from "../../src/inference/resolution.ts";
-import { describeProblem, type PodLogLine, Runpod } from "../../src/inference/runpod.ts";
+import { describeProblem, type PodLogLine, PULL_LINE, Runpod } from "../../src/inference/runpod.ts";
 import {
   adminToken,
   type PodHandle,
@@ -1254,8 +1254,8 @@ async function generateCheck(context: Context): Promise<Outcome> {
   if (observe) await observe(handle.podId).catch(() => undefined);
   const results: boolean[] = [];
   let infrastructure = false;
-  /** A job the host's memory failed, which ends the check as `infrastructure` if all else passes. */
-  let hostMemory = false;
+  /** A job its host failed, which ends the check as `infrastructure` if all else passes. */
+  let hostFailed = false;
   try {
     const install = await untilInstalled(context, handle);
     say("generate.install", { ...install, install_s: seconds(serving, context.now().getTime()) });
@@ -1280,7 +1280,7 @@ async function generateCheck(context: Context): Promise<Outcome> {
         });
         if (kind === "image" && made.bytes) image = made.bytes;
         say(`generate.${kind}`, made.fields);
-        if (made.fields.result === "infrastructure") hostMemory = true;
+        if (made.fields.result === "infrastructure") hostFailed = true;
         else results.push(made.fields.result === "pass");
       }
     }
@@ -1309,7 +1309,7 @@ async function generateCheck(context: Context): Promise<Outcome> {
   }
   if (infrastructure) return "infrastructure";
   if (!results.every(Boolean)) return "fail";
-  return hostMemory ? "infrastructure" : "pass";
+  return hostFailed ? "infrastructure" : "pass";
 }
 
 /**
@@ -1482,11 +1482,11 @@ async function untilInstalled(context: Context, handle: PodHandle): Promise<Fiel
 
 /**
  * One file of `kind`, through the tools' pod client with the run's token, its format checked from
- * its bytes; then the supervisor's measures. When the services swap, one chat after the job,
- * which waits for the engine to load again. When they coexist (step 27 of the plan for
- * generators), one chat sent as soon as the gateway queued the job, which runs beside it at once:
- * the engine must answer while the generator loads and runs. `memoryGb`: the catalog's memory of
- * the GPU, when the gateway does not report it.
+ * its bytes; then the supervisor's measures, a failed job's too. When the services swap, one chat
+ * after a job that gave its file, which waits for the engine to load again. When they coexist (step
+ * 27 of the plan for generators), one chat sent as soon as the gateway queued the job, which runs
+ * beside it at once: the engine must answer while the generator loads and runs. `memoryGb`: the
+ * catalog's memory of the GPU, when the gateway does not report it.
  */
 async function generateOne(
   context: Context,
@@ -1556,7 +1556,8 @@ async function generateOne(
   try {
     bytes = (await backend.generate(generation)).bytes;
   } catch (error) {
-    const { chatPassed: _, ...beside } = await duringFields();
+    const { chatPassed: _, ...chat } = await duringFields();
+    const beside = { ...chat, ...(await measuredFields(context, handle, model, pod.memoryGb)) };
     // The host's memory killed the generator: the host's fault (decision 23 of the plan for
     // generators), as a host's CUDA.
     if (error instanceof GenerationError && error.code === HOST_MEMORY) {
@@ -1573,6 +1574,22 @@ async function generateOne(
           ...beside,
           reason:
             "The host ran out of memory while the generator loaded or ran: the host's fault, not Codeman's.",
+        },
+      };
+    }
+    // The GPU failed the job, then its check (decision 34 of the plan for generators).
+    if (error instanceof GenerationError && error.code === HOST_GPU) {
+      return {
+        fields: {
+          result: "infrastructure",
+          kind,
+          model,
+          error: "HostGpuUnusable",
+          message: context.report.cleanMessage(error.message),
+          generate_s: seconds(start, context.now().getTime()),
+          ...beside,
+          reason:
+            "The GPU failed the job, then a check in a new process: the host's fault, not Codeman's.",
         },
       };
     }
@@ -1616,11 +1633,7 @@ async function generateOne(
   // When the services swap, a chat after the job waits for the engine to load again.
   const after = pod.swaps ? await chatFields(context, opened, primaryModel) : undefined;
   const chatted = pod.swaps ? after?.result === "pass" : chatPassed === true;
-  const status = await adminStatus(context, handle).catch(() => undefined);
-  const measured = status?.generators?.measured;
-  const job = [...(measured?.jobs ?? [])].reverse().find((one) => one.model === model) ?? {};
-  const swap = measured?.swap ?? {};
-  const number = (value: unknown) => (typeof value === "number" ? value : undefined);
+  const measured = await measuredFields(context, handle, model, pod.memoryGb);
   return {
     bytes,
     fields: {
@@ -1631,24 +1644,7 @@ async function generateOne(
       bytes: bytes.length,
       generate_s: seconds(start, generated),
       ...beside,
-      // The supervisor's measures of the job: the engine's unload it waited for, its family's server's
-      // start, its model's load, its run, and the GPU's memory before it and at its peak, against
-      // its total, as nvidia-smi gives it, else as the catalog lists it.
-      unload_s: number(job.unload_s),
-      server_start_s: number(job.server_start_s),
-      load_s: number(job.load_s),
-      run_s: number(job.run_s),
-      gpu_before_mib: number(job.gpu_before_mib),
-      gpu_peak_mib: number(job.gpu_peak_mib),
-      gpu_memory_mib:
-        number(measured?.gpu_total_mib) ??
-        (pod.memoryGb === undefined ? undefined : pod.memoryGb * 1024),
-      // The engine's swap: vLLM's way (a sleep may turn into a restart), the GPU's memory once
-      // it unloaded, its load again and the memory after.
-      vllm_swap_way: swap.way === "sleep" || swap.way === "restart" ? swap.way : undefined,
-      gpu_after_unload_mib: number(swap.gpu_after_unload_mib),
-      engine_load_s: number(swap.load_s),
-      gpu_after_load_mib: number(swap.gpu_after_load_mib),
+      ...measured,
       chat_http_status: after?.http_status,
       chat_s: after?.chat_s,
       reason:
@@ -1660,6 +1656,45 @@ async function generateOne(
               ? "The engine did not answer a chat after the job."
               : "The engine did not answer a chat during the job.",
     },
+  };
+}
+
+/**
+ * The supervisor's measures of the last job of `model`, passed or failed, and of its swap, each
+ * left out when the gateway does not give it. `memoryGb`: as `generateOne` takes it.
+ */
+async function measuredFields(
+  context: Context,
+  handle: PodHandle,
+  model: string,
+  memoryGb: number | undefined,
+): Promise<Fields> {
+  const status = await adminStatus(context, handle).catch(() => undefined);
+  const measured = status?.generators?.measured;
+  const job = [...(measured?.jobs ?? [])].reverse().find((one) => one.model === model);
+  // The last swap is this job's only when the job ran.
+  const swap = (job && measured?.swap) ?? {};
+  const number = (value: unknown) => (typeof value === "number" ? value : undefined);
+  return {
+    // The job's: the engine's unload it waited for, its family's server's start, its model's load,
+    // its run, and the GPU's memory before it and at its peak, with PyTorch's own peaks, against
+    // its total, as nvidia-smi gives it, else as the catalog lists it.
+    unload_s: number(job?.unload_s),
+    server_start_s: number(job?.server_start_s),
+    load_s: number(job?.load_s),
+    run_s: number(job?.run_s),
+    gpu_before_mib: number(job?.gpu_before_mib),
+    gpu_peak_mib: number(job?.gpu_peak_mib),
+    gpu_allocated_peak_mib: number(job?.gpu_allocated_peak_mib),
+    gpu_reserved_peak_mib: number(job?.gpu_reserved_peak_mib),
+    gpu_memory_mib:
+      number(measured?.gpu_total_mib) ?? (memoryGb === undefined ? undefined : memoryGb * 1024),
+    // The engine's swap: vLLM's way (a sleep may turn into a restart), the GPU's memory once
+    // it unloaded, its load again and the memory after.
+    vllm_swap_way: swap.way === "sleep" || swap.way === "restart" ? swap.way : undefined,
+    gpu_after_unload_mib: number(swap.gpu_after_unload_mib),
+    engine_load_s: number(swap.load_s),
+    gpu_after_load_mib: number(swap.gpu_after_load_mib),
   };
 }
 
@@ -2310,17 +2345,6 @@ const LOG_FILE_CHARS = 8 * 2 ** 20;
 
 /** A system log's line that starts with its time, when the stream gave none apart. */
 const TIMED_LINE = /^(\d{4}-\d{2}-\d{2}T\S+)\s+(.*)$/;
-/** The system log's lines of a pull, as Runpod printed them on 2026-12-14 (decision 32). */
-const PULL_LINE = {
-  /** A layer's download, as `e21023191ed2 Downloading`: the pull's start, at the first. */
-  downloading: /\bDownloading\b/,
-  /** A layer pulled, as `e21023191ed2 Pull complete`: the pull's end, at the last. */
-  complete: /\bPull complete\b/,
-  /** Runpod waiting for the pull before it creates the container. */
-  fetching: /\bstill fetching image\b/,
-  /** The container's start, as `start container for docker.io/...: begin`. */
-  start: /\bstart container\b.*:\s*begin\b/,
-};
 
 /**
  * What a Runpod pod's system log tells of its start, in seconds from the pod's creation as Runpod

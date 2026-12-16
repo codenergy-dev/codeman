@@ -255,6 +255,29 @@ test("a failed job, one past its wait, and a mismatched output fail, and the job
   );
   assert.equal(host.seen.at(-1)?.method, "DELETE");
 
+  // The host's GPU, which failed its check after the job (decision 34).
+  const lost = fakeGateway([
+    () => json(202, { id: ID, state: "queued" }),
+    () =>
+      json(200, {
+        id: ID,
+        state: "failed",
+        error:
+          "The host's GPU failed while m loaded or ran (AcceleratorError: CUDA error: unspecified launch failure), and still fails: a fault of this host, so another attempt may land on a working host.",
+        error_code: "host-gpu",
+      }),
+  ]);
+  const gone = await podBackend(lost.access, "image", "m")
+    .generate(generation())
+    .catch((caught: unknown) => caught);
+  assert.ok(gone instanceof GenerationError);
+  assert.equal(gone.code, "host-gpu");
+  assert.match(
+    gone.message,
+    /^The job failed on the pod: its host's GPU stopped working\. The host's GPU failed while m .* go on without this tool; another run may get a working host\.$/,
+  );
+  assert.equal(lost.seen.at(-1)?.method, "DELETE");
+
   // The host gave what Codeman asked: Codeman's estimate, with no hope of another host (step 41).
   const estimate = fakeGateway([
     () => json(202, { id: ID, state: "queued" }),

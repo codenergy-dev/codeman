@@ -20609,6 +20609,7 @@ var PodUnavailable = class extends Error {
 };
 var DOWNLOAD_MINUTES_PER_GB = 2;
 var PACE_MINUTES = 5;
+var PULL_CHECK_MINUTES = 2;
 var MAX_REALLOCATIONS = 3;
 function downloadBudgetMs(imageBytes2) {
   return imageBytes2 / 1e9 * DOWNLOAD_MINUTES_PER_GB * 6e4;
@@ -20624,6 +20625,10 @@ var SlowNodes = class {
   #start;
   #movedAt = Number.NEGATIVE_INFINITY;
   #retryAt = Number.NEGATIVE_INFINITY;
+  /** Whether the current pod's pull was asked about. */
+  #pullAsked = false;
+  /** How long after its creation the current pod's pull was found stuck, in ms. */
+  #stuckMs;
   constructor(id, imageBytes2, kind = "node") {
     this.#id = id;
     this.#imageBytes = imageBytes2;
@@ -20646,7 +20651,9 @@ var SlowNodes = class {
     if (this.kind === "host") {
       if (answered || now < this.#retryAt) return void 0;
       const silentMs = now - pod.createdAt.getTime();
-      return silentMs >= this.budgetMs ? { why: "budget", downloadedMs: silentMs, progress: void 0, projectedMs: void 0 } : void 0;
+      const found = { progress: void 0, projectedMs: void 0 };
+      if (silentMs >= this.budgetMs) return { why: "budget", downloadedMs: silentMs, ...found };
+      return this.#stuckMs === void 0 ? void 0 : { why: "pull", downloadedMs: this.#stuckMs, ...found };
     }
     if (pod.phase !== "downloading") {
       this.#start = void 0;
@@ -20671,6 +20678,22 @@ var SlowNodes = class {
     return void 0;
   }
   /**
+   * Whether to ask now, at the read of `at`, if a `host`'s pull is stuck: once per pod, and never
+   * for the last one.
+   */
+  asksPull(pod, at, answered) {
+    const now = at.getTime();
+    if (this.kind !== "host" || this.#pullAsked || answered || this.#reallocations >= MAX_REALLOCATIONS || now < this.#retryAt || now - pod.createdAt.getTime() < PULL_CHECK_MINUTES * 6e4) {
+      return false;
+    }
+    this.#pullAsked = true;
+    return true;
+  }
+  /** The pod's pull was found stuck at `at`: `see` then says so until its gateway answers. */
+  stuck(pod, at) {
+    this.#stuckMs = at.getTime() - pod.createdAt.getTime();
+  }
+  /**
    * The pod moved to another node at `at`, or was replaced by the pod `id`: that node's download
    * starts then, at the latest.
    */
@@ -20679,6 +20702,8 @@ var SlowNodes = class {
     this.#movedAt = at.getTime();
     this.#phase = void 0;
     this.#start = void 0;
+    this.#pullAsked = false;
+    this.#stuckMs = void 0;
     if (id !== void 0) this.#id = id;
   }
   /** A move failed at `at`: the next try waits a minute. */
@@ -20703,6 +20728,9 @@ var SlowNodes = class {
   why(slow) {
     const size = `${(this.#imageBytes / 1e9).toFixed(1)} GB`;
     const allowed = elapsed(this.budgetMs);
+    if (slow.why === "pull") {
+      return `its image had not started downloading after ${elapsed(slow.downloadedMs)}`;
+    }
     if (this.kind === "host") {
       return `its gateway had not answered after ${elapsed(slow.downloadedMs)}, past the ${allowed} allowed for ${size}`;
     }
@@ -20995,7 +21023,17 @@ async function waitUntilReady(host, id, ready, options) {
       }
       answered ||= readiness === "answered";
     }
-    const tooSlow = slow?.see(pod, at, answered);
+    let tooSlow = slow?.see(pod, at, answered);
+    if (slow && !tooSlow && host.pullStuck && slow.asksPull(pod, at, answered)) {
+      try {
+        if (await host.pullStuck(id)) slow.stuck(pod, at);
+      } catch {
+        options.log?.(
+          `Could not read whether pod ${id}'s image is downloading; its gateway has ${elapsed(slow.budgetMs)} from its creation to answer.`
+        );
+      }
+      tooSlow = slow.see(pod, at, answered);
+    }
     if (slow && tooSlow) {
       if (slow.reallocations >= MAX_REALLOCATIONS) {
         throw new PodUnavailable(slow.exhausted(tooSlow));
@@ -21447,6 +21485,7 @@ var Runpod = class {
       get: (id) => this.#getPod(id),
       list: (env) => this.#listPods(env),
       terminate: (id) => this.#terminatePod(id),
+      pullStuck: (id) => this.#pullStuck(id),
       url: async (id, port) => `https://${id}-${port}.proxy.runpod.net`,
       billing: (ids, since) => this.#podBilling(ids, since)
     };
@@ -21481,6 +21520,27 @@ var Runpod = class {
    * `timeoutMs`; its message leaves out the pod's ID.
    */
   async podLog(id, options) {
+    return (await this.#readLog(id, options)).lines;
+  }
+  /**
+   * Whether a pod's system log, read once, shows layers `Waiting` and none that progressed. Throws
+   * when the log cannot be read, or not wholly: a line left out may be the progress.
+   */
+  async #pullStuck(id) {
+    const { lines, whole } = await this.#readLog(id, {
+      source: "system",
+      tail: MAX_LOG_LINES,
+      timeoutMs: PULL_LOG_MS,
+      idleMs: PULL_LOG_IDLE_MS
+    });
+    if (!whole) throw new Error("The pod's system log could not be read wholly.");
+    return lines.some(({ line }) => PULL_LINE.waiting.test(line)) && !lines.some(({ line }) => PULL_LINE.progress.test(line));
+  }
+  /**
+   * `podLog`'s lines, and whether they are `whole`: read until the stream ended or was idle, not
+   * cut by the time, the size or a broken connection.
+   */
+  async #readLog(id, options) {
     const { source, tail: tail2, timeoutMs, idleMs } = options;
     const controller = new AbortController();
     const stopped2 = new Promise(
@@ -21488,6 +21548,8 @@ var Runpod = class {
     );
     const total = setTimeout(() => controller.abort(), timeoutMs);
     let idle;
+    let idled = false;
+    let whole = false;
     const lines = [];
     let reader;
     try {
@@ -21513,18 +21575,26 @@ var Runpod = class {
           answer3.status
         );
       }
-      if (!answer3.body) return lines;
+      if (!answer3.body) return { lines, whole: true };
       reader = answer3.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let bytes = 0;
       const arm = () => {
         clearTimeout(idle);
-        idle = setTimeout(() => controller.abort(), idleMs);
+        idle = setTimeout(() => {
+          idled = true;
+          controller.abort();
+        }, idleMs);
       };
       arm();
-      while (lines.length < MAX_LOG_LINES) {
+      while (lines.length < MAX_LOG_LINES && bytes < MAX_LOG_BYTES) {
         const chunk = await Promise.race([reader.read(), stopped2]).catch(() => "stopped");
-        if (chunk === "stopped" || chunk.done) break;
+        if (chunk === "stopped" || chunk.done) {
+          whole = chunk === "stopped" ? idled : true;
+          break;
+        }
+        bytes += chunk.value.byteLength;
         buffer += decoder.decode(chunk.value, { stream: true });
         const events = buffer.split(/\r?\n\r?\n/);
         buffer = events.pop() ?? "";
@@ -21532,7 +21602,7 @@ var Runpod = class {
         arm();
       }
       lines.push(...logEvent(buffer));
-      return lines.slice(0, MAX_LOG_LINES);
+      return { lines: lines.slice(0, MAX_LOG_LINES), whole };
     } finally {
       clearTimeout(total);
       clearTimeout(idle);
@@ -21773,6 +21843,26 @@ var Runpod = class {
   }
 };
 var MAX_LOG_LINES = 5e3;
+var MAX_LOG_BYTES = 4 * 2 ** 20;
+var PULL_LOG_MS = 1e4;
+var PULL_LOG_IDLE_MS = 2e3;
+var PULL_LINE = {
+  /** A layer that waits for its download, as `f2b4ef06ff01 Waiting`. */
+  waiting: /\b[0-9a-f]{12}:? Waiting\s*$/,
+  /**
+   * A layer past its wait, the pull's end, or the container's start. Not `Already exists`: a layer
+   * the host had from another image says nothing of this pull.
+   */
+  progress: /\b(?:Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|start container)\b|\bStatus:/,
+  /** A layer's download, as `e21023191ed2 Downloading`: the pull's start, at the first. */
+  downloading: /\bDownloading\b/,
+  /** A layer pulled, as `e21023191ed2 Pull complete`: the pull's end, at the last. */
+  complete: /\bPull complete\b/,
+  /** Runpod waiting for the pull before it creates the container. */
+  fetching: /\bstill fetching image\b/,
+  /** The container's start, as `start container for docker.io/...: begin`. */
+  start: /\bstart container\b.*:\s*begin\b/
+};
 function logEvent(event) {
   const data = event.split(/\r?\n/).filter((field) => field.startsWith("data:")).map((field) => field.slice(5).replace(/^ /, "")).join("\n");
   if (data === "") return [];
@@ -28513,7 +28603,7 @@ var FAILURE_GRACE_MS = 2 * 6e4;
 // src/inference/generators.ts
 var GENERATOR_PEAKS = {};
 function servicesFit(facts) {
-  const { generators, peaks, gpuMemory, primary } = facts;
+  const { generators, peaks, primary } = facts;
   if (generators.length === 0) return { swaps: false, why: "the pod serves no generator" };
   const unknown = generators.filter(({ model }) => !(peaks[model] !== void 0));
   if (unknown.length > 0) {
@@ -28523,14 +28613,6 @@ function servicesFit(facts) {
     };
   }
   const peakOf = (model) => peaks[model] ?? 0;
-  if (gpuMemory !== void 0) {
-    const over = generators.find(({ model }) => peakOf(model) > gpuMemory);
-    if (over) {
-      return {
-        refused: `${over.model} needs ${gib2(peakOf(over.model))} GiB of GPU memory at its peak, more than the GPU's ${gib2(gpuMemory)} GiB, even alone: choose a GPU with more memory.`
-      };
-    }
-  }
   if (!primary) {
     return { swaps: true, why: "Codeman cannot estimate how the pod's model fits the GPU" };
   }
@@ -28545,14 +28627,6 @@ function servicesFit(facts) {
 function generatorsAlone(facts) {
   const { generators, peaks, gpuMemory } = facts;
   const peakOf = (model) => peaks[model];
-  if (gpuMemory !== void 0) {
-    const over = generators.find(({ model }) => (peakOf(model) ?? 0) > gpuMemory);
-    if (over) {
-      return {
-        refused: `${over.model} needs ${gib2(peakOf(over.model) ?? 0)} GiB of GPU memory at its peak, more than the GPU's ${gib2(gpuMemory)} GiB, even alone: choose a GPU with more memory.`
-      };
-    }
-  }
   if (generators.length <= 1) return { swaps: false, why: "it serves one generator" };
   const unknown = generators.filter(({ model }) => peakOf(model) === void 0);
   if (unknown.length > 0) {
@@ -30826,7 +30900,7 @@ var PodInference = class {
   /**
    * Whether the pod's services coexist or swap (decision 6 of the plan for generators), before
    * any pod: from each generator's peak, the GPU's memory and Codeman's estimate of the primary's
-   * fit. Throws `FitRefused` when a generator does not fit the GPU even alone.
+   * fit, which alone may refuse the pod (`FitRefused`).
    */
   async #services(log) {
     const generators = manifestOf(this.#settings);
@@ -30839,7 +30913,6 @@ var PodInference = class {
         peaks,
         gpuMemory: gpuMemoryGb2 ? gpuMemoryGb2 * 2 ** 30 : void 0
       });
-      if ("refused" in fit2) throw new FitRefused(fit2.refused);
       log.info(
         fit2.swaps ? `The pod serves generators only, which take turns on the GPU, since ${fit2.why}.` : `The pod serves generators only, together, since ${fit2.why}.`
       );
@@ -30852,10 +30925,8 @@ var PodInference = class {
     const fit = servicesFit({
       generators,
       peaks,
-      gpuMemory: gpuMemoryGb ? gpuMemoryGb * 2 ** 30 : void 0,
       primary: estimate
     });
-    if ("refused" in fit) throw new FitRefused(fit.refused);
     log.info(
       fit.swaps ? `The pod's generators swap with its model, since ${fit.why}: it serves one task at a time.` : `The pod's generators run beside its model, since ${fit.why}.`
     );
@@ -38194,13 +38265,13 @@ async function runCommandAsAgent(command2, cwd, timeoutMs, log) {
 
 // src/results.ts
 var RESULTS_DIR = ".codeman/results";
-var MAX_LOG_BYTES = 64 * 1024;
+var MAX_LOG_BYTES2 = 64 * 1024;
 var MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
 var MAX_EXTRACTED_BYTES = 200 * 1024 * 1024;
 function safeName(name2) {
   return name2.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^\.+/, "_").slice(0, 100) || "_";
 }
-function logTail(log, max = MAX_LOG_BYTES) {
+function logTail(log, max = MAX_LOG_BYTES2) {
   const bytes = Buffer.from(log, "utf8");
   if (bytes.length <= max) return log;
   return `[... ${bytes.length - max} earlier bytes omitted ...]
@@ -42218,6 +42289,7 @@ var GenerationError = class extends Error {
 };
 var HOST_MEMORY_CODE = "host-memory";
 var MEMORY_ESTIMATE_CODE = "memory-estimate";
+var HOST_GPU_CODE = "host-gpu";
 var BUDGET_SPENT = "The run's budget is spent: no generation can run any more. Finish with what you have.";
 function pathProblem(path) {
   if (path === "" || path.length > MAX_PATH_CHARS) {
@@ -42758,6 +42830,14 @@ var PodJob = class {
           `The job failed on the pod: its host ran out of the memory Codeman asked for it.${reason} The same job would likely fail again: go on without it, or ask for a smaller one.`,
           false,
           MEMORY_ESTIMATE_CODE
+        );
+      }
+      if (job.state === "failed" && job.error_code === HOST_GPU_CODE) {
+        const reason = typeof job.error === "string" ? ` ${providerText(job.error)}` : "";
+        throw new GenerationError(
+          `The job failed on the pod: its host's GPU stopped working.${reason} No job on this pod is likely to succeed: go on without this tool; another run may get a working host.`,
+          false,
+          HOST_GPU_CODE
         );
       }
       if (job.state === "failed" || job.state === "cancelled") {

@@ -8,6 +8,7 @@ import {
   type Generation,
   GenerationError,
   type GeneratorBackend,
+  HOST_GPU_CODE,
   HOST_MEMORY_CODE,
   MAX_GENERATED_BYTES,
   MEMORY_ESTIMATE_CODE,
@@ -256,7 +257,7 @@ interface JobState {
   id?: unknown;
   state?: unknown;
   error?: unknown;
-  /** `host-memory` when the host's memory, not the job, failed it. */
+  /** `host-memory` or `host-gpu` when the host's memory or GPU, not the job, failed it. */
   error_code?: unknown;
   output?: Record<string, unknown> | null;
 }
@@ -356,6 +357,15 @@ class PodJob {
           `The job failed on the pod: its host ran out of the memory Codeman asked for it.${reason} The same job would likely fail again: go on without it, or ask for a smaller one.`,
           false,
           MEMORY_ESTIMATE_CODE,
+        );
+      }
+      if (job.state === "failed" && job.error_code === HOST_GPU_CODE) {
+        // The host's GPU, not the request (decision 34 of the plan for generators).
+        const reason = typeof job.error === "string" ? ` ${providerText(job.error)}` : "";
+        throw new GenerationError(
+          `The job failed on the pod: its host's GPU stopped working.${reason} No job on this pod is likely to succeed: go on without this tool; another run may get a working host.`,
+          false,
+          HOST_GPU_CODE,
         );
       }
       if (job.state === "failed" || job.state === "cancelled") {

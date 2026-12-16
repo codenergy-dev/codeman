@@ -27,6 +27,7 @@ import {
   type PreparedGenerators,
   prepareGenerators,
   probeLibcuda,
+  recheckGeneratorsGpu,
   servicesSwap,
   startBeside,
   vllmSleeps,
@@ -367,13 +368,19 @@ function startGenerators(
         sockets: join(base, "sockets"),
         outputs: join(base, "server-outputs"),
       };
-      supervisor.ready(prepared.served, async (family) => {
-        await mkdir(places.sockets, { recursive: true, mode: 0o700 });
-        await mkdir(places.outputs, { recursive: true, mode: 0o700 });
-        return startFamily(family, familyCommand(prepared, family, places, E2E?.fakeGenerators), {
-          log,
-        });
-      });
+      supervisor.ready(
+        prepared.served,
+        async (family) => {
+          await mkdir(places.sockets, { recursive: true, mode: 0o700 });
+          await mkdir(places.outputs, { recursive: true, mode: 0o700 });
+          return startFamily(family, familyCommand(prepared, family, places, E2E?.fakeGenerators), {
+            log,
+          });
+        },
+        prepared.variant === "cu130"
+          ? (family) => recheckGeneratorsGpu(prepared, family, { home, log })
+          : undefined,
+      );
     },
     (error: unknown) => {
       libcuda.set(undefined);

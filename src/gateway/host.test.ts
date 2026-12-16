@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import {
+  cudaFailed,
   cudaFromDriverVersion,
   cudaRefusal,
   driverLine,
@@ -364,6 +365,25 @@ test("a GPU Ollama cannot use is the host's fault, with its own marker", () => {
   assert.equal(hostFaultCode(refusal), "host-gpu");
   assert.equal(hostFaultCode(cudaRefusal("12.8", "13.0", "x")), "host-cuda");
   assert.equal(hostFaultCode(new Error("the model does not fit")), undefined);
+});
+
+test("a job's CUDA error is told from a lack of GPU memory and from the others", () => {
+  for (const error of [
+    "AcceleratorError: CUDA error: unspecified launch failure\nSearch for `cudaErrorLaunchFailure'",
+    "RuntimeError: CUDA error: device-side assert triggered",
+    "RuntimeError: CUDA unknown error - this may be due to an incorrectly set up environment",
+  ]) {
+    assert.equal(cudaFailed(error), true, error);
+  }
+  for (const error of [
+    "OutOfMemoryError: CUDA out of memory. Tried to allocate 2.60 GiB.",
+    "RuntimeError: CUDA out of memory.",
+    "AcceleratorError: CUDA error: out of memory",
+    "RuntimeError: CUDA error: out of memory",
+    "ValueError: the input image cannot be read: truncated",
+  ]) {
+    assert.equal(cudaFailed(error), false, error);
+  }
 });
 
 test("the OOM kills of the pod's cgroup, from cgroup v2, else v1, else unknown", async () => {

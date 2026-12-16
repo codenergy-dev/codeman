@@ -1037,3 +1037,163 @@ test("another task's wait follows the pod that replaced its pod, with deadlines 
     /^Pod p1 no longer exists: it was last seen downloading its image\.$/,
   );
 });
+
+/** A `pullStuck` that records each pod asked about and when, in s from the first creation. */
+function pulls(clock: ReturnType<typeof testClock>, stuck: (id: string) => boolean) {
+  const asked: [string, number][] = [];
+  return {
+    asked,
+    pullStuck: async (id: string) => {
+      asked.push([id, (clock.at() - CREATED.getTime()) / 1000]);
+      return stuck(id);
+    },
+  };
+}
+
+test("a Runpod pod whose image had not started downloading after 2 minutes is replaced at once", async () => {
+  const clock = testClock();
+  const lines: string[] = [];
+  const host = replacingHost(clock, [runningAtOnce]);
+  const { asked, pullStuck } = pulls(clock, (id) => id === "p1");
+  const pod = await waitUntilReady(
+    { phaseWords: RUNPOD_PHASE_WORDS, get: host.get, pullStuck },
+    "p1",
+    // The second pod serves 26 minutes after the start's first creation: its deadlines are its own.
+    async (one) => one.id === "p2" && clock.at() - CREATED.getTime() >= 26 * MINUTE,
+    {
+      ...runpodCreator(clock, lines, host),
+      nodes: { ...runpodCreator(clock, lines, host).nodes, imageBytes: 13e9 },
+    },
+  );
+  assert.equal(pod.id, "p2");
+  assert.deepEqual(host.retired, ["p1"]);
+  assert.deepEqual(host.why, ["its image had not started downloading after 2 min"]);
+  assert.deepEqual(lines, [
+    "Pod p1 is replaced by a new pod (2 of 4): its image had not started downloading after 2 min.",
+  ]);
+  // Once per pod, 2 minutes after its own creation.
+  assert.deepEqual(asked, [
+    ["p1", 120],
+    ["p2", 240],
+  ]);
+});
+
+test("a Runpod pod that downloads, or whose log cannot be read, has its image's whole budget", async () => {
+  for (const readable of [true, false]) {
+    const clock = testClock();
+    const lines: string[] = [];
+    const host = replacingHost(clock, [runningAtOnce]);
+    const { asked, pullStuck } = pulls(clock, () => {
+      if (!readable) throw new Error("fetch failed for https://p1.example/secret");
+      return false;
+    });
+    const pod = await waitUntilReady(
+      { phaseWords: RUNPOD_PHASE_WORDS, get: host.get, pullStuck },
+      "p1",
+      async () => clock.at() - CREATED.getTime() >= 18 * MINUTE,
+      runpodCreator(clock, lines, host),
+    );
+    assert.equal(pod.id, "p1");
+    assert.deepEqual(host.retired, []);
+    assert.deepEqual(asked, [["p1", 120]], "read once");
+    assert.deepEqual(
+      lines,
+      readable
+        ? []
+        : [
+            "Could not read whether pod p1's image is downloading; its gateway has 18 min 25 s from its creation to answer.",
+          ],
+    );
+  }
+});
+
+test("a Runpod pod whose gateway answered within 2 minutes has its pull never asked about", async () => {
+  const clock = testClock();
+  const host = replacingHost(clock, [runningAtOnce]);
+  const { asked, pullStuck } = pulls(clock, () => true);
+  const pod = await waitUntilReady(
+    { phaseWords: RUNPOD_PHASE_WORDS, get: host.get, pullStuck },
+    "p1",
+    async () => (clock.at() - CREATED.getTime() >= 5 * MINUTE ? true : "answered"),
+    runpodCreator(clock, [], host),
+  );
+  assert.equal(pod.id, "p1");
+  assert.deepEqual(asked, []);
+});
+
+test("the last Runpod pod of a start is judged by its budget alone", async () => {
+  const clock = testClock();
+  const host = replacingHost(clock, [runningAtOnce]);
+  const { asked, pullStuck } = pulls(clock, () => true);
+  const error = await waitUntilReady(
+    { phaseWords: RUNPOD_PHASE_WORDS, get: host.get, pullStuck },
+    "p1",
+    async () => false,
+    runpodCreator(clock, [], host),
+  ).catch((caught: unknown) => caught);
+  assert.ok(error instanceof PodUnavailable);
+  assert.equal(
+    error.message,
+    "Pod p4 found no host that starts its image fast enough: 4 pods, the last with no answer from its gateway after 18 min 30 s.",
+  );
+  assert.deepEqual(host.retired, ["p1", "p2", "p3"]);
+  assert.deepEqual(
+    asked.map(([id]) => id),
+    ["p1", "p2", "p3"],
+  );
+});
+
+test("a stuck pull's replacement that fails is tried again a minute later, without another read", async () => {
+  const clock = testClock();
+  const lines: string[] = [];
+  const host = replacingHost(clock, [runningAtOnce]);
+  host.refuse = 1;
+  const { asked, pullStuck } = pulls(clock, (id) => id === "p1");
+  const pod = await waitUntilReady(
+    { phaseWords: RUNPOD_PHASE_WORDS, get: host.get, pullStuck },
+    "p1",
+    async (one) => one.id === "p2",
+    runpodCreator(clock, lines, host),
+  );
+  assert.equal(pod.id, "p2");
+  assert.deepEqual(asked, [["p1", 120]]);
+  assert.equal(pod.createdAt.getTime() - CREATED.getTime(), 3 * MINUTE);
+  const replaced =
+    "Pod p1 is replaced by a new pod (2 of 4): its image had not started downloading after 2 min.";
+  assert.deepEqual(lines, [
+    replaced,
+    "Pod p1 could not be replaced, and keeps starting: Runpod created no pod with GPU-A: Secure Cloud has no room.",
+    replaced,
+  ]);
+});
+
+test("a wait that moves a Salad pod, or that joined a Runpod one, never asks about a pull", async () => {
+  const clock = testClock();
+  const { asked, pullStuck } = pulls(clock, () => true);
+  const salad = movingHost(clock, [node(15, 0, 6 * 60)]);
+  await waitUntilReady(
+    { get: salad.get, reallocate: salad.reallocate, pullStuck },
+    "p1",
+    async () => true,
+    creator(clock, []),
+  );
+  const joined = testClock();
+  const runpod = replacingHost(joined, [runningAtOnce]);
+  await waitUntilReady(
+    { phaseWords: RUNPOD_PHASE_WORDS, get: runpod.get, pullStuck },
+    "p1",
+    async () => joined.at() - CREATED.getTime() >= 10 * MINUTE,
+    {
+      timeoutMs: 25 * MINUTE,
+      wait: joined.wait,
+      now: joined.now,
+      nodes: {
+        moves: false,
+        imageBytes: VLLM_BYTES,
+        timeoutMs: 25 * MINUTE,
+        follow: async () => undefined,
+      },
+    },
+  );
+  assert.deepEqual(asked, []);
+});

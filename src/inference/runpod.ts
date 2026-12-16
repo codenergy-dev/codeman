@@ -127,6 +127,7 @@ export class Runpod implements GpuProvider {
       get: (id) => this.#getPod(id),
       list: (env) => this.#listPods(env),
       terminate: (id) => this.#terminatePod(id),
+      pullStuck: (id) => this.#pullStuck(id),
       url: async (id, port) => `https://${id}-${port}.proxy.runpod.net`,
       billing: (ids, since) => this.#podBilling(ids, since),
     };
@@ -164,10 +165,36 @@ export class Runpod implements GpuProvider {
    * `timeoutMs` passes, then closed. Throws when Runpod answers an error, or nothing within
    * `timeoutMs`; its message leaves out the pod's ID.
    */
-  async podLog(
+  async podLog(id: string, options: PodLogOptions): Promise<PodLogLine[]> {
+    return (await this.#readLog(id, options)).lines;
+  }
+
+  /**
+   * Whether a pod's system log, read once, shows layers `Waiting` and none that progressed. Throws
+   * when the log cannot be read, or not wholly: a line left out may be the progress.
+   */
+  async #pullStuck(id: string): Promise<boolean> {
+    const { lines, whole } = await this.#readLog(id, {
+      source: "system",
+      tail: MAX_LOG_LINES,
+      timeoutMs: PULL_LOG_MS,
+      idleMs: PULL_LOG_IDLE_MS,
+    });
+    if (!whole) throw new Error("The pod's system log could not be read wholly.");
+    return (
+      lines.some(({ line }) => PULL_LINE.waiting.test(line)) &&
+      !lines.some(({ line }) => PULL_LINE.progress.test(line))
+    );
+  }
+
+  /**
+   * `podLog`'s lines, and whether they are `whole`: read until the stream ended or was idle, not
+   * cut by the time, the size or a broken connection.
+   */
+  async #readLog(
     id: string,
-    options: { source: "system" | "container"; tail: number; timeoutMs: number; idleMs: number },
-  ): Promise<PodLogLine[]> {
+    options: PodLogOptions,
+  ): Promise<{ lines: PodLogLine[]; whole: boolean }> {
     const { source, tail, timeoutMs, idleMs } = options;
     const controller = new AbortController();
     const stopped = new Promise<"stopped">((resolve) =>
@@ -175,6 +202,8 @@ export class Runpod implements GpuProvider {
     );
     const total = setTimeout(() => controller.abort(), timeoutMs);
     let idle: ReturnType<typeof setTimeout> | undefined;
+    let idled = false;
+    let whole = false;
     const lines: PodLogLine[] = [];
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
@@ -200,18 +229,26 @@ export class Runpod implements GpuProvider {
           answer.status,
         );
       }
-      if (!answer.body) return lines;
+      if (!answer.body) return { lines, whole: true };
       reader = answer.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let bytes = 0;
       const arm = () => {
         clearTimeout(idle);
-        idle = setTimeout(() => controller.abort(), idleMs);
+        idle = setTimeout(() => {
+          idled = true;
+          controller.abort();
+        }, idleMs);
       };
       arm();
-      while (lines.length < MAX_LOG_LINES) {
+      while (lines.length < MAX_LOG_LINES && bytes < MAX_LOG_BYTES) {
         const chunk = await Promise.race([reader.read(), stopped]).catch(() => "stopped" as const);
-        if (chunk === "stopped" || chunk.done) break;
+        if (chunk === "stopped" || chunk.done) {
+          whole = chunk === "stopped" ? idled : true;
+          break;
+        }
+        bytes += chunk.value.byteLength;
         buffer += decoder.decode(chunk.value, { stream: true });
         const events = buffer.split(/\r?\n\r?\n/);
         buffer = events.pop() ?? "";
@@ -219,7 +256,7 @@ export class Runpod implements GpuProvider {
         arm();
       }
       lines.push(...logEvent(buffer));
-      return lines.slice(0, MAX_LOG_LINES);
+      return { lines: lines.slice(0, MAX_LOG_LINES), whole };
     } finally {
       clearTimeout(total);
       clearTimeout(idle);
@@ -505,8 +542,43 @@ export interface PodLogLine {
   ts?: string | undefined;
 }
 
-/** The most lines `podLog` keeps from one stream. */
+/** What `podLog` reads of a pod's log, and for how long. */
+export interface PodLogOptions {
+  source: "system" | "container";
+  tail: number;
+  timeoutMs: number;
+  idleMs: number;
+}
+
+/** The most lines `podLog` keeps from one stream, Runpod's own limit, and the most it reads. */
 const MAX_LOG_LINES = 5000;
+const MAX_LOG_BYTES = 4 * 2 ** 20;
+/** How long `pullStuck` reads a system log at most, and after its last line. */
+const PULL_LOG_MS = 10_000;
+const PULL_LOG_IDLE_MS = 2_000;
+
+/**
+ * The system log's lines of a pull, as Runpod printed them on 2026-12-14 and 2026-12-15 (decisions
+ * 32 and 33 of the plan for generators).
+ */
+export const PULL_LINE = {
+  /** A layer that waits for its download, as `f2b4ef06ff01 Waiting`. */
+  waiting: /\b[0-9a-f]{12}:? Waiting\s*$/,
+  /**
+   * A layer past its wait, the pull's end, or the container's start. Not `Already exists`: a layer
+   * the host had from another image says nothing of this pull.
+   */
+  progress:
+    /\b(?:Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|start container)\b|\bStatus:/,
+  /** A layer's download, as `e21023191ed2 Downloading`: the pull's start, at the first. */
+  downloading: /\bDownloading\b/,
+  /** A layer pulled, as `e21023191ed2 Pull complete`: the pull's end, at the last. */
+  complete: /\bPull complete\b/,
+  /** Runpod waiting for the pull before it creates the container. */
+  fetching: /\bstill fetching image\b/,
+  /** The container's start, as `start container for docker.io/...: begin`. */
+  start: /\bstart container\b.*:\s*begin\b/,
+};
 
 /**
  * The lines of one Server-Sent Event of a pod's log: its `data`, a JSON object with `line` and

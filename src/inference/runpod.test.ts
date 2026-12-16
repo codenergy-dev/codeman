@@ -567,6 +567,10 @@ test("a pod's state gives its phase in Runpod's words, and its container's start
   assert.deepEqual(await read(), ["stopped", undefined, undefined]);
 });
 
+/** One event of a pod's log, as Runpod sends it. */
+const data = (line: string, ts: string) =>
+  `id: ${ts}\ndata: ${JSON.stringify({ source: "system", line, ts })}\n\n`;
+
 /** Runpod's log stream: `events` as Server-Sent Events, closed after them unless `open`. */
 function logStream(events: string[], open = false): Response {
   const encoder = new TextEncoder();
@@ -582,8 +586,6 @@ function logStream(events: string[], open = false): Response {
 }
 
 test("reads a pod's system log's last lines, and closes the stream once it is idle", async () => {
-  const data = (line: string, ts: string) =>
-    `id: ${ts}\ndata: ${JSON.stringify({ source: "system", line, ts })}\n\n`;
   const { fetch, calls } = fakeFetch([
     logStream(
       [
@@ -639,4 +641,79 @@ test("a log Runpod refuses, or that never answers, throws without the pod's ID",
     }),
     { message: "Runpod GET /pods/.../logs did not answer within 0 s." },
   );
+});
+
+test("a pull is stuck when layers wait and none has progressed, whatever the host already had", async () => {
+  const image = "docker.io/ollama/ollama@sha256:0123";
+  const stuck = [
+    `create container ${image}`,
+    "f2b4ef06ff01 Pulling fs layer",
+    "c672f1637937 Pulling fs layer",
+    "f2b4ef06ff01 Waiting",
+    "c672f1637937 Waiting",
+    `create container: still fetching image ${image}`,
+  ];
+  const ask = async (lines: readonly string[], open = false) => {
+    const events = lines.map((line) => data(line, "2026-12-15T20:22:47Z"));
+    const { fetch, calls } = fakeFetch([logStream(events, open)]);
+    const found = await new Runpod("rk", fetch).pods.pullStuck("abc123");
+    assert.equal(
+      calls[0]?.[0],
+      "https://api.runpod.io/v2/pods/abc123/logs?source=system&tail=5000",
+    );
+    return found;
+  };
+  assert.equal(await ask(stuck), true);
+  assert.equal(await ask([...stuck, "0a1b2c3d4e5f Already exists"]), true);
+  // Lines that start with their time, as the pod check's file writes them.
+  assert.equal(await ask(stuck.map((line) => `2026-12-15T20:22:47Z  ${line}`)), true);
+  for (const progress of [
+    "c672f1637937 Downloading",
+    "c672f1637937 Verifying Checksum",
+    "c672f1637937 Download complete",
+    "c672f1637937 Extracting",
+    "c672f1637937 Pull complete",
+    `Status: Image is up to date for ${image}`,
+    `start container for ${image}: begin`,
+  ]) {
+    assert.equal(await ask([...stuck, progress]), false, progress);
+  }
+  // Nothing that waits: no line, or layers not waiting yet.
+  assert.equal(await ask([]), false);
+  assert.equal(await ask(stuck.slice(0, 3)), false);
+  // Runpod's stream stays open: it is read until it is idle.
+  assert.equal(await ask(stuck, true), true);
+});
+
+test("a pull's log that Runpod refuses, or that may lack lines, says nothing of the pull", async () => {
+  const refused = fakeFetch([new Response("", { status: 403 })]);
+  await assert.rejects(new Runpod("rk", refused.fetch).pods.pullStuck("abc123"), {
+    message: "Runpod GET /pods/.../logs failed with 403.",
+  });
+  // As many lines as Runpod gives at most: the first ones may be missing.
+  const long = fakeFetch([
+    logStream(
+      Array.from({ length: 5000 }, () => data("f2b4ef06ff01 Waiting", "2026-12-15T20:22:47Z")),
+      false,
+    ),
+  ]);
+  await assert.rejects(new Runpod("rk", long.fetch).pods.pullStuck("abc123"), {
+    message: "The pod's system log could not be read wholly.",
+  });
+  // A connection that breaks after its first lines.
+  const broken = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (controller.desiredSize === 1) {
+        controller.enqueue(
+          new TextEncoder().encode(data("f2b4ef06ff01 Waiting", "2026-12-15T20:22:47Z")),
+        );
+      } else {
+        controller.error(new Error("reset"));
+      }
+    },
+  });
+  const cut = fakeFetch([new Response(broken, { status: 200 })]);
+  await assert.rejects(new Runpod("rk", cut.fetch).pods.pullStuck("abc123"), {
+    message: "The pod's system log could not be read wholly.",
+  });
 });

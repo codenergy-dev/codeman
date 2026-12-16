@@ -4,7 +4,7 @@ How to test the [generator server](../inference/generator-server.md), `generator
 
 ## Unit tests
 
-They use Python's standard library only, with fake pipelines and a stand-in for FFmpeg: the server's routes over a Unix socket and over TCP, the jobs' queue, cancellation and timeouts, each task's caps, the encoder's pipe, the fake music, TripoSR's key renames, and Wan2.2's load on stand-ins for torch and diffusers, whose components keep the dtype they loaded with.
+They use Python's standard library only, with fake pipelines and a stand-in for FFmpeg: the server's routes over a Unix socket and over TCP, the jobs' queue, cancellation and timeouts, each task's caps, the encoder's pipe, the fake music, TripoSR's key renames, each job's GPU memory on a stand-in for torch, and Wan2.2's load on stand-ins for torch and diffusers, whose components keep the dtype they loaded with.
 
 - `npm test` runs them through [`src/inference/generator-server.test.ts`](../../src/inference/generator-server.test.ts) with the system's `python3` (3.12 or later). Without `python3` they are skipped, except on CI, where they fail.
 - To run them alone:

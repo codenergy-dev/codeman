@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-16T11:17:13-03:00
+updated_at: 2026-12-16T11:30:11-03:00
 commit: ef8a9e6
 ---
 
@@ -350,6 +350,14 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
    - **Recommendation:** (a) and (a). Step 24's peaks then come from one dispatch on the RTX PRO 6000, every kind together, since the video took 6.5 minutes and not most of an hour; the RTX 5090 needs no other.
    - **Answer (2026-12-16):** (a) and (a) (step 47). It changes decision 6: a peak above the GPU's memory no longer refuses a pod.
 
+36. **Two generator families at once beside a model,** found by step 47: when the services coexist, each family runs its own queue, so a 3D job (TripoSR's family) may run during a video (diffusers'). PyTorch's cache in one process may grow past its peak, into all the memory left, as the video's did on the RTX 5090, and no other process can take it back: the second family's job may then run out of memory on a GPU that has room for both. vLLM is safe, its K/V cache being allocated at its start. A pod whose services swap is safe too.
+   - **Options:**
+     - (a) **One generator job at a time** on a pod, whatever its family, beside the model that goes on answering. Only 3D waits longer, since every other kind shares one family already. The peaks' sum stays the memory kept free.
+     - (b) **A cap per process,** `torch.cuda.set_per_process_memory_fraction` at its family's peak: both run at once, but a job larger than the defaults the peaks come from fails even when the GPU has room.
+     - (c) **Leave it:** it takes a 3D job during a video, on a GPU large enough to coexist.
+   - **Recommendation:** (a), before step 27's check.
+   - **Answer:** open.
+
 ### Changes that need approval
 
 | Change | Kind | Decision | Status |
@@ -385,6 +393,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | A Runpod pod replaced when its gateway has not answered past its image's budget, and Ollama's first prompt sent in its start, billed as the start | Pods' behavior; money | 32, 25 | Approved 2026-12-14 |
 | A Runpod pod's system log read once by `open-key`, and a pod whose image never starts downloading replaced after 2 minutes | Pods' behavior; external service already in use, new API | 33 | Approved 2026-12-16 |
 | A failed job blamed on the host when its GPU no longer answers | Pods' behavior | 34 | Approved 2026-12-16 |
+| One generator job at a time on a pod whose services coexist | Pods' behavior | 36 | Open |
 | A generator's peak read from PyTorch, and no pod refused for a peak above its GPU's memory | Pods' behavior | 35, 6 | Approved 2026-12-16 |
 
 ## Steps
@@ -656,14 +665,17 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The last pod** of a start is judged by the budget alone: with no replacement left, giving it up early could only end the start sooner.
     - No line of the system log reaches the run's log: only Codeman's own sentence does.
     - Done when unit tests cover a stuck pull, a slow one that downloads, a log that cannot be read and the last pod, and the docs say so.
+    - **Done** (this commit): [a slow Runpod host](../inference/pods.md#a-slow-runpod-host), the [timers](../inference/pods.md#timers), [the check on Runpod](../development/e2e/suite.md#on-runpod) and the troubleshooting of [Runpod](../installation/runpod.md#troubleshooting). `PodHost.pullStuck`, Runpod's alone, reads the pod's system log with the reader the check uses (`Runpod.podLog`), its last 5,000 lines, the API's most, until 2 s idle, or 10 s or 4 MiB at most; `PULL_LINE`, which the check now shares, holds the lines' patterns. The pull is stuck when a layer is `Waiting` and no line shows `Downloading`, `Verifying Checksum`, `Download complete`, `Extracting`, `Pull complete`, `Status:` or `start container`; `Already exists` is no progress. `SlowNodes` asks once per pod, from the creator's first read 2 minutes after the pod's creation, never for the last pod, and the replacement is a slow host's: "Pod … is replaced by a new pod (2 of 4): its image had not started downloading after 2 min 5 s.", with the same ledger records and restarted deadlines. Salad's host has no `pullStuck`, and a task that joined never asks. Choices beyond the step: a log cut by the time, the size or a broken connection counts as one that cannot be read, since the missing lines may be the progress; a read that fails logs one sentence without its error, "Could not read whether pod …'s image is downloading; its gateway has 18 min 25 s from its creation to answer."; a replacement Runpod cannot create is tried again a minute later on the same read, until the gateway answers; and an image of unknown size (`pod-image`), which has no budget, is not read either. Run on the system logs kept from the dispatches of 2026-12-15 and 2026-12-16, cut at 2 minutes, the rule finds the 4 stuck pods and none of the 4 that pulled their image; a stuck pod's lines came about 15 s apart, so its stream goes idle. Unconfirmed on a pod: the replacement at 2 minutes, that the next pod lands on a host that downloads, and that Runpod keeps a pull's first lines within the last 5,000.
 46. **A GPU asked again after a job's CUDA error** (decision 34).
     - **The blame:** a job that fails with a CUDA error other than out of memory makes the supervisor run its family's GPU check in a new process. If it fails, the job fails as the host's fault, `host-gpu`, and the check ends as `infrastructure`; if it passes, the job's error stands. What `nvidia-smi` says is logged either way.
     - **The check's line** gives a failed job's measures too.
     - Done when unit tests cover both answers, an out-of-memory error that asks nothing, and the docs say so.
+    - **Done** (this commit): [after a job's CUDA error](../inference/pods.md#after-a-jobs-cuda-error), the [routes](../inference/self-hosted.md#generator-routes), [the `generate` check](../development/e2e/suite.md#the-generate-check) and the troubleshooting of [Runpod](../installation/runpod.md#troubleshooting) and [Salad](../installation/salad.md#troubleshooting). `cudaFailed` in `src/gateway/host.ts` takes `AcceleratorError`, `CUDA error` and `CUDA unknown error`, and leaves out `OutOfMemoryError`, `CUDA out of memory` and `CUDA error: out of memory`. The supervisor then stops the family's server, for 35 s at most: CUDA serves nothing more to a process it failed, and its memory could starve the check. `recheckGeneratorsGpu`, which the gateway gives it on a `cu130` pod only, reads `nvidia-smi` afresh, for 30 s at most, logs what it says, and runs `checkGeneratorsGpu` for that family alone, with its 120 s; `spawnCheck` now gives up on a killed process that does not end within 5 s, as one stuck in the driver. A failed check gives the job `hostGpuText`'s message and `error_code: host-gpu`, and the job's own error goes to the log; a check that finds no GPU memory left is not the host's fault, and the job's error stands, as when the check passes or cannot run. The family is not retired: its next job starts a new server. The tool tells the agent to go on without it; the check prints `result=infrastructure error=HostGpuUnusable` and ends as it does for `host-memory`. Every failed job's line gives the measures the passing line gives (`measuredFields`); all are numbers, so the report's patterns did not change. Unconfirmed on a pod: that a GPU lost so also fails the check, and that the primary's failure to come back after it does not turn the run into a `fail`.
 47. **A generator's peak from PyTorch** (decision 35).
     - **The measure:** the generator server gives each job's peak of allocated and of reserved memory, from PyTorch, and the check prints both beside `nvidia-smi`'s. The table's figure (step 25) is the allocated peak, plus what `nvidia-smi`'s peak has beyond the memory before the job and the reserved peak, plus the margin.
     - **No refusal:** `servicesFit` and `generatorsAlone` no longer refuse a pod for a peak above its GPU's memory; its services take turns.
     - Done when unit tests cover the measures on a stand-in for torch, and a peak above the GPU's memory that swaps, and the docs say so. Step 24's remaining dispatch is then one, every kind at `generate-settings=default` on an RTX PRO 6000.
+    - **Done** (this commit): [the GPU's memory](../inference/generator-server.md#the-gpus-memory), [a group's pod](../inference/pods.md#a-groups-pod) and [the `generate` check](../development/e2e/suite.md#the-generate-check). `generators/server/codeman_generators/gpu.py`, for both families, resets the peaks before each job, once CUDA has started in the process (before, they are 0, and torch 2.14.1's reset fails), and gives `gpu_allocated_peak_bytes` and `gpu_reserved_peak_bytes` in the job's status once it ended, failed or not; `null` on a CPU, or when the read fails, which is logged. The supervisor keeps them as `gpu_allocated_peak_mib` and `gpu_reserved_peak_mib`, rounded up, and the check prints them after `gpu_peak_mib`. `servicesFit` lost its `gpuMemory`, which only the refusal read: a peak above the GPU's memory never fits the primary's room. `FitRefused` stays for Codeman's estimate. **The cache:** VoxCPM2 and TripoSR kept what PyTorch caches after a job; diffusers 0.43.0's pipelines give it back when they succeed (`maybe_free_model_hooks`), not when they fail or are cancelled. The server now calls `torch.cuda.empty_cache()` after each job. Unconfirmed on a GPU: the figures themselves, and that the cache goes back to the other services.
 
 ### The E2E workflow's parameters
 
@@ -703,18 +715,12 @@ The steps run through to the end without stopping between them, as the maintaine
      -f generate-settings=default -f gpu="NVIDIA GeForce RTX 5090" -f generate-kinds=image,speech,music,3d
    ```
 
-4. Step 24's peaks at the server's defaults, for step 25: on the RTX 5090, (3)'s two dispatches, run once; then the same on an RTX PRO 6000 Server Edition (96 GB), the video alone first, with `-f max-usd=3` on Secure Cloud, where it costs US$ 2.69 an hour. The check refuses a GPU whose price would take the hour past the cap (`over_cap`).
+4. Step 24's peaks at the server's defaults, for step 25: since step 47, one dispatch on an RTX PRO 6000 Server Edition (96 GB), every kind together, with `-f max-usd=3` on Secure Cloud, where it costs US$ 2.69 an hour. Each line should give `gpu_allocated_peak_mib` and `gpu_reserved_peak_mib`. The check refuses a GPU whose price would take the hour past the cap (`over_cap`).
 
    ```sh
    gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
-     -f generate-settings=default -f gpu="NVIDIA GeForce RTX 5090" -f generate-kinds=video
-   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
-     -f generate-settings=default -f gpu="NVIDIA GeForce RTX 5090" -f generate-kinds=image,speech,music,3d
-   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
-     -f generate-settings=default -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 -f generate-kinds=video
-   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
      -f generate-settings=default -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 \
-     -f generate-kinds=image,speech,music,3d
+     -f generate-kinds=image,video,speech,music,3d
    ```
 
 5. After step 25, step 27's side by side on the RTX PRO 6000: every kind at cheap settings, once with vLLM and once with Ollama. Each `generate.<kind>` line should say `swaps=false`, with `chat_during_job_http_status=200` and `gpu_peak_mib` below `gpu_memory_mib`.

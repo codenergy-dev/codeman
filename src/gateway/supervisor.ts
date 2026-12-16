@@ -6,7 +6,14 @@ import { join } from "node:path";
 import type { GeneratorKind } from "../kinds.ts";
 import { type FamilyProcess, killed, type Launch, lastOutput, readJson } from "./family.ts";
 import type { ServedGenerator } from "./generators.ts";
-import { HOST_MEMORY, hostMemoryBlame, MEMORY_ESTIMATE } from "./host.ts";
+import {
+  cudaFailed,
+  HOST_GPU,
+  HOST_MEMORY,
+  hostGpuText,
+  hostMemoryBlame,
+  MEMORY_ESTIMATE,
+} from "./host.ts";
 import type { RequestRecord } from "./usage.ts";
 
 // Step 9 of the plan to generate images, video, audio and 3D on pods: the supervisor in the
@@ -93,6 +100,8 @@ const LOAD_GRACE_MS = 20 * 60_000;
 /** A family whose server stops this many times in `CRASH_WINDOW_MS` serves no more jobs. */
 const CRASHES = 3;
 const CRASH_WINDOW_MS = 30 * 60_000;
+/** How long a family's server may take to stop before its GPU is asked again. */
+const STOP_MS = 35_000;
 /** Polls of a running job that may fail in a row before the job fails. */
 const POLL_FAILURES = 5;
 
@@ -112,7 +121,10 @@ interface Job {
   /** Its `timeout`, in seconds, as asked or the task's cap. */
   timeout: number;
   state: JobState;
-  /** A marker of its failure's cause: `host-memory` when the host's memory killed its server. */
+  /**
+   * A marker of its failure's cause: `host-memory` when the host's memory killed its server,
+   * `host-gpu` when the host's GPU failed it.
+   */
   errorCode?: string | undefined;
   created: number;
   started?: number | undefined;
@@ -134,8 +146,9 @@ interface Job {
 /**
  * What the supervisor measures of a job, for the live checks (step 13 of the plan for generators):
  * the primary's unload it waited for, its server's start, its model's load as the generator server
- * reports it, its run, and the GPU's memory in use before it and at its peak, sampled at each poll.
- * Times in seconds, memory in MiB.
+ * reports it, its run, and the GPU's memory in use before it and at its peak, sampled at each poll;
+ * then PyTorch's own peaks in the generator server, of the memory its tensors took and of what it
+ * reserved for them (decision 35). Times in seconds, memory in MiB.
  */
 export interface JobMeasures {
   unload_s?: number;
@@ -144,6 +157,8 @@ export interface JobMeasures {
   run_s?: number;
   gpu_before_mib?: number;
   gpu_peak_mib?: number;
+  gpu_allocated_peak_mib?: number;
+  gpu_reserved_peak_mib?: number;
 }
 
 /**
@@ -187,6 +202,12 @@ interface Stopped {
   code?: string | undefined;
 }
 
+/**
+ * Runs a family's GPU check again, in a new process (`recheckGeneratorsGpu` in generators.ts), and
+ * gives why it failed; undefined when it passed.
+ */
+export type GpuCheck = (family: string) => Promise<string | undefined>;
+
 export interface SupervisorOptions {
   /** Whether the services swap: the primary unloads while a generator runs (decision 6). */
   swaps: boolean;
@@ -214,6 +235,7 @@ export class Supervisor {
   #failureCode: string | undefined;
   #served: ServedGenerator[] = [];
   #launch: Launch | undefined;
+  #gpuCheck: GpuCheck | undefined;
   #primary: Primary | undefined;
   /** Who has the GPU, when the services swap. */
   #gpu: "primary" | "generators" = "primary";
@@ -277,10 +299,14 @@ export class Supervisor {
     this.#step = text;
   }
 
-  /** The third stage is done: the families can start. */
-  ready(served: readonly ServedGenerator[], launch: Launch): void {
+  /**
+   * The third stage is done: the families can start. `gpuCheck`, on a GPU only, is asked after a
+   * job's CUDA error.
+   */
+  ready(served: readonly ServedGenerator[], launch: Launch, gpuCheck?: GpuCheck): void {
     this.#served = [...served];
     this.#launch = launch;
+    this.#gpuCheck = gpuCheck;
     this.#state = "ready";
     this.#step = "ready";
     this.#pump();
@@ -877,6 +903,10 @@ export class Supervisor {
       if (polled) {
         job.progress = polled.progress;
         if (typeof polled.load_seconds === "number") job.measured.load_s = polled.load_seconds;
+        const allocated = mib(polled.gpu_allocated_peak_bytes);
+        if (allocated !== undefined) job.measured.gpu_allocated_peak_mib = allocated;
+        const reserved = mib(polled.gpu_reserved_peak_bytes);
+        if (reserved !== undefined) job.measured.gpu_reserved_peak_mib = reserved;
         const state = polled.state;
         if (state === "succeeded") {
           try {
@@ -891,10 +921,40 @@ export class Supervisor {
         if (state === "failed" || state === "cancelled") {
           await forget();
           const reason = typeof polled.error === "string" ? polled.error : undefined;
+          if (state === "failed" && reason !== undefined && cudaFailed(reason)) {
+            job.measured.run_s = seconds(job.started, this.#now());
+            const failure = await this.#gpuFailure(job.family);
+            if (failure !== undefined) {
+              this.#options.log(`Job ${job.id} of ${job.model} failed with: ${reason}`);
+              const text = hostGpuText(job.model, reason, failure);
+              return this.#finish(job, "failed", text, HOST_GPU);
+            }
+          }
           return this.#finish(job, state, reason);
         }
       }
       await this.#wait(this.#options.pollMs ?? 1_000, signal, server);
+    }
+  }
+
+  /**
+   * Why the GPU fails after a job's CUDA error, or undefined when it works, or cannot be asked
+   * (decision 34 of the plan for generators). The family's server stops first: CUDA serves nothing
+   * more to a process it failed, and its memory could starve the check.
+   */
+  async #gpuFailure(family: string): Promise<string | undefined> {
+    const check = this.#gpuCheck;
+    if (!check) return undefined;
+    try {
+      // A process stuck in the driver may never end.
+      await Promise.race([
+        this.#stopFamily(family),
+        new Promise<void>((resolve) => setTimeout(resolve, STOP_MS).unref()),
+      ]);
+      return await check(family);
+    } catch (failure) {
+      this.#options.log(`The GPU could not be asked again: ${message(failure)}`);
+      return undefined;
     }
   }
 
@@ -980,7 +1040,7 @@ export class Supervisor {
     job.finished = this.#now();
     job.record.end ??= job.finished;
     if (job.started !== undefined) {
-      job.measured.run_s = seconds(job.started, job.finished);
+      job.measured.run_s ??= seconds(job.started, job.finished);
       this.#measured.push({ model: job.model, task: job.task, ...job.measured });
       this.#measured.splice(0, Math.max(0, this.#measured.length - MEASURED_JOBS));
     }
@@ -1037,7 +1097,8 @@ function describe(job: Job): Record<string, unknown> {
     finished_at: at(job.finished),
     progress: job.progress ?? null,
     error: job.error ?? null,
-    // The host's memory, not the job, when `host-memory` (decision 23 of the plan for generators).
+    // The host, not the job, when `host-memory` or `host-gpu` (decisions 23 and 34 of the plan for
+    // generators).
     ...(job.errorCode ? { error_code: job.errorCode } : {}),
     output: job.state === "succeeded" ? (job.output ?? null) : null,
   };
@@ -1074,6 +1135,11 @@ function error(text: string, code?: string): { error: { message: string; code?: 
 function wayOf(outcome: SwapOutcome | undefined): Pick<SwapMeasures, "way" | "reason"> {
   if (!outcome) return {};
   return { way: outcome.way, ...(outcome.reason ? { reason: outcome.reason } : {}) };
+}
+
+/** Bytes of the generator server's status, in MiB; undefined when it gives none. */
+function mib(bytes: unknown): number | undefined {
+  return typeof bytes === "number" ? Math.ceil(bytes / 2 ** 20) : undefined;
 }
 
 /** The seconds from `from` to `to`, in milliseconds, to the tenth. */

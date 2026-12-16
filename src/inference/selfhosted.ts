@@ -1799,7 +1799,7 @@ export class PodInference implements InferenceProvider {
   /**
    * Whether the pod's services coexist or swap (decision 6 of the plan for generators), before
    * any pod: from each generator's peak, the GPU's memory and Codeman's estimate of the primary's
-   * fit. Throws `FitRefused` when a generator does not fit the GPU even alone.
+   * fit, which alone may refuse the pod (`FitRefused`).
    */
   async #services(log: Log): Promise<Services> {
     const generators = manifestOf(this.#settings);
@@ -1812,7 +1812,6 @@ export class PodInference implements InferenceProvider {
         peaks,
         gpuMemory: gpuMemoryGb ? gpuMemoryGb * 2 ** 30 : undefined,
       });
-      if ("refused" in fit) throw new FitRefused(fit.refused);
       log.info(
         fit.swaps
           ? `The pod serves generators only, which take turns on the GPU, since ${fit.why}.`
@@ -1838,10 +1837,8 @@ export class PodInference implements InferenceProvider {
     const fit = servicesFit({
       generators,
       peaks,
-      gpuMemory: gpuMemoryGb ? gpuMemoryGb * 2 ** 30 : undefined,
       primary: estimate,
     });
-    if ("refused" in fit) throw new FitRefused(fit.refused);
     log.info(
       fit.swaps
         ? `The pod's generators swap with its model, since ${fit.why}: it serves one task at a time.`
