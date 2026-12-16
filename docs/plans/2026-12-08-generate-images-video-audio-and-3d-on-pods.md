@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-15T18:01:55-03:00
+updated_at: 2026-12-16T11:07:20-03:00
 commit: ef8a9e6
 ---
 
@@ -326,18 +326,28 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (c) **Leave Runpod's rule as it is,** knowing that it never acts.
    - **Recommendation:** (a): one rule for any provider, on what the gateway itself tells.
    - **Answer (2026-12-14):** (a) (step 42).
-33. **A Runpod host whose image never starts downloading,** found by the Ollama `generate` dispatch on Secure Cloud RTX 5090s of 2026-12-15 at `c862b83`: three pods in turn were replaced at the budget, 6 min 48 s to 6 min 55 s each, 0.482 of the run's 0.695 USD. Their system logs show every layer `Waiting` and none `Downloading`, from the first second to the last; the fourth pod's layers were downloading within 2 s, and its pull took 37.5 s. `Waiting` most likely means that the host's Docker had other pulls ahead. Runpod's API names no host, so whether the three pods shared one is unknown.
+33. **A Runpod host whose image never starts downloading,** found by the Ollama `generate` dispatch on Secure Cloud RTX 5090s of 2026-12-15 at `c862b83`: three pods in turn were replaced at the budget, 6 min 48 s to 6 min 55 s each, 0.482 of the run's 0.695 USD. Their system logs show every layer `Waiting` and none `Downloading`, from the first second to the last; the fourth pod's layers were downloading within 2 s, and its pull took 37.5 s. `Waiting` most likely means that the host's Docker had other pulls ahead. Runpod's API names no host, so whether the three pods shared one is unknown. The video's dispatch of 2026-12-16 met a fourth: a vLLM pod whose layers all stayed `Waiting` for its whole budget, 18 min 30 s, 0.43 of the run's 0.793 USD.
    - **Options:**
      - (a) **Replace such a pod after 2 minutes:** `open-key` reads the pod's system log once ([stream pod logs](../web/runpod/stream-pod-logs.md)), 2 minutes after its creation, when its gateway has not answered. A pod with layers `Waiting`, and no line of a layer `Downloading`, `Extracting` or complete, is replaced at once; a log that cannot be read, or says anything else, leaves the budget to judge. The check reads this log already; Codeman itself would for the first time. The three pods would have cost about a third as much.
      - (b) **The budget alone,** as now: simpler, and about 0.16 USD a stuck pod at this price.
      - (c) **A shorter budget for every pod:** it would also replace hosts that download slowly but would finish.
    - **Recommendation:** (a), still within the 3 replacements of a start.
    - **Answer:** open.
-34. **A GPU that fails during a job,** found by the video's dispatch of the same day on a Community Cloud RTX 5090: 129 s into the job, Wan2.2's transformer failed with `CUDA error: unspecified launch failure`; vLLM, asleep in another process, then failed to wake up with `invalid device ordinal`, and to shut down with the same launch failure. Two processes losing the GPU at once points to the host's GPU or driver, not to the generator or its memory, whose lack has an error of its own. It is one case, and nothing asked the GPU afterwards. The check said `fail`, and the tool's answer did not name the host.
+34. **A GPU that fails during a job,** found by the video's dispatch of the same day on a Community Cloud RTX 5090: 129 s into the job, Wan2.2's transformer failed with `CUDA error: unspecified launch failure`; vLLM, asleep in another process, then failed to wake up with `invalid device ordinal`, and to shut down with the same launch failure. Two processes losing the GPU at once points to the host's GPU or driver, not to the generator or its memory, whose lack has an error of its own. The same job passed on another host's RTX 5090 on 2026-12-16, at the same commit. It is one case, and nothing asked the GPU afterwards. The check said `fail`, and the tool's answer did not name the host.
    - **Options:**
      - (a) **Ask the GPU after such a failure:** when a job fails with a CUDA error other than out of memory, the supervisor runs the family's [GPU check](../inference/pods.md#the-generators-gpu-check) again, in a new process. If it fails too, the job fails as the host's fault, `host-gpu` (decision 24), and the check ends as `infrastructure`; if it passes, the job's own error stands. The log gets what `nvidia-smi` says either way, and the check's line gives a failed job's measures, its GPU peak among them.
      - (b) **Leave it:** the error is shown as it is.
    - **Recommendation:** (a): the next such failure then tells the host's fault from Codeman's.
+   - **Answer:** open.
+
+35. **What a generator's peak means,** found by the video's dispatch of 2026-12-16 on an RTX 5090: the GPU's memory reached 31,317 of its 32,607 MiB, and PyTorch logged an allocation of 2.6 GiB that failed with 1.7 GiB free, then went on. So `nvidia-smi`'s figure counts the memory PyTorch keeps for reuse, which grows with the GPU and which it gives back when an allocation fails: it is at or above what the job needs, and on a 96 GB GPU it may be higher still. Step 25's rule would then do harm: 30,535 MiB plus 10% is 33,588 MiB, more than the RTX 5090 has, and a generator whose peak exceeds the GPU refuses the pod (decision 6, `servicesFit` and `generatorsAlone`). Filling the table would refuse a group with video on the GPU where it just ran, and on the 24 GB ones, where smaller videos run.
+   - **The measure:**
+     - (a) **PyTorch's own peak:** the generator server resets and reads `torch.cuda.max_memory_allocated()` around each job, and the check prints it beside `nvidia-smi`'s. The table takes it, plus what the process holds outside PyTorch, plus step 25's margin. It hardly depends on the GPU's size, so one GPU is enough.
+     - (b) **`nvidia-smi`'s peak,** as now: simple, but too high for the video.
+   - **The refusal:**
+     - (a) **A peak never refuses a pod:** it only decides whether the services coexist or swap. A job too large for the GPU fails with its own message, as today, with the table empty.
+     - (b) **Keep it,** with the better measure: it would still refuse a 24 GB GPU for every video if only the largest did not fit.
+   - **Recommendation:** (a) and (a). Step 24's peaks then come from one dispatch on the RTX PRO 6000, every kind together, since the video took 6.5 minutes and not most of an hour; the RTX 5090 needs no other.
    - **Answer:** open.
 
 ### Changes that need approval
@@ -375,6 +385,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | A Runpod pod replaced when its gateway has not answered past its image's budget, and Ollama's first prompt sent in its start, billed as the start | Pods' behavior; money | 32, 25 | Approved 2026-12-14 |
 | A Runpod pod's system log read once by `open-key`, and a pod whose image never starts downloading replaced after 2 minutes | Pods' behavior; external service already in use, new API | 33 | Open |
 | A failed job blamed on the host when its GPU no longer answers | Pods' behavior | 34 | Open |
+| A generator's peak read from PyTorch, and no pod refused for a peak above its GPU's memory | Pods' behavior | 35, 6 | Open |
 
 ## Steps
 
@@ -845,6 +856,12 @@ The Secure Cloud dispatch, the first video on an Ollama pod and with the host's 
 | `3d` | 5,255 MiB | 4,522 MiB | 29.1 s | 56.1 s |
 
 - **Step 42's rule acted for the first time on Runpod,** three times in one start, and the fourth pod served 1,375 s after the first one's creation. Runpod's proxy answers `404` for a container that does not listen yet.
+
+**The video at the server's defaults on a Runpod RTX 5090 again, 2026-12-16** (step 24), at `c862b83`, Secure Cloud at 1.39 USD an hour, with vLLM: `result=pass`, 2,056 s, 0.793 USD, of which 0.43 for a pod replaced (decision 33).
+
+- **The job:** 1,280 × 704, 121 frames, 50 steps: 10.4 s to load, 381 s to run. The GPU went from 782 to 31,317 MiB, 30,535 MiB more, close to all it has; the failed allocation came 28 s before the job's end, so most likely while the VAE decoded the frames (decision 35).
+- **vLLM** slept through it and woke in 0.1 s; its chat after the job took 0.2 s.
+- **The second pod** pulled its 9.2 GB image in 336.6 s, its gateway answered 356.5 s after its creation, and the generators installed in 2.3 minutes.
 
 ## Out of scope
 
