@@ -9,27 +9,75 @@ export interface PodGenerator {
   model: string;
 }
 
+const MIB = 2 ** 20;
+
 /**
  * Each generator's peak GPU memory, in bytes, by model (decision 6 of the plan for generators):
- * filled by the live checks' measurements (steps 24 and 25): PyTorch's own peak, plus what the
- * process holds outside it and a margin (decision 35). A generator without one makes its pod swap.
+ * PyTorch's own peak, plus what the process holds outside it, plus 10% or 1 GiB, the larger
+ * (decision 35, step 25). Measured at the generator server's defaults by the live check of
+ * 2026-12-17 on an RTX PRO 6000. A generator without one makes its pod swap.
  */
-export const GENERATOR_PEAKS: Readonly<Record<string, number>> = {};
+export const GENERATOR_PEAKS: Readonly<Record<string, number>> = {
+  "black-forest-labs/FLUX.2-klein-4B": 9_735 * MIB,
+  "Wan-AI/Wan2.2-TI2V-5B-Diffusers": 26_716 * MIB,
+  "openbmb/VoxCPM2": 6_943 * MIB,
+  "ACE-Music/acestep-v15-xl-turbo-diffusers": 9_792 * MIB,
+  "stabilityai/TripoSR": 4_750 * MIB,
+};
 
 /**
  * Each generator's idle GPU memory, in bytes, by model (decision 36 of the plan for generators):
  * what its family's process still holds once its job ended and gave PyTorch's cache back, its CUDA
- * context included. Filled by the live checks' measurements (`gpu_idle_mib`), with a margin, as the
- * peaks. A generator without one makes its family count at its largest peak.
+ * context included, with the peaks' margin. Measured by the same check (`gpu_idle_mib`). A
+ * generator without one makes its family count at its largest peak.
  */
-export const GENERATOR_IDLE: Readonly<Record<string, number>> = {};
+export const GENERATOR_IDLE: Readonly<Record<string, number>> = {
+  "black-forest-labs/FLUX.2-klein-4B": 1_757 * MIB,
+  "Wan-AI/Wan2.2-TI2V-5B-Diffusers": 2_129 * MIB,
+  "openbmb/VoxCPM2": 7_057 * MIB,
+  "ACE-Music/acestep-v15-xl-turbo-diffusers": 2_313 * MIB,
+  "stabilityai/TripoSR": 3_957 * MIB,
+};
+
+/**
+ * What a family's process holds on the GPU outside PyTorch, its CUDA context above all, rounded
+ * up: the same check measured 473 to 739 MiB. PyTorch's cap does not count it (`generatorCaps`).
+ */
+export const OUTSIDE_PYTORCH_BYTES = 768 * MIB;
+
+/**
+ * Each family's largest peak and largest idle memory, in bytes, since its process holds one model
+ * at a time. A family with a generator whose idle memory is not known counts at its largest peak
+ * while idle. `familyOf` gives each model's, from the generators manifest.
+ */
+function heldByFamily(
+  models: readonly string[],
+  peaks: Readonly<Record<string, number>>,
+  idle: Readonly<Record<string, number>>,
+  familyOf: (model: string) => string,
+): Map<string, { peak: number; idle: number }> {
+  const families = new Map<string, string[]>();
+  for (const model of models) {
+    const family = familyOf(model);
+    families.set(family, [...(families.get(family) ?? []), model]);
+  }
+  return new Map(
+    [...families].map(([family, own]) => {
+      const peak = Math.max(...own.map((model) => peaks[model] ?? 0));
+      const known = own.every((model) => idle[model] !== undefined);
+      return [
+        family,
+        { peak, idle: known ? Math.max(...own.map((model) => idle[model] ?? 0)) : peak },
+      ];
+    }),
+  );
+}
 
 /**
  * The GPU memory the generators of a pod need when its services coexist, in bytes: one job runs at
- * a time (decision 36), and each family's process holds one model at a time. So for each family,
- * its largest peak plus the largest idle memory of every other one; the largest of these sums. A
- * family with a generator whose idle memory is not known counts at its largest peak while idle.
- * `families` gives each model's, from the generators manifest; one it does not give counts alone.
+ * a time (decision 36). So for each family, its largest peak plus the largest idle memory of every
+ * other one; the largest of these sums (`heldByFamily`). A model `families` does not give counts
+ * alone.
  */
 function generatorsNeed(
   generators: readonly PodGenerator[],
@@ -37,18 +85,37 @@ function generatorsNeed(
   idle: Readonly<Record<string, number>>,
   families: Readonly<Record<string, string>>,
 ): number {
-  const models = new Map<string, string[]>();
-  for (const { model } of generators) {
-    const family = families[model] ?? model;
-    models.set(family, [...(models.get(family) ?? []), model]);
-  }
-  const held = [...models.values()].map((own) => {
-    const peak = Math.max(...own.map((model) => peaks[model] ?? 0));
-    const known = own.every((model) => idle[model] !== undefined);
-    return { peak, idle: known ? Math.max(...own.map((model) => idle[model] ?? 0)) : peak };
-  });
+  const models = generators.map(({ model }) => model);
+  const held = [...heldByFamily(models, peaks, idle, (model) => families[model] ?? model).values()];
   const allIdle = held.reduce((total, family) => total + family.idle, 0);
   return Math.max(0, ...held.map((family) => allIdle - family.idle + family.peak));
+}
+
+/**
+ * The most PyTorch may reserve in each family's process, in bytes, when a pod's services coexist
+ * beside a primary (decision 37 of the plan for generators, step 50): the memory kept free for the
+ * generators (`keptBytes`, `generatorsNeed`'s), less what every other family holds while idle and
+ * what the process holds outside PyTorch. Without it, PyTorch's cache would grow past the kept
+ * memory, into what the engine needs. A family the kept memory leaves nothing for gets no cap.
+ */
+export function generatorCaps(facts: {
+  generators: readonly { model: string; family: string }[];
+  keptBytes: number;
+  peaks?: Readonly<Record<string, number>>;
+  idle?: Readonly<Record<string, number>>;
+}): Map<string, number> {
+  const { generators, keptBytes, peaks = GENERATOR_PEAKS, idle = GENERATOR_IDLE } = facts;
+  const familyOf = new Map(generators.map(({ model, family }) => [model, family]));
+  const held = heldByFamily([...familyOf.keys()], peaks, idle, (one) => familyOf.get(one) ?? one);
+  const allIdle = [...held.values()].reduce((total, family) => total + family.idle, 0);
+  return new Map(
+    [...held]
+      .map(([family, own]): [string, number] => [
+        family,
+        Math.floor(keptBytes - (allIdle - own.idle) - OUTSIDE_PYTORCH_BYTES),
+      ])
+      .filter(([, cap]) => cap > 0),
+  );
 }
 
 /** The primary engine's need, from Codeman's estimate of its fit (`FitEstimate`). */

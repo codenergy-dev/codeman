@@ -8,7 +8,7 @@ import { HOST_MEMORY_MARGIN_BYTES } from "../inference/generator-manifest.ts";
 import { VLLM_MIN_CUDA, vllmArguments } from "../inference/vllm.ts";
 import { CONTEXT_STEP, floorContext } from "./fit.ts";
 import { forward } from "./gateway.ts";
-import { cudaRefusal, driverCudaVersion, type MemoryRoom } from "./host.ts";
+import { cudaRefusal, driverCudaVersion, type MemoryRoom, roomText } from "./host.ts";
 import type { RootsEnvironment } from "./roots.ts";
 import type { GeneratorNeed, Primary, SwapOutcome } from "./supervisor.ts";
 
@@ -625,11 +625,7 @@ export function vllmPrimary(options: VllmPrimaryOptions): Primary {
       `${next ? `${next.model}'s files` : "the generator's files"} (${gib(files)} GiB)`,
       `a margin of ${gib(HOST_MEMORY_MARGIN_BYTES)} GiB`,
     ];
-    const bounds = [
-      ...(room.available === undefined ? [] : [`MemAvailable ${gib(room.available)} GiB`]),
-      ...(room.cgroup === undefined ? [] : [`the cgroup's room ${gib(room.cgroup)} GiB`]),
-    ];
-    const sum = `${parts.join(", ")} take ${gib(need)} GiB, and the pod may use ${gib(room.bytes)} GiB more (${bounds.join(", ")})`;
+    const sum = `${parts.join(", ")} take ${gib(need)} GiB, and ${roomText(room)}`;
     if (need > room.bytes) return sum;
     log(`vLLM may sleep: ${sum}.`);
     return undefined;
@@ -671,6 +667,7 @@ export function vllmPrimary(options: VllmPrimaryOptions): Primary {
       state = "asleep";
       return { way: "sleep" };
     },
+    stop: async (reason) => (state === "asleep" ? stopFor(reason) : undefined),
     load: async () => {
       if (state === "serving") return undefined;
       if (state === "stopped") {

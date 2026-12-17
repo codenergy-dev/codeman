@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { generatorsAlone, type ServicesFit, servicesFit } from "./generators.ts";
+import { parseManifest } from "./generator-manifest.ts";
+import {
+  GENERATOR_IDLE,
+  GENERATOR_PEAKS,
+  generatorCaps,
+  generatorsAlone,
+  OUTSIDE_PYTORCH_BYTES,
+  type ServicesFit,
+  servicesFit,
+} from "./generators.ts";
 
 const swaps = (fit: ServicesFit) => fit.swaps;
 
@@ -129,4 +139,83 @@ test("the need of one job at a time: the largest peak beside what every other ge
       .swaps;
   assert.equal(alone({ [image.model]: GIB, [mesh.model]: 3 * GIB }), false);
   assert.equal(alone({}), true);
+});
+
+const MIB = 2 ** 20;
+const manifest = parseManifest(
+  JSON.parse(readFileSync(new URL("../../generators/manifest.json", import.meta.url), "utf8")),
+);
+/** The manifest's generators, without the e2e suite's tiny ones. */
+const real = Object.entries(manifest.models).flatMap(([model, { kind, family }]) =>
+  kind && !/tiny/.test(model) ? [{ model, kind, family }] : [],
+);
+const realFamilies = Object.fromEntries(real.map(({ model, family }) => [model, family]));
+
+test("every generator Codeman serves is measured, at its peak and idle", () => {
+  const models = real.map(({ model }) => model).sort();
+  assert.equal(models.length, 5);
+  assert.deepEqual(Object.keys(GENERATOR_PEAKS).sort(), models);
+  assert.deepEqual(Object.keys(GENERATOR_IDLE).sort(), models);
+});
+
+test("the measured figures: which groups coexist with a small model, by the GPU", () => {
+  /** A GPU whose engine takes 92%, beside 1,000 MiB of weights and 4 GiB of K/V cache. */
+  const fit = (gpuMib: number, kinds: string) =>
+    servicesFit({
+      generators: real.filter(({ kind }) => kinds.split(" ").includes(kind)),
+      peaks: GENERATOR_PEAKS,
+      idle: GENERATOR_IDLE,
+      families: realFamilies,
+      primary: { needed: 4 * GIB, room: gpuMib * 0.92 * MIB - 1_000 * MIB },
+    });
+  const all = "image video speech music 3d";
+  // The video at its peak beside an idle TripoSR.
+  assert.equal(fit(97_887, all).peakBytes, 30_673 * MIB);
+  assert.equal(fit(49_140, all).swaps, false, "48 GB");
+  assert.equal(fit(32_607, all).swaps, true, "32 GB");
+  assert.equal(fit(32_607, "video").swaps, true, "the video alone, on 32 GB");
+  // Without the video: the music beside an idle TripoSR.
+  assert.equal(fit(24_564, "image speech music 3d").peakBytes, 13_749 * MIB);
+  assert.equal(fit(16_380, "image speech music 3d").swaps, true, "16 GB");
+  assert.equal(fit(16_380, "speech").swaps, false);
+});
+
+test("a cap for each family: what is kept free, less the others' idle memory and what PyTorch does not count", () => {
+  const caps = (kinds: string, keptMib: number) =>
+    Object.fromEntries(
+      [
+        ...generatorCaps({
+          generators: real.filter(({ kind }) => kinds.split(" ").includes(kind)),
+          keptBytes: keptMib * MIB,
+        }),
+      ].map(([family, bytes]) => [family, bytes / MIB]),
+    );
+  assert.equal(OUTSIDE_PYTORCH_BYTES, 768 * MIB);
+  assert.deepEqual(caps("image video speech music 3d", 30_673), {
+    // TripoSR holds 3,957 idle; the diffusers family 7,057, its speech.
+    diffusers: 30_673 - 3_957 - 768,
+    triposr: 30_673 - 7_057 - 768,
+  });
+  // Above what each measured job allocated: 23,548 MiB for the video, 8,020 for the image.
+  assert.deepEqual(caps("video", 26_716), { diffusers: 25_948 });
+  assert.deepEqual(caps("image", 9_735), { diffusers: 8_967 });
+  assert.deepEqual(caps("image", 700), {}, "none rather than one no job fits");
+  // A family whose idle memory is not known counts at its peak.
+  assert.deepEqual(
+    [
+      ...generatorCaps({
+        generators: [
+          { model: "a/image", family: "diffusers" },
+          { model: "a/mesh", family: "triposr" },
+        ],
+        keptBytes: 20 * GIB,
+        peaks: { "a/image": 13 * GIB, "a/mesh": 6 * GIB },
+        idle: { "a/image": GIB },
+      }),
+    ],
+    [
+      ["diffusers", 14 * GIB - 768 * MIB],
+      ["triposr", 19 * GIB - 768 * MIB],
+    ],
+  );
 });

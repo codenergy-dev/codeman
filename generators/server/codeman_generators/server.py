@@ -62,11 +62,12 @@ def log(line):
 class Runtime:
     """Where a family's files are, and how it runs: the device and FFmpeg."""
 
-    def __init__(self, family, models, code=None, device="cpu", ffmpeg=None):
+    def __init__(self, family, models, code=None, device="cpu", ffmpeg=None, gpu_cap=None):
         self.family = family
         self.models = os.path.realpath(models)
         self.code = os.path.realpath(code) if code else None
         self.device = device
+        self.gpu_cap = gpu.Cap(device, gpu_cap)
         self._ffmpeg = ffmpeg
 
     def model_directory(self, model):
@@ -160,6 +161,7 @@ class Models:
         if not adapter.loaded:
             self._state(model, "loading")
             try:
+                self.runtime.gpu_cap.apply()
                 adapter.load()
             except BaseException:
                 self._state(model, "failed")
@@ -406,6 +408,7 @@ def build(server, runtime, models, outputs, **jobs):
         memory=gpu.Memory(runtime.device, log),
         prepare=models.make_room,
         unload=models.discard,
+        explain=runtime.gpu_cap.explain,
         **jobs,
     )
     server.jobs.start()
@@ -422,6 +425,7 @@ def parse(argv):
     parser.add_argument("--manifest", help="Codeman's generators manifest, to check the code it imports")
     parser.add_argument("--outputs", help="where the server makes its own output directory")
     parser.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda"))
+    parser.add_argument("--gpu-cap-bytes", type=int, help="the most PyTorch may reserve on the GPU, beside the pod's language model")
     parser.add_argument("--threads", type=int, help="torch's CPU threads")
     parser.add_argument("--fake", action="append", default=[], choices=("music",), help="a kind served by a fake model, for the e2e suite")
     parser.add_argument("--preload", action="store_true", help="load the first model served before its first job")
@@ -432,6 +436,8 @@ def parse(argv):
         if kind not in tasks.KINDS or not MODEL_ID.match(model):
             parser.error(f"--serve {one!r} is not KIND:MODEL.")
         served.append((kind, model))
+    if arguments.gpu_cap_bytes is not None and arguments.gpu_cap_bytes <= 0:
+        parser.error("--gpu-cap-bytes is not above 0.")
     arguments.served = served
     return arguments
 
@@ -452,7 +458,7 @@ def main(argv):
         import torch
 
         torch.set_num_threads(arguments.threads)
-    runtime = Runtime(arguments.family, arguments.models, arguments.code, device)
+    runtime = Runtime(arguments.family, arguments.models, arguments.code, device, gpu_cap=arguments.gpu_cap_bytes)
     for kind, model in arguments.served:
         if kind not in arguments.fake and not os.path.isdir(runtime.model_directory(model)):
             raise SystemExit(f"{model} is not in {arguments.models}.")

@@ -15,6 +15,7 @@ import {
   type Beside,
   checkGeneratorsGpu,
   familyCommand,
+  familyGpuCap,
   type GeneratorsVariable,
   generatorsCudaRefusal,
   generatorsPeakBytes,
@@ -302,6 +303,8 @@ function startGenerators(
     hostMemory: {
       kills: () => oomKills(),
       limit: () => memoryLimit(),
+      // Whether a job's generator fits what is left, before it loads (decision 39).
+      room: () => memoryRoom(),
       askedGb: hostMemoryAskGb(process.env),
     },
     outputs: join(base, "outputs"),
@@ -375,9 +378,23 @@ function startGenerators(
         async (family) => {
           await mkdir(places.sockets, { recursive: true, mode: 0o700 });
           await mkdir(places.outputs, { recursive: true, mode: 0o700 });
-          return startFamily(family, familyCommand(prepared, family, places, E2E?.fakeGenerators), {
-            log,
+          // Beside the primary, PyTorch's cache must not grow into what the engine needs (step 50).
+          // Read now: the gateway swaps instead when the primary could not start beside them, and
+          // no job comes before the primary serves.
+          const cap = familyGpuCap(prepared.served, family, {
+            swaps: supervisor.swaps,
+            keptBytes: generatorsPeakBytes(process.env),
           });
+          if (cap !== undefined) {
+            log(
+              `The ${family} generators may reserve ${(cap / 2 ** 30).toFixed(2)} GiB of the GPU, beside the model.`,
+            );
+          }
+          return startFamily(
+            family,
+            familyCommand(prepared, family, places, E2E?.fakeGenerators, cap),
+            { log },
+          );
         },
         prepared.variant === "cu130"
           ? (family) => recheckGeneratorsGpu(prepared, family, { home, log })

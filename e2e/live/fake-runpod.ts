@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ACTION_ROOT } from "../../src/action.ts";
+import { hostMemoryRefusal } from "../../src/gateway/host.ts";
 import { NODE_RELEASE } from "../../src/inference/images.ts";
 import {
   ggufHeader,
@@ -213,6 +214,11 @@ export interface FakeOptions {
     failJobs?: boolean;
     /** Jobs fail for the host's memory, with `error_code: host-memory`. */
     hostMemoryJobs?: boolean;
+    /**
+     * What the supervisor did for each job's room in the host's memory. `refused` fails the jobs,
+     * for Codeman's estimate with `memoryEstimateJobs`, and for the host otherwise.
+     */
+    hostMemoryAction?: "servers-stopped" | "engine-out" | "refused";
     /** Jobs fail for the host's GPU, with `error_code: host-gpu`. */
     hostGpuJobs?: boolean;
     /** Jobs fail for Codeman's estimate of the host memory, with `error_code: memory-estimate`. */
@@ -906,6 +912,13 @@ export class FakeRunpod {
           gpu_idle_mib: 620,
           host_memory_before_mib: 3_072,
           host_memory_peak_mib: 19_456,
+          ...(this.options.generators?.hostMemoryAction
+            ? {
+                host_memory_need_mib: 34_665,
+                host_memory_room_mib: 33_000,
+                host_memory_action: this.options.generators.hostMemoryAction,
+              }
+            : {}),
         })),
         ...(gpuTotalMib === undefined ? {} : { gpu_total_mib: gpuTotalMib }),
         swap:
@@ -952,6 +965,15 @@ export class FakeRunpod {
     if (!match || !job || job.pod !== pod) return json(404, {});
     if (method === "DELETE") return json(200, {});
     if (match[2]) return new Response(job.bytes, { status: 200 });
+    if (this.options.generators?.hostMemoryAction === "refused") {
+      const { text, code } = hostMemoryRefusal(
+        job.model,
+        "its files (31.9 GiB) and a margin of 2.0 GiB take 33.9 GiB, and the pod may use 32.2 GiB more (MemAvailable 32.2 GiB)",
+        (this.options.generators.memoryEstimateJobs ? 46.6 : 31.5) * 2 ** 30,
+        37,
+      );
+      return json(200, { id: match[1], state: "failed", error: text, error_code: code });
+    }
     if (this.options.generators?.hostMemoryJobs) {
       return json(200, {
         id: match[1],

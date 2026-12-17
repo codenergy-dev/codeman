@@ -18,6 +18,7 @@ import {
   parseManifest,
   VLLM_SWAP_VARIABLE,
 } from "../inference/generator-manifest.ts";
+import { generatorCaps } from "../inference/generators.ts";
 import type { GeneratorKind } from "../kinds.ts";
 import { type FamilyCommand, keptLines, outputExcerpt } from "./family.ts";
 import {
@@ -885,6 +886,8 @@ export function familyCommand(
   places: { home: string; sockets: string; outputs: string },
   /** Kinds the server serves with its fake model: the e2e build's music only (src/e2e.ts). */
   fakes: readonly string[] = [],
+  /** The most PyTorch may reserve on the GPU, in bytes: side by side only (`generatorCaps`). */
+  gpuCapBytes?: number | undefined,
 ): FamilyCommand {
   const python = prepared.python[family];
   if (!python) throw new Error(`The pod has no ${family} generators.`);
@@ -912,12 +915,30 @@ export function familyCommand(
       prepared.manifest,
       "--device",
       prepared.variant === "cu130" ? "cuda" : "cpu",
+      ...(prepared.variant === "cu130" && gpuCapBytes !== undefined
+        ? ["--gpu-cap-bytes", String(gpuCapBytes)]
+        : []),
       "--outputs",
       places.outputs,
     ],
     env: bareEnvironment(places.home),
     socket,
   };
+}
+
+/**
+ * The most PyTorch may reserve in a family's process, in bytes (`generatorCaps`): only beside a
+ * primary, whose engine keeps `keptBytes` free for the generators (`generatorsPeakBytes`). None
+ * when the services swap, nor on a pod of generators only, where nothing else asks the GPU for
+ * memory while a job runs (step 50 of the plan for generators).
+ */
+export function familyGpuCap(
+  served: readonly ServedGenerator[],
+  family: string,
+  pod: { swaps: boolean; keptBytes: number | undefined },
+): number | undefined {
+  if (pod.swaps || !pod.keptBytes) return undefined;
+  return generatorCaps({ generators: served, keptBytes: pod.keptBytes }).get(family);
 }
 
 /** How long a family's GPU check may take: torch's import and CUDA's start. */

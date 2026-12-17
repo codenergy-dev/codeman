@@ -24,13 +24,10 @@ import {
   GENERATORS_PEAK_VARIABLE,
   GENERATORS_SWAP_VARIABLE,
   GENERATORS_VARIABLE,
-  HOST_MEMORY_MARGIN_BYTES,
   HOST_MEMORY_VARIABLE,
-  hostMemoryGb,
   VLLM_SWAP_VARIABLE,
   VLLM_WEIGHTS_VARIABLE,
 } from "./generator-manifest.ts";
-import type { GeneratorsResolution } from "./generator-releases.ts";
 import {
   GENERATOR_IDLE,
   GENERATOR_PEAKS,
@@ -57,6 +54,7 @@ import {
   type ServerlessHost,
   waitUntilReady,
 } from "./gpu.ts";
+import { type HostEngine, podHostMemory } from "./host-memory.ts";
 import { HuggingFace, type ModelHub } from "./huggingface.ts";
 import { imageBytes } from "./images.ts";
 import { IMAGES_WITHOUT_OLLAMA_SETTINGS, OLLAMA_VERSION, SINGLE_RUN_IMAGES } from "./ollama.ts";
@@ -469,34 +467,6 @@ export function podSettingsKey(
     ...(coexistPeakBytes !== undefined ? [`generators-peak ${coexistPeakBytes}`] : []),
   ];
   return sha256(parts.join("\n")).slice(0, 16);
-}
-
-/**
- * The host memory a group's pod asks for, in GB (`hostMemoryGb`), and what it holds, for the log:
- * - when its services swap, its largest generator's files, plus vLLM's weights when vLLM sleeps
- *   beside its generators, which keeps them in the host's memory: vLLM is its engine
- *   (`vllmWeightsBytes` is given), and `vllmSwap` is not `restart`;
- * - when they coexist, the largest generator's files of each family: the families' servers stay up
- *   together, each with one model at a time. vLLM never sleeps.
- */
-export function podHostMemory(
-  generators: Pick<GeneratorsResolution, "largestGeneratorBytes" | "familiesGeneratorBytes">,
-  vllmWeightsBytes: number | undefined,
-  pod: { swaps: boolean; vllmSwap?: string | undefined },
-): { gb: number; why: string } {
-  const sleeps = vllmWeightsBytes !== undefined && pod.swaps && pod.vllmSwap !== "restart";
-  const gb = (bytes: number) => (bytes / 1e9).toFixed(1);
-  const held = pod.swaps ? generators.largestGeneratorBytes : generators.familiesGeneratorBytes;
-  return {
-    gb: hostMemoryGb(held, sleeps ? vllmWeightsBytes : 0),
-    why: [
-      pod.swaps
-        ? `its largest generator's files (${gb(held)} GB)`
-        : `the largest generator's files of each family (${gb(held)} GB)`,
-      ...(sleeps ? [`vLLM's weights while it sleeps (${gb(vllmWeightsBytes)} GB)`] : []),
-      `a margin of ${HOST_MEMORY_MARGIN_BYTES / 2 ** 30} GiB`,
-    ].join(", "),
-  };
 }
 
 /**
@@ -1621,7 +1591,7 @@ export class PodInference implements InferenceProvider {
     const vllm =
       onVllm(this.#settings) && !generatorsOnly ? await this.#prepareVllm(log) : undefined;
     const hostMemory = resolution.generators
-      ? podHostMemory(resolution.generators, vllm?.weightsBytes, {
+      ? podHostMemory(resolution.generators, await this.#hostEngine(vllm?.weightsBytes), {
           swaps,
           vllmSwap: this.#settings.vllmSwap,
         })
@@ -1766,6 +1736,20 @@ export class PodInference implements InferenceProvider {
     throw new PodUnavailable(
       `No host${on} with ${gpuType} and CUDA ${version} or newer has room now (${provider} offers ${versions.join(", ")}), ${needs}, so no pod was created: try again later, or use another GPU type.`,
     );
+  }
+
+  /**
+   * The pod's engine, for its host memory: whether vLLM serves a vision tower, from the model's
+   * configuration, which counts when it cannot be read. Undefined on a pod of generators only.
+   */
+  async #hostEngine(weightsBytes: number | undefined): Promise<HostEngine | undefined> {
+    if (this.#settings.generatorsOnly) return undefined;
+    if (!onVllm(this.#settings)) return { name: "ollama" };
+    const hub = this.#options.hub ?? new HuggingFace(this.#options.fetch);
+    const images =
+      this.#settings.vllm?.["language-model-only"] !== "true" &&
+      (await hub.vision(this.#settings.model).catch(() => true));
+    return { name: "vllm", weightsBytes, images };
   }
 
   /**

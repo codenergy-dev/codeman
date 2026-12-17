@@ -130,10 +130,11 @@ class Jobs:
     `job.output_base` and returns an `Output`. `outputs` is a directory the server owns.
     `memory` measures each job's GPU memory (`gpu.Memory`). `prepare(model)` runs before a job's
     model loads, to unload the others; `unload(model)` after a job that failed or was cancelled
-    once its model was at work, which may have left a part of it on the GPU.
+    once its model was at work, which may have left a part of it on the GPU. `explain(failure)`
+    words a job's failure, or gives None.
     """
 
-    def __init__(self, run, outputs, max_queued=MAX_QUEUED, keep_seconds=KEEP_SECONDS, clock=time.time, log=None, memory=None, prepare=None, unload=None):
+    def __init__(self, run, outputs, max_queued=MAX_QUEUED, keep_seconds=KEEP_SECONDS, clock=time.time, log=None, memory=None, prepare=None, unload=None, explain=None):
         self._run = run
         self._outputs = os.path.realpath(outputs)
         self._max_queued = max_queued
@@ -143,6 +144,7 @@ class Jobs:
         self._memory = memory
         self._prepare = prepare
         self._unload = unload
+        self._explain = explain or (lambda failure: None)
         self._jobs = {}
         self._queue = collections.deque()
         self._changed = threading.Condition()
@@ -254,7 +256,7 @@ class Jobs:
                     error = f"ValueError: {refusal}"[:MAX_ERROR]
                 except Exception as failure:  # noqa: BLE001 - any failure ends the job, not the server
                     state = FAILED
-                    error = f"{type(failure).__name__}: {failure}"[:MAX_ERROR]
+                    error = (self._explain(failure) or f"{type(failure).__name__}: {failure}")[:MAX_ERROR]
                     self._log(f"job {job.id} failed:\n{traceback.format_exc()}")
                 size = sha256 = None
                 if state == SUCCEEDED:

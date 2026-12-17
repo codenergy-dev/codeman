@@ -1169,8 +1169,9 @@ describe("the generate check", () => {
   });
 
   test("asks hosts with the memory the generators need, and reads only GPU types that have them", async () => {
-    // Wan2.2's 34.2 GB of files, the fake Hugging Face's 0.99 GB of vLLM's weights while it
-    // sleeps, and 2 GiB: 37.34 GB, rounded up.
+    // Wan2.2's 34.2 GB of files, vLLM's 4.5 GiB of processes and 2 GiB: 41.18 GB, rounded up, the
+    // least the pod may ask, side by side. On a 24 GB GPU, its services swap: the fake Hugging
+    // Face's 0.99 GB of vLLM's weights more, while it sleeps.
     const sized = () =>
       fakeGeneratorFiles({
         models: { "Wan-AI/Wan2.2-TI2V-5B-Diffusers": { kind: "video", family: "diffusers" } },
@@ -1182,13 +1183,13 @@ describe("the generate check", () => {
       { generatorFiles: sized },
     );
     assert.equal(code, 0, lines.join("\n"));
-    assert.match(line(lines, "generate.gpu"), / host_memory_gb=38$/);
-    assert.match(line(lines, "generate.start"), / disk_gb=\d+ host_memory_gb=38 /);
+    assert.match(line(lines, "generate.gpu"), / host_memory_gb=42$/);
+    assert.match(line(lines, "generate.start"), / disk_gb=\d+ host_memory_gb=43 /);
     assert.ok(
-      runpod.catalogRams.slice(0, CANDIDATES.generate.length * 2).every((ram) => ram === "38"),
+      runpod.catalogRams.slice(0, CANDIDATES.generate.length * 2).every((ram) => ram === "42"),
     );
-    assert.equal([...runpod.pods.values()][0]?.minRamPerGpu, 38);
-    // On Ollama, no vLLM sleeps: 36.35 GB.
+    assert.equal([...runpod.pods.values()][0]?.minRamPerGpu, 43);
+    // On Ollama, its model is out while a generator runs: 36.35 GB.
     const ollama = await run(
       ["--checks=generate", "--generate-kinds=video", "--generate-engine=ollama"],
       {},
@@ -1206,7 +1207,7 @@ describe("the generate check", () => {
     assert.equal(short.runpod.pods.size, 0);
     assert.match(
       line(short.lines, "generate.gpu"),
-      /result=unavailable candidates=\d+ eligible=0 no_room=(\d+) .*host_memory_gb=38 reason="No GPU type of the list has room now on hosts with 38 GB of memory."/,
+      /result=unavailable candidates=\d+ eligible=0 no_room=(\d+) .*host_memory_gb=42 reason="No GPU type of the list has room now on hosts with 42 GB of memory."/,
     );
   });
 
@@ -1260,6 +1261,39 @@ describe("the generate check", () => {
       /^\[pod-check\] generate.video result=fail kind=video model=Wan-AI\/Wan2.2-TI2V-5B-Diffusers error=MemoryEstimate host_memory_limit_gib=46.6 host_memory_asked_gb=37 message="The job failed on the pod: its host ran out of the memory Codeman asked for it\. The host ran out of memory at its limit of 46\.6 GiB, above the 37 GB .*" generate_s=[\d.]+ swaps=true unload_s=4.2 .* gpu_peak_mib=14336 gpu_allocated_peak_mib=11264 gpu_reserved_peak_mib=12800 gpu_idle_mib=620 gpu_memory_mib=24576 host_memory_before_mib=3072 host_memory_peak_mib=19456 .* reason="The host ran out of the memory Codeman asked for while the generator loaded or ran: Codeman's estimate falls short, not the host's fault."$/,
     );
     assert.match(line(lines, "done"), /result=fail/);
+  });
+
+  test("a job refused before its model loaded, or that took more to make room, says so", async () => {
+    for (const [memoryEstimateJobs, found] of [
+      [
+        false,
+        /result=infrastructure kind=video .*error=HostMemory host_memory_limit_gib=31.5 message=".* before Wan-AI\/\S+ loaded: .*" .* reason="The host ran out of memory before the generator loaded: the host's fault, not Codeman's."$/,
+      ],
+      [
+        true,
+        /result=fail kind=video .*error=MemoryEstimate host_memory_limit_gib=46.6 host_memory_asked_gb=37 .* reason="The host ran out of the memory Codeman asked for before the generator loaded: Codeman's estimate falls short, not the host's fault."$/,
+      ],
+    ] as const) {
+      const { code, lines } = await run(
+        ["--checks=generate", "--generate-kinds=video"],
+        { generators: { hostMemoryAction: "refused", memoryEstimateJobs } },
+        { generatorFiles: files },
+      );
+      assert.equal(code, 1);
+      const refused = line(lines, "generate.video");
+      assert.match(refused, found);
+      assert.match(
+        refused,
+        / host_memory_need_mib=34665 host_memory_room_mib=33000 host_memory_action=refused /,
+      );
+    }
+    const { code, lines } = await run(
+      ["--checks=generate", "--generate-kinds=video"],
+      { generators: { hostMemoryAction: "engine-out" } },
+      { generatorFiles: files },
+    );
+    assert.equal(code, 0, lines.join("\n"));
+    assert.match(line(lines, "generate.video"), /result=pass .* host_memory_action=engine-out /);
   });
 
   test("restarts vLLM when asked, and fails when a job fails, terminating the pod", async () => {
@@ -1345,7 +1379,8 @@ describe("the generate check", () => {
         "--vllm-swap=restart",
       ],
       {},
-      { generatorFiles: files },
+      // Without peaks, the services swap whatever the GPU.
+      { generatorFiles: files, generatorPeaks: {} },
     );
     assert.equal(code, 0, lines.join("\n"));
     assertAllTerminated(runpod);
@@ -1381,7 +1416,7 @@ describe("the generate check", () => {
     assert.equal(pod?.gpu, "NVIDIA GeForce RTX 5090");
     assert.match(
       line(lines, "generate.gpu"),
-      / memory_gb=32 .* preferred_memory_gb=32 host_memory_gb=4$/,
+      / memory_gb=32 .* preferred_memory_gb=32 host_memory_gb=7$/,
     );
     assert.match(line(lines, "inputs"), / settings=default /);
     assert.deepEqual(
@@ -1444,7 +1479,7 @@ describe("the generate check", () => {
 
   test("side by side: on a pod whose services coexist, a chat runs during each job", async () => {
     const GIB = 2 ** 30;
-    // Test-only peaks: the table stays empty until the maintainer's measures (step 25).
+    // Peaks of the test's own, so that the table's next measures change nothing here.
     const generatorPeaks = {
       "black-forest-labs/FLUX.2-klein-4B": 8 * GIB,
       "stabilityai/TripoSR": 6 * GIB,
@@ -1471,10 +1506,10 @@ describe("the generate check", () => {
     assertAllTerminated(runpod);
     assertNothingLeaks(lines, runpod);
     const [pod] = runpod.pods.values();
-    // `open-key` found that they coexist, and gives the gateway what they need: their
-    // peaks' sum, since none's idle memory is known.
+    // `open-key` found that they coexist, and gives the gateway what they need: the image's
+    // peak beside what TripoSR holds while idle.
     assert.equal(pod?.env.CODEMAN_GENERATORS_SWAP, "0");
-    assert.equal(pod?.env.CODEMAN_GENERATORS_PEAK_BYTES, String(14 * GIB));
+    assert.equal(pod?.env.CODEMAN_GENERATORS_PEAK_BYTES, String(8 * GIB + 3_957 * 2 ** 20));
     for (const kind of ["image", "3d"]) {
       const made = line(lines, `generate.${kind}`);
       assert.match(
@@ -1550,7 +1585,7 @@ describe("the generate check", () => {
     assert.equal(refused.code, 1);
     assert.match(
       line(refused.lines, "generate.gpu"),
-      /result=fail .*over_cap=1 host_memory_gb=4 reason="No GPU type with room fits the run's cost cap of 2 USD: lower the max minutes, or raise the max USD."/,
+      /result=fail .*over_cap=1 host_memory_gb=7 reason="No GPU type with room fits the run's cost cap of 2 USD: lower the max minutes, or raise the max USD."/,
     );
     assert.equal(refused.runpod.pods.size, 0, "no pod is created over the cap");
     const raised = await run([...argv, "--max-usd=3"], { hourly: 2.69 }, { generatorFiles: files });
@@ -2193,10 +2228,11 @@ describe("the pod check on Salad", () => {
     );
     assert.equal(code, 0, lines.join("\n"));
     assert.equal([...salad.pods.values()][0]?.gpu, "RTX 5090 (32 GB)");
-    assert.match(line(lines, "generate.gpu"), /eligible=1 no_room=2 .*host_memory_gb=38$/);
+    assert.match(line(lines, "generate.gpu"), /eligible=1 no_room=2 .*host_memory_gb=42$/);
     const body = salad.saladBodies[0] as { container: { resources: { memory: number } } };
-    // 38 GB, in Salad's MB rounded up to whole GB.
-    assert.equal(body.container.resources.memory, 36_864);
+    // 42 GB, since the video fits beside the 0.5B model on 32 GB, in Salad's MB rounded up to
+    // whole GB.
+    assert.equal(body.container.resources.memory, 40_960);
     assertNothingLeaksOnSalad(lines, salad);
   });
 

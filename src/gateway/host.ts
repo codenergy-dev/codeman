@@ -427,9 +427,10 @@ export function hostGpuText(model: string, error: string, failure: string): stri
 
 /**
  * What the pod's processes may still take of the host's memory, in bytes: the lesser of
- * `MemAvailable` and, when the pod's cgroup has a limit, the limit less its use without its
- * inactive file cache, which the kernel reclaims first, as `docker stats` counts it. Each is given
- * too, for the log. Undefined when neither can be read.
+ * `MemAvailable` and, when the pod's cgroup has a limit, the limit less its use without its files'
+ * cache, active or not, which the kernel reclaims before it kills a process: a pod that just
+ * downloaded or loaded its generators has its limit full of it. Each is given too, for the log.
+ * Undefined when neither can be read.
  */
 export interface MemoryRoom {
   bytes: number;
@@ -454,14 +455,18 @@ export async function memoryRoom(
   const meminfo = await text("/proc/meminfo");
   const kib = meminfo && /^MemAvailable:\s+(\d+)\s*kB/m.exec(meminfo)?.[1];
   const available = kib ? Number(kib) * 1024 : undefined;
-  const inactive = (stat: string | undefined, key: string) =>
-    Number(new RegExp(`^${key} (\\d+)$`, "m").exec(stat ?? "")?.[1] ?? 0);
+  const cached = (stat: string | undefined, prefix = "") =>
+    ["inactive_file", "active_file"].reduce(
+      (total, key) =>
+        total + Number(new RegExp(`^${prefix}${key} (\\d+)$`, "m").exec(stat ?? "")?.[1] ?? 0),
+      0,
+    );
   let cgroup: number | undefined;
   const max = (await text("/sys/fs/cgroup/memory.max"))?.trim();
   if (max !== undefined) {
     const current = Number((await text("/sys/fs/cgroup/memory.current"))?.trim());
     if (max !== "max" && Number.isFinite(Number(max)) && Number.isFinite(current)) {
-      const used = current - inactive(await text("/sys/fs/cgroup/memory.stat"), "inactive_file");
+      const used = current - cached(await text("/sys/fs/cgroup/memory.stat"));
       cgroup = Math.max(0, Number(max) - used);
     }
   } else {
@@ -469,12 +474,21 @@ export async function memoryRoom(
     const usage = Number((await text("/sys/fs/cgroup/memory/memory.usage_in_bytes"))?.trim());
     if (Number.isFinite(limit) && limit < CGROUP_V1_UNLIMITED && Number.isFinite(usage)) {
       const stat = await text("/sys/fs/cgroup/memory/memory.stat");
-      cgroup = Math.max(0, limit - (usage - inactive(stat, "total_inactive_file")));
+      cgroup = Math.max(0, limit - (usage - cached(stat, "total_")));
     }
   }
   const bounds = [available, cgroup].filter((one): one is number => one !== undefined);
   if (bounds.length === 0) return undefined;
   return { bytes: Math.min(...bounds), available, cgroup };
+}
+
+/** A room, as the pod's log gives it. */
+export function roomText(room: MemoryRoom): string {
+  const bounds = [
+    ...(room.available === undefined ? [] : [`MemAvailable ${gibText(room.available)} GiB`]),
+    ...(room.cgroup === undefined ? [] : [`the cgroup's room ${gibText(room.cgroup)} GiB`]),
+  ];
+  return `the pod may use ${gibText(room.bytes)} GiB more (${bounds.join(", ")})`;
 }
 
 /**
@@ -576,6 +590,32 @@ export function hostMemoryBlame(
   };
 }
 
-function gibText(bytes: number): string {
+/**
+ * Why a job whose generator the host's memory has no room for fails before it loads (decision 39
+ * of the plan for generators): `sum` gives what it needs and what is left. It blames whom
+ * `hostMemoryBlame` would after the OOM killer, with its words, which the live check reads.
+ */
+export function hostMemoryRefusal(
+  model: string,
+  sum: string,
+  limitBytes: number | undefined,
+  askedGb: number | undefined,
+): { text: string; code: string } {
+  if (limitBytes === undefined || askedGb === undefined || limitBytes < askedGb * 1e9) {
+    const limit =
+      limitBytes === undefined ? "its limit unknown" : `its limit: ${gibText(limitBytes)} GiB`;
+    return {
+      text: `The host ran out of memory (${limit}) before ${model} loaded: ${sum}. A fault of this host, so another attempt may land on a host with more memory.`,
+      code: HOST_MEMORY,
+    };
+  }
+  const where = limitBytes > askedGb * 1e9 ? "above" : "at";
+  return {
+    text: `The host ran out of memory at its limit of ${gibText(limitBytes)} GiB, ${where} the ${askedGb} GB Codeman asked for, before ${model} loaded: ${sum}. Codeman's estimate of the host memory falls short, not a fault of this host, so another attempt would likely fail again.`,
+    code: MEMORY_ESTIMATE,
+  };
+}
+
+export function gibText(bytes: number): string {
   return (bytes / 2 ** 30).toFixed(1);
 }

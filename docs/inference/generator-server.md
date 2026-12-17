@@ -33,6 +33,7 @@ The gateway installs each family's environment in the pod's [third stage](pods.m
 | `--manifest` | Codeman's `generators/manifest.json`: the server checks the SHA-256 of every source file it imports from the downloads (TripoSR's package, BiRefNet's `birefnet.py`) before it starts |
 | `--outputs` | Where the server creates its own output directory; the system's temporary directory by default |
 | `--device` | `auto` (the default: CUDA when torch sees a GPU), `cpu` or `cuda` |
+| `--gpu-cap-bytes` | The most PyTorch may reserve on the GPU ([the GPU's memory](#the-gpus-memory)); no cap by default |
 | `--threads` | torch's CPU threads |
 | `--preload` | Load the first model served at start, in the background, instead of at its first job |
 | `--fake music` | The e2e suite's fake music generator, a chord through the real encoder ([decision 11](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)) |
@@ -118,6 +119,7 @@ PyTorch keeps the memory it frees, to use it again. So `nvidia-smi`'s figure gro
 - **Per job:** the peaks restart before each job, so they include its model's load, but not the model unloaded for it.
 - **`null`** before the job ends, on a CPU, and when they cannot be read: a failed read is logged, and never fails the job.
 - **After each job,** the server gives the memory kept for reuse back to the GPU (`torch.cuda.empty_cache()`), since its process stays up beside the [other services](pods.md#side-by-side). After a job that succeeds, VoxCPM2, TripoSR and BiRefNet stay loaded on the GPU, and diffusers' pipelines move back to the host's memory.
+- **A cap,** with `--gpu-cap-bytes`, which the gateway gives on a pod whose services run [side by side](pods.md#side-by-side): the server sets it once, before its first model loads ([`torch.cuda.set_per_process_memory_fraction`](../web/pytorch/torch-cuda-memory-py-at-v2-14-1.md)). At the cap, PyTorch first gives back what it keeps for reuse ([its allocator](../web/pytorch/c10-cuda-cudacachingallocator-cpp-at-v2-14-1.md)), so a job that needs less runs as without one. A job that needs more fails with "OutOfMemoryError: the job needs more GPU memory than the N GiB its pod keeps for it beside the language model: ask for a smaller one, such as fewer pixels or frames."
 
 ## Encoding
 

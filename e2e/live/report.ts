@@ -31,6 +31,8 @@ const TEXT_FIELDS: Readonly<Record<string, RegExp>> = {
   needed_cuda: /^\d{1,3}\.\d{1,3}$/,
   /** The way vLLM's last swap took: a sleep turns into a restart by the memory rule or a failure. */
   vllm_swap_way: /^(restart|sleep)$/,
+  /** How a job got room in the host's memory, when there was none at first (`JobMeasures`). */
+  host_memory_action: /^(servers-stopped|engine-out|refused)$/,
   /** A generated file's format, read from its bytes (`sniff` in src/tools/media.ts). */
   format: /^(webp|png|jpeg|mp4|opus|mp3|wav|glb|unknown)$/,
   /** The OpenRouter check's kinds, and an MP4's tracks' codecs, as their sample entries name them. */

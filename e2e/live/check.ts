@@ -40,6 +40,7 @@ import {
   PodUnavailable,
   wholePercent,
 } from "../../src/inference/gpu.ts";
+import { type HostEngine, podHostMemory } from "../../src/inference/host-memory.ts";
 import { HuggingFace } from "../../src/inference/huggingface.ts";
 import { ENGINE_RELEASES, NODE_RELEASE, podImage } from "../../src/inference/images.ts";
 import { Osv } from "../../src/inference/osv.ts";
@@ -52,7 +53,6 @@ import {
   type PodHandle,
   PodInference,
   type PodSettings,
-  podHostMemory,
 } from "../../src/inference/selfhosted.ts";
 import { checkedVllm, isHuggingFaceId, VLLM_MIN_CUDA } from "../../src/inference/vllm.ts";
 import type { GeneratorKind } from "../../src/kinds.ts";
@@ -1313,12 +1313,12 @@ async function generateCheck(context: Context): Promise<Outcome> {
 }
 
 /**
- * The host memory the `generate` check's pod asks for, in GB, as `open-key` sizes it when its
- * services swap
- * (`podHostMemory` in src/inference/selfhosted.ts): the largest of the generators asked, with
- * its family's helpers, plus vLLM's weights on Hugging Face when it sleeps beside them, plus the
- * margin. The check reads the GPU types whose hosts give it. Undefined when the manifest cannot be
- * read; without vLLM's weights when Hugging Face cannot be.
+ * The host memory the `generate` check's pod asks for at least, in GB, as `open-key` sizes it
+ * (`podHostMemory` in src/inference/host-memory.ts): the check reads the GPU types whose hosts give
+ * it. Whether the services swap or run side by side depends on each GPU type's memory, so this is
+ * the smaller of the two asks, which leaves out no GPU type that could serve; `open-key` reads the
+ * room again for the exact one, before any pod. Undefined when the manifest cannot be read; without
+ * vLLM's weights when Hugging Face cannot be.
  */
 async function generateHostMemory(
   context: Context,
@@ -1334,25 +1334,30 @@ async function generateHostMemory(
   }
   const models = withHelpers(manifest, served);
   const { inputs } = context;
-  const vllm = inputs.generateEngine === "vllm";
-  const weights = vllm
-    ? await new HuggingFace(context.fetch)
-        .model(inputs.vllmModel)
-        .then(({ weightsBytes }) => weightsBytes)
-        .catch(() => undefined)
-    : undefined;
-  // A group's pod swaps until the generators' peaks are measured. One that coexists may ask more,
-  // for which `open-key` then reads the GPU type's room again, before any pod.
-  return podHostMemory(heldGeneratorBytes(manifest, models), weights, {
-    swaps: true,
-    vllmSwap: inputs.vllmSwap,
-  }).gb;
+  const hub = new HuggingFace(context.fetch);
+  const engine: HostEngine =
+    inputs.generateEngine === "vllm"
+      ? {
+          name: "vllm",
+          weightsBytes: await hub
+            .model(inputs.vllmModel)
+            .then(({ weightsBytes }) => weightsBytes)
+            .catch(() => undefined),
+          images: await hub.vision(inputs.vllmModel).catch(() => true),
+        }
+      : { name: "ollama" };
+  const held = heldGeneratorBytes(manifest, models);
+  return Math.min(
+    ...[true, false].map(
+      (swaps) => podHostMemory(held, engine, { swaps, vllmSwap: inputs.vllmSwap }).gb,
+    ),
+  );
 }
 
-/** The words of `hostMemoryText` (src/gateway/host.ts) that name the pod's memory limit. */
+/** The words of `hostMemoryBlame` and `hostMemoryRefusal` (src/gateway/host.ts) that name the pod's limit. */
 const HOST_MEMORY_TEXT = /ran out of memory \(its limit: (\d{1,6}(?:\.\d)?) GiB\)/;
 
-/** The words of `hostMemoryBlame`'s (src/gateway/host.ts) that name the limit and the ask. */
+/** Their words that name the limit and the ask. */
 const MEMORY_ESTIMATE_TEXT =
   /ran out of memory at its limit of (\d{1,6}(?:\.\d)?) GiB, (?:above|at) the (\d{1,6}) GB Codeman asked for/;
 
@@ -1562,6 +1567,11 @@ async function generateOne(
   } catch (error) {
     const { chatPassed: _, ...chat } = await duringFields();
     const beside = { ...chat, ...(await measuredFields(context, handle, model, pod.memoryGb)) };
+    // Refused by the check before each job, or killed as it went.
+    const when =
+      beside.host_memory_action === "refused"
+        ? "before the generator loaded"
+        : "while the generator loaded or ran";
     // The host's memory killed the generator: the host's fault (decision 23 of the plan for
     // generators), as a host's CUDA.
     if (error instanceof GenerationError && error.code === HOST_MEMORY) {
@@ -1576,8 +1586,7 @@ async function generateOne(
           message: context.report.cleanMessage(error.message),
           generate_s: seconds(start, context.now().getTime()),
           ...beside,
-          reason:
-            "The host ran out of memory while the generator loaded or ran: the host's fault, not Codeman's.",
+          reason: `The host ran out of memory ${when}: the host's fault, not Codeman's.`,
         },
       };
     }
@@ -1611,8 +1620,7 @@ async function generateOne(
           message: context.report.cleanMessage(error.message),
           generate_s: seconds(start, context.now().getTime()),
           ...beside,
-          reason:
-            "The host ran out of the memory Codeman asked for while the generator loaded or ran: Codeman's estimate falls short, not the host's fault.",
+          reason: `The host ran out of the memory Codeman asked for ${when}: Codeman's estimate falls short, not the host's fault.`,
         },
       };
     }
@@ -1679,6 +1687,7 @@ async function measuredFields(
   // The last swap is this job's only when the job ran.
   const swap = (job && measured?.swap) ?? {};
   const number = (value: unknown) => (typeof value === "number" ? value : undefined);
+  const action = job?.host_memory_action;
   return {
     // The job's: the engine's unload it waited for, its family's server's start, its model's load,
     // its run, and the GPU's memory before it and at its peak, with PyTorch's own peaks and what
@@ -1697,6 +1706,10 @@ async function measuredFields(
       number(measured?.gpu_total_mib) ?? (memoryGb === undefined ? undefined : memoryGb * 1024),
     host_memory_before_mib: number(job?.host_memory_before_mib),
     host_memory_peak_mib: number(job?.host_memory_peak_mib),
+    // Its last check against the host's memory before it loaded, and what it took to make room.
+    host_memory_need_mib: number(job?.host_memory_need_mib),
+    host_memory_room_mib: number(job?.host_memory_room_mib),
+    host_memory_action: typeof action === "string" ? action : undefined,
     // The engine's swap: vLLM's way (a sleep may turn into a restart), the GPU's memory once
     // it unloaded, its load again and the memory after.
     vllm_swap_way: swap.way === "sleep" || swap.way === "restart" ? swap.way : undefined,

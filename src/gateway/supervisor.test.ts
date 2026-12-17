@@ -1139,3 +1139,263 @@ test("a slow reading of the memory does not hold a job", async () => {
   await until(() => (events(pod.events).includes("end one succeeded") ? true : undefined));
   assert.ok(Date.now() - started < 2_400, "the job ran before the reading came");
 });
+
+const GIB = 2 ** 30;
+/** Two models of one family and one of another, in sizes a host's memory counts. */
+const SIZED: ServedGenerator[] = [
+  { model: "org/painter", kind: "image", family: "diffusers", bytes: 10 * GIB },
+  { model: "org/filmer", kind: "video", family: "diffusers", bytes: 20 * GIB },
+  { model: "org/sculptor", kind: "3d", family: "triposr", bytes: 4 * GIB },
+];
+const TASK: Record<string, string> = { painter: "image", filmer: "video", sculptor: "3d" };
+
+/**
+ * A pod whose host has `total` GiB: each generator server keeps its last job's model there until
+ * it stops, and the primary what `held` gives for its state. A job's prompt is its model's name.
+ */
+async function hosted(options: {
+  total: number;
+  held?: Partial<Record<"serving" | "out" | "stopped", number>>;
+  swaps?: boolean;
+  /** Whether the primary has something to stop once out, as a sleeping vLLM. */
+  sleeps?: boolean;
+  absent?: boolean;
+  askedGb?: number;
+  room?: HostMemoryReaders["room"];
+}) {
+  const primary: string[] = [];
+  let state: "serving" | "out" | "stopped" = "serving";
+  let file = "";
+  // The events before the primary's last load, which found every server stopped.
+  let past = 0;
+  const used = () => {
+    const loaded = new Map<string, number>();
+    for (const line of file ? events(file).slice(past) : []) {
+      const name = /^start (?:hold )?(\w+)/.exec(line)?.[1];
+      const served = SIZED.find((one) => one.model === `org/${name}`);
+      if (served?.bytes) loaded.set(served.family, served.bytes / GIB);
+    }
+    for (const family of loaded.keys()) if (!families().includes(family)) loaded.delete(family);
+    return [...loaded.values()].reduce((sum, one) => sum + one, options.held?.[state] ?? 0);
+  };
+  const families = () => (pod.supervisor.status() as { families: string[] }).families;
+  const pod = await setup({
+    swaps: options.swaps ?? false,
+    served: SIZED,
+    hostMemory: {
+      kills: async () => 0,
+      limit: async () => options.total * GIB,
+      askedGb: options.askedGb,
+      room:
+        options.room ??
+        (async () => ({ bytes: (options.total - used()) * GIB, available: 90 * GIB })),
+    },
+    primary: options.absent
+      ? NO_PRIMARY
+      : {
+          unload: async () => {
+            if (state === "serving") primary.push("unload");
+            if (state === "serving") state = "out";
+            return undefined;
+          },
+          load: async () => {
+            primary.push("load");
+            state = "serving";
+            past = events(file).length;
+            return undefined;
+          },
+          ...(options.sleeps
+            ? {
+                stop: async (reason: string) => {
+                  if (state !== "out") return undefined;
+                  primary.push("stop");
+                  state = "stopped";
+                  return { way: "restart" as const, reason };
+                },
+              }
+            : {}),
+        },
+  });
+  file = pod.events;
+  startRun(pod.gateway, "alpha", "1");
+  const submit = async (name: string): Promise<string> => {
+    const posted = await call(pod.url, "alpha", "POST", "/generators/jobs", {
+      model: `org/${name}`,
+      task: TASK[name],
+      prompt: name,
+    });
+    assert.equal(posted.status, 202, posted.text);
+    return posted.json.id as string;
+  };
+  const run = async (name: string) => finished(pod.url, "alpha", await submit(name));
+  const last = () => measuredJobs(pod.supervisor).at(-1) ?? {};
+  const stops = () => events(pod.events).filter((line) => line === "stopped").length;
+  return { ...pod, primary, submit, run, last, stops };
+}
+
+/** The fields of a job's check of the host's memory. */
+const checked = (job: Record<string, unknown>) => [
+  job.host_memory_need_mib,
+  job.host_memory_room_mib,
+  job.host_memory_action,
+];
+
+test("a job runs when the host's memory holds its model, and a loaded one needs the margin alone", async () => {
+  const pod = await hosted({ total: 13 });
+  assert.equal((await pod.run("painter")).state, "succeeded");
+  assert.deepEqual(checked(pod.last()), [12 * 1024, 13 * 1024, undefined]);
+  // Its files are in memory already: 3 GiB are left, for the margin of 2.
+  assert.equal((await pod.run("painter")).state, "succeeded");
+  assert.deepEqual(checked(pod.last()), [2 * 1024, 3 * 1024, undefined]);
+  assert.equal(pod.stops(), 0);
+  assert.deepEqual(pod.primary, []);
+  assert.ok(
+    pod.log.includes(
+      "The host's memory holds org/painter: its files (10.0 GiB) and a margin of 2.0 GiB take 12.0 GiB, and the pod may use 13.0 GiB more (MemAvailable 90.0 GiB).",
+    ),
+    pod.log.join("\n"),
+  );
+});
+
+test("a job short of the host's memory stops the generators' servers it can do without, in turn", async () => {
+  // The family's own server, which would unload its model for this job's anyway.
+  const own = await hosted({ total: 23 });
+  await own.run("painter");
+  assert.equal((await own.run("filmer")).state, "succeeded");
+  assert.deepEqual(checked(own.last()), [22 * 1024, 23 * 1024, "servers-stopped"]);
+  assert.equal(own.stops(), 1);
+  // Another family's, idle.
+  const other = await hosted({ total: 23 });
+  await other.run("sculptor");
+  assert.equal((await other.run("filmer")).state, "succeeded");
+  assert.deepEqual(checked(other.last()), [22 * 1024, 23 * 1024, "servers-stopped"]);
+  assert.equal(other.stops(), 1);
+  // Neither when the room is enough with both.
+  const roomy = await hosted({ total: 36 });
+  for (const name of ["painter", "sculptor", "filmer"]) await roomy.run(name);
+  assert.equal(roomy.stops(), 0);
+  for (const pod of [own, other, roomy]) assert.deepEqual(pod.primary, []);
+});
+
+test("side by side: a job the host's memory cannot hold beside the model takes it out, for that job", async () => {
+  // The engine's caches hold 9 GiB, which its unload gives back: Ollama's llama-server.
+  const pod = await hosted({ total: 24, held: { serving: 9 } });
+  const id = await pod.submit("filmer");
+  const completion = () =>
+    fetch(`${pod.url}/v1/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: "Bearer alpha", "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "m", messages: [] }),
+    }).then((response) => response.status);
+  await until(() => (pod.primary.length > 0 ? true : undefined));
+  const during = (pod.supervisor.status() as { gpu?: string }).gpu;
+  const waiting = completion();
+  assert.equal((await finished(pod.url, "alpha", id)).state, "succeeded");
+  assert.equal(await waiting, 200);
+  assert.equal(during, "generators");
+  assert.deepEqual(pod.primary, ["unload", "load"]);
+  assert.deepEqual(checked(pod.last()), [22 * 1024, 24 * 1024, "engine-out"]);
+  assert.equal(typeof pod.last().unload_s, "number");
+  // The pod goes on side by side: the next job, which fits, leaves the model where it is.
+  assert.equal(pod.supervisor.swaps, false);
+  assert.equal((await pod.run("painter")).state, "succeeded");
+  assert.deepEqual(checked(pod.last()), [12 * 1024, 15 * 1024, undefined]);
+  assert.deepEqual(pod.primary, ["unload", "load"]);
+  assert.equal((pod.supervisor.status() as { gpu?: string }).gpu, undefined);
+});
+
+test("side by side: a model put to sleep for the job stops when its sleep leaves no room", async () => {
+  const pod = await hosted({ total: 24, held: { serving: 5, out: 8 }, sleeps: true });
+  assert.equal((await pod.run("filmer")).state, "succeeded");
+  await until(() => (pod.primary.length === 3 ? true : undefined));
+  assert.deepEqual(pod.primary, ["unload", "stop", "load"]);
+  assert.deepEqual(checked(pod.last()), [22 * 1024, 24 * 1024, "engine-out"]);
+});
+
+test("swapping: a model that sleeps stops when the host's memory has no room for the job", async () => {
+  const pod = await hosted({ total: 24, held: { out: 6 }, swaps: true, sleeps: true });
+  assert.equal((await pod.run("filmer")).state, "succeeded");
+  await until(() => (pod.primary.length === 3 ? true : undefined));
+  assert.deepEqual(pod.primary, ["unload", "stop", "load"]);
+  const { swap } = (
+    pod.supervisor.status() as { measured: { swap: { way?: string; reason?: string } } }
+  ).measured;
+  assert.equal(swap.way, "restart");
+  assert.match(swap.reason ?? "", /^the host's memory has no room for org\/filmer: its files/);
+  // With room beside its sleep, it sleeps on.
+  const roomy = await hosted({ total: 30, held: { out: 6 }, swaps: true, sleeps: true });
+  assert.equal((await roomy.run("filmer")).state, "succeeded");
+  await until(() => (roomy.primary.length === 2 ? true : undefined));
+  assert.deepEqual(roomy.primary, ["unload", "load"]);
+});
+
+test("a job the host's memory cannot hold fails before its model loads, in every mode", async () => {
+  for (const [mode, asked, code] of [
+    [{}, 30, "host-memory"],
+    [{ swaps: true }, 30, "host-memory"],
+    [{ swaps: true, sleeps: true }, 20, "memory-estimate"],
+    [{ sleeps: true }, 20, "memory-estimate"],
+    [{ absent: true }, 20, "memory-estimate"],
+  ] as const) {
+    const name = JSON.stringify(mode);
+    const pod = await hosted({ total: 21, askedGb: asked, held: { serving: 1 }, ...mode });
+    // More times than the crashes that retire a family.
+    for (let tries = 1; tries <= 4; tries++) {
+      const failed = await pod.run("filmer");
+      assert.equal(failed.state, "failed", name);
+      assert.equal(failed.error_code, code, name);
+      assert.match(
+        failed.error as string,
+        /before org\/filmer loaded: its files \(20\.0 GiB\) and a margin of 2\.0 GiB take 22\.0 GiB, and the pod may use 2[01]\.0 GiB more/,
+        name,
+      );
+    }
+    assert.deepEqual(startedJobs(pod.events), [], name);
+    const [need, , action] = checked(pod.last());
+    assert.deepEqual([need, action], [22 * 1024, "refused"], name);
+    // The model serves again, and the family takes the jobs that fit.
+    if (!("absent" in mode)) {
+      await until(() => (pod.primary.at(-1) === "load" ? true : undefined));
+    }
+    assert.equal((await pod.run("sculptor")).state, "succeeded", name);
+    assert.equal((await pod.run("painter")).state, "succeeded", name);
+    assert.equal(
+      (pod.supervisor.status() as { failedFamilies?: object }).failedFamilies,
+      undefined,
+      name,
+    );
+  }
+});
+
+test("a host's memory that cannot be read lets the job run", async () => {
+  for (const room of [async () => undefined, () => Promise.reject(new Error("EACCES"))]) {
+    const pod = await hosted({ total: 1, room });
+    assert.equal((await pod.run("filmer")).state, "succeeded");
+    assert.deepEqual(checked(pod.last()), [undefined, undefined, undefined]);
+    assert.ok(
+      pod.log.includes("The host's free memory could not be read: org/filmer runs unchecked."),
+    );
+  }
+});
+
+test("a job cancelled while the host's memory is checked never reaches its server", async () => {
+  let free = () => {};
+  const reading = new Promise<void>((resolve) => {
+    free = resolve;
+  });
+  let asked = false;
+  const pod = await hosted({
+    total: 90,
+    room: async () => {
+      asked = true;
+      await reading;
+      return { bytes: 90 * GIB, available: 90 * GIB };
+    },
+  });
+  const id = await pod.submit("painter");
+  await until(() => (asked ? true : undefined));
+  await call(pod.url, "alpha", "DELETE", `/generators/jobs/${id}`);
+  free();
+  assert.equal((await pod.run("sculptor")).state, "succeeded");
+  assert.deepEqual(startedJobs(pod.events), ["sculptor"]);
+});

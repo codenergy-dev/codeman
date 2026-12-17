@@ -4,7 +4,7 @@ import types
 import unittest
 from unittest import mock
 
-from codeman_generators.gpu import Memory, free
+from codeman_generators.gpu import Cap, Memory, free
 from codeman_generators.jobs import Jobs
 
 from .helpers import FakeImage
@@ -21,6 +21,7 @@ class FakeCuda:
         self.allocated = self.reserved = 0
         self.allocated_peak = self.reserved_peak = 0
         self.broken = ()
+        self.fractions = []
 
     def is_initialized(self):
         return self.started
@@ -48,6 +49,13 @@ class FakeCuda:
     def max_memory_reserved(self):
         self._call("read")
         return self.reserved_peak
+
+    def get_device_properties(self, device):
+        self.started = True
+        return types.SimpleNamespace(total_memory=100 * MIB)
+
+    def set_per_process_memory_fraction(self, fraction, device):
+        self.fractions.append((fraction, device))
 
     def empty_cache(self):
         self._call("empty")
@@ -152,6 +160,44 @@ class Peaks(unittest.TestCase):
         for what in ("reset the peaks of", "read the peaks of", "release"):
             line = f"could not {what} the GPU's memory: RuntimeError: CUDA error: unspecified launch failure"
             self.assertIn(line, self.logged)
+
+    def test_the_cap_is_set_once_before_the_first_load_on_a_gpu_only(self):
+        cap = Cap("cuda", 25 * MIB)
+        cap.apply()
+        cap.apply()
+        self.assertEqual(self.cuda.fractions, [(0.25, 0)])
+        # One above the GPU's memory is none, as torch takes 1.
+        Cap("cuda", 200 * MIB).apply()
+        self.assertEqual(self.cuda.fractions[1:], [(1.0, 0)])
+        Cap("cpu", 25 * MIB).apply()
+        Cap("cuda").apply()
+        self.assertEqual(len(self.cuda.fractions), 2)
+
+    def test_a_job_that_reaches_the_cap_fails_alone_and_says_so(self):
+        class OutOfMemoryError(RuntimeError):
+            pass
+
+        painter = Painter(self.cuda)
+        cap = Cap("cuda", 3 * 2**30)
+        jobs = Jobs(painter.run, tempfile.mkdtemp(), log=self.logged.append, memory=Memory("cuda", self.logged.append), explain=cap.explain)
+        jobs.start()
+        self.addCleanup(jobs.stop)
+
+        def error(failure):
+            with mock.patch.object(painter, "run", side_effect=failure), mock.patch.object(jobs, "_run", lambda job: painter.run(job)):
+                return wait(jobs, jobs.submit("a/b", "image", params(), {})["id"])["error"]
+
+        full = OutOfMemoryError("CUDA out of memory. Tried to allocate 2.60 GiB.")
+        self.assertEqual(error(full), "OutOfMemoryError: CUDA out of memory. Tried to allocate 2.60 GiB.")
+        cap.apply()
+        self.assertEqual(
+            error(full),
+            "OutOfMemoryError: the job needs more GPU memory than the 3.0 GiB its pod keeps for it beside the language "
+            "model: ask for a smaller one, such as fewer pixels or frames. (CUDA out of memory. Tried to allocate 2.60 GiB.)",
+        )
+        self.assertEqual(error(RuntimeError("no")), "RuntimeError: no")
+        painter.loaded = True
+        self.assertEqual(wait(jobs, jobs.submit("a/b", "image", params(), {})["id"])["state"], "succeeded")
 
 
 if __name__ == "__main__":

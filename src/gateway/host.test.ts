@@ -17,6 +17,7 @@ import {
   hostFaultCode,
   hostGpu,
   hostMemoryBlame,
+  hostMemoryRefusal,
   hostMemoryText,
   hostMemoryUsed,
   libcudaText,
@@ -29,6 +30,7 @@ import {
   type ProcFiles,
   providerTermination,
   readOnce,
+  roomText,
 } from "./host.ts";
 
 test("a pod that Runpod gave its ID and key asks Runpod to terminate it", async () => {
@@ -106,10 +108,11 @@ test("the pod's memory room is the lesser of MemAvailable and its cgroup v2's ro
       "/proc/meminfo": MEMINFO,
       "/sys/fs/cgroup/memory.max": `${40 * GIB}\n`,
       "/sys/fs/cgroup/memory.current": `${30 * GIB}\n`,
-      "/sys/fs/cgroup/memory.stat": `anon 1\ninactive_file ${8 * GIB}\nactive_file 2\n`,
+      "/sys/fs/cgroup/memory.stat": `anon 1\ninactive_file ${8 * GIB}\nactive_file ${3 * GIB}\n`,
     }),
   );
-  assert.deepEqual(limited, { bytes: 18 * GIB, available: 50 * GIB, cgroup: 18 * GIB });
+  // The files' cache, active or not, is the pod's to take back.
+  assert.deepEqual(limited, { bytes: 21 * GIB, available: 50 * GIB, cgroup: 21 * GIB });
   // An unlimited cgroup leaves MemAvailable.
   const unlimited = await memoryRoom(
     files({
@@ -128,10 +131,10 @@ test("the pod's memory room reads cgroup v1, unlimited or not, and nothing when 
         "/proc/meminfo": MEMINFO,
         "/sys/fs/cgroup/memory/memory.limit_in_bytes": `${limit}\n`,
         "/sys/fs/cgroup/memory/memory.usage_in_bytes": `${20 * GIB}\n`,
-        "/sys/fs/cgroup/memory/memory.stat": `cache 9\ntotal_inactive_file ${4 * GIB}\n`,
+        "/sys/fs/cgroup/memory/memory.stat": `cache 9\nactive_file 5\ntotal_inactive_file ${4 * GIB}\ntotal_active_file ${2 * GIB}\n`,
       }),
     );
-  assert.deepEqual(await v1(32 * GIB), { bytes: 16 * GIB, available: 50 * GIB, cgroup: 16 * GIB });
+  assert.deepEqual(await v1(32 * GIB), { bytes: 18 * GIB, available: 50 * GIB, cgroup: 18 * GIB });
   // The kernel's no limit, a page count's maximum.
   assert.equal((await v1("9223372036854771712"))?.bytes, 50 * GIB);
   assert.equal(await memoryRoom(files({})), undefined);
@@ -477,4 +480,35 @@ test("a generator the host's memory killed blames Codeman's estimate at or above
       code: "host-memory",
     });
   }
+});
+
+test("a job the host's memory has no room for blames the host, or Codeman's estimate, with the figures", () => {
+  const refusal = (limit: number | undefined, asked: number | undefined) =>
+    hostMemoryRefusal("org/video", "it needs 27.0 GiB", limit, asked);
+  for (const [limit, asked, shown] of [
+    [30 * GIB, 43, "its limit: 30.0 GiB"],
+    [30 * GIB, undefined, "its limit: 30.0 GiB"],
+    [undefined, 43, "its limit unknown"],
+  ] as const) {
+    assert.deepEqual(refusal(limit, asked), {
+      text: `The host ran out of memory (${shown}) before org/video loaded: it needs 27.0 GiB. A fault of this host, so another attempt may land on a host with more memory.`,
+      code: "host-memory",
+    });
+  }
+  assert.deepEqual(refusal(50 * GIB, 43), {
+    text: "The host ran out of memory at its limit of 50.0 GiB, above the 43 GB Codeman asked for, before org/video loaded: it needs 27.0 GiB. Codeman's estimate of the host memory falls short, not a fault of this host, so another attempt would likely fail again.",
+    code: "memory-estimate",
+  });
+  assert.match(refusal(43e9, 43).text, /at its limit of 40\.0 GiB, at the 43 GB/);
+});
+
+test("a memory room's text gives each bound that was read", () => {
+  assert.equal(
+    roomText({ bytes: 18 * GIB, available: 50 * GIB, cgroup: 18 * GIB }),
+    "the pod may use 18.0 GiB more (MemAvailable 50.0 GiB, the cgroup's room 18.0 GiB)",
+  );
+  assert.equal(
+    roomText({ bytes: 50 * GIB, available: 50 * GIB }),
+    "the pod may use 50.0 GiB more (MemAvailable 50.0 GiB)",
+  );
 });

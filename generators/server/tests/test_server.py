@@ -300,6 +300,26 @@ class Arguments(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "serves 3d, not image"):
             Models(Runtime("triposr", "/m"), [("image", "org/painter")])
 
+    def test_the_gpu_cap(self):
+        base = ["--family", "diffusers", "--models", "/m", "--listen", "unix:/s", "--serve", "image:org/painter"]
+        self.assertIsNone(generators.parse(base).gpu_cap_bytes)
+        self.assertEqual(generators.parse([*base, "--gpu-cap-bytes", "1024"]).gpu_cap_bytes, 1024)
+        with self.assertRaises(SystemExit):
+            generators.parse([*base, "--gpu-cap-bytes", "0"])
+
+    def test_the_gpu_cap_is_applied_before_a_model_loads(self):
+        runtime = Runtime("diffusers", "/m")
+        models = Models(runtime, [])
+        order = []
+        adapter = FakeImage("org/painter")
+        load = adapter.load
+        adapter.load = lambda: (order.append("load"), load())
+        runtime.gpu_cap.apply = lambda: order.append("cap")
+        models.adapters["org/painter"] = adapter
+        models.states["org/painter"] = "unloaded"
+        models.ensure("org/painter")
+        self.assertEqual(order, ["cap", "load"])
+
     def test_model_directories_stay_inside(self):
         runtime = Runtime("diffusers", "/models")
         self.assertEqual(runtime.model_directory("org/painter"), os.path.realpath("/models") + "/org/painter")

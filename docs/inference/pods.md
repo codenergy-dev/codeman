@@ -36,15 +36,16 @@ A profile of a [group](../settings/profiles.md#groups) on a pod gets the group's
   | When | The services | Capacity |
   | --- | --- | --- |
   | The model's K/V cache at its context, the floor by default, and [what the generators need](#what-the-generators-need) fit the GPU beside the model's weights, by [Codeman's estimate](../settings/pod-engines.md) | Coexist: the engine keeps that need free ([side by side](#side-by-side)) | As above |
-  | Otherwise, as for a generator whose peak alone exceeds the GPU's memory, or when Codeman cannot estimate the model, or a generator's peak is not measured yet | Swap: the model unloads while a generator runs | 1 task |
+  | Otherwise, as for a generator whose peak alone exceeds the GPU's memory, or when Codeman cannot estimate the model, or a generator's peak is unknown | Swap: the model unloads while a generator runs | 1 task |
 
+- **In practice,** with a model of about 1 GB, all five of the manifest's generators coexist on 48 GB and up, the four without the video on 24 GB, and speech alone on 16 GB.
 - **A peak never refuses a pod** (decision 35 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)): it is measured at the generator server's defaults, and a smaller job may fit. A job too large for the GPU fails with its own out-of-memory error.
 
 - **What it downloads**, resolved by `open-key` before any pod: Codeman's [generators manifest](../development/dependencies.md#re-lock-the-generators), `generators/manifest.json`, names Python, each family's wheel locks for `cpu` and `cu130`, and each model's files at a pinned revision, all by URL and SHA-256. The [release policy](../security/release-policy.md#a-groups-generators) checks the families' whole tree. The pod gets the manifest's URL at Codeman's commit and its SHA-256, and the models it serves, in `CODEMAN_GENERATORS`, within Salad's 1,000 characters per variable; the gateway downloads and checks the rest in its [third stage](#the-third-stage). The manifest's SHA-256 is part of the pod settings.
 - **What serves them:** Codeman's [generator server](generator-server.md), one process per family, which the gateway's [supervisor](#the-supervisor) starts and alone reaches.
 
 > [!NOTE]
-> The generators' peaks are measured by the live checks of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) (steps 24 and 25), from [PyTorch's own peak](generator-server.md#the-gpus-memory), and so is what each holds while idle (step 48). Until the peaks are known, every group's pod swaps.
+> The generators' peaks are measured by the live checks of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md) (steps 24 and 25), from [PyTorch's own peak](generator-server.md#the-gpus-memory), and so is what each holds while idle. No pod has run its services side by side on a real GPU yet: step 27's check is the first.
 
 ### A tool's pod
 
@@ -584,6 +585,7 @@ The gateway's supervisor ([`supervisor.ts`](../../src/gateway/supervisor.ts)) ru
 - **Checked, then queued:** the family's server checks each job's parameters (`POST /validate`) before the job joins the queue, so a bad parameter never costs a swap.
 - **One queue, one job at a time** on the pod, whatever its family, first come, first served (decision 36 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), step 48). When the services coexist, the primary goes on answering. PyTorch's cache in one family's process may grow into all the GPU's free memory, which a second family's job could not take back. `#next`, in the supervisor, is the only place that decides whether a job starts.
 - **The next job starts** once the one before is over, however it ended: done, failed, cancelled or late, its server crashed or not started. A cancelled job goes on in its server until its pipeline's next step: when the services coexist, the next one waits for it, 60 seconds at most, then the server is stopped.
+- **The host's memory checked** before each job goes to its server ([before every job](#before-every-job)).
 - **Jobs wait** for the primary's first start, whose [fit](../glossary.md#fit) a generator would distort.
 - **Outputs:** once a job succeeds, the gateway copies its output, checks its size and SHA-256 against the server's, deletes it from the server, and streams the copy to the caller.
 - **Cancellation:** deleting a job, or the end or stop of its run, takes it from the queue, or cancels it on its server, and deletes its output.
@@ -607,12 +609,35 @@ diffusers runs its pipelines with CPU offload: a model's weights stay in the hos
 
 | Part | From |
 | --- | --- |
-| When the services swap: the largest generator's files, with its family's helpers | The manifest's sizes, as [vLLM's sleep](#vllms-sleep) counts a generator's files |
-| When they coexist: each family's largest generator's files, with its helpers, summed | The same sizes. The families' servers stay up together, each with [one model at a time](generator-server.md#starting-and-stopping) |
-| vLLM's weights, when vLLM sleeps beside the generators | `CODEMAN_VLLM_WEIGHTS_BYTES`: on a pod whose services swap, unless `CODEMAN_VLLM_SWAP` is `restart` |
-| A margin of 2 GiB | `HOST_MEMORY_MARGIN_BYTES`, the same as vLLM's sleep keeps: the server's Python, torch and buffers |
+| **The generators' files,** when the services swap: the largest generator's, with its family's helpers | The manifest's sizes, as [vLLM's sleep](#vllms-sleep) counts a generator's files |
+| The same, when they coexist: each family's largest generator's files, with its helpers, summed | The same sizes. The families' servers stay up together, each with [one model at a time](generator-server.md#starting-and-stopping) |
+| **The engine's part,** by engine and mode | The table below |
+| **A margin** of 2 GiB | `HOST_MEMORY_MARGIN_BYTES`, the same as vLLM's sleep keeps: the generator server's Python, torch and buffers |
 
-For example, Wan2.2 (34.2 GB of files) asks for 37 GB; beside a sleeping vLLM whose weights are 1 GB, 38 GB. Side by side, the manifest's five generators ask for 39 GB: Wan2.2, the largest of its family, TripoSR and BiRefNet (2.1 GB), and the margin. `open-key` decides whether the services coexist first, then computes the need, and logs the need and its parts. It depends only on what the settings' hash already names, so the hash does not change.
+**The engine's part** (`engineHostMemory` in [`host-memory.ts`](../../src/inference/host-memory.ts), the only place that knows it):
+
+| Engine | While a generator runs, when the services swap | Side by side |
+| --- | --- | --- |
+| vLLM that sleeps | Its processes, 4.5 GiB, its weights, and its image cache | Its processes and its image cache |
+| vLLM with `CODEMAN_VLLM_SWAP` `restart` | Nothing: it is stopped | As above |
+| Ollama | Nothing: `llama-server` exits with its model | `llama-server`'s earlier prompts, 8 GiB at most, and its process, 1 GiB |
+| None | Nothing | Nothing |
+
+- **vLLM's image cache:** 4 GiB, its default, for a model whose vision tower it serves, so not with `language-model-only`. It counts when the model's configuration cannot be read.
+- **`llama-server`'s earlier prompts:** its [prompt cache](../web/llama-cpp/tools-server-server-task-cpp-at-b11803.md), which Ollama leaves at its default of 8,192 MiB.
+
+> [!NOTE]
+> vLLM's 4.5 GiB were measured once, with a 0.5B model; `llama-server`'s 1 GiB is an estimate. `llama-server`'s context checkpoints are outside its 8 GiB, and nothing counts them (decision 39 of the plan): the [check before every job](#before-every-job) covers them.
+
+What the manifest's five generators ask, beside a model of 1 GB:
+
+| Engine | Swapping | Side by side |
+| --- | --- | --- |
+| vLLM | 43 GB; 47 with images; 37 with `restart` | 44 GB; 48 with images |
+| Ollama | 37 GB | 49 GB |
+| None | 37 GB | 39 GB |
+
+`open-key` decides whether the services coexist first, then computes the need, and logs the need and its parts. It depends only on what the settings' hash already names, so the hash does not change.
 
 > [!NOTE]
 > A pod that coexists never falls back to swapping for the host's memory: when no host gives its need, `open-key` creates no pod, though one that swaps might fit.
@@ -635,6 +660,31 @@ A coexisting pod whose gateway [swaps instead](#side-by-side) asked for no room 
 The limit is the cgroup's, else the host's `MemTotal`; what the pod asked is `CODEMAN_HOST_MEMORY_GB`, the need above (step 41 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)).
 
 A family that the host's memory stopped 3 times answers new jobs with `503` `host_memory`, or `memory_estimate` for the estimate. The tool tells the agent that the host lacked memory, or that it ran out of what Codeman asked, and not to ask the same job again on this pod; only for the host does it add that another run may get a host with more memory.
+
+##### Before every job
+
+What a pod asks is an estimate, and a host may give less. So the supervisor checks the host's memory just before each job goes to its server, after the swap when there is one, whatever the engine and the mode (`#roomFor`, decision 39 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), step 51):
+
+- **The need:** the generator's files, with its family's helpers, and the margin of 2 GiB; the margin alone when its server has that model loaded.
+- **The room:** [the memory the pod may still use](#vllms-sleep).
+
+When the room falls short, the supervisor frees memory in this order, and reads the room again after each step, until the job fits:
+
+1. **Its family's server** stops, when it holds another model, which the job's load would unload anyway.
+2. **The other families' idle servers** stop.
+3. **The engine** goes out for this job, when the services coexist, as in a [swap](#swapping): the other tasks' completions wait, and it comes back after the job. The pod still runs its next jobs side by side.
+4. **vLLM** stops, when it sleeps.
+
+```mermaid
+flowchart TD
+  job["A job, about to go to its server"] --> room{"Does the host's memory hold it?"}
+  room -- "yes, or the room cannot be read" --> run["The job runs"]
+  room -- no --> left{"Anything left to free?"}
+  left -- yes --> free["Free the next one"] --> room
+  left -- no --> refuse["The job fails before its model loads"]
+```
+
+A job refused so fails with the figures and the `error_code` of a [server the kernel killed](#the-hosts-memory): "The host ran out of memory (its limit: N GiB) before `<model>` loaded: …" (`host-memory`), or, at or above what the pod asked, Codeman's estimate's fault (`memory-estimate`). It is no crash of its family, whose other jobs go on. The pod's log gives each decision with its figures.
 
 #### Swapping
 
@@ -661,12 +711,14 @@ sequenceDiagram
 - **Loading again:** Ollama with `keep_alive: -1`, at the context it was fitted with; vLLM wakes up, or starts with the context it fitted, without a new fit.
 - **Between families,** a family's server stops before another family's job runs: a process that ran a job holds GPU memory until it exits. A server that only checked jobs holds none, and stays up.
 
-The supervisor measures each job and the last swap, for the live checks, in `/admin/status` (`generators.measured`): the primary's unload and load, the family's server's start, the model's load as the generator server reports it (`load_seconds`), the job's run, and the GPU's memory in use, read with `nvidia-smi` before the job, at each poll for its peak, and after each swap. It adds the job's peaks [as PyTorch counts them](generator-server.md#the-gpus-memory), in MiB (`gpu_allocated_peak_mib`, `gpu_reserved_peak_mib`), and two more since step 48:
+The supervisor measures each job and the last swap, for the live checks, in `/admin/status` (`generators.measured`): the primary's unload and load, the family's server's start, the model's load as the generator server reports it (`load_seconds`), the job's run, and the GPU's memory in use, read with `nvidia-smi` before the job, at each poll for its peak, and after each swap. It adds the job's peaks [as PyTorch counts them](generator-server.md#the-gpus-memory), in MiB (`gpu_allocated_peak_mib`, `gpu_reserved_peak_mib`), and:
 
 - **What the family's process keeps on the GPU** once the job ended and its cache was released (`gpu_idle_mib`): the GPU's memory then, before any server stops or the primary loads, less what everything else had before the job, which is the memory before it less what that process held from its last job. A process that ran no job holds nothing. So the figure is the process's whole holding, its CUDA context included, whether its server was up before the job or not, and whether the job unloaded another model or not. After a failed job, whose model is unloaded, it is the process's without a model. None after a cancelled or late job, whose end is not seen, nor for that server's jobs after it.
 - **The pod's host memory,** every process's, before the job and at its peak (`host_memory_before_mib`, `host_memory_peak_mib`), read with the GPU's at each poll: `anon` plus `shmem` of cgroup v2's `memory.stat`, else `total_rss` plus `total_shmem` of v1's, so without the files' cache. None when neither can be read.
 
-A failed job is measured too. A job waits a second at most for the reading before it; no measure fails it. With vLLM, the swap's `way` is `sleep` or `restart`, and `reason` says why a restart replaced a sleep.
+- **The check of the host's memory** before the job: its need, the room, and what it took to make room (`host_memory_need_mib`, `host_memory_room_mib`, `host_memory_action`: [before every job](#before-every-job)).
+
+A failed job is measured too, and one refused by that check. A job waits a second at most for the reading before it; no measure fails it. With vLLM, the swap's `way` is `sleep` or `restart`, and `reason` says why a restart replaced a sleep.
 
 When the services coexist (`0`), jobs run beside the primary, one at a time, and the servers stay up ([side by side](#side-by-side)), each giving back PyTorch's cache after every job.
 
@@ -680,6 +732,8 @@ When `open-key` finds that the services coexist, the engine must leave what the 
 | --- | --- | --- |
 | vLLM | Starts with `--kv-cache-memory-bytes`: the GPU's total memory, from `nvidia-smi`, × `gpu-memory-utilization`, less its weights (`CODEMAN_VLLM_WEIGHTS_BYTES`) and the generators' need | By default its K/V cache takes the whole budget, the GPU × 0.92 less what it measured. With `kv_cache_memory_bytes`, the cache gets that size and `gpu_memory_utilization` is ignored ([cache config](../web/vllm/vllm-config-cache-py-at-v0-32-0.md), [gpu_worker.py](../web/vllm/vllm-v1-worker-gpu-worker-py-at-v0-32-0.md)) |
 | Ollama | Starts with `OLLAMA_GPU_OVERHEAD` raised by the generators' need, which its fit's estimate counts too | Ollama takes only its model and its context's cache, but the [computed context](../settings/ollama.md#the-computed-context) is the largest the GPU holds. The overhead is memory Ollama keeps free of each GPU ([envconfig](../web/ollama/envconfig-config-go-at-v0-40-10.md)) |
+
+**The generators keep to their part too.** PyTorch's cache grows into whatever the GPU has free, such as the 8% that vLLM leaves unused and may need while it answers. So each family's server starts with a [cap](generator-server.md#the-gpus-memory) on what PyTorch may reserve (decision 37, step 50): the generators' need, less what the other families hold while idle and 768 MiB that a process holds outside PyTorch (`generatorCaps`). A job that needs more fails alone, with an error that says so. There is no cap when the services swap, nor on a pod of generators only.
 
 `open-key` decides with the same arithmetic, from the catalog's memory, so it never asks a pod to coexist where its estimate shows the floor short. The gateway decides again with what it reads, and swaps instead, saying why in the pod's log:
 
@@ -697,7 +751,17 @@ One job runs at a time, and each family's process holds [one model at a time](ge
 | A generator's peak | `GENERATOR_PEAKS` | The services swap |
 | What it holds while idle | `GENERATOR_IDLE` | Its family counts at its largest peak |
 
-For example, with a video at 20 GiB and 1 GiB idle, and a 3D model at 6 GiB and 3 GiB idle, the need is 23 GiB, where the peaks' sum is 26. An image beside them, in the video's family, changes nothing while its figures are smaller.
+The figures, measured on 2026-12-17 at the generator server's defaults, with a margin of 10% or 1 GiB, the larger:
+
+| Kind | Peak | Idle |
+| --- | --- | --- |
+| Image | 9,735 MiB | 1,757 MiB |
+| Video | 26,716 MiB | 2,129 MiB |
+| Speech | 6,943 MiB | 7,057 MiB |
+| Music | 9,792 MiB | 2,313 MiB |
+| 3D | 4,750 MiB | 3,957 MiB |
+
+For example, the five together need 30,673 MiB: the video's peak, and the 3D model's idle memory, the only one of another family. Without the video, 13,749 MiB.
 
 #### vLLM's sleep
 
@@ -709,7 +773,7 @@ On a group's pod whose services swap, vLLM starts with `--enable-sleep-mode` and
 | They do not fit, or the weights or the memory are unknown | Stops, and starts again after the jobs. The pod's log says why, with the numbers |
 | `CODEMAN_VLLM_SWAP` is `restart` | Stops, and starts again after the jobs |
 
-- **The memory the pod may still use:** the lesser of `/proc/meminfo`'s `MemAvailable` and, when its cgroup (v2 or v1) has a limit, that limit less the cgroup's use without its inactive file cache, which the kernel reclaims first.
+- **The memory the pod may still use:** the lesser of `/proc/meminfo`'s `MemAvailable` and, when its cgroup (v2 or v1) has a limit, that limit less the cgroup's use without its files' cache, active or not, which the kernel takes back before it kills a process. vLLM's own processes are in use already when the gateway reads it, so they are not added to the sum.
 - **vLLM's weights:** `CODEMAN_VLLM_WEIGHTS_BYTES`, the model's and its draft model's safetensors.
 - **The generator's files:** the largest generator waiting when the swap starts, with its family's helpers, from the manifest's sizes. A larger one that comes before vLLM wakes makes the gateway check again, without the weights it holds already, and stop vLLM when it does not fit.
 - **The margin** (`HOST_MEMORY_MARGIN_BYTES`): the generator server's Python, torch and buffers, which the files do not count. The [host memory](#the-hosts-memory) a group's pod asks for counts the same.

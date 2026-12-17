@@ -1,7 +1,8 @@
-"""The GPU's memory, as PyTorch counts it: each job's peaks, and what is left once it ends.
+"""The GPU's memory, as PyTorch counts it: each job's peaks, what is left once it ends, and the
+most a process may reserve beside the pod's language model.
 
-torch is never imported here: only a model's load does. A process without it, or whose CUDA has
-not started, holds nothing on the GPU, and its peaks start at 0.
+Only `Cap` imports torch here, just before a model's load does. A process without it, or whose
+CUDA has not started, holds nothing on the GPU, and its peaks start at 0.
 """
 
 import gc
@@ -20,6 +21,37 @@ def free(device):
     cuda = _cuda(device)
     if cuda is not None:
         cuda.empty_cache()
+
+
+class Cap:
+    """The most PyTorch may reserve on the GPU, in bytes; none without `limit`, or on a CPU.
+
+    At the cap, PyTorch gives its cache back and tries again before an allocation fails, so a job
+    that needs less runs as without one.
+    """
+
+    def __init__(self, device, limit=None):
+        self._limit = limit if device == "cuda" else None
+        self._set = False
+
+    def apply(self):
+        """Before a model loads: starts CUDA, and sets the cap once."""
+        if self._limit is None or self._set:
+            return
+        import torch
+
+        total = torch.cuda.get_device_properties(0).total_memory
+        torch.cuda.set_per_process_memory_fraction(min(1.0, self._limit / total), 0)
+        self._set = True
+
+    def explain(self, failure):
+        """Why a job that ran out of GPU memory under the cap failed, else None."""
+        if not self._set or type(failure).__name__ != "OutOfMemoryError":
+            return None
+        return (
+            f"OutOfMemoryError: the job needs more GPU memory than the {self._limit / 2**30:.1f} GiB its pod keeps "
+            f"for it beside the language model: ask for a smaller one, such as fewer pixels or frames. ({failure})"
+        )
 
 
 class Memory:

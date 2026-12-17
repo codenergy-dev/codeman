@@ -659,7 +659,11 @@ export function ollamaPrimary(
 export const NO_ENGINE = "none";
 
 /** A pod of generators only has no primary to swap out: they take turns among themselves. */
-export const NO_PRIMARY: Primary = { unload: async () => undefined, load: async () => undefined };
+export const NO_PRIMARY: Primary = {
+  absent: true,
+  unload: async () => undefined,
+  load: async () => undefined,
+};
 
 /**
  * Why a pod cannot start with the engine its environment names, or undefined when it can: an

@@ -21477,8 +21477,8 @@ var Runpod = class {
         return typeof memory === "number" && memory > 0 ? memory : void 0;
       },
       cudaVersions: (gpuType, min, host) => this.#cudaVersions(gpuType, min, host),
-      hostMemoryRoom: async (gpuType, hostMemoryGb2, host = "secure", minCuda) => {
-        const gpu = await this.#availability(gpuType, host, minCuda, hostMemoryGb2);
+      hostMemoryRoom: async (gpuType, hostMemoryGb, host = "secure", minCuda) => {
+        const gpu = await this.#availability(gpuType, host, minCuda, hostMemoryGb);
         return !!gpu && gpu[host] !== false && hasRoom(gpu);
       },
       create: (spec) => this.#createPod(spec),
@@ -26499,9 +26499,6 @@ function heldGeneratorBytes(manifest, models) {
     familiesGeneratorBytes: largest.reduce((total, bytes) => total + bytes, 0)
   };
 }
-function hostMemoryGb(generatorsBytes, vllmWeightsBytes = 0) {
-  return Math.ceil((generatorsBytes + vllmWeightsBytes + HOST_MEMORY_MARGIN_BYTES) / 1e9);
-}
 var SHA256 = /^[0-9a-f]{64}$/;
 function isObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -28616,19 +28613,42 @@ var GATEWAY_PORT = 8080;
 var FAILURE_GRACE_MS = 2 * 6e4;
 
 // src/inference/generators.ts
-var GENERATOR_PEAKS = {};
-var GENERATOR_IDLE = {};
-function generatorsNeed(generators, peaks, idle, families) {
-  const models = /* @__PURE__ */ new Map();
-  for (const { model } of generators) {
-    const family = families[model] ?? model;
-    models.set(family, [...models.get(family) ?? [], model]);
+var MIB = 2 ** 20;
+var GENERATOR_PEAKS = {
+  "black-forest-labs/FLUX.2-klein-4B": 9735 * MIB,
+  "Wan-AI/Wan2.2-TI2V-5B-Diffusers": 26716 * MIB,
+  "openbmb/VoxCPM2": 6943 * MIB,
+  "ACE-Music/acestep-v15-xl-turbo-diffusers": 9792 * MIB,
+  "stabilityai/TripoSR": 4750 * MIB
+};
+var GENERATOR_IDLE = {
+  "black-forest-labs/FLUX.2-klein-4B": 1757 * MIB,
+  "Wan-AI/Wan2.2-TI2V-5B-Diffusers": 2129 * MIB,
+  "openbmb/VoxCPM2": 7057 * MIB,
+  "ACE-Music/acestep-v15-xl-turbo-diffusers": 2313 * MIB,
+  "stabilityai/TripoSR": 3957 * MIB
+};
+var OUTSIDE_PYTORCH_BYTES = 768 * MIB;
+function heldByFamily(models, peaks, idle, familyOf) {
+  const families = /* @__PURE__ */ new Map();
+  for (const model of models) {
+    const family = familyOf(model);
+    families.set(family, [...families.get(family) ?? [], model]);
   }
-  const held = [...models.values()].map((own) => {
-    const peak = Math.max(...own.map((model) => peaks[model] ?? 0));
-    const known = own.every((model) => idle[model] !== void 0);
-    return { peak, idle: known ? Math.max(...own.map((model) => idle[model] ?? 0)) : peak };
-  });
+  return new Map(
+    [...families].map(([family, own]) => {
+      const peak = Math.max(...own.map((model) => peaks[model] ?? 0));
+      const known = own.every((model) => idle[model] !== void 0);
+      return [
+        family,
+        { peak, idle: known ? Math.max(...own.map((model) => idle[model] ?? 0)) : peak }
+      ];
+    })
+  );
+}
+function generatorsNeed(generators, peaks, idle, families) {
+  const models = generators.map(({ model }) => model);
+  const held = [...heldByFamily(models, peaks, idle, (model) => families[model] ?? model).values()];
   const allIdle = held.reduce((total, family) => total + family.idle, 0);
   return Math.max(0, ...held.map((family) => allIdle - family.idle + family.peak));
 }
@@ -28677,6 +28697,45 @@ function gib2(bytes) {
 }
 function list5(items) {
   return items.map((item) => `\`${item}\``).join(", ");
+}
+
+// src/inference/host-memory.ts
+var VLLM_HOST_BYTES = 4.5 * 2 ** 30;
+var VLLM_IMAGE_CACHE_BYTES = 4 * 2 ** 30;
+var OLLAMA_PROMPT_CACHE_BYTES = 8 * 2 ** 30;
+var OLLAMA_HOST_BYTES = 2 ** 30;
+function engineHostMemory(engine, mode) {
+  const held = [];
+  if (engine?.name === "vllm" && !(mode.swaps && mode.vllmSwap === "restart")) {
+    held.push(["vLLM's processes", VLLM_HOST_BYTES]);
+    if (mode.swaps && engine.weightsBytes) {
+      held.push(["vLLM's weights while it sleeps", engine.weightsBytes]);
+    }
+    if (engine.images) held.push(["vLLM's image cache", VLLM_IMAGE_CACHE_BYTES]);
+  }
+  if (engine?.name === "ollama" && !mode.swaps) {
+    held.push(["Ollama's prompt cache", OLLAMA_PROMPT_CACHE_BYTES]);
+    held.push(["Ollama's llama-server", OLLAMA_HOST_BYTES]);
+  }
+  return {
+    bytes: held.reduce((total, [, bytes]) => total + bytes, 0),
+    parts: held.map(([what, bytes]) => `${what} (${gb(bytes)} GB)`)
+  };
+}
+function podHostMemory(generators, engine, mode) {
+  const files = mode.swaps ? generators.largestGeneratorBytes : generators.familiesGeneratorBytes;
+  const beside = engineHostMemory(engine, mode);
+  return {
+    gb: Math.ceil((files + beside.bytes + HOST_MEMORY_MARGIN_BYTES) / 1e9),
+    why: [
+      mode.swaps ? `its largest generator's files (${gb(files)} GB)` : `the largest generator's files of each family (${gb(files)} GB)`,
+      ...beside.parts,
+      `a margin of ${HOST_MEMORY_MARGIN_BYTES / 2 ** 30} GiB`
+    ].join(", ")
+  };
+}
+function gb(bytes) {
+  return (bytes / 1e9).toFixed(1);
 }
 
 // src/inference/provider.ts
@@ -29941,19 +30000,6 @@ function podSettingsKey(settings, holder, coexistPeakBytes) {
   ];
   return sha2562(parts.join("\n")).slice(0, 16);
 }
-function podHostMemory(generators, vllmWeightsBytes, pod) {
-  const sleeps = vllmWeightsBytes !== void 0 && pod.swaps && pod.vllmSwap !== "restart";
-  const gb = (bytes) => (bytes / 1e9).toFixed(1);
-  const held = pod.swaps ? generators.largestGeneratorBytes : generators.familiesGeneratorBytes;
-  return {
-    gb: hostMemoryGb(held, sleeps ? vllmWeightsBytes : 0),
-    why: [
-      pod.swaps ? `its largest generator's files (${gb(held)} GB)` : `the largest generator's files of each family (${gb(held)} GB)`,
-      ...sleeps ? [`vLLM's weights while it sleeps (${gb(vllmWeightsBytes)} GB)`] : [],
-      `a margin of ${HOST_MEMORY_MARGIN_BYTES / 2 ** 30} GiB`
-    ].join(", ")
-  };
-}
 function generatorsDiskGb(generators) {
   if (!generators) return 0;
   return Math.ceil(generators.modelBytes / 1e9) + FAMILY_DISK_GB * generators.families.length;
@@ -30769,7 +30815,7 @@ var PodInference = class {
         needsCuda.map(({ what }) => what)
       );
     const vllm2 = onVllm(this.#settings) && !generatorsOnly ? await this.#prepareVllm(log) : void 0;
-    const hostMemory = resolution.generators ? podHostMemory(resolution.generators, vllm2?.weightsBytes, {
+    const hostMemory = resolution.generators ? podHostMemory(resolution.generators, await this.#hostEngine(vllm2?.weightsBytes), {
       swaps,
       vllmSwap: this.#settings.vllmSwap
     }) : void 0;
@@ -30891,22 +30937,33 @@ var PodInference = class {
     );
   }
   /**
+   * The pod's engine, for its host memory: whether vLLM serves a vision tower, from the model's
+   * configuration, which counts when it cannot be read. Undefined on a pod of generators only.
+   */
+  async #hostEngine(weightsBytes) {
+    if (this.#settings.generatorsOnly) return void 0;
+    if (!onVllm(this.#settings)) return { name: "ollama" };
+    const hub = this.#options.hub ?? new HuggingFace(this.#options.fetch);
+    const images = this.#settings.vllm?.["language-model-only"] !== "true" && await hub.vision(this.#settings.model).catch(() => true);
+    return { name: "vllm", weightsBytes, images };
+  }
+  /**
    * Before creating a group's pod, at no cost, on a provider that places pods by their host's
    * memory: a host of the GPU type with `gb` of memory, and CUDA `minCuda` or newer, must have
    * room now, on a kind of host the pod may run on (decision 23 of the plan for generators).
    * Otherwise the profile is unavailable, as for no room.
    */
-  async #checkHostMemory(gb, minCuda) {
+  async #checkHostMemory(gb2, minCuda) {
     if (!this.#host.hostMemoryRoom) return;
     const { gpuType } = this.#settings;
     const found = await Promise.all(
-      this.#hosts.map((host) => this.#host.hostMemoryRoom?.(gpuType, gb, host, minCuda) ?? false)
+      this.#hosts.map((host) => this.#host.hostMemoryRoom?.(gpuType, gb2, host, minCuda) ?? false)
     );
     if (found.some(Boolean)) return;
     const on = this.#hosts.length > 1 ? ` on ${this.#hosts.join(" or ")} hosts` : "";
     const cuda = minCuda ? `, CUDA ${minCuda} or newer` : "";
     throw new PodUnavailable(
-      `No host${on} with ${gpuType}${cuda} and ${gb} GB of memory has room now on ${displayName2(this.#options.gpu.name)}, which the pod's generators need, so no pod was created: try again later, or use another GPU type.`
+      `No host${on} with ${gpuType}${cuda} and ${gb2} GB of memory has room now on ${displayName2(this.#options.gpu.name)}, which the pod's generators need, so no pod was created: try again later, or use another GPU type.`
     );
   }
   /**

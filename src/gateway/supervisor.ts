@@ -3,16 +3,21 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
+import { HOST_MEMORY_MARGIN_BYTES } from "../inference/generator-manifest.ts";
 import type { GeneratorKind } from "../kinds.ts";
 import { type FamilyProcess, killed, type Launch, lastOutput, readJson } from "./family.ts";
 import type { ServedGenerator } from "./generators.ts";
 import {
   cudaFailed,
+  gibText,
   HOST_GPU,
   HOST_MEMORY,
   hostGpuText,
   hostMemoryBlame,
+  hostMemoryRefusal,
   MEMORY_ESTIMATE,
+  type MemoryRoom,
+  roomText,
 } from "./host.ts";
 import type { RequestRecord } from "./usage.ts";
 
@@ -48,6 +53,13 @@ export interface Primary {
   unload(next?: GeneratorNeed): Promise<SwapOutcome | undefined> | Promise<void>;
   /** Serves the model again, as it did before. */
   load(): Promise<SwapOutcome | undefined> | Promise<void>;
+  /**
+   * Frees what it still holds of the host's memory while it is out, as a sleeping vLLM does;
+   * undefined when it holds nothing. `load` starts it again.
+   */
+  stop?(reason: string): Promise<SwapOutcome | undefined>;
+  /** Whether the pod has none, as one of generators only: there is nothing to swap out. */
+  absent?: true;
 }
 
 /** The gateway's queue of completions, which waits while the generators have the GPU. */
@@ -166,6 +178,10 @@ interface Job {
  * job's model is unloaded, so its figure is the process's without one. `host_memory_before_mib` and `host_memory_peak_mib` are the pod's host memory,
  * every process's, without the files' cache (`hostMemoryUsed` in host.ts), sampled with the GPU's.
  *
+ * `host_memory_need_mib` and `host_memory_room_mib` are the last check of the host's memory before
+ * the job (`#roomFor`), and `host_memory_action` the furthest it went to make room, when there was
+ * none at first: idle servers stopped, the primary taken out, or the job refused.
+ *
  * Times in seconds, memory in MiB.
  */
 export interface JobMeasures {
@@ -180,6 +196,9 @@ export interface JobMeasures {
   gpu_idle_mib?: number;
   host_memory_before_mib?: number;
   host_memory_peak_mib?: number;
+  host_memory_need_mib?: number;
+  host_memory_room_mib?: number;
+  host_memory_action?: "servers-stopped" | "engine-out" | "refused";
 }
 
 /**
@@ -215,6 +234,8 @@ export interface HostMemoryReaders {
   kills: () => Promise<number | undefined>;
   limit: () => Promise<number | undefined>;
   askedGb?: number | undefined;
+  /** What the pod may still take (`memoryRoom`), which each job is checked against. */
+  room?: (() => Promise<MemoryRoom | undefined>) | undefined;
 }
 
 /** Why a server stopped, for its jobs and its family, and the cause's marker when one is known. */
@@ -284,6 +305,8 @@ export class Supervisor {
   /** Each server's OOM kills before it started, and the model of its last job. */
   readonly #oomBefore = new WeakMap<FamilyProcess, Promise<number | undefined>>();
   readonly #serving = new WeakMap<FamilyProcess, string>();
+  /** The model each server keeps loaded, from its last job when that succeeded. */
+  readonly #loaded = new WeakMap<FamilyProcess, string>();
   /** Why each server stopped, worked out once. */
   readonly #whyStopped = new WeakMap<FamilyProcess, Promise<Stopped>>();
   /** The jobs taken from the queue whose servers are not done with them (`#next`). */
@@ -370,7 +393,7 @@ export class Supervisor {
       ...(this.#failure ? { failure: this.#failure } : {}),
       ...(this.#failureCode ? { failureCode: this.#failureCode } : {}),
       swaps: this.#swaps,
-      ...(this.#swaps ? { gpu: this.#gpu } : {}),
+      ...(this.#swaps || this.#gpu === "generators" ? { gpu: this.#gpu } : {}),
       models: this.#served.map(({ model, kind, family }) => ({ model, kind, family })),
       families: [...this.#processes.keys()],
       ...(this.#failedFamilies.size > 0
@@ -607,12 +630,16 @@ export class Supervisor {
     return job;
   }
 
-  /** Runs a job beside the primary, then lets the next one start, however it ended. */
+  /**
+   * Runs a job beside the primary, then lets the next one start, however it ended. The primary
+   * serves again first when the host's memory had no room for both (`#roomFor`).
+   */
   async #runBeside(job: Job): Promise<void> {
     try {
       await this.#run(job);
       await this.#settle(job.family);
     } finally {
+      if (this.#gpu === "generators") await this.#toPrimary();
       this.#active.delete(job);
       this.#pump();
     }
@@ -695,6 +722,94 @@ export class Supervisor {
     if (need && need.bytes > this.#madeRoom) await this.#moreRoom(need);
     await this.#run(job);
     if (this.#queue[0]?.family !== job.family) await this.#stopFamily(job.family, true);
+  }
+
+  /**
+   * Makes sure that the host's memory holds a job's generator before its server gets the job, in
+   * every mode and beside any engine (decision 39 of the plan for generators), so that no job
+   * loads into a memory the kernel would then take back by killing a process. The need is its
+   * files and `HOST_MEMORY_MARGIN_BYTES`, or the margin alone when its server has it loaded.
+   *
+   * Without room, it frees what it can and reads the room again after each, so nothing is counted
+   * by guess: its family's server when that holds another model, which would be unloaded anyway;
+   * the other families' idle servers; then the primary, taken out for this job when the services
+   * coexist, or stopped when it sleeps. Gives why the job must fail when the room still falls
+   * short, and undefined when the job may go on, as when the room cannot be read.
+   */
+  async #roomFor(job: Job): Promise<Stopped | undefined> {
+    const readers = this.#options.hostMemory;
+    if (!readers?.room) return undefined;
+    const { model, family } = job;
+    const files = this.#served.find((one) => one.model === model)?.bytes ?? 0;
+    const serverOf = async (one: string) => this.#processes.get(one)?.catch(() => undefined);
+    const loadedBy = async (one: string) => {
+      const server = await serverOf(one);
+      return server && this.#loaded.get(server);
+    };
+    /** What the job needs against the room, when it falls short. */
+    const short = async (): Promise<string | undefined> => {
+      const room = await readers.room?.().catch(() => undefined);
+      if (!room) {
+        this.#options.log(`The host's free memory could not be read: ${model} runs unchecked.`);
+        return undefined;
+      }
+      const loaded = (await loadedBy(family)) === model;
+      const need = (loaded ? 0 : files) + HOST_MEMORY_MARGIN_BYTES;
+      job.measured.host_memory_need_mib = mib(need) as number;
+      job.measured.host_memory_room_mib = mib(room.bytes) as number;
+      const margin = `a margin of ${gibText(HOST_MEMORY_MARGIN_BYTES)} GiB`;
+      const what = loaded
+        ? `it is loaded, and ${margin} takes ${gibText(need)} GiB`
+        : `its files (${gibText(files)} GiB) and ${margin} take ${gibText(need)} GiB`;
+      const sum = `${what}, and ${roomText(room)}`;
+      if (need > room.bytes) return sum;
+      this.#options.log(`The host's memory holds ${model}: ${sum}.`);
+      return undefined;
+    };
+    let sum = await short();
+    if (sum === undefined) return undefined;
+    const others = [...this.#processes.keys()].filter((one) => one !== family);
+    const own = (await loadedBy(family)) === model ? [] : [family];
+    for (const one of [...own, ...others]) {
+      const server = await serverOf(one);
+      // One that only checked jobs holds no model.
+      if (!server || !this.#used.has(server)) continue;
+      this.#options.log(
+        `The host's memory has no room for ${model}: ${sum}. The idle ${one} generator server stops.`,
+      );
+      await this.#stopFamily(one, true);
+      job.measured.host_memory_action = "servers-stopped";
+      sum = await short();
+      if (sum === undefined) return undefined;
+    }
+    const primary = this.#primary;
+    if (primary && !primary.absent) {
+      if (this.#gpu === "primary") {
+        this.#options.log(
+          `The host's memory has no room for ${model} beside the primary: ${sum}. The primary goes out for this job.`,
+        );
+        const unload = await this.#toGenerators(job);
+        if (unload !== undefined) job.measured.unload_s = unload;
+        job.measured.host_memory_action = "engine-out";
+        sum = await short();
+        if (sum === undefined) return undefined;
+      }
+      const stopped = await primary
+        .stop?.(`the host's memory has no room for ${model}: ${sum}`)
+        .catch((failure: unknown) => {
+          this.#options.log(`Could not stop the primary: ${message(failure)}.`);
+          return undefined;
+        });
+      if (stopped) {
+        this.#swap = { ...this.#swap, ...wayOf(stopped) };
+        job.measured.host_memory_action = "engine-out";
+        sum = await short();
+        if (sum === undefined) return undefined;
+      }
+    }
+    job.measured.host_memory_action = "refused";
+    const limit = await readers.limit().catch(() => undefined);
+    return hostMemoryRefusal(model, sum, limit, readers.askedGb);
   }
 
   /** The largest generator of `jobs`, by its files' bytes. */
@@ -906,6 +1021,9 @@ export class Supervisor {
       );
     }
     job.record.forwarded ??= this.#now();
+    const refused = await this.#roomFor(job);
+    if (refused) return this.#finish(job, "failed", refused.text, refused.code);
+    if (signal.aborted) return this.#finish(job, "cancelled");
     let server: FamilyProcess;
     try {
       const starting = this.#now();
@@ -925,6 +1043,7 @@ export class Supervisor {
     });
     // What the server loads now, which its end names.
     this.#serving.set(server, job.model);
+    this.#loaded.delete(server);
     // Before the server has the job, which may take the GPU at once when its model is loaded; a
     // slow reading does not hold it.
     const reading = this.#memory();
@@ -1034,6 +1153,7 @@ export class Supervisor {
         if (reserved !== undefined) job.measured.gpu_reserved_peak_mib = reserved;
         const state = polled.state;
         if (state === "succeeded") {
+          this.#loaded.set(server, job.model);
           try {
             await this.#keep(job, server, id, polled.output as Record<string, unknown>);
           } catch (failure) {
@@ -1164,8 +1284,8 @@ export class Supervisor {
     job.errorCode = state === "failed" ? code : undefined;
     job.finished = this.#now();
     job.record.end ??= job.finished;
-    if (job.started !== undefined) {
-      job.measured.run_s ??= seconds(job.started, job.finished);
+    if (job.started !== undefined) job.measured.run_s ??= seconds(job.started, job.finished);
+    if (job.started !== undefined || job.measured.host_memory_action === "refused") {
       this.#measured.push({ model: job.model, task: job.task, ...job.measured });
       this.#measured.splice(0, Math.max(0, this.#measured.length - MEASURED_JOBS));
     }

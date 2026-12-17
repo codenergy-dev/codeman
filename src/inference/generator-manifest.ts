@@ -44,7 +44,7 @@ export const VLLM_SWAP_VARIABLE = "CODEMAN_VLLM_SWAP";
 export const VLLM_WEIGHTS_VARIABLE = "CODEMAN_VLLM_WEIGHTS_BYTES";
 
 /**
- * The host memory a group's pod asked for, in GB (`podHostMemory` in selfhosted.ts): the gateway
+ * The host memory a group's pod asked for, in GB (`podHostMemory` in host-memory.ts): the gateway
  * blames Codeman's estimate, not the host, for a generator the host's memory killed at or above it
  * (step 41 of the plan for generators).
  */
@@ -128,10 +128,10 @@ export interface GeneratorManifest {
 }
 
 /**
- * Room kept in the host's memory beyond the files a generator loads, and vLLM's weights while it
- * sleeps: for the generator server's Python, torch and its buffers, which the files do not count.
- * The gateway keeps it before vLLM sleeps (step 19 of the plan for generators), and `open-key`
- * adds it to the host memory a group's pod asks for (step 29).
+ * Room kept in the host's memory beyond the files a generator loads: for the generator server's
+ * Python, torch and its buffers, which the files do not count. The gateway keeps it before vLLM
+ * sleeps (step 19 of the plan for generators), and `open-key` adds it, and the engine's part, to
+ * the host memory a group's pod asks for (`podHostMemory` in host-memory.ts).
  */
 export const HOST_MEMORY_MARGIN_BYTES = 2 * 2 ** 30;
 
@@ -194,16 +194,6 @@ export function heldGeneratorBytes(
     largestGeneratorBytes: Math.max(0, ...largest),
     familiesGeneratorBytes: largest.reduce((total, bytes) => total + bytes, 0),
   };
-}
-
-/**
- * The host memory a group's pod asks of its provider, in GB (10^9 bytes), rounded up (decision 23
- * of the plan for generators, step 29): the files of the generators it holds at once, which
- * diffusers' CPU offload keeps in the host's memory, plus vLLM's weights when vLLM sleeps beside
- * them, plus `HOST_MEMORY_MARGIN_BYTES`.
- */
-export function hostMemoryGb(generatorsBytes: number, vllmWeightsBytes = 0): number {
-  return Math.ceil((generatorsBytes + vllmWeightsBytes + HOST_MEMORY_MARGIN_BYTES) / 1e9);
 }
 
 const SHA256 = /^[0-9a-f]{64}$/;

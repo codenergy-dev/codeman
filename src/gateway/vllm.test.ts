@@ -635,6 +635,16 @@ test("a larger generator while vLLM sleeps checks the memory again, without its 
   assert.deepEqual(vllm.calls, ["/sleep?level=1", "stop", "start 32768", "/health"]);
 });
 
+test("a vLLM that sleeps stops when asked, to free the host's memory, and no other one does", async () => {
+  const vllm = swappable();
+  assert.equal(await vllm.primary.stop?.("no room"), undefined, "it serves");
+  await vllm.primary.unload(IMAGE);
+  assert.deepEqual(await vllm.primary.stop?.("no room"), { way: "restart", reason: "no room" });
+  assert.equal(await vllm.primary.stop?.("no room"), undefined, "it is stopped already");
+  await vllm.primary.load();
+  assert.deepEqual(vllm.calls, ["/sleep?level=1", "stop", "start 32768", "/health"]);
+});
+
 test("a failed sleep stops vLLM; a failed wake-up, or its exit while asleep, starts it again", async () => {
   const sleepless = swappable();
   sleepless.answers["/sleep?level=1"] = 500;

@@ -16,6 +16,7 @@ import {
   DiskFull,
   download,
   familyCommand,
+  familyGpuCap,
   GPU_CHECK_CODE,
   generatorsCudaRefusal,
   generatorsPeakBytes,
@@ -817,6 +818,26 @@ test("a family's server serves its own generators, and fakes only the kinds it i
   // A family that serves no music fakes none.
   assert.doesNotMatch(args("triposr", ["music"]), /--fake/);
   assert.throws(() => familyCommand(prepared, "other", places), /has no other generators/);
+  // The GPU's cap, on a GPU only.
+  const capped = (variant: "cpu" | "cu130") =>
+    familyCommand({ ...prepared, variant }, "diffusers", places, [], 2 ** 30).args.join(" ");
+  assert.match(capped("cu130"), / --device cuda --gpu-cap-bytes 1073741824 --outputs \/o$/);
+  assert.doesNotMatch(capped("cpu"), /--gpu-cap-bytes/);
+});
+
+test("a family's GPU cap: only beside a primary, whatever its engine", () => {
+  const mib = 2 ** 20;
+  const served = [
+    { model: "Wan-AI/Wan2.2-TI2V-5B-Diffusers", kind: "video" as const, family: "diffusers" },
+    { model: "stabilityai/TripoSR", kind: "3d" as const, family: "triposr" },
+  ];
+  const keptBytes = 30_673 * mib;
+  assert.equal(familyGpuCap(served, "diffusers", { swaps: false, keptBytes }), 25_948 * mib);
+  // Swapping, by `open-key`'s choice or the gateway's own.
+  assert.equal(familyGpuCap(served, "diffusers", { swaps: true, keptBytes }), undefined);
+  // Generators only: the pod keeps nothing free of an engine.
+  const alone = { swaps: false, keptBytes: undefined };
+  assert.equal(familyGpuCap(served, "diffusers", alone), undefined);
 });
 
 /** A pod's generators of three families, on a GPU. */

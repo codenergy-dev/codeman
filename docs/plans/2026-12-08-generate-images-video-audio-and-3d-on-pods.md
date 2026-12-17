@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-17T14:29:48-03:00
+updated_at: 2026-12-17T14:50:00-03:00
 commit: ef8a9e6
 ---
 
@@ -383,7 +383,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (b) **The same count for pods without generators:** the engine's part and a margin. Fewer hosts qualify for the pods used most.
      - (c) **A limit on the checkpoints** (`LLAMA_ARG_CTX_CHECKPOINTS`), side by side: less memory, and more of a long prompt processed again.
    - **Recommendation:** (a) now. (b) in a plan of its own, since it changes every pod. (c) only if (a) shows the need.
-   - **Answer:** open.
+   - **Answer (2026-12-17):** as recommended: (a) now (step 51); (b) in [a plan of its own](2026-12-17-ask-host-memory-for-every-pod.md), which also holds (c), to do only if (a) shows the need.
 
 ### Changes that need approval
 
@@ -421,7 +421,9 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | A Runpod pod's system log read once by `open-key`, and a pod whose image never starts downloading replaced after 2 minutes | Pods' behavior; external service already in use, new API | 33 | Approved 2026-12-16 |
 | A failed job blamed on the host when its GPU no longer answers | Pods' behavior | 34 | Approved 2026-12-16 |
 | One generator job at a time on a pod whose services coexist, with the largest peak kept free instead of the sum | Pods' behavior | 36 | Approved 2026-12-16 |
-| A cap on a generator's GPU memory on a pod whose services coexist | Pods' behavior | 37 | Open |
+| A cap on a generator's GPU memory on a pod whose services coexist | Pods' behavior | 37 | Approved 2026-12-17 |
+| A group pod's host memory asked with the engine's own part, by engine and mode | Pods' behavior | 38 | Approved 2026-12-17 |
+| A generator job that takes the model out, or fails before it loads, when the host's memory has no room | Pods' behavior | 39 | Approved 2026-12-17 |
 | A generator's peak read from PyTorch, and no pod refused for a peak above its GPU's memory | Pods' behavior | 35, 6 | Approved 2026-12-16 |
 
 ## Steps
@@ -602,6 +604,7 @@ The steps run through to the end without stopping between them, as the maintaine
       | `3d` | 3,253 | 473 | 3,726 | 4,750 | 2,933 | 3,957 |
 
     - **What they keep free:** 30,673 MiB for the five, the video beside an idle 3D; 13,749 without the video.
+    - **Done** (this commit), from the RTX PRO 6000 alone, since the RTX 5090's dispatches came before step 47's measure: [what the generators need](../inference/pods.md#what-the-generators-need). By the estimate, beside a model of 1,000 MiB with 4 GiB of K/V cache, the five coexist on 48 GB and up, the four without the video on 24 GB, and speech alone on 16 GB; the video alone coexists on 32 GB only beside a model as small as the check's 0.5B. Unit tests use the real figures; a generator without one is tested with tables given to the function. Unconfirmed on a pod: anything side by side, since every dispatch so far swapped (step 27).
 26. **vLLM's K/V cache when the services coexist** (decision 21): `open-key` gives the pod the generators' peaks' total, and the gateway starts vLLM with `--kv-cache-memory-bytes` set to its budget less its weights and that total, refusing the coexistence, and swapping instead, when that leaves less than the K/V cache's floor. Done when unit tests cover the arguments and the refusal, and the docs say so.
     - **Done** (this commit): [side by side](../inference/pods.md#side-by-side). `open-key` gives a coexisting pod `CODEMAN_GENERATORS_PEAK_BYTES`, the peaks' sum from `servicesFit`, which its hash and its key in the cache of fits name; a pod that swaps keeps both. vLLM starts with `--kv-cache-memory-bytes` = ⌈the GPU's total from `nvidia-smi` × `gpu-memory-utilization`⌉ − `CODEMAN_VLLM_WEIGHTS_BYTES` − the peaks; vLLM 0.32's cache config says the field, when set, ignores `gpu_memory_utilization`. `open-key` already refuses coexistence when its estimate shows the floor short; the gateway swaps instead (the supervisor's `swaps` set before the primary serves, vLLM restarted on its whole budget with sleep mode) when a figure is unknown, nothing is left, or the capped fit fails, such as below the floor, from vLLM's own measures in `prepareVllm`. Found on the way: Ollama was not safe either, since the gateway's fit takes the largest context the GPU holds; beside generators it starts with `OLLAMA_GPU_OVERHEAD` raised by the peaks, with the same fallback. A pod that falls back keeps the capacity `open-key` gave it. Unconfirmed on a GPU: the flag's spelling, from `EngineArgs`' kebab-case rule (the tuning page names `--kv-cache-memory`), and the gap between `nvidia-smi`'s total and the one vLLM reads.
 27. **The side-by-side check:** when the `generate` check's pod coexists, each job runs while a chat is sent to the primary, and the line gives `swaps=false`, the chat's time during the job, and the GPU's peak against its memory. Dispatched by the maintainer on an RTX PRO 6000 after step 25. Done when unit tests cover it.
@@ -743,11 +746,22 @@ The steps run through to the end without stopping between them, as the maintaine
     - The generators' files and the margin of 2 GiB stay as they are, in every combination.
     - For the five generators beside a model of 1 GB: 43 GB with vLLM that swaps and 44 side by side; 37 and 49 with Ollama.
     - Done when unit tests cover each cell of the table, with and without images, on both providers, and the docs give it.
+    - **Done** (this commit): [the host's memory](../inference/pods.md#the-hosts-memory). `engineHostMemory` in `src/inference/host-memory.ts` gives the engine's part and `podHostMemory` the whole, with its parts for the log. `open-key` reads whether the model takes images from its configuration on Hugging Face. **The check** asks the GPU types for the smaller of the two modes' needs, since the mode depends on each type's memory: the larger would leave out some that could serve; `open-key` then reads the room with the exact need, before any pod. **vLLM's sleep** needs no change: its processes are in use already when the gateway reads the room, so they count once. Unconfirmed on a pod: `llama-server`'s 1 GiB, an estimate; vLLM's 4.5 GiB with a model other than the 0.5B; and both caches once full.
 50. **A generator's GPU memory, capped side by side** (decision 37), beside either engine.
     - **The cap:** the memory kept free for the generators, less what the other families hold while idle and 768 MiB that a process holds outside PyTorch, which never took more than 739. The family's server sets it with `torch.cuda.set_per_process_memory_fraction` once CUDA starts.
     - **Only side by side:** none when the services swap, the gateway's own fallback to swapping included, nor on a pod of generators only, where nothing else asks the GPU for memory while a job runs.
     - **A job that reaches it** fails alone, with an error that says the generator needs more than the pod keeps free for it beside its model.
     - Done when unit tests cover the cap of each family, its absence in the other modes, and the error, and the docs say so.
+    - **Done** (this commit): [side by side](../inference/pods.md#side-by-side) and [the generator server](../inference/generator-server.md#the-gpus-memory). `generatorCaps` gives each family's cap, 25,948 MiB for diffusers and 22,848 for TripoSR with all five; the gateway reads whether the services swap when the family's server starts, so its own fallback gives none, and passes `--gpu-cap-bytes`, new in the server, on a `cu130` pod. The server sets it once, before its first model loads. PyTorch 2.14.1's allocator gives its cache back and tries again before it fails at the cap, from its source. Unconfirmed on a GPU: that the cap holds, and that the video at its defaults runs under it.
+51. **The host's memory checked before every job** (decision 39), in every combination: vLLM asleep or restarting, Ollama, side by side, and generators only.
+    - **The need:** the generator's files and the margin of 2 GiB, or the margin alone when its family's server already has it loaded. The supervisor compares it, just before the job goes to the server and after the swap when there is one, with the memory the pod may still use.
+    - **Making room:** when it falls short, the supervisor frees what it can, one at a time, and reads the room again after each, so that nothing is counted by guess: the family's own server when it holds another model, which would be unloaded anyway; the other families' idle servers; then the engine. Side by side, the engine goes out for that job and comes back after it, while the other tasks' completions wait; a vLLM that sleeps stops.
+    - **Still short:** the job fails before its model loads, with the figures, blamed on the host or on Codeman's estimate as a killed one is. It is no crash of its family.
+    - **A room that cannot be read** lets the job go on, as today.
+    - **The room** counts the files' cache as free, active or not, since the kernel takes it back before it kills a process. Today only the inactive part counts, which would refuse jobs on a pod that just downloaded its generators. vLLM's choice between sleeping and stopping reads the same room.
+    - **The log** gives each decision with its figures, and the check prints the need, the room and what was done.
+    - Done when unit tests cover each combination with and without room, and the docs say so.
+    - **Done** (this commit): [before every job](../inference/pods.md#before-every-job), [vLLM's sleep](../inference/pods.md#vllms-sleep) and [the generate check](../development/e2e/suite.md#the-generate-check). `#roomFor` in the supervisor decides, for every mode, with `memoryRoom` and `HOST_MEMORY_MARGIN_BYTES`; `Primary.stop`, vLLM's alone, stops one that sleeps. The refusal, `hostMemoryRefusal`, has the error codes of a killed server. The check prints `host_memory_need_mib`, `host_memory_room_mib` and `host_memory_action`. Unconfirmed on a pod: each way of making room, which needs a host with little memory, and that a provider's container shows its own cgroup's use and cache.
 
 ### The E2E workflow's parameters
 
