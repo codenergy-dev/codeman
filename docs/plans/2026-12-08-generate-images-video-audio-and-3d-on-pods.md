@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-17T14:11:02-03:00
+updated_at: 2026-12-17T14:29:48-03:00
 commit: ef8a9e6
 ---
 
@@ -364,7 +364,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (b) **Leave it,** and see whether step 27's check shows it.
    - **Recommendation:** (a), with step 25.
    - **Measured (2026-12-17):** the risk is real. On the RTX PRO 6000 the video's process held 32,351 MiB at its peak, cache included, where 24,287 is its need and 26,716 its figure in the table: 5,635 MiB past what would be kept free for a video alone. The 8% that vLLM leaves is 7,831 MiB on that GPU and 3,932 on one of 48 GB, where vLLM would run short.
-   - **Answer:** open.
+   - **Answer (2026-12-17):** (a), whatever the engine (step 50).
 
 38. **The engine's own host memory,** found by step 24's dispatch of 2026-12-17: the pod used 37,428 MiB (39.2 GB) of its host's memory during the video, and Codeman had asked for 38 GB (36,240 MiB). The pod had some 170 GiB, so nothing failed; on a host of exactly what Codeman asks, the kernel would likely have killed the video's server, and the paid run with it. The generators are not the cause: each took its files' size plus 1.6 GiB at most, within the margin of 2 GiB. What nothing counts is the rest of the pod, vLLM's processes above all: 5,327 MiB before each job, with vLLM asleep, of which its weights, which are counted, are about 1,000.
    - **Options:**
@@ -372,6 +372,17 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (b) **A larger margin for every pod:** simpler, but it asks more of pods that swap by restarting vLLM, or run generators only, which do not need it.
      - (c) **Leave it:** a host near the minimum may lose the job.
    - **Recommendation:** (a), before any other dispatch.
+   - **Answer (2026-12-17):** (a), and for every combination of engine and mode, not only the one that showed it (step 49). The maintainer asked whether Ollama needs it: it does, side by side, for another reason. Ollama's `llama-server` keeps up to 8 GiB of earlier prompts in the host's memory, its default, as the pods' logs say ("prompt cache is enabled, size limit: 8192 MiB"). vLLM keeps up to 4 GiB of processed images, its default, for a model that takes them. No check has shown either, since each sends a few short prompts.
+
+39. **The host memory that stays uncounted,** found while answering decision 38.
+   - **`llama-server`'s checkpoints:** for a model with sliding window attention, or whose memory cannot be rolled back, such as a recurrent one, it keeps up to 32 copies of a part of each slot's state in the host's memory, one per 8,192 tokens or more, outside the 8 GiB limit. Their size depends on the model: by its shape, some 650 MiB each for Gemma 3 27B, so several GiB a slot at a long context. An estimate: none was measured.
+   - **Pods of a language model alone** ask for no host memory at all, with either engine. On Runpod they may land on a host with little of it; on Salad they get 32 GB.
+   - **Whatever is not foreseen:** outside vLLM's sleep, nothing looks at the host's memory before a job starts.
+   - **Options,** which can be combined:
+     - (a) **A check before every job,** in every combination: the supervisor compares the memory the pod may still use with what the generator's files and the margin need. When it falls short side by side, the pod swaps for that job, which frees the engine's caches; when it still falls short, the job fails at once, saying why, instead of the kernel killing a process mid-run.
+     - (b) **The same count for pods without generators:** the engine's part and a margin. Fewer hosts qualify for the pods used most.
+     - (c) **A limit on the checkpoints** (`LLAMA_ARG_CTX_CHECKPOINTS`), side by side: less memory, and more of a long prompt processed again.
+   - **Recommendation:** (a) now. (b) in a plan of its own, since it changes every pod. (c) only if (a) shows the need.
    - **Answer:** open.
 
 ### Changes that need approval
@@ -580,7 +591,7 @@ The steps run through to the end without stopping between them, as the maintaine
 24. **The peaks at the server's defaults,** dispatched by the maintainer: every kind at `generate-settings=default`, on an RTX 5090 and on an RTX PRO 6000 Server Edition, the video in a dispatch of its own on each. Done when recorded in [What the checks measured](#what-the-checks-measured).
     - **Done:** the RTX 5090 on 2026-12-15 and 16, the RTX PRO 6000 on 2026-12-17, with PyTorch's own peaks (step 47).
 25. **The table filled** (decision 19): `GENERATOR_PEAKS` takes, for each model, the higher of step 24's two peaks plus a margin of 10% or 1 GiB, whichever is larger. Done when unit tests cover a pod that coexists and one that swaps with the real figures.
-    - **The figures,** by step 47's rule, from the RTX PRO 6000, in MiB; the idle memory takes the same margin. They wait for decision 37: filling the table is what first lets a pod run its services side by side.
+    - **The figures,** by step 47's rule, from the RTX PRO 6000, in MiB; the idle memory takes the same margin. Filling the table is what first lets a pod run its services side by side, so it goes in with steps 49 and 50.
 
       | Model's kind | Allocated | Outside PyTorch | Need | `GENERATOR_PEAKS` | Idle | `GENERATOR_IDLE` |
       | --- | --- | --- | --- | --- | --- | --- |
@@ -719,6 +730,25 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The measures:** `gpu_idle_mib`, from the poll that sees the job ended, is the GPU's memory then, less the memory before the job, now read before the server gets the job, plus what the process held from its last job; it stays right when the job unloads another model first. None after a cancelled or late job. `host_memory_before_mib` and `host_memory_peak_mib` (`hostMemoryUsed` in `host.ts`) come from the same polls; the check prints the three, failed jobs included.
     - **Unconfirmed on a pod:** the figures themselves, that an unloaded model's memory goes back to the host and the GPU with the real libraries, whether a provider's container sees its own cgroup's `memory.stat`, and two families side by side on a GPU.
 
+49. **The host memory asked, by engine and mode** (decision 38). One function gives the engine's part for every combination, and everything that sizes or logs the need reads it: `open-key`, Runpod's filter, Salad's container, and the live check.
+
+    | Engine | While a generator runs, when the services swap | Side by side |
+    | --- | --- | --- |
+    | vLLM that sleeps | Its processes, 4.5 GiB, its weights, and its image cache | 4.5 GiB and its image cache |
+    | vLLM that restarts (`vllmSwap: restart`) | Nothing: it is stopped | As above |
+    | Ollama | Nothing: `llama-server` exits with the model | `llama-server`'s prompt cache, 8 GiB, and its process, 1 GiB until measured |
+    | None | Nothing | Nothing |
+
+    - **The image cache** is 4 GiB, vLLM's default, for a model with a vision tower that vLLM serves; nothing with `language-model-only`. When the model's configuration cannot be read, it counts.
+    - The generators' files and the margin of 2 GiB stay as they are, in every combination.
+    - For the five generators beside a model of 1 GB: 43 GB with vLLM that swaps and 44 side by side; 37 and 49 with Ollama.
+    - Done when unit tests cover each cell of the table, with and without images, on both providers, and the docs give it.
+50. **A generator's GPU memory, capped side by side** (decision 37), beside either engine.
+    - **The cap:** the memory kept free for the generators, less what the other families hold while idle and 768 MiB that a process holds outside PyTorch, which never took more than 739. The family's server sets it with `torch.cuda.set_per_process_memory_fraction` once CUDA starts.
+    - **Only side by side:** none when the services swap, the gateway's own fallback to swapping included, nor on a pod of generators only, where nothing else asks the GPU for memory while a job runs.
+    - **A job that reaches it** fails alone, with an error that says the generator needs more than the pod keeps free for it beside its model.
+    - Done when unit tests cover the cap of each family, its absence in the other modes, and the error, and the docs say so.
+
 ### The E2E workflow's parameters
 
 | Run | Inputs of `e2e.yml` | Secrets and variables, in the `E2E` environment | Cost |
@@ -767,11 +797,12 @@ The steps run through to the end without stopping between them, as the maintaine
 
    **Done** on 2026-12-17.
 
-5. After step 25, step 27's side by side on the RTX PRO 6000: every kind at cheap settings, once with vLLM and once with Ollama. Each `generate.<kind>` line should say `swaps=false`, with `chat_during_job_http_status=200` and `gpu_peak_mib` below `gpu_memory_mib`.
+5. After step 25, step 27's side by side on the RTX PRO 6000: every kind, once with vLLM at the server's defaults, since only the real video tests step 50's cap, and once with Ollama at cheap settings, which also measures Ollama's host memory for step 49. Each `generate.<kind>` line should say `swaps=false`, with `chat_during_job_http_status=200` and `gpu_peak_mib` below `gpu_memory_mib`.
 
    ```sh
    gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
-     -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 -f generate-kinds=image,video,speech,music,3d
+     -f generate-settings=default -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 \
+     -f generate-kinds=image,video,speech,music,3d
    gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
      -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 -f generate-engine=ollama \
      -f generate-kinds=image,video,speech,music,3d
