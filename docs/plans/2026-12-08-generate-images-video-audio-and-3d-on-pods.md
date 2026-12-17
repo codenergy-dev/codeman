@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-16T12:07:57-03:00
+updated_at: 2026-12-17T14:11:02-03:00
 commit: ef8a9e6
 ---
 
@@ -363,6 +363,15 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (a) **A cap on the job's process** at the memory kept free for the generators (`torch.cuda.set_per_process_memory_fraction`), side by side only. PyTorch gives its cache back before it fails an allocation, so a job within the measured peak runs as before, and a larger one fails alone, with its own out-of-memory error. It brings forward step 3 of the [plan to run several at once](2026-12-16-run-generators-in-parallel.md).
      - (b) **Leave it,** and see whether step 27's check shows it.
    - **Recommendation:** (a), with step 25.
+   - **Measured (2026-12-17):** the risk is real. On the RTX PRO 6000 the video's process held 32,351 MiB at its peak, cache included, where 24,287 is its need and 26,716 its figure in the table: 5,635 MiB past what would be kept free for a video alone. The 8% that vLLM leaves is 7,831 MiB on that GPU and 3,932 on one of 48 GB, where vLLM would run short.
+   - **Answer:** open.
+
+38. **The engine's own host memory,** found by step 24's dispatch of 2026-12-17: the pod used 37,428 MiB (39.2 GB) of its host's memory during the video, and Codeman had asked for 38 GB (36,240 MiB). The pod had some 170 GiB, so nothing failed; on a host of exactly what Codeman asks, the kernel would likely have killed the video's server, and the paid run with it. The generators are not the cause: each took its files' size plus 1.6 GiB at most, within the margin of 2 GiB. What nothing counts is the rest of the pod, vLLM's processes above all: 5,327 MiB before each job, with vLLM asleep, of which its weights, which are counted, are about 1,000.
+   - **Options:**
+     - (a) **Count it:** 4.5 GiB more on a pod whose engine is vLLM, asleep or side by side, the margin of 2 GiB staying the generators'. The five generators then ask 43 GB when they swap and 44 side by side, with this check's model, instead of 38 and 39. Fewer hosts qualify, and none was seen to cost more for it. Ollama's is not measured yet: the next dispatch with it gives the figure.
+     - (b) **A larger margin for every pod:** simpler, but it asks more of pods that swap by restarting vLLM, or run generators only, which do not need it.
+     - (c) **Leave it:** a host near the minimum may lose the job.
+   - **Recommendation:** (a), before any other dispatch.
    - **Answer:** open.
 
 ### Changes that need approval
@@ -569,7 +578,19 @@ The steps run through to the end without stopping between them, as the maintaine
 23. **The check's fields and cap.** `vllm_load_s` becomes `engine_load_s`, which names the primary's load after a job whatever its engine; the measures already recorded here keep their old name. The pod check's cap becomes US$ 2 (decision 22). The workflow's `gpu` offers the RTX PRO 6000's IDs, from [GPU types](../web/runpod/gpu-types.md), refreshed on 2026-12-11. Done when the check's and the workflow's tests pass.
     - **Done** (this commit): `engine_load_s` in `e2e/live/check.ts` and [the generate check](../development/e2e/suite.md#the-generate-check); `MAX_RUN_USD` is 2 there, and the OpenRouter check's stays 1. `NVIDIA RTX PRO 6000 Blackwell Server Edition` and `Workstation Edition` (96 GB) are in `EXPLICIT_GPU_MEMORY_GB`, so in `GPU_TYPES` and the workflow's `gpu`, for an explicit `--gpu` only: `auto` never takes them. An explicit ID reads the catalog alone, with no cap on memory but `unfit`'s. The refusal of an unknown `--gpu` no longer lists the IDs, which outgrew a reason's 300 characters.
 24. **The peaks at the server's defaults,** dispatched by the maintainer: every kind at `generate-settings=default`, on an RTX 5090 and on an RTX PRO 6000 Server Edition, the video in a dispatch of its own on each. Done when recorded in [What the checks measured](#what-the-checks-measured).
+    - **Done:** the RTX 5090 on 2026-12-15 and 16, the RTX PRO 6000 on 2026-12-17, with PyTorch's own peaks (step 47).
 25. **The table filled** (decision 19): `GENERATOR_PEAKS` takes, for each model, the higher of step 24's two peaks plus a margin of 10% or 1 GiB, whichever is larger. Done when unit tests cover a pod that coexists and one that swaps with the real figures.
+    - **The figures,** by step 47's rule, from the RTX PRO 6000, in MiB; the idle memory takes the same margin. They wait for decision 37: filling the table is what first lets a pod run its services side by side.
+
+      | Model's kind | Allocated | Outside PyTorch | Need | `GENERATOR_PEAKS` | Idle | `GENERATOR_IDLE` |
+      | --- | --- | --- | --- | --- | --- | --- |
+      | `image` | 8,020 | 691 | 8,711 | 9,735 | 733 | 1,757 |
+      | `video` | 23,548 | 739 | 24,287 | 26,716 | 1,105 | 2,129 |
+      | `speech` | 5,378 | 541 | 5,919 | 6,943 | 6,033 | 7,057 |
+      | `music` | 8,069 | 699 | 8,768 | 9,792 | 1,289 | 2,313 |
+      | `3d` | 3,253 | 473 | 3,726 | 4,750 | 2,933 | 3,957 |
+
+    - **What they keep free:** 30,673 MiB for the five, the video beside an idle 3D; 13,749 without the video.
 26. **vLLM's K/V cache when the services coexist** (decision 21): `open-key` gives the pod the generators' peaks' total, and the gateway starts vLLM with `--kv-cache-memory-bytes` set to its budget less its weights and that total, refusing the coexistence, and swapping instead, when that leaves less than the K/V cache's floor. Done when unit tests cover the arguments and the refusal, and the docs say so.
     - **Done** (this commit): [side by side](../inference/pods.md#side-by-side). `open-key` gives a coexisting pod `CODEMAN_GENERATORS_PEAK_BYTES`, the peaks' sum from `servicesFit`, which its hash and its key in the cache of fits name; a pod that swaps keeps both. vLLM starts with `--kv-cache-memory-bytes` = ⌈the GPU's total from `nvidia-smi` × `gpu-memory-utilization`⌉ − `CODEMAN_VLLM_WEIGHTS_BYTES` − the peaks; vLLM 0.32's cache config says the field, when set, ignores `gpu_memory_utilization`. `open-key` already refuses coexistence when its estimate shows the floor short; the gateway swaps instead (the supervisor's `swaps` set before the primary serves, vLLM restarted on its whole budget with sleep mode) when a figure is unknown, nothing is left, or the capped fit fails, such as below the floor, from vLLM's own measures in `prepareVllm`. Found on the way: Ollama was not safe either, since the gateway's fit takes the largest context the GPU holds; beside generators it starts with `OLLAMA_GPU_OVERHEAD` raised by the peaks, with the same fallback. A pod that falls back keeps the capacity `open-key` gave it. Unconfirmed on a GPU: the flag's spelling, from `EngineArgs`' kebab-case rule (the tuning page names `--kv-cache-memory`), and the gap between `nvidia-smi`'s total and the one vLLM reads.
 27. **The side-by-side check:** when the `generate` check's pod coexists, each job runs while a chat is sent to the primary, and the line gives `swaps=false`, the chat's time during the job, and the GPU's peak against its memory. Dispatched by the maintainer on an RTX PRO 6000 after step 25. Done when unit tests cover it.
@@ -744,6 +765,8 @@ The steps run through to the end without stopping between them, as the maintaine
      -f generate-kinds=image,video,speech,music,3d
    ```
 
+   **Done** on 2026-12-17.
+
 5. After step 25, step 27's side by side on the RTX PRO 6000: every kind at cheap settings, once with vLLM and once with Ollama. Each `generate.<kind>` line should say `swaps=false`, with `chat_during_job_http_status=200` and `gpu_peak_mib` below `gpu_memory_mib`.
 
    ```sh
@@ -903,6 +926,25 @@ The Secure Cloud dispatch, the first video on an Ollama pod and with the host's 
 - **The job:** 1,280 × 704, 121 frames, 50 steps: 10.4 s to load, 381 s to run. The GPU went from 782 to 31,317 MiB, 30,535 MiB more, close to all it has; the failed allocation came 28 s before the job's end, so most likely while the VAE decoded the frames (decision 35).
 - **vLLM** slept through it and woke in 0.1 s; its chat after the job took 0.2 s.
 - **The second pod** pulled its 9.2 GB image in 336.6 s, its gateway answered 356.5 s after its creation, and the generators installed in 2.3 minutes.
+
+**Every kind at the server's defaults on a Runpod RTX PRO 6000, 2026-12-17** (step 24), at `86c28bf`, Secure Cloud at 2.69 USD an hour, with vLLM: `result=pass`, 1,046 s, 0.776 USD, on the first pod. The services swapped, the table being empty. In MiB, the GPU's peaks over the 841 before each job, and the host's over some 5,327:
+
+| Kind | GPU, `nvidia-smi` | PyTorch, reserved | PyTorch, allocated | GPU once idle | Host's memory | Files | Load | Run |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `image` | 9,359 | 8,668 | 8,020 | 733 | 16,681 | 15,240 | 5.5 s | 22.1 s |
+| `video` | 32,351 | 31,612 | 23,548 | 1,105 | 32,102 | 32,617 | 9.7 s | 287.5 s |
+| `speech` | 6,033 | 5,492 | 5,378 | 6,033 | 5,757 | 4,731 | 16.6 s | 19.0 s |
+| `music` | 8,803 | 8,104 | 8,069 | 1,289 | 12,214 | 10,587 | 5.4 s | 17.8 s |
+| `3d` | 5,089 | 4,616 | 3,253 | 2,933 | 2,697 | 2,024 | 7.4 s | 13.8 s |
+
+- **Decision 35 holds:** the video needs 24,287 of the 32,351 MiB that `nvidia-smi` gave; the other 8,064 are PyTorch's cache.
+- **The idle memory:** speech and 3D stay on the GPU after their job, as [the generator server](../inference/generator-server.md#the-gpus-memory) says; diffusers' pipelines leave 733 to 1,289 MiB.
+- **The host's memory** went past what Codeman asks (decision 38).
+- **vLLM** slept in 0.1 to 1.2 s and woke in 0.3 s; each chat after a job took 0.2 to 1.1 s.
+- **The pod's way:** its image came in 334.5 s, its gateway answered at 346.5 s, it served at 548.7 s, and the generators were ready 91.8 s later. No pull got stuck, so step 45's replacement is still unseen on a pod.
+- **Still unconfirmed,** since each job had a generator server of its own here: that a model unloaded for another in the same process gives its memory back, and two families up together.
+
+The `generators` group of the CPU suite passed the same day, as the maintainer reported, after a first try on 2026-12-16 that failed before any scenario: Docker Hub refused a credential while the images were built, and Codeman's workflow sends none.
 
 ## Out of scope
 
