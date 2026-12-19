@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-17T14:50:00-03:00
+updated_at: 2026-12-18T22:03:09-03:00
 commit: ef8a9e6
 ---
 
@@ -384,6 +384,14 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (c) **A limit on the checkpoints** (`LLAMA_ARG_CTX_CHECKPOINTS`), side by side: less memory, and more of a long prompt processed again.
    - **Recommendation:** (a) now. (b) in a plan of its own, since it changes every pod. (c) only if (a) shows the need.
    - **Answer (2026-12-17):** as recommended: (a) now (step 51); (b) in [a plan of its own](2026-12-17-ask-host-memory-for-every-pod.md), which also holds (c), to do only if (a) shows the need.
+
+40. **The video under its cap,** found by step 27's vLLM dispatch of 2026-12-18: every other kind ran side by side, but the video at the server's defaults failed at its cap of 25.34 GiB, 235 s into the job, while the VAE decoded. It was not short of memory: PyTorch had 17.22 GiB in use and 7.66 GiB reserved and free, in pieces too small for a block of 1.72 GiB. Without a cap, the cache grows instead: the GPU took 30,535 MiB more on the RTX 5090 and 32,351 on the RTX PRO 6000, where the video passed. A pod that swaps on a GPU little larger than the job's need may fail the same way.
+   - **Options:**
+     - (a) **PyTorch's `expandable_segments`,** which its own error suggests: the process keeps one region that grows and gives back its free pages, instead of one piece per request. The cap still applies ([the allocator](../web/pytorch/c10-cuda-cudacachingallocator-cpp-at-v2-14-1.md)). On every GPU pod's generators, whatever the engine and the mode. PyTorch calls it experimental, and no pod has run it.
+     - (b) **A larger share for the video,** some 31 GiB: what it took without a cap. The five would then coexist beside small models only on 48 GB, and the size of the cache is not a need that can be relied on.
+     - (c) **The VAE in tiles:** less memory, but the video may show the seams.
+   - **Recommendation:** (a), with the GPU check that each family already runs before it serves trying it on the host: where it does not work, that family runs without it, and the log says so. Then one dispatch, not two: Ollama at the server's defaults, which tests the video under the cap, the same beside either engine, and measures Ollama's host memory.
+   - **Answer:** open.
 
 ### Changes that need approval
 
@@ -990,6 +998,25 @@ The Secure Cloud dispatch, the first video on an Ollama pod and with the host's 
 - **Still unconfirmed,** since each job had a generator server of its own here: that a model unloaded for another in the same process gives its memory back, and two families up together.
 
 The `generators` group of the CPU suite passed the same day, as the maintainer reported, after a first try on 2026-12-16 that failed before any scenario: Docker Hub refused a credential while the images were built, and Codeman's workflow sends none.
+
+**Every kind at the server's defaults, side by side, on a Runpod RTX PRO 6000, 2026-12-18** (step 27), at `f858def`, Secure Cloud at 2.69 USD an hour, with vLLM: `result=fail`, 1,332 s, 0.994 USD, the video alone having failed (decision 40). In MiB:
+
+| Kind | Result | GPU in use at the peak, of 97,887 | PyTorch, reserved | PyTorch, allocated | Run | vLLM's chat during the job |
+| --- | --- | --- | --- | --- | --- | --- |
+| `image` | pass | 69,736 | 8,668 | 8,020 | 14.5 s | 0.2 s |
+| `video` | fail | 86,770 | 25,652 | 22,011 | 235.2 s | 0.1 s |
+| `speech` | pass | 66,470 | 5,504 | 5,390 | 12.5 s | 0.2 s |
+| `music` | pass | 69,226 | 8,104 | 8,069 | 8.3 s | 0.1 s |
+| `3d` | pass | 66,773 | 4,616 | 3,253 | 9.3 s | 0.1 s |
+
+- **Side by side works with vLLM:** `swaps=false` on every line; vLLM took 57.07 GiB for its K/V cache (step 26's flag) and answered during every job.
+- **The cap holds** (step 50): 25,652 MiB reserved at most, under 25,948. The job failed alone, and the next ones ran.
+- **The idle memory** is the table's, to 60 MiB, but the video's, which failed.
+- **The host's memory:** 3,780 MiB in use before the first job, so vLLM awake, the gateway and a generator server take less than step 49's 4.5 GiB. The check before every job found room each time: the pod had 229.6 GiB.
+- **One process, several models** (step 48): the image's model went before the video's loaded, since the pod never held both. Some 11 GiB stayed with the process after the video's, most likely in Python's own heap, for the next models used part of it. Step 51 reads the room as it is, and restarts that server when it falls short.
+- **The way:** the gateway answered in 21.5 s, the image being on the host, and it served at 200.6 s; the generators took 13.6 minutes more, 12 of them to download.
+
+The `generators` group of the CPU suite passed the same day: 8 of 8.
 
 ## Out of scope
 
