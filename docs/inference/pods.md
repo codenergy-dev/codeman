@@ -629,7 +629,7 @@ diffusers runs its pipelines with CPU offload: a model's weights stay in the hos
 - **`llama-server`'s earlier prompts:** its [prompt cache](../web/llama-cpp/tools-server-server-task-cpp-at-b11803.md), which Ollama leaves at its default of 8,192 MiB.
 
 > [!NOTE]
-> vLLM's 4.5 GiB were measured once, with a 0.5B model; `llama-server`'s 1 GiB is an estimate. `llama-server`'s context checkpoints are outside its 8 GiB, and nothing counts them (decision 39 of the plan): the [check before every job](#before-every-job) covers them.
+> vLLM's 4.5 GiB were measured once, with a 0.5B model. `llama-server`'s 1 GiB is an estimate that one measure supports: an Ollama pod with a 0.5B model and short prompts used 886 MiB before its first job, the gateway included, with its prompt cache nearly empty. `llama-server`'s context checkpoints are outside its 8 GiB, and nothing counts them (decision 39 of the plan): the [check before every job](#before-every-job) covers them.
 
 What the manifest's five generators ask, beside a model of 1 GB:
 

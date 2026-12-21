@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-21T11:49:51-03:00
+updated_at: 2026-12-21T16:19:00-03:00
 commit: ef8a9e6
 ---
 
@@ -761,7 +761,7 @@ The steps run through to the end without stopping between them, as the maintaine
     - **Only side by side:** none when the services swap, the gateway's own fallback to swapping included, nor on a pod of generators only, where nothing else asks the GPU for memory while a job runs.
     - **A job that reaches it** fails alone, with an error that says the generator needs more than the pod keeps free for it beside its model.
     - Done when unit tests cover the cap of each family, its absence in the other modes, and the error, and the docs say so.
-    - **Done** (this commit): [side by side](../inference/pods.md#side-by-side) and [the generator server](../inference/generator-server.md#the-gpus-memory). `generatorCaps` gives each family's cap, 25,948 MiB for diffusers and 22,848 for TripoSR with all five; the gateway reads whether the services swap when the family's server starts, so its own fallback gives none, and passes `--gpu-cap-bytes`, new in the server, on a `cu130` pod. The server sets it once, before its first model loads. PyTorch 2.14.1's allocator gives its cache back and tries again before it fails at the cap, from its source. Unconfirmed on a GPU: that the cap holds, and that the video at its defaults runs under it.
+    - **Done** (this commit): [side by side](../inference/pods.md#side-by-side) and [the generator server](../inference/generator-server.md#the-gpus-memory). `generatorCaps` gives each family's cap, 25,948 MiB for diffusers and 22,848 for TripoSR with all five; the gateway reads whether the services swap when the family's server starts, so its own fallback gives none, and passes `--gpu-cap-bytes`, new in the server, on a `cu130` pod. The server sets it once, before its first model loads. PyTorch 2.14.1's allocator gives its cache back and tries again before it fails at the cap, from its source. The cap held on 2026-12-18, and the video at its defaults ran under it on 2026-12-21, after step 52.
 51. **The host's memory checked before every job** (decision 39), in every combination: vLLM asleep or restarting, Ollama, side by side, and generators only.
     - **The need:** the generator's files and the margin of 2 GiB, or the margin alone when its family's server already has it loaded. The supervisor compares it, just before the job goes to the server and after the swap when there is one, with the memory the pod may still use.
     - **Making room:** when it falls short, the supervisor frees what it can, one at a time, and reads the room again after each, so that nothing is counted by guess: the family's own server when it holds another model, which would be unloaded anyway; the other families' idle servers; then the engine. Side by side, the engine goes out for that job and comes back after it, while the other tasks' completions wait; a vLLM that sleeps stops.
@@ -774,7 +774,7 @@ The steps run through to the end without stopping between them, as the maintaine
 52. **Expandable segments** (decision 40), on every GPU pod's generators, whatever the engine and the mode.
     - **The check:** each family's GPU check runs with `PYTORCH_ALLOC_CONF=expandable_segments:True` and allocates a block of 64 MiB, then says whether its segment is expandable. When the check fails, it runs again without the setting, and that result stands. The family's server, and its check after a job's CUDA error, run in the mode found.
     - Done when unit tests cover a family where they work, one where PyTorch does not support them, and one whose check fails with them, and the docs say so.
-    - **Done** (this commit): [the generators' GPU check](../inference/pods.md#the-generators-gpu-check) and [the generator server](../inference/generator-server.md#the-gpus-memory). `familyEnvironment` in the gateway's `generators.ts` adds the setting; `checkGeneratorsGpu` fills, by family, the mode the servers start in. Unconfirmed on a pod: that the video at its defaults runs under its cap with them, and that they work on Salad's WSL2, where vLLM's sleep already maps memory the same way.
+    - **Done** (this commit): [the generators' GPU check](../inference/pods.md#the-generators-gpu-check) and [the generator server](../inference/generator-server.md#the-gpus-memory). `familyEnvironment` in the gateway's `generators.ts` adds the setting; `checkGeneratorsGpu` fills, by family, the mode the servers start in. The video at its defaults ran under its cap with them on 2026-12-21, both families' segments being expandable. Unconfirmed on a pod: that they work on Salad's WSL2, where vLLM's sleep already maps memory the same way.
 
 ### The E2E workflow's parameters
 
@@ -831,6 +831,8 @@ The steps run through to the end without stopping between them, as the maintaine
      -f generate-settings=default -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 \
      -f generate-engine=ollama -f generate-kinds=image,video,speech,music,3d
    ```
+
+   **Done** on 2026-12-21.
 
 ### What the checks measured
 
@@ -1019,6 +1021,22 @@ The `generators` group of the CPU suite passed the same day, as the maintainer r
 - **The way:** the gateway answered in 21.5 s, the image being on the host, and it served at 200.6 s; the generators took 13.6 minutes more, 12 of them to download.
 
 The `generators` group of the CPU suite passed the same day: 8 of 8.
+
+**Every kind at the server's defaults, side by side with Ollama, on a Runpod RTX PRO 6000, 2026-12-21** (steps 27 and 52), at `3c4e5dd`, Secure Cloud at 2.69 USD an hour, `qwen2.5:0.5b` as the primary: `result=pass`, 836 s, 0.618 USD. In MiB:
+
+| Kind | GPU in use at the peak, of 97,887 | PyTorch, reserved | PyTorch, allocated | Idle | Run | Ollama's chat during the job |
+| --- | --- | --- | --- | --- | --- | --- |
+| `image` | 10,476 | 8,252 | 8,014 | 741 | 24.3 s | 0.6 s |
+| `video` | 27,738 | 25,926 | 23,540 | 883 | 262.6 s | 0.2 s |
+| `speech` | 7,648 | 5,374 | 5,349 | 6,035 | 19.5 s | 0.2 s |
+| `music` | 10,306 | 8,028 | 8,017 | 995 | 11.6 s | 0.2 s |
+| `3d` | 6,855 | 3,704 | 3,224 | 2,789 | 15.2 s | 0.3 s |
+
+- **Side by side works with Ollama:** `swaps=false` on every line, and every chat during a job answered `200`.
+- **The video runs under its cap** (step 52): both families' GPU checks found their segments expandable, and the video reserved 25,926 MiB at most, under its cap of 25,948, while it needed 23,540. The allocator gave its cache back at the cap instead of failing.
+- **The table holds:** every allocated peak is within 52 MiB below step 25's, and every idle memory within 300 MiB of it, well inside the margins of `GENERATOR_PEAKS` and `GENERATOR_IDLE`.
+- **The host's memory:** 886 MiB in use before the first job, Ollama, its model and the gateway included, so the 1 GiB counted for `llama-server`'s process holds with a 0.5B model; its prompt cache stayed nearly empty, with short prompts. The pod asked 49 GB and used 31,823 MiB at most, during the video. The check before every job found room each time, the pod having 203 to 232 GiB, so it made none.
+- **The way:** the generators were ready 4.7 minutes after Ollama, their download included.
 
 ## Out of scope
 
