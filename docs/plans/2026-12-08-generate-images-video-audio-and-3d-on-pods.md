@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-08T10:00:00-03:00
-updated_at: 2026-12-18T22:03:09-03:00
+updated_at: 2026-12-21T11:49:51-03:00
 commit: ef8a9e6
 ---
 
@@ -391,7 +391,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
      - (b) **A larger share for the video,** some 31 GiB: what it took without a cap. The five would then coexist beside small models only on 48 GB, and the size of the cache is not a need that can be relied on.
      - (c) **The VAE in tiles:** less memory, but the video may show the seams.
    - **Recommendation:** (a), with the GPU check that each family already runs before it serves trying it on the host: where it does not work, that family runs without it, and the log says so. Then one dispatch, not two: Ollama at the server's defaults, which tests the video under the cap, the same beside either engine, and measures Ollama's host memory.
-   - **Answer:** open.
+   - **Answer (2026-12-21):** as recommended (step 52).
 
 ### Changes that need approval
 
@@ -432,6 +432,7 @@ Decisions 1 to 11 were answered on 2026-12-08: each recommendation, with `group`
 | A cap on a generator's GPU memory on a pod whose services coexist | Pods' behavior | 37 | Approved 2026-12-17 |
 | A group pod's host memory asked with the engine's own part, by engine and mode | Pods' behavior | 38 | Approved 2026-12-17 |
 | A generator job that takes the model out, or fails before it loads, when the host's memory has no room | Pods' behavior | 39 | Approved 2026-12-17 |
+| PyTorch's expandable segments for the generators on a GPU, where the host supports them | Pods' behavior | 40 | Approved 2026-12-21 |
 | A generator's peak read from PyTorch, and no pod refused for a peak above its GPU's memory | Pods' behavior | 35, 6 | Approved 2026-12-16 |
 
 ## Steps
@@ -770,6 +771,10 @@ The steps run through to the end without stopping between them, as the maintaine
     - **The log** gives each decision with its figures, and the check prints the need, the room and what was done.
     - Done when unit tests cover each combination with and without room, and the docs say so.
     - **Done** (this commit): [before every job](../inference/pods.md#before-every-job), [vLLM's sleep](../inference/pods.md#vllms-sleep) and [the generate check](../development/e2e/suite.md#the-generate-check). `#roomFor` in the supervisor decides, for every mode, with `memoryRoom` and `HOST_MEMORY_MARGIN_BYTES`; `Primary.stop`, vLLM's alone, stops one that sleeps. The refusal, `hostMemoryRefusal`, has the error codes of a killed server. The check prints `host_memory_need_mib`, `host_memory_room_mib` and `host_memory_action`. Unconfirmed on a pod: each way of making room, which needs a host with little memory, and that a provider's container shows its own cgroup's use and cache.
+52. **Expandable segments** (decision 40), on every GPU pod's generators, whatever the engine and the mode.
+    - **The check:** each family's GPU check runs with `PYTORCH_ALLOC_CONF=expandable_segments:True` and allocates a block of 64 MiB, then says whether its segment is expandable. When the check fails, it runs again without the setting, and that result stands. The family's server, and its check after a job's CUDA error, run in the mode found.
+    - Done when unit tests cover a family where they work, one where PyTorch does not support them, and one whose check fails with them, and the docs say so.
+    - **Done** (this commit): [the generators' GPU check](../inference/pods.md#the-generators-gpu-check) and [the generator server](../inference/generator-server.md#the-gpus-memory). `familyEnvironment` in the gateway's `generators.ts` adds the setting; `checkGeneratorsGpu` fills, by family, the mode the servers start in. Unconfirmed on a pod: that the video at its defaults runs under its cap with them, and that they work on Salad's WSL2, where vLLM's sleep already maps memory the same way.
 
 ### The E2E workflow's parameters
 
@@ -819,15 +824,12 @@ The steps run through to the end without stopping between them, as the maintaine
 
    **Done** on 2026-12-17.
 
-5. After step 25, step 27's side by side on the RTX PRO 6000: every kind, once with vLLM at the server's defaults, since only the real video tests step 50's cap, and once with Ollama at cheap settings, which also measures Ollama's host memory for step 49. Each `generate.<kind>` line should say `swaps=false`, with `chat_during_job_http_status=200` and `gpu_peak_mib` below `gpu_memory_mib`.
+5. After step 25, step 27's side by side on the RTX PRO 6000. The vLLM dispatch ran on 2026-12-18, every kind passing but the video (decision 40). Since step 52, one dispatch remains: every kind with Ollama at the server's defaults, which tests the video under its cap with expandable segments, the cap being the same beside either engine, and measures Ollama's host memory for step 49. Each `generate.<kind>` line should say `swaps=false`, with `chat_during_job_http_status=200` and `gpu_peak_mib` below `gpu_memory_mib`; the pod's log, that each family's allocator grows one region.
 
    ```sh
    gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
      -f generate-settings=default -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 \
-     -f generate-kinds=image,video,speech,music,3d
-   gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
-     -f gpu="NVIDIA RTX PRO 6000 Blackwell Server Edition" -f community=false -f max-usd=3 -f generate-engine=ollama \
-     -f generate-kinds=image,video,speech,music,3d
+     -f generate-engine=ollama -f generate-kinds=image,video,speech,music,3d
    ```
 
 ### What the checks measured

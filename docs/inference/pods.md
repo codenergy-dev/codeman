@@ -546,11 +546,13 @@ On a GPU pod with generators, the gateway also asks the driver itself, without t
 
 ##### The generators' GPU check
 
-Before any generator server starts, the gateway runs each family's Python once, one family after the other, as it starts its server (`-X faulthandler -I`, the same bare environment and `HOME`), on a tiny CUDA operation: `torch.zeros(1, device="cuda")`, then `torch.cuda.synchronize()`. It runs beside the primary engine, which holds the GPU then; the allocation is a few bytes ([decision 28 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)). Its output goes to the pod's log; meanwhile, jobs get `503` `generators_preparing`, at the step "checking the generators' GPU".
+Before any generator server starts, the gateway runs each family's Python once, one family after the other, as it starts its server (`-X faulthandler -I`, the same bare environment and `HOME`), on a tiny CUDA operation: `torch.zeros(1, device="cuda")`, then `torch.cuda.synchronize()`. It runs beside the primary engine, which holds the GPU then; the allocation is a few bytes ([decision 28 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)), then one block of 64 MiB, which tells whether PyTorch's [expandable segments](generator-server.md#the-gpus-memory) work on the host (decision 40). Its output goes to the pod's log; meanwhile, jobs get `503` `generators_preparing`, at the step "checking the generators' GPU".
 
 | The check | Then |
 | --- | --- |
-| Passes | "Generators: the diffusers family's torch 2.14.1+cu130 (CUDA 13.0) runs on the GPU NVIDIA GeForce RTX 3090 Ti." |
+| Passes | "Generators: the diffusers family's torch 2.14.1+cu130 (CUDA 13.0) runs on the GPU NVIDIA GeForce RTX 3090 Ti. Its allocator grows one region per stream (expandable segments)." The family's server runs with them |
+| Passes, but PyTorch does not support expandable segments there: the block got a fixed segment | The same, ending "PyTorch does not support expandable segments here: it runs without them." |
+| Fails with expandable segments | "Generators: the diffusers family's GPU check failed with expandable segments; it runs again without them." The check runs again without them, and its result stands, as in the rows above and below |
 | Exits with an error, dies by a signal, or runs past 120 s | The family serves no jobs, as one whose server stopped too often ([the supervisor](#the-supervisor)): "The diffusers generators serve no more jobs: its GPU check exited with SIGSEGV (nvidia-smi: driver 581.57, no CUDA version; libcuda: CUDA 13.0): Fatal Python error: Segmentation fault, most recent call first: …". Its jobs get `503`: "The diffusers generators failed: its GPU check …". The other families and the primary go on |
 
 When any family's check failed, the gateway also logs, once, what to compare it with (`gpuCheckContext` in [`host.ts`](../../src/gateway/host.ts)):

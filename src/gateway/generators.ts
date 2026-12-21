@@ -677,6 +677,26 @@ export function bareEnvironment(
   return env;
 }
 
+/**
+ * PyTorch's allocator setting for the generators on a GPU (decision 40 of the plan for generators):
+ * one region per stream that grows and gives back its free pages, instead of a segment per
+ * request, whose pieces a cap leaves too small for a large block
+ * (docs/web/pytorch/c10-cuda-cudacachingallocator-cpp-at-v2-14-1.md).
+ */
+export const ALLOCATOR_VARIABLE = "PYTORCH_ALLOC_CONF";
+export const EXPANDABLE_SEGMENTS = "expandable_segments:True";
+
+/**
+ * A family's environment on a GPU: the bare one, with `EXPANDABLE_SEGMENTS` when its GPU check
+ * found that they work on the host (`checkGeneratorsGpu`).
+ */
+export function familyEnvironment(home: string, expandable: boolean): Record<string, string> {
+  return {
+    ...bareEnvironment(home),
+    ...(expandable ? { [ALLOCATOR_VARIABLE]: EXPANDABLE_SEGMENTS } : {}),
+  };
+}
+
 /** Runs a command, its output in the pod's log, and rejects with its last lines when it fails. */
 function spawnRun(log: (message: string) => void): Run {
   return (command, args, env) =>
@@ -888,6 +908,8 @@ export function familyCommand(
   fakes: readonly string[] = [],
   /** The most PyTorch may reserve on the GPU, in bytes: side by side only (`generatorCaps`). */
   gpuCapBytes?: number | undefined,
+  /** Whether PyTorch's allocator runs with expandable segments, as the GPU check found. */
+  expandable = false,
 ): FamilyCommand {
   const python = prepared.python[family];
   if (!python) throw new Error(`The pod has no ${family} generators.`);
@@ -921,7 +943,7 @@ export function familyCommand(
       "--outputs",
       places.outputs,
     ],
-    env: bareEnvironment(places.home),
+    env: familyEnvironment(places.home, prepared.variant === "cu130" && expandable),
     socket,
   };
 }
@@ -945,10 +967,12 @@ export function familyGpuCap(
 export const GPU_CHECK_MS = 120_000;
 
 /**
- * The GPU check's Python (step 34 of the plan for generators): a tiny CUDA operation, then
- * torch's version, its CUDA version and the GPU's name, tab-separated.
+ * The GPU check's Python (step 34 of the plan for generators): a tiny CUDA operation and a block
+ * of 64 MiB, large enough for the allocator's large pool, then torch's version, its CUDA version,
+ * the GPU's name and whether that block's segment is expandable (decision 40), tab-separated:
+ * PyTorch runs without, with a warning, where its platform does not support them.
  */
-export const GPU_CHECK_CODE = String.raw`import torch; torch.zeros(1, device="cuda"); torch.cuda.synchronize(); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0), sep="\t")`;
+export const GPU_CHECK_CODE = String.raw`import torch; torch.zeros(1, device="cuda"); torch.cuda.synchronize(); block = torch.empty(64 << 20, dtype=torch.uint8, device="cuda"); torch.cuda.synchronize(); grows = any(one.get("is_expandable") for one in torch.cuda.memory_snapshot(include_traces=False)); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0), "expandable" if grows else "fixed", sep="\t")`;
 
 /** How a GPU check ended. */
 export interface CheckEnd {
@@ -981,6 +1005,11 @@ export type CheckRun = (
  * names the exit or signal, the driver as `nvidia-smi` and `libcuda` gave it (`driver`, as
  * `driverText` and `libcudaText` in host.ts say it) and the check's last lines; the supervisor
  * then retires them.
+ *
+ * `expandable` holds, by family, whether its allocator runs with expandable segments (decision 40):
+ * a family it does not name is checked with them first, and again without when that fails; one
+ * that passes is recorded, with them only when the check's block got an expandable segment. A
+ * family it names is checked in that mode alone, as after a job's CUDA error.
  */
 export async function checkGeneratorsGpu(
   prepared: PreparedGenerators,
@@ -995,6 +1024,7 @@ export async function checkGeneratorsGpu(
      * what `nvidia-smi` printed (`gpuCheckContext` in host.ts; step 38).
      */
     context?: (() => Promise<string[]>) | undefined;
+    expandable?: Map<string, boolean> | undefined;
   },
 ): Promise<Map<string, string>> {
   const failures = new Map<string, string>();
@@ -1005,19 +1035,37 @@ export async function checkGeneratorsGpu(
   for (const family of families) {
     const python = prepared.python[family];
     if (!python) continue;
-    const end = await run(
-      python,
-      [...PYTHON_ISOLATED, "-c", GPU_CHECK_CODE],
-      bareEnvironment(options.home),
-      timeoutMs,
-    );
-    if (end.code === 0 && !end.timedOut) {
+    const known = options.expandable?.get(family);
+    const check = (expandable: boolean) =>
+      run(
+        python,
+        [...PYTHON_ISOLATED, "-c", GPU_CHECK_CODE],
+        familyEnvironment(options.home, expandable),
+        timeoutMs,
+      );
+    let end = await check(known ?? true);
+    let expandable = known ?? true;
+    if (known === undefined && !passed(end)) {
+      options.log(
+        `Generators: the ${family} family's GPU check failed with expandable segments; it runs again without them.`,
+      );
+      expandable = false;
+      end = await check(false);
+    }
+    if (passed(end)) {
       const last = end.stdout.trim().split("\n").at(-1)?.trim() ?? "";
-      const [torch, cuda, gpu] = last.split("\t");
+      const [torch, cuda, gpu, segments] = last.split("\t");
+      const grows = expandable && segments === "expandable";
+      options.expandable?.set(family, grows);
+      const allocator = grows
+        ? " Its allocator grows one region per stream (expandable segments)."
+        : expandable && segments === "fixed"
+          ? " PyTorch does not support expandable segments here: it runs without them."
+          : "";
       options.log(
         torch && cuda && gpu
-          ? `Generators: the ${family} family's torch ${torch} (CUDA ${cuda}) runs on the GPU ${gpu}.`
-          : `Generators: the ${family} family's GPU check passed${last ? `: ${last}` : "."}`,
+          ? `Generators: the ${family} family's torch ${torch} (CUDA ${cuda}) runs on the GPU ${gpu}.${allocator}`
+          : `Generators: the ${family} family's GPU check passed${last ? `: ${last}` : "."}${allocator}`,
       );
       continue;
     }
@@ -1042,6 +1090,11 @@ export async function checkGeneratorsGpu(
   return failures;
 }
 
+/** Whether a GPU check passed. */
+function passed(end: CheckEnd): boolean {
+  return end.code === 0 && !end.timedOut;
+}
+
 /** How long `nvidia-smi` may take to say what it sees after a job's CUDA error. */
 const SMI_MS = 30_000;
 
@@ -1061,9 +1114,11 @@ export async function recheckGeneratorsGpu(
     smi?: (() => Promise<string>) | undefined;
     smiMs?: number | undefined;
     run?: CheckRun | undefined;
+    /** Each family's allocator mode, from its first check (`checkGeneratorsGpu`). */
+    expandable?: Map<string, boolean> | undefined;
   },
 ): Promise<string | undefined> {
-  const { home, log, run } = options;
+  const { home, log, run, expandable } = options;
   const smiMs = options.smiMs ?? SMI_MS;
   let timer: NodeJS.Timeout | undefined;
   // A process stuck in the driver may outlive its own timeout's signal.
@@ -1080,7 +1135,13 @@ export async function recheckGeneratorsGpu(
   const served = prepared.served.filter((one) => one.family === family);
   const failures = await checkGeneratorsGpu(
     { ...prepared, served },
-    { home, log, run, driver: "text" in said ? driverText(driverVersions(said.text)) : "failed" },
+    {
+      home,
+      log,
+      run,
+      expandable,
+      driver: "text" in said ? driverText(driverVersions(said.text)) : "failed",
+    },
   );
   const failure = failures.get(family);
   if (failure === undefined || !gpuMemoryShort(failure)) return failure;

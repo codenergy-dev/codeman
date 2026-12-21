@@ -350,6 +350,8 @@ function startGenerators(
       log(`Generators: ready after ${((Date.now() - started) / 60_000).toFixed(1)} minutes.`);
       // Before any server starts, beside the primary, which holds the GPU: a family whose check
       // fails serves no jobs, and the others and the primary go on (decision 28).
+      // Whether each family's allocator runs with expandable segments, as its check found (decision 40).
+      const expandable = new Map<string, boolean>();
       if (prepared.variant === "cu130") {
         supervisor.step = "checking the generators' GPU";
         const said = await smi().then(
@@ -358,14 +360,18 @@ function startGenerators(
         );
         const driver = `${said}; ${libcudaText(await libcuda.value)}`;
         const context = () => gpuCheckContext({ enginePid: host.enginePid(), smi });
-        const failures = await checkGeneratorsGpu(prepared, { home, driver, log, context }).catch(
-          (error: unknown) => {
-            log(
-              `Generators: the GPU check could not run: ${error instanceof Error ? error.message : error}`,
-            );
-            return new Map<string, string>();
-          },
-        );
+        const failures = await checkGeneratorsGpu(prepared, {
+          home,
+          driver,
+          log,
+          context,
+          expandable,
+        }).catch((error: unknown) => {
+          log(
+            `Generators: the GPU check could not run: ${error instanceof Error ? error.message : error}`,
+          );
+          return new Map<string, string>();
+        });
         for (const [family, failure] of failures) supervisor.retire(family, failure);
       }
       const places = {
@@ -392,12 +398,19 @@ function startGenerators(
           }
           return startFamily(
             family,
-            familyCommand(prepared, family, places, E2E?.fakeGenerators, cap),
+            familyCommand(
+              prepared,
+              family,
+              places,
+              E2E?.fakeGenerators,
+              cap,
+              expandable.get(family) ?? false,
+            ),
             { log },
           );
         },
         prepared.variant === "cu130"
-          ? (family) => recheckGeneratorsGpu(prepared, family, { home, log })
+          ? (family) => recheckGeneratorsGpu(prepared, family, { home, log, expandable })
           : undefined,
       );
     },

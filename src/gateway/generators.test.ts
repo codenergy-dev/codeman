@@ -16,6 +16,7 @@ import {
   DiskFull,
   download,
   familyCommand,
+  familyEnvironment,
   familyGpuCap,
   GPU_CHECK_CODE,
   generatorsCudaRefusal,
@@ -913,7 +914,8 @@ test("the GPU check runs each family's Python, isolated as its server, one after
   assert.equal(check.overlapped(), false);
   for (const call of check.calls) {
     assert.deepEqual(call.args, ["-X", "faulthandler", "-I", "-c", GPU_CHECK_CODE]);
-    assert.deepEqual(call.env, bareEnvironment("/g"));
+    assert.deepEqual(call.env, familyEnvironment("/g", true));
+    assert.equal(call.env.PYTORCH_ALLOC_CONF, "expandable_segments:True");
     assert.equal(call.timeoutMs, 120_000);
   }
   assert.match(GPU_CHECK_CODE, /torch\.zeros\(1, device="cuda"\); torch\.cuda\.synchronize\(\)/);
@@ -968,9 +970,13 @@ test("a GPU check that fails, crashes or times out names its family's end, the d
       'its GPU check exited with code 1 (nvidia-smi: driver 581.57, no CUDA version): Traceback (most recent call last): /   File "<string>", line 1, in <module> / torch.AcceleratorError: CUDA error: no kernel image is available for execution on the device',
     triposr: "its GPU check did not end within 120 s (nvidia-smi: driver 581.57, no CUDA version).",
   });
+  // Each failed with expandable segments, then without them.
   assert.deepEqual(log, [
+    "Generators: the diffusers family's GPU check failed with expandable segments; it runs again without them.",
     "Generators: the diffusers family's GPU check failed.",
+    "Generators: the qwen-tts family's GPU check failed with expandable segments; it runs again without them.",
     "Generators: the qwen-tts family's GPU check failed.",
+    "Generators: the triposr family's GPU check failed with expandable segments; it runs again without them.",
     "Generators: the triposr family's GPU check failed.",
   ]);
 });
@@ -1025,16 +1031,18 @@ test("after a job's CUDA error, its family's check runs again alone, and nvidia-
   ) => {
     const log: string[] = [];
     const check = fakeCheck({ diffusers: end });
+    // The mode its first check found: one run, in that mode alone.
     const failure = await recheckGeneratorsGpu(ON_GPU, "diffusers", {
       home: "/g",
       log: (line) => log.push(line),
       run: check.run,
       smi,
       smiMs: 50,
+      expandable: new Map([["diffusers", true]]),
     });
     assert.deepEqual(
-      check.calls.map((one) => [one.command, one.timeoutMs]),
-      [["/g/venv/diffusers/bin/python", 120_000]],
+      check.calls.map((one) => [one.command, one.timeoutMs, one.env.PYTORCH_ALLOC_CONF]),
+      [["/g/venv/diffusers/bin/python", 120_000, "expandable_segments:True"]],
     );
     return { failure, log };
   };
@@ -1064,6 +1072,71 @@ test("after a job's CUDA error, its family's check runs again alone, and nvidia-
   const full = await ask({ code: 1, lines: ["torch.OutOfMemoryError: CUDA out of memory."] });
   assert.equal(full.failure, undefined);
   assert.match(full.log.at(-1) ?? "", /found no GPU memory left/);
+});
+
+test("the GPU check keeps expandable segments where they work, and runs without them elsewhere", async () => {
+  const gpu = "2.14.1+cu130\t13.0\tNVIDIA RTX PRO 6000 Blackwell Server Edition";
+  const crash = { code: null, signal: "SIGSEGV" as const, lines: ["Fatal Python error"] };
+  const log: string[] = [];
+  const calls: { family: string; allocator: string | undefined }[] = [];
+  const outcome: Record<string, (allocator: string | undefined) => Partial<CheckEnd>> = {
+    // Expandable segments work.
+    diffusers: () => ({ stdout: `${gpu}\texpandable\n` }),
+    // PyTorch does not support them here, and says so with a fixed segment.
+    "qwen-tts": () => ({ stdout: `${gpu}\tfixed\n` }),
+    // The check crashes with them, and passes without.
+    triposr: (allocator) => (allocator ? crash : { stdout: `${gpu}\tfixed\n` }),
+  };
+  const run: CheckRun = async (command, _args, env) => {
+    const family = command.split("/").at(-3) as string;
+    calls.push({ family, allocator: env.PYTORCH_ALLOC_CONF });
+    return {
+      code: 0,
+      signal: null,
+      timedOut: false,
+      stdout: "",
+      lines: [],
+      ...outcome[family]?.(env.PYTORCH_ALLOC_CONF),
+    };
+  };
+  const expandable = new Map<string, boolean>();
+  const failures = await checkGeneratorsGpu(ON_GPU, {
+    home: "/g",
+    driver: "",
+    log: (line) => log.push(line),
+    run,
+    expandable,
+  });
+  assert.equal(failures.size, 0);
+  assert.deepEqual(Object.fromEntries(expandable), {
+    diffusers: true,
+    "qwen-tts": false,
+    triposr: false,
+  });
+  assert.deepEqual(
+    calls.map(({ family, allocator }) => `${family} ${allocator ?? "default"}`),
+    [
+      "diffusers expandable_segments:True",
+      "qwen-tts expandable_segments:True",
+      "triposr expandable_segments:True",
+      "triposr default",
+    ],
+  );
+  assert.deepEqual(log, [
+    "Generators: the diffusers family's torch 2.14.1+cu130 (CUDA 13.0) runs on the GPU NVIDIA RTX PRO 6000 Blackwell Server Edition. Its allocator grows one region per stream (expandable segments).",
+    "Generators: the qwen-tts family's torch 2.14.1+cu130 (CUDA 13.0) runs on the GPU NVIDIA RTX PRO 6000 Blackwell Server Edition. PyTorch does not support expandable segments here: it runs without them.",
+    "Generators: the triposr family's GPU check failed with expandable segments; it runs again without them.",
+    "Generators: the triposr family's torch 2.14.1+cu130 (CUDA 13.0) runs on the GPU NVIDIA RTX PRO 6000 Blackwell Server Edition.",
+  ]);
+  // The servers start in the mode found; never on a pod without a GPU.
+  const places = { home: "/g", sockets: "/s", outputs: "/o" };
+  const env = (family: string, variant = ON_GPU.variant) =>
+    familyCommand({ ...ON_GPU, variant }, family, places, [], undefined, expandable.get(family)).env
+      .PYTORCH_ALLOC_CONF;
+  assert.deepEqual(
+    [env("diffusers"), env("triposr"), env("diffusers", "cpu")],
+    ["expandable_segments:True", undefined, undefined],
+  );
 });
 
 test("a check's process gives its exit, its signal with a faulthandler's dump, or its timeout", async () => {

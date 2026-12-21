@@ -3990,6 +3990,14 @@ function bareEnvironment(home, base = process.env) {
   env.PATH ??= "/usr/local/bin:/usr/bin:/bin";
   return env;
 }
+var ALLOCATOR_VARIABLE = "PYTORCH_ALLOC_CONF";
+var EXPANDABLE_SEGMENTS = "expandable_segments:True";
+function familyEnvironment(home, expandable) {
+  return {
+    ...bareEnvironment(home),
+    ...expandable ? { [ALLOCATOR_VARIABLE]: EXPANDABLE_SEGMENTS } : {}
+  };
+}
 function spawnRun(log) {
   return (command, args, env) => new Promise((resolve, reject) => {
     const child = spawn2(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
@@ -4116,7 +4124,7 @@ function nvidiaSmiOutput() {
   );
 }
 var PYTHON_ISOLATED = ["-X", "faulthandler", "-I"];
-function familyCommand(prepared, family, places, fakes = [], gpuCapBytes) {
+function familyCommand(prepared, family, places, fakes = [], gpuCapBytes, expandable = false) {
   const python = prepared.python[family];
   if (!python) throw new Error(`The pod has no ${family} generators.`);
   const socket = join3(places.sockets, `${family}.sock`);
@@ -4147,7 +4155,7 @@ function familyCommand(prepared, family, places, fakes = [], gpuCapBytes) {
       "--outputs",
       places.outputs
     ],
-    env: bareEnvironment(places.home),
+    env: familyEnvironment(places.home, prepared.variant === "cu130" && expandable),
     socket
   };
 }
@@ -4156,7 +4164,7 @@ function familyGpuCap(served, family, pod) {
   return generatorCaps({ generators: served, keptBytes: pod.keptBytes }).get(family);
 }
 var GPU_CHECK_MS = 12e4;
-var GPU_CHECK_CODE = String.raw`import torch; torch.zeros(1, device="cuda"); torch.cuda.synchronize(); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0), sep="\t")`;
+var GPU_CHECK_CODE = String.raw`import torch; torch.zeros(1, device="cuda"); torch.cuda.synchronize(); block = torch.empty(64 << 20, dtype=torch.uint8, device="cuda"); torch.cuda.synchronize(); grows = any(one.get("is_expandable") for one in torch.cuda.memory_snapshot(include_traces=False)); print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0), "expandable" if grows else "fixed", sep="\t")`;
 async function checkGeneratorsGpu(prepared, options) {
   const failures = /* @__PURE__ */ new Map();
   if (prepared.variant !== "cu130") return failures;
@@ -4166,17 +4174,30 @@ async function checkGeneratorsGpu(prepared, options) {
   for (const family of families) {
     const python = prepared.python[family];
     if (!python) continue;
-    const end = await run(
+    const known = options.expandable?.get(family);
+    const check = (expandable2) => run(
       python,
       [...PYTHON_ISOLATED, "-c", GPU_CHECK_CODE],
-      bareEnvironment(options.home),
+      familyEnvironment(options.home, expandable2),
       timeoutMs
     );
-    if (end.code === 0 && !end.timedOut) {
-      const last = end.stdout.trim().split("\n").at(-1)?.trim() ?? "";
-      const [torch, cuda, gpu] = last.split("	");
+    let end = await check(known ?? true);
+    let expandable = known ?? true;
+    if (known === void 0 && !passed(end)) {
       options.log(
-        torch && cuda && gpu ? `Generators: the ${family} family's torch ${torch} (CUDA ${cuda}) runs on the GPU ${gpu}.` : `Generators: the ${family} family's GPU check passed${last ? `: ${last}` : "."}`
+        `Generators: the ${family} family's GPU check failed with expandable segments; it runs again without them.`
+      );
+      expandable = false;
+      end = await check(false);
+    }
+    if (passed(end)) {
+      const last = end.stdout.trim().split("\n").at(-1)?.trim() ?? "";
+      const [torch, cuda, gpu, segments] = last.split("	");
+      const grows = expandable && segments === "expandable";
+      options.expandable?.set(family, grows);
+      const allocator = grows ? " Its allocator grows one region per stream (expandable segments)." : expandable && segments === "fixed" ? " PyTorch does not support expandable segments here: it runs without them." : "";
+      options.log(
+        torch && cuda && gpu ? `Generators: the ${family} family's torch ${torch} (CUDA ${cuda}) runs on the GPU ${gpu}.${allocator}` : `Generators: the ${family} family's GPU check passed${last ? `: ${last}` : "."}${allocator}`
       );
       continue;
     }
@@ -4194,9 +4215,12 @@ async function checkGeneratorsGpu(prepared, options) {
   }
   return failures;
 }
+function passed(end) {
+  return end.code === 0 && !end.timedOut;
+}
 var SMI_MS = 3e4;
 async function recheckGeneratorsGpu(prepared, family, options) {
-  const { home, log, run } = options;
+  const { home, log, run, expandable } = options;
   const smiMs = options.smiMs ?? SMI_MS;
   let timer;
   const late = new Promise((_, reject) => {
@@ -4210,7 +4234,13 @@ async function recheckGeneratorsGpu(prepared, family, options) {
   const served = prepared.served.filter((one) => one.family === family);
   const failures = await checkGeneratorsGpu(
     { ...prepared, served },
-    { home, log, run, driver: "text" in said ? driverText(driverVersions(said.text)) : "failed" }
+    {
+      home,
+      log,
+      run,
+      expandable,
+      driver: "text" in said ? driverText(driverVersions(said.text)) : "failed"
+    }
   );
   const failure = failures.get(family);
   if (failure === void 0 || !gpuMemoryShort(failure)) return failure;
@@ -6449,6 +6479,7 @@ function startGenerators(variable, gateway, log, host) {
     async (prepared) => {
       libcuda.set(void 0);
       log(`Generators: ready after ${((Date.now() - started) / 6e4).toFixed(1)} minutes.`);
+      const expandable = /* @__PURE__ */ new Map();
       if (prepared.variant === "cu130") {
         supervisor.step = "checking the generators' GPU";
         const said = await smi().then(
@@ -6457,14 +6488,18 @@ function startGenerators(variable, gateway, log, host) {
         );
         const driver = `${said}; ${libcudaText(await libcuda.value)}`;
         const context = () => gpuCheckContext({ enginePid: host.enginePid(), smi });
-        const failures = await checkGeneratorsGpu(prepared, { home, driver, log, context }).catch(
-          (error3) => {
-            log(
-              `Generators: the GPU check could not run: ${error3 instanceof Error ? error3.message : error3}`
-            );
-            return /* @__PURE__ */ new Map();
-          }
-        );
+        const failures = await checkGeneratorsGpu(prepared, {
+          home,
+          driver,
+          log,
+          context,
+          expandable
+        }).catch((error3) => {
+          log(
+            `Generators: the GPU check could not run: ${error3 instanceof Error ? error3.message : error3}`
+          );
+          return /* @__PURE__ */ new Map();
+        });
         for (const [family, failure] of failures) supervisor.retire(family, failure);
       }
       const places = {
@@ -6488,11 +6523,18 @@ function startGenerators(variable, gateway, log, host) {
           }
           return startFamily(
             family,
-            familyCommand(prepared, family, places, E2E?.fakeGenerators, cap),
+            familyCommand(
+              prepared,
+              family,
+              places,
+              E2E?.fakeGenerators,
+              cap,
+              expandable.get(family) ?? false
+            ),
             { log }
           );
         },
-        prepared.variant === "cu130" ? (family) => recheckGeneratorsGpu(prepared, family, { home, log }) : void 0
+        prepared.variant === "cu130" ? (family) => recheckGeneratorsGpu(prepared, family, { home, log, expandable }) : void 0
       );
     },
     (error3) => {
