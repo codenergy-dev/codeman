@@ -27,6 +27,11 @@ export interface BootstrapArtifact {
 export interface BootstrapArtifacts {
   node: BootstrapArtifact;
   gateway: BootstrapArtifact;
+  /**
+   * A group's pod only: the generators' manifest, which the gateway, not the bootstrap,
+   * downloads and checks (`CODEMAN_GENERATORS`).
+   */
+  generators?: BootstrapArtifact | undefined;
 }
 
 /** The pod's environment variables that carry the artifacts to the command. */

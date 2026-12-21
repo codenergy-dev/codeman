@@ -307,6 +307,68 @@ test("a step whose tool the request does not offer is a violation", async () => 
   assert.match(violations[0]?.reason ?? "", /no "write" tool/);
 });
 
+test("an MCP step retries while its result says so, at most its times, then the script goes on", async () => {
+  const media = {
+    i1: {
+      image: [
+        {
+          steps: [
+            {
+              mcp: {
+                tool: "media_generate_image",
+                input: { prompt: "A logo", path: "logo.webp" },
+                retry: { while: "still preparing", times: 2, every: 15 },
+              },
+            },
+            { bash: "ls" },
+          ],
+        },
+        {
+          steps: [
+            {
+              mcp: {
+                tool: "media_generate_image",
+                input: { prompt: "A logo", path: "logo.webp" },
+                retry: { while: "still preparing", times: 1 },
+              },
+            },
+          ],
+        },
+      ],
+    },
+  };
+  await control("PUT", `/scripts/${SCENARIO}`, media);
+  const tools = ["read", "write", "bash", "media_generate_image"];
+  const preparing = "The pod is still preparing its generators: try again in a few minutes.";
+  const session = new Session(taskFile(SCENARIO, "i1", "image"), tools);
+  let left = 2;
+  session.answer = (call) =>
+    call.function.name === "media_generate_image"
+      ? left-- > 0
+        ? preparing
+        : "Wrote logo.webp."
+      : undefined;
+  await session.run(streamed);
+  assert.deepEqual(
+    session.calls.map((call) => call.function.name),
+    ["read", "media_generate_image", "media_generate_image", "media_generate_image", "bash"],
+  );
+  const turns = (await (await control("GET", "/turns")).json()) as TurnLog[];
+  assert.deepEqual(
+    turns.map((turn) => turn.step ?? turn.kind),
+    ["start", "mcp", "mcp", "mcp", "bash", "final"],
+  );
+
+  // Its tries spent, the step's last result moves the script on, whatever it says.
+  const next = new Session(taskFile(SCENARIO, "i1", "image"), tools);
+  next.answer = (call) => (call.function.name === "media_generate_image" ? preparing : undefined);
+  await next.run(streamed);
+  assert.deepEqual(
+    next.calls.map((call) => call.function.name),
+    ["read", "media_generate_image", "media_generate_image"],
+  );
+});
+
 test("an exit step drops the connection mid-reply; a hang never ends until a reset", async () => {
   // Round 0 of review exits, round 1 hangs.
   const exits = new Session(taskFile(SCENARIO, "i1", "review"));

@@ -11,13 +11,15 @@ A [pod](../glossary.md#pod) serves its model with an [engine](../glossary.md#eng
 | Engine version | Ollama 0.40.10 | vLLM 0.32.0 |
 | Parallel requests | `num-parallel`; some model families are served one request at a time | `max-num-seqs`; every family is batched |
 | Context key | `context-length` | `max-model-len` |
-| Host | Any CUDA version | CUDA 13.0 or newer |
+| Host | Any CUDA version; 13.0 or newer with a [group's](profiles.md#groups) generators | CUDA 13.0 or newer |
 | Checks before the pod is created | The pod image and the [release policy](../security/release-policy.md) | The pod image, the release policy, a host with CUDA 13.0 or newer with room, and the model on Hugging Face |
 | Container disk | 80 GB | The model's weights with a quarter more, plus 40 GB; 80 GB at least |
 | Start of a new pod | 2 to 4 minutes | About 6 to 9 minutes for a 27B model, and 2 to 3 more for each restart of the fit |
 | Image | The official `ollama/ollama`, or the `pod-image` input's | The official `vllm/vllm-openai`, always the pinned one |
 
 Choose vLLM when several tasks share a pod and the model belongs to a family that Ollama serves one request at a time ([Ollama's parallel requests](ollama.md#parallel-requests)). Choose Ollama for faster starts and any host. [Self-hosted inference](../inference/self-hosted.md#choosing) compares pods with OpenRouter and Serverless.
+
+A [group's pod](../inference/pods.md#a-groups-pod) also serves [generators](../glossary.md#generator) beside the engine's model, with Codeman's [generator server](../inference/generator-server.md), not the engine. Its disk grows by their files and 16 GB per family, and they are ready some minutes after the model ([generators on pods](providers.md#generators-on-pods)).
 
 ## The block
 

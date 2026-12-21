@@ -9,6 +9,7 @@ import {
 } from "../inference/osv.ts";
 import { MemoryReleaseCheckCache } from "../inference/release-policy.ts";
 import type { PodReleases } from "../inference/resolution.ts";
+import { fakeGeneratorFiles } from "./fake-generators.ts";
 
 /** The commit a test's gateway is from. */
 export const TEST_COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -121,7 +122,10 @@ export class FakeOsv implements AdvisoryDatabase {
   }
 }
 
-/** Releases for a test's pods: the test catalog, a `FakeOsv` and a cache in memory. */
+/**
+ * Releases for a test's pods: the test catalog, a `FakeOsv`, a cache in memory, and the test
+ * generators' files (`fakeGeneratorFiles`).
+ */
 export function fakeReleases(
   more: Partial<Omit<PodReleases, "osv" | "cache">> & {
     osv?: FakeOsv;
@@ -132,6 +136,7 @@ export function fakeReleases(
     gateway: () => TEST_GATEWAY,
     engines: TEST_ENGINES,
     node: TEST_NODE,
+    generators: () => fakeGeneratorFiles(),
     ...more,
     osv: more.osv ?? new FakeOsv(),
     cache: more.cache ?? new MemoryReleaseCheckCache(),

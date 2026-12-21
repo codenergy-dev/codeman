@@ -8,6 +8,7 @@ import { closeKey, openKey } from "../steps/keys.ts";
 import { LAYOUT } from "../store/layout.ts";
 import { MemoryStore } from "../store/memory.ts";
 import type { Fields } from "../store/store.ts";
+import { fakeGeneratorFiles } from "../testing/fake-generators.ts";
 import { FakeGateways, FakeGpu } from "../testing/fake-gpu.ts";
 import { FakePlatform, fakeServices } from "../testing/fake-platform.ts";
 import {
@@ -27,7 +28,8 @@ import {
   QWEN25_05B_WEIGHTS,
 } from "../testing/gguf.ts";
 import { seedRuns } from "../testing/ledger-runs.ts";
-import { FitRefused, type PodSpec } from "./gpu.ts";
+import { generatorsAlone } from "./generators.ts";
+import { FitRefused, type PodSpec, PodStartFailure, RUNPOD_PHASE_WORDS } from "./gpu.ts";
 import type { ModelHub } from "./huggingface.ts";
 import { ENGINE_RELEASES, IMAGES_BEFORE_SALAD } from "./images.ts";
 import { IMAGES_WITHOUT_OLLAMA_SETTINGS, ollama, SINGLE_RUN_IMAGES } from "./ollama.ts";
@@ -47,6 +49,7 @@ import {
   END_ATTEMPTS,
   END_RETRY_MS,
   fitKey,
+  generatorsDiskGb,
   ofOrganization,
   type PodHandle,
   PodInference,
@@ -56,6 +59,7 @@ import {
   podSettingsKey,
   podVllm,
   releasePod,
+  START_MINUTES,
   vllmDiskGb,
 } from "./selfhosted.ts";
 import { vllm } from "./vllm.ts";
@@ -93,6 +97,11 @@ function setup(
     noBilling?: boolean;
     billsWhileRunning?: boolean;
     releases?: ReturnType<typeof fakeReleases>;
+    generatorPeaks?: Readonly<Record<string, number>>;
+    generatorIdle?: Readonly<Record<string, number>>;
+    reallocates?: boolean;
+    replacesSlowPods?: boolean;
+    imageSizes?: Readonly<Record<string, number>>;
   } = {},
 ) {
   const releases = options.releases ?? fakeReleases();
@@ -101,6 +110,8 @@ function setup(
     now: () => now,
     noBilling: options.noBilling === true,
     billsWhileRunning: options.billsWhileRunning === true,
+    reallocates: options.reallocates === true,
+    ...(options.replacesSlowPods ? { replacesSlowPods: true, phaseWords: RUNPOD_PHASE_WORDS } : {}),
   });
   const gateways = new FakeGateways(gpu, { real: options.real === true });
   after(() => gateways.close());
@@ -119,6 +130,9 @@ function setup(
         wait: (ms) => wait(ms),
         ...(options.hub ? { hub: options.hub } : {}),
         ...(options.ollamaModels ? { ollamaModels: options.ollamaModels } : {}),
+        ...(options.generatorPeaks ? { generatorPeaks: options.generatorPeaks } : {}),
+        ...(options.generatorIdle ? { generatorIdle: options.generatorIdle } : {}),
+        ...(options.imageSizes ? { imageSizes: options.imageSizes } : {}),
         releases,
       },
     );
@@ -182,6 +196,11 @@ test("a run creates a pod for its settings, held in the registry, and gives the 
   assert.equal(spec?.env.CODEMAN_POD_SETTINGS, keyOf(settings, "o/r#7"));
   assert.equal(spec?.env.CODEMAN_MODEL, "qwen3-coder:30b");
   assert.equal(spec?.env.CODEMAN_START_BY, "2026-10-03T12:25:00.000Z");
+  assert.equal(
+    spec?.env.CODEMAN_START_WITHIN_MINUTES,
+    undefined,
+    "a provider that never moves a pod",
+  );
   for (const name of ["CODEMAN_REPOSITORY", "CODEMAN_TASK", "CODEMAN_RUN", "CODEMAN_GROUP"]) {
     assert.equal(spec?.env[name], undefined, name);
   }
@@ -295,6 +314,24 @@ test("a model change ends the task's keep lease on its pod, which no other task 
       ["pod1", "terminated", "the task that kept it runs on other settings now"],
       ["pod2", "created", undefined],
     ],
+  );
+});
+
+test("a run that opens its tools' pods too keeps the task's keep leases on other settings", async () => {
+  const { gpu, store, make, open } = setup();
+  const first = await open("7", "300");
+  await first.provider.close(first.opened.handle, new FakeRuntime());
+  // Its tool's pod, on other settings, opens beside the agent's, which may be the kept one.
+  const tool = make({ model: "llama3.2" });
+  await tool.open({ task: "7", runId: "301", ...RUN, siblings: true }, new FakeRuntime());
+  assert.deepEqual(gpu.terminated, []);
+  const kept = (await store.query("pools/o/pods")).find(({ fields }) => fields.pod === "pod1");
+  assert.deepEqual(
+    ((kept?.fields.leases ?? []) as { holder: string; kind: string }[]).map(({ holder, kind }) => [
+      holder,
+      kind,
+    ]),
+    [["o/r#7", "keep"]],
   );
 });
 
@@ -1491,6 +1528,28 @@ test("a model that does not fit fails the run with the gateway's reason, and no 
   assert.equal(joining.gpu.created.length, 1);
 });
 
+test("a start failed for the host's CUDA or GPU keeps the gateway's marker", async () => {
+  const reasons = {
+    "host-cuda":
+      "The host's driver supports CUDA 12.8, older than the 13.0 that vLLM's image needs: a fault of this host, not of the settings, so another attempt may land on a host with a newer driver.",
+    "host-gpu":
+      "Ollama found no GPU it could use on this host and loaded `qwen3-coder:30b` (18.0 GB) in the host's memory instead, though the GPU has 51.5 GB (nvidia-smi failed: Failed to initialize NVML: Unknown Error): a fault of this host, not of the settings, so another attempt may land on a working host.",
+  };
+  for (const [code, reason] of Object.entries(reasons)) {
+    const failing = setup({ real: true, image: SHARED_IMAGE });
+    failing.gateways.state("pod1").ready = false;
+    failing.gateways.state("pod1").failure = reason;
+    failing.gateways.state("pod1").failureCode = code;
+    await assert.rejects(failing.open("7", "300"), (error: unknown) => {
+      const cause = error instanceof OpenFailure ? error.cause : error;
+      assert.ok(cause instanceof PodStartFailure);
+      assert.equal(cause.code, code);
+      assert.equal(cause.message, `Pod pod1 did not serve qwen3-coder:30b: ${reason}`);
+      return true;
+    });
+  }
+});
+
 test("a task that waits for a pod whose start fails fails with it, after its creator terminated it", async () => {
   const reason = "`qwen3-coder:30b` does not fit the GPU.";
   const message = `Pod pod1 did not serve qwen3-coder:30b: ${reason}`;
@@ -1559,6 +1618,390 @@ test("a cloud without room refuses the run as unavailable, and its key gets no p
   assert.equal((await registry.instances()).get("0123456789abcdef")?.unavailableUntil, undefined);
 });
 
+test("the run's log shows the pod's phases while it starts, and a start that times out names its phase", async () => {
+  const { gpu, make, setWait, advance } = setup();
+  setWait(async (ms) => advance(ms));
+  gpu.startAfter = 3;
+  gpu.phases = (get) =>
+    get === 1
+      ? { phase: "downloading", pullingProgress: 0 }
+      : get === 2
+        ? { phase: "downloading", pullingProgress: 30 }
+        : { phase: "creating" };
+  const runtime = new FakeRuntime();
+  await make().open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, runtime);
+  const info = runtime.logged("info");
+  const at = info.findIndex((line) => line.startsWith("Created pod pod1 "));
+  assert.deepEqual(info.slice(at + 1, at + 4), [
+    "Pod pod1 is downloading its image, 0 s after its creation.",
+    "Pod pod1 has pulled 30% of its image, 10 s after its creation.",
+    "Pod pod1 is creating its container, 20 s after its creation.",
+  ]);
+
+  // Still downloading when the start's minutes run out.
+  const slow = setup();
+  slow.setWait(async (ms) => slow.advance(ms));
+  slow.gpu.startAfter = Number.POSITIVE_INFINITY;
+  slow.gpu.phases = (get) => ({ phase: "downloading", pullingProgress: Math.min(63, get) });
+  const failed = await slow
+    .make()
+    .open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, new FakeRuntime())
+    .catch((error: unknown) => error);
+  assert.ok(failed instanceof OpenFailure);
+  assert.equal(
+    failed.message,
+    `Pod pod1 was not ready within ${START_MINUTES} minutes: it was still downloading its image (63%).`,
+  );
+});
+
+test("a Salad pod's creator moves it off a slow node, and its start counts again from the move", async () => {
+  const sizes = { [ONE_RUN_IMAGE]: 9.21e9 };
+  const { gpu, make, setWait, advance, now } = setup({ reallocates: true, imageSizes: sizes });
+  setWait(async (ms) => advance(ms));
+  const created = Date.parse("2026-10-03T12:00:00Z");
+  gpu.startAfter = Number.POSITIVE_INFINITY;
+  let moved = 0;
+  gpu.phases = (get) => {
+    const at = now().getTime();
+    if (gpu.reallocated.length === 0) {
+      // 3 points a minute: within twice the budget, but not within the budget itself.
+      return {
+        phase: "downloading",
+        phaseSince: new Date(created),
+        pullingProgress: (3 * (at - created)) / 60_000,
+      };
+    }
+    moved ||= at;
+    // The next node waits 9 minutes for a machine, then pulls the image in 4 and runs.
+    if (at - moved < 9 * 60_000) return { phase: "allocating", phaseSince: new Date(moved) };
+    if (at - moved >= 13 * 60_000) gpu.startAfter = get - 1;
+    return { phase: "downloading", pullingProgress: 50 };
+  };
+  const runtime = new FakeRuntime();
+  await make().open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, runtime);
+  assert.deepEqual(gpu.reallocated, ["pod1"]);
+  // Served about 31 min 30 s after its creation, past the 25 minutes counted from it.
+  assert.ok(now().getTime() - created > 31 * 60_000);
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "Pod pod1 moves to another node (2 of 4): it pulled 55% of its image in 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+      ),
+    runtime.logged("info").join("\n"),
+  );
+  // The gateway's own limit allows the 3 moves: 4 times 25 minutes from the creation.
+  assert.equal(gpu.created[0]?.env.CODEMAN_START_BY, "2026-10-03T13:40:00.000Z");
+  // And 25 minutes from its container's start, when Salad begins billing it.
+  assert.equal(gpu.created[0]?.env.CODEMAN_START_WITHIN_MINUTES, "25");
+});
+
+test("a Salad pod that found no fast node in 4 is deleted, and the run falls back", async () => {
+  const sizes = { [SHARED_IMAGE]: 3.37e9 };
+  const { gpu, registry, make, setWait, advance } = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    reallocates: true,
+    imageSizes: sizes,
+  });
+  setWait(async (ms) => advance(ms));
+  gpu.startAfter = Number.POSITIVE_INFINITY;
+  gpu.phases = () => ({ phase: "downloading", pullingProgress: 0 });
+  const keyed: Partial<PodSettings> = { concurrency: { key: "0123456789abcdef", pods: 1 } };
+  const failure = await make(keyed)
+    .open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, new FakeRuntime())
+    .catch((error: unknown) => error);
+  assert.ok(failure instanceof ProfileUnavailable);
+  assert.equal(
+    failure.message,
+    "Pod pod1 found no node that downloads its image fast enough: 4 nodes, the last at 0% after 5 min.",
+  );
+  assert.deepEqual(gpu.reallocated, ["pod1", "pod1", "pod1"]);
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  assert.ok((await registry.instances()).get("0123456789abcdef")?.unavailableUntil);
+});
+
+test("a pod whose image's size is unknown is never moved", async () => {
+  const { gpu, make, setWait, advance } = setup({ reallocates: true, imageSizes: {} });
+  setWait(async (ms) => advance(ms));
+  gpu.startAfter = Number.POSITIVE_INFINITY;
+  gpu.phases = () => ({ phase: "downloading", pullingProgress: 0 });
+  const failure = await make()
+    .open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, new FakeRuntime())
+    .catch((error: unknown) => error);
+  assert.ok(failure instanceof OpenFailure);
+  assert.equal(
+    failure.message,
+    `Pod pod1 was not ready within ${START_MINUTES} minutes: it was still downloading its image (0%).`,
+  );
+  assert.deepEqual(gpu.reallocated, []);
+});
+
+test("a Runpod pod still starting past its image's budget is replaced by a new pod, which serves", async () => {
+  const sizes = { [ONE_RUN_IMAGE]: 9.21e9 };
+  const { gpu, registry, make, setWait, advance } = setup({
+    replacesSlowPods: true,
+    imageSizes: sizes,
+  });
+  setWait(async (ms) => advance(ms));
+  gpu.startAfterById.set("pod1", Number.POSITIVE_INFINITY);
+  gpu.startAfterById.set("pod2", 30);
+  gpu.phases = () => ({ phase: "downloading" });
+  const runtime = new FakeRuntime();
+  const opened = await make().open(
+    { task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 },
+    runtime,
+  );
+  const handle = JSON.parse(opened.handle) as PodHandle;
+  assert.equal(handle.podId, "pod2");
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  // The same settings and nonce, and a start limit of its own, 25 minutes from its creation.
+  const [first, second] = gpu.created;
+  assert.equal(second?.env.CODEMAN_NONCE, first?.env.CODEMAN_NONCE);
+  assert.equal(second?.env.CODEMAN_START_BY, "2026-10-03T12:43:30.000Z");
+  assert.equal(second?.env.CODEMAN_START_WITHIN_MINUTES, undefined);
+  assert.equal(second?.gpuType, first?.gpuType);
+  // The registry names the new pod, from its creation; the run counts from then.
+  const [record] = await registry.live();
+  assert.equal(record?.pod, "pod2");
+  assert.equal(record?.status, "serving");
+  assert.equal(record?.createdAt?.toISOString(), "2026-10-03T12:18:30.000Z");
+  assert.equal(handle.start, Date.parse("2026-10-03T12:18:30Z"));
+  const info = runtime.logged("info");
+  assert.ok(
+    info.includes(
+      "Pod pod1 is replaced by a new pod (2 of 4): its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+    ),
+    info.join("\n"),
+  );
+  assert.ok(info.some((line) => line.startsWith("Created pod pod2 with GPU-A")));
+  assert.ok(
+    runtime
+      .logged("warning")
+      .includes(
+        "Terminated pod pod1: its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB; pod pod2 replaces it; it cost about US$ 0.22.",
+      ),
+  );
+  // The pod given up reaches the ledger with its life, on a document of its own.
+  const nonce = first?.env.CODEMAN_NONCE ?? "";
+  assert.deepEqual(
+    opened.pods?.map(({ pod, event, life }) => [pod, event, life]),
+    [
+      ["pod1", "created", undefined],
+      ["pod2", "created", undefined],
+      [
+        "pod1",
+        "terminated",
+        {
+          record: `${nonce}-pod1`,
+          provider: "fake",
+          from: Date.parse("2026-10-03T12:00:00Z"),
+          to: Date.parse("2026-10-03T12:18:30Z"),
+          pricePerSecond: 0.0002,
+        },
+      ],
+    ],
+  );
+});
+
+test("a Runpod pod running from its first read whose gateway stays silent past the budget is replaced", async () => {
+  const sizes = { [ONE_RUN_IMAGE]: 9.21e9 };
+  const { gpu, gateways, make, setWait, advance } = setup({
+    replacesSlowPods: true,
+    imageSizes: sizes,
+  });
+  setWait(async (ms) => advance(ms));
+  // Runpod says running at once; its proxy answers for the first pod's gateway, which never
+  // listens: a 502 of its own is no answer of the gateway's.
+  gpu.phases = () => ({ phase: "running" });
+  gateways.state("pod1").reachable = false;
+  gateways.state("pod1").proxied = true;
+  const runtime = new FakeRuntime();
+  const opened = await make().open(
+    { task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 },
+    runtime,
+  );
+  const handle = JSON.parse(opened.handle) as PodHandle;
+  assert.equal(handle.podId, "pod2");
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  assert.ok(gateways.calls.includes("GET pod1 /health"), "the silent gateway was asked");
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "Pod pod1 is replaced by a new pod (2 of 4): its gateway had not answered after 18 min 30 s, past the 18 min 25 s allowed for 9.2 GB.",
+      ),
+    runtime.logged("info").join("\n"),
+  );
+});
+
+test("a Runpod pod whose image never starts downloading is replaced 2 minutes after its creation", async () => {
+  const { gpu, gateways, registry, make, setWait, advance } = setup({
+    replacesSlowPods: true,
+    imageSizes: { [ONE_RUN_IMAGE]: 9.21e9 },
+  });
+  setWait(async (ms) => advance(ms));
+  gpu.phases = () => ({ phase: "running" });
+  gpu.stuckPull = (id) => id === "pod1";
+  gateways.state("pod1").reachable = false;
+  const runtime = new FakeRuntime();
+  const opened = await make().open(
+    { task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 },
+    runtime,
+  );
+  assert.equal((JSON.parse(opened.handle) as PodHandle).podId, "pod2");
+  assert.deepEqual(gpu.pullReads, ["pod1"]);
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  assert.equal((await registry.live())[0]?.pod, "pod2");
+  assert.equal(gpu.created[1]?.env.CODEMAN_START_BY, "2026-10-03T12:27:00.000Z");
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "Pod pod1 is replaced by a new pod (2 of 4): its image had not started downloading after 2 min.",
+      ),
+    runtime.logged("info").join("\n"),
+  );
+  assert.ok(
+    runtime
+      .logged("warning")
+      .includes(
+        "Terminated pod pod1: its image had not started downloading after 2 min; pod pod2 replaces it; it cost about US$ 0.02.",
+      ),
+    runtime.logged("warning").join("\n"),
+  );
+  // The pod given up reaches the ledger as a slow host's does.
+  const life = opened.pods?.find(({ event }) => event === "terminated")?.life;
+  assert.equal(life?.record, `${gpu.created[0]?.env.CODEMAN_NONCE}-pod1`);
+  assert.equal(life?.to, Date.parse("2026-10-03T12:02:00Z"));
+});
+
+test("a Runpod pod whose gateway answered within the budget is not replaced while it starts its engine", async () => {
+  const sizes = { [ONE_RUN_IMAGE]: 9.21e9 };
+  const { gpu, gateways, make, setWait, advance, now } = setup({
+    replacesSlowPods: true,
+    imageSizes: sizes,
+  });
+  const created = Date.parse("2026-10-03T12:00:00Z");
+  // The gateway answers not ready from its first read, and serves at 22 minutes.
+  gateways.state("pod1").ready = false;
+  setWait(async (ms) => {
+    advance(ms);
+    if (now().getTime() - created >= 22 * 60_000) gateways.state("pod1").ready = true;
+  });
+  gpu.phases = () => ({ phase: "running" });
+  const runtime = new FakeRuntime();
+  const opened = await make().open(
+    { task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 },
+    runtime,
+  );
+  assert.equal((JSON.parse(opened.handle) as PodHandle).podId, "pod1");
+  assert.deepEqual(gpu.terminated, []);
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes("Pod pod1's gateway answered, 0 s after its creation; it does not serve yet."),
+    runtime.logged("info").join("\n"),
+  );
+});
+
+test("a Runpod start that found no fast host in 4 pods terminates each, and the run falls back", async () => {
+  const sizes = { [SHARED_IMAGE]: 3.37e9 };
+  const { gpu, registry, make, setWait, advance } = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    replacesSlowPods: true,
+    imageSizes: sizes,
+  });
+  setWait(async (ms) => advance(ms));
+  gpu.startAfter = Number.POSITIVE_INFINITY;
+  gpu.phases = () => ({ phase: "downloading" });
+  const keyed: Partial<PodSettings> = { concurrency: { key: "0123456789abcdef", pods: 1 } };
+  const failure = await make(keyed)
+    .open({ task: "7", runId: "300", limit: 1, reservationMs: 3_600_000 }, new FakeRuntime())
+    .catch((error: unknown) => error);
+  assert.ok(failure instanceof ProfileUnavailable);
+  assert.equal(
+    failure.message,
+    "Pod pod4 found no host that starts its image fast enough: 4 pods, the last with no answer from its gateway after 6 min 50 s.",
+  );
+  assert.equal(gpu.created.length, 4);
+  assert.deepEqual(gpu.terminated, ["pod1", "pod2", "pod3", "pod4"]);
+  assert.equal(gpu.live.size, 0, "no pod left");
+  assert.deepEqual(await registry.live(), []);
+  assert.ok((await registry.instances()).get("0123456789abcdef")?.unavailableUntil);
+  // Each pod's life reaches the ledger: the three given up on documents of their own.
+  const nonce = gpu.created[0]?.env.CODEMAN_NONCE ?? "";
+  const lives = failure.pods.flatMap(({ event, life }) =>
+    event === "terminated" && life ? [life.record] : [],
+  );
+  assert.deepEqual(lives, [`${nonce}-pod1`, `${nonce}-pod2`, `${nonce}-pod3`, nonce]);
+});
+
+test("a task that joined a starting Runpod pod follows the pod that replaced it", async () => {
+  const sizes = { [SHARED_IMAGE]: 3.37e9 };
+  const { gpu, registry, open, setWait, advance } = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    replacesSlowPods: true,
+    imageSizes: sizes,
+  });
+  gpu.startAfterById.set("pod1", Number.POSITIVE_INFINITY);
+  gpu.startAfterById.set("pod2", 20);
+  gpu.phases = () => ({ phase: "downloading" });
+  let joining: ReturnType<typeof open> | undefined;
+  let joined = () => {};
+  const joinerWaits = new Promise<void>((resolve) => {
+    joined = resolve;
+  });
+  let waits = 0;
+  setWait(async (ms) => {
+    waits++;
+    // Task 8 joins the pod task 7 created, while it starts; then both wait, each half the time.
+    if (waits === 1) {
+      joining = open("8", "300", { parallel: 4 });
+      await joinerWaits;
+    } else if (waits === 2) {
+      joined();
+    }
+    advance(ms / 2);
+    // Each turn lets the other task's reads and its gateway's answers through.
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+  const creator = await open("7", "300", { parallel: 4 });
+  const joiner = await (joining as ReturnType<typeof open>);
+  assert.equal(creator.handle.podId, "pod2");
+  assert.equal(joiner.handle.podId, "pod2");
+  assert.equal(joiner.handle.nonce, creator.handle.nonce);
+  assert.deepEqual(gpu.terminated, ["pod1"]);
+  assert.equal(gpu.created.length, 2, "no other pod");
+  assert.deepEqual(gpu.pullReads, ["pod1"], "the creator alone asks about the pull, once");
+  assert.ok(
+    joiner.runtime.logged("info").includes("Pod pod1 was replaced by pod pod2; waiting for it."),
+    joiner.runtime.logged("info").join("\n"),
+  );
+  assert.ok(joiner.runtime.logged("info").some((line) => line.startsWith("Sharing pod pod2, ")));
+  const [record] = await registry.live();
+  assert.deepEqual(record?.seats, ["o/r#7", "o/r#8"]);
+});
+
+test("while its creator replaces a pod, no sweep terminates the old pod or the new one", async () => {
+  const { gpu, registry, open } = setup({ real: true, image: SHARED_IMAGE });
+  const { handle } = await open("7", "300", { parallel: 4 });
+  assert.equal(await registry.replacing(handle.nonce, "pod9"), false, "not its pod");
+  assert.equal(await registry.replacing(handle.nonce, "pod1"), true);
+  // The new pod exists before the registry names it.
+  const spec = gpu.created[0] as NonNullable<(typeof gpu.created)[0]>;
+  await gpu.pods.create(spec);
+  // Another task on other settings sweeps.
+  await open("9", "301", { parallel: 2 });
+  assert.deepEqual(gpu.terminated, []);
+  assert.ok(gpu.live.has("pod1") && gpu.live.has("pod2"));
+  // New tasks on its settings wait for it meanwhile.
+  const [record] = (await registry.live()).filter((one) => one.nonce === handle.nonce);
+  assert.equal(record?.status, "creating");
+});
+
 test("a pod that gets no machine in time is deleted, and its creator and joiners fall back", async () => {
   const { gpu, registry, open, setWait, advance } = setup({ real: true, image: SHARED_IMAGE });
   const keyed: Partial<PodSettings> = {
@@ -1605,6 +2048,7 @@ test("a pod that gets no machine in time is deleted, and its creator and joiners
 function vllmSetup(
   models: Record<string, number | Error> = { "unsloth/Qwen3.8-27B-NVFP4": 23.4e9 },
   vision: Record<string, boolean | Error> = {},
+  more: Pick<Parameters<typeof setup>[0] & {}, "releases"> = {},
 ) {
   const asked: string[] = [];
   const configs: string[] = [];
@@ -1623,7 +2067,7 @@ function vllmSetup(
       return found;
     },
   };
-  return { ...setup({ real: true, image: VLLM_IMAGE, hub }), asked, configs };
+  return { ...setup({ real: true, image: VLLM_IMAGE, hub, ...more }), asked, configs };
 }
 const VLLM_IMAGE = "ghcr.io/o/codeman-vllm@sha256:2";
 const onVllm: Partial<PodSettings> = {
@@ -2640,4 +3084,381 @@ test("a release whose takers cannot be read ends the pod as before, with a warni
     runtime.logged("warning").join("\n"),
     /Could not read whether a ready task takes pod pod1 \(the board is down\): it is released as before\./,
   );
+});
+
+test("a group's generators are part of its pod's settings, in any order; a pod without keeps its hash", () => {
+  const shared = { ...settings, image: SHARED_IMAGE };
+  const alone = podSettingsKey(shared, "o/r#7");
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const speech = { kind: "speech" as const, model: "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice" };
+  const group = podSettingsKey({ ...shared, generators: [speech, image] }, "o/r#7");
+  assert.equal(podSettingsKey({ ...shared, generators: [] }, "o/r#7"), alone);
+  assert.notEqual(group, alone);
+  assert.equal(podSettingsKey({ ...shared, generators: [image, speech] }, "o/r#7"), group);
+  assert.notEqual(podSettingsKey({ ...shared, generators: [image] }, "o/r#7"), group);
+  // vLLM's restarts, which only the live checks ask for, make another pod; its sleep, the
+  // default, keeps the hash.
+  assert.notEqual(
+    podSettingsKey({ ...shared, generators: [image, speech], vllmSwap: "restart" }, "o/r#7"),
+    group,
+  );
+  // So are their locks, through the manifest's digest.
+  const locked = (sha256: string) =>
+    podSettingsKey(
+      {
+        ...shared,
+        generators: [image],
+        bootstrap: { ...TEST_BOOTSTRAP, generators: { url: "https://x/manifest.json", sha256 } },
+      },
+      "o/r#7",
+    );
+  assert.notEqual(locked("1".repeat(64)), locked("2".repeat(64)));
+  // Coexisting services name the memory kept for the generators; swapping ones keep their hash,
+  // as does their key in the cache of fits.
+  const both = { ...shared, generators: [image, speech] };
+  assert.equal(podSettingsKey(both, "o/r#7", undefined), group);
+  assert.notEqual(podSettingsKey(both, "o/r#7", 2 ** 30), group);
+  assert.notEqual(podSettingsKey(both, "o/r#7", 2 ** 30), podSettingsKey(both, "o/r#7", 2 ** 31));
+  assert.equal(fitKey(both, undefined), fitKey(both));
+  assert.notEqual(fitKey(both, 2 ** 30), fitKey(both));
+});
+
+test("a group's pod records its manifest; its services swap, and it takes one task, until their peaks are known", async () => {
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const more = { parallel: 4, ollama: { OLLAMA_NUM_PARALLEL: "4" }, generators: [image] };
+  const swapping = setup({ real: true, image: SHARED_IMAGE, generatorPeaks: {} });
+  const { runtime, handle } = await swapping.open("7", "300", more);
+  const [pod] = await swapping.store.query("pools/o/pods");
+  assert.deepEqual(
+    [pod?.fields.capacity, pod?.fields.manifest],
+    [1, { generators: [image], swaps: true }],
+  );
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "The pod's generators swap with its model, since the peak memory of `black-forest-labs/FLUX.2-klein-4B` is not measured yet: it serves one task at a time.",
+      ),
+  );
+  // Its gateway is told where the manifest is, and which models it serves; the pod records it.
+  const variable = JSON.parse(swapping.gpu.created[0]?.env.CODEMAN_GENERATORS ?? "{}");
+  assert.deepEqual(variable.models, [image.model]);
+  assert.equal(swapping.gpu.created[0]?.env.CODEMAN_GENERATORS_SWAP, "1");
+  assert.equal(swapping.gpu.created[0]?.env.CODEMAN_GENERATORS_PEAK_BYTES, undefined);
+  // Its disk holds the model's files and its family's wheels, beside the primary's.
+  assert.ok((swapping.gpu.created[0]?.diskGb ?? 0) > 80);
+  assert.match(
+    variable.manifest.url,
+    /^https:\/\/raw\.githubusercontent\.com\/.+\/generators\/manifest\.json$/,
+  );
+  assert.deepEqual((pod?.fields.resolution as { generators?: unknown } | undefined)?.generators, {
+    manifest: variable.manifest,
+    models: [image.model],
+    families: ["diffusers"],
+    releases: 4,
+  });
+  // Another task of the same group does not join it: its one seat is taken.
+  const other = await swapping.open("8", "300", more);
+  assert.deepEqual([handle.podId, other.handle.podId], ["pod1", "pod2"]);
+
+  // With the peaks measured, and room for both on the GPU, the services coexist.
+  const roomy = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    generatorPeaks: { [image.model]: 2 ** 30 },
+    ollamaModels: {
+      model: async () => ({ weightsBytes: QWEN25_05B_WEIGHTS, info: QWEN25_05B_INFO }),
+    },
+  });
+  roomy.gpu.memories["GPU-A"] = 80;
+  await roomy.open("7", "300", more);
+  await roomy.open("8", "300", more);
+  assert.equal(roomy.gpu.created.length, 1, "both tasks share it");
+  const [shared] = await roomy.store.query("pools/o/pods");
+  assert.deepEqual(
+    [shared?.fields.capacity, shared?.fields.manifest],
+    [4, { generators: [image], swaps: false }],
+  );
+  // Its gateway keeps the generators' need free of its engine (step 26), which its hash names: it
+  // never mixes with a pod of the same settings that swaps.
+  const env = roomy.gpu.created[0]?.env ?? {};
+  assert.deepEqual(
+    [env.CODEMAN_GENERATORS_SWAP, env.CODEMAN_GENERATORS_PEAK_BYTES],
+    ["0", String(2 ** 30)],
+  );
+  assert.notEqual(shared?.fields.settings, pod?.fields.settings);
+
+  // A peak above the GPU's memory refuses no pod: its services swap (decision 35).
+  const small = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    generatorPeaks: { [image.model]: 30 * 2 ** 30 },
+    ollamaModels: {
+      model: async () => ({ weightsBytes: QWEN25_05B_WEIGHTS, info: QWEN25_05B_INFO }),
+    },
+  });
+  small.gpu.memories["GPU-A"] = 24;
+  await small.open("7", "300", more);
+  assert.equal(small.gpu.created.length, 1);
+  assert.equal(small.gpu.created[0]?.env.CODEMAN_GENERATORS_SWAP, "1");
+  assert.equal(small.gpu.created[0]?.env.CODEMAN_GENERATORS_PEAK_BYTES, undefined);
+});
+
+test("a group's pod asks for CUDA 13.0 whatever its engine, and stops before any pod without a host that offers it", async () => {
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const group = { generators: [image] };
+  // Ollama's image needs no CUDA version, but the generators' torch does (decision 20).
+  const ollamaGroup = setup({ real: true, image: SHARED_IMAGE });
+  await ollamaGroup.open("7", "300", group);
+  assert.equal(ollamaGroup.gpu.created[0]?.minCudaVersion, "13.0");
+  const old = setup({ real: true, image: SHARED_IMAGE });
+  old.gpu.cuda["GPU-A"] = [{ version: "12.8", available: true }];
+  await assert.rejects(old.open("7", "300", group), (error: unknown) => {
+    assert.ok(!(error instanceof ProfileUnavailable));
+    assert.equal(
+      (error as Error).message,
+      "Fake offers no host with GPU-A and CUDA 13.0 or newer, which the generators' torch needs, so no pod was created: use another GPU type.",
+    );
+    return true;
+  });
+  old.gpu.cuda["GPU-A"] = [{ version: "13.0", available: false }];
+  await assert.rejects(old.open("8", "300", group), (error: unknown) => {
+    assert.ok(error instanceof ProfileUnavailable);
+    assert.match(
+      String(error),
+      /has room now \(Fake offers 13\.0\), which the generators' torch needs/,
+    );
+    return true;
+  });
+  assert.deepEqual(old.gpu.created, []);
+
+  // A vLLM group's pod: both need it; its gateway gets the weights' bytes, and sleeps by default.
+  const vllmGroup = vllmSetup();
+  await vllmGroup.open("7", "300", { ...onVllm, ...group });
+  const spec = vllmGroup.gpu.created[0];
+  assert.equal(spec?.minCudaVersion, "13.0");
+  assert.equal(spec?.env.CODEMAN_VLLM_WEIGHTS_BYTES, String(23.4e9));
+  assert.equal(spec?.env.CODEMAN_VLLM_SWAP, undefined);
+  const restarting = vllmSetup();
+  await restarting.open("7", "300", { ...onVllm, ...group, vllmSwap: "restart" });
+  assert.equal(restarting.gpu.created[0]?.env.CODEMAN_VLLM_SWAP, "restart");
+  const none = vllmSetup();
+  none.gpu.cuda["GPU-A"] = [{ version: "12.8", available: true }];
+  await assert.rejects(
+    none.open("7", "300", { ...onVllm, ...group }),
+    /CUDA 13\.0 or newer, which vLLM's image and the generators' torch need, so no pod was created: use another GPU type\.$/,
+  );
+  // A vLLM pod without generators gets no weights' bytes: it never swaps.
+  const alone = vllmSetup();
+  await alone.open("7", "300", onVllm);
+  assert.equal(alone.gpu.created[0]?.env.CODEMAN_VLLM_WEIGHTS_BYTES, undefined);
+});
+
+test("a group's pod asks for the host memory its largest generator needs, and vLLM's weights while it sleeps", async () => {
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const video = { kind: "video" as const, model: "Wan-AI/Wan2.2-TI2V-5B-Diffusers" };
+  // The manifest's sizes of FLUX.2 klein's and Wan2.2's files.
+  const files = () =>
+    fakeGeneratorFiles({
+      models: { [video.model]: { kind: "video", family: "diffusers" } },
+      sizes: { [image.model]: 15_980_131_745, [video.model]: 34_201_418_400 },
+    });
+  const releases = () => fakeReleases({ generators: files });
+  // FLUX.2 klein's 15.98 GB of files and the margin of 2 GiB: 18.13 GB, rounded up.
+  const ollamaGroup = setup({ real: true, image: SHARED_IMAGE, releases: releases() });
+  const { runtime } = await ollamaGroup.open("7", "300", { generators: [image] });
+  assert.equal(ollamaGroup.gpu.created[0]?.hostMemoryGb, 19);
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes(
+        "The pod asks for a host with 19 GB of memory: its largest generator's files (16.0 GB), a margin of 2 GiB.",
+      ),
+  );
+  // The largest of the group's: Wan2.2's 34.2 GB.
+  const both = setup({ real: true, image: SHARED_IMAGE, releases: releases() });
+  await both.open("7", "300", { generators: [image, video] });
+  assert.equal(both.gpu.created[0]?.hostMemoryGb, 37);
+  // Its gateway gets the ask, to tell whose fault a generator the host's memory killed is.
+  assert.equal(both.gpu.created[0]?.env.CODEMAN_HOST_MEMORY_GB, "37");
+  // vLLM sleeps beside the generators, its 4.5 GiB of processes and 23.4 GB of weights in the
+  // host's memory.
+  const sleeping = vllmSetup(undefined, undefined, { releases: releases() });
+  await sleeping.open("7", "300", { ...onVllm, generators: [image] });
+  assert.equal(sleeping.gpu.created[0]?.hostMemoryGb, 47);
+  // Its image cache too, for a model with a vision tower that vLLM serves, or that may have one.
+  for (const [vision, vllm, gb] of [
+    [true, {}, 51],
+    [new Error("Hugging Face is down"), {}, 51],
+    [true, { "language-model-only": "true" }, 47],
+  ] as const) {
+    const pods = vllmSetup(undefined, { [QWEN]: vision }, { releases: releases() });
+    const settings = { ...onVllm, vllm: { ...onVllm.vllm, ...vllm } };
+    await pods.open("7", "300", { ...settings, generators: [image] });
+    assert.equal(pods.gpu.created[0]?.hostMemoryGb, gb, String(vision));
+  }
+  const restarting = vllmSetup(undefined, undefined, { releases: releases() });
+  await restarting.open("7", "300", { ...onVllm, generators: [image], vllmSwap: "restart" });
+  assert.equal(restarting.gpu.created[0]?.hostMemoryGb, 19);
+  // A pod without generators asks for none, and keeps its hash.
+  const alone = vllmSetup();
+  await alone.open("7", "300", onVllm);
+  assert.equal(alone.gpu.created[0]?.hostMemoryGb, undefined);
+  assert.equal(alone.gpu.created[0]?.env.CODEMAN_HOST_MEMORY_GB, undefined);
+
+  // A GPU type whose hosts with that memory have no room creates no pod: the next profile serves.
+  const small = setup({ real: true, image: SHARED_IMAGE, releases: releases() });
+  small.gpu.hostMemories["GPU-A"] = 32;
+  await assert.rejects(small.open("7", "300", { generators: [image, video] }), (error: unknown) => {
+    assert.ok(error instanceof ProfileUnavailable);
+    assert.match(
+      String(error),
+      /No host with GPU-A, CUDA 13\.0 or newer and 37 GB of memory has room now on Fake, which the pod's generators need, so no pod was created/,
+    );
+    return true;
+  });
+  assert.deepEqual(small.gpu.created, []);
+});
+
+test("side by side: a group's pod keeps one job's need free on the GPU, and asks memory for a model of each family", async () => {
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const video = { kind: "video" as const, model: "Wan-AI/Wan2.2-TI2V-5B-Diffusers" };
+  const mesh = { kind: "3d" as const, model: "stabilityai/TripoSR" };
+  const gib = 2 ** 30;
+  const files = () =>
+    fakeGeneratorFiles({
+      models: {
+        [video.model]: { kind: "video", family: "diffusers" },
+      },
+      sizes: {
+        [image.model]: 15_980_131_745,
+        [video.model]: 34_201_418_400,
+        [mesh.model]: 1_677_247_729,
+        "ZhengPeng7/BiRefNet": 444_566_195,
+      },
+    });
+  const pods = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    releases: fakeReleases({ generators: files }),
+    generatorPeaks: {
+      [image.model]: 14 * gib,
+      [video.model]: 20 * gib,
+      [mesh.model]: 6 * gib,
+    },
+    generatorIdle: { [image.model]: gib, [video.model]: gib, [mesh.model]: 3 * gib },
+    ollamaModels: {
+      model: async () => ({ weightsBytes: QWEN25_05B_WEIGHTS, info: QWEN25_05B_INFO }),
+    },
+  });
+  pods.gpu.memories["GPU-A"] = 96;
+  const group = { generators: [image, video, mesh] };
+  await pods.open("7", "300", group);
+  const created = pods.gpu.created[0];
+  assert.equal(created?.env.CODEMAN_GENERATORS_SWAP, "0");
+  // The video's peak, beside what the mesh's family holds: the image's and it share a process.
+  assert.equal(created?.env.CODEMAN_GENERATORS_PEAK_BYTES, String(23 * gib));
+  // The video's 34.20 GB, TripoSR's 1.68 with BiRefNet's 0.44, Ollama's 9 GiB, and 2 GiB: 48.13 GB.
+  assert.equal(created?.hostMemoryGb, 49);
+  assert.equal(created?.env.CODEMAN_HOST_MEMORY_GB, "49");
+
+  // The same group swapping asks for its largest generator only.
+  const swapping = setup({
+    real: true,
+    image: SHARED_IMAGE,
+    releases: fakeReleases({ generators: files }),
+    generatorPeaks: {},
+  });
+  await swapping.open("7", "300", group);
+  assert.equal(swapping.gpu.created[0]?.env.CODEMAN_GENERATORS_SWAP, "1");
+  assert.equal(swapping.gpu.created[0]?.hostMemoryGb, 37);
+});
+
+test("a tool's pod of generators only starts no engine, takes its profile's tasks, and has a hash of its own", async () => {
+  const image = { kind: "image" as const, model: "black-forest-labs/FLUX.2-klein-4B" };
+  const mesh = { kind: "3d" as const, model: "stabilityai/TripoSR" };
+  const more = {
+    model: image.model,
+    parallel: 3,
+    generators: [image],
+    generatorsOnly: true as const,
+  };
+  const shared = { ...settings, image: SHARED_IMAGE };
+  assert.notEqual(
+    podSettingsKey({ ...shared, ...more }, "o/r#7"),
+    podSettingsKey({ ...shared, ...more, generatorsOnly: undefined }, "o/r#7"),
+    "never a group's pod with a language model",
+  );
+  const pods = setup({ real: true, image: SHARED_IMAGE });
+  const { runtime, opened } = await pods.open("7", "300", more);
+  const env = pods.gpu.created[0]?.env ?? {};
+  assert.equal(env.CODEMAN_ENGINE, "none", "the gateway starts no engine");
+  assert.equal(env.CODEMAN_MODEL, image.model);
+  for (const name of ["CODEMAN_OLLAMA", "CODEMAN_VLLM", "CODEMAN_FIT", "CODEMAN_GPU_MEMORY_GB"]) {
+    assert.equal(env[name], undefined, name);
+  }
+  assert.equal(env.CODEMAN_GENERATORS_SWAP, "0");
+  assert.deepEqual(JSON.parse(env.CODEMAN_GENERATORS ?? "{}").models, [image.model]);
+  const [pod] = await pods.store.query("pools/o/pods");
+  assert.deepEqual(
+    [pod?.fields.capacity, pod?.fields.manifest],
+    [3, { generators: [image], swaps: false }],
+  );
+  assert.ok(
+    runtime
+      .logged("info")
+      .includes("The pod serves generators only, together, since it serves one generator."),
+  );
+  assert.ok(
+    runtime.logged("info").some((line) => line.includes(`its generators (image=${image.model})`)),
+  );
+  assert.match(opened.baseUrl ?? "", /\/v1$/);
+  // Its profile's tasks share it, as an agent's pod.
+  await pods.open("8", "300", more);
+  assert.equal(pods.gpu.created.length, 1);
+
+  // Two generators whose peaks are not measured take turns, and keep the profile's tasks.
+  const turns = setup({ real: true, image: SHARED_IMAGE, generatorPeaks: {} });
+  const both = await turns.open("7", "300", { ...more, generators: [image, mesh] });
+  assert.equal(turns.gpu.created[0]?.env.CODEMAN_GENERATORS_SWAP, "1");
+  const [taking] = await turns.store.query("pools/o/pods");
+  assert.equal(taking?.fields.capacity, 3);
+  assert.ok(
+    both.runtime
+      .logged("info")
+      .some((line) => line.startsWith("The pod serves generators only, which take turns")),
+  );
+});
+
+test("generators alone: one keeps its server, several take turns unless they fit together", () => {
+  const image = { kind: "image" as const, model: "a/image" };
+  const mesh = { kind: "3d" as const, model: "a/mesh" };
+  const families = { [image.model]: "diffusers", [mesh.model]: "triposr" };
+  const gib = 2 ** 30;
+  const swaps = (facts: Parameters<typeof generatorsAlone>[0]) => generatorsAlone(facts).swaps;
+  assert.deepEqual(generatorsAlone({ generators: [image], peaks: {}, idle: {}, families }), {
+    swaps: false,
+    why: "it serves one generator",
+  });
+  assert.equal(swaps({ generators: [image, mesh], peaks: {}, idle: {}, families }), true);
+  const peaks = { [image.model]: 10 * gib, [mesh.model]: 6 * gib };
+  assert.equal(
+    swaps({ generators: [image, mesh], peaks, idle: {}, families, gpuMemory: 24 * gib }),
+    false,
+  );
+  assert.equal(
+    swaps({ generators: [image, mesh], peaks, idle: {}, families, gpuMemory: 12 * gib }),
+    true,
+  );
+  assert.equal(
+    swaps({ generators: [image], peaks, idle: {}, families, gpuMemory: 8 * gib }),
+    false,
+  );
+});
+
+test("a group's pod gets disk for its generators' files and each family's wheels", () => {
+  assert.equal(generatorsDiskGb(undefined), 0);
+  // FLUX.2 klein's 16.0 GB of files, and the diffusers family's wheels.
+  assert.equal(generatorsDiskGb({ modelBytes: 15_980_131_745, families: ["diffusers"] }), 32);
+  assert.equal(generatorsDiskGb({ modelBytes: 1, families: ["diffusers", "triposr"] }), 33);
 });

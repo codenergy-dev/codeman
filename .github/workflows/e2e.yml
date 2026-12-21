@@ -1,9 +1,14 @@
-# Started only by hand, for one of two checks:
+# Started only by hand, for one of three checks:
 # - `suite`: the end-to-end suite on GitHub's standard runners. Every key in it is a fake's: its job
 #   names no environment, so it reads no secret, and must stay so.
-# - `pod`: real pods on Runpod or Salad (e2e/live/pod.ts), which cost money. Only its job names the
+# - `pod`: real pods on Runpod or Salad (e2e/live/pod.ts), which cost money. Its job names the
 #   `E2E` environment, and only its two steps that call the provider get its key, and only the
-#   chosen provider's.
+#   chosen provider's. Each pod's log, scrubbed by its gateway and by the check, is uploaded as an
+#   artifact kept 1 day.
+# - `openrouter`: real media on OpenRouter (e2e/live/openrouter.ts), which costs money. Its job
+#   names the `E2E` environment, and only its step that calls OpenRouter gets
+#   CODEMAN_OPENROUTER_API_KEY, a regular API key whose limit caps what it spends; never the
+#   management key.
 # See docs/development/e2e/suite.md#on-github-actions.
 name: E2E
 
@@ -13,7 +18,7 @@ on:
       check:
         description: Which check to run.
         type: choice
-        options: [suite, pod]
+        options: [suite, pod, openrouter]
         default: suite
       provider:
         description: The pod check's GPU cloud.
@@ -25,7 +30,7 @@ on:
         type: string
         required: false
       gpu:
-        description: The pod check's GPU type on Runpod; auto takes the cheapest with room for each check, under its cost cap. On Salad, always auto.
+        description: The pod check's GPU type; auto takes the cheapest with room for each check, under its cost cap. On Salad, an ID takes Salad's classes of that GPU's model, such as RTX 5090 (32 GB). The 32 and 96 GB ones are for the generate check only; auto never takes a 96 GB one.
         type: choice
         options:
           - auto
@@ -37,11 +42,42 @@ on:
           - NVIDIA GeForce RTX 3090
           - NVIDIA L4
           - NVIDIA GeForce RTX 4090
+          - NVIDIA GeForce RTX 5090
+          - NVIDIA RTX 5000 Ada Generation
+          - NVIDIA RTX PRO 6000 Blackwell Server Edition
+          - NVIDIA RTX PRO 6000 Blackwell Workstation Edition
         default: auto
       pod-checks:
-        description: The pod check's checks, separated by commas, from ollama, vllm, blocked and unfit, or probe on Salad (no pod starts).
+        description: The pod check's checks, separated by commas, from ollama, vllm, blocked, unfit and generate, or probe on Salad (no pod starts).
         type: string
         default: ollama
+      generate-kinds:
+        description: The generate pod check's kinds, separated by commas, from image, video, speech, music and 3d.
+        type: string
+        default: image
+      generate-engine:
+        description: The generate pod check's engine beside the generators, vLLM with Qwen/Qwen2.5-0.5B-Instruct or Ollama with qwen2.5:0.5b.
+        type: choice
+        options: [vllm, ollama]
+        default: vllm
+      generate-settings:
+        description: The generate pod check's settings, its own cheap ones, or the generator server's defaults (a video may need a 32 GB GPU).
+        type: choice
+        options: [cheap, default]
+        default: cheap
+      vllm-swap:
+        description: How the generate pod check's vLLM swaps with the generators, asleep at level 1 (Codeman's default), or stopped and started again. Ignored on Ollama.
+        type: choice
+        options: [sleep, restart]
+        default: sleep
+      max-usd:
+        description: The pod check's cost cap for this run, in USD, at most 5; a GPU whose price over the run's max minutes (60, or 120 on Salad) would pass it is skipped.
+        type: string
+        default: '2'
+      openrouter-kinds:
+        description: The OpenRouter check's kinds, separated by commas, from image, video and speech.
+        type: string
+        default: image,video,speech
       community:
         description: Let the pod check use Runpod's Community Cloud too, where hosts are third parties' machines. Salad's hosts are all community ones, so Salad needs it.
         type: boolean
@@ -63,7 +99,7 @@ jobs:
       matrix:
         # One group per job, since a runner's disk is short of both profiles' images. A new profile
         # in e2e/runtime/scenario/schema.ts needs its group here.
-        group: ${{ fromJSON(inputs.selectors == '' && '["none","ollama","vllm"]' || '["selected"]') }}
+        group: ${{ fromJSON(inputs.selectors == '' && '["none","ollama","vllm","generators"]' || '["selected"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,8 +180,8 @@ jobs:
     concurrency:
       group: pod-check
       cancel-in-progress: false
-    # Above the script's own limit of 60 minutes, so its cleanup still runs.
-    timeout-minutes: 75
+    # Above the run's step and the cleanup's, so that the cleanup still runs.
+    timeout-minutes: 145
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,8 +195,10 @@ jobs:
       # The script checks each input against a pattern, never repeats one, and prints only an
       # allowlist of values; it masks the key and every token it makes before using them. Each
       # provider's key, and Salad's organization and project, reach it only for that provider.
+      # Its timeout is above the script's own limit, 60 minutes on Runpod and 120 on Salad, with
+      # time for the pods' end and logs after it.
       - name: Run the pod check
-        timeout-minutes: 65
+        timeout-minutes: 130
         env:
           CODEMAN_RUNPOD_API_KEY: ${{ inputs.provider == 'runpod' && secrets.CODEMAN_RUNPOD_API_KEY || '' }}
           CODEMAN_SALAD_API_KEY: ${{ inputs.provider == 'salad' && secrets.CODEMAN_SALAD_API_KEY || '' }}
@@ -170,6 +208,13 @@ jobs:
           CODEMAN_POD_CHECK_GPU: ${{ inputs.gpu }}
           CODEMAN_POD_CHECK_CHECKS: ${{ inputs.pod-checks }}
           CODEMAN_POD_CHECK_COMMUNITY: ${{ inputs.community }}
+          CODEMAN_POD_CHECK_GENERATE_KINDS: ${{ inputs.generate-kinds }}
+          CODEMAN_POD_CHECK_VLLM_SWAP: ${{ inputs.vllm-swap }}
+          CODEMAN_POD_CHECK_GENERATE_ENGINE: ${{ inputs.generate-engine }}
+          CODEMAN_POD_CHECK_GENERATE_SETTINGS: ${{ inputs.generate-settings }}
+          CODEMAN_POD_CHECK_MAX_USD: ${{ inputs.max-usd }}
+          # Each pod's log, fetched before the pod ends; the job's log shows only a line per file.
+          CODEMAN_POD_CHECK_LOGS_DIR: ${{ runner.temp }}/pod-logs
         run: node e2e/live/pod.ts
       # Terminates every pod the check tagged on the provider, whatever happened above.
       - name: Terminate the check's pods
@@ -182,3 +227,43 @@ jobs:
           CODEMAN_SALAD_PROJECT: ${{ inputs.provider == 'salad' && vars.CODEMAN_SALAD_PROJECT || '' }}
           CODEMAN_POD_CHECK_PROVIDER: ${{ inputs.provider }}
         run: node e2e/live/pod.ts --cleanup
+      # The pods' logs, after the pods are gone, even when the check failed. Public to anyone
+      # signed in to GitHub: the gateway replaced the secrets it holds, and the check the run's
+      # keys, tokens, pods' IDs, addresses and nonces (docs/development/e2e/suite.md).
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: pod-logs-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pod-logs/
+          if-no-files-found: ignore
+          retention-days: 1
+
+  openrouter:
+    name: OpenRouter check
+    if: inputs.check == 'openrouter'
+    runs-on: ubuntu-26.04
+    environment: E2E
+    # One at a time: each run reads the key's usage before and after its jobs.
+    concurrency:
+      group: openrouter-check
+      cancel-in-progress: false
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      # Without the key: install scripts never see it.
+      - run: npm ci
+      # The script checks its input against a pattern, never repeats it, and prints only an
+      # allowlist of values; it masks the key first, and refuses one whose remaining limit is above
+      # 1 USD, or a management key.
+      - name: Run the OpenRouter check
+        timeout-minutes: 50
+        env:
+          CODEMAN_OPENROUTER_API_KEY: ${{ secrets.CODEMAN_OPENROUTER_API_KEY }}
+          CODEMAN_OPENROUTER_CHECK_KINDS: ${{ inputs.openrouter-kinds }}
+        run: node e2e/live/openrouter.ts

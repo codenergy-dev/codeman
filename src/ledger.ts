@@ -204,6 +204,35 @@ export class Ledger {
     this.#event(run, "task-picked", { action: picked.action, stage: picked.stage });
   }
 
+  /**
+   * `open-key` adds a run of the task for a tool's pod beside the agent's run, `agentRun`
+   * (decision 4 of the plan for generators): the fields `pick` gives an agent's run, with the
+   * agent's run, its stage and its tools' profiles. Its reservation, opening and close follow, as
+   * an agent's run's. Flush it before `reserve`, so that the budgets count it.
+   */
+  pickTool(
+    run: string,
+    agentRun: string,
+    picked: { model: string; provider: ProviderName; profile: string; tools: readonly string[] },
+  ): void {
+    const at = this.#now();
+    this.#update(run, {
+      repository: repositoryName(this.#source.runtime.repository),
+      task: taskOf(run),
+      workflowRun: this.#source.runtime.run.id,
+      attempt: this.#source.runtime.run.attempt,
+      month: ledgerMonth(at),
+      status: "picked",
+      pickedAt: at,
+      stage: "",
+      model: picked.model,
+      provider: picked.provider,
+      profile: picked.profile,
+      agentRun,
+      tools: [...picked.tools],
+    });
+  }
+
   /** The runs of the task of `run`, in every month. */
   async taskRuns(run: string, log: Log): Promise<LedgerRun[]> {
     const { owner } = this.#source.runtime.repository;

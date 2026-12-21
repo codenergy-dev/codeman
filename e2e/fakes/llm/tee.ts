@@ -30,9 +30,9 @@ import { isScenarioName, scriptOf } from "./script.ts";
  * - **`POST /api/pull`** (Ollama): answered without a registry, from the engine's `/api/tags`.
  *   Offline, a real pull fails or hangs even when the model is present (spike 0.1).
  * - **Every other route** goes to the engine unchanged: those the gateway calls are Ollama's
- *   `/api/version`, `/api/show`, `/api/tags`, `/api/generate` (the load, `keep_alive: -1`), and
- *   vLLM's `/health`, `/v1/models` and `/metrics`; the agent's `/v1/models` and
- *   `/v1/completions` too.
+ *   `/api/version`, `/api/show`, `/api/tags`, `/api/generate` (the load, `keep_alive: -1`, and the
+ *   first prompt), and vLLM's `/health`, `/v1/models` and `/metrics`; the agent's `/v1/models`
+ *   and `/v1/completions` too.
  *
  * Its inspection API, `/_fake/tee/` on its own port and on the engine's:
  *

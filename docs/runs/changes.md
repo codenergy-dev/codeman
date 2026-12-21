@@ -34,10 +34,10 @@ flowchart TD
 
 1. **Codeman's own rules.** Whatever `.codemanignore` says, the agent never changes `.codemanignore` or `.codeman/`, since it must not change its own rules. Invalid paths are dropped too.
 2. **Third-party documentation.** Only the web stage changes `docs/web/`, and it changes nothing else but the plan; see [third-party documentation](#third-party-documentation).
-3. **The stage's own paths.** A stage whose [instructions](../tasks/stage-instructions.md#the-contract) or node list the paths it may change keeps only the changes that every list matches, and the plan, which it keeps current. The web stage's built-in list is `docs/web/**`, the [docs stage](../tasks/docs-stage.md#what-it-may-change)'s is documentation files, and the [preview](../tasks/preview.md#the-tasks-folder)'s is its task's folder; the others allow every path by default. A list only narrows the rules here, never widens them.
+3. **The stage's own paths.** A stage whose [instructions](../tasks/stage-instructions.md#the-contract) or node list the paths it may change keeps only the changes that every list matches, and the plan, which it keeps current. The web stage's built-in list is `docs/web/**`, the [docs stage](../tasks/docs-stage.md#what-it-may-change)'s is documentation files, the [preview](../tasks/preview.md#the-tasks-folder)'s is its task's folder, and each [media stage](../tasks/media-stages.md#the-stages)'s is its kind of media files; the others allow every path by default. A list only narrows the rules here, never widens them.
 4. **Protected paths.** The paths that [`.codemanignore`](#protected-paths) protects are dropped. The plan file is always accepted.
 5. **Regular files.** Only regular files and deletions pass ([collecting](agent.md#collecting)).
-6. **Size.** Each file may have at most `max-file-bytes`.
+6. **Size.** Each file may have at most `max-file-bytes`: the stage's [contract](../tasks/stage-instructions.md#the-contract) may set it in place of the setting, as the [media stages](../tasks/media-stages.md) do.
 7. **Workflows.** Workflow files are never committed where they would run; see [on-demand workflows](#on-demand-workflows).
 8. **Count.** A run whose kept changes, accepted and staged after the drops above, are more than `max-files` files commits nothing and blocks the task.
 9. **Total size.** A run of a stage whose [instructions](../tasks/stage-instructions.md#the-contract) set `max-bytes`, such as the preview, commits nothing and blocks the task when its kept files hold more bytes together, the plan aside.

@@ -7,9 +7,11 @@ import {
   type HostKind,
   type Pod,
   type PodHost,
+  type PodPhase,
   type PodSpec,
   type PodStatus,
   PodUnavailable,
+  RUNPOD_PHASE_WORDS,
   type ServerlessHost,
 } from "./gpu.ts";
 
@@ -24,6 +26,16 @@ const STATUS: Record<string, PodStatus> = {
   EXITED: "stopped",
   ERROR: "failed",
   TERMINATED: "terminated",
+};
+
+/**
+ * Where a pod is on its way to running, from its state, in Runpod's words (`RUNPOD_PHASE_WORDS`):
+ * `STARTING` pulls the image and starts the container.
+ */
+const PHASES: Record<string, PodPhase> = {
+  PROVISIONING: "allocating",
+  STARTING: "downloading",
+  RUNNING: "running",
 };
 
 /** Runpod's clouds, by the kind of host they are (docs/web/runpod/choose-a-pod.md). */
@@ -51,6 +63,8 @@ interface RunpodPod {
   gpu?: { id?: string; count?: number } | null;
   cost?: number;
   createdAt: string;
+  /** When its container started; null before. */
+  startedAt?: string | null;
   cudaVersion?: string | null;
   cloud?: string | null;
 }
@@ -82,7 +96,9 @@ interface RunpodEndpoint {
  */
 export class Runpod implements GpuProvider {
   readonly name = "runpod";
-  readonly pods: Required<Omit<PodHost, "unservedImages" | "billedSince" | "billedUntil">>;
+  readonly pods: Required<
+    Omit<PodHost, "unservedImages" | "billedSince" | "billedUntil" | "reallocate">
+  >;
   readonly serverless: ServerlessHost;
   readonly #apiKey: string;
   readonly #fetch: Fetch;
@@ -95,16 +111,23 @@ export class Runpod implements GpuProvider {
     this.#fetch = fetchFn;
     this.#now = now;
     this.pods = {
+      phaseWords: RUNPOD_PHASE_WORDS,
+      replacesSlowPods: true,
       price: (gpuType, host) => this.#podPrice(gpuType, host),
       memory: async (gpuType) => {
         const memory = (await this.#gpu(gpuType))?.memory;
         return typeof memory === "number" && memory > 0 ? memory : undefined;
       },
       cudaVersions: (gpuType, min, host) => this.#cudaVersions(gpuType, min, host),
+      hostMemoryRoom: async (gpuType, hostMemoryGb, host = "secure", minCuda) => {
+        const gpu = await this.#availability(gpuType, host, minCuda, hostMemoryGb);
+        return !!gpu && gpu[host] !== false && hasRoom(gpu);
+      },
       create: (spec) => this.#createPod(spec),
       get: (id) => this.#getPod(id),
       list: (env) => this.#listPods(env),
       terminate: (id) => this.#terminatePod(id),
+      pullStuck: (id) => this.#pullStuck(id),
       url: async (id, port) => `https://${id}-${port}.proxy.runpod.net`,
       billing: (ids, since) => this.#podBilling(ids, since),
     };
@@ -133,6 +156,113 @@ export class Runpod implements GpuProvider {
       hours.set(hour, (hours.get(hour) ?? 0) + amount(record.totalAmount));
     }
     return hours;
+  }
+
+  /**
+   * The last lines of a pod's log, `GET /v2/pods/{id}/logs` (docs/web/runpod/stream-pod-logs.md):
+   * `source` `system`, the host's lifecycle stream, or `container`, its output; at most `tail` past
+   * lines. The stream stays open after them, so it is read until it is idle for `idleMs` or
+   * `timeoutMs` passes, then closed. Throws when Runpod answers an error, or nothing within
+   * `timeoutMs`; its message leaves out the pod's ID.
+   */
+  async podLog(id: string, options: PodLogOptions): Promise<PodLogLine[]> {
+    return (await this.#readLog(id, options)).lines;
+  }
+
+  /**
+   * Whether a pod's system log, read once, shows layers `Waiting` and none that progressed. Throws
+   * when the log cannot be read, or not wholly: a line left out may be the progress.
+   */
+  async #pullStuck(id: string): Promise<boolean> {
+    const { lines, whole } = await this.#readLog(id, {
+      source: "system",
+      tail: MAX_LOG_LINES,
+      timeoutMs: PULL_LOG_MS,
+      idleMs: PULL_LOG_IDLE_MS,
+    });
+    if (!whole) throw new Error("The pod's system log could not be read wholly.");
+    return (
+      lines.some(({ line }) => PULL_LINE.waiting.test(line)) &&
+      !lines.some(({ line }) => PULL_LINE.progress.test(line))
+    );
+  }
+
+  /**
+   * `podLog`'s lines, and whether they are `whole`: read until the stream ended or was idle, not
+   * cut by the time, the size or a broken connection.
+   */
+  async #readLog(
+    id: string,
+    options: PodLogOptions,
+  ): Promise<{ lines: PodLogLine[]; whole: boolean }> {
+    const { source, tail, timeoutMs, idleMs } = options;
+    const controller = new AbortController();
+    const stopped = new Promise<"stopped">((resolve) =>
+      controller.signal.addEventListener("abort", () => resolve("stopped"), { once: true }),
+    );
+    const total = setTimeout(() => controller.abort(), timeoutMs);
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    let idled = false;
+    let whole = false;
+    const lines: PodLogLine[] = [];
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const answer = await Promise.race([
+        this.#fetch(
+          `${API}/pods/${encodeURIComponent(id)}/logs?source=${source}&tail=${Math.max(0, Math.min(5000, Math.floor(tail)))}`,
+          {
+            headers: { Authorization: `Bearer ${this.#apiKey}`, Accept: "text/event-stream" },
+            signal: controller.signal,
+          },
+        ),
+        stopped,
+      ]);
+      if (answer === "stopped") {
+        throw new Error(
+          `Runpod GET /pods/.../logs did not answer within ${Math.round(timeoutMs / 1000)} s.`,
+        );
+      }
+      if (!answer.ok) {
+        const problem = describeProblem(await answer.text().catch(() => ""));
+        throw new RunpodError(
+          `Runpod GET /pods/.../logs failed with ${answer.status}${problem ? `: ${problem}` : "."}`,
+          answer.status,
+        );
+      }
+      if (!answer.body) return { lines, whole: true };
+      reader = answer.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let bytes = 0;
+      const arm = () => {
+        clearTimeout(idle);
+        idle = setTimeout(() => {
+          idled = true;
+          controller.abort();
+        }, idleMs);
+      };
+      arm();
+      while (lines.length < MAX_LOG_LINES && bytes < MAX_LOG_BYTES) {
+        const chunk = await Promise.race([reader.read(), stopped]).catch(() => "stopped" as const);
+        if (chunk === "stopped" || chunk.done) {
+          whole = chunk === "stopped" ? idled : true;
+          break;
+        }
+        bytes += chunk.value.byteLength;
+        buffer += decoder.decode(chunk.value, { stream: true });
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = events.pop() ?? "";
+        for (const event of events) lines.push(...logEvent(event));
+        arm();
+      }
+      lines.push(...logEvent(buffer));
+      return { lines: lines.slice(0, MAX_LOG_LINES), whole };
+    } finally {
+      clearTimeout(total);
+      clearTimeout(idle);
+      controller.abort();
+      reader?.cancel().catch(() => undefined);
+    }
   }
 
   /** A GPU type from Runpod's catalog, read once per type; undefined when Runpod has none. */
@@ -167,15 +297,21 @@ export class Runpod implements GpuProvider {
   }
 
   /**
-   * `GET /v2/catalog/gpus/{id}` with the pods' availability on a cloud, from a CUDA version when
-   * one is given (docs/web/runpod/get-a-gpu-type.md); undefined when Runpod has no such GPU type.
+   * `GET /v2/catalog/gpus/{id}` with the pods' availability on a cloud, from a CUDA version and on
+   * hosts with at least `minRamPerGpu` GB of memory per GPU when given
+   * (docs/web/runpod/get-a-gpu-type.md); undefined when Runpod has no such GPU type.
    */
   #availability(
     gpuType: string,
     host: HostKind,
     minCudaVersion?: string,
+    minRamPerGpu?: number,
   ): Promise<RunpodGpu | undefined> {
-    const query = `include=AVAILABILITY&product=POD&cloud=${CLOUDS[host]}${minCudaVersion ? `&minCudaVersion=${encodeURIComponent(minCudaVersion)}` : ""}`;
+    const query = [
+      `include=AVAILABILITY&product=POD&cloud=${CLOUDS[host]}`,
+      ...(minCudaVersion ? [`minCudaVersion=${encodeURIComponent(minCudaVersion)}`] : []),
+      ...(minRamPerGpu ? [`minRamPerGpu=${minRamPerGpu}`] : []),
+    ].join("&");
     return this.#request(
       `/catalog/gpus/${encodeURIComponent(gpuType)}?${query}`,
       "GET",
@@ -231,12 +367,17 @@ export class Runpod implements GpuProvider {
       if (pod) return pod;
     } else {
       for (const host of hosts) {
-        const gpu = await this.#availability(spec.gpuType, host, spec.minCudaVersion);
+        const gpu = await this.#availability(
+          spec.gpuType,
+          host,
+          spec.minCudaVersion,
+          spec.hostMemoryGb,
+        );
         if (!gpu || gpu[host] === false) {
           problems.push(`${CLOUD_NAMES[host]} does not offer it`);
           continue;
         }
-        if (!gpu.availability || gpu.availability === "NONE") {
+        if (!hasRoom(gpu)) {
           full = true;
           problems.push(`${CLOUD_NAMES[host]} has no room`);
           continue;
@@ -245,7 +386,11 @@ export class Runpod implements GpuProvider {
         if (pod) return pod;
       }
     }
-    const message = `Runpod created no pod with ${spec.gpuType}${spec.minCudaVersion ? ` and CUDA ${spec.minCudaVersion} or newer` : ""}: ${problems.join("; ")}.`;
+    const wants = [
+      ...(spec.minCudaVersion ? [`CUDA ${spec.minCudaVersion} or newer`] : []),
+      ...(spec.hostMemoryGb ? [`${spec.hostMemoryGb} GB of host memory`] : []),
+    ];
+    const message = `Runpod created no pod with ${spec.gpuType}${wants.length > 0 ? ` and ${wants.join(" and ")}` : ""}: ${problems.join("; ")}.`;
     throw full ? new PodUnavailable(message) : new Error(message);
   }
 
@@ -260,6 +405,9 @@ export class Runpod implements GpuProvider {
         id: spec.gpuType,
         count: 1,
         ...(spec.minCudaVersion ? { minCudaVersion: spec.minCudaVersion } : {}),
+        // A placement filter: a host with at least this much memory per GPU
+        // (docs/web/runpod/create-a-pod.md#the-hosts-memory).
+        ...(spec.hostMemoryGb ? { minRamPerGpu: spec.hostMemoryGb } : {}),
       },
       // Secure Cloud unless the settings' `hosts` allow Community Cloud (decision 1 of the plan
       // for Salad pods, which made decision 6 of the self-hosted inference plan a default).
@@ -388,6 +536,72 @@ export class Runpod implements GpuProvider {
   }
 }
 
+/** One line of a pod's log: its text, and its time as Runpod gives it, when it does. */
+export interface PodLogLine {
+  line: string;
+  ts?: string | undefined;
+}
+
+/** What `podLog` reads of a pod's log, and for how long. */
+export interface PodLogOptions {
+  source: "system" | "container";
+  tail: number;
+  timeoutMs: number;
+  idleMs: number;
+}
+
+/** The most lines `podLog` keeps from one stream, Runpod's own limit, and the most it reads. */
+const MAX_LOG_LINES = 5000;
+const MAX_LOG_BYTES = 4 * 2 ** 20;
+/** How long `pullStuck` reads a system log at most, and after its last line. */
+const PULL_LOG_MS = 10_000;
+const PULL_LOG_IDLE_MS = 2_000;
+
+/**
+ * The system log's lines of a pull, as Runpod printed them on 2026-12-14 and 2026-12-15 (decisions
+ * 32 and 33 of the plan for generators).
+ */
+export const PULL_LINE = {
+  /** A layer that waits for its download, as `f2b4ef06ff01 Waiting`. */
+  waiting: /\b[0-9a-f]{12}:? Waiting\s*$/,
+  /**
+   * A layer past its wait, the pull's end, or the container's start. Not `Already exists`: a layer
+   * the host had from another image says nothing of this pull.
+   */
+  progress:
+    /\b(?:Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|start container)\b|\bStatus:/,
+  /** A layer's download, as `e21023191ed2 Downloading`: the pull's start, at the first. */
+  downloading: /\bDownloading\b/,
+  /** A layer pulled, as `e21023191ed2 Pull complete`: the pull's end, at the last. */
+  complete: /\bPull complete\b/,
+  /** Runpod waiting for the pull before it creates the container. */
+  fetching: /\bstill fetching image\b/,
+  /** The container's start, as `start container for docker.io/...: begin`. */
+  start: /\bstart container\b.*:\s*begin\b/,
+};
+
+/**
+ * The lines of one Server-Sent Event of a pod's log: its `data`, a JSON object with `line` and
+ * `ts`, or the text itself when it is not one. A comment or an event without data gives none.
+ */
+function logEvent(event: string): PodLogLine[] {
+  const data = event
+    .split(/\r?\n/)
+    .filter((field) => field.startsWith("data:"))
+    .map((field) => field.slice(5).replace(/^ /, ""))
+    .join("\n");
+  if (data === "") return [];
+  try {
+    const parsed = JSON.parse(data) as { line?: unknown; ts?: unknown };
+    if (typeof parsed === "object" && parsed !== null && typeof parsed.line === "string") {
+      return [{ line: parsed.line, ...(typeof parsed.ts === "string" ? { ts: parsed.ts } : {}) }];
+    }
+  } catch {
+    // Not JSON: the text itself.
+  }
+  return [{ line: data }];
+}
+
 /** A request Runpod answered with an error status. */
 class RunpodError extends Error {
   readonly status: number;
@@ -398,7 +612,25 @@ class RunpodError extends Error {
   }
 }
 
+/** Whether the catalog lists room for a pod: an availability of `LOW` or more. */
+function hasRoom(gpu: RunpodGpu): boolean {
+  return !!gpu.availability && gpu.availability !== "NONE";
+}
+
 function toPod(pod: RunpodPod): Pod {
+  const createdAt = new Date(pod.createdAt);
+  const started = typeof pod.startedAt === "string" ? Date.parse(pod.startedAt) : Number.NaN;
+  // A container that started is past its image's pull, though Runpod may still say `STARTING`.
+  const phase =
+    PHASES[pod.status] === "downloading" && Number.isFinite(started)
+      ? "running"
+      : PHASES[pod.status];
+  const phaseSince =
+    phase === "allocating"
+      ? createdAt
+      : phase === "running" && Number.isFinite(started)
+        ? new Date(started)
+        : undefined;
   return {
     id: pod.id,
     name: pod.name,
@@ -406,8 +638,10 @@ function toPod(pod: RunpodPod): Pod {
     image: pod.image ?? "",
     env: pod.env ?? {},
     gpuType: pod.gpu?.id,
-    createdAt: new Date(pod.createdAt),
+    createdAt,
     pricePerSecond: typeof pod.cost === "number" && pod.cost > 0 ? pod.cost / 3600 : undefined,
+    ...(phase ? { phase } : {}),
+    ...(phaseSince ? { phaseSince } : {}),
     ...(typeof pod.cudaVersion === "string" && pod.cudaVersion !== ""
       ? { cudaVersion: pod.cudaVersion }
       : {}),

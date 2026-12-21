@@ -22,7 +22,7 @@ flowchart LR
     dispatch["dispatch<br/>App key"]
     keys["open-key, close-key, release-pod<br/>management key, GPU API keys, OIDC"]
     subgraph agentjob["agent job: the runner's user, with sudo"]
-      step["Codeman's step<br/>encryption secret, Serverless key,<br/>read-only GITHUB_TOKEN"]
+      step["Codeman's step and the tools' server<br/>encryption secret, Serverless key,<br/>read-only GITHUB_TOKEN, tools' credentials"]
       subgraph sandbox["Sandbox: codeman-agent, no sudo"]
         agent["The agent<br/>its task key or run token only"]
       end
@@ -40,6 +40,8 @@ flowchart LR
   keys -.->|"OIDC"| backend
   agent -->|"task key or run token"| models
   agent -->|"Serverless: run token, on loopback"| step
+  agent -->|"generator tools: a Unix socket"| step
+  step -->|"generator jobs: task key or run tokens"| models
   step -->|"Serverless key"| endpoint
 ```
 
@@ -51,6 +53,7 @@ flowchart LR
 - **The [backend](../glossary.md#backend)** admits only the jobs of Codeman's own workflows, in a run of `codeman.yml` on the default branch, of the repositories its [attribute condition](../glossary.md#attribute-condition) admits ([backend admission](forks.md#what-a-fork-cannot-reach)). The agent job never gets an OIDC token.
 - **A [team's](../tasks/teams.md) agents** each run as their own user, in their own sandbox, with their own key. None can read another member's working copy; each reads the integration branch through a read-only mount. Codeman merges and commits outside every sandbox, with git's trusted configuration only. The chat relays text between them, outside every sandbox, through a Unix socket per agent; it gives no agent a way to act on another's files.
 - **A Serverless run's gateway** runs in Codeman's step, outside the sandbox, and listens only on the runner's loopback. It holds the Serverless key; the agent sends it only the run token.
+- **The [generator tools](../tasks/generator-tools.md)** run in Codeman's step too, outside the sandbox, as a server the agent reaches only through a Unix socket in its jail. They hold the run's task key or run token, and the tokens of its [tools' pods](../inference/pods.md#a-tools-pod), which the agent never gets. They send the task key only to OpenRouter's origin, keep the signed URLs of its media from the agent, and write each file as the agent, in a jail of their own ([risk 4](risks.md#generator-tools)).
 
 ## Who can read Codeman's secrets
 

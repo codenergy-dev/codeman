@@ -3,7 +3,7 @@ import { test } from "node:test";
 import type { Fetch } from "../budget.ts";
 import { podBootstrap } from "../gateway/bootstrap.ts";
 import { TEST_BOOTSTRAP } from "../testing/fake-releases.ts";
-import { PodUnavailable } from "./gpu.ts";
+import { PodUnavailable, RUNPOD_PHASE_WORDS } from "./gpu.ts";
 import { describeProblem, Runpod } from "./runpod.ts";
 
 function near(actual: number | undefined, expected: number): void {
@@ -86,6 +86,48 @@ test("a pod may require a CUDA floor of its host, and reports the host's version
   });
   assert.equal(created.cudaVersion, undefined, "unknown until a host runs it");
   assert.equal((await runpod.pods.get("abc123"))?.cudaVersion, "13.1");
+});
+
+test("a group's pod asks for its host memory per GPU, a placement filter", async () => {
+  const { fetch, calls } = fakeFetch([pod]);
+  await new Runpod("rk", fetch).pods.create({
+    name: "n",
+    image: "i",
+    env: {},
+    port: 8080,
+    gpuType: "NVIDIA RTX A6000",
+    diskGb: 80,
+    minCudaVersion: "13.0",
+    hostMemoryGb: 37,
+  });
+  assert.deepEqual(JSON.parse(String(calls[0]?.[1].body)).gpu, {
+    id: "NVIDIA RTX A6000",
+    count: 1,
+    minCudaVersion: "13.0",
+    minRamPerGpu: 37,
+  });
+});
+
+test("reads whether hosts with a pod's memory and CUDA have room, on each cloud", async () => {
+  const gpu = { id: "NVIDIA GeForce RTX 3090", secure: true, community: true };
+  const { fetch, calls } = fakeFetch([
+    { ...gpu, availability: "LOW", minRam: 64 },
+    { ...gpu, availability: "NONE" },
+    { ...gpu, community: false },
+    new Response('{"title":"Not Found","status":404}', { status: 404 }),
+  ]);
+  const runpod = new Runpod("rk", fetch);
+  const id = "NVIDIA GeForce RTX 3090";
+  assert.equal(await runpod.pods.hostMemoryRoom(id, 37, "secure", "13.0"), true);
+  assert.equal(
+    calls[0]?.[0],
+    "https://api.runpod.io/v2/catalog/gpus/NVIDIA%20GeForce%20RTX%203090?include=AVAILABILITY&product=POD&cloud=SECURE&minCudaVersion=13.0&minRamPerGpu=37",
+  );
+  assert.equal(await runpod.pods.hostMemoryRoom(id, 37, "community", "13.0"), false, "no room");
+  assert.match(calls[1]?.[0] ?? "", /cloud=COMMUNITY&minCudaVersion=13\.0&minRamPerGpu=37$/);
+  assert.equal(await runpod.pods.hostMemoryRoom(id, 37, "community"), false, "not offered");
+  assert.match(calls[2]?.[0] ?? "", /cloud=COMMUNITY&minRamPerGpu=37$/);
+  assert.equal(await runpod.pods.hostMemoryRoom("gone", 37), false);
 });
 
 test("reads which CUDA versions a GPU type's hosts offer pods, from a floor", async () => {
@@ -353,6 +395,28 @@ test("creates a pod on the first kind of host with room, in the hosts' order", a
   assert.equal(created.host, "community");
 });
 
+test("on several kinds of host, only those with the pod's host memory count as room", async () => {
+  const gpu = { id: "NVIDIA RTX A6000", secure: true, community: true, availability: "NONE" };
+  const { fetch, calls } = fakeFetch([gpu, gpu]);
+  await assert.rejects(
+    new Runpod("rk", fetch).pods.create({
+      ...spec,
+      hosts: ["secure", "community"],
+      minCudaVersion: "13.0",
+      hostMemoryGb: 37,
+    }),
+    (error) => {
+      assert.ok(error instanceof PodUnavailable);
+      assert.equal(
+        error.message,
+        "Runpod created no pod with NVIDIA RTX A6000 and CUDA 13.0 or newer and 37 GB of host memory: Secure Cloud has no room; Community Cloud has no room.",
+      );
+      return true;
+    },
+  );
+  for (const [url] of calls) assert.match(url, /&minCudaVersion=13\.0&minRamPerGpu=37$/);
+});
+
 test("moves on to the next kind of host when a creation fails, and names each one tried", async () => {
   const gpu = { id: "NVIDIA RTX A6000", secure: true, community: false, availability: "HIGH" };
   const { fetch } = fakeFetch([
@@ -476,4 +540,180 @@ test("a problem's validation errors are read as a list or by field", () => {
   );
   assert.equal(describeProblem(JSON.stringify({ errors: { replicas: 3 } })), undefined);
   assert.equal(describeProblem("<html>Bad Request</html>"), undefined);
+});
+
+test("a pod's state gives its phase in Runpod's words, and its container's start once it ran", async () => {
+  const { fetch } = fakeFetch([
+    pod,
+    { ...pod, status: "STARTING", startedAt: null },
+    { ...pod, status: "STARTING", startedAt: "2026-10-03T12:09:00Z" },
+    { ...pod, status: "RUNNING", startedAt: "2026-10-03T12:09:00Z" },
+    { ...pod, status: "RUNNING" },
+    { ...pod, status: "EXITED", startedAt: "2026-10-03T12:09:00Z" },
+  ]);
+  const runpod = new Runpod("rk", fetch);
+  assert.equal(runpod.pods.phaseWords, RUNPOD_PHASE_WORDS);
+  assert.equal(runpod.pods.replacesSlowPods, true);
+  const read = async () => {
+    const found = await runpod.pods.get("abc123");
+    return [found?.status, found?.phase, found?.phaseSince?.toISOString()];
+  };
+  assert.deepEqual(await read(), ["starting", "allocating", "2026-10-03T12:00:00.000Z"]);
+  assert.deepEqual(await read(), ["starting", "downloading", undefined]);
+  // Its container started: its image's pull is over, though Runpod still says `STARTING`.
+  assert.deepEqual(await read(), ["starting", "running", "2026-10-03T12:09:00.000Z"]);
+  assert.deepEqual(await read(), ["running", "running", "2026-10-03T12:09:00.000Z"]);
+  assert.deepEqual(await read(), ["running", "running", undefined]);
+  assert.deepEqual(await read(), ["stopped", undefined, undefined]);
+});
+
+/** One event of a pod's log, as Runpod sends it. */
+const data = (line: string, ts: string) =>
+  `id: ${ts}\ndata: ${JSON.stringify({ source: "system", line, ts })}\n\n`;
+
+/** Runpod's log stream: `events` as Server-Sent Events, closed after them unless `open`. */
+function logStream(events: string[], open = false): Response {
+  const encoder = new TextEncoder();
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const event of events) controller.enqueue(encoder.encode(event));
+        if (!open) controller.close();
+      },
+    }),
+    { status: 200, headers: { "Content-Type": "text/event-stream" } },
+  );
+}
+
+test("reads a pod's system log's last lines, and closes the stream once it is idle", async () => {
+  const { fetch, calls } = fakeFetch([
+    logStream(
+      [
+        data("Pulling image", "2026-12-12T10:00:00Z"),
+        ": a comment\n\n",
+        // An event split across chunks, and one whose data is not JSON.
+        data("start container", "2026-12-12T10:00:05Z").slice(0, 20),
+        data("start container", "2026-12-12T10:00:05Z").slice(20),
+        "data: plain text\n\n",
+      ],
+      true,
+    ),
+  ]);
+  const lines = await new Runpod("rk", fetch).podLog("abc123", {
+    source: "system",
+    tail: 500,
+    timeoutMs: 5_000,
+    idleMs: 20,
+  });
+  assert.deepEqual(lines, [
+    { line: "Pulling image", ts: "2026-12-12T10:00:00Z" },
+    { line: "start container", ts: "2026-12-12T10:00:05Z" },
+    { line: "plain text" },
+  ]);
+  assert.equal(calls[0]?.[0], "https://api.runpod.io/v2/pods/abc123/logs?source=system&tail=500");
+  assert.deepEqual(calls[0]?.[1].headers, {
+    Authorization: "Bearer rk",
+    Accept: "text/event-stream",
+  });
+  assert.ok(calls[0]?.[1].signal?.aborted, "the stream is closed");
+});
+
+test("a log Runpod refuses, or that never answers, throws without the pod's ID", async () => {
+  const refused = fakeFetch([
+    new Response('{"title":"Not Found","status":404,"detail":"No such pod."}', { status: 404 }),
+  ]);
+  await assert.rejects(
+    new Runpod("rk", refused.fetch).podLog("abc123", {
+      source: "system",
+      tail: 10,
+      timeoutMs: 1_000,
+      idleMs: 20,
+    }),
+    { message: "Runpod GET /pods/.../logs failed with 404: Not Found — No such pod." },
+  );
+  const silent = (async () => new Promise<Response>(() => {})) as unknown as Fetch;
+  await assert.rejects(
+    new Runpod("rk", silent).podLog("abc123", {
+      source: "system",
+      tail: 10,
+      timeoutMs: 30,
+      idleMs: 20,
+    }),
+    { message: "Runpod GET /pods/.../logs did not answer within 0 s." },
+  );
+});
+
+test("a pull is stuck when layers wait and none has progressed, whatever the host already had", async () => {
+  const image = "docker.io/ollama/ollama@sha256:0123";
+  const stuck = [
+    `create container ${image}`,
+    "f2b4ef06ff01 Pulling fs layer",
+    "c672f1637937 Pulling fs layer",
+    "f2b4ef06ff01 Waiting",
+    "c672f1637937 Waiting",
+    `create container: still fetching image ${image}`,
+  ];
+  const ask = async (lines: readonly string[], open = false) => {
+    const events = lines.map((line) => data(line, "2026-12-15T20:22:47Z"));
+    const { fetch, calls } = fakeFetch([logStream(events, open)]);
+    const found = await new Runpod("rk", fetch).pods.pullStuck("abc123");
+    assert.equal(
+      calls[0]?.[0],
+      "https://api.runpod.io/v2/pods/abc123/logs?source=system&tail=5000",
+    );
+    return found;
+  };
+  assert.equal(await ask(stuck), true);
+  assert.equal(await ask([...stuck, "0a1b2c3d4e5f Already exists"]), true);
+  // Lines that start with their time, as the pod check's file writes them.
+  assert.equal(await ask(stuck.map((line) => `2026-12-15T20:22:47Z  ${line}`)), true);
+  for (const progress of [
+    "c672f1637937 Downloading",
+    "c672f1637937 Verifying Checksum",
+    "c672f1637937 Download complete",
+    "c672f1637937 Extracting",
+    "c672f1637937 Pull complete",
+    `Status: Image is up to date for ${image}`,
+    `start container for ${image}: begin`,
+  ]) {
+    assert.equal(await ask([...stuck, progress]), false, progress);
+  }
+  // Nothing that waits: no line, or layers not waiting yet.
+  assert.equal(await ask([]), false);
+  assert.equal(await ask(stuck.slice(0, 3)), false);
+  // Runpod's stream stays open: it is read until it is idle.
+  assert.equal(await ask(stuck, true), true);
+});
+
+test("a pull's log that Runpod refuses, or that may lack lines, says nothing of the pull", async () => {
+  const refused = fakeFetch([new Response("", { status: 403 })]);
+  await assert.rejects(new Runpod("rk", refused.fetch).pods.pullStuck("abc123"), {
+    message: "Runpod GET /pods/.../logs failed with 403.",
+  });
+  // As many lines as Runpod gives at most: the first ones may be missing.
+  const long = fakeFetch([
+    logStream(
+      Array.from({ length: 5000 }, () => data("f2b4ef06ff01 Waiting", "2026-12-15T20:22:47Z")),
+      false,
+    ),
+  ]);
+  await assert.rejects(new Runpod("rk", long.fetch).pods.pullStuck("abc123"), {
+    message: "The pod's system log could not be read wholly.",
+  });
+  // A connection that breaks after its first lines.
+  const broken = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (controller.desiredSize === 1) {
+        controller.enqueue(
+          new TextEncoder().encode(data("f2b4ef06ff01 Waiting", "2026-12-15T20:22:47Z")),
+        );
+      } else {
+        controller.error(new Error("reset"));
+      }
+    },
+  });
+  const cut = fakeFetch([new Response(broken, { status: 200 })]);
+  await assert.rejects(new Runpod("rk", cut.fetch).pods.pullStuck("abc123"), {
+    message: "The pod's system log could not be read wholly.",
+  });
 });

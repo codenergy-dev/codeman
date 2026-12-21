@@ -15,6 +15,7 @@ import {
   sha256,
   type Upstream,
 } from "./gateway.ts";
+import { PodLog, REDACTED } from "./log.ts";
 import { expiry, type PodPolicy } from "./pod.ts";
 
 /**
@@ -677,6 +678,63 @@ test("the admin routes start, end and release the runs of tasks, and report the 
   assert.deepEqual(released.keepers, []);
   assert.deepEqual(released.active, ["8"]);
   assert.equal((await admin("/admin/release", { task: "../7" })).status, 400);
+});
+
+test("GET /admin/log serves the pod's log as text to the admin credential alone", async () => {
+  const admin = "admin-credential-0123456789abcdef";
+  const runToken = "run-token-0123456789abcdef";
+  const podLog = new PodLog(["rpa_POD0SCOPED0KEY0123456789abcdef"]);
+  podLog.write("stdout", "[codeman] Ready, key rpa_POD0SCOPED0KEY0123456789abcdef.\n");
+  const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
+  const { instance, url } = await gateway({
+    upstream: upstream.url,
+    adminSha256: sha256(admin),
+    podLog,
+  });
+  const read = (token?: string) =>
+    fetch(`${url}/admin/log`, token ? { headers: { Authorization: `Bearer ${token}` } } : {});
+  // Refused as `/admin/status` refuses: without a token, with a run's, or with a wrong one.
+  instance.startRun({
+    tokenSha256: sha256(runToken),
+    limit: 1,
+    start: 0,
+    meter: { kind: "time", pricePerSecond: 0.0001 },
+  });
+  for (const token of [undefined, runToken, "admin", `${admin}x`]) {
+    const refused = await read(token);
+    assert.equal(refused.status, 401);
+    assert.deepEqual(await refused.json(), {
+      error: { message: "Codeman gateway: Invalid token." },
+    });
+    const status = await fetch(`${url}/admin/status`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    assert.equal(status.status, 401);
+  }
+  const served = await read(admin);
+  assert.equal(served.status, 200);
+  assert.equal(served.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(served.headers.get("cache-control"), "no-store");
+  const text = await served.text();
+  assert.match(text, /^\S+Z \[codeman\] Ready, key \[redacted\]\.\n$/);
+  // The tokens it matched, and the runs' hashes, are replaced from then on.
+  await fetch(`${url}/v1/chat/completions`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${runToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "hi" }] }),
+  });
+  podLog.write("stderr", `${admin} ${runToken} ${sha256(runToken)}\n`);
+  const again = await (await read(admin)).text();
+  assert.ok(again.includes(`${REDACTED} ${REDACTED} ${REDACTED}\n`), again);
+  // A token that did not match is never learned: it would let a caller hide the log's words.
+  const unmatched = "words-of-the-log-0123";
+  assert.equal((await read(unmatched)).status, 401);
+  podLog.write("stdout", `${unmatched}\n`);
+  assert.ok((await (await read(admin)).text()).includes(`${unmatched}\n`));
+  // Outside a pod, the gateway keeps no log.
+  const { url: plain } = await gateway({ upstream: upstream.url, adminSha256: sha256(admin) });
+  const none = await fetch(`${plain}/admin/log`, { headers: { Authorization: `Bearer ${admin}` } });
+  assert.equal(none.status, 404);
 });
 
 test("a start that failed shows in /health without its reason, which /admin/status gives", async () => {

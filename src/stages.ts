@@ -1,3 +1,4 @@
+import type { GeneratorKind } from "./kinds.ts";
 import type { State } from "./state.ts";
 
 /**
@@ -21,8 +22,34 @@ export type BuiltInStage = (typeof STAGES)[number];
  * Codeman reads their instructions from `stages/<name>.md` when the repository has none of its own.
  * They are custom stages otherwise: their labels are their own, and they are not routed.
  */
-export const PACKAGED_STAGES = ["resolve-conflicts", "merge", "docs", "preview"] as const;
+export const PACKAGED_STAGES = [
+  "resolve-conflicts",
+  "merge",
+  "docs",
+  "preview",
+  "image",
+  "video",
+  "audio",
+  "model-3d",
+] as const;
 export type PackagedStage = (typeof PACKAGED_STAGES)[number];
+
+/**
+ * The media stages, which make files with the generators' tools, and the kinds of tool each needs:
+ * at least one of them, or its agent has nothing to work with (docs/tasks/media-stages.md).
+ */
+export const MEDIA_STAGES = {
+  image: ["image"],
+  video: ["video"],
+  audio: ["speech", "music"],
+  "model-3d": ["3d"],
+} as const satisfies Partial<Record<PackagedStage, readonly GeneratorKind[]>>;
+export type MediaStage = keyof typeof MEDIA_STAGES;
+
+/** Whether a stage is one of the media stages. */
+export function isMediaStage(stage: unknown): stage is MediaStage {
+  return typeof stage === "string" && Object.hasOwn(MEDIA_STAGES, stage);
+}
 
 /** The stage whose agent resolves the default branch's merge into the task branch. */
 export const MERGE_STAGE: PackagedStage = "resolve-conflicts";

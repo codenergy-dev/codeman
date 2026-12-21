@@ -17,6 +17,7 @@ const FAKES: Record<string, () => Promise<FakeModule>> = {
   google: () => import("./google/google.ts"),
   huggingface: () => import("./huggingface/huggingface.ts"),
   llm: () => import("./llm/llm.ts"),
+  mirror: () => import("./mirror/mirror.ts"),
   npm: () => import("./npm/npm.ts"),
   nodejs: () => import("./nodejs/nodejs.ts"),
   openrouter: () => import("./openrouter/openrouter.ts"),

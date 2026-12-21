@@ -82,6 +82,7 @@ The agent uses the tools the runner has, and those the repository's setup action
 | Xvfb (`xvfb-run`) | Yes | A display, for what needs one |
 | Node.js, Python | Yes | Scripts that serve, drive the browser and assemble frames |
 | ffmpeg, `cwebp`, `img2webp` | No | Converting and compressing stills, animations and videos |
+| Codeman's [image tools](generator-tools.md) | When a generator profile of kind `image` serves `preview` | Images that explain an idea, never what can be photographed or filmed: a generated screen would show what the change does not do. Each call costs the run's budget |
 
 Without ffmpeg or libwebp, the agent still captures WebP stills, and shows a short series of stills where it cannot make an animation. To give it both, add a setup action that installs them from Ubuntu's signed archive, and name it in the node's `setup` ([the repository's setup action](../runs/agent.md#the-repositorys-setup-action)).
 
@@ -107,7 +108,7 @@ The preview's report goes in its run comment on the issue. Like every report, it
 | The report writes | The issue shows |
 | --- | --- |
 | `![The settings page](settings.webp)`, an image of the folder | The image, inline. Animated WebP and GIF play |
-| `[The full flow](flow.mp4)`, any other file of the folder | A link to the file's page, with its size |
+| `[The full flow](flow.mp4)`, any other file of the folder | A link to the file's page, with its size, and its kind for a video, an audio file or a 3D model: `(video, 3.1 MB)` |
 | `[The presentation](README.md)` | A link to the presentation, which the platform renders |
 | A path the folder does not hold, a path out of it (`../`), or any other URL | Text, with the URL after it |
 

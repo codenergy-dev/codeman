@@ -10,12 +10,15 @@ import {
   estimateContext,
   explicitMessage,
   floorMessage,
+  offGpu,
   onGpu,
   type Placement,
   placementOf,
   searchContext,
 } from "./fit.ts";
+import { gpuRefusal, HostCudaTooOld, type HostGpu } from "./host.ts";
 import type { RootsEnvironment } from "./roots.ts";
+import type { Primary } from "./supervisor.ts";
 
 /** The port a pod exposes, to the gateway; Ollama's own port stays on the pod's loopback. */
 export const GATEWAY_PORT = 8080;
@@ -31,6 +34,15 @@ export const FAILURE_GRACE_MS = 2 * 60_000;
 export interface PodPolicy {
   /** The model must be served by then, in milliseconds since the epoch. */
   startBy: number;
+  /**
+   * The model must also be served this long after the gateway's start, `startedAt`, when set: on
+   * Salad, which bills a pod from its container's start, so that a pod Codeman lost bills no
+   * longer than one start, while `startBy` allows for moves to other nodes (step 35 of the plan
+   * for generators). Unset on Runpod.
+   */
+  startWithinMs?: number | undefined;
+  /** When the gateway started, in milliseconds since the epoch: its container's start. */
+  startedAt?: number | undefined;
   /**
    * A pod without a run being served waits this long: for its tasks' next runs while kept, and
    * for the key jobs that end the runs it stopped and read their usage.
@@ -59,7 +71,16 @@ export interface PodState {
  */
 export function expiry(state: PodState, policy: PodPolicy, now: number): string | undefined {
   if (!state.ready) {
-    return now >= policy.startBy ? "the model was not served in time" : undefined;
+    if (now >= policy.startBy) return "the model was not served in time";
+    const { startWithinMs, startedAt } = policy;
+    if (
+      startWithinMs !== undefined &&
+      startedAt !== undefined &&
+      now >= startedAt + startWithinMs
+    ) {
+      return `the model was not served within ${Math.round(startWithinMs / 60_000)} minutes of the container's start`;
+    }
+    return undefined;
   }
   if (state.serving || now - state.lastActivity < policy.keptIdleMs) return undefined;
   return state.awaitingClose
@@ -95,7 +116,14 @@ export interface PodSettings {
   gpuMemoryGb: number | undefined;
 }
 
-export function podSettings(env: Record<string, string | undefined>): PodSettings {
+/**
+ * The pod's settings from its environment; `startedAt`, the gateway's start, counts
+ * `CODEMAN_START_WITHIN_MINUTES` when set.
+ */
+export function podSettings(
+  env: Record<string, string | undefined>,
+  startedAt: number = Date.now(),
+): PodSettings {
   const model = env.CODEMAN_MODEL;
   const adminSha256 = env.CODEMAN_ADMIN_SHA256;
   const startBy = Date.parse(env.CODEMAN_START_BY ?? "");
@@ -105,11 +133,21 @@ export function podSettings(env: Record<string, string | undefined>): PodSetting
     throw new Error("CODEMAN_MODEL, CODEMAN_ADMIN_SHA256 and CODEMAN_START_BY are required.");
   }
   if (!(keptIdle > 0) || !(runIdle > 0)) throw new Error("Idle limits must be positive.");
+  const within = env.CODEMAN_START_WITHIN_MINUTES;
+  const startWithin = within === undefined || within === "" ? undefined : Number(within);
+  if (startWithin !== undefined && !(startWithin > 0 && Number.isFinite(startWithin))) {
+    throw new Error("CODEMAN_START_WITHIN_MINUTES must be a positive number of minutes.");
+  }
   return {
     model,
     engine: env.CODEMAN_ENGINE || "ollama",
     adminSha256,
-    policy: { startBy, keptIdleMs: keptIdle * 60_000, runIdleMs: runIdle * 60_000 },
+    policy: {
+      startBy,
+      keptIdleMs: keptIdle * 60_000,
+      runIdleMs: runIdle * 60_000,
+      ...(startWithin === undefined ? {} : { startWithinMs: startWithin * 60_000, startedAt }),
+    },
     ollama: parseOllamaVariables(env.CODEMAN_OLLAMA),
     vllm: parseVllmSettings(env.CODEMAN_VLLM),
     fitHint: parseFitHint(env.CODEMAN_FIT),
@@ -174,8 +212,25 @@ export function fitOptions(
 }
 
 /**
- * The environment of `ollama serve`: the gateway's, then the variables of the pod's Ollama
- * settings, then those the gateway sets itself, which always win: Ollama on the pod's loopback,
+ * The pod's Ollama variables beside generators (step 26 of the plan for generators): its
+ * `OLLAMA_GPU_OVERHEAD`, which Ollama keeps free of each GPU ("Reserve a portion of VRAM per GPU",
+ * docs/web/ollama/envconfig-config-go-at-v0-40-10.md), raised by the generators' peaks. Ollama
+ * takes only its model and its context's cache, but the gateway's fit searches the largest context
+ * the GPU holds, up to the model's own: without it, a large context would fill the GPU. The fit's
+ * estimate counts the overhead too (`fitOptions`).
+ */
+export function ollamaBeside(
+  variables: Readonly<Record<string, string>>,
+  peakBytes: number,
+): Record<string, string> {
+  const own = Number(variables.OLLAMA_GPU_OVERHEAD ?? "") || 0;
+  return { ...variables, OLLAMA_GPU_OVERHEAD: String(own + peakBytes) };
+}
+
+/**
+ * The environment of `ollama serve`: the gateway's without the pod's Runpod key, which only the
+ * gateway uses, as vLLM's (`vllmServeEnvironment`); then the variables of the pod's Ollama
+ * settings; then those the gateway sets itself, which always win: Ollama on the pod's loopback,
  * the model kept loaded, the context length it was restarted with, and the gateway's roots for
  * the registry's TLS (roots.ts).
  */
@@ -185,8 +240,9 @@ export function ollamaServeEnvironment(
   contextLength: number | undefined,
   roots: RootsEnvironment,
 ): Record<string, string | undefined> {
+  const { RUNPOD_API_KEY: _, ...rest } = base;
   return {
-    ...base,
+    ...rest,
     ...variables,
     OLLAMA_HOST: "127.0.0.1:11434",
     OLLAMA_KEEP_ALIVE: "-1",
@@ -214,6 +270,11 @@ export interface FitOptions {
   gpuOverhead?: number | undefined;
   /** The GPU type's memory, as the provider gives it (`CODEMAN_GPU_MEMORY_GB`). */
   gpuMemoryGb?: number | undefined;
+  /**
+   * Reads what `nvidia-smi` says of the GPU (`hostGpu` in host.ts), once Ollama put none of the
+   * model on it; none in tests that do not ask.
+   */
+  gpu?: (() => Promise<HostGpu>) | undefined;
   /** A context that fitted the same settings before (`CODEMAN_FIT`), for the model's digest. */
   hint?: FitHint | undefined;
 }
@@ -263,7 +324,8 @@ export class FitFailure extends Error {}
  * `configured`, the `context-length` of the pod's settings, Ollama already started with it. Without
  * it, the gateway restarts Ollama with each context it tries: the cached one when its digest
  * matches, else the estimate, else the model's own; then, when that does not fit, smaller ones,
- * down to the floor (decision 3). Throws `FitFailure` when nothing fits. See docs/web/ollama/.
+ * down to the floor (decision 3). Throws `FitFailure` when nothing fits, and `HostGpuUnusable` when
+ * Ollama put none of the model on a GPU it fits (`offGpu`). See docs/web/ollama/.
  */
 export async function prepareOllama(
   server: OllamaServer,
@@ -307,6 +369,26 @@ export async function prepareOllama(
 
   let current = options.configured;
   let loads = 0;
+  let gpu: Promise<HostGpu | undefined> | undefined;
+  /**
+   * Fails the start as the host's fault when Ollama put none of the model on a GPU it fits
+   * (`offGpu`): no smaller context would help. The GPU's memory is `nvidia-smi`'s total, else the
+   * provider's in GB of 10^9 bytes, the lesser reading.
+   */
+  const checkGpu = async (placement: Placement): Promise<void> => {
+    gpu ??= options.gpu?.() ?? Promise.resolve(undefined);
+    const read = await gpu;
+    const gpuBytes =
+      read?.totalBytes ??
+      (options.gpuMemoryGb === undefined ? undefined : options.gpuMemoryGb * 1e9);
+    if (!offGpu(placement, options.gpuOverhead ?? 0, gpuBytes)) return;
+    throw gpuRefusal(
+      model,
+      placement.size,
+      gpuBytes as number,
+      read?.said ?? "nvidia-smi was not read",
+    );
+  };
   const placements = new Map<number, { placement: Placement | undefined; error?: string }>();
   /** Loads the model with a context, restarting Ollama when it runs with another. */
   const load = async (context: number): Promise<Placement | undefined> => {
@@ -334,6 +416,7 @@ export async function prepareOllama(
     log(
       `Loaded ${model} with ${parallel} parallel request(s) and a context of ${context} tokens: ${outcome}.`,
     );
+    if (placement?.sizeVram === 0 && placement.size > 0) await checkGpu(placement);
     return placement;
   };
   const report = (
@@ -362,6 +445,7 @@ export async function prepareOllama(
       throw new FitFailure(explicitMessage(model, parallel, context, placement, error));
     }
     log(`Serving ${model} with a context length of ${context}, from the pod's settings.`);
+    await firstPrompt(server, model, log);
     return report(context, placement, "settings");
   }
 
@@ -401,7 +485,60 @@ export async function prepareOllama(
     throw new FitFailure(explicitMessage(model, parallel, best, placement, error));
   }
   log(`Serving ${model} with a context length of ${best}.`);
+  await firstPrompt(server, model, log);
   return report(best, placement, cached === best && loads === 1 ? "cache" : "search");
+}
+
+/** How long the gateway waits for Ollama's first prompt before it gives up on it. */
+export const FIRST_PROMPT_MS = 300_000;
+
+/**
+ * Sends the loaded model one short prompt, of two tokens, before the pod says it is ready (decision
+ * 25 of the plan for generators): the first prompt Ollama runs on a pod compiles its CUDA kernels,
+ * about 40 s, which the start then pays instead of the first run's request. Two tokens, since the
+ * prompt's own pass gives the first: only the second runs the pass of one token that every later
+ * one takes, whose kernels took the next request 9 s more. It asks nothing that
+ * reloads the model: no `num_ctx`, and `keep_alive: -1` as the load (`needsReload` in Ollama's
+ * server/sched.go compares the runner's options only; `num_predict` is not one). A failure is a
+ * warning: the model is loaded, and only its first request is slower.
+ */
+async function firstPrompt(
+  server: Pick<OllamaServer, "url" | "fetch">,
+  model: string,
+  log: (message: string) => void,
+): Promise<void> {
+  const started = performance.now();
+  const took = () => ((performance.now() - started) / 1000).toFixed(1);
+  try {
+    const response = await (server.fetch ?? fetch)(`${server.url}/api/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        prompt: "Hi",
+        stream: false,
+        keep_alive: -1,
+        options: { num_predict: 2 },
+      }),
+      signal: AbortSignal.timeout(FIRST_PROMPT_MS),
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      const error = /"error"\s*:\s*"([^"]*)"/.exec(text)?.[1];
+      throw new Error(`it answered ${response.status}${error ? `: ${error}` : ""}`);
+    }
+    log(`Ollama ran its first prompt in ${took()} s.`);
+  } catch (failure) {
+    const why =
+      failure instanceof Error && failure.name === "TimeoutError"
+        ? `no answer within ${FIRST_PROMPT_MS / 1000} s`
+        : failure instanceof Error
+          ? failure.message
+          : String(failure);
+    log(
+      `Warning: Ollama's first prompt failed after ${took()} s (${why}); the pod serves anyway, and its first request may be slower.`,
+    );
+  }
 }
 
 /** The model's digest and size on disk, from `GET /api/tags` (docs/web/ollama/list-models.md). */
@@ -459,4 +596,129 @@ async function untilUp(server: OllamaServer): Promise<void> {
     await wait(1_000);
   }
   throw new Error("Ollama did not start.");
+}
+
+/**
+ * The pod's Ollama model, as the generators' supervisor swaps it (decision 6 of the plan for
+ * generators): unloaded with `keep_alive: 0`, which frees its GPU memory once `/api/ps` no longer
+ * lists it, and loaded again, kept loaded, with the context Ollama runs with
+ * (docs/web/ollama/generate-a-response.md).
+ */
+export function ollamaPrimary(
+  server: Pick<OllamaServer, "url" | "fetch" | "wait">,
+  model: string,
+  log: (message: string) => void,
+): Primary {
+  const fetchFn = server.fetch ?? fetch;
+  const wait = server.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const generate = async (keepAlive: number) => {
+    const response = await fetchFn(`${server.url}/api/generate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, keep_alive: keepAlive }),
+    });
+    if (!response.ok) throw new Error(`Ollama /api/generate answered ${response.status}.`);
+    await response.text();
+  };
+  const loaded = async (): Promise<Placement | undefined> => {
+    const response = await fetchFn(`${server.url}/api/ps`);
+    if (!response.ok) throw new Error(`Ollama /api/ps answered ${response.status}.`);
+    return placementOf(await response.json(), model, undefined);
+  };
+  // Whether the model is out: a second unload in a swap, for a larger generator, does nothing,
+  // since asking Ollama again would load the model first.
+  let out = false;
+  return {
+    unload: async () => {
+      if (out) return;
+      await generate(0);
+      for (let attempt = 0; attempt < 120; attempt++) {
+        if (!(await loaded())) {
+          out = true;
+          return;
+        }
+        await wait(500);
+      }
+      throw new Error(`Ollama still holds ${model} a minute after it was asked to unload it.`);
+    },
+    load: async () => {
+      out = false;
+      await generate(-1);
+      const placement = await loaded();
+      if (!onGpu(placement)) {
+        log(`Warning: ${model} loaded again, but not wholly on the GPU: its requests are slower.`);
+      }
+    },
+  };
+}
+
+/**
+ * The pod's `CODEMAN_ENGINE` when it serves its generators only (decision 4 of the plan for
+ * generators): no engine starts, and the pod serves once its generators do.
+ */
+export const NO_ENGINE = "none";
+
+/** A pod of generators only has no primary to swap out: they take turns among themselves. */
+export const NO_PRIMARY: Primary = {
+  absent: true,
+  unload: async () => undefined,
+  load: async () => undefined,
+};
+
+/**
+ * Why a pod cannot start with the engine its environment names, or undefined when it can: an
+ * engine the gateway serves, or none with generators to serve.
+ */
+export function engineRefusal(
+  engine: string,
+  served: readonly string[],
+  hasGenerators: boolean,
+): string | undefined {
+  if (engine === NO_ENGINE) {
+    return hasGenerators ? undefined : "it serves generators only, and its environment names none";
+  }
+  return served.includes(engine)
+    ? undefined
+    : `it was created for the engine ${engine}, which the gateway does not serve`;
+}
+
+/** What a pod of generators only sets once they serve, or once they fail. */
+export interface GeneratorsOnlyGateway {
+  ready: boolean;
+  lastActivity: number;
+  failure: string | undefined;
+  failureCode?: string | undefined;
+}
+
+/**
+ * Serves a pod of generators only: it is ready once its third stage is, with no primary for the
+ * supervisor to swap; their failure is the pod's, which reports it for `FAILURE_GRACE_MS`, as a
+ * primary's would, then terminates.
+ */
+export async function serveGeneratorsOnly(
+  prepared: Promise<void> | undefined,
+  gateway: GeneratorsOnlyGateway,
+  supervisor: { primary: Primary } | undefined,
+  options: {
+    log: (message: string) => void;
+    terminate: (reason: string) => Promise<unknown>;
+    wait?: (ms: number) => Promise<unknown>;
+    now?: () => number;
+  },
+): Promise<void> {
+  const wait = options.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  try {
+    await prepared;
+    if (supervisor) supervisor.primary = NO_PRIMARY;
+    gateway.ready = true;
+    gateway.lastActivity = (options.now ?? Date.now)();
+    options.log("Ready: the pod serves its generators only.");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    gateway.failure = message;
+    if (error instanceof HostCudaTooOld) gateway.failureCode = error.code;
+    options.log(`Not serving its generators: ${message}`);
+    await wait(FAILURE_GRACE_MS);
+    await options.terminate(`its generators could not be served: ${message}`);
+  }
 }

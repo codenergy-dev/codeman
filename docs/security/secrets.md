@@ -20,7 +20,8 @@ The repository's [`codeman.yml`](../../templates/codeman.yml) calls Codeman's [`
 | [Salad API key](#salad-api-key) | `open-key`, `close-key`, `release-pod` | No | Yes | Anything in every Salad organization of the key's user, including spending all their credits |
 | [Runpod Serverless key](#runpod-serverless-key) | Codeman's step in `agent` | No | Yes: the `agent` job is Codeman's own | The endpoint, run at the account's cost until someone revokes the key |
 | [Key encryption secret](#key-encryption-secret) | `open-key`, Codeman's step in `agent` | No | Yes: the `agent` job is Codeman's own | The task keys in the run logs, decrypted |
-| [The run's task key or run token](#the-runs-task-key-or-run-token) | The agent, in `agent` | Yes: it is the agent's own | Partly | What remains of the task's budget, until the run ends |
+| [The run's task key or run token](#the-runs-task-key-or-run-token) | The agent, in `agent`; Codeman's step and the [generator tools'](../tasks/generator-tools.md) server, outside the jail | Yes: it is the agent's own | Partly | What remains of the task's budget, until the run ends |
+| [A tool's pod's run token](#a-tools-pods-run-token) | Codeman's step in `agent`, and the tools' server | No | Yes: it stays outside the jail | What remains of that pod's run's limit, until the run ends |
 | [GitHub's OIDC token and the backend's tokens](#githubs-oidc-token-and-the-backends-tokens) | `select`, `open-key`, `close-key`, `release-pod` | No: `agent` never gets one | Yes | All of the project's Firestore data, for an hour |
 | [The jobs' `GITHUB_TOKEN`](#the-jobs-github_token) | Every job, with its own permissions | No | Yes | Reading the repository, its runs, the conversation's attachments and the release assets it links (`agent`), or starting workflows (`forward-review`, `next-run`) |
 | [The repository's own secrets](#the-repositorys-own-secrets) | The repository's other workflows | Indirectly ([risk 1](risks.md#1-code-the-agent-wrote-runs-with-the-repositorys-secrets)) | Depends on those workflows | Whatever those workflows expose |
@@ -129,6 +130,7 @@ Every job that runs Codeman also uses its `GITHUB_TOKEN` to check its own commit
 The [agent run](../glossary.md#agent-run)'s credential: an OpenRouter [task key](../glossary.md#task-key), or a [run token](../glossary.md#run-token) for a self-hosted gateway.
 
 - **Used by:** the agent, in `agent`. It is the agent's own credential. Codeman's step also reads the run's spend with it, outside the sandbox, to [watch](../runs/agent.md#the-watch) the run: a pod's `GET /run`, or OpenRouter's `GET /api/v1/key`. Neither changes the run's limit.
+- **Also used by** the [generator tools](../tasks/generator-tools.md), outside the sandbox: on a group's pod, the gateway's generator routes, with the run's token; on OpenRouter, its generation APIs, with the task key, sent only to OpenRouter's origin. The tools' server holds it; the jail gets only a socket, and no answer carries it, nor a signed URL.
 - **Why it is only partly safe:**
   - **Limit:** what remains of the task's [budget](../budget/budget.md).
   - **Lifetime:** `close-key` disables the key, or ends the run on its gateway, when the run ends. A key expires after 24 hours, and a pod's run once its budget is spent ([OpenRouter](../inference/openrouter.md)).
@@ -136,6 +138,14 @@ The [agent run](../glossary.md#agent-run)'s credential: an OpenRouter [task key]
   - **Exposure:** it is masked in the logs, and travels between jobs encrypted.
 - **Gap:** a manipulated agent can send it out ([risk 4](risks.md#4-the-agent-can-send-its-task-key-out)).
 - **Mitigation:** keep the task budget low. [Roadmap](overview.md#roadmap) item 1 would restrict the agent's network.
+
+### A tool's pod's run token
+
+The run token of a [tool's pod](../inference/pods.md#a-tools-pod), outside the agent's instance, which `open-key` opens beside the agent's run.
+
+- **Used by:** the [generator tools'](../tasks/generator-tools.md) server, outside the sandbox, on that pod's generator routes only.
+- **Exposure:** `open-key` masks it and outputs the pods' tokens together, encrypted with the [key encryption secret](#key-encryption-secret) (`encrypted-tool-keys`), apart from their handles and URLs (`tool-runs`). Codeman's step in `agent` decrypts and masks them, and gives them to the tools' server only: the agent never gets them.
+- **Limit and lifetime:** its run's own [limit](../budget/budget.md#tools-pods); `close-key` ends the run with the agent's.
 
 ### GitHub's OIDC token and the backend's tokens
 

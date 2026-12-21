@@ -23,7 +23,7 @@ OpenRouter's management key is not needed then, unless a [profile](mixing-provid
    - With `organization-monthly-budget`, the whole account's billing counts in the organization's month. With a pool, it is split among its organizations' months ([spend](../budget/spend.md#self-hosted-runs)).
    - Each repository's `monthly-budget` counts its own runs, as Codeman's ledger estimates them.
 2. **Add prepaid credits**, about the organization's monthly budget, and leave auto-pay off. At a balance of US$ 0, Runpod stops every pod, so the credits cap what Codeman can spend there.
-3. **Create an API key** on the console's **Credentials** page, **API Keys** tab, with **All** permissions, which pods and billing need. Add it as the secret `CODEMAN_RUNPOD_API_KEY`. Only the workflow's `open-key`, `close-key` and `release-pod` jobs receive it, the [key jobs](../glossary.md#key-jobs).
+3. **Create an API key** on the console's **Credentials** page, **API Keys** tab, with **All** permissions, which pods, their logs and billing need. Add it as the secret `CODEMAN_RUNPOD_API_KEY`. Only the workflow's `open-key`, `close-key` and `release-pod` jobs receive it, the [key jobs](../glossary.md#key-jobs).
 
 ## Pods
 
@@ -60,7 +60,7 @@ OpenRouter's management key is not needed then, unless a [profile](mixing-provid
        reasoning-parser: qwen3
      ```
 
-   Only the documented keys are accepted. A typo, or a key Codeman controls such as `host`, stops the run with an error before any pod is created. With vLLM, Codeman also stops the run before creating a pod when Runpod offers no host of the GPU type with CUDA 13.0 or newer, or none has room ([CUDA](../settings/vllm.md#cuda)).
+   Only the documented keys are accepted. A typo, or a key Codeman controls such as `host`, stops the run with an error before any pod is created. With vLLM, or with a [group's](../settings/profiles.md#groups) generators, Codeman also stops the run before creating a pod when Runpod offers no host of the GPU type with CUDA 13.0 or newer, or none has room ([CUDA](../settings/vllm.md#cuda)).
 
 3. **Pod images: nothing to set up.** Codeman runs each engine's official image, pinned by digest in the version you use, and gives it its gateway when the pod starts ([pod images](../settings/pod-engines.md#pod-images)).
    - `open-key` checks the pinned releases before any pod is created, and a block stops the run ([release policy](../security/release-policy.md)).
@@ -116,7 +116,12 @@ Codeman checks the endpoint before each run, and reports what to change. How a r
 | "This version of Codeman pins no vLLM pod image yet …" | The version pins no vLLM image | Use a version that pins one, or `engine: ollama` ([vLLM's pod images](../settings/vllm.md#pod-images)) |
 | "The release policy blocks …", or "The release policy could not check …" | A pinned release has a blocking advisory, or OSV.dev did not answer | Follow the error ([what a blocked run shows](../security/release-policy.md#what-a-blocked-run-shows)) |
 | "Codeman's commit is unknown …" | Codeman's checkout is not of a full commit SHA, as in a local build, so a pod could not download its gateway | Run it from Codeman's own workflows, which check it out at their commit |
-| "Runpod offers no host with `<gpu>` and CUDA 13.0 or newer …", or "No host … has room now …" | vLLM needs CUDA 13.0 or newer | Use another GPU type, try again later, or use `engine: ollama` ([CUDA](../settings/vllm.md#cuda)) |
+| "Runpod offers no host with `<gpu>` and CUDA 13.0 or newer …", or "No host … has room now …" | vLLM, or a group's generators, need CUDA 13.0 or newer | Use another GPU type, try again later, or, without generators, use `engine: ollama` ([CUDA](../settings/vllm.md#cuda)) |
+| "No host with `<gpu>`, CUDA 13.0 or newer and `<n>` GB of memory has room now …" | A group's generators need that much host memory ([the host's memory](../inference/pods.md#the-hosts-memory)) | Try again later, use another GPU type, or move the largest generator, such as video, to a group of its own |
+| "Pod … found no host that starts its image fast enough: 4 pods, …" | Four pods in a row had no answer from their gateway past their image's budget, counted from each pod's creation, or, for the first three, an image that had not started downloading after 2 minutes ([a slow Runpod host](../inference/pods.md#a-slow-runpod-host)) | Nothing: the run falls back to the next profile, as when no host has room. Try again later, another GPU type, or the Secure Cloud. Runpod billed each pod given up, which the organization's month counts |
+| A generator's job fails with "The host's GPU failed while … loaded or ran (… CUDA error: …), and still fails …" | The GPU or its driver stopped working during the job: a [check in a new process](../inference/pods.md#after-a-jobs-cuda-error) failed too | Try again: another pod may get a working host |
+| A generator's job fails with "The host ran out of memory (its limit: … GiB) …" | The pod's host had less memory than the generator loads | Try again: another pod may get a host with more memory |
+| A generator's job fails with "The host ran out of memory at its limit of … GiB, above the … GB Codeman asked for …" | Codeman's estimate of the generator's host memory falls short ([the host's memory](../inference/pods.md#the-hosts-memory)) | Go on without that generator, or ask for a smaller job; another attempt would likely fail again. Report it, with the pod's log |
 | "`<model>` does not fit the GPU …" | The model and its cache do not fit wholly on the GPU | Fewer parallel requests, a quantized cache, or a GPU with more memory ([context and the GPU](../settings/pod-engines.md#context-and-the-gpu)) |
 | Every pod stops | The account's balance reached US$ 0 | Add credits |
 | "Serverless endpoint `<id>` cannot serve this run: …" | An endpoint field differs from the table above | Change the field the message names |

@@ -4,6 +4,13 @@ import type { Log } from "../runtime/runtime.ts";
 import { LAYOUT } from "../store/layout.ts";
 import type { Fields, Store } from "../store/store.ts";
 import {
+  GENERATOR_EXCEPTIONS,
+  type GeneratorFiles,
+  type GeneratorsResolution,
+  resolveGenerators,
+} from "./generator-releases.ts";
+import type { PodGenerator } from "./generators.ts";
+import {
   catalogRelease,
   ENGINE_RELEASES,
   type EngineRelease,
@@ -34,6 +41,11 @@ export interface PodReleases {
   /** The catalog: `ENGINE_RELEASES` and `NODE_RELEASE` (src/inference/images.ts) by default. */
   engines?: Readonly<Record<string, EngineRelease>> | undefined;
   node?: NodeRelease | undefined;
+  /**
+   * Where the generators' manifest and locks are read, and their indexes fetched: Codeman's
+   * checkout and its commit by default. Throws, as `gateway` does, without a known commit.
+   */
+  generators?: (() => GeneratorFiles) | undefined;
 }
 
 /** What a pod of these settings runs, and the release policy's verdict on it. */
@@ -43,6 +55,8 @@ export interface Resolution {
   check: ReleaseCheck;
   /** The pod document's `resolution` field (decision 6). */
   fields: Fields;
+  /** What a group's pod downloads for its generators, which the gateway reads (step 6). */
+  generators?: GeneratorsResolution | undefined;
 }
 
 /**
@@ -62,6 +76,8 @@ export class ReleaseBlocked extends Error {
 /**
  * Resolves what a pod of `engine` on `image` runs, and checks it against the release policy: the
  * engine's release, when the image is the catalog's, and Node.js's, with the engine's exceptions.
+ * With generators, their whole tree too: Python and every wheel of their families' locks, whose
+ * files must match their indexes (plan to generate images, video, audio and 3D on pods, step 6).
  * Logs the verdict and its reasons. Throws a `ReleaseBlocked` when it blocks, and the gateway's
  * error when its commit is unknown.
  */
@@ -71,8 +87,11 @@ export async function resolvePod(
   releases: PodReleases,
   now: Date,
   log: Log,
+  podGenerators: readonly PodGenerator[] = [],
 ): Promise<Resolution> {
   const gateway = releases.gateway();
+  const generators =
+    podGenerators.length > 0 ? await generatorsOf(podGenerators, releases, now, log) : undefined;
   const node = releases.node ?? NODE_RELEASE;
   const pinned = catalogRelease(engine, image, releases.engines ?? ENGINE_RELEASES);
   if (!pinned) {
@@ -80,7 +99,8 @@ export async function resolvePod(
       `The pod image ${image} is not the one Codeman pins for ${engine}, as when the \`pod-image\` input chooses it: the release policy checks Node.js only.`,
     );
   }
-  const artifacts: ReleaseArtifact[] = [...(pinned ? [pinned.release] : []), node.release];
+  const primary: ReleaseArtifact[] = [...(pinned ? [pinned.release] : []), node.release];
+  const artifacts: ReleaseArtifact[] = [...primary, ...(generators?.artifacts ?? [])];
   // Whether OSV.dev failed to answer, which a block then comes from.
   let unreadable = false;
   const failed = (error: unknown): never => {
@@ -93,19 +113,25 @@ export async function resolvePod(
   };
   const check = await checkReleases(artifacts, {
     now,
-    exceptions: pinned?.exceptions ?? [],
+    exceptions: [...(pinned?.exceptions ?? []), ...(generators ? GENERATOR_EXCEPTIONS : [])],
     osv,
     cache: releases.cache,
   });
-  const names = artifacts.map((artifact) => `${artifact.name} ${artifact.version}`).join(" and ");
+  const names = [
+    ...primary.map((artifact) => `${artifact.name} ${artifact.version}`),
+    ...(generators ? [`the generators' ${generators.artifacts.length} releases`] : []),
+  ].join(" and ");
   if (check.verdict === "block") {
     const reasons = check.reasons.filter((reason) => reason.level === "block");
     for (const reason of reasons) log.error(`Release policy: ${reason.text}`);
-    const text = reasons.map((reason) => reason.text).join(" ");
+    const text = summarized(reasons);
+    const pins = generators
+      ? "Codeman pins these releases (`ENGINE_RELEASES` and `NODE_RELEASE` in src/inference/images.ts, and the generators' locks in generators/, which scripts/lock-generators.ts writes)"
+      : "Codeman pins these releases (`ENGINE_RELEASES` and `NODE_RELEASE` in src/inference/images.ts)";
     throw new ReleaseBlocked(
       unreadable
         ? `The release policy could not check ${names}, so no pod was created and the run stops: ${text}`
-        : `The release policy blocks ${names}, so no pod was created, and the run stops rather than fall back to another profile: ${text} Codeman pins these releases (\`ENGINE_RELEASES\` and \`NODE_RELEASE\` in src/inference/images.ts): pin a commit of Codeman whose releases pass, or, for Ollama, choose an image with the \`pod-image\` input, which the policy does not check.`,
+        : `The release policy blocks ${names}, so no pod was created, and the run stops rather than fall back to another profile: ${text} ${pins}: pin a commit of Codeman whose releases pass, or, for Ollama, choose an image with the \`pod-image\` input, which the policy does not check.`,
       check,
     );
   }
@@ -119,6 +145,7 @@ export async function resolvePod(
   const bootstrap: BootstrapArtifacts = {
     node: { url: node.url, sha256: node.sha256 },
     gateway: { url: gateway.url, sha256: gateway.sha256 },
+    ...(generators ? { generators: generators.manifest } : {}),
   };
   const found = (name: string) => check.artifacts.find((one) => one.name === name);
   return {
@@ -128,8 +155,47 @@ export async function resolvePod(
       image: { reference: image, ...(pinned ? { check: found(pinned.release.name) } : {}) },
       node: { url: node.url, sha256: node.sha256, check: found(node.release.name) },
       gateway,
+      generators,
     }),
+    ...(generators ? { generators } : {}),
   };
+}
+
+/**
+ * The generators' manifest and the releases of their tree, each wheel confirmed on its index. A
+ * wheel that cannot be blocks the pod before OSV.dev is asked: a SHA-256 the index does not serve,
+ * or an index that does not answer, whose dates the minimum age needs.
+ */
+async function generatorsOf(
+  podGenerators: readonly PodGenerator[],
+  releases: PodReleases,
+  now: Date,
+  log: Log,
+): Promise<GeneratorsResolution> {
+  if (!releases.generators) {
+    throw new Error("Codeman cannot read its generators' manifest here, so no pod was created.");
+  }
+  const resolved = await resolveGenerators(podGenerators, releases.generators());
+  if (resolved.problems.length === 0) return resolved;
+  for (const problem of resolved.problems) log.error(`Release policy: ${problem.text}`);
+  const check: ReleaseCheck = {
+    verdict: "block",
+    checkedAt: now.toISOString(),
+    source: "live",
+    artifacts: [],
+    reasons: resolved.problems,
+  };
+  throw new ReleaseBlocked(
+    `The release policy could not confirm the generators' wheels against their indexes, so no pod was created and the run stops: ${summarized(resolved.problems)} Their locks are in generators/, which scripts/lock-generators.ts writes.`,
+    check,
+  );
+}
+
+/** The reasons' texts, the first ten of them when there are more. */
+function summarized(reasons: readonly { text: string }[]): string {
+  const shown = reasons.slice(0, 10).map((reason) => reason.text);
+  const more = reasons.length - shown.length;
+  return [...shown, ...(more > 0 ? [`And ${more} more, in the log.`] : [])].join(" ");
 }
 
 /**
@@ -143,9 +209,10 @@ function resolutionFields(
     image: { reference: string; check?: ArtifactCheck | undefined };
     node: { url: string; sha256: string; check: ArtifactCheck | undefined };
     gateway: GatewayArtifact;
+    generators?: GeneratorsResolution | undefined;
   },
 ): Fields {
-  const { image, node, gateway } = artifacts;
+  const { image, node, gateway, generators } = artifacts;
   const digest = /@(sha256:[0-9a-f]{64})$/.exec(image.reference)?.[1];
   const plain = JSON.parse(
     JSON.stringify({
@@ -165,6 +232,16 @@ function resolutionFields(
         ...(node.check ? released(node.check) : {}),
       },
       gateway: { url: gateway.url, sha256: gateway.sha256, commit: gateway.commit },
+      ...(generators
+        ? {
+            generators: {
+              manifest: generators.manifest,
+              models: generators.models,
+              families: generators.families,
+              releases: generators.artifacts.length,
+            },
+          }
+        : {}),
       reasons: check.reasons,
     }),
   ) as Fields;

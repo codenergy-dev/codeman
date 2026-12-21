@@ -29,6 +29,12 @@ export interface RunRequest {
    * task's one seat on a pod (decision 35 of the team mode plan). Absent outside teams.
    */
   agent?: string | undefined;
+  /**
+   * Set when the run opens other instances too, its tools' pods: a pod's sweep then keeps the
+   * task's keep leases on pods of other settings, which those may be (decision 4 of the plan for
+   * generators). Absent otherwise.
+   */
+  siblings?: boolean | undefined;
 }
 
 export interface OpenedRun {

@@ -10,6 +10,7 @@ import type {
   GpuProvider,
   Pod,
   PodHost,
+  PodPhaseWords,
   PodSpec,
   PodStatus,
   ServerlessHost,
@@ -39,6 +40,8 @@ export class FakeGpu implements GpuProvider {
   readonly cuda: Record<string, CudaVersion[]> = {};
   /** The CUDA version hosts report for the pods they run. */
   cudaVersion = "13.0";
+  /** The most memory a host of each GPU type has, in GB; types not listed have any. */
+  readonly hostMemories: Record<string, number> = {};
   /** What each pod was billed, by ID, terminated pods included. */
   readonly billed: Record<string, number> = {};
   readonly endpoints = new Map<string, Endpoint>();
@@ -52,6 +55,15 @@ export class FakeGpu implements GpuProvider {
   /** Whether new pods get no machine, as on Salad: they stay starting, not allocated. */
   unallocated = false;
   /**
+   * Where a starting pod is on its way to running at its `get`-th read, as Salad and Runpod say
+   * (`Pod.phase`); nothing by default.
+   */
+  phases:
+    | ((get: number, id: string) => Pick<Pod, "phase" | "phaseSince" | "pullingProgress">)
+    | undefined;
+  /** How many `get`s each pod takes to run, by ID, in place of `startAfter`. */
+  readonly startAfterById = new Map<string, number>();
+  /**
    * When each pod started running, by ID: set as a pod turns `running`, and what `billedSince`
    * reports on a cloud that bills only while a pod runs, as Salad. A test may change it, as a
    * reallocation would.
@@ -63,6 +75,12 @@ export class FakeGpu implements GpuProvider {
    * tells when the pod began running.
    */
   readonly stoppedAt = new Map<string, Date>();
+  /** Each pod Codeman moved to another node, by ID, in order, on a cloud that `reallocates`. */
+  readonly reallocated: string[] = [];
+  /** Whether a pod's pull is stuck, by ID, on a cloud that `replacesSlowPods`; it may throw. */
+  stuckPull: (id: string) => boolean = () => false;
+  /** Each pod whose pull was asked about, by ID, in order. */
+  readonly pullReads: string[] = [];
   now: () => Date;
   #next = 1;
   #gets = new Map<string, number>();
@@ -80,12 +98,27 @@ export class FakeGpu implements GpuProvider {
        * `pods.billedUntil` are set.
        */
       billsWhileRunning?: boolean;
+      /** A cloud that moves a pod to another node, as Salad: `pods.reallocate` is set. */
+      reallocates?: boolean;
+      /** A cloud whose slow pod is replaced with a new one, as Runpod, in its words. */
+      replacesSlowPods?: boolean;
+      phaseWords?: PodPhaseWords;
     } = {},
   ) {
     this.prices = options.prices ?? { "GPU-A": 0.0002 };
     this.now = options.now ?? (() => new Date("2026-10-03T12:00:00Z"));
     this.pods = {
       unservedImages: options.unservedImages,
+      ...(options.replacesSlowPods
+        ? {
+            replacesSlowPods: true,
+            pullStuck: async (id: string) => {
+              this.pullReads.push(id);
+              return this.stuckPull(id);
+            },
+          }
+        : {}),
+      ...(options.phaseWords ? { phaseWords: options.phaseWords } : {}),
       price: async (gpuType, host = "secure", priority) => {
         const price =
           (priority === undefined ? undefined : this.priorityPrices[priority]?.[gpuType]) ??
@@ -98,6 +131,8 @@ export class FakeGpu implements GpuProvider {
         (this.cuda[gpuType] ?? [{ version: "13.0", available: true }]).filter(
           ({ version }) => Number(version) >= Number(min),
         ),
+      hostMemoryRoom: async (gpuType, hostMemoryGb) =>
+        hostMemoryGb <= (this.hostMemories[gpuType] ?? Infinity),
       create: async (spec) => {
         if (this.full) throw new PodUnavailable(`No ${spec.gpuType} has room.`);
         this.created.push(spec);
@@ -131,13 +166,16 @@ export class FakeGpu implements GpuProvider {
         if (!pod) return undefined;
         const gets = (this.#gets.get(id) ?? 0) + 1;
         this.#gets.set(id, gets);
-        if (pod.status === "starting" && this.unallocated) return { ...pod, allocated: false };
-        if (pod.status === "starting" && gets > this.startAfter) {
+        const phase = pod.status === "starting" ? this.phases?.(gets, id) : undefined;
+        if (pod.status === "starting" && this.unallocated) {
+          return { ...pod, allocated: false, ...phase };
+        }
+        if (pod.status === "starting" && gets > (this.startAfterById.get(id) ?? this.startAfter)) {
           pod.status = "running";
           pod.cudaVersion = this.cudaVersion;
           this.runningSince.set(id, this.now());
         }
-        return { ...pod };
+        return pod.status === "starting" ? { ...pod, ...phase } : { ...pod };
       },
       list: async (env) =>
         [...this.live.values()]
@@ -154,6 +192,15 @@ export class FakeGpu implements GpuProvider {
               this.live.has(id) && !this.stoppedAt.has(id) ? this.runningSince.get(id) : undefined,
             billedUntil: async (id: string) =>
               this.live.has(id) ? this.stoppedAt.get(id) : undefined,
+          }
+        : {}),
+      ...(options.reallocates
+        ? {
+            reallocate: async (id: string) => {
+              if (!this.live.has(id)) return false;
+              this.reallocated.push(id);
+              return true;
+            },
           }
         : {}),
       ...(options.noBilling
@@ -209,11 +256,17 @@ export interface FakeGatewayState {
   version?: number | undefined;
   /** Whether it answers at all. */
   reachable: boolean;
+  /**
+   * Whether the provider's proxy answers for it while it does not (`reachable` false), with a
+   * `502` and a page of its own, not the gateway's JSON.
+   */
+  proxied?: boolean | undefined;
   /** The last run it was given, and the usage `/admin/end` reports. */
   run?: Record<string, unknown> | undefined;
   usage: Record<string, unknown>;
-  /** Why the model could not be served, as a real gateway reports it. */
+  /** Why the model could not be served, as a real gateway reports it, and its marker. */
   failure?: string | undefined;
+  failureCode?: string | undefined;
 }
 
 /**
@@ -296,11 +349,18 @@ export class FakeGateways {
     const pod = this.gpu.live.get(id);
     this.calls.push(`${init?.method ?? "GET"} ${id} ${url.pathname}`);
     const state = this.state(id);
+    if (pod && !state.reachable && state.proxied) {
+      return new Response("<html><body>502 Bad Gateway</body></html>", {
+        status: 502,
+        headers: { "Content-Type": "text/html" },
+      });
+    }
     if (!pod || !state.reachable) throw new TypeError("fetch failed");
     if (this.#real) {
       const { gateway, url: base } = await this.#serve(id, pod);
       gateway.ready = state.ready;
       gateway.failure = state.failure;
+      gateway.failureCode = state.failureCode;
       return fetch(`${base}${url.pathname}`, init);
     }
     const json = (status: number, body: unknown) =>

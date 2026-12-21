@@ -17,15 +17,39 @@ export type Fields = Record<string, string | number | boolean | undefined>;
 const TEXT_FIELDS: Readonly<Record<string, RegExp>> = {
   result: /^(pass|fail|stopped|unavailable|blocked|infrastructure)$/,
   provider: /^(runpod|salad)$/,
-  checks: /^(ollama|vllm|blocked|unfit|probe)(,(ollama|vllm|blocked|unfit|probe)){0,4}$/,
+  checks:
+    /^(ollama|vllm|blocked|unfit|probe|generate)(,(ollama|vllm|blocked|unfit|probe|generate)){0,5}$/,
+  /** The `generate` check's kinds, one of them, and vLLM's swap mode. */
+  kinds: /^(image|video|speech|music|3d)(,(image|video|speech|music|3d)){0,4}$/,
+  kind: /^(image|video|speech|music|3d)$/,
+  /** vLLM's swap mode, or `ignored` on an Ollama pod, which unloads with `keep_alive: 0`. */
+  vllm_swap: /^(restart|sleep|ignored)$/,
+  /** The `generate` check's settings: its own cheap ones, or the generator server's defaults. */
+  settings: /^(cheap|default)$/,
+  /** A host's CUDA version, and the one a pod needs, as `HostCudaTooOld` names them. */
+  host_cuda: /^\d{1,3}\.\d{1,3}$/,
+  needed_cuda: /^\d{1,3}\.\d{1,3}$/,
+  /** The way vLLM's last swap took: a sleep turns into a restart by the memory rule or a failure. */
+  vllm_swap_way: /^(restart|sleep)$/,
+  /** How a job got room in the host's memory, when there was none at first (`JobMeasures`). */
+  host_memory_action: /^(servers-stopped|engine-out|refused)$/,
+  /** A generated file's format, read from its bytes (`sniff` in src/tools/media.ts). */
+  format: /^(webp|png|jpeg|mp4|opus|mp3|wav|glb|unknown)$/,
+  /** The OpenRouter check's kinds, and an MP4's tracks' codecs, as their sample entries name them. */
+  openrouter_kinds: /^(image|video|speech)(,(image|video|speech)){0,2}$/,
+  codecs: /^[A-Za-z0-9.]{4}(,[A-Za-z0-9.]{4}){0,7}$/,
   engine: /^(ollama|vllm)$/,
   /** A Runpod GPU ID, or a Salad GPU class's name, such as `RTX 3090 (24 GB)`. */
   gpu: /^[A-Za-z0-9][A-Za-z0-9 .()-]{0,63}$/,
+  /** The Salad GPU classes of an explicit GPU type's model, separated by commas. */
+  classes: /^[A-Za-z0-9][A-Za-z0-9 .()-]{0,63}(,[A-Za-z0-9][A-Za-z0-9 .()-]{0,63}){0,9}$/,
   model: /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/,
   commit: /^[0-9a-f]{40}$/,
   /** A Node.js version, as `process.version` gives it. */
   node: /^v\d{1,3}\.\d{1,3}\.\d{1,3}$/,
   source: /^(settings|cache|search)$/,
+  /** A pod's state at its provider (`PodStatus`), or `gone` when the provider no longer has it. */
+  pod_status: /^(starting|running|stopped|failed|terminated|gone)$/,
   cloud: /^(secure|community)$/,
   availability: /^(NONE|LOW|MEDIUM|HIGH|unknown)$/,
   error: /^[A-Za-z]{1,40}$/,
@@ -55,8 +79,10 @@ const TEXT_FIELDS: Readonly<Record<string, RegExp>> = {
     /^[a-z0-9]{1,20}(-[a-z0-9]{1,20}){0,3}(,[a-z0-9]{1,20}(-[a-z0-9]{1,20}){0,3}){0,19}$/,
   /** A size Salad's limit lies in, as `<taken>-<refused>`. */
   limit: /^\d{1,6}-\d{1,6}$/,
-  /** The check's own sentences, from its code. */
-  reason: /^[A-Za-z][A-Za-z0-9 ,.;:()`'_/-]{0,300}$/,
+  /** A pod's log's file, in the logs directory: `<check>-<rank of the pod in the run>.log`. */
+  file: /^[a-z]{1,20}-\d{1,3}\.log$/,
+  /** The check's own sentences, from its code, such as an image's progress (`(24%)`). */
+  reason: /^[A-Za-z][A-Za-z0-9 ,.;:()`'_/%-]{0,300}$/,
 };
 
 /** Values shorter than this are never registered: masking them would hide common words. */
@@ -66,11 +92,16 @@ export class Report {
   readonly #write: (line: string) => void;
   readonly #actions: boolean;
   readonly #hidden = new Set<string>();
+  readonly #name: string;
 
-  /** `actions`: running in GitHub Actions (`GITHUB_ACTIONS=true`), whose runner reads masks. */
-  constructor(write: (line: string) => void, actions: boolean) {
+  /**
+   * `actions`: running in GitHub Actions (`GITHUB_ACTIONS=true`), whose runner reads masks;
+   * `name`: the check's, which starts each line.
+   */
+  constructor(write: (line: string) => void, actions: boolean, name = "pod-check") {
     this.#write = write;
     this.#actions = actions;
+    this.#name = name;
   }
 
   /**
@@ -87,13 +118,13 @@ export class Report {
     }
   }
 
-  /** Prints `[pod-check] <event> key=value ...`, or the event alone when a value is hidden. */
+  /** Prints `[<name>] <event> key=value ...`, or the event alone when a value is hidden. */
   line(event: string, fields: Fields = {}): void {
     const parts = Object.entries(fields)
       .filter((entry): entry is [string, string | number | boolean] => entry[1] !== undefined)
       .map(([key, value]) => `${key}=${formatted(key, value)}`);
-    const text = [`[pod-check] ${event}`, ...parts].join(" ");
-    this.#write(this.#shows(text) ? text : `[pod-check] ${event} withheld=true`);
+    const text = [`[${this.#name}] ${event}`, ...parts].join(" ");
+    this.#write(this.#shows(text) ? text : `[${this.#name}] ${event} withheld=true`);
   }
 
   /** Whether a line holds nothing hidden, and only printable ASCII. */
@@ -101,6 +132,18 @@ export class Report {
     if (/[^\x20-\x7e]/.test(text)) return false;
     for (const value of this.#hidden) if (text.includes(value)) return false;
     return true;
+  }
+
+  /**
+   * A text that is not printed, such as a pod's log written to a file, with every hidden value
+   * replaced by `[hidden]`, the longest first so that a value holding another goes whole. Unlike
+   * `cleanMessage`, it keeps the text's URLs, characters and length.
+   */
+  scrub(text: string): string {
+    let clean = text;
+    const values = [...this.#hidden].sort((a, b) => b.length - a.length);
+    for (const value of values) clean = clean.split(value).join("[hidden]");
+    return clean;
   }
 
   /**

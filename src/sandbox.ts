@@ -178,6 +178,7 @@ export const REQUIRED_PROGRAMS = [
   "rm",
   "cp",
   "mkdir",
+  "dd",
   "tee",
   "pkill",
   "pgrep",
@@ -300,6 +301,54 @@ export function copyToAgent(
 export function writeAsAgent(file: string, content: string, user: AgentUser = DEFAULT_AGENT): void {
   sudoAs(user.name, "mkdir", ["-p", file.slice(0, file.lastIndexOf("/"))]);
   sudoAs(user.name, "tee", [file], content);
+}
+
+/**
+ * What writes a file as the agent, in a jail of its own, while the agent may run: `mkdir -p` of
+ * its directory, then `dd` without following a last-component link. Arguments: the file, then the
+ * trusted paths of `mkdir` and `dd`.
+ */
+export const JAIL_WRITE_SCRIPT =
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the shell's parameter expansion.
+  '"$2" -p -- "${1%/*}" && exec "$3" of="$1" oflag=nofollow bs=65536 status=none';
+
+/**
+ * The command that writes `file` as the agent from its standard input, in a jail: every mount is
+ * read-only there but the agent's home, so whatever links the agent planted on the way, the write
+ * reaches only what the agent could write in its own jail, never a program that runs outside it.
+ */
+export function jailWriteArgs(
+  file: string,
+  resolve: (name: string) => string = program,
+  user: AgentUser = DEFAULT_AGENT,
+): string[] {
+  if (!file.startsWith(`${user.home}/`)) throw new Error(`Not in the agent's home: ${file}`);
+  const command: HarnessCommand = {
+    file: resolve("bash"),
+    args: ["-c", JAIL_WRITE_SCRIPT, "codeman-write", file, resolve("mkdir"), resolve("dd")],
+    env: {},
+  };
+  return jailArgs(command, user.home, launcher(agentEnv(SAFE_PATH, user)), resolve, user);
+}
+
+/** Writes `bytes` to `file`, in the agent's home, as the agent, in a jail (`jailWriteArgs`). */
+export function writeAsAgentInJail(
+  file: string,
+  bytes: Uint8Array,
+  user: AgentUser = DEFAULT_AGENT,
+): void {
+  const result = spawnSync(program("sudo"), jailWriteArgs(file, program, user), {
+    env: { PATH: process.env.PATH ?? SAFE_PATH },
+    input: bytes,
+    stdio: ["pipe", "ignore", "pipe"],
+    timeout: 120_000,
+    encoding: "utf8",
+  });
+  if (result.status !== 0) {
+    throw new Error(
+      `Writing as the agent failed: ${truncate((result.stderr ?? "").trim(), 500) || `status ${result.status}`}`,
+    );
+  }
 }
 
 /** Sends `signal` to every process of the agent, in the jail or not. */

@@ -105,6 +105,12 @@ export interface PodDescription {
   /** The task's batch key (decision 3 of the plan for limiting concurrent instances of a profile). */
   key?: string;
   /**
+   * The manifest of the services it runs beside its model: its group's generators, and whether
+   * they swap with the model (decisions 5 and 6 of the plan for generators); absent without any.
+   * Its settings hash covers the generators; it is for audits, and never read back.
+   */
+  manifest?: Fields;
+  /**
    * What the pod runs, by URL and digest, and the release policy's check of it (decision 6 of the
    * plan to start pods from official engine images); absent from older documents, and never read
    * back: it is for audits.
@@ -364,6 +370,34 @@ export class PodRegistry {
           merge: true,
         });
         return { ...pod, status: "serving" as const, ...created, creatingUntil: undefined };
+      },
+      { attempts: ATTEMPTS },
+    );
+  }
+
+  /**
+   * The creator replaces its serving pod `pod`, whose gateway has not answered in time, with a new
+   * one (decisions 29 and 32 of the plan for generators): the pod is being created again, under a new creation lease, so
+   * no sweep terminates the new pod before `register` names it, nor the old one meanwhile, and new
+   * tasks wait for it; its leases and seats stay. False when the pod is no longer live and serving
+   * with that ID.
+   */
+  replacing(nonce: string, pod: string): Promise<boolean> {
+    return this.#store.transaction(
+      async (tx) => {
+        const document = await tx.get(this.#path(nonce));
+        const current = document && registered(document);
+        if (!current?.live || current.status !== "serving" || current.pod !== pod) return false;
+        tx.write({
+          op: "set",
+          path: this.#path(nonce),
+          fields: {
+            status: "creating",
+            creatingUntil: new Date(this.#now().getTime() + CREATE_LEASE_MS),
+          },
+          merge: true,
+        });
+        return true;
       },
       { attempts: ATTEMPTS },
     );

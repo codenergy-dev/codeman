@@ -9,14 +9,28 @@ import { teamOf, whenHolds } from "../pipeline.ts";
 import { roundMembers } from "../rounds.ts";
 import { OverlayRuntime } from "../runtime/overlay.ts";
 import { type Services, servicesFor } from "../services.ts";
-import { MAX_JOB_MINUTES, resolveRun, type Settings, servedCounts } from "../settings.ts";
+import {
+  MAX_JOB_MINUTES,
+  resolveRun,
+  type Settings,
+  servedCounts,
+  type ToolSettings,
+} from "../settings.ts";
 import { addPodTime, parsePodTime } from "../spend.ts";
 import { MERGE_AGENT_STAGE, STAGE_NAME, type Stage } from "../stages.ts";
 import { ledgerRunId, repositoryName } from "../store/layout.ts";
 import { findStatus, type TaskContext } from "../tasks.ts";
 import { positiveNumber, readTask, taskFile } from "./common.ts";
 import { closeKey, formatPodTime, openKey, release, releaseKeptPod } from "./keys.ts";
-import { type Entry, nodeContext, RUN_FIELDS, runFields, skip, stopLeg } from "./start.ts";
+import {
+  type Entry,
+  nodeContext,
+  RUN_FIELDS,
+  runFields,
+  skip,
+  stopLeg,
+  withStageKinds,
+} from "./start.ts";
 
 /**
  * A team node's jobs (docs/tasks/teams.md), besides its agent and apply jobs: `team-start`
@@ -35,6 +49,8 @@ export interface TeamAgent {
   settings: Settings;
   profile?: string | undefined;
   model: string;
+  /** Its tools: the generator profiles that serve its stage. */
+  tools?: ToolSettings[] | undefined;
   /** Its run's fields, as a single node's `start` gives them. */
   fields: Entry;
 }
@@ -76,27 +92,29 @@ export async function teamStart(services: Services): Promise<void> {
   const number = positiveNumber(runtime, "task");
   const team = runtime.input("team", { required: true });
   if (!STAGE_NAME.test(team)) throw new Error(`Input team must be a team's name, not ${team}.`);
-  const base = readTask(runtime);
-  if (!teamOf(base.flow, team)) throw new Error(`The pipeline has no team ${team}.`);
+  const read = readTask(runtime);
+  if (!teamOf(read.flow, team)) throw new Error(`The pipeline has no team ${team}.`);
   const store = services.store();
   const repository = repositoryName(runtime.repository);
   const now = new Date();
   const line = `#${number}'s ${team} team`;
 
   if (!whenHolds(runtime.input("when"))) {
-    await skip(services, base, number, team);
+    await skip(services, read, number, team);
     return;
   }
   // The record as the nodes before it left it: which members work in this round.
   const repo = services.platform();
   const record = findStatus(await repo.listComments(number), repo.self())?.record;
-  const round = roundMembers(base.flow, team, record, runtime.input("stages"));
+  const round = roundMembers(read.flow, team, record, runtime.input("stages"));
   for (const { stage, why } of round.left) runtime.info(`${line}'s ${stage} member rests: ${why}.`);
   if (round.members.length === 0) {
     runtime.info(`${line} has no member to work in this run.`);
-    await skip(services, base, number, team);
+    await skip(services, read, number, team);
     return;
   }
+  // Before the transaction: which profiles serve its agents depends on their models' kinds.
+  const base = await withStageKinds(services, read, [MERGE_AGENT_STAGE, ...round.members]);
 
   const roles = [
     { stage: MERGE_AGENT_STAGE as Stage, role: "merge" as const },
@@ -193,6 +211,7 @@ export async function teamStart(services: Services): Promise<void> {
       stage,
       settings,
       profile: resolved.value.profile,
+      tools: resolved.value.tools,
       model: settings.model,
     };
     const run = ledgerRunId(
@@ -209,6 +228,7 @@ export async function teamStart(services: Services): Promise<void> {
       settings,
       profile: resolved.value.profile,
       model: settings.model,
+      tools: resolved.value.tools,
       fields: runFields(agentContext, run, one.started, roles.length),
     });
     ledger.pick(run, {
@@ -372,6 +392,7 @@ export async function teamCloseKey(services: Services): Promise<void> {
         ...agent,
         handle: key.handle ?? "",
         "key-hash": key["key-hash"] ?? "",
+        "tool-runs": key["tool-runs"] ?? "",
         "gateway-usage": typeof usage[agent.stage] === "string" ? String(usage[agent.stage]) : "",
       },
       agent.stage,
@@ -429,12 +450,22 @@ export async function teamRelease(services: Services): Promise<void> {
           ...agent,
           handle: keys[agent.stage]?.handle ?? "",
           "kept-pod": closed[agent.stage]?.["kept-pod"] ?? "",
+          "tool-runs": keys[agent.stage]?.["tool-runs"] ?? "",
+          "kept-tool-pods": closed[agent.stage]?.["kept-tool-pods"] ?? "",
         }
-      : { handle: "", "kept-pod": "", inference: "", "ledger-run": "" };
+      : {
+          handle: "",
+          "kept-pod": "",
+          "tool-runs": "",
+          "kept-tool-pods": "",
+          inference: "",
+          "ledger-run": "",
+        };
   const [merge, ...members] = agents;
   if (runtime.input("continues") !== "true") {
     for (const member of members) {
-      if (!closed[member.stage]?.["kept-pod"]) continue;
+      const kept = closed[member.stage];
+      if (!kept?.["kept-pod"] && !kept?.["kept-tool-pods"]) continue;
       try {
         await releaseKeptPod(
           servicesFor(services, new OverlayRuntime(runtime, inputs(member), member.stage)),

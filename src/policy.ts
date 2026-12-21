@@ -218,7 +218,8 @@ export interface Policy {
 
 /**
  * apply's rules for the changes of a stage's run: its contract's `changes`, narrowed to the task's
- * folder for the preview stage, and its `max-bytes`.
+ * folder for the preview stage, its `max-bytes`, and its `max-file-bytes`, which replaces the
+ * setting.
  */
 export function stagePolicy(
   task: {
@@ -231,13 +232,14 @@ export function stagePolicy(
   workflows: WorkflowConventions,
   scope: ChangeScope = { kind: "all" },
   maxBytes?: number | undefined,
+  maxFileBytes?: number | undefined,
 ): Policy {
   const changes = stageChanges(stage, scope, task.planPath);
   return {
     ignore: task.ignore,
     workflows,
     maxFiles: task.settings["max-files"],
-    maxFileBytes: task.settings["max-file-bytes"],
+    maxFileBytes: maxFileBytes ?? task.settings["max-file-bytes"],
     planPath: task.planPath,
     webDocs: stage === "web" ? "only" : "never",
     setupAction: task.setupAction,
@@ -340,4 +342,22 @@ export function checkChanges(manifest: unknown, policy: Policy): Parsed<CheckedC
     }
   }
   return { ok: true, value: { accepted, staged, dropped } };
+}
+
+/**
+ * The paths of `paths` a stage's run may commit, whatever their sizes and count: those its
+ * contract's `changes` allow, which no rule of the policy drops.
+ */
+export function allowedPaths(policy: Policy, paths: readonly string[]): Set<string> {
+  const checked = checkChanges(
+    {
+      version: 1,
+      harness: "",
+      exitCode: 0,
+      timedOut: false,
+      changes: paths.map((path) => ({ path, status: "added", type: "file", size: 0 })),
+    },
+    { ...policy, maxFiles: Number.POSITIVE_INFINITY, maxBytes: undefined },
+  );
+  return new Set(checked.ok ? checked.value.accepted.map((change) => change.path) : []);
 }

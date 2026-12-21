@@ -19,14 +19,34 @@ import { LAYOUT, repositoryName } from "../store/layout.ts";
 import type { Store } from "../store/store.ts";
 import type { InferenceEngine } from "./engine.ts";
 import {
+  FAMILY_DISK_GB,
+  GENERATORS_MIN_CUDA,
+  GENERATORS_PEAK_VARIABLE,
+  GENERATORS_SWAP_VARIABLE,
+  GENERATORS_VARIABLE,
+  HOST_MEMORY_VARIABLE,
+  VLLM_SWAP_VARIABLE,
+  VLLM_WEIGHTS_VARIABLE,
+} from "./generator-manifest.ts";
+import {
+  GENERATOR_IDLE,
+  GENERATOR_PEAKS,
+  generatorsAlone,
+  type PodGenerator,
+  servicesFit,
+} from "./generators.ts";
+import {
+  compareCuda,
   DEFAULT_HOSTS,
   endpointProblems,
   FitRefused,
   type GpuAccount,
   type GpuProvider,
   type HostKind,
+  MAX_REALLOCATIONS,
   type Pod,
   type PodHost,
+  type PodSpec,
   PodStartFailure,
   type PodStatus,
   PodUnavailable,
@@ -34,7 +54,9 @@ import {
   type ServerlessHost,
   waitUntilReady,
 } from "./gpu.ts";
+import { type HostEngine, podHostMemory } from "./host-memory.ts";
 import { HuggingFace, type ModelHub } from "./huggingface.ts";
+import { imageBytes } from "./images.ts";
 import { IMAGES_WITHOUT_OLLAMA_SETTINGS, OLLAMA_VERSION, SINGLE_RUN_IMAGES } from "./ollama.ts";
 import { type OllamaModels, OllamaRegistry } from "./ollama-registry.ts";
 import {
@@ -62,13 +84,25 @@ import {
 import { type PodReleases, type Resolution, resolvePod } from "./resolution.ts";
 import { VLLM_MIN_CUDA } from "./vllm.ts";
 
-/** How long a new pod has to pull its image and model and serve it. */
+/**
+ * How long a new pod has to pull its image and model and serve it; on a provider that moves a pod
+ * off a slow node (`PodHost.reallocate`), counted again from each move.
+ */
 export const START_MINUTES = 25;
 /**
  * How long a new pod may wait for the provider to give it a machine, before the run falls back to
  * the next profile (decision 4 of the plan for falling back to the next profile).
  */
 export const ALLOCATION_MINUTES = 10;
+/**
+ * The gateway's own start limit, `CODEMAN_START_BY`, in minutes from the pod's creation: on a
+ * provider that moves a pod off a slow node, the latest `START_MINUTES` can end, each move made
+ * before the start's deadline of the node before, which counts again from it. Such a pod also
+ * gets `CODEMAN_START_WITHIN_MINUTES`, `START_MINUTES` from its container's start.
+ */
+export function startByMinutes(host: Pick<PodHost, "reallocate">): number {
+  return host.reallocate ? START_MINUTES * (1 + MAX_REALLOCATIONS) : START_MINUTES;
+}
 /** How long a kept pod waits for a task's next run, and a task's keep lease lasts. */
 export const KEPT_IDLE_MINUTES = 15;
 /** A run whose agent sends no request for this long has lost it. */
@@ -158,7 +192,28 @@ export interface PodSettings extends SelfHostedSettings {
    * for limiting concurrent instances of a profile); undefined: no cap.
    */
   concurrency?: { key: string; pods: number } | undefined;
+  /**
+   * The generators the pod serves beside its model: its group's (decisions 4 and 5 of the plan
+   * for generators). None when undefined or empty.
+   */
+  generators?: readonly PodGenerator[] | undefined;
+  /**
+   * How vLLM swaps with the generators on a group's pod whose services swap: put to sleep at
+   * level 1 when the host's memory holds it when undefined, or stopped and started again with
+   * `restart`. Only the live checks set it, to measure the restart (decision 6 of the plan for
+   * generators, step 19); no setting names it.
+   */
+  vllmSwap?: "restart" | undefined;
+  /**
+   * Set when the pod serves its generators only, with no language model: a tool's pod outside
+   * the agent's instance whose group has no agent profile (decision 4 of the plan for
+   * generators). `model` is its first generator's, and the gateway starts no engine.
+   */
+  generatorsOnly?: true | undefined;
 }
+
+/** The pod's `CODEMAN_ENGINE` when it serves its generators only: the gateway starts no engine. */
+export const NO_ENGINE = "none";
 
 /** Whether pod settings serve their model with vLLM. */
 function onVllm(settings: Pick<PodSettings, "engine">): boolean {
@@ -272,13 +327,26 @@ export function podOllama(
 }
 
 /**
+ * How a group's pod's services share its GPU, as `open-key` decided before any pod (decision 6 of
+ * the plan for generators): whether they swap, and, when they coexist beside an engine, the sum of
+ * the generators' peaks its gateway keeps free (step 26).
+ */
+interface Services {
+  swaps: boolean;
+  peakBytes?: number;
+}
+
+/**
  * The key of a pod's settings in the cache of fits (choice 9 of the plan for fitting Ollama to
  * the GPU): the image, the model, the GPU type, and every Ollama variable but the context
- * length, which the cache stands in for.
+ * length, which the cache stands in for. A group's pod whose services coexist adds the memory it
+ * keeps for its generators (`coexistPeakBytes`), which shrinks its context; the others keep
+ * their key.
  */
 export function fitKey(
   settings: Pick<PodSettings, "image" | "model" | "gpuType" | "ollama"> &
     Partial<Pick<PodSettings, "engine" | "vllm">>,
+  coexistPeakBytes?: number,
 ): string {
   // A vLLM pod's: its engine and every vLLM setting but the context (decision 9 of the plan for
   // vLLM on pods).
@@ -291,10 +359,10 @@ export function fitKey(
       : ollamaVariables(settings).filter(
           (variable) => !variable.startsWith("OLLAMA_CONTEXT_LENGTH="),
         );
-  return sha256([settings.image, settings.model, settings.gpuType, ...variables].join("\n")).slice(
-    0,
-    32,
-  );
+  const peak = coexistPeakBytes === undefined ? [] : [`generators-peak ${coexistPeakBytes}`];
+  return sha256(
+    [settings.image, settings.model, settings.gpuType, ...variables, ...peak].join("\n"),
+  ).slice(0, 32);
 }
 
 /** The step of a context that a margin reduces: vLLM's and Ollama's contexts take any. */
@@ -343,16 +411,31 @@ function quotedVariables(settings: Pick<PodSettings, "ollama">): string {
  * hash. A pod its bootstrap starts has the gateway's SHA-256, and a hash of the bootstrap's
  * command and the Node.js it downloads, so pods whose gateways or bootstraps differ never mix (the
  * plan to start pods from official engine images): before it, the image's digest named the
- * gateway.
+ * gateway. A group's pod whose services coexist has the memory it keeps for its generators
+ * (`coexistPeakBytes`, step 26 of the plan for generators), so that it never mixes with one that
+ * swaps, nor with one that keeps another amount; a pod that swaps keeps its hash.
  */
 export function podSettingsKey(
   settings: Pick<PodSettings, "model" | "gpuType" | "image" | "reuse" | "ollama"> &
     Partial<
-      Pick<PodSettings, "engine" | "vllm" | "hosts" | "priority" | "fitMargin" | "bootstrap">
+      Pick<
+        PodSettings,
+        | "engine"
+        | "vllm"
+        | "hosts"
+        | "priority"
+        | "fitMargin"
+        | "bootstrap"
+        | "generators"
+        | "vllmSwap"
+        | "generatorsOnly"
+      >
     >,
   holder: string,
+  coexistPeakBytes?: number,
 ): string {
   const { model, gpuType, image, reuse, priority, fitMargin, bootstrap } = settings;
+  const generators = manifestOf(settings);
   const ollama = ollamaVariables(settings);
   const vllm = settings.engine && onVllm({ engine: settings.engine });
   const hosts = (settings.hosts ?? DEFAULT_HOSTS).join(",");
@@ -375,8 +458,53 @@ export function podSettingsKey(
           `bootstrap ${sha256(JSON.stringify([bootstrapCommand(), bootstrap.node.url, bootstrap.node.sha256]))}`,
         ]
       : []),
+    ...(generators.length > 0
+      ? [`generators ${generators.map(({ kind, model }) => `${kind}=${model}`).join(" ")}`]
+      : []),
+    ...(bootstrap?.generators ? [`generators-manifest ${bootstrap.generators.sha256}`] : []),
+    ...(settings.vllmSwap ? [`vllm-swap ${settings.vllmSwap}`] : []),
+    ...(settings.generatorsOnly ? ["generators-only"] : []),
+    ...(coexistPeakBytes !== undefined ? [`generators-peak ${coexistPeakBytes}`] : []),
   ];
   return sha256(parts.join("\n")).slice(0, 16);
+}
+
+/**
+ * The disk a group's pod needs for its generators beside its model, in GB: their models' files,
+ * and each family's wheels (`FAMILY_DISK_GB`), which the gateway downloads then installs.
+ */
+export function generatorsDiskGb(
+  generators: { modelBytes: number; families: readonly string[] } | undefined,
+): number {
+  if (!generators) return 0;
+  return Math.ceil(generators.modelBytes / 1e9) + FAMILY_DISK_GB * generators.families.length;
+}
+
+/**
+ * A pod's generators, as its manifest of services lists them: by kind, then model, so that the
+ * group's order in the settings does not change the pod's hash. Empty without any.
+ */
+export function manifestOf(settings: Pick<PodSettings, "generators">): PodGenerator[] {
+  return [...(settings.generators ?? [])]
+    .map(({ kind, model }) => ({ kind, model }))
+    .sort((a, b) =>
+      a.kind !== b.kind
+        ? a.kind < b.kind
+          ? -1
+          : 1
+        : a.model < b.model
+          ? -1
+          : a.model > b.model
+            ? 1
+            : 0,
+    );
+}
+
+/** A pod's generators, for its log lines: `image=black-forest-labs/FLUX.2-klein-4B`, …. */
+function generatorsOf(settings: Pick<PodSettings, "generators">): string {
+  return manifestOf(settings)
+    .map(({ kind, model }) => `${kind}=${model}`)
+    .join(", ");
 }
 
 /**
@@ -463,6 +591,21 @@ interface GatewayStatus {
   fit?: FitReport | VllmFitReport;
   /** Why the model could not be served. */
   failure?: string;
+  /**
+   * A marker of its cause: `host-cuda` when the host's driver is too old (decision 20), `host-gpu`
+   * when Ollama found no GPU it could use (decision 24).
+   */
+  failureCode?: string;
+}
+
+/**
+ * A pod `#launch` created, at its listed price, and how to create another of the same spec, its
+ * own start limit counted from its creation, to replace it.
+ */
+interface Launched {
+  pod: Pod;
+  listed: number;
+  again: () => Promise<{ pod: Pod; listed: number }>;
 }
 
 /** A pod's gateway, as the key jobs reach it: its URL and the nonce of its admin token. */
@@ -508,6 +651,12 @@ export interface SelfHostedOptions {
   ollamaModels?: OllamaModels;
   /** What a pod runs, and how `open` checks it against the release policy before any pod. */
   releases: PodReleases;
+  /** For tests: each generator's peak GPU memory, by model; `GENERATOR_PEAKS` by default. */
+  generatorPeaks?: Readonly<Record<string, number>>;
+  /** Each generator's idle GPU memory, by model; `GENERATOR_IDLE` by default. */
+  generatorIdle?: Readonly<Record<string, number>>;
+  /** For tests: each pod image's compressed size, in bytes; the catalog's by default (`imageBytes`). */
+  imageSizes?: Readonly<Record<string, number>>;
 }
 
 /**
@@ -528,14 +677,21 @@ export class PodInference implements InferenceProvider {
   readonly #account: string;
   /** What this provider did with pods since `open` or `close` last reported it. */
   #events: PodEvent[] = [];
+  /**
+   * The memory a group's pod keeps for its generators when its services coexist, as `open` last
+   * found it; undefined when they swap. Part of the pod's hash and of its key in the cache of fits.
+   */
+  #coexistPeakBytes: number | undefined;
 
   constructor(settings: PodSettings, options: SelfHostedOptions) {
     if (!options.gpu.pods) throw new Error(`${options.gpu.name} has no pods.`);
     this.name = `${options.gpu.name} pods`;
     this.#own = settings.ollama ?? {};
-    this.#settings = onVllm(settings)
-      ? { ...settings, ollama: {}, vllm: podVllm(settings) }
-      : { ...settings, ollama: podOllama(settings), vllm: undefined };
+    this.#settings = settings.generatorsOnly
+      ? { ...settings, ollama: {}, vllm: undefined }
+      : onVllm(settings)
+        ? { ...settings, ollama: {}, vllm: podVllm(settings) }
+        : { ...settings, ollama: podOllama(settings), vllm: undefined };
     this.#options = options;
     this.#host = options.gpu.pods;
     this.#pool = options.pool ?? soloPool(options.repository.owner);
@@ -567,6 +723,7 @@ export class PodInference implements InferenceProvider {
         `The pod image ${image} cannot serve on ${displayName(this.#options.gpu.name)}, so no pod was created: use a version of Codeman whose pinned pod images can (\`IMAGES_BEFORE_SALAD\` in src/inference/images.ts lists those that cannot).`,
       );
     }
+    if (this.#settings.generatorsOnly) return;
     if (onVllm(this.#settings)) {
       if (image) return;
       throw new Error(
@@ -603,13 +760,18 @@ export class PodInference implements InferenceProvider {
         this.#options.releases,
         this.#now(),
         log,
+        manifestOf(this.#settings),
       );
+      const services = await this.#services(resolution.generators?.familyOf ?? {}, log);
+      this.#coexistPeakBytes = services.swaps ? undefined : services.peakBytes;
       const settings = podSettingsKey(
         { ...this.#settings, bootstrap: resolution.artifacts },
         holder,
+        this.#coexistPeakBytes,
       );
-      await this.#sweep(holder, settings, log, run.agent !== undefined);
-      handle = await this.#claim(run, holder, settings, token, resolution, log);
+      // A team's agent, and a run with other pods, keep the task's other keep leases.
+      await this.#sweep(holder, settings, log, run.agent !== undefined || run.siblings === true);
+      handle = await this.#claim(run, holder, settings, token, resolution, services, log);
     } catch (error) {
       if (error instanceof ConcurrencyReached) throw error;
       if (error instanceof PodUnavailable) throw new ProfileUnavailable(error, this.#takeEvents());
@@ -641,6 +803,7 @@ export class PodInference implements InferenceProvider {
    */
   async #readsImages(podId: string, status: GatewayStatus, log: Log): Promise<boolean> {
     const { model } = this.#settings;
+    if (this.#settings.generatorsOnly) return false;
     const textOnly = "the agent reads text only.";
     if (!onVllm(this.#settings)) {
       const vision = status.fit?.engine === undefined ? status.fit?.vision : undefined;
@@ -901,9 +1064,8 @@ export class PodInference implements InferenceProvider {
     for (const pod of listed) {
       if (terminated.has(pod.id) || pod.status === "terminated") continue;
       const record = held.get(pod.env.CODEMAN_NONCE ?? "");
-      if (record && (record.pod === pod.id || (record.status === "creating" && !record.pod))) {
-        continue;
-      }
+      // A pod being created, or replaced by its creator, may not be named yet.
+      if (record && (record.pod === pod.id || record.status === "creating")) continue;
       this.#events.push(
         await terminatePod(this.#host, pod.id, undefined, {
           reason: "it carries Codeman's environment, and the pod registry does not hold it",
@@ -957,10 +1119,19 @@ export class PodInference implements InferenceProvider {
     settings: string,
     token: string,
     resolution: Resolution,
+    services: Services,
     log: Log,
   ): Promise<PodHandle> {
+    const { swaps } = services;
     const { model, gpuType, image, reuse } = this.#settings;
-    const capacity = podCapacity(this.#settings);
+    const generators = manifestOf(this.#settings);
+    // A pod whose services swap serves one task at a time (decision 6 of the plan for generators);
+    // one of generators only, which swap among themselves, its profile's tasks.
+    const capacity = this.#settings.generatorsOnly
+      ? this.#settings.parallel
+      : swaps
+        ? 1
+        : podCapacity(this.#settings);
     const { batch, concurrency } = this.#settings;
     const description: PodDescription = {
       settings,
@@ -974,6 +1145,14 @@ export class PodInference implements InferenceProvider {
       ...(capacity === undefined ? {} : { capacity }),
       ...(batch === undefined ? {} : { batch }),
       ...(concurrency === undefined ? {} : { key: concurrency.key }),
+      ...(generators.length > 0
+        ? {
+            manifest: {
+              generators: generators.map(({ kind, model }) => ({ kind, model })),
+              swaps,
+            },
+          }
+        : {}),
       resolution: resolution.fields,
     };
     let waiting = false;
@@ -1001,7 +1180,7 @@ export class PodInference implements InferenceProvider {
         continue;
       }
       if (claim.kind === "create") {
-        const handle = await this.#create(claim.pod, run, holder, token, resolution, log);
+        const handle = await this.#create(claim.pod, run, holder, token, resolution, services, log);
         if (handle) return handle;
         continue;
       }
@@ -1049,11 +1228,12 @@ export class PodInference implements InferenceProvider {
     holder: string,
     token: string,
     resolution: Resolution,
+    services: Services,
     log: Log,
   ): Promise<PodHandle | undefined> {
-    let launched: { pod: Pod; listed: number };
+    let launched: Launched;
     try {
-      launched = await this.#launch(record, resolution, log);
+      launched = await this.#launch(record, resolution, services, log);
     } catch (error) {
       await this.#registry.end(
         record.nonce,
@@ -1071,24 +1251,88 @@ export class PodInference implements InferenceProvider {
       createdAt: pod.createdAt,
       pricePerSecond: pod.pricePerSecond ?? listed,
     });
-    const life = {
+    const lifeOfPod = (one: Pod, price: number) => ({
       record: record.nonce,
       provider: this.#options.gpu.name,
-      from: pod.createdAt.getTime(),
-      pricePerSecond: pod.pricePerSecond ?? listed,
-    };
+      from: one.createdAt.getTime(),
+      pricePerSecond: one.pricePerSecond ?? price,
+    });
     if (!registered) {
       this.#events.push(
         await terminatePod(this.#host, pod.id, undefined, {
           reason: "another task created the pod for these settings first",
           log,
-          life: { ...life, to: this.#now().getTime() },
+          life: { ...lifeOfPod(pod, listed), to: this.#now().getTime() },
         }),
       );
       return undefined;
     }
+    // The pod of the start now: a slow one's replacement, on a provider that cannot move it.
+    let current = { pod, listed };
+    /** Each pod's listed price, by ID. */
+    const prices = new Map([[pod.id, listed]]);
+    const replace = {
+      create: async (old: Pod): Promise<Pod> => {
+        const price = old.pricePerSecond ?? prices.get(old.id) ?? listed;
+        // No sweep ends the new pod before the registry names it, nor the old one meanwhile.
+        if (!(await this.#registry.replacing(record.nonce, old.id))) {
+          throw new Error("the pod registry no longer holds it as serving");
+        }
+        let next: { pod: Pod; listed: number };
+        try {
+          next = await launched.again();
+        } catch (error) {
+          await this.#registry.register(record.nonce, {
+            pod: old.id,
+            createdAt: old.createdAt,
+            pricePerSecond: price,
+          });
+          throw error;
+        }
+        prices.set(next.pod.id, next.listed);
+        const named = await this.#registry.register(record.nonce, {
+          pod: next.pod.id,
+          createdAt: next.pod.createdAt,
+          pricePerSecond: next.pod.pricePerSecond ?? next.listed,
+        });
+        if (!named) {
+          this.#events.push(
+            await terminatePod(this.#host, next.pod.id, undefined, {
+              reason: "the pod registry no longer holds the pod it was to replace",
+              log,
+              life: { ...lifeOfPod(next.pod, next.listed), to: this.#now().getTime() },
+            }),
+          );
+          throw new Error("the pod registry ended it meanwhile");
+        }
+        current = next;
+        return next.pod;
+      },
+      retire: async (old: Pod, next: Pod, why: string): Promise<void> => {
+        const life = {
+          ...lifeOfPod(old, prices.get(old.id) ?? listed),
+          to: this.#now().getTime(),
+        };
+        const cost = usd(podCost(new Date(life.from), new Date(life.to), life.pricePerSecond));
+        try {
+          this.#events.push(
+            await terminatePod(this.#host, old.id, undefined, {
+              reason: `${why}; pod ${next.id} replaces it; it cost about ${cost}`,
+              log,
+              // Its own document in the ledger: the registry's names the new pod now.
+              life: { ...life, record: `${record.nonce}-${old.id}` },
+              warning: true,
+            }),
+          );
+        } catch (error) {
+          log.warning(
+            `Could not terminate pod ${old.id}, which pod ${next.id} replaces (${error instanceof Error ? error.message : error}); it ends itself at its start's limit, and the next sweep terminates it.`,
+          );
+        }
+      },
+    };
     try {
-      return await this.#attach(registered, run, token, holder, 1, true, log);
+      return await this.#attach(registered, run, token, holder, 1, true, log, replace);
     } catch (error) {
       // The tasks that joined the pod and find it gone read why there (choice 12).
       await this.#registry.end(
@@ -1099,10 +1343,12 @@ export class PodInference implements InferenceProvider {
             ? `${UNAVAILABLE}${error.message}`
             : `it did not serve ${this.#settings.model}`,
       );
+      const last = current.pod;
+      const life = lifeOfPod(last, current.listed);
       // Before its end, while the provider still lists its instance.
-      const from = (await billedSince(this.#host, pod.id, life.from, this.#now())) ?? life.from;
+      const from = (await billedSince(this.#host, last.id, life.from, this.#now())) ?? life.from;
       this.#events.push(
-        await terminatePod(this.#host, pod.id, undefined, {
+        await terminatePod(this.#host, last.id, undefined, {
           reason: `it did not serve ${this.#settings.model}; it cost about ${usd(podCost(new Date(from), this.#now(), life.pricePerSecond))}`,
           log,
           life: { ...life, from, to: this.#now().getTime() },
@@ -1126,23 +1372,29 @@ export class PodInference implements InferenceProvider {
     seat: number,
     own: boolean,
     log: Log,
+    replace?: NonNullable<NonNullable<Parameters<typeof waitUntilReady>[3]["nodes"]>["replace"]>,
   ): Promise<PodHandle> {
     const { model, image } = this.#settings;
-    const podId = record.pod;
-    if (!podId) throw new Error("The pod registry holds no pod ID for these settings.");
+    const first = record.pod;
+    if (!first) throw new Error("The pod registry holds no pod ID for these settings.");
     // Read once the pod runs: some providers give its URL only after creating it.
-    const target: GatewayTarget = { url: "", nonce: record.nonce };
-    const created = record.createdAt?.getTime() ?? this.#now().getTime();
+    const target: GatewayTarget & { pod: string } = { url: "", nonce: record.nonce, pod: first };
+    const firstCreated = record.createdAt?.getTime() ?? this.#now().getTime();
     let checks = 0;
     let startedBefore = false;
+    const sizes = this.#options.imageSizes;
     const running = await waitUntilReady(
       this.#host,
-      podId,
-      async () => {
+      first,
+      async (pod) => {
+        const podId = pod.id;
+        // A pod that replaced a slow one has its own address.
+        if (target.pod !== podId) target.url = "";
+        target.pod = podId;
         target.url ||= await this.#host.url(podId, GATEWAY_PORT);
         const response = await (this.#options.fetch ?? fetch)(`${target.url}/health`);
         const health = (response.ok ? await response.json() : {}) as {
-          ready?: boolean;
+          ready?: unknown;
           failed?: boolean;
         };
         if (health.failed) {
@@ -1152,18 +1404,51 @@ export class PodInference implements InferenceProvider {
           )) as GatewayStatus;
           throw new PodStartFailure(
             `Pod ${podId} did not serve ${model}: ${status.failure ?? "its gateway reported a failure"}`,
+            status.failureCode,
           );
         }
         const ready = health.ready === true;
         if (checks++ === 0) startedBefore = ready;
-        return ready;
+        // Only the gateway itself says whether it is ready: a provider's proxy answering for a
+        // container not listening yet, as Runpod's, is no answer (decision 32 of the plan for
+        // generators).
+        return ready || (typeof health.ready === "boolean" ? "answered" : false);
       },
       {
-        timeoutMs: Math.max(0, created + START_MINUTES * 60_000 - this.#now().getTime()),
-        allocationMs: Math.max(0, created + ALLOCATION_MINUTES * 60_000 - this.#now().getTime()),
+        timeoutMs: Math.max(0, firstCreated + START_MINUTES * 60_000 - this.#now().getTime()),
+        allocationMs: Math.max(
+          0,
+          firstCreated + ALLOCATION_MINUTES * 60_000 - this.#now().getTime(),
+        ),
         wait: this.#options.wait,
+        // Each change of the pod's phase and its image's progress, where the provider says them,
+        // and each move to another node or new pod.
+        log: (message) => log.info(message),
+        now: () => this.#now(),
+        // Only the pod's creator moves it off a slow node, or replaces it with a new pod where the
+        // provider cannot move it; the deadlines count again from a move or a new pod, which
+        // another task's wait follows through the registry.
+        nodes: {
+          moves: own,
+          imageBytes: sizes ? sizes[image] : imageBytes(image),
+          timeoutMs: START_MINUTES * 60_000,
+          allocationMs: ALLOCATION_MINUTES * 60_000,
+          ...(own && replace && this.#host.replacesSlowPods ? { replace } : {}),
+          ...(own || !this.#host.replacesSlowPods
+            ? {}
+            : {
+                follow: async (gone: string) => {
+                  const now = await this.#registry.pod(record.nonce).catch(() => undefined);
+                  return now?.live && now.status === "serving" && now.pod && now.pod !== gone
+                    ? await this.#host.get(now.pod)
+                    : undefined;
+                },
+              }),
+        },
       },
     );
+    const podId = running.id;
+    const created = podId === first ? firstCreated : running.createdAt.getTime();
     if (running.cudaVersion && (own || onVllm(this.#settings))) {
       log.info(`Pod ${podId} runs on a host with CUDA ${running.cudaVersion}.`);
     }
@@ -1171,8 +1456,9 @@ export class PodInference implements InferenceProvider {
     const ollama = this.#settings.ollama ?? {};
     const vllm = onVllm(this.#settings);
     const configured = Object.keys(ollama).length > 0;
-    const fits = fitsTheGpu(image);
-    if (vllm) {
+    const { generatorsOnly } = this.#settings;
+    const fits = !generatorsOnly && fitsTheGpu(image);
+    if (vllm && !generatorsOnly) {
       const status = (await this.#admin(target, "GET", "/admin/status")) as GatewayStatus;
       if (!sameVariables(status.vllm, this.#settings.vllm ?? {})) {
         throw new Error(
@@ -1242,12 +1528,13 @@ export class PodInference implements InferenceProvider {
       ...(handle.shared ? { task: handle.shared.task } : {}),
       ...(handle.shared && handle.agent ? { agent: handle.agent } : {}),
     });
+    const served = generatorsOnly ? `its generators (${generatorsOf(this.#settings)})` : model;
     const how = own
-      ? `Pod ${podId} serves ${model} after ${((this.#now().getTime() - handle.start) / 60_000).toFixed(1)} minutes`
+      ? `Pod ${podId} serves ${served} after ${((this.#now().getTime() - handle.start) / 60_000).toFixed(1)} minutes`
       : !shared
         ? `Reusing pod ${podId}, kept from the task's last run`
         : startedBefore
-          ? `Sharing pod ${podId}, already serving ${model}`
+          ? `Sharing pod ${podId}, already serving ${served}`
           : `Sharing pod ${podId}, from its start`;
     const among = shared ? ", with the organization's tasks on the same settings" : "";
     log.info(`${how}${among}, for up to ${usd(run.limit)}.`);
@@ -1272,23 +1559,55 @@ export class PodInference implements InferenceProvider {
   async #launch(
     record: RegisteredPod,
     resolution: Resolution,
+    services: Services,
     log: Log,
-  ): Promise<{ pod: Pod; listed: number }> {
-    const { model, gpuType, image, engine, priority } = this.#settings;
+  ): Promise<Launched> {
+    const { swaps, peakBytes } = services;
+    const { model, gpuType, image, engine, priority, generatorsOnly } = this.#settings;
     if (!image) throw new Error("No pod image is pinned; see docs/installation/runpod.md#pods.");
     const bootstrap = podBootstrap(resolution.artifacts);
     const hosts = this.#hosts;
     const prices = await this.#prices(gpuType, hosts, priority);
-    const vllm = onVllm(this.#settings) ? await this.#prepareVllm(log) : undefined;
-    const fits = !vllm && fitsTheGpu(image);
+    // vLLM's image and the generators' torch each need a host with a recent CUDA (decision 20 of
+    // the plan for generators), which the pod asks for, and which a host must offer now.
+    const needsCuda = [
+      ...(onVllm(this.#settings) && !generatorsOnly
+        ? [{ version: VLLM_MIN_CUDA, what: "vLLM's image" }]
+        : []),
+      ...(resolution.generators
+        ? [{ version: GENERATORS_MIN_CUDA, what: "the generators' torch" }]
+        : []),
+    ];
+    const minCuda = needsCuda
+      .map(({ version }) => version)
+      .sort(compareCuda)
+      .at(-1);
+    if (minCuda)
+      await this.#checkCuda(
+        minCuda,
+        needsCuda.map(({ what }) => what),
+      );
+    // A pod of generators only starts no engine: nothing of the engine's is fitted.
+    const vllm =
+      onVllm(this.#settings) && !generatorsOnly ? await this.#prepareVllm(log) : undefined;
+    const hostMemory = resolution.generators
+      ? podHostMemory(resolution.generators, await this.#hostEngine(vllm?.weightsBytes), {
+          swaps,
+          vllmSwap: this.#settings.vllmSwap,
+        })
+      : undefined;
+    if (hostMemory) {
+      log.info(`The pod asks for a host with ${hostMemory.gb} GB of memory: ${hostMemory.why}.`);
+      await this.#checkHostMemory(hostMemory.gb, minCuda);
+    }
+    const fits = !vllm && !generatorsOnly && fitsTheGpu(image);
     const gpuMemory =
       vllm || fits ? await this.#host.memory?.(gpuType).catch(() => undefined) : undefined;
     const memory = fits ? gpuMemory : undefined;
     if (vllm || fits) await this.#estimate(vllm?.weightsBytes, gpuMemory, log);
     const cached = vllm ? vllm.cached : fits ? await this.#cachedFit(log) : undefined;
     const owner = this.#options.repository.owner.toLowerCase();
-    const now = this.#now();
-    const pod = await this.#host.create({
+    const spec = (now: Date): PodSpec => ({
       name: `codeman-${owner}-${record.settings}`.slice(0, 100),
       image,
       command: bootstrap.command,
@@ -1300,34 +1619,65 @@ export class PodInference implements InferenceProvider {
         ...(vllm ? { CODEMAN_VLLM: JSON.stringify(this.#settings.vllm) } : {}),
         ...(memory ? { CODEMAN_GPU_MEMORY_GB: String(memory) } : {}),
         ...(cached ? { CODEMAN_FIT: JSON.stringify(cached) } : {}),
+        ...(resolution.generators
+          ? {
+              [GENERATORS_VARIABLE]: resolution.generators.variable,
+              [GENERATORS_SWAP_VARIABLE]: swaps ? "1" : "0",
+              // What the gateway keeps free of its engine for the generators (step 26).
+              ...(!swaps && peakBytes !== undefined && !generatorsOnly
+                ? { [GENERATORS_PEAK_VARIABLE]: String(peakBytes) }
+                : {}),
+              ...(vllm && this.#settings.vllmSwap
+                ? { [VLLM_SWAP_VARIABLE]: this.#settings.vllmSwap }
+                : {}),
+              // What the gateway checks the host's memory holds before vLLM sleeps (step 19).
+              ...(vllm ? { [VLLM_WEIGHTS_VARIABLE]: String(vllm.weightsBytes) } : {}),
+              // Whose fault a generator the host's memory killed is (step 41).
+              ...(hostMemory ? { [HOST_MEMORY_VARIABLE]: String(hostMemory.gb) } : {}),
+            }
+          : {}),
         CODEMAN_ORGANIZATION: owner,
         CODEMAN_POOL: this.#pool.id,
         CODEMAN_ACCOUNT: this.#account,
         CODEMAN_POD_SETTINGS: record.settings,
         CODEMAN_NONCE: record.nonce,
         CODEMAN_MODEL: model,
-        CODEMAN_ENGINE: engine.name,
+        CODEMAN_ENGINE: generatorsOnly ? NO_ENGINE : engine.name,
         CODEMAN_ADMIN_SHA256: sha256(adminToken(this.#options.account.key, record.nonce)),
-        CODEMAN_START_BY: new Date(now.getTime() + START_MINUTES * 60_000).toISOString(),
+        CODEMAN_START_BY: new Date(
+          now.getTime() + startByMinutes(this.#host) * 60_000,
+        ).toISOString(),
+        // Salad bills from the container's start: a pod Codeman lost bills one start at most.
+        ...(this.#host.reallocate ? { CODEMAN_START_WITHIN_MINUTES: String(START_MINUTES) } : {}),
         CODEMAN_KEPT_IDLE_MINUTES: String(KEPT_IDLE_MINUTES),
         CODEMAN_RUN_IDLE_MINUTES: String(RUN_IDLE_MINUTES),
       },
       port: GATEWAY_PORT,
       gpuType,
-      diskGb: vllm?.diskGb ?? DISK_GB,
-      ...(vllm ? { minCudaVersion: VLLM_MIN_CUDA, sharedMemoryGb: VLLM_SHARED_MEMORY_GB } : {}),
+      diskGb: (vllm?.diskGb ?? DISK_GB) + generatorsDiskGb(resolution.generators),
+      ...(minCuda ? { minCudaVersion: minCuda } : {}),
+      ...(hostMemory ? { hostMemoryGb: hostMemory.gb } : {}),
+      ...(vllm ? { sharedMemoryGb: VLLM_SHARED_MEMORY_GB } : {}),
       ...(this.#settings.hosts ? { hosts } : {}),
       ...(priority ? { priority } : {}),
     });
-    this.#events.push({ pod: pod.id, event: "created" });
-    // The price on the kind of host the provider placed it on; the first offered when it says none.
-    const host = pod.host && prices.has(pod.host) ? pod.host : [...prices.keys()][0];
-    const listed = (host && prices.get(host)) || (await this.#host.price(gpuType, host, priority));
-    const on = hosts.length > 1 || hosts[0] !== "secure" ? ` on ${host ?? hosts[0]} hosts` : "";
-    log.info(
-      `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed * 3600)} per hour; waiting for ${model}.`,
-    );
-    return { pod, listed };
+    // Each pod of the start, a slow one's replacement too, gets its own limit from its creation.
+    const create = async (): Promise<{ pod: Pod; listed: number }> => {
+      const pod = await this.#host.create(spec(this.#now()));
+      this.#events.push({ pod: pod.id, event: "created" });
+      // The price on the kind of host the provider placed it on; the first offered when it says
+      // none.
+      const host = pod.host && prices.has(pod.host) ? pod.host : [...prices.keys()][0];
+      const listed =
+        (host && prices.get(host)) || (await this.#host.price(gpuType, host, priority));
+      const on = hosts.length > 1 || hosts[0] !== "secure" ? ` on ${host ?? hosts[0]} hosts` : "";
+      const waited = generatorsOnly ? `its generators (${generatorsOf(this.#settings)})` : model;
+      log.info(
+        `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed * 3600)} per hour; waiting for ${waited}.`,
+      );
+      return { pod, listed };
+    };
+    return { ...(await create()), again: create };
   }
 
   /** The kinds of host the pod may run on, by preference. */
@@ -1358,38 +1708,81 @@ export class PodInference implements InferenceProvider {
   }
 
   /**
-   * Before creating a vLLM pod, at no cost: a host of the GPU type must offer vLLM's CUDA now
-   * (decision 2 of the plan for vLLM on pods), and the model, and its draft model, must be public
-   * on Hugging Face with safetensors weights, whose size sets the pod's disk (decision 10). Gives
-   * the disk and the cached context.
+   * Before creating a pod that needs a recent CUDA, at no cost: a host of the GPU type must offer
+   * it now, on a provider that tells (decision 2 of the plan for vLLM on pods; decision 20 of the
+   * plan for generators). `what` names what needs it, for the refusal.
+   */
+  async #checkCuda(version: string, what: readonly string[]): Promise<void> {
+    if (!this.#host.cudaVersions) return;
+    const { gpuType } = this.#settings;
+    // Any kind of host the pod may run on will do: the provider places it on one with room.
+    const offered = (
+      await Promise.all(
+        this.#hosts.map((host) => this.#host.cudaVersions?.(gpuType, version, host) ?? []),
+      )
+    ).flat();
+    if (offered.some(({ available }) => available)) return;
+    const versions = [...new Set(offered.map(({ version }) => version))];
+    const on = this.#hosts.length > 1 ? ` on ${this.#hosts.join(" or ")} hosts` : "";
+    const provider = displayName(this.#options.gpu.name);
+    const needs = `which ${what.join(" and ")} ${what.length > 1 ? "need" : "needs"}`;
+    if (versions.length === 0) {
+      // Ollama's image needs none: only a pod without generators may change to it.
+      const ollama = what.length === 1 && what[0] === "vLLM's image" ? ", or `engine: ollama`" : "";
+      throw new Error(
+        `${provider} offers no host${on} with ${gpuType} and CUDA ${version} or newer, ${needs}, so no pod was created: use another GPU type${ollama}.`,
+      );
+    }
+    throw new PodUnavailable(
+      `No host${on} with ${gpuType} and CUDA ${version} or newer has room now (${provider} offers ${versions.join(", ")}), ${needs}, so no pod was created: try again later, or use another GPU type.`,
+    );
+  }
+
+  /**
+   * The pod's engine, for its host memory: whether vLLM serves a vision tower, from the model's
+   * configuration, which counts when it cannot be read. Undefined on a pod of generators only.
+   */
+  async #hostEngine(weightsBytes: number | undefined): Promise<HostEngine | undefined> {
+    if (this.#settings.generatorsOnly) return undefined;
+    if (!onVllm(this.#settings)) return { name: "ollama" };
+    const hub = this.#options.hub ?? new HuggingFace(this.#options.fetch);
+    const images =
+      this.#settings.vllm?.["language-model-only"] !== "true" &&
+      (await hub.vision(this.#settings.model).catch(() => true));
+    return { name: "vllm", weightsBytes, images };
+  }
+
+  /**
+   * Before creating a group's pod, at no cost, on a provider that places pods by their host's
+   * memory: a host of the GPU type with `gb` of memory, and CUDA `minCuda` or newer, must have
+   * room now, on a kind of host the pod may run on (decision 23 of the plan for generators).
+   * Otherwise the profile is unavailable, as for no room.
+   */
+  async #checkHostMemory(gb: number, minCuda: string | undefined): Promise<void> {
+    if (!this.#host.hostMemoryRoom) return;
+    const { gpuType } = this.#settings;
+    const found = await Promise.all(
+      this.#hosts.map((host) => this.#host.hostMemoryRoom?.(gpuType, gb, host, minCuda) ?? false),
+    );
+    if (found.some(Boolean)) return;
+    const on = this.#hosts.length > 1 ? ` on ${this.#hosts.join(" or ")} hosts` : "";
+    const cuda = minCuda ? `, CUDA ${minCuda} or newer` : "";
+    throw new PodUnavailable(
+      `No host${on} with ${gpuType}${cuda} and ${gb} GB of memory has room now on ${displayName(this.#options.gpu.name)}, which the pod's generators need, so no pod was created: try again later, or use another GPU type.`,
+    );
+  }
+
+  /**
+   * Before creating a vLLM pod, at no cost: the model, and its draft model, must be public on
+   * Hugging Face with safetensors weights, whose size sets the pod's disk (decision 10 of the plan
+   * for vLLM on pods). Gives the disk and the cached context.
    */
   async #prepareVllm(log: Log): Promise<{
     diskGb: number;
     weightsBytes: number;
     cached: { contextLength: number } | undefined;
   }> {
-    const { gpuType, model } = this.#settings;
-    // Any kind of host the pod may run on will do: the provider places it on one with room.
-    if (this.#host.cudaVersions) {
-      const offered = (
-        await Promise.all(
-          this.#hosts.map((host) => this.#host.cudaVersions?.(gpuType, VLLM_MIN_CUDA, host) ?? []),
-        )
-      ).flat();
-      if (!offered.some(({ available }) => available)) {
-        const versions = [...new Set(offered.map(({ version }) => version))];
-        const on = this.#hosts.length > 1 ? ` on ${this.#hosts.join(" or ")} hosts` : "";
-        const provider = displayName(this.#options.gpu.name);
-        if (versions.length === 0) {
-          throw new Error(
-            `${provider} offers no host${on} with ${gpuType} and CUDA ${VLLM_MIN_CUDA} or newer, which vLLM's image needs, so no pod was created: use another GPU type, or \`engine: ollama\`.`,
-          );
-        }
-        throw new PodUnavailable(
-          `No host${on} with ${gpuType} and CUDA ${VLLM_MIN_CUDA} or newer has room now (${provider} offers ${versions.join(", ")}), which vLLM's image needs, so no pod was created: try again later, or use another GPU type.`,
-        );
-      }
-    }
+    const { model } = this.#settings;
     const hub = this.#options.hub ?? new HuggingFace(this.#options.fetch);
     const draft = this.#settings.vllm?.["speculative-model"];
     const models = await Promise.all([model, ...(draft ? [draft] : [])].map((id) => hub.model(id)));
@@ -1399,6 +1792,64 @@ export class PodInference implements InferenceProvider {
       `Hugging Face serves ${models.map(({ id }) => id).join(" and ")}: ${(weights / 1e9).toFixed(1)} GB of weights, so the pod gets ${diskGb} GB of disk.`,
     );
     return { diskGb, weightsBytes: weights, cached: await this.#cachedContext(log) };
+  }
+
+  /**
+   * Whether the pod's services coexist or swap (decision 6 of the plan for generators), before
+   * any pod: from each generator's peak, its family (`families`), the GPU's memory and Codeman's estimate of the primary's
+   * fit, which alone may refuse the pod (`FitRefused`).
+   */
+  async #services(families: Readonly<Record<string, string>>, log: Log): Promise<Services> {
+    const generators = manifestOf(this.#settings);
+    if (generators.length === 0) return { swaps: false };
+    const peaks = this.#options.generatorPeaks ?? GENERATOR_PEAKS;
+    const idle = this.#options.generatorIdle ?? GENERATOR_IDLE;
+    if (this.#settings.generatorsOnly) {
+      const gpuMemoryGb = await this.#host.memory?.(this.#settings.gpuType).catch(() => undefined);
+      const fit = generatorsAlone({
+        generators,
+        peaks,
+        idle,
+        families,
+        gpuMemory: gpuMemoryGb ? gpuMemoryGb * 2 ** 30 : undefined,
+      });
+      log.info(
+        fit.swaps
+          ? `The pod serves generators only, which take turns on the GPU, since ${fit.why}.`
+          : `The pod serves generators only, together, since ${fit.why}.`,
+      );
+      return { swaps: fit.swaps };
+    }
+    const measured = generators.every(({ model }) => peaks[model] !== undefined);
+    const gpuMemoryGb = measured
+      ? await this.#host.memory?.(this.#settings.gpuType).catch(() => undefined)
+      : undefined;
+    const vllmWeights =
+      measured && onVllm(this.#settings)
+        ? await (this.#options.hub ?? new HuggingFace(this.#options.fetch))
+            .model(this.#settings.model)
+            .then(({ weightsBytes }) => weightsBytes)
+            .catch(() => undefined)
+        : undefined;
+    const estimate =
+      measured && gpuMemoryGb && (vllmWeights !== undefined || !onVllm(this.#settings))
+        ? await this.#estimate(vllmWeights, gpuMemoryGb, log)
+        : undefined;
+    const fit = servicesFit({
+      generators,
+      peaks,
+      idle,
+      families,
+      primary: estimate,
+    });
+    log.info(
+      fit.swaps
+        ? `The pod's generators swap with its model, since ${fit.why}: it serves one task at a time.`
+        : `The pod's generators run beside its model, since ${fit.why}.`,
+    );
+    return fit.peakBytes === undefined
+      ? { swaps: fit.swaps }
+      : { swaps: fit.swaps, peakBytes: fit.peakBytes };
   }
 
   /**
@@ -1412,12 +1863,14 @@ export class PodInference implements InferenceProvider {
     vllmWeightsBytes: number | undefined,
     gpuMemoryGb: number | undefined,
     log: Log,
-  ): Promise<void> {
+  ): Promise<FitEstimate | undefined> {
     const { model } = this.#settings;
-    const skip = (why: string) =>
+    const skip = (why: string): undefined => {
       log.info(
         `Codeman cannot estimate how ${model} fits the GPU (${why}); the pod's gateway fits it.`,
       );
+      return undefined;
+    };
     if (!gpuMemoryGb) return skip("the provider does not give the GPU's memory");
     let estimate: FitEstimate | undefined;
     if (vllmWeightsBytes !== undefined) {
@@ -1452,6 +1905,7 @@ export class PodInference implements InferenceProvider {
     log.info(
       `By Codeman's estimate, ${model}'s K/V cache needs ${gib(estimate.needed)} GiB for ${estimate.parallel} parallel request(s) of ${estimate.context} tokens, of the ${gib(estimate.room)} GiB at most that the GPU leaves it; the pod's gateway fits it.`,
     );
+    return estimate;
   }
 
   /**
@@ -1460,7 +1914,7 @@ export class PodInference implements InferenceProvider {
    */
   async #cachedContext(log: Log): Promise<{ contextLength: number } | undefined> {
     if (this.#settings.vllm?.["max-model-len"]) return undefined;
-    const path = LAYOUT.context(fitKey(this.#settings));
+    const path = LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes));
     try {
       const fields = (await this.#options.store.get(path))?.fields;
       const contextLength = fields?.contextLength;
@@ -1494,7 +1948,7 @@ export class PodInference implements InferenceProvider {
     const values = Object.fromEntries(
       Object.entries(this.#settings.vllm ?? {}).filter(([key]) => key !== "max-model-len"),
     );
-    const path = LAYOUT.context(fitKey(this.#settings));
+    const path = LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes));
     try {
       // A search that started from the cache has no auto-fit to tell the model's own context:
       // the record before it does, for the same model.
@@ -1559,7 +2013,7 @@ export class PodInference implements InferenceProvider {
    */
   async #cachedFit(log: Log): Promise<{ contextLength: number; digest: string } | undefined> {
     if (this.#settings.ollama?.OLLAMA_CONTEXT_LENGTH) return undefined;
-    const path = LAYOUT.context(fitKey(this.#settings));
+    const path = LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes));
     try {
       const fields = (await this.#options.store.get(path))?.fields;
       const { contextLength, digest } = fields ?? {};
@@ -1606,7 +2060,7 @@ export class PodInference implements InferenceProvider {
       await this.#options.store.write([
         {
           op: "set",
-          path: LAYOUT.context(fitKey(this.#settings)),
+          path: LAYOUT.context(fitKey(this.#settings, this.#coexistPeakBytes)),
           fields: {
             image,
             model,

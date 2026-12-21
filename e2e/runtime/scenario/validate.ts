@@ -6,6 +6,7 @@ import { LAYOUT } from "../../../src/store/layout.ts";
 import { ROLES, type Role } from "../../fakes/github/world.ts";
 import { HttpError } from "../../fakes/http.ts";
 import { isIssueRef, scriptOf } from "../../fakes/llm/script.ts";
+import { DEFAULT_PLANS } from "../../fakes/openrouter/generators.ts";
 import { type CatalogGpu, catalogGpuOf } from "../../fakes/runpod/catalog.ts";
 import { type EndpointSetup, endpointOf } from "../../fakes/runpod/serverless.ts";
 import {
@@ -450,7 +451,7 @@ function fakeShape<T>(path: Path, parse: () => T): T {
 }
 
 function openRouterOf(value: unknown, path: Path): OpenRouterWorld {
-  const fields = record(value, path, ["credits", "prices", "lags"]);
+  const fields = record(value, path, ["credits", "prices", "lags", "jobs"]);
   let prices: OpenRouterWorld["prices"];
   if (fields.prices !== undefined) {
     const given = record(fields.prices, [...path, "prices"], ["prompt", "completion"]);
@@ -465,8 +466,36 @@ function openRouterOf(value: unknown, path: Path): OpenRouterWorld {
       fields.credits === undefined ? undefined : amount(fields.credits, [...path, "credits"]),
     prices,
     lags: fields.lags === undefined ? undefined : lagsOf(fields.lags, [...path, "lags"]),
+    jobs: fields.jobs === undefined ? undefined : jobsOf(fields.jobs, [...path, "jobs"]),
   };
 }
+
+/** How the fake OpenRouter's jobs of each kind end. */
+function jobsOf(value: unknown, path: Path): NonNullable<OpenRouterWorld["jobs"]> {
+  const fields = record(value, path, ["image", "video", "speech"]);
+  const jobs: NonNullable<OpenRouterWorld["jobs"]> = {};
+  for (const [kind, plan] of Object.entries(fields) as [keyof typeof jobs, unknown][]) {
+    const at = [...path, kind];
+    const given = record(plan, at, ["outcome", "polls", "cost", "hold", "error"]);
+    const usd = (item: unknown, where: Path) =>
+      item === "remaining" ? ("remaining" as const) : amount(item, where);
+    // What it leaves out is the fake's default for the kind.
+    const defaults = DEFAULT_PLANS[kind];
+    jobs[kind] = {
+      outcome:
+        given.outcome === undefined
+          ? defaults.outcome
+          : choice(given.outcome, [...at, "outcome"], JOB_OUTCOMES),
+      polls: given.polls === undefined ? defaults.polls : integer(given.polls, [...at, "polls"], 0),
+      cost: given.cost === undefined ? defaults.cost : usd(given.cost, [...at, "cost"]),
+      ...(given.hold === undefined ? {} : { hold: usd(given.hold, [...at, "hold"]) }),
+      ...(given.error === undefined ? {} : { error: text(given.error, [...at, "error"]) }),
+    };
+  }
+  return jobs;
+}
+
+const JOB_OUTCOMES = ["completed", "failed", "cancelled", "expired"] as const;
 
 /** The fake OSV.dev's added advisories. */
 function osvOf(value: unknown, path: Path): OsvWorld {

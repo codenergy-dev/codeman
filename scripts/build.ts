@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { build } from "esbuild";
+import { readServerSources } from "../src/gateway/server-code.ts";
 
 // `--e2e` (`npm run build:e2e`) writes the e2e suite's bundles, which redirect services to its
 // fakes (src/e2e.ts), to e2e/.build/. The published dist/ is built without them.
@@ -22,7 +23,16 @@ const options = {
 await build({ ...options, entryPoints: ["src/index.ts"], outfile: `${out}/index.js` });
 // The gateway, which a pod downloads alone and runs with Node's binary only (bootstrap.ts): one
 // file that imports Node's own modules, nothing else.
-await build({ ...options, entryPoints: ["src/gateway/main.ts"], outfile: `${out}/gateway.js` });
+// The generator server's sources ride in the gateway, which the bootstrap checks (server-code.ts).
+await build({
+  ...options,
+  define: {
+    ...options.define,
+    __CODEMAN_GENERATOR_SERVER__: JSON.stringify(readServerSources("generators/server")),
+  },
+  entryPoints: ["src/gateway/main.ts"],
+  outfile: `${out}/gateway.js`,
+});
 const imports = readFileSync(`${out}/gateway.js`, "utf8").matchAll(
   /\bfrom\s*"([^"]+)"|\b(?:import|require)\(\s*"([^"]+)"\s*\)/g,
 );

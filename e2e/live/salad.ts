@@ -4,12 +4,14 @@ import { type GpuAccount, isHostKind } from "../../src/inference/gpu.ts";
 import {
   type BilledSpan,
   containerGroupRequest,
+  containerMemoryMb,
   memoryGb,
   NodeWatch,
   parseInstances,
   Salad,
   type SaladGpuClass,
   type SeenInstance,
+  saladFetch,
 } from "../../src/inference/salad.ts";
 import type { Candidate, CheckProvider } from "./check.ts";
 
@@ -34,6 +36,13 @@ export const SALAD_PRIORITY = "high";
  */
 export const SALAD_MIN_GB = 16;
 export const SALAD_MAX_GB = 24;
+/**
+ * The least memory of the classes the `generate` check takes, in GB, with no most: Wan2.2
+ * TI2V-5B needs 24 GB with offload, and the run's cost cap bounds the price.
+ */
+export const SALAD_GENERATE_MIN_GB = 24;
+/** Salad's gigabyte, as its storage amounts count it (docs/web/salad/disk-space.md). */
+const GIB = 1024 ** 3;
 
 /** Salad's names for an organization and a project (docs/web/salad/get-gpu-availability.md). */
 export const SALAD_NAME = /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
@@ -41,23 +50,51 @@ export const SALAD_NAME = /^[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 /** Classes of AMD GPUs, which vLLM's and Ollama's CUDA images cannot use. */
 const NOT_NVIDIA = /\b(AMD|Radeon|Instinct|RX ?\d{3,4})\b/i;
 
+/**
+ * A GPU's model, as both names give it: a Runpod ID without `NVIDIA` and `GeForce`, or a Salad
+ * class's name without its memory, each in lower case with single spaces. `NVIDIA GeForce RTX
+ * 5090` and `RTX 5090 (32 GB)` are both `rtx 5090`; `RTX 3090 Ti (24 GB)` is `rtx 3090 ti`.
+ */
+export function gpuModel(name: string): string {
+  return name
+    .replace(/ \(.*$/, "")
+    .replace(/\b(?:nvidia|geforce)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/** Salad lists no GPU class of the model the run chose: the check creates no pod. */
+export class NoGpuClass extends Error {}
+
 /** The fields of Salad's `GpuClass` the check reads. */
 interface GpuClass {
   id?: unknown;
   name?: unknown;
   gpu_class_type?: unknown;
   prices?: { priority?: unknown; price?: unknown }[] | null;
+  /** In bytes. */
+  max_storage?: unknown;
+  /** In Salad's MB (MiB). */
+  max_ram?: unknown;
 }
 
-/** The check's view of Salad, for `podCheck`. */
+/**
+ * The check's view of Salad, for `podCheck`. `gpuType`, a Runpod ID of the check's `GPU_TYPES`, makes
+ * it take only the classes of that GPU's model (`gpuModel`), whatever their memory, as an explicit
+ * GPU type on Runpod is read whatever its memory (decision 30 of the plan for generators); `auto`
+ * takes those of the check's memory.
+ */
 export function saladProvider(
   account: Required<GpuAccount>,
   fetchFn: Fetch,
   now: () => number = Date.now,
+  gpuType = "auto",
 ): CheckProvider {
   const salad = new Salad(account, fetchFn);
+  // A `GET` that Salad answers 502, 503 or 504 is tried again, as the adapter's (`saladFetch`).
   const request = async (path: string, method = "GET", body?: unknown): Promise<unknown> => {
-    const response = await fetchFn(`${API}${path}`, {
+    const { response } = await saladFetch(fetchFn, `${API}${path}`, () => ({
       method,
       headers: {
         "Salad-Api-Key": account.key,
@@ -65,7 +102,7 @@ export function saladProvider(
       },
       body: body === undefined ? null : JSON.stringify(body),
       signal: AbortSignal.timeout(30_000),
-    });
+    }));
     if (!response.ok) {
       await response.body?.cancel();
       // No path: it names the organization and the project.
@@ -84,19 +121,21 @@ export function saladProvider(
     priority: SALAD_PRIORITY,
     // Salad's hosts are community ones: its secure hosts need a contract (decision 12).
     cloud: "community",
-    async read(): Promise<(Candidate | undefined)[]> {
+    async read(check, _engine, hostMemoryGb): Promise<(Candidate | undefined)[]> {
+      const [least, most] =
+        check === "generate" ? [SALAD_GENERATE_MIN_GB, Infinity] : [SALAD_MIN_GB, SALAD_MAX_GB];
+      const chosen = gpuType === "auto" ? undefined : gpuModel(gpuType);
       const listed = (await request(`${organization}/gpu-classes`)) as { items?: GpuClass[] };
-      const classes = (listed.items ?? []).filter((gpu) => {
-        const memory = typeof gpu.name === "string" ? memoryGb(gpu.name) : undefined;
-        return (
-          typeof gpu.id === "string" &&
-          typeof gpu.name === "string" &&
-          !NOT_NVIDIA.test(gpu.name) &&
-          memory !== undefined &&
-          memory >= SALAD_MIN_GB &&
-          memory <= SALAD_MAX_GB
-        );
+      const classes = (listed.items ?? []).filter((one) => {
+        if (typeof one.id !== "string" || typeof one.name !== "string") return false;
+        if (NOT_NVIDIA.test(one.name)) return false;
+        if (chosen !== undefined) return gpuModel(one.name) === chosen;
+        const memory = memoryGb(one.name);
+        return memory !== undefined && memory >= least && memory <= most;
       });
+      if (chosen !== undefined && classes.length === 0) {
+        throw new NoGpuClass(`Salad lists no GPU class for ${gpuType}.`);
+      }
       return Promise.all(
         classes.map(async (gpu): Promise<Candidate | undefined> => {
           const name = gpu.name as string;
@@ -104,6 +143,17 @@ export function saladProvider(
             gpu.prices?.find((entry) => entry.priority === SALAD_PRIORITY)?.price,
           );
           if (!(hourly > 0)) return undefined;
+          // A class that cannot give the pod's host memory creates no pod (`containerMemoryMb`
+          // in src/inference/salad.ts): it has no room for it.
+          let memory = true;
+          try {
+            containerMemoryMb(
+              { hostMemoryGb },
+              { name, ...(typeof gpu.max_ram === "number" ? { max_ram: gpu.max_ram } : {}) },
+            );
+          } catch {
+            memory = false;
+          }
           let available: number | undefined;
           try {
             const room = (await request(
@@ -124,8 +174,11 @@ export function saladProvider(
                 : "community",
             hourly,
             memoryGb: memoryGb(name),
-            room: (available ?? 0) > 0,
+            room: memory && (available ?? 0) > 0,
             roomFields: { available_nodes: available },
+            ...(typeof gpu.max_storage === "number" && gpu.max_storage > 0
+              ? { maxDiskGb: Math.floor(gpu.max_storage / GIB) }
+              : {}),
           };
         }),
       );

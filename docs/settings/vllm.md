@@ -107,6 +107,8 @@ The errors that Ollama's block shares, such as an unknown key, are in [errors co
      --enable-auto-tool-choice <the settings as arguments> --max-model-len <context, or auto>
    ```
 
+   On a [group's pod](../inference/pods.md#a-groups-pod), the gateway adds `--enable-sleep-mode` when its services swap ([vLLM's sleep](../inference/pods.md#vllms-sleep)), or `--kv-cache-memory-bytes` when they coexist, so that what the generators need stays free ([side by side](../inference/pods.md#side-by-side)).
+
 6. **vLLM's environment.** It has `VLLM_NO_USAGE_STATS=1` and `DO_NOT_TRACK=1`, and not the pod's Runpod key. `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` point at the gateway's Node.js roots, so the model's download does not trust the image's `certifi` ([the engines' trusted roots](../development/dependencies.md#the-engines-trusted-roots)). `CUDA_VISIBLE_DEVICES` becomes `0` when it held a MIG partition's UUID, on which vLLM 0.31.0 fails to start; 0.32.0's release notes name no fix.
 7. **The status.** The gateway reports the settings it applied (`vllm`) and how it served the model (`fit`). `open-key` requires both, exactly as requested, or fails the run like a pod that did not serve.
 
@@ -232,9 +234,9 @@ vLLM 0.32.0's image is built with CUDA 13.0, and fails on a host whose driver is
 | No host of the GPU type offers CUDA 13.0 or newer | "Runpod offers no host with `<gpu>` and CUDA 13.0 or newer, which vLLM's image needs, so no pod was created: use another GPU type, or `engine: ollama`." |
 | None of those hosts has room | "No host with `<gpu>` and CUDA 13.0 or newer has room now (Runpod offers 13.0, 13.1), which vLLM's image needs, so no pod was created: try again later, or use another GPU type." |
 
-`open-key` logs the host's CUDA version once the pod runs. Ollama pods take any host.
+`open-key` logs the host's CUDA version once the pod runs. Ollama pods take any host, unless they serve a group's generators, whose torch needs CUDA 13.0 too: the message then names "the generators' torch" ([CUDA](../inference/pods.md#creating)).
 
-**On Salad,** which cannot pick hosts by CUDA version, the pod's gateway reads the driver's version with `nvidia-smi` before it starts vLLM. An older one fails the pod's start: "The host's driver supports CUDA `<version>`, older than the 13.0 that vLLM's image needs." A version it cannot read does not stop the start.
+**On Salad,** which cannot pick hosts by CUDA version, the pod's gateway reads the driver's version with `nvidia-smi` before it starts vLLM. An older one fails the pod's start: "The host's driver supports CUDA `<version>`, older than the 13.0 that vLLM's image needs: a fault of this host, not of the settings, so another attempt may land on a host with a newer driver." A version it cannot read does not stop the start.
 
 ### The model
 

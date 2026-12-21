@@ -13,7 +13,7 @@ A [task](../glossary.md#task) goes through up to seven stages, in the default pi
 | [Planning](#planning) | `plan` | No | The plan, with the decisions the maintainers answer before anything else runs. It changes nothing but the plan. |
 | [Routing](#routing) | `route` | No | Chooses which of the routed stages run next, each with a brief for its agent. It changes nothing. |
 | Web | `web` | Yes | The documentation of the third-party services the task relies on, in `docs/web/`, following the rules for [third-party documentation](../runs/changes.md#third-party-documentation). It changes nothing else but the plan. |
-| Design | `design` | Yes | Flowcharts in Mermaid (`docs/flows/*.md`), screen drafts in plain HTML (`docs/design/*.html`) and their images (`docs/screenshots/*.png`, rendered with the runner's headless Chrome), linked from the plan. It may ask the maintainers decisions, such as a choice between two layouts. |
+| Design | `design` | Yes | Flowcharts in Mermaid (`docs/flows/*.md`), screen drafts in plain HTML (`docs/design/*.html`) and their images (`docs/screenshots/*.png`, rendered with the runner's headless Chrome), linked from the plan. When a [generator](generator-tools.md) serves it, it may also generate the images a draft needs, in `docs/design/`. It may ask the maintainers decisions, such as a choice between two layouts. |
 | Code | `code` | Yes | The implementation, with unit tests for the code it writes, and the documentation it changes. |
 | Test | `test` | Yes | Integration and end-to-end tests where they apply, more unit tests where coverage is thin, and every check the repository has. What can only be tested outside the [task branch](../glossary.md#task-branch) (a deploy, a release) goes in a "Manual tests" section of its report, which the pull request's description shows; it is no reason to block. |
 | Review | `review` | Yes, always last | A critical review against the plan and the decisions, and a merge of the default branch in its sandbox to find conflicts and integration problems early. It changes nothing; its report goes on the pull request. It is not an approval to merge. |
@@ -52,7 +52,7 @@ flowchart TD
 ### Stage names
 
 - The name is how the settings and Codeman's outputs refer to a stage. A [profile](../glossary.md#profile)'s `stages` condition takes any of them, and the names of the pipeline's own stages ([profiles](../settings/profiles.md)).
-- A name that is not one of the seven is a stage of the repository's own, with its own instructions, label, statuses and outputs ([new stages](stage-instructions.md#new-stages)).
+- A name that is neither one of the seven nor [one Codeman publishes besides them](#stages-codeman-publishes-besides-the-seven) is a stage of the repository's own, with its own instructions, label, statuses and outputs ([new stages](stage-instructions.md#new-stages)).
 - A stage that no profile serves, at any count of the run's tasks, and that the top level cannot serve for want of a `model`, blocks the task when it reaches it ([how many tasks a run takes](../settings/profiles.md#how-many-tasks-a-run-takes)).
 - Each stage that works on a task sets its state label, from `codeman:planning` to `codeman:reviewing` ([states](lifecycle.md#tasks-and-states)).
 
@@ -63,6 +63,8 @@ flowchart TD
 `docs` checks the documentation the task changed or affects, and fixes it: true to the code, coherent, unambiguous and concise. It changes documentation only. It is in no default pipeline: a pipeline places it before review, as the template's commented node shows ([the docs stage](docs-stage.md)). Its label is `codeman:docs`, and it is not routed.
 
 `preview` presents the finished work, once review passed it: screenshots, recordings or explanatory images in `docs/preview/<the plan's name>/`, which the issue shows inline. It is in no default pipeline: a pipeline places it after review, as the template's commented node shows ([preview](preview.md)). Its label is `codeman:preview`, and it is not routed.
+
+`image`, `video`, `audio` and `model-3d` make media with the [generator tools](generator-tools.md): images, videos, speech and music, and 3D models. Each changes only its kind of media files, needs a generator profile of its kind, and is in no default pipeline ([media stages](media-stages.md)). Their labels are `codeman:<stage>`, and they are not routed.
 
 `merge` is a [team's](teams.md) merge agent: it resolves the conflicts between the members' commits, and guides them through the team's chat. Only teams run it, never a node of its own ([the merge agent](teams.md#the-merge-agent)).
 

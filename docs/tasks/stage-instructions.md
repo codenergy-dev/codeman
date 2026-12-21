@@ -6,7 +6,7 @@ Each [stage](stages.md) has instructions: a Markdown file whose body tells its a
 
 | File | Holds | Read from |
 | --- | --- | --- |
-| [`stages/<name>.md`](../../stages/code.md) | Codeman's built-in stages: `plan`, `route`, `web`, `design`, `code`, `test` and `review`; [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts), [`docs`](docs-stage.md) and [`preview`](preview.md), which no default pipeline places; and [`merge`](teams.md#the-merge-agent), which teams run | Codeman's checkout, at the commit the pipeline pins |
+| [`stages/<name>.md`](../../stages/code.md) | Codeman's built-in stages: `plan`, `route`, `web`, `design`, `code`, `test` and `review`; [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts), [`docs`](docs-stage.md), [`preview`](preview.md) and the [media stages](media-stages.md), `image`, `video`, `audio` and `model-3d`, which no default pipeline places; and [`merge`](teams.md#the-merge-agent), which teams run | Codeman's checkout, at the commit the pipeline pins |
 | `.codeman/stages/<name>.md` | The repository's stage of that name: a built-in overridden or extended, or a new stage | The repository's default branch |
 | A node's `instructions:` | Another file for that node | The default branch, or a public repository at a commit |
 
@@ -66,6 +66,7 @@ Render a showcase of the documentation into `docs/showcase/`, from `{{default-br
 | `statuses` | What it may report in `output.json` | Some of `done`, `skipped`, `partial`, `blocked`, `decisions`, `awaiting-workflow`; by default the first four | A subset of the built-in's; refused for `plan` and `route` |
 | `outputs` | Its [declared outputs](#declared-outputs) | None by default | May add some to a working stage, not to `plan` or `route` |
 | `max-bytes` | The most bytes the files one run commits may hold together, the plan aside, up to 64 MiB | None by default; refused with `changes: none` | May lower the built-in's, never raise it; refused for a stage that commits nothing |
+| `max-file-bytes` | The most bytes each file one run commits may hold, up to 64 MiB and at most `max-bytes`, in place of the [`max-file-bytes` setting](../settings/reference.md) | The setting by default; refused with `changes: none` | As `max-bytes` |
 
 Errors name the file and the line. A front matter Codeman cannot read is refused, never guessed: an unknown field, a value of the wrong kind, a status that is not one of the list.
 
@@ -151,7 +152,7 @@ The plan's and the route's bodies are numbered steps: the frame numbers its own 
 
 A stage's `changes`, its file's and its node's narrow the [change policy](../runs/changes.md#change-policy) together: a path is committed only if every list matches it. The plan is always allowed, for its progress notes. `.codemanignore`, the hard rules, the setup action's protection, and web alone changing `docs/web/` still apply. The preview's paths are also narrowed to its task's folder. The [docs stage](docs-stage.md#what-it-may-change)'s list allows documentation only. Nothing widens them.
 
-A stage's `max-bytes` bounds the files one run commits, all together: past it, the fix pass asks the agent to shrink them, and then Codeman commits nothing and blocks the task, as past `max-files`.
+A stage's `max-bytes` bounds the files one run commits, all together: past it, the fix pass asks the agent to shrink them, and then Codeman commits nothing and blocks the task, as past `max-files`. Its `max-file-bytes` bounds each file instead of the setting: a file past it is dropped, as the [media stages](media-stages.md#the-stages)' videos would be at the setting's 1 MiB.
 
 ## Where they came from
 

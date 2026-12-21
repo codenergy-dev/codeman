@@ -27,6 +27,8 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [Teams](tasks/teams.md) | Run several stages at once, each by its own agent, with a merge agent and a chat between them |
 | [The docs stage](tasks/docs-stage.md) | Check and fix the documentation each task changes or affects, before review |
 | [Preview](tasks/preview.md) | Present each task's finished work with screenshots, recordings or explanatory images, shown in the issue |
+| [Generator tools](tasks/generator-tools.md) | Know the tools an agent gets when a generator serves its stage, and where their files go |
+| [Media stages](tasks/media-stages.md) | Make images, videos, speech, music and 3D models with the `image`, `video`, `audio` and `model-3d` stages |
 | [Checks and hooks](tasks/checks-and-hooks.md) | Check a task without an LLM, skip nodes with `when`, resolve conflicts with a real merge, and run the repository's commands around an agent |
 | [Commands](tasks/commands.md) | Steer a task with `/codeman` commands |
 | [Comments](tasks/comments.md) | Read the status, decisions and run comments |
@@ -37,8 +39,8 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | Page | Read it to … |
 | --- | --- |
 | [Settings](settings/reference.md) | Find every setting, its layers, and the file's format |
-| [Providers](settings/providers.md) | Choose a provider, with its settings, secrets and cost |
-| [Profiles](settings/profiles.md) | Give some agent runs another provider, model or settings |
+| [Providers](settings/providers.md) | Choose a provider, with its settings, secrets, cost and generators |
+| [Profiles](settings/profiles.md) | Give some agent runs another provider, model or settings, and their agents generator tools, with groups |
 | [Provider settings across layers](settings/provider-settings-across-layers.md) | Know what a change of provider keeps |
 | [Pod engines](settings/pod-engines.md) | Choose Ollama or vLLM, and tune what both share |
 | [Ollama settings](settings/ollama.md) | Tune a pod's Ollama server, and its GPU fit |
@@ -76,9 +78,10 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [Batches across repositories](runs/batches.md) | See how several repositories' tasks share one pod |
 | [The agent](runs/agent.md) | Know the agent's sandbox, rules and output |
 | [What the agent may change](runs/changes.md) | Know which changes Codeman commits, and how workflows land |
-| [OpenRouter](inference/openrouter.md) | See how each agent run gets its own capped key |
+| [OpenRouter](inference/openrouter.md) | See how each agent run gets its own capped key, and what OpenRouter's generators cost and keep |
 | [Self-hosted inference](inference/self-hosted.md) | Compare pods and Serverless, and meet the gateway |
 | [Pods](inference/pods.md) | See how pods are shared, held and ended |
+| [The generator server](inference/generator-server.md) | Know how a pod serves its generators: the server's families, routes, jobs and limits |
 | [Serverless](inference/serverless.md) | Check an endpoint, and see how runs split its cost |
 | [Backend](backend/backend.md) | Know what Firestore holds, and how jobs reach it |
 | [Data layout](backend/data-layout.md) | Find each collection, its writers, readers and fields |
@@ -91,10 +94,12 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [Writing the docs](development/documentation.md) | Shape a page, and keep its links and anchors |
 | [Platforms](development/platforms.md) | Add a platform or runtime behind Codeman's interfaces |
 | [Dependencies](development/dependencies.md) | See what Codeman depends on, why, and the audits |
+| [The generator server's tests](development/generator-server.md) | Run the generator server's unit tests, and its spot tests on CPU in Docker |
 | [Running Actions locally](development/local-actions.md) | Run the tests that need GitHub's runner, on your machine |
 | [The end-to-end suite](development/e2e/suite.md) | Run a task from a labeled issue to its end against local fakes, and read a failure |
 | [Writing e2e scenarios](development/e2e/scenarios.md) | Write a scenario: its world, the agent's script, actions and checks |
 | [The e2e fakes](development/e2e/fakes.md) | Know what each fake stands for, its control API, the scripted model and the tee |
+| [The OpenRouter check](development/e2e/openrouter-check.md) | Generate real media on OpenRouter under a capped key, and record what its pages leave unsaid |
 
 Two directories stay in the repository and are not published on the site:
 

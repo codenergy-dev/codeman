@@ -29,7 +29,7 @@ test("the report's links to files of the folder become Codeman's own, the others
   assert.equal(link("./after.webp"), "![Label](https://r/after.webp)");
   assert.equal(link("shots/a.PNG", true, " "), "![a.PNG](https://r/shots/a.PNG)");
   assert.equal(link("after.webp", false), "[Label](https://p/after.webp) (2 KB)");
-  assert.equal(link("flow.mp4"), "[Label](https://p/flow.mp4) (3.0 MB)");
+  assert.equal(link("flow.mp4"), "[Label](https://p/flow.mp4) (video, 3.0 MB)");
   assert.equal(link("after.webp", true, "a [b]"), "![a \\[b\\]](https://r/after.webp)");
   for (const target of [
     "missing.webp",

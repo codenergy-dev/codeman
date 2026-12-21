@@ -9,6 +9,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -25,9 +26,11 @@ import {
   createAgentUser,
   type FileStats,
   findProgram,
+  JAIL_WRITE_SCRIPT,
   type JailMounts,
   jailArgs,
   jailScript,
+  jailWriteArgs,
   killAgentProcesses,
   runAsAgent,
   sealAgentSandbox,
@@ -878,4 +881,35 @@ test("the runner's sudo, coreutils and AppArmor are reported", { skip: !enabled 
     ).stdout ?? "";
   const userns = profiles.split("\n").filter((line) => /bwrap|userns/.test(line));
   t.diagnostic(`AppArmor's user namespace profiles: ${userns.join(", ") || "none loaded"}`);
+});
+
+test("a tool's file is written as the agent in a jail of its own, never through a last link", (t) => {
+  const resolve = (name: string) => `/t/${name}`;
+  const args = jailWriteArgs(`${AGENT_HOME}/work/art/a.webp`, resolve);
+  const script = args.indexOf("-c");
+  assert.equal(args[script + 1], jailScript(resolve), "the agent's jail, every mount read-only");
+  assert.deepEqual(args.slice(-7), [
+    "/t/bash",
+    "-c",
+    JAIL_WRITE_SCRIPT,
+    "codeman-write",
+    `${AGENT_HOME}/work/art/a.webp`,
+    "/t/mkdir",
+    "/t/dd",
+  ]);
+  assert.throws(() => jailWriteArgs("/etc/passwd", resolve), /Not in the agent's home/);
+
+  const version = spawnSync("dd", ["--version"], { encoding: "utf8" }).stdout ?? "";
+  if (!/GNU|uutils/.test(version)) return t.skip("needs GNU or uutils dd");
+  const dir = mkdtempSync(join(tmpdir(), "codeman-write-"));
+  const write = (file: string, input: string) =>
+    spawnSync("/bin/bash", ["-c", JAIL_WRITE_SCRIPT, "codeman-write", file, "mkdir", "dd"], {
+      input,
+    });
+  assert.equal(write(join(dir, "new/a.webp"), "bytes").status, 0);
+  assert.equal(readFileSync(join(dir, "new/a.webp"), "utf8"), "bytes");
+  writeFileSync(join(dir, "target"), "kept");
+  symlinkSync(join(dir, "target"), join(dir, "link.webp"));
+  assert.notEqual(write(join(dir, "link.webp"), "bytes").status, 0, "a link is not followed");
+  assert.equal(readFileSync(join(dir, "target"), "utf8"), "kept");
 });

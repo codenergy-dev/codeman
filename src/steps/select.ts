@@ -9,15 +9,15 @@ import { endClaim } from "../claims.ts";
 import { descriptionCommands } from "../commands.ts";
 import { type Messages, messages, taskLanguage } from "../i18n/index.ts";
 import { inferenceChoice } from "../inference/index.ts";
-import { resolveStages, sourceText } from "../instructions.ts";
+import { Kinds } from "../inference/kinds.ts";
+import { sourceText } from "../instructions.ts";
 import {
-  checkStages,
   type Flow,
   legOf,
   type PipelineCall,
   pipelineCall,
   type Read,
-  readPipeline,
+  resolvePipeline,
   type Trigger,
   teamOf,
 } from "../pipeline.ts";
@@ -41,6 +41,7 @@ import type { Runtime } from "../runtime/runtime.ts";
 import type { Services } from "../services.ts";
 import {
   agentJobMinutes,
+  type GeneratorService,
   INPUT_SETTINGS,
   MAX_JOB_MINUTES,
   MAX_STAGES,
@@ -190,6 +191,8 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     )) {
       runtime.warning(warning);
     }
+    // Before any kind is read: a profile counts as a language model here, so a generator may hide
+    // a gap, which `unservedAgent` still finds when a task reaches the team.
     for (const warning of teamSizeWarnings(
       [inputs, fileSettings.value, shared.value],
       pipeline.value,
@@ -346,10 +349,17 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     runtime.info(`${line} [${result.state}]${candidate.pending ? ` (${candidate.pending})` : ""}`);
   }
 
-  const inherited: SettingsLayer[] = [inputs, fileSettings.value, shared.value];
-  // How many tasks a run takes comes from the profiles' counts (decision 3 of the plan for
-  // profiles that pick the tasks).
-  const cap = tasksPerRun(inherited);
+  // The layers the tasks inherit, with the kinds of the profiles their stages need, filled in as
+  // each task's stage is known: each model is read once in the job (`Kinds`).
+  let inherited: SettingsLayer[] = [inputs, fileSettings.value, shared.value];
+  const kinds = new Kinds(services.kindSources());
+  /** Fills in the kinds of the profiles that may serve `stages`; a lookup that fails stops the run. */
+  const knowKinds = async (stages: readonly Stage[]): Promise<void> => {
+    if (stages.length === 0) return;
+    const filled = await kinds.fill([{}, ...inherited], stages);
+    if (!filled.ok) throw new Error(filled.error);
+    inherited = filled.value.slice(1);
+  };
 
   /**
    * A task's own settings, and its resolved settings for a run: a task's model that does not fit
@@ -449,6 +459,14 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
     const team = node !== undefined && teamOf(flow, node) !== undefined;
     // The profile depends on the stage the agent works on, and on how many agents the run has.
     const agentStage: Stage | undefined = team ? undefined : node;
+    // Which profiles serve its agents, or a team's, depends on their models' kinds.
+    await knowKinds(
+      team
+        ? [MERGE_AGENT_STAGE, ...(teamOf(flow, node)?.members ?? [])]
+        : agentStage
+          ? [agentStage]
+          : [],
+    );
     // A team that no settings serve at its count is blocked here, where it waits (decision 4 of
     // the plan for profiles by team size).
     const unserved =
@@ -505,6 +523,9 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
   for (const choice of chooseTasks(candidates, candidates.length)) {
     ready.push(await describe(choice));
   }
+  // How many tasks a run takes comes from the profiles' counts (decision 3 of the plan for
+  // profiles that pick the tasks), once the kinds of those that serve the tasks' stages are known.
+  const cap = tasksPerRun(inherited);
   // Recording answers and accepting workflows come first, take places of the run as before, and
   // are in no batch (choice 9 of the plan for profiles that pick the tasks).
   const withoutAgent = ready.filter((work) => !work.agentStage && !work.unserved).slice(0, cap);
@@ -710,6 +731,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       model,
       settings,
       profile,
+      tools: resolved.tools,
       ignore,
       defaultBranch,
       branch,
@@ -779,6 +801,7 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
       parallel,
       batch: started?.batch,
       key: started?.key,
+      generators: resolved.generators,
       context,
       start,
     };
@@ -1056,6 +1079,8 @@ interface Picked {
   batch: string | undefined;
   /** Its batch key, whose instances its `concurrency` caps; undefined without an agent. */
   key: string | undefined;
+  /** The generators its pod serves beside its model: its group's. */
+  generators: readonly GeneratorService[];
   context: TaskContext;
   start: () => Promise<void>;
 }
@@ -1085,6 +1110,11 @@ function taskOutputs(
     batch: task.batch,
     key: task.key,
     warmPods,
+    generators: task.generators,
+    // Only a routed stage's agent gets tools (`agentJob`): their pods open with its run.
+    ...(task.action === "implement"
+      ? { tools: task.context.tools, stage: task.context.stage }
+      : {}),
   });
   return {
     number: String(task.number),
@@ -1350,22 +1380,12 @@ async function readTaskPipeline(
       ],
     };
   }
-  const read = readPipeline(source, name, commit);
-  if (!read.ok) return read;
   // Each node's instructions, from the default branch, or the repositories its nodes name.
-  const { nodes, checks: _checks, ...graph } = read.value;
-  const stages = await resolveStages(nodes, {
+  const flow = await resolvePipeline(source, name, commit, {
     repository: (path) => repo.readFile(defaultBranch, path),
     public: (owner, name, ref, path) => repo.readPublicFile(owner, name, ref, path),
   });
-  if (!stages.ok) return stages;
-  const errors = checkStages(graph, nodes, stages.value);
-  if (errors.length > 0) return { ok: false, errors };
-  return {
-    ok: true,
-    value: { ...graph, stages: stages.value },
-    warnings: [...call.warnings, ...read.warnings, ...stages.warnings],
-  };
+  return flow.ok ? { ...flow, warnings: [...call.warnings, ...flow.warnings] } : flow;
 }
 
 /** Settings given as workflow inputs. Empty inputs fall back to the settings file. */

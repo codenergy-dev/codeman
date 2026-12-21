@@ -2,7 +2,7 @@
 title: GPU types
 url: https://docs.runpod.io/references/gpu-types
 created_at: 2026-10-08T23:19:28-03:00
-updated_at: 2026-10-08T23:19:28-03:00
+updated_at: 2026-12-11T11:04:56-03:00
 tool: docs/web/tools/runpod.md
 ---
 
@@ -23,8 +23,12 @@ Examples from the table:
 | --- | --- | --- |
 | `NVIDIA RTX A6000` | RTX A6000 | 48 |
 | `NVIDIA GeForce RTX 4090` | RTX 4090 | 24 |
+| `NVIDIA GeForce RTX 5090` | RTX 5090 | 32 |
+| `NVIDIA RTX 5000 Ada Generation` | RTX 5000 Ada | 32 |
 | `NVIDIA H100 80GB HBM3` | H100 SXM | 80 |
 | `NVIDIA RTX PRO 6000 Blackwell Server Edition` | RTX PRO 6000 | 96 |
+| `NVIDIA RTX PRO 6000 Blackwell Workstation Edition` | RTX PRO 6000 WK | 96 |
+| `NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition` | RTX PRO 6000 MaxQ | 96 |
 | `NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 2g.48gb` | PRO 6000 MIG 48GB | 48 |
 | `NVIDIA RTX PRO 6000 Blackwell Server Edition MIG 1g.24gb` | PRO 6000 MIG 24GB | 24 |
 

@@ -25,11 +25,20 @@ export interface HarnessOptions {
   /** Sends `prompt` to the session that ran last, instead of starting a new one. */
   resume?: boolean | undefined;
   /**
-   * A team's agent (docs/tasks/teams.md): the chat, a local MCP server the harness starts with
-   * `command`, whose tools it calls without asking, each for up to `timeoutMs`; and directories
-   * outside the working copy it may read, such as the integration branch.
+   * Codeman's local MCP servers (src/mcp.ts): a team's chat (docs/tasks/teams.md), the generators'
+   * tools. The harness starts each with `command`, and calls its tools without asking, each for up
+   * to `timeoutMs`.
    */
-  chat?: { name: string; command: string[]; timeoutMs: number; directories: string[] } | undefined;
+  mcp?: McpServer[] | undefined;
+  /** Directories outside the working copy the agent may read, such as a team's integration branch. */
+  directories?: string[] | undefined;
+}
+
+/** A local MCP server, as the harness starts it: its tools are named `<name>_<tool>`. */
+export interface McpServer {
+  name: string;
+  command: string[];
+  timeoutMs: number;
 }
 
 /** A third-party coding agent that Codeman drives. Codeman owns the sandbox, the task and the output. */

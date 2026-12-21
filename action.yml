@@ -109,6 +109,10 @@ inputs:
     description: "(open-key, agent) Secret that encrypts the task key between jobs. At least 32 characters."
   encrypted-key:
     description: "(agent) The task key, encrypted by open-key."
+  tool-runs:
+    description: "(agent, close-key, release-pod) The runs open-key opened on the pods of the agent's tools outside its instance, as JSON, without their tokens. Empty when none."
+  encrypted-tool-keys:
+    description: "(agent) The tokens of tool-runs, encrypted by open-key."
   key-hash:
     description: "(close-key) Hash of the task key to disable, from older workflow files; newer ones pass handle."
   harness:
@@ -154,6 +158,8 @@ inputs:
     description: "(apply) pod-time output of the close-key job."
   kept-pod:
     description: "(release-pod) kept-pod output of the close-key job: the pod to release, when the task does not go on. Empty releases no pod."
+  kept-tool-pods:
+    description: "(release-pod) kept-tool-pods output of the close-key job: the tools' pods to release, by their runs, when the task does not go on. Empty releases none."
   continues:
     description: "(release-pod) continues output of the apply job: true keeps the pod for the task's next run."
   team:
@@ -235,10 +241,16 @@ outputs:
     description: "(close-key, team-close-key) A pod run's processing, idle and start costs in USD and its requests' processing and waiting times in milliseconds, as JSON, when its gateway reported them; a team's summed."
   kept-pod:
     description: "(close-key) The pod the task keeps for the next run on its settings; release-pod ends the task's keep lease if the task does not go on, and terminates the pod when no other task uses or keeps it."
+  kept-tool-pods:
+    description: "(close-key) The tools' pods the task keeps, by their runs in the ledger, as JSON; release-pod releases them as it does kept-pod."
   gateway-usage:
     description: "(agent) What the agent job's gateway measured, for the runpod-serverless provider: its usage, and the times its estimate counts, left out when they would not fit in GitHub's job outputs."
   encrypted-key:
     description: "(open-key) The task key, encrypted."
+  tool-runs:
+    description: "(open-key) The runs it opened on the pods of the agent's tools outside its instance, as JSON, without their tokens; absent without any."
+  encrypted-tool-keys:
+    description: "(open-key) The tokens of tool-runs, encrypted."
   chain:
     description: "(apply) Whether to start another run: true or false."
   continues:

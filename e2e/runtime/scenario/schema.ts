@@ -36,7 +36,7 @@ export interface Scenario {
 export const RUNNERS = ["simulator", "act"] as const;
 export type Runner = (typeof RUNNERS)[number];
 
-export const PROFILES = ["ollama", "vllm"] as const;
+export const PROFILES = ["ollama", "vllm", "generators"] as const;
 export type Profile = (typeof PROFILES)[number];
 
 // The world
@@ -160,6 +160,16 @@ export interface OpenRouterWorld {
   credits: number | undefined;
   prices: { prompt: number; completion: number } | undefined;
   lags: Lags | undefined;
+  /** How the generators' jobs of each kind end (e2e/fakes/openrouter/generators.ts, `JobPlan`). */
+  jobs: Partial<Record<"image" | "video" | "speech", OpenRouterJobPlan>> | undefined;
+}
+
+export interface OpenRouterJobPlan {
+  outcome: "completed" | "failed" | "cancelled" | "expired";
+  polls: number;
+  cost: number | "remaining";
+  hold?: number | "remaining";
+  error?: string;
 }
 
 export interface Lags {
@@ -368,6 +378,7 @@ export const FAKES = [
   "huggingface",
   "osv",
   "nodejs",
+  "mirror",
 ] as const;
 export type FakeName = (typeof FAKES)[number];
 
@@ -543,7 +554,7 @@ export interface LedgerMatch {
 /** The lists each fake's state has, from its control API. */
 export const FAKE_LISTS: Readonly<Record<FakeName, readonly string[]>> = {
   github: ["events", "dispatches", "runs", "violations", "requests", "tokens"],
-  openrouter: ["keys", "generations", "requests"],
+  openrouter: ["keys", "generations", "jobs", "requests"],
   runpod: ["jobs", "requests"],
   salad: ["groups", "requests"],
   google: ["requests"],
@@ -552,6 +563,7 @@ export const FAKE_LISTS: Readonly<Record<FakeName, readonly string[]>> = {
   huggingface: ["requests"],
   osv: ["requests"],
   nodejs: ["requests"],
+  mirror: ["requests"],
 };
 
 export interface FakeMatch {

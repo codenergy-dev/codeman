@@ -43,7 +43,7 @@ Its outputs are a stage node's, `status` and `result`. `result` holds `{ report,
 | --- | --- |
 | It lists no stage | A team runs at least one member, besides its merge agent |
 | It lists a stage twice | Each member is one agent |
-| A member is `plan`, `route`, `review`, `resolve-conflicts`, `docs`, `preview` or `merge`, or a stage that commits nothing | Members work on the plan and commit their work, before review |
+| A member is `plan`, `route`, `review`, `merge`, a stage Codeman publishes besides the seven (`resolve-conflicts`, `docs`, `preview`, or a [media stage](media-stages.md)), or a stage that commits nothing | Members work on the plan and commit their work, before review |
 | A member has a node of its own, or is in another team | A stage is one node, or one team's member |
 | Its name is one of Codeman's stages, or another node's | A node's name is its own |
 
@@ -82,7 +82,9 @@ The merge agent is the built-in stage [`stages/merge.md`](../../stages/merge.md)
 
 ### The chat
 
-The chat is a local MCP server of Codeman's, outside every jail. Each agent's OpenCode starts a bridge, `/opt/codeman/node /opt/codeman/chat-bridge.mjs`, which copies its standard input and output to the agent's own Unix socket, bind-mounted in its jail at `/run/codeman-team/jail/chat.sock`. The directory of every agent's socket is hidden in each jail. The server knows the speaker from the socket a message came through.
+The chat is a local MCP server of Codeman's, outside every jail. Each agent's OpenCode starts a bridge, `/opt/codeman/node /opt/codeman/mcp-bridge.mjs`, which copies its standard input and output to the agent's own Unix socket, bind-mounted in its jail at `/run/codeman-team/jail/chat.sock`. The directory of every agent's socket is hidden in each jail. The server knows the speaker from the socket a message came through.
+
+An agent whose stage a generator serves also gets the [generator tools](generator-tools.md), another server through its own socket: OpenCode starts both.
 
 | Tool | Does |
 | --- | --- |

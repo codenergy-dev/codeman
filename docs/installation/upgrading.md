@@ -111,6 +111,7 @@ flowchart TD
 | 2026-12-06 | [The preview stage](#the-preview-stage) | `2dfc5af` | Every installation, which may now use it; pipelines with a stage of their own called `preview` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
 | 2026-12-07 | [The docs stage](#the-docs-stage) | `80e0972` | Every installation, which may now use it; pipelines with a stage of their own called `docs` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
 | 2026-12-07 | [Profiles by team size](#profiles-by-team-size) | `97c3207` | Every installation, which may now use it; organizations whose shared settings would use it | Pin the new commit in every repository before shared settings use `min-stages` or `max-stages` | No: template version 7 stays |
+| 2026-12-08 | [Generators and media stages](#generators-and-media-stages) | `58dff0c` and after | Every installation, which may now use them; pipelines with a stage of their own called `image`, `video`, `audio` or `model-3d` | Pin the new commit in every repository before shared settings use `group` or `kind`; rename such a stage | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -1101,6 +1102,37 @@ A profile's `min-stages` and `max-stages` test how many stages a node runs at on
 3. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and warns of no team size that the settings leave unserved.
 
 To roll back: remove `min-stages` and `max-stages` from the settings, then pin the older commit.
+
+### Generators and media stages
+
+- **Since:** 2026-12-08, from `58dff0c` and after ([plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)).
+- **Who is affected:** every installation, which may now use them; above all a pipeline with a stage of its own called `image`, `video`, `audio` or `model-3d`, and an organization whose `CODEMAN_SETTINGS` serve repositories on several commits.
+- **Breaking:** no. The templates stay version 7, no secret or variable is new, and settings without generators run as before.
+
+A profile may now name a [generator](../glossary.md#generator): its stages' agent gets a [tool](../tasks/generator-tools.md) that makes images, videos, speech, music or 3D meshes ([groups](../settings/profiles.md#groups)).
+
+| | Before | Now |
+| --- | --- | --- |
+| Profiles | A language model each | Also generators, by [kind](../glossary.md#kind), with the keys `group` and `kind` |
+| Stages | Seven, `resolve-conflicts`, `merge`, `preview` and `docs` | Also the [media stages](../tasks/media-stages.md), `image`, `video`, `audio` and `model-3d`, which a pipeline places before review |
+| A stage's contract | `max-bytes` | Also `max-file-bytes`, up to 64 MiB, in place of the setting |
+| The issue's links to media | The file's size | Its kind too, for a video, an audio file or a 3D model: `(video, 3.1 MB)` |
+| Pods | One model | A [group's pod](../inference/pods.md#a-groups-pod) also serves its generators; a [tool's pod](../inference/pods.md#a-tools-pod) serves a generator outside the agent's instance. The pod's document gains `manifest`, and its `resolution` gains `generators` |
+| The ledger | One run per agent | Also a run per tool's pod, with `agentRun` and `tools` |
+| Between jobs | — | `tool-runs` and `encrypted-tool-keys` from `open-key`, `kept-tool-pods` from `close-key`. Codeman's `stage.yml` passes them; a tool's pod's token travels encrypted with `CODEMAN_KEY_ENCRYPTION_SECRET` |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **Before shared settings use `group` or `kind`**, pin it in every repository that reads them: an older commit stops the run on them. The same holds for `max-file-bytes` in a stage file of the repository's own.
+3. **Rename a stage of your own called `image`, `video`, `audio` or `model-3d`**, if you have one: its node's `stage`, its file in `.codeman/stages/`, and the teams and profiles that name it. Otherwise the file narrows Codeman's media stage, and `select` may refuse it.
+4. **To use them**, add generator profiles and a media node ([add one to the pipeline](../tasks/media-stages.md#add-one-to-the-pipeline)). Before naming an OpenRouter generator, read its terms ([OpenRouter's generators](../inference/openrouter.md#generators)).
+5. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes. A task that reaches a media node says, in its run comment, that its instructions are Codeman's built-in `stages/<stage>.md`.
+
+To roll back, between runs: remove the generator profiles, `group`, `kind` and the media nodes, then pin the older commit. A tool's pod ends with its runs, as any pod. A task left with a media stage's label goes back to a state of Codeman's by hand.
+
+> [!NOTE]
+> For Codeman's contributors: the e2e suite gains the `generators` profile, a group of the workflow's matrix that needs a linux/amd64 host ([the suite](../development/e2e/suite.md)). The dispatch-only [OpenRouter check](../development/e2e/openrouter-check.md) reads the secret `CODEMAN_OPENROUTER_API_KEY` from Codeman's `E2E` environment: a regular OpenRouter API key, used only by Codeman's code outside the jail.
 
 ## Older versions
 

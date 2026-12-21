@@ -92,6 +92,16 @@ export function ledgerRunId(
   return node ? `${workflowRun}-${attempt}-${node}-${task}` : `${workflowRun}-${attempt}-${task}`;
 }
 
+/**
+ * The ledger ID of a run's tool pod, the `index`th from 1, which `open-key` opens beside the
+ * agent's (decision 4 of the plan for generators): the agent's run's ID with `tool.<index>` before
+ * the task, a name no stage has. `123-1-7` gives `123-1-tool.1-7`.
+ */
+export function toolRunId(run: string, index: number): string {
+  const at = run.lastIndexOf("-");
+  return `${run.slice(0, at)}-tool.${index}${run.slice(at)}`;
+}
+
 /** The month a run counts in, for the budgets' queries: its UTC month, such as `2026-10`. */
 export function ledgerMonth(date: Date): string {
   return date.toISOString().slice(0, 7);

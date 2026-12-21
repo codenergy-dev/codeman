@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Change } from "../collect.ts";
 import { GITHUB } from "../platform/github/conventions.ts";
+import { dropReasonText } from "../prompt.ts";
 import { DEFAULTS } from "../settings.ts";
 import type { TaskContext } from "../tasks.ts";
-import { checksChanges, droppedChanges } from "./agent.ts";
+import { checksChanges, droppedChanges, refusedPath } from "./agent.ts";
 
 const task = {
   action: "implement",
@@ -82,4 +83,19 @@ test("a run over max-files is told that nothing would be committed", () => {
     dropped: [],
     error: "The agent changed 6 files; the limit is 5 per run (`max-files`).",
   });
+});
+
+test("a tool's file is refused where apply would drop it", () => {
+  const refused = refusedPath({ ...task, stage: "preview" }, GITHUB);
+  assert.equal(refused("docs/preview/2026-11-27-add-ci/a.webp", 10), undefined);
+  assert.equal(
+    refused("src/a.webp", 10),
+    "the preview stage changes only the paths its instructions allow, and the plan",
+  );
+  assert.equal(refused(".github/workflows/a.webp", 10), "workflows are not generated");
+  const code = refusedPath(task, GITHUB);
+  assert.equal(code("AGENTS.md", 10), dropReasonText({ kind: "protected" }));
+  assert.equal(code("docs/a.webp", 101), "larger than 100 bytes (`max-file-bytes`)");
+  const review = refusedPath({ ...task, stage: "review" }, GITHUB);
+  assert.equal(review("docs/a.webp", 1), "the review stage's changes are discarded");
 });

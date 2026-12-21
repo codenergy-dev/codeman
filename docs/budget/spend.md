@@ -131,7 +131,7 @@ The untracked time is:
 
 - the time after its tasks' last closes, kept or not, including the time a [pool keep lease](../inference/pods.md#leases) holds it for ready tasks before one joins;
 - the time a pod whose runs were all stopped waits for their closes;
-- all of a pod that never served a run.
+- all of a pod that never served a run, a Runpod pod [given up for a slow start](../inference/pods.md#a-slow-runpod-host) included. Such a pod's life is recorded on a document of its own, `<nonce>-<pod ID>`, since the pod's document names the pod that replaced it.
 
 It counts in the organization's month at once, spread over the pod's life and reconciled with the billing like the runs. No repository's month and no task counts it.
 

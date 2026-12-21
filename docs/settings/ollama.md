@@ -52,7 +52,7 @@ Ollama ignores a variable it does not know. So Codeman checks each key and value
 1. **Layers.** Each key is inherited like a provider setting, and a layer that names another provider drops the block ([the block](pod-engines.md#the-block)).
 2. **Pods.** The settings are part of the [pod settings](../glossary.md#pod-settings), so tasks with different Ollama settings never share a pod ([pods](../inference/pods.md)).
 3. **The pod.** Codeman creates it with `CODEMAN_OLLAMA`, the variables as JSON, such as `{"OLLAMA_NUM_PARALLEL":"4"}`, the derived `num-parallel` included ([from settings to the pod](pod-engines.md#from-settings-to-the-pod)).
-4. **The gateway.** It checks the variables against the same list, and gives them to Ollama with its own `OLLAMA_HOST` and `OLLAMA_KEEP_ALIVE` on top, and the variables that make Ollama trust the gateway's Node.js roots ([the engines' trusted roots](../development/dependencies.md#the-engines-trusted-roots)). It logs them ("Ollama settings: OLLAMA_NUM_PARALLEL=4.") and reports them in its status. A pod whose `CODEMAN_OLLAMA` it cannot read terminates itself, saying why.
+4. **The gateway.** It checks the variables against the same list, and gives them to Ollama with its own `OLLAMA_HOST` and `OLLAMA_KEEP_ALIVE` on top, and the variables that make Ollama trust the gateway's Node.js roots ([the engines' trusted roots](../development/dependencies.md#the-engines-trusted-roots)). Ollama does not get the pod's Runpod key, which only the gateway uses, as vLLM does not. It logs them ("Ollama settings: OLLAMA_NUM_PARALLEL=4.") and reports them in its status. A pod whose `CODEMAN_OLLAMA` it cannot read terminates itself, saying why.
 5. **The context length.** With `context-length`, Ollama keeps it, and the gateway only checks that the model fits the GPU with it. Without it, the gateway computes one ([memory](#memory)). Either is the context length `open-key` reports and the agent is told.
 
 ## Parallel requests
@@ -103,6 +103,12 @@ After each load, the gateway reads `GET /api/ps`. A model wholly on the GPU has 
 
 llama.cpp, which Ollama runs, leaves 1024 MiB of each GPU free when it decides what goes on it ([common/common.h](../web/llama-cpp/common-common-h-at-b11803.md)). A model wholly on the GPU therefore leaves that much for what grows while it runs.
 
+A model with no byte on the GPU (`size_vram` 0, "100% CPU" in the [FAQ](../web/ollama/faq.md#how-can-i-tell-if-my-model-was-loaded-onto-the-gpu)) is the host's fault when the model, with `gpu-overhead`, is smaller than the GPU's memory: llama.cpp moves layers to the CPU only for a model too large for the GPU ([llm/llama_server.go](../web/ollama/llm-llama-server-go-at-v0-40-10.md#how-llama-server-starts)), so Ollama found no GPU it could use, which it does not report.
+
+- **The GPU's memory** is `nvidia-smi`'s total, else the GPU type's memory read as GB of 10^9 bytes, the lesser reading. When neither is known, the fit's message stands.
+- **The start fails at once,** with no other context tried, naming the GPU as `nvidia-smi` describes it, or its error. The gateway's status marks it `failureCode: host-gpu` ([CUDA and the host](../inference/pods.md#creating)).
+- **A model partly on the GPU,** or one the overhead leaves no room for, is the fit's to change, as below.
+
 ### The computed context
 
 Without `context-length`, the gateway searches the candidates, from the floor up to the model's own, in multiples of 4096 ([context and the GPU](pod-engines.md#context-and-the-gpu)). When `/api/show` gives no context of the model's own, it tries 64000 only.
@@ -122,6 +128,7 @@ estimate   = the largest candidate ≤ free ÷ (per token × parallel requests);
 ```
 
 - **GPU memory** is the GPU type's memory as Runpod's API gives it, or as a Salad class's name says it, such as `(24 GB)`, read as GiB.
+- **gpu-overhead** is the setting's; on a [group's pod](../inference/pods.md#side-by-side) whose services coexist, the gateway adds what its generators need, for the search too.
 - **Model size on disk** comes from `/api/tags`.
 - **Attention layers, K/V heads, key and value lengths** come from `/api/show`.
 - **Bytes per element** depend on `kv-cache-type`: 2 for `f16`, 34/32 for `q8_0`, 18/32 for `q4_0`.
@@ -146,6 +153,15 @@ first try  = 51 × 4096                             = 208896
 
 With `kv-cache-type: q8_0`, the same GPU holds about 397000 tokens, so the first try is the model's own, 262144.
 
+### The first prompt
+
+Once the model is served at its fitted context, the gateway sends it one short prompt before the pod says it is ready: `POST /api/generate` with the prompt `Hi`, `stream: false`, `keep_alive: -1` and `options.num_predict: 2` ([generate a response](../web/ollama/generate-a-response.md)). The first prompt Ollama runs on a pod took 41.9 s on a Runpod RTX A5000, the later ones 1 to 3 s: Ollama's CUDA 13 library compiles its kernels on first use (decision 25 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)). So the start pays for it, billed as the start is, rather than the first run's first request.
+
+- **Two tokens:** the prompt's own pass gives the first token, and only the second takes the pass of one token that every later one does, which compiles kernels of its own. With one token, the start took 32.0 s for the prompt, and the next request still 8.9 s, all of them after its first token.
+- **No reload:** the prompt sets no `num_ctx` and keeps the load's `keep_alive`; Ollama reloads a model only when the runner's options differ (`needsReload` in Ollama's `server/sched.go`), and `num_predict` is not one of them.
+- **Its time** is logged: "Ollama ran its first prompt in 41.2 s."
+- **A failure,** an error or no answer within 5 minutes, is a warning, and the pod serves anyway: the model is loaded and fitted, and only its first request may be slower. "Warning: Ollama's first prompt failed after 300.0 s (no answer within 300 s); the pod serves anyway, and its first request may be slower."
+
 ### When it fails
 
 A start that fails stops the run with the gateway's message, in `open-key`'s log ([context and the GPU](pod-engines.md#context-and-the-gpu)).
@@ -154,6 +170,7 @@ A start that fails stops the run with the gateway's message, in `open-key`'s log
 | --- | --- |
 | The explicit `context-length` does not fit | "`qwen3-coder:30b` does not fit the GPU with 4 parallel requests and a context of 262144 tokens: Ollama put 3.2 of its 122.9 GB off the GPU, which runs much slower. Lower `context-length` or `num-parallel` in the `ollama` settings, set `kv-cache-type: q8_0`, or use a GPU with more memory." |
 | Even the floor does not fit | "`qwen3-coder:30b` does not fit the GPU with 10 parallel requests and a context of 64000 tokens, the least Codeman gives an agent: Ollama put 3.2 of its 43.6 GB off the GPU, which runs much slower. Give the profile fewer tasks (`tasks` or `max-tasks`) or set a smaller `num-parallel`, set `kv-cache-type: q8_0` in the `ollama` settings, or use a GPU with more memory." |
+| Ollama found no GPU it could use ([wholly on the GPU](#wholly-on-the-gpu)) | "Ollama found no GPU it could use on this host and loaded `qwen2.5:0.5b` (0.9 GB) in the host's memory instead, though the GPU has 25.8 GB (nvidia-smi: NVIDIA GeForce RTX 4090, driver 550.127.05, CUDA 12.4, 24564 MiB): a fault of this host, not of the settings, so another attempt may land on a working host." |
 
 To serve a larger context, lower `num-parallel`, set `kv-cache-type: q8_0`, or use a GPU with more memory.
 
@@ -184,6 +201,7 @@ A refusal ends the pod's registry document as a failed start, so the tasks waiti
 | Where | Example |
 | --- | --- |
 | The gateway, at each load | "Loaded qwen3-coder:30b with 4 parallel request(s) and a context of 131072 tokens: wholly on the GPU." |
+| The gateway, once served | "Ollama ran its first prompt in 41.2 s." |
 | `open-key`, the result | "Pod … serves qwen3-coder:30b with 4 parallel request(s) and a context of 131072 tokens (the model's own is 262144), wholly on the GPU; found in 5 load(s)." |
 
 ## Pod images

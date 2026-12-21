@@ -19,6 +19,7 @@ What Codeman relies on, in its own words. The documentation states no license th
 Fields Codeman reads (schema `Pod`):
 
 - `id`, `name`, `image`, `env` (the environment it was created with) and `createdAt`.
+- `startedAt`: a date-time, or `null`; the schema gives it no description. Codeman reads it as when the pod's container started, so that a pod with it has left its image's pull (OpenAPI, read on 2026-12-12).
 - `status`: `PROVISIONING`, `STARTING`, `RUNNING`, `EXITED`, `ERROR` or `TERMINATED`.
 - `gpu`: the GPU type `id` and `count`.
 - `cost`: the current cost in USD per hour; `0` when `EXITED` or `TERMINATED`. The GPU type's list price is in [Get a GPU type](get-a-gpu-type.md); the rate actually billed for a pod is this field.

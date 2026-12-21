@@ -19,10 +19,15 @@ COPY package.json ./
 COPY src/ src/
 COPY e2e/fakes/ e2e/fakes/
 COPY e2e/infra/certificates.ts e2e/infra/
+# Codeman's generators manifest and locks, and the script that makes the tiny random VoxCPM2, for
+# the mirror's seeds (e2e/fakes/mirror/).
+COPY generators/manifest.json generators/
+COPY generators/locks/ generators/locks/
+COPY generators/server/tiny_voxcpm2.py generators/server/
 
 # The volumes' mount points, owned by the fakes' user, so new named volumes start writable for it.
-RUN mkdir -p /e2e/ca /e2e/tls /e2e/npm /e2e/node \
- && chown node:node /e2e/ca /e2e/tls /e2e/npm /e2e/node \
+RUN mkdir -p /e2e/ca /e2e/tls /e2e/npm /e2e/node /e2e/generators \
+ && chown node:node /e2e/ca /e2e/tls /e2e/npm /e2e/node /e2e/generators \
  && git --version && openssl version && node --version
 
 # The base image's unprivileged user, uid 1000. Docker lets it bind ports below 1024

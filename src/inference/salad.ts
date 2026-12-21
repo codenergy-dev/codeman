@@ -7,8 +7,11 @@ import {
   type GpuProvider,
   type HostKind,
   isHostKind,
+  isPodPhase,
+  POD_PHASES,
   type Pod,
   type PodHost,
+  type PodPhase,
   type PodSpec,
   type PodStatus,
 } from "./gpu.ts";
@@ -17,6 +20,53 @@ import { describeProblem } from "./runpod.ts";
 
 const API = "https://api.salad.com/api/public";
 const GB = 1024 ** 3;
+
+/**
+ * The waits before each new try of a `GET` or a `DELETE` that Salad answered 502, 503 or 504, or
+ * that failed on the network, in ms: 3 more tries (step 38 of the plan for generators).
+ */
+export const SALAD_RETRY_MS: readonly number[] = [2_000, 4_000, 8_000];
+
+/** The answers of Salad's that a `GET` or a `DELETE` tries again after: its gateway's, for a moment. */
+const RETRIED_STATUSES = new Set([502, 503, 504]);
+
+/** Waits `ms`; tests give their own. */
+export type Wait = (ms: number) => Promise<void>;
+
+const sleep: Wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Sends a request to Salad's API, `init()` making it anew for each try: a `GET` or a `DELETE`,
+ * which ask again for the same, is tried again after each of `SALAD_RETRY_MS`'s waits when Salad
+ * answers 502, 503 or 504, or when `fetch` fails on the network (a `TypeError`); a `POST` never
+ * is, since it may have created a group or moved an instance. Gives the last answer, and how many
+ * tries it took; throws the last network error.
+ */
+export async function saladFetch(
+  fetchFn: Fetch,
+  url: string,
+  init: () => RequestInit & { method: string },
+  wait: Wait = sleep,
+): Promise<{ response: Response; tries: number }> {
+  const request = init();
+  const retried = request.method === "GET" || request.method === "DELETE";
+  for (let tries = 1; ; tries++) {
+    const delay = retried ? SALAD_RETRY_MS[tries - 1] : undefined;
+    let response: Response;
+    try {
+      response = await fetchFn(url, tries === 1 ? request : init());
+    } catch (error) {
+      if (delay === undefined || !(error instanceof TypeError)) throw error;
+      await wait(delay);
+      continue;
+    }
+    if (delay === undefined || !RETRIED_STATUSES.has(response.status)) {
+      return { response, tries };
+    }
+    await response.body?.cancel().catch(() => {});
+    await wait(delay);
+  }
+}
 
 /** The priorities of a container group, highest first, as Salad's API names them. */
 export const SALAD_PRIORITIES = ["high", "medium", "low", "batch"] as const;
@@ -27,6 +77,11 @@ export const SALAD_PRIORITIES = ["high", "medium", "low", "batch"] as const;
  */
 const VCPU = 8;
 const MEMORY_MB = 32 * 1024;
+/**
+ * The most memory a container may ask, in Salad's MB (MiB): 60 GB, when its GPU class lists no
+ * bound (docs/web/salad/container-groups.md, docs/web/salad/create-container-group.md).
+ */
+const MAX_MEMORY_MB = 60 * 1024;
 /** A container's disk, in GB (docs/web/salad/disk-space.md). */
 const MAX_DISK_GB = 250;
 
@@ -90,7 +145,10 @@ export class Salad implements GpuProvider {
   /** What this process saw of each group's instance, for when Salad began billing it. */
   readonly #nodes = new NodeWatch();
 
-  constructor(account: GpuAccount, fetchFn: Fetch = fetch) {
+  /** Waits before a request's next try (`saladFetch`). */
+  readonly #wait: Wait;
+
+  constructor(account: GpuAccount, fetchFn: Fetch = fetch, wait: Wait = sleep) {
     if (!account.organization || !account.project) {
       throw new Error(
         "Salad needs its organization and project names beside its key: set CODEMAN_SALAD_ORGANIZATION and CODEMAN_SALAD_PROJECT.",
@@ -98,6 +156,7 @@ export class Salad implements GpuProvider {
     }
     this.#apiKey = account.key;
     this.#fetch = fetchFn;
+    this.#wait = wait;
     this.#organization = account.organization;
     this.#project = account.project;
     this.pods = {
@@ -112,6 +171,7 @@ export class Salad implements GpuProvider {
       url: (id) => this.#url(id),
       billedSince: (id) => this.#billedSince(id),
       billedUntil: (id) => this.#billedUntil(id),
+      reallocate: (id) => this.#reallocate(id),
     };
   }
 
@@ -169,34 +229,16 @@ export class Salad implements GpuProvider {
       | undefined;
     if (!group) return undefined;
     const pod = await this.#toPod(group);
+    // A running group has a running instance: its instances are not read again.
+    if (pod.status === "running") return { ...pod, phase: "running" };
     if (pod.status !== "starting") return pod;
-    const allocated = await this.#allocated(id);
-    return allocated === undefined ? pod : { ...pod, allocated };
-  }
-
-  /**
-   * Whether a node holds the group's instance: it downloads, creates or runs it, rather than
-   * waits for one (docs/web/salad/list-container-group-instances.md). Undefined when Salad does
-   * not list its instances.
-   */
-  async #allocated(id: string): Promise<boolean | undefined> {
-    const states = await this.#instanceStates(id);
-    if (!states) return undefined;
-    return states.some(
-      (state) => state === "downloading" || state === "creating" || state === "running",
-    );
-  }
-
-  /**
-   * The states of the group's instances, each instance with its machine recorded in `#nodes`;
-   * undefined when Salad does not list them (docs/web/salad/list-container-group-instances.md).
-   */
-  async #instanceStates(id: string): Promise<string[] | undefined> {
     const listed = await this.#instances(id);
-    if (listed === undefined) return undefined;
-    return (listed.instances ?? []).flatMap(({ state }) =>
-      typeof state === "string" ? [state] : [],
+    if (listed === undefined) return pod;
+    // A node holds the instance once it downloads, creates or runs it, rather than waits for one.
+    const allocated = (listed.instances ?? []).some(
+      ({ state }) => state === "downloading" || state === "creating" || state === "running",
     );
+    return { ...pod, allocated, ...instancePhase(listed) };
   }
 
   /** `GET .../instances`, recorded in `#nodes`; undefined when Salad does not list them. */
@@ -218,7 +260,7 @@ export class Salad implements GpuProvider {
    * pod moved or ran again, or its time is unreadable.
    */
   async #billedSince(id: string): Promise<Date | undefined> {
-    await this.#instanceStates(id).catch(() => undefined);
+    await this.#instances(id).catch(() => undefined);
     const billed = this.#nodes.billed(id);
     return billed && billed.to === undefined ? new Date(billed.from) : undefined;
   }
@@ -233,6 +275,31 @@ export class Salad implements GpuProvider {
     if (listed === undefined) return undefined;
     const stop = stoppedAt(parseInstances(listed), this.#nodes.billed(id));
     return stop === undefined ? undefined : new Date(stop);
+  }
+
+  /**
+   * `POST .../instances/{id}/reallocate` for the group's instance that downloads its image, which
+   * Salad moves to another node, answering 202
+   * (docs/web/salad/reallocate-container-group-instance.md). False when none downloads it any
+   * more, as one that finished meanwhile: nothing is asked. Its error leaves out the path, which
+   * names the organization and the project.
+   */
+  async #reallocate(id: string): Promise<boolean> {
+    const listed = await this.#instances(id);
+    const items = (listed as { instances?: unknown } | undefined)?.instances;
+    const instance = (Array.isArray(items) ? items : []).find(
+      (item: { id?: unknown; state?: unknown } | null) =>
+        item?.state === "downloading" && typeof item.id === "string" && item.id !== "",
+    ) as { id: string } | undefined;
+    if (!instance) return false;
+    const path = `${this.#containers(id)}/instances/${encodeURIComponent(instance.id)}/reallocate`;
+    try {
+      await this.#request(path, "POST");
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      throw new Error(error.message.replace(path, ".../reallocate"));
+    }
+    return true;
   }
 
   /** `GET .../containers`, which returns the project's groups in one page of up to 100. */
@@ -297,21 +364,27 @@ export class Salad implements GpuProvider {
     body?: unknown,
     absent: readonly number[] = [],
   ): Promise<unknown> {
-    const response = await this.#fetch(`${API}${path}`, {
-      method,
-      headers: {
-        "Salad-Api-Key": this.#apiKey,
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
-      body: body === undefined ? null : JSON.stringify(body),
-    });
+    const { response, tries } = await saladFetch(
+      this.#fetch,
+      `${API}${path}`,
+      () => ({
+        method,
+        headers: {
+          "Salad-Api-Key": this.#apiKey,
+          ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        },
+        body: body === undefined ? null : JSON.stringify(body),
+      }),
+      this.#wait,
+    );
     if (absent.includes(response.status)) return undefined;
     // Salad's errors are problem details, or sometimes an HTML page, which is left out.
     const text = await response.text().catch(() => "");
     if (!response.ok) {
       const problem = describeProblem(text);
+      const after = tries > 1 ? ` after ${tries} tries` : "";
       throw new Error(
-        `Salad ${method} ${path.split("?")[0]} failed with ${response.status}${problem ? `: ${problem}` : "."}`,
+        `Salad ${method} ${path.split("?")[0]} failed with ${response.status}${after}${problem ? `: ${problem}` : "."}`,
       );
     }
     return text.trim() === "" ? undefined : JSON.parse(text);
@@ -336,6 +409,7 @@ export function containerGroupRequest(
       `A Salad container has ${MAX_DISK_GB} GB of disk at most, and this pod needs ${spec.diskGb} GB.`,
     );
   }
+  const memory = containerMemoryMb(spec, gpu);
   return {
     name,
     display_name: displayName(spec.name),
@@ -346,7 +420,7 @@ export function containerGroupRequest(
       priority,
       resources: {
         cpu: within(VCPU, gpu.min_vcpu, gpu.max_vcpu),
-        memory: within(MEMORY_MB, gpu.min_ram, gpu.max_ram),
+        memory,
         gpu_classes: [gpu.id],
         storage_amount: within(spec.diskGb * GB, gpu.min_storage, gpu.max_storage),
         ...(spec.sharedMemoryGb ? { shm_size: spec.sharedMemoryGb * 1024 } : {}),
@@ -368,6 +442,28 @@ export function containerGroupRequest(
       server_response_timeout: 100_000,
     },
   };
+}
+
+/**
+ * A container's memory, in Salad's MB (MiB): `MEMORY_MB`, or the pod's host memory when it needs
+ * more (step 29 of the plan for generators), rounded up to whole GB, within the GPU class's
+ * bounds. Salad refused 36,240 MB with "Invalid RAM option" on 2026-12-11, having taken 32,768
+ * every time; its portal offers memory in GB, and its troubleshooting asks the disk in whole GB
+ * (docs/web/salad/troubleshooting-salad-container-engine-workloads.md). Throws when the class
+ * cannot give the pod's need, before any group is created.
+ */
+export function containerMemoryMb(
+  spec: Pick<PodSpec, "hostMemoryGb">,
+  gpu: Pick<SaladGpuClass, "name" | "min_ram" | "max_ram">,
+): number {
+  const needMb = spec.hostMemoryGb ? Math.ceil((spec.hostMemoryGb * 1e9) / 2 ** 30) * 1024 : 0;
+  const most = typeof gpu.max_ram === "number" && gpu.max_ram > 0 ? gpu.max_ram : MAX_MEMORY_MB;
+  if (needMb > most) {
+    throw new Error(
+      `Salad gives a container of ${gpu.name} ${(most / 1024).toFixed(0)} GB of memory at most, and this pod's generators need ${spec.hostMemoryGb} GB (${needMb} MB), so no pod was created: use another GPU class, or fewer or smaller generators.`,
+    );
+  }
+  return within(Math.max(MEMORY_MB, needMb), gpu.min_ram, most);
 }
 
 /** The kind of host of a GPU class; a class that does not say counts as community, the least trusted. */
@@ -447,6 +543,44 @@ function environment(env: Record<string, string>): Record<string, string> {
   return kept;
 }
 
+/**
+ * Where a group's instance is on its way to running, from one read of its instances
+ * (docs/web/salad/list-container-group-instances.md): its state, its `update_time`, when it
+ * entered that state, and `pulling_progress` while it downloads its image: a fraction from 0 to 1,
+ * though the docs call it a percentage (0.24 on 2026-12-11, when Salad's console had passed about
+ * 19%), given as a percentage to a tenth of a point, within 0 to 100. Of several instances, the
+ * one furthest on its way, a stopping one last. Nothing when Salad lists no instance yet.
+ */
+export function instancePhase(
+  listed: unknown,
+): Pick<Pod, "phase" | "phaseSince" | "pullingProgress"> {
+  const items = (listed as { instances?: unknown } | undefined)?.instances;
+  if (!Array.isArray(items)) return {};
+  const rank = (phase: PodPhase) => (phase === "stopping" ? -1 : POD_PHASES.indexOf(phase));
+  const seen = items.flatMap(
+    (item: { state?: unknown; update_time?: unknown; pulling_progress?: unknown }) => {
+      const { state, update_time, pulling_progress } = item ?? {};
+      if (!isPodPhase(state)) return [];
+      const since = typeof update_time === "string" ? Date.parse(update_time) : Number.NaN;
+      const progress =
+        state === "downloading" &&
+        typeof pulling_progress === "number" &&
+        Number.isFinite(pulling_progress)
+          ? // Rounded first: 0.29 * 100 is 28.999999999999996.
+            Math.max(0, Math.min(100, Math.round(pulling_progress * 1000) / 10))
+          : undefined;
+      return [{ phase: state, since, progress }];
+    },
+  );
+  const [furthest] = seen.sort((a, b) => rank(b.phase) - rank(a.phase));
+  if (!furthest) return {};
+  return {
+    phase: furthest.phase,
+    ...(Number.isFinite(furthest.since) ? { phaseSince: new Date(furthest.since) } : {}),
+    ...(furthest.progress === undefined ? {} : { pullingProgress: furthest.progress }),
+  };
+}
+
 /** A group's instance as Codeman reads it: its machine, its state, and since when, in ms. */
 export interface SeenInstance {
   machine: string;
@@ -494,10 +628,12 @@ export interface BilledSpan {
  * What was seen of each group's instance, over the reads of one process: the pod check's, or
  * one key job's.
  *
- * - **Its machines.** A group of one replica whose instance is seen on a second machine moved:
- *   Salad lost the first node and placed the pod on another, which a pod's own exit does not
- *   cause, its group never restarting it (`restart_policy: never`; risk 1 of the plan for Salad
- *   pods). A node lost with no replacement seen yet is not told apart.
+ * - **Its machines.** A group of one replica whose instance is seen creating or running its
+ *   container on a second machine moved: Salad lost the first node and placed the pod on another,
+ *   which a pod's own exit does not cause, its group never restarting it (`restart_policy: never`;
+ *   risk 1 of the plan for Salad pods). A node lost with no replacement seen yet is not told apart.
+ *   A machine seen only downloading the image does not count: the container never ran there, and
+ *   Salad billed nothing, as on a node Codeman moved the pod from (`Salad.reallocate`).
  * - **When it ran.** Salad bills an instance per second while it is `running`, not while it is
  *   allocated, downloads its image or is created (docs/web/salad/saladcloud-pricing.md,
  *   "Billing"). A running instance's `update_time` is when it started running; the first read that
@@ -513,7 +649,7 @@ export class NodeWatch {
   record(id: string, seen: readonly SeenInstance[], at: number): void {
     const machines = this.#machines.get(id) ?? new Set<string>();
     for (const { machine, state } of seen) {
-      if (state !== "allocating") machines.add(machine);
+      if (state === "creating" || state === "running") machines.add(machine);
     }
     this.#machines.set(id, machines);
 

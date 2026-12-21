@@ -24,6 +24,7 @@ import {
   writeBaseline,
 } from "../collect.ts";
 import { decrypt } from "../crypto.ts";
+import type { HarnessOptions } from "../harness/harness.ts";
 import { harnesses } from "../harness/index.ts";
 import {
   beforeHooksSection,
@@ -37,7 +38,7 @@ import { type AgentAccess, agentAccess } from "../inference/access.ts";
 import { ENGINES } from "../inference/engines.ts";
 import { inferenceChoice } from "../inference/index.ts";
 import { usageReport } from "../inference/selfhosted.ts";
-import { commits, instructionsOf } from "../instructions.ts";
+import { commits, fileBytesLimit, instructionsOf } from "../instructions.ts";
 import {
   abortMerge,
   hasConflictMarker,
@@ -75,6 +76,7 @@ import {
   type CommandRun,
   copyToAgent,
   createAgentUser,
+  DEFAULT_AGENT,
   installForAgent,
   runAsAgent,
   runCommandAsAgent,
@@ -85,6 +87,13 @@ import type { Services } from "../services.ts";
 import { MERGE_STAGE } from "../stages.ts";
 import type { TaskContext } from "../tasks.ts";
 import { oneLine } from "../text.ts";
+import {
+  type AgentTools,
+  generatorBackends,
+  mediaToolsProblem,
+  startGeneratorTools,
+} from "../tools/agent.ts";
+import { toolPodAccess } from "../tools/runs.ts";
 import { Watch } from "../watch.ts";
 import { GENERIC_TOOL } from "../webdocs.ts";
 import { readTask, resultDir, workdir } from "./common.ts";
@@ -140,14 +149,25 @@ const NOTHING_USED = { requests: 0, inputTokens: 0, outputTokens: 0, cost: 0, st
 async function agentJob(services: Services, reached: () => void): Promise<void> {
   const { runtime, conventions } = services;
   const task = readTask(runtime);
-  const apiKey = decrypt(
-    runtime.input("encrypted-key", { required: true }),
-    runtime.input("encryption-secret", { required: true }),
-  );
+  const secret = runtime.input("encryption-secret", { required: true });
+  const apiKey = decrypt(runtime.input("encrypted-key", { required: true }), secret);
   runtime.mask(apiKey);
+  // The runs on the pods of its tools outside its instance (decision 4 of the plan for generators).
+  const toolPods = toolPodAccess(
+    runtime.input("tool-runs"),
+    runtime.input("encrypted-tool-keys"),
+    secret,
+    (token) => runtime.mask(token),
+  );
   const harnessName = runtime.input("harness") || "opencode";
   const harness = harnesses[harnessName];
   if (!harness) throw new Error(`Unknown harness "${harnessName}".`);
+  // Only a routed stage's agent makes files: planning and routing commit none.
+  const toolSettings = task.action === "implement" ? (task.tools ?? []) : [];
+  const stage = task.action === "implement" ? (task.stage ?? "code") : undefined;
+  // A media stage without its tool fails before anything is installed, as it would later.
+  const noTools = mediaToolsProblem(stage, toolSettings, undefined, toolPods);
+  if (noTools) throw new Error(noTools);
   const minutes = task.settings["agent-minutes"];
   const workspace = runtime.workspace();
 
@@ -260,10 +280,32 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
   let durationMs: number;
   let wrappedUp = false;
   let budget: Supervised["budget"];
+  let tools: AgentTools | undefined;
   try {
+    // The generators' tools of the stage (decision 8 of the plan for generators).
+    tools = await startGeneratorTools({
+      backends: await generatorBackends({
+        tools: toolSettings,
+        access,
+        pods: toolPods,
+        log: runtime,
+      }),
+      worktree,
+      user: DEFAULT_AGENT,
+      scratch: workdir(runtime),
+      refused: refusedPath(task, conventions),
+      maxFileBytes: fileBytesLimit(
+        instructionsOf(task.flow, task.stage ?? "code").contract,
+        task.settings,
+      ),
+      log: runtime,
+    });
+    // A media stage's agent would have nothing to work with: its run ends before it starts.
+    const missing = mediaToolsProblem(stage, toolSettings, tools?.kinds ?? [], toolPods);
+    if (missing) throw new Error(missing);
     runtime.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
-    const options = {
+    const options: HarnessOptions = {
       executable,
       model: task.model,
       apiKey: access.apiKey,
@@ -272,6 +314,7 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
         : undefined,
       prompt: HARNESS_PROMPT,
       instructions: `${worktree}/${RULES_PATH}`,
+      mcp: tools ? [tools.server] : undefined,
     };
     const wrapUpMinutes = wrapUpMinutesOf(task);
     // The reserve holds only for a run that wraps up: the others spend their whole limit.
@@ -293,6 +336,8 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
           runtime,
           access.stopped,
           interrupt,
+          undefined,
+          tools ? { mounts: tools.mounts } : {},
         ),
       watch,
       resumes: harness.resumes,
@@ -378,9 +423,11 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
     budget = supervised.budget;
     durationMs = Date.now() - started;
     if (baseline) removeBaseline();
+    await tools?.close();
     // Stop everything the agent could still run and take its paths away, before root collects.
     sealAgentSandbox(worktree);
   } finally {
+    await tools?.close();
     // The run's token stops working, and what the gateway measured goes to close-key.
     const usage = await access.finish();
     if (usage)
@@ -515,9 +562,34 @@ export function droppedChanges(
   const { contract } = instructionsOf(task.flow, stage);
   const checked = checkChanges(
     { version: 1, harness: "", exitCode: 0, timedOut: false, changes },
-    stagePolicy(task, stage, conventions.workflows, contract.changes, contract.maxBytes),
+    stagePolicy(
+      task,
+      stage,
+      conventions.workflows,
+      contract.changes,
+      contract.maxBytes,
+      contract.maxFileBytes,
+    ),
   );
   return checked.ok ? { dropped: checked.value.dropped } : { dropped: [], error: checked.error };
+}
+
+/**
+ * Why `apply` would not commit a file of `bytes` at `path` for the task's stage, as the
+ * generators' tools check before they write one; undefined when it would.
+ */
+export function refusedPath(
+  task: Parameters<typeof droppedChanges>[0],
+  conventions: Conventions,
+): (path: string, bytes: number) => string | undefined {
+  return (path, bytes) => {
+    if (path.startsWith(conventions.workflows.dir)) return "workflows are not generated";
+    const checked = droppedChanges(task, conventions, [
+      { path, status: "added", type: "file", size: bytes },
+    ]);
+    const [dropped] = checked.dropped;
+    return dropped ? dropReasonText(dropped.reason) : checked.error;
+  };
 }
 
 /**

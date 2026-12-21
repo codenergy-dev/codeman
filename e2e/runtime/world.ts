@@ -228,6 +228,9 @@ async function setUpProviders(world: World, fakes: Fakes): Promise<void> {
   if (openrouter?.prices)
     await fakes.openrouter.json("PUT", "/openrouter/prices", openrouter.prices);
   if (openrouter?.lags) await fakes.openrouter.json("PUT", "/openrouter/lags", openrouter.lags);
+  for (const [kind, plan] of Object.entries(openrouter?.jobs ?? {})) {
+    await fakes.openrouter.json("PUT", `/openrouter/jobs/${kind}`, plan);
+  }
   if (world.osv) {
     await fakes.osv.json("PUT", "/osv/records", {
       records: world.osv.advisories.map(osvRecord),

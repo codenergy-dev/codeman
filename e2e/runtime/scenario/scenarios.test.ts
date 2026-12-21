@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { parseSettings, SHARED_SETTINGS, servedCounts } from "../../../src/settings.ts";
+import { COMMIT_PLACEHOLDER } from "../../../src/action.ts";
+import { resolvePipeline } from "../../../src/pipeline.ts";
+import { parseSettings, resolveRun, SHARED_SETTINGS, servedCounts } from "../../../src/settings.ts";
+import type { Stage } from "../../../src/stages.ts";
+import { TOOL_KINDS } from "../../../src/tools/generators.ts";
+import { E2E_GENERATORS } from "../../fakes/mirror/mirror.ts";
+import { E2E_MODELS } from "../../fakes/openrouter/generators.ts";
 import { loadScenario, SCENARIOS_ROOT, scenarioFiles } from "./load.ts";
 
 // Every scenario of the suite parses, so `npm test` checks a new one before the e2e run does.
@@ -45,4 +51,73 @@ test("pipeline/leg-stops-at-busy-profile seeds an open run of coder's batch key,
   const seed = scenario.actions.find((action) => action.kind === "seed");
   assert.ok(seed?.kind === "seed");
   assert.equal((seed.data as { key?: unknown }).key, coder);
+});
+
+test("each generators scenario's stage gets the tools its agent calls, of the e2e models", () => {
+  const known = new Set<string>([...Object.values(E2E_GENERATORS), ...Object.values(E2E_MODELS)]);
+  const scenarios = files
+    .map((file) => loadScenario(file))
+    .filter((one) => one.profiles.includes("generators"));
+  assert.ok(scenarios.length >= 8);
+  for (const scenario of scenarios) {
+    const layer = parseSettings(scenario.world.organizations[0]?.settings ?? "", SHARED_SETTINGS);
+    assert.ok(layer.ok, `${scenario.id}: ${layer.ok ? "" : layer.error}`);
+    for (const [stage, rounds] of Object.entries(scenario.agent.script.i1 ?? {})) {
+      const called = new Set(
+        (rounds ?? []).flatMap((round) =>
+          round.steps.flatMap(({ action }) =>
+            action.kind === "mcp"
+              ? [TOOL_KINDS[action.tool.replace(/^media_/, "") as keyof typeof TOOL_KINDS]]
+              : [],
+          ),
+        ),
+      );
+      if (called.size === 0) continue;
+      const run = resolveRun([{}, {}, {}, layer.value], { stage: stage as Stage, tasks: 1 });
+      assert.ok(run.ok, `${scenario.id} ${stage}: ${run.ok ? "" : run.error}`);
+      const tools = run.value.tools;
+      assert.deepEqual(
+        [...called].sort(),
+        tools
+          .map((tool) => tool.kind)
+          .filter((kind) => called.has(kind))
+          .sort(),
+        `${scenario.id} ${stage}: its tools`,
+      );
+      for (const tool of tools) {
+        assert.ok(known.has(tool.settings.model), `${scenario.id}: ${tool.settings.model}`);
+      }
+    }
+  }
+});
+
+test("each generators scenario's pipeline passes select's checks, and its settings serve each node", async () => {
+  const file = ".github/workflows/codeman-task.yml";
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  const scenarios = files
+    .map((one) => loadScenario(one))
+    .filter((one) => one.profiles.includes("generators"));
+  assert.ok(scenarios.length >= 8);
+  for (const scenario of scenarios) {
+    const pushed = scenario.actions.find(
+      (action) => action.kind === "push" && typeof action.files[file] === "string",
+    );
+    assert.ok(pushed?.kind === "push", `${scenario.id}: it pushes no pipeline`);
+    const repository = async (path: string) => pushed.files[path] ?? undefined;
+    const text = (pushed.files[file] ?? "").replaceAll(COMMIT_PLACEHOLDER, sha);
+    const flow = await resolvePipeline(text, file, sha, {
+      repository,
+      public: async () => undefined,
+    });
+    assert.ok(flow.ok, `${scenario.id}: ${flow.ok ? "" : flow.errors.join(" ")}`);
+    const layer = parseSettings(scenario.world.organizations[0]?.settings ?? "", SHARED_SETTINGS);
+    assert.ok(layer.ok, `${scenario.id}: ${layer.ok ? "" : layer.error}`);
+    for (const stage of flow.value.order) {
+      const run = resolveRun([{}, {}, {}, layer.value], { stage, tasks: 1 });
+      assert.ok(run.ok, `${scenario.id} ${stage}: ${run.ok ? "" : run.error}`);
+    }
+    for (const stage of Object.keys(scenario.agent.script.i1 ?? {})) {
+      assert.ok(flow.value.order.includes(stage), `${scenario.id}: no node runs ${stage}`);
+    }
+  }
 });

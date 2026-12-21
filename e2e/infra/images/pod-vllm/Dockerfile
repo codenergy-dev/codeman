@@ -19,7 +19,9 @@ COPY --chmod=0755 pod-common/supervise pod-vllm/vllm /opt/codeman-e2e/bin/
 # The gateway turns vLLM's usage reports off itself (src/gateway/vllm.ts). The weights come from
 # the `codeman-e2e-hf` volume, mounted read-only as the Hugging Face cache, offline. The gateway,
 # the e2e build's, reaches the fake Runpod at the origin of CODEMAN_E2E_ENDPOINTS, fixed by
-# e2e/infra/compose.yaml; a launcher's `-e` may replace it. Node.js trusts the session's test CA,
+# e2e/infra/compose.yaml; a launcher's `-e` may replace it.
+# A group's generators download from the mirror (e2e/fakes/mirror/), and the generator server
+# serves music with its fake model (CODEMAN_E2E_FAKE_GENERATORS), which has no tiny checkpoint. Node.js trusts the session's test CA,
 # which the entry point also adds to the system's store, for the bootstrap's downloads from the
 # fakes of nodejs.org and raw.githubusercontent.com.
 ENV HF_HUB_OFFLINE=1 \
@@ -27,7 +29,8 @@ ENV HF_HUB_OFFLINE=1 \
     PATH=/opt/codeman-e2e/bin:$PATH \
     E2E_TEE_PORT=8000 \
     E2E_ENGINE_PORT=8001 \
-    CODEMAN_E2E_ENDPOINTS='{"runpod":"http://runpod:8080"}' \
+    CODEMAN_E2E_ENDPOINTS='{"runpod":"http://runpod:8080","pythonFiles":"http://mirror:8080","pytorchFiles":"http://mirror:8080","githubDownloads":"http://mirror:8080","huggingFace":"http://mirror:8080"}' \
+    CODEMAN_E2E_FAKE_GENERATORS=music \
     NODE_EXTRA_CA_CERTS=/etc/codeman-e2e/ca.crt
 RUN command -v vllm | grep -qx /opt/codeman-e2e/bin/vllm \
  && ! command -v node \
