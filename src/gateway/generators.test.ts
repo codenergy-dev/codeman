@@ -216,12 +216,11 @@ test("the third stage downloads, checks and installs everything for its variant"
     /torch-cu130-py3-none-any\.whl --hash=sha256:[0-9a-f]{64}\n/,
   );
   assert.equal(commands.requirements[0]?.split("\n").filter(Boolean).length, 2);
-  // Nothing of the pod's environment but what finding programs needs.
-  assert.deepEqual(Object.keys(commands.commands[0]?.env ?? {}).sort(), [
-    "HOME",
-    "PATH",
-    "PYTHONDONTWRITEBYTECODE",
-  ]);
+  // Nothing of the pod's environment but what finding programs needs; the variables kept from the
+  // test's own environment, such as LANG on CI's runners, depend on where it runs.
+  const env = commands.commands[0]?.env ?? {};
+  assert.deepEqual(Object.keys(env).sort(), Object.keys(bareEnvironment(env.HOME ?? "")).sort());
+  for (const name of ["HOME", "PATH", "PYTHONDONTWRITEBYTECODE"]) assert.ok(name in env, name);
   // The wheels go once installed; the server's code comes from the gateway itself.
   assert.ok(!existsSync(join(home, "downloads")));
   assert.equal(readFileSync(prepared.server, "utf8"), generatorServerFiles()["main.py"]);
