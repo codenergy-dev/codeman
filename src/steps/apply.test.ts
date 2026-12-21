@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { en } from "../i18n/en.ts";
-import { DEFAULT_FLOW } from "../pipeline.ts";
+import { DEFAULT_FLOW, type Flow } from "../pipeline.ts";
 import type { TaskRecord } from "../record.ts";
-import { afterAccept, afterReview, chains, defer, goesOn } from "./apply.ts";
+import { parseSettings, servedCounts } from "../settings.ts";
+import type { Stage } from "../stages.ts";
+import { afterAccept, afterReview, chains, defer, goesOn, nextNodeKeys } from "./apply.ts";
 
 test("starts another run only when this one moved a task", () => {
   assert.equal(chains("record", "skipped", ""), true);
@@ -145,4 +147,47 @@ test("a task goes on to another agent run while it is ready, routing or in a sta
   ] as const) {
     assert.equal(goesOn(state), false, state);
   }
+});
+
+test("the settings keys of the node due next: its agents' pods', and their own tools' pods'", () => {
+  const parsed = parseSettings(
+    [
+      "model: openai/gpt-5",
+      "profiles:",
+      "  - name: coder",
+      "    stages: [code, design]",
+      "    max-tasks: 2",
+      "    provider: runpod-pod",
+      "    gpu: NVIDIA RTX 4090",
+      "    model: qwen3-coder:30b",
+      "  - name: voice",
+      "    stages: [audio, plan]",
+      "    provider: runpod-pod",
+      "    gpu: NVIDIA RTX 4090",
+      "    model: openbmb/VoxCPM2",
+      "    kind: speech",
+    ].join("\n"),
+  );
+  assert.ok(parsed.ok, parsed.ok ? "" : parsed.error);
+  if (!parsed.ok) return;
+  const layers = [{}, {}, parsed.value];
+  const key = (stage: Stage, count = 1) => {
+    const served = servedCounts(layers, stage, count);
+    return served.ok ? served.value.find((offer) => offer.pod)?.key : undefined;
+  };
+  const coder = key("code");
+  assert.ok(coder);
+  // The coder's pod serves code; the counts past its most tasks run on OpenRouter, with no key.
+  assert.deepEqual(nextNodeKeys(layers, DEFAULT_FLOW, "code", undefined), [coder]);
+  // Review runs on OpenRouter: no pod may stay kept for it.
+  assert.deepEqual(nextNodeKeys(layers, DEFAULT_FLOW, "review", undefined), []);
+  // The audio agent runs on OpenRouter; its speech tool on a pod of its own, which is the node's.
+  const keys = nextNodeKeys(layers, DEFAULT_FLOW, "audio", undefined);
+  assert.equal(keys.length, 1);
+  assert.notEqual(keys[0], coder);
+  // Planning gets no tools: the voice profile serves no planning agent, being a generator.
+  assert.deepEqual(nextNodeKeys(layers, DEFAULT_FLOW, "plan", undefined), []);
+  // A team's agents count together, its merge agent with them.
+  const flow: Flow = { ...DEFAULT_FLOW, teams: { build: { members: ["design", "code"] } } };
+  assert.deepEqual(nextNodeKeys(layers, flow, "build" as Stage, undefined), [key("code", 3)]);
 });

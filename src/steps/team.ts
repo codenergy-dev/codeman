@@ -462,19 +462,20 @@ export async function teamRelease(services: Services): Promise<void> {
           "ledger-run": "",
         };
   const [merge, ...members] = agents;
-  if (runtime.input("continues") !== "true") {
-    for (const member of members) {
-      const kept = closed[member.stage];
-      if (!kept?.["kept-pod"] && !kept?.["kept-tool-pods"]) continue;
-      try {
-        await releaseKeptPod(
+  // Each member's kept pods, but for those the task's next run can use (`keptForNext`).
+  let handedOver = false;
+  for (const member of members) {
+    const kept = closed[member.stage];
+    if (!kept?.["kept-pod"] && !kept?.["kept-tool-pods"]) continue;
+    try {
+      handedOver =
+        (await releaseKeptPod(
           servicesFor(services, new OverlayRuntime(runtime, inputs(member), member.stage)),
-        );
-      } catch (error) {
-        runtime.warning(
-          `[${member.stage}] Could not release its pod, which terminates itself once idle: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+        )) || handedOver;
+    } catch (error) {
+      runtime.warning(
+        `[${member.stage}] Could not release its pod, which terminates itself once idle: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
   const overlay = new OverlayRuntime(
@@ -483,5 +484,8 @@ export async function teamRelease(services: Services): Promise<void> {
     "team",
   );
   await release(servicesFor(services, overlay));
-  for (const [name, value] of overlay.outputs) runtime.output(name, value);
+  for (const [name, value] of overlay.outputs) {
+    // A member's pod handed over starts the next run too, whose select forms the takers' batch.
+    runtime.output(name, name === "handed-over" && handedOver ? "true" : value);
+  }
 }

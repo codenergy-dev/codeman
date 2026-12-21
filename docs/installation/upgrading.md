@@ -1134,6 +1134,34 @@ To roll back, between runs: remove the generator profiles, `group`, `kind` and t
 > [!NOTE]
 > For Codeman's contributors: the e2e suite gains the `generators` profile, a group of the workflow's matrix that needs a linux/amd64 host ([the suite](../development/e2e/suite.md)). The dispatch-only [OpenRouter check](../development/e2e/openrouter-check.md) reads the secret `CODEMAN_OPENROUTER_API_KEY` from Codeman's `E2E` environment: a regular OpenRouter API key, used only by Codeman's code outside the jail.
 
+### Pods stop sooner once nobody uses them
+
+- **Since:** 2026-12-21 ([plan to stop pods nobody uses sooner](../plans/2026-12-12-stop-pods-nobody-uses-sooner.md)).
+- **Who is affected:** pod profiles and tools' pods.
+- **Breaking:** no. The templates stay version 7; no setting, secret or variable changes.
+
+The agent job now signs the life of each of its pod runs, so a pod's gateway stops a run, then the pod, minutes after its job is gone ([signs of life](../inference/pods.md#signs-of-life)).
+
+| | Before | Now |
+| --- | --- | --- |
+| A run whose `agent` job died, as after a forced cancel | Stopped after 30 minutes without a request | Stopped 5 minutes after its last sign of life; one whose job never signed, after 30 minutes without a request, as before |
+| An agent that sends no request for 30 minutes, as while it runs a long test | Stopped | Goes on while its job signs |
+| A pod whose runs were all stopped that way | Waited 15 minutes for their `close-key` | Waits 5 minutes, unless a task keeps it |
+| A pod kept for the task's next run, whose node runs on other keys only, as on OpenRouter | Kept until that run, then released | Released at once: handed over to the pool's ready tasks, or terminated ([keeping](../inference/pods.md#keeping)) |
+| A pod handed over while the task's leg goes on in this run | Not handed over: kept for the leg | Handed over, and `next-run` starts the run that forms the takers' batch |
+| A keep lease in the pod registry | `until` | Also `from`, its start, and `open-key` logs how long the pod waited since then ([data layout](../backend/data-layout.md)) |
+
+A pod runs the gateway of the commit that created it, and pods with different gateways never share ([claiming](../inference/pods.md#claiming)). So pods that run when you pin the new commit keep the 30 minutes until they end. A gateway from before ignores `alive`; older versions ignore a lease's `from`.
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both, between runs.
+2. **Let the agent job reach its pods** for its whole length, setup and hooks included, as it already does for its watch.
+
+#### How to verify
+
+A task that rejoins its kept pod logs, in `open-key`, `Pod … waited … minutes for this run since the task's run that kept it closed.`
+
 ## Older versions
 
 What Codeman does with what older versions left: tasks, pod images and records. None asks for anything, except where a row says so.

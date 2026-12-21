@@ -3,8 +3,10 @@ import { test } from "node:test";
 import { Gateway, sha256 } from "./gateway/gateway.ts";
 import { fakeEngine } from "./testing/fake-gpu.ts";
 import {
+  ALIVE_MS,
   type Alarm,
   gatewaySpend,
+  LifeSigns,
   openRouterSpend,
   type Spend,
   type SpendSource,
@@ -162,6 +164,147 @@ test("checks at once, then every interval, until it is stopped", async () => {
   await stop();
   assert.deepEqual(alarms, ["notice", "wrap-up"]);
   assert.deepEqual(waits, [5, 5, 5]);
+});
+
+/** A run's spend that leaves it all its limit. */
+const FREE: Spend = { spent: 0, limit: 1, refused: false };
+
+/** A wait the test ends by hand, one tick at a time, which records each interval asked. */
+function ticks() {
+  const waits: number[] = [];
+  let tick = () => {};
+  const wait = (ms: number, signal: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      waits.push(ms);
+      tick = resolve;
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
+  const settle = async (count: number) => {
+    while (waits.length < count) await new Promise((resolve) => setImmediate(resolve));
+  };
+  return { waits, wait, next: () => tick(), settle };
+}
+
+test("signs each pod run's life every minute, the first at once, until the step stops it", async () => {
+  const reads: string[] = [];
+  const logs: string[] = [];
+  const clock = ticks();
+  const signs = new LifeSigns({ wait: clock.wait, log: (message) => logs.push(message) });
+  let failing = true;
+  signs.start([
+    {
+      name: "the run",
+      read: async () => {
+        reads.push("run");
+        return FREE;
+      },
+    },
+    {
+      name: "the run on the pod of speech",
+      read: async () => {
+        reads.push("tool");
+        if (failing) throw new Error("The gateway answered 502.");
+        return { spent: 0, limit: 1, refused: false };
+      },
+    },
+    {
+      name: "an older gateway's run",
+      read: async () => {
+        reads.push("older");
+        throw new Unsupported("The pod's gateway does not report the run's spend.");
+      },
+    },
+  ]);
+  // Started twice, as by a retry: it signs once a minute still.
+  signs.start([
+    {
+      name: "again",
+      read: async () => {
+        reads.push("again");
+        return FREE;
+      },
+    },
+  ]);
+  await clock.settle(1);
+  assert.deepEqual(reads, ["run", "tool", "older"], "at once, before any session or hook");
+  clock.next();
+  await clock.settle(2);
+  failing = false;
+  clock.next();
+  await clock.settle(3);
+  await signs.stop();
+  assert.deepEqual(clock.waits, [ALIVE_MS, ALIVE_MS, ALIVE_MS]);
+  assert.equal(ALIVE_MS, 60_000);
+  assert.deepEqual(
+    reads,
+    ["run", "tool", "older", "run", "tool", "run", "tool"],
+    "a failed read is tried again; an older gateway is read no more",
+  );
+  assert.deepEqual(logs, [
+    "Could not sign the life of the run on the pod of speech on its pod's gateway (The gateway answered 502.); trying again every 60 seconds.",
+  ]);
+  const after = reads.length;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(reads.length, after, "nothing after the stop");
+});
+
+test("signs nothing without pod runs, and a stop before the start signs nothing", async () => {
+  const clock = ticks();
+  const none = new LifeSigns({ wait: clock.wait });
+  none.start([]);
+  await none.stop();
+  assert.deepEqual(clock.waits, []);
+  let read = false;
+  const stopped = new LifeSigns({ wait: clock.wait });
+  await stopped.stop();
+  stopped.start([
+    {
+      name: "the run",
+      read: async () => {
+        read = true;
+        return FREE;
+      },
+    },
+  ]);
+  await stopped.stop();
+  assert.equal(read, false);
+});
+
+test("a gateway records the signs of the run's own token, which keep a run that asked for them", async () => {
+  let now = 1_000_000;
+  const gateway = new Gateway({
+    upstream: "http://127.0.0.1:1/v1",
+    engine: fakeEngine,
+    now: () => now,
+  });
+  gateway.startRun({
+    tokenSha256: sha256("token"),
+    limit: 1,
+    start: now,
+    meter: { kind: "time", pricePerSecond: 0.0001 },
+    task: "7",
+    alive: true,
+  });
+  const { server, url } = await gateway.listen();
+  try {
+    const clock = ticks();
+    const signs = new LifeSigns({ wait: clock.wait });
+    signs.start([{ name: "the run", read: gatewaySpend(`${url}/v1`, "token") }]);
+    for (let minute = 1; minute <= 10; minute++) {
+      await clock.settle(minute);
+      now += ALIVE_MS;
+      gateway.expireRuns(30 * MINUTE, 5 * MINUTE);
+      clock.next();
+    }
+    await clock.settle(11);
+    await signs.stop();
+    assert.equal(gateway.serving, true, "10 minutes of signs, without a request");
+    now += 5 * MINUTE;
+    gateway.expireRuns(30 * MINUTE, 5 * MINUTE);
+    assert.equal(gateway.serving, false, "5 minutes after the step's end");
+  } finally {
+    server.close();
+  }
 });
 
 test("reads a run's spend from its gateway, and an older gateway cannot tell", async () => {

@@ -554,8 +554,9 @@ jobs:
       continues: ${{ steps.codeman.outputs.continues }}
       status: ${{ steps.codeman.outputs.status }}
       result: ${{ steps.codeman.outputs.result }}
-      # The node due next in the task's leg.
+      # The node due next in the task's leg, and the settings keys it may run on.
       next: ${{ steps.codeman.outputs.next }}
+      next-keys: ${{ steps.codeman.outputs.next-keys }}
       stages: ${{ steps.codeman.outputs.stages }}
     steps:
       # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
@@ -656,7 +657,7 @@ jobs:
       wanted: ${{ steps.codeman.outputs.wanted }}
       # The pod went to ready tasks of its key, whose batch the next run's select forms.
       handed-over: ${{ steps.codeman.outputs.handed-over }}
-      # The task's leg goes on in this run, at the node due next: no next run.
+      # The task's leg goes on in this run, at the node due next: no next run, unless handed-over.
       goes-on: ${{ steps.codeman.outputs.goes-on }}
     steps:
       # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
@@ -703,6 +704,7 @@ jobs:
           continues: ${{ needs.apply.outputs.continues }}
           stage: ${{ inputs.stage }}
           next: ${{ needs.apply.outputs.next }}
+          next-keys: ${{ needs.apply.outputs.next-keys }}
           handle: ${{ needs.open-key.outputs.handle }}
           inference: ${{ needs.start.outputs.inference }}
           ledger-run: ${{ needs.start.outputs.ledger-run }}
@@ -716,14 +718,14 @@ jobs:
 
   # Starts another run once this task's claim ended, when the task moved, so its next step does
   # not wait for the run's other tasks, nor for the schedule; when another run wanted the task
-  # for new commands; or when release-pod handed the pod over to ready tasks, whose batch that
-  # run's select forms, waking their repositories through its dispatch job. That run stops early
-  # when nothing can move. No secrets, no checkout.
+  # for new commands; or, even while the task's leg goes on, when release-pod handed a pod over
+  # to ready tasks, whose batch that run's select forms, waking their repositories through its
+  # dispatch job. That run stops early when nothing can move. No secrets, no checkout.
   next-run:
     name: Next run
     needs: [apply, release-pod]
     # always(): the claim's end may have failed; the next run then leaves the task to its expiry.
-    if: always() && needs.release-pod.outputs.goes-on != 'true' && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true' || needs.release-pod.outputs.handed-over == 'true')
+    if: always() && (needs.release-pod.outputs.handed-over == 'true' || (needs.release-pod.outputs.goes-on != 'true' && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true')))
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:

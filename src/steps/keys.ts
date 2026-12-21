@@ -234,6 +234,8 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
     // A team's agent, which runs at once with its task's others (docs/tasks/teams.md).
     ...(runtime.input("team-agent") ? { agent: runtime.input("team-agent") } : {}),
     ...(tools.length > 0 ? { siblings: true } : {}),
+    // The agent job signs the life of each of its pod runs: the agent's and its tools'.
+    alive: true,
   };
   // The agent's instance and the tools' pods open at once: each may wait for its pod's start.
   const [agentOpen, ...toolOpens] = await Promise.allSettled([
@@ -640,9 +642,10 @@ async function openRouterCosts(
 
 /**
  * Ends the task's jobs: releases the task's keep lease on the pod that `closeKey` kept, unless
- * `apply` says the task goes on to another run now, and hands the pod over to the pool's ready
- * tasks that a batch on its key takes now, or terminates it when no other task uses or keeps it;
- * then ends this run's claim on the task, whatever the pod's release did, so the next run may
+ * `apply` says the task goes on to another run now on a node that can use the pod (`next-keys`),
+ * and hands the pod over to the pool's ready tasks that a batch on its key takes now, or
+ * terminates it when no other task uses or keeps it; then, unless the task's leg goes on in this
+ * run, ends this run's claim on the task, whatever the pod's release did, so the next run may
  * pick it. Says whether another run's `select` wanted the task meanwhile (`wanted`), and whether
  * it handed the pod over (`handed-over`), for the job that starts the next run, whose `select`
  * forms the takers' batch. A kept pod that this job does not reach terminates itself after its
@@ -665,9 +668,7 @@ export async function release(services: Services): Promise<void> {
     );
     if (finished.goesOn) {
       runtime.info(`#${task}'s leg goes on in this run, at its ${next} node; the claim stays.`);
-      runtime.output("goes-on", "true");
-      runtime.output("handed-over", "false");
-      runtime.output("wanted", "false");
+      await goOn(services);
       return;
     }
   }
@@ -677,9 +678,7 @@ export async function release(services: Services): Promise<void> {
     runtime.info(
       `#${task} goes on in this run, at its ${runtime.input("expected")} node; the claim stays.`,
     );
-    runtime.output("goes-on", "true");
-    runtime.output("handed-over", "false");
-    runtime.output("wanted", "false");
+    await goOn(services);
     return;
   }
   runtime.output("goes-on", "false");
@@ -714,8 +713,57 @@ export async function release(services: Services): Promise<void> {
 }
 
 /**
- * Releases the kept pod, and the kept pods of the run's tools; true when it handed one over to
- * the pool's ready tasks.
+ * The task's leg goes on in this run: the claim stays, and so do the kept pods its next node can
+ * use; the others are released. A hand-over starts the next run (`handed-over`), whose `select`
+ * forms the takers' batch, while this run's leg goes on. A release that fails warns and does not
+ * fail the job, which would skip the next node: the pod terminates itself once idle.
+ */
+async function goOn(services: Services): Promise<void> {
+  const { runtime } = services;
+  runtime.output("goes-on", "true");
+  runtime.output("wanted", "false");
+  let handedOver = false;
+  try {
+    handedOver = await releaseKeptPod(services);
+  } catch (error) {
+    runtime.warning(
+      `Could not release a pod the next node cannot use, which terminates itself once idle: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  runtime.output("handed-over", String(handedOver));
+  if (handedOver) {
+    runtime.info("The next run starts now, and its select forms the batch that takes the pod.");
+  }
+}
+
+/**
+ * Whether a kept pod of settings key `key` stays for the task's next run: when the task goes on,
+ * unless `apply` named the settings keys of the node due next (`next-keys`) and `key` is not among
+ * them (decision 6 of the plan to stop pods nobody uses sooner). A pod whose key is unknown, as
+ * from an older choice, stays.
+ */
+export function keptForNext(runtime: Services["runtime"], key: string | undefined): boolean {
+  if (runtime.input("continues") !== "true") return false;
+  const keys = nextKeys(runtime.input("next-keys"));
+  return keys === undefined || key === undefined || keys.includes(key);
+}
+
+/** `next-keys`, as `apply` outputs it; undefined when empty or unreadable. */
+function nextKeys(text: string): string[] | undefined {
+  if (text.trim() === "") return undefined;
+  try {
+    const value: unknown = JSON.parse(text);
+    return Array.isArray(value) && value.every((one) => typeof one === "string")
+      ? value
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Releases the kept pod, and the kept pods of the run's tools, but for those the task's next run
+ * can use (`keptForNext`); true when it handed one over to the pool's ready tasks.
  */
 export async function releaseKeptPod(services: Services): Promise<boolean> {
   const { runtime } = services;
@@ -735,9 +783,14 @@ async function releaseAgentPod(services: Services, choice: InferenceChoice): Pro
     runtime.info("No pod to release: close-key kept none.");
     return false;
   }
-  if (runtime.input("continues") === "true") {
+  if (keptForNext(runtime, choice.concurrency?.key)) {
     runtime.info("No pod to release: the task goes on to another run, which the pod is kept for.");
     return false;
+  }
+  if (runtime.input("continues") === "true") {
+    runtime.info(
+      "The task goes on to a node whose settings do not run on this pod: it is released for it.",
+    );
   }
   const handle = runtime.input("handle", { required: true });
   return releaseOne(services, choice, handle, () => ledgerRun(runtime), runtime);
@@ -777,18 +830,19 @@ async function releaseOne(
 
 /**
  * Releases the tools' pods that `close-key` kept (`kept-tool-pods`), as the agent's: unless the
- * task goes on to another run, which they are kept for. A pod that cannot be released terminates
- * itself once idle; a warning says so. True when one was handed over.
+ * task's next run can use them (`keptForNext`). A pod that cannot be released terminates itself
+ * once idle; a warning says so. True when one was handed over.
  */
 async function releaseToolPods(services: Services, choice: InferenceChoice): Promise<boolean> {
   const { runtime } = services;
   const text = runtime.input("kept-tool-pods");
-  if (text === "" || runtime.input("continues") === "true") return false;
+  if (text === "") return false;
   const kept = JSON.parse(text) as Record<string, string>;
   let handed = false;
   for (const run of parseToolRuns(runtime.input("tool-runs"))) {
     if (!kept[run.run]) continue;
     const tool = choice.tools?.[run.index];
+    if (keptForNext(runtime, tool?.pod.concurrency?.key)) continue;
     const log = tool ? toolLog(runtime, tool) : runtime;
     try {
       if (!tool) throw new Error(`The inference input has no tool pod ${run.index}.`);

@@ -24,7 +24,7 @@ import {
   parseStageOutput,
   type RouteOutput,
 } from "../output.ts";
-import { type Flow, leg, legOf, nodeChosen, routeChoices } from "../pipeline.ts";
+import { type Flow, leg, legOf, nodeChosen, routeChoices, teamOf } from "../pipeline.ts";
 import type { Conventions } from "../platform/conventions.ts";
 import type { Platform } from "../platform/platform.ts";
 import type { FileChange, TreeFile } from "../platform/types.ts";
@@ -57,8 +57,10 @@ import {
   writeAnswers,
 } from "../record.ts";
 import { type ReplayCommit, replayHistory } from "../replay.ts";
+import { roundMembers } from "../rounds.ts";
 import type { Runtime } from "../runtime/runtime.ts";
 import type { Services } from "../services.ts";
+import { resolveRun, type SettingsLayer, servedCounts } from "../settings.ts";
 import {
   addRow,
   duration,
@@ -71,6 +73,7 @@ import {
   customStates,
   isMediaStage,
   isWorkStage,
+  MERGE_AGENT_STAGE,
   MERGE_STAGE,
   PREVIEW_STAGE,
   routedStageOfState,
@@ -93,6 +96,7 @@ import {
 } from "../webdocs.ts";
 import { MAX_OUTPUT_BYTES } from "./agent.ts";
 import { readTask, resultDir } from "./common.ts";
+import { withStageKinds } from "./start.ts";
 import { readTeamPlan, type TeamPlan } from "./team.ts";
 import { agentContext, type TeamResult } from "./team-agent.ts";
 
@@ -120,6 +124,7 @@ export async function apply(services: Services): Promise<void> {
     else if (task.action === "route") await applyRoute(task, io);
     else await applyPlan(task, io);
   }
+  await outputNextKeys(services, task, io);
   // The task's own next-run job reads it: each task's jobs start the next run themselves.
   runtime.output("chain", String(chain));
 }
@@ -134,6 +139,8 @@ interface Io {
   resultDir: string;
   /** The platform with credentials that may write workflows, to accept staged ones. */
   workflowsPlatform: () => Platform;
+  /** How the run ended, as `finish` wrote it: whether the task goes on, and its record. */
+  ended?: { goesOn: boolean; next: string; record: TaskRecord | undefined } | undefined;
 }
 
 /** What the earlier jobs report, from the step's inputs. Older workflow files lack some. */
@@ -199,6 +206,78 @@ export function jobResults(runtime: Runtime): JobResults {
     podShared: runtime.input("pod-shared") === "true",
     podTime: parsePodTime(runtime.input("pod-time")),
   };
+}
+
+/**
+ * Outputs `next-keys` when the task goes on to a node it names: the settings keys its next node
+ * may run on, which `release-pod` keeps the task's pods for, and no others (decision 6 of the plan
+ * to stop pods nobody uses sooner). Nothing when the next node is unknown, or its keys cannot be
+ * read, as when a profile's kind cannot be inferred: `release-pod` then keeps the pods as before.
+ */
+async function outputNextKeys(services: Services, task: TaskContext, io: Io): Promise<void> {
+  const ended = io.ended;
+  if (!ended?.goesOn || ended.next === "" || !task.admission) return;
+  const node = ended.next as Stage;
+  try {
+    const stages = nodeAgents(task.flow, node, ended.record).roles;
+    const filled = await withStageKinds(services, task, stages);
+    const admission = filled.admission;
+    if (!admission) return;
+    const keys = nextNodeKeys(
+      [admission.own, ...admission.inherited],
+      task.flow,
+      node,
+      ended.record,
+    );
+    io.runtime.output("next-keys", JSON.stringify(keys));
+  } catch (error) {
+    io.runtime.info(
+      `Could not read the settings keys of the ${node} node, so the task's pods stay kept for it: ${oneLine(error instanceof Error ? error.message : String(error))}`,
+    );
+  }
+}
+
+/** The stages a node's agents work on, a team's merge agent first, and how many run at once. */
+function nodeAgents(
+  flow: Flow,
+  node: Stage,
+  record: TaskRecord | undefined,
+): { roles: Stage[]; count: number } {
+  if (!teamOf(flow, node)) return { roles: [node], count: 1 };
+  const { members } = roundMembers(flow, node, record, "");
+  const roles = [MERGE_AGENT_STAGE as Stage, ...members];
+  return { roles, count: roles.length };
+}
+
+/**
+ * The settings keys a node may run on, sorted: at each count that serves each of its agents, its
+ * profile's key when a pod serves it, and the keys of its tools' pods, which planning and routing
+ * do not get. A team's agents are counted together, as `team-start` admits them.
+ */
+export function nextNodeKeys(
+  layers: readonly SettingsLayer[],
+  flow: Flow,
+  node: Stage,
+  record: TaskRecord | undefined,
+): string[] {
+  const { roles, count } = nodeAgents(flow, node, record);
+  const keys = new Set<string>();
+  for (const stage of roles) {
+    const served = servedCounts(layers, stage, count);
+    if (!served.ok) throw new Error(served.error);
+    for (const offer of served.value) {
+      if (offer.pod) keys.add(offer.key);
+      if (stage === "route" || stage === "plan") continue;
+      const run = resolveRun(
+        layers,
+        { stage, tasks: offer.tasks, stageCount: count },
+        { profile: offer.profile },
+      );
+      if (!run.ok) throw new Error(run.error);
+      for (const tool of run.value.tools) if (!tool.shared && tool.pod) keys.add(tool.pod.key);
+    }
+  }
+  return [...keys].sort();
 }
 
 /**
@@ -1481,7 +1560,9 @@ async function finish(
 ): Promise<void> {
   io.runtime.output("continues", String(goesOn(state)));
   // The node due next in the task's leg, which `release-pod` lets work in this run.
-  io.runtime.output("next", (view.record ?? task.record)?.next?.[0] ?? "");
+  const next = (view.record ?? task.record)?.next?.[0] ?? "";
+  io.runtime.output("next", next);
+  io.ended = { goesOn: goesOn(state), next, record: view.record ?? task.record ?? undefined };
   // The node's outputs, for the pipeline's jobs after it: its status, or `waiting` for a run that
   // tries again later, and what it recorded.
   const node = nodeOf(task);
@@ -1750,6 +1831,7 @@ export async function teamApply(services: Services): Promise<void> {
   };
   const chain = chains(task.action, io.jobs.keyJob, io.jobs.keyStatus);
   if (!(await keyFailed(task, io))) await applyTeam(task, plan, io);
+  await outputNextKeys(services, task, io);
   runtime.output("chain", String(chain));
 }
 

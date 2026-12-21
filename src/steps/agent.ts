@@ -12,6 +12,7 @@ import {
   RELEASES_DOCS_URL,
   refusedReference,
 } from "../attachments.ts";
+import type { Fetch } from "../budget.ts";
 import {
   BASELINE_DIR,
   type Change,
@@ -24,6 +25,7 @@ import {
   writeBaseline,
 } from "../collect.ts";
 import { decrypt } from "../crypto.ts";
+import { E2E } from "../e2e.ts";
 import type { HarnessOptions } from "../harness/harness.ts";
 import { harnesses } from "../harness/index.ts";
 import {
@@ -37,7 +39,7 @@ import {
 import { type AgentAccess, agentAccess } from "../inference/access.ts";
 import { ENGINES } from "../inference/engines.ts";
 import { inferenceChoice } from "../inference/index.ts";
-import { usageReport } from "../inference/selfhosted.ts";
+import { parseHandle, usageReport } from "../inference/selfhosted.ts";
 import { commits, fileBytesLimit, instructionsOf } from "../instructions.ts";
 import {
   abortMerge,
@@ -92,9 +94,10 @@ import {
   generatorBackends,
   mediaToolsProblem,
   startGeneratorTools,
+  type ToolPodAccess,
 } from "../tools/agent.ts";
 import { toolPodAccess } from "../tools/runs.ts";
-import { Watch } from "../watch.ts";
+import { gatewaySpend, LifeSigns, type SignedRun, Watch } from "../watch.ts";
 import { GENERIC_TOOL } from "../webdocs.ts";
 import { readTask, resultDir, workdir } from "./common.ts";
 import { FIX_MS, type Supervised, superviseAgent } from "./supervise.ts";
@@ -132,21 +135,58 @@ export function hookSettings(runtime: Services["runtime"]): {
  */
 export async function agent(services: Services): Promise<void> {
   let reached = false;
+  // The step signs its pod runs' life until its end (docs/inference/pods.md#signs-of-life).
+  const signs = new LifeSigns({ log: (message) => services.runtime.info(oneLine(message)) });
   try {
-    await agentJob(services, () => {
-      reached = true;
-    });
+    await agentJob(
+      services,
+      () => {
+        reached = true;
+      },
+      signs,
+    );
   } catch (error) {
     // Before the agent could reach its model, the run used nothing; without a report, close-key
     // would count a Serverless run's whole limit.
     if (!reached) services.runtime.output("gateway-usage", JSON.stringify(NOTHING_USED));
     throw error;
+  } finally {
+    await signs.stop();
+  }
+}
+
+/**
+ * The pod runs whose life an agent step signs (decision 1 of the plan to stop pods nobody uses
+ * sooner): its own, named `name`, when its handle is a pod run's, and each of its tools' pods'.
+ */
+export function podRuns(
+  run: { name: string; handle: string; baseUrl: string; token: string },
+  tools: readonly ToolPodAccess[],
+  fetchFn: Fetch = E2E?.fetch ?? fetch,
+): SignedRun[] {
+  const own =
+    run.baseUrl !== "" && onPodHandle(run.handle)
+      ? [{ name: run.name, read: gatewaySpend(run.baseUrl, run.token, fetchFn) }]
+      : [];
+  const pods = tools.map((tool) => ({
+    name: `${run.name} on the pod of ${tool.profiles.join(", ")}`,
+    read: gatewaySpend(tool.baseUrl, tool.token, fetchFn),
+  }));
+  return [...own, ...pods];
+}
+
+/** Whether `text` is a pod run's handle: OpenRouter's and Serverless's runs have no pod to sign. */
+function onPodHandle(text: string): boolean {
+  try {
+    return parseHandle(text).mode === "pod";
+  } catch {
+    return false;
   }
 }
 
 const NOTHING_USED = { requests: 0, inputTokens: 0, outputTokens: 0, cost: 0, start: 0, end: 0 };
 
-async function agentJob(services: Services, reached: () => void): Promise<void> {
+async function agentJob(services: Services, reached: () => void, signs: LifeSigns): Promise<void> {
   const { runtime, conventions } = services;
   const task = readTask(runtime);
   const secret = runtime.input("encryption-secret", { required: true });
@@ -158,6 +198,18 @@ async function agentJob(services: Services, reached: () => void): Promise<void> 
     runtime.input("encrypted-tool-keys"),
     secret,
     (token) => runtime.mask(token),
+  );
+  // From the step's first moment: its gateways stop a run that gives no sign for minutes.
+  signs.start(
+    podRuns(
+      {
+        name: "the run",
+        handle: runtime.input("handle"),
+        baseUrl: runtime.input("base-url"),
+        token: apiKey,
+      },
+      toolPods,
+    ),
   );
   const harnessName = runtime.input("harness") || "opencode";
   const harness = harnesses[harnessName];

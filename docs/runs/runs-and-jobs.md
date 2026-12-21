@@ -96,7 +96,7 @@ When a task moved and its leg ended, the `next-run` job of the node that worked 
 | Got no key because its provider had no room for a pod (`profile-unavailable`) | Yes | The next run's `select` sets the profile aside and serves it with the next ([fallback](../settings/profiles.md#fallback)). |
 | Waits for more ready tasks | No | No run moves it until there are enough. |
 
-- A task that moved nothing starts no other run, unless its claim is `wanted` ([claims](#claims)), or `release-pod` handed its pod over to ready tasks: then the next run's `select` forms their batch ([handing a pod over](batches.md#handing-a-pod-over)). The loop is bounded by the budgets, `max-runs` and the states: tasks that are blocked, done or awaiting an answer never start a run.
+- A task that moved nothing starts no other run, unless its claim is `wanted` ([claims](#claims)), or `release-pod` handed its pod over to ready tasks: then the next run's `select` forms their batch ([handing a pod over](batches.md#handing-a-pod-over)). A hand-over starts it even while the task's leg goes on in this run, as when the node due next cannot use the pod ([keeping](../inference/pods.md#keeping)). The loop is bounded by the budgets, `max-runs` and the states: tasks that are blocked, done or awaiting an answer never start a run.
 - `next-run` logs "A run already waits for select" when `codeman-select` has a pending job: GitHub replaces it with the one this dispatch starts, which reads the same state.
 
 ## Jobs
@@ -172,7 +172,7 @@ Jobs that do not apply to a task are skipped:
 - a task that only records answers or accepts workflows goes through `settle` in `select.yml`, and not through the pipeline;
 - every node that does not work in this run is idle: only its `start` runs ([several stages per run](../tasks/pipeline.md#several-stages-per-run));
 - `release-pod` always runs, but releases a pod only after a run whose task kept one; see [self-hosted inference](../inference/self-hosted.md);
-- `next-run` runs only when the task moved, its claim was `wanted`, or its pod was handed over.
+- `next-run` runs only when the task moved or its claim was `wanted`, and its leg ended; or when its pod was handed over.
 
 ### What each job does
 
@@ -187,8 +187,8 @@ Jobs that do not apply to a task are skipped:
 | `agent` | `open-key` opened the run's access | On the pipeline's `runner`, `ubuntu-26.04` by default: checks that the runner holds the jail ([what the runner needs](agent.md#what-the-runner-needs)), and runs the repository's [setup action](agent.md#the-repositorys-setup-action) when the pipeline names one. Then runs the harness on a copy of the checkout, and uploads what it changed as an artifact, even when the agent fails or runs out of time. For a Serverless run, also runs the gateway, outside the sandbox. See [the agent](agent.md). |
 | `close-key` | `open-key` created a key or a gateway run, whatever happened after | Ends the run's access: disables the key, or ends the run on its gateway. Reads what the run spent, on a pod with its inference, idle and start costs, and records it in the ledger with what the providers say now of the task's earlier runs. For Serverless, splits the worker's time with the runs that shared it. Reports the task's spend from the ledger. Keeps the pod for the next run on its settings (a keep lease) or leaves it, and terminates it when no other task uses or keeps it. Does the same for each tool's pod's run. |
 | `apply` | The node works, once the jobs before it end | Validates the agent's result and writes it to its own task: commits, pull request, labels, run and status comments, spend, and the node's status, outputs and runs in the task record. Says whether the task goes on to another agent run (`continues`), whether it moved (`chain`), and the node's `status` and `result`. |
-| `release-pod` | The node works, once the jobs before it end; when the task goes on to the node due next in this run, it keeps the claim and the pod and stops there (`goes-on`) | When `close-key` kept a pod, the agent's or a tool's, and the task does not go on to another run now or `apply` failed, ends the task's keep lease on that pod. When no other task uses or keeps it, hands it over to the pool's ready tasks that a batch on its key takes now ([handing a pod over](batches.md#handing-a-pod-over)), or terminates it. Then ends this run's [claim](#claims) on the task, and says whether another run wanted it (`wanted`), and whether it handed the pod over (`handed-over`). |
-| `next-run` | `apply` says the task moved, or `release-pod` that its claim was wanted or that it handed the pod over | Starts another run, after `release-pod`. Logs when a run already waits for `select`. |
+| `release-pod` | The node works, once the jobs before it end; when the task goes on to the node due next in this run, it keeps the claim and stops there (`goes-on`), after releasing the pods that node cannot use | When `close-key` kept a pod, the agent's or a tool's, and the task does not go on to another run now on a node that can use it ([keeping](../inference/pods.md#keeping)), or `apply` failed, ends the task's keep lease on that pod. When no other task uses or keeps it, hands it over to the pool's ready tasks that a batch on its key takes now ([handing a pod over](batches.md#handing-a-pod-over)), or terminates it. Then ends this run's [claim](#claims) on the task, and says whether another run wanted it (`wanted`), and whether it handed the pod over (`handed-over`). |
+| `next-run` | `apply` says the task moved, or `release-pod` that its claim was wanted, unless the task's leg goes on in this run; or `release-pod` handed a pod over, even then | Starts another run, after `release-pod`. Logs when a run already waits for `select`. |
 
 A [check node](../tasks/checks-and-hooks.md#check-nodes) calls `check.yml`, whose jobs run no LLM:
 
@@ -262,7 +262,8 @@ A task's jobs pass their outputs to each other as one workflow's jobs do. GitHub
 | `continues` output | `apply` | `release-pod` |
 | `chain` output | `apply` | `next-run` |
 | `next` output: the node due next | `apply` | `release-pod` |
-| `goes-on` output | `release-pod` | `next-run`, which starts no run while the leg goes on |
+| `next-keys` output: the settings keys the node due next may run on ([keeping](../inference/pods.md#keeping)) | `apply` | `release-pod` |
+| `goes-on` output | `release-pod` | `next-run`, which starts no run while the leg goes on, unless a pod was handed over |
 | `status` and `result` outputs | `apply` | The node's outputs, which the pipeline's jobs after it read ([outputs](../tasks/pipeline.md#outputs)) |
 | `wanted` output | `release-pod` | `next-run` |
 | `handed-over` output | `release-pod` | `next-run` |

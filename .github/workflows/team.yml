@@ -443,6 +443,7 @@ jobs:
       status: ${{ steps.codeman.outputs.status }}
       result: ${{ steps.codeman.outputs.result }}
       next: ${{ steps.codeman.outputs.next }}
+      next-keys: ${{ steps.codeman.outputs.next-keys }}
     steps:
       # This workflow's own commit, the one the caller pinned: a commit of codenergy-dev/codeman's
       # main, since GitHub also serves its forks' commits under its name, and the one select ran.
@@ -582,6 +583,7 @@ jobs:
           closed: ${{ needs.close-key.outputs.closed }}
           continues: ${{ needs.apply.outputs.continues }}
           next: ${{ needs.apply.outputs.next }}
+          next-keys: ${{ needs.apply.outputs.next-keys }}
           firebase-project: ${{ vars.CODEMAN_FIREBASE_PROJECT }}
           workload-identity-provider: ${{ vars.CODEMAN_WORKLOAD_IDENTITY_PROVIDER }}
           service-account: ${{ vars.CODEMAN_SERVICE_ACCOUNT }}
@@ -592,14 +594,14 @@ jobs:
 
   # Starts another run once this task's claim ended, when the task moved, so its next step does
   # not wait for the run's other tasks, nor for the schedule; when another run wanted the task
-  # for new commands; or when release-pod handed the pod over to ready tasks, whose batch that
-  # run's select forms, waking their repositories through its dispatch job. That run stops early
-  # when nothing can move. No secrets, no checkout.
+  # for new commands; or, even while the task's leg goes on, when release-pod handed a pod over
+  # to ready tasks, whose batch that run's select forms, waking their repositories through its
+  # dispatch job. That run stops early when nothing can move. No secrets, no checkout.
   next-run:
     name: Next run
     needs: [apply, release]
     # always(): the claim's end may have failed; the next run then leaves the task to its expiry.
-    if: always() && needs.release.outputs.goes-on != 'true' && (needs.apply.outputs.chain == 'true' || needs.release.outputs.wanted == 'true' || needs.release.outputs.handed-over == 'true')
+    if: always() && (needs.release.outputs.handed-over == 'true' || (needs.release.outputs.goes-on != 'true' && (needs.apply.outputs.chain == 'true' || needs.release.outputs.wanted == 'true')))
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
