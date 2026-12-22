@@ -32,7 +32,13 @@ const ROOTS: RootsEnvironment = {
   CURL_CA_BUNDLE: "/tmp/codeman/roots/roots.pem",
 };
 
-const policy: PodPolicy = { startBy: 1_000_000, keptIdleMs: 900_000, runIdleMs: 1_800_000 };
+const policy: PodPolicy = {
+  startBy: 1_000_000,
+  keptIdleMs: 900_000,
+  runIdleMs: 1_800_000,
+  aliveIdleMs: 300_000,
+  silentIdleMs: 300_000,
+};
 
 test("a pod that never served terminates at its start limit", () => {
   const state = { ready: false, serving: false, lastActivity: 0 };
@@ -74,6 +80,20 @@ test("a pod whose runs were stopped waits for their closes, then terminates", ()
   assert.match(expiry(stopped, policy, 4_900_000) ?? "", /no key job ended them/);
 });
 
+test("a pod whose runs were all stopped for their jobs' silence waits 5 minutes for their closes", () => {
+  const silent = {
+    ready: true,
+    serving: false,
+    lastActivity: 4_000_000,
+    awaitingClose: true,
+    silent: true,
+  };
+  assert.equal(expiry(silent, policy, 4_299_999), undefined);
+  assert.match(expiry(silent, policy, 4_300_000) ?? "", /gave no sign of life/);
+  // A state from before the signs, or with another stop among them: the kept-idle time.
+  assert.equal(expiry({ ...silent, silent: false }, policy, 4_300_000), undefined);
+});
+
 test("a kept pod waits for its task's next run up to its idle limit", () => {
   const kept = { ready: true, serving: false, lastActivity: 2_000_000 };
   assert.equal(expiry(kept, policy, 2_899_999), undefined);
@@ -90,6 +110,8 @@ test("reads the pod's settings from its environment", () => {
   assert.equal(settings.policy.startBy, Date.parse("2026-10-03T12:25:00Z"));
   assert.equal(settings.policy.keptIdleMs, 900_000);
   assert.equal(settings.policy.runIdleMs, 1_800_000);
+  assert.equal(settings.policy.aliveIdleMs, 300_000, "5 minutes without a sign of life");
+  assert.equal(settings.policy.silentIdleMs, 300_000);
   assert.deepEqual(settings.ollama, { ok: true, value: {} }, "no Ollama settings");
   assert.equal(settings.policy.startWithinMs, undefined, "no limit from the container's start");
   assert.equal(settings.policy.startedAt, undefined);

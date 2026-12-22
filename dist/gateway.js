@@ -1956,6 +1956,7 @@ var SPENT = {
 function otherStop(message3) {
   return { status: 503, code: "run_stopped", message: message3 };
 }
+var SILENT = otherStop("This run's job gave no sign of life for too long.");
 var RunStopped = class extends Error {
   stop;
   constructor(stop2) {
@@ -2217,6 +2218,14 @@ var Gateway = class {
   get awaitingClose() {
     return this.#runs.some((run) => run.stopped !== void 0 && !run.closed);
   }
+  /**
+   * Whether every run the pod served was stopped for its job's silence, one of them still waits
+   * for its key job, and no task keeps the pod: the pod then waits less for those key jobs
+   * (decision 4 of the plan to stop pods nobody uses sooner).
+   */
+  get silent() {
+    return this.awaitingClose && this.#runs.every((run) => run.stopped === SILENT) && this.#keepers().length === 0;
+  }
   /** The runs being served, for the pod's limits. */
   get runs() {
     return this.#runs.filter((run) => run.active).map((run) => ({ deadline: this.#deadline(run), lastActivity: run.lastActivity }));
@@ -2238,15 +2247,20 @@ var Gateway = class {
     return now + Math.floor((run.limit - this.#cost(run)) / run.meter.pricePerSecond * 1e3);
   }
   /**
-   * Stops the runs whose budget is spent or whose agent made no request for `runIdleMs`, alone or
-   * all together: from then on they take none of the pod's time. Their key jobs still end them
-   * and read their usage; a pod left without a run waits for them (`expiry`).
+   * Stops the runs whose budget is spent, those whose job signed its life and then gave no sign
+   * for `aliveIdleMs`, and the others whose agent made no request for `runIdleMs`, a signing run
+   * before its first sign included (decision 7 of the plan to stop pods nobody uses sooner), alone
+   * or all together: from then on they take none of the pod's time. Their key jobs still end them
+   * and read their usage; a pod left without a run waits for them (`expiry`). Without
+   * `aliveIdleMs`, every run gets `runIdleMs`.
    */
-  expireRuns(runIdleMs) {
+  expireRuns(runIdleMs, aliveIdleMs) {
     const now = this.#now();
     for (const run of this.#runs.filter((one) => one.active)) {
       if (!this.#withinBudget(run)) this.#stop(run, SPENT);
-      else if (now - run.lastActivity >= runIdleMs) {
+      else if (run.lastSign !== void 0 && aliveIdleMs !== void 0) {
+        if (now - run.lastSign >= aliveIdleMs) this.#stop(run, SILENT);
+      } else if (now - run.lastActivity >= runIdleMs) {
         this.#stop(run, otherStop("This run made no request for too long."));
       }
     }
@@ -2389,7 +2403,8 @@ var Gateway = class {
   }
   /**
    * A run's spend, to its own token, until its key job ends it. A read is not the agent's
-   * activity: the agent job watches a silent run too, which must still stop.
+   * activity: the agent job watches a silent run too, which must still stop. It is the sign of
+   * life of a run that signs its own.
    */
   #spend(request, response) {
     const token = bearer(request);
@@ -2399,6 +2414,7 @@ var Gateway = class {
       send(response, 401, error("Invalid token."));
       return;
     }
+    if (run.active && run.alive) run.lastSign = this.#now();
     const cost = this.#cost(run);
     const spent = run.stopped === SPENT || cost >= run.limit;
     send(response, 200, { cost, limit: run.limit, spent });
@@ -2643,7 +2659,7 @@ function parseJson(text) {
 }
 function runSettings(body) {
   if (typeof body !== "object" || body === null) return void 0;
-  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group, agent } = body;
+  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group, agent, alive } = body;
   const positive2 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/.test(tokenSha256)) return void 0;
   if (!positive2(limit) || !positive2(start) || !positive2(pricePerSecond)) return void 0;
@@ -2652,10 +2668,12 @@ function runSettings(body) {
   if (agent !== void 0 && (typeof agent !== "string" || !AGENT.test(agent) || !task)) {
     return void 0;
   }
+  if (alive !== void 0 && typeof alive !== "boolean") return void 0;
   const named = {
     ...task ? { task } : {},
     ...group ? { group } : {},
-    ...agent ? { agent } : {}
+    ...agent ? { agent } : {},
+    ...alive ? { alive: true } : {}
   };
   if (idleSeconds === void 0) {
     return { tokenSha256, limit, start, meter: { kind: "time", pricePerSecond }, ...named };
@@ -4453,6 +4471,8 @@ function captureOutput(log, stream, name) {
 // src/gateway/pod.ts
 var GATEWAY_PORT = 8080;
 var FAILURE_GRACE_MS = 2 * 6e4;
+var ALIVE_IDLE_MS = 5 * 6e4;
+var SILENT_IDLE_MS = 5 * 6e4;
 function expiry(state, policy, now) {
   if (!state.ready) {
     if (now >= policy.startBy) return "the model was not served in time";
@@ -4462,7 +4482,9 @@ function expiry(state, policy, now) {
     }
     return void 0;
   }
-  if (state.serving || now - state.lastActivity < policy.keptIdleMs) return void 0;
+  const wait = state.silent ? policy.silentIdleMs : policy.keptIdleMs;
+  if (state.serving || now - state.lastActivity < wait) return void 0;
+  if (state.silent) return "its runs' jobs gave no sign of life, and no key job ended them in time";
   return state.awaitingClose ? "it stopped its runs, and no key job ended them in time" : "no run came to use it";
 }
 function podSettings(env, startedAt = Date.now()) {
@@ -4488,6 +4510,8 @@ function podSettings(env, startedAt = Date.now()) {
       startBy,
       keptIdleMs: keptIdle * 6e4,
       runIdleMs: runIdle * 6e4,
+      aliveIdleMs: ALIVE_IDLE_MS,
+      silentIdleMs: SILENT_IDLE_MS,
       ...startWithin === void 0 ? {} : { startWithinMs: startWithin * 6e4, startedAt }
     },
     ollama: parseOllamaVariables(env.CODEMAN_OLLAMA),
@@ -6365,7 +6389,7 @@ async function main() {
     });
   }
   setInterval(() => {
-    gateway.expireRuns(settings.policy.runIdleMs);
+    gateway.expireRuns(settings.policy.runIdleMs, settings.policy.aliveIdleMs);
     const reason = expiry(gateway, settings.policy, Date.now());
     if (reason) void terminate(reason);
   }, 15e3).unref();

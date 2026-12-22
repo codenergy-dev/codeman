@@ -118,7 +118,7 @@ Only a refresh of an OpenRouter run's cost from its key writes `expired`. Other 
 | `status` | `creating`, `serving`, `abandoned` or `ended` |
 | `live` | Whether the registry holds it: until it ends |
 | `claimedAt`, `claimedBy`, `creatingUntil` | The creation lease |
-| `leases` | Each with `holder` (`owner/name#task`, or `pool` for a [pool keep lease](../inference/pods.md#leases)), `run`, `kind` (`run` or `keep`) and `until` |
+| `leases` | Each with `holder` (`owner/name#task`, or `pool` for a [pool keep lease](../inference/pods.md#leases)), `run`, `kind` (`run` or `keep`) and `until`; a keep lease also `from`, when it began, absent from older documents |
 | `seats` | The holders, by [seat](../glossary.md#seat) |
 | `manifest` | A pod with [generators](../glossary.md#generator), a [group's](../inference/pods.md#a-groups-pod) or a [tool's](../inference/pods.md#a-tools-pod): `generators`, each with `kind` and `model`, and `swaps`, whether they swap with its model, or among themselves on a pod of generators only. Absent from a pod without generators. No job reads it back |
 | `resolution` | What the pod runs and the release policy's check of it, written with the creation lease; see [below](#resolution). Absent from older pods |

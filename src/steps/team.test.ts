@@ -289,6 +289,7 @@ class Run {
         keys,
         closed: closed.outputs.closed ?? "{}",
         next: applied.outputs.next ?? "",
+        "next-keys": applied.outputs["next-keys"] ?? "",
         continues: applied.outputs.continues ?? "",
       },
       runId: this.runId,
@@ -410,6 +411,8 @@ test("a team of two members: each commit integrated, the history replayed, one r
   // The task branch gets every commit, the merge with both parents, and moves on to review.
   assert.equal(team.applied?.outputs.status, "done");
   assert.equal(team.applied?.outputs.next, "review");
+  // Review runs on OpenRouter: no pod stays kept for it.
+  assert.equal(team.applied?.outputs["next-keys"], "[]");
   assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
   const branch = record(platform, issue)?.branch ?? "";
   assert.equal(platform.file(branch, "src/limit.ts"), "export const limit = 10;\n");

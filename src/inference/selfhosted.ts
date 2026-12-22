@@ -75,6 +75,8 @@ import {
   type Change,
   CREATE_LEASE_MS,
   heldBy,
+  type Lease,
+  POOL_HOLDER,
   type PodDescription,
   PodRegistry,
   type RegisteredPod,
@@ -1184,8 +1186,12 @@ export class PodInference implements InferenceProvider {
         if (handle) return handle;
         continue;
       }
+      // Read at the join, before the pod is checked.
+      const waited = waitedLine(claim.pod.pod ?? "", claim.kept, this.#now());
       try {
-        return await this.#attach(claim.pod, run, token, holder, claim.seat, false, log);
+        const handle = await this.#attach(claim.pod, run, token, holder, claim.seat, false, log);
+        if (waited) log.info(waited);
+        return handle;
       } catch (error) {
         // It failed to start, or it no longer answers: no task joins it any more.
         log.warning(
@@ -1527,6 +1533,8 @@ export class PodInference implements InferenceProvider {
       pricePerSecond: handle.pricePerSecond,
       ...(handle.shared ? { task: handle.shared.task } : {}),
       ...(handle.shared && handle.agent ? { agent: handle.agent } : {}),
+      // Older gateways ignore it, and keep the minutes without a request.
+      ...(run.alive ? { alive: true } : {}),
     });
     const served = generatorsOnly ? `its generators (${generatorsOf(this.#settings)})` : model;
     const how = own
@@ -2294,6 +2302,22 @@ function estimatedShare(handle: PodHandle, now: Date, log: Log, billed?: number)
     `The run's cost is an estimate, since its pod's gateway did not report it: the pod's time since the run started, ${usd(elapsed)}${capped ? `, capped at the run's limit, ${usd(cost)}` : ""}.`,
   );
   return cost;
+}
+
+/**
+ * How long a pod waited for the run that joins it now, since the keep lease the join replaced
+ * began: the close of the task's run that kept it, or the pool's hand-over (decision 5 of the plan
+ * to stop pods nobody uses sooner). Undefined without such a lease, or one from before its start
+ * was recorded.
+ */
+export function waitedLine(pod: string, kept: Lease | undefined, now: Date): string | undefined {
+  if (!kept?.from) return undefined;
+  const minutes = (Math.max(0, now.getTime() - kept.from.getTime()) / 60_000).toFixed(1);
+  const since =
+    kept.holder === POOL_HOLDER
+      ? "release-pod handed it over to the pool's ready tasks"
+      : "the task's run that kept it closed";
+  return `Pod ${pod} waited ${minutes} minutes for this run since ${since}.`;
 }
 
 /** The tasks that still use or keep a pod, for the logs. */

@@ -40,6 +40,12 @@ export interface Lease {
   kind: "run" | "keep";
   until: Date;
   /**
+   * When a keep lease began: the close of the run that kept the pod, from which `open-key` tells
+   * how long the pod waited for the next run (decision 5 of the plan to stop pods nobody uses
+   * sooner). Absent from run leases and from older documents.
+   */
+  from?: Date | undefined;
+  /**
    * A team's agent that holds the run lease, by its stage: the agents of one task, in one
    * workflow run, each hold their own, under the task's one seat (decision 35 of the team mode
    * plan). Absent outside teams.
@@ -124,7 +130,16 @@ export interface PodDescription {
  * pods of the task's key as its `concurrency` allows.
  */
 export type Claim =
-  | { kind: "join"; pod: RegisteredPod; seat: number }
+  | {
+      kind: "join";
+      pod: RegisteredPod;
+      seat: number;
+      /**
+       * The keep lease the join replaced: the task's own, else the pool's that it dropped; none
+       * when neither held the pod.
+       */
+      kept?: Lease | undefined;
+    }
   | { kind: "wait"; pod: RegisteredPod }
   | { kind: "create"; pod: RegisteredPod; seat: number }
   | { kind: "full"; pods: number };
@@ -277,6 +292,10 @@ export class PodRegistry {
           const seats = serving.seats.includes(holder) ? serving.seats : [...serving.seats, holder];
           // A task that joins drops the pool's keep lease: the pod waits for a taker no more. Its
           // own lease is replaced, but for its team's other agents' in this workflow run.
+          const keeps = serving.leases.filter((one) => one.kind === "keep");
+          const kept =
+            keeps.find((one) => one.holder === holder) ??
+            keeps.find((one) => one.holder === POOL_HOLDER);
           const leases = [
             ...serving.leases.filter(
               (one) =>
@@ -294,6 +313,7 @@ export class PodRegistry {
             kind: "join",
             pod: { ...serving, leases, seats },
             seat: seats.indexOf(holder) + 1,
+            ...(kept ? { kept } : {}),
           };
         }
         for (const pod of pods) {
@@ -444,7 +464,13 @@ export class PodRegistry {
         );
         leases = [...leases.filter((one) => one.holder !== holder), ...others];
         if (options.keepUntil) {
-          leases.push({ holder, run: mine?.run ?? "", kind: "keep", until: options.keepUntil });
+          leases.push({
+            holder,
+            run: mine?.run ?? "",
+            kind: "keep",
+            until: options.keepUntil,
+            from: now,
+          });
         } else if (options.agent !== undefined) {
           // The task's keep lease, from an agent of its team that left before, stays.
           leases.push(
@@ -460,6 +486,7 @@ export class PodRegistry {
             run: mine?.run ?? "",
             kind: "keep",
             until: options.poolKeepUntil,
+            from: now,
           };
           return { leases: [...leases.filter((one) => one.holder !== POOL_HOLDER), kept] };
         }
@@ -656,6 +683,7 @@ function leaseFields(lease: Lease): Value {
     run: lease.run,
     kind: lease.kind,
     until: lease.until,
+    ...(lease.from === undefined ? {} : { from: lease.from }),
     ...(lease.agent === undefined ? {} : { agent: lease.agent }),
   };
 }
@@ -693,12 +721,14 @@ export function registered(document: StoredDocument): RegisteredPod {
     const until = date(lease?.until);
     if (!holder || !until) return [];
     const agent = text(lease?.agent);
+    const from = date(lease?.from);
     return [
       {
         holder,
         run: text(lease?.run) ?? "",
         kind: lease?.kind === "keep" ? "keep" : "run",
         until,
+        ...(from === undefined ? {} : { from }),
         ...(agent === undefined ? {} : { agent }),
       },
     ];

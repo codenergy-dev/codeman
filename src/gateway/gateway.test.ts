@@ -407,6 +407,109 @@ const taskRun = (token: string, task: string, start: number, limit = 1) => ({
   task,
 });
 
+/** A pod's limits, as Codeman creates it. */
+const POLICY: PodPolicy = {
+  startBy: 0,
+  keptIdleMs: 15 * 60_000,
+  runIdleMs: 30 * 60_000,
+  aliveIdleMs: 5 * 60_000,
+  silentIdleMs: 5 * 60_000,
+};
+
+/** Reads a run's spend with its token, as the agent job's signs of life do. */
+async function sign(url: string, token: string): Promise<number> {
+  const response = await fetch(`${url}/run`, { headers: { Authorization: `Bearer ${token}` } });
+  await response.body?.cancel();
+  return response.status;
+}
+
+test("a run that asked to sign its life is stopped 5 minutes after its last sign; before its first, after 30 without a request", async () => {
+  const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
+  let now = 1_000_000;
+  const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
+  const expire = () => instance.expireRuns(POLICY.runIdleMs, POLICY.aliveIdleMs);
+  instance.startRun({ ...taskRun("signs", "7", now), alive: true });
+  instance.startRun({ ...taskRun("stops", "8", now), alive: true });
+  instance.startRun({ ...taskRun("never", "9", now), alive: true });
+  instance.startRun(taskRun("old", "10", now));
+  // Each minute, two of them sign; none makes a request, as an agent running a long test.
+  for (let minute = 1; minute <= 4; minute++) {
+    now += 60_000;
+    assert.equal(await sign(url, "signs"), 200);
+    assert.equal(await sign(url, "stops"), 200);
+    expire();
+  }
+  assert.equal(instance.lastActivity, 1_000_000, "a sign is no request of the agent");
+  // One stops signing, as when its job was cancelled; the other goes on for 30 minutes.
+  for (let minute = 5; minute <= 31; minute++) {
+    now += 60_000;
+    assert.equal(await sign(url, "signs"), 200);
+    expire();
+    const active = instance.status().active;
+    if (minute === 5) assert.deepEqual(active, ["7", "8", "9", "10"], "no sign yet is no stop");
+    if (minute === 8) assert.deepEqual(active, ["7", "8", "9", "10"]);
+    if (minute === 9) assert.deepEqual(active, ["7", "9", "10"], "5 minutes after its last sign");
+    if (minute === 29) assert.deepEqual(active, ["7", "9", "10"]);
+    if (minute === 30) assert.deepEqual(active, ["7"], "30 minutes without a request");
+  }
+  assert.equal((await call(url, "stops")).status, 503);
+  // The run whose job never signed, as one whose agent job never started, and the run that did
+  // not ask, keep the 30 minutes without a request.
+  const never = await call(url, "never");
+  assert.equal(never.status, 503);
+  assert.match(await never.text(), /run_stopped/);
+  assert.equal((await call(url, "old")).status, 503);
+  assert.equal((await call(url, "signs")).status, 200, "30 minutes without a request");
+  // Without the sign's limit, as from an older loop, every run gets the minutes without a request.
+  instance.startRun({ ...taskRun("alone", "11", now), alive: true });
+  now += 29 * 60_000;
+  instance.expireRuns(POLICY.runIdleMs);
+  assert.ok((instance.status().active as string[]).includes("11"));
+});
+
+test("the admin route takes a run's sign of life as a boolean; older clients send none", () => {
+  const settings = { tokenSha256: sha256("x"), limit: 1, start: 1, pricePerSecond: 1 };
+  assert.equal(runSettings({ ...settings, alive: true })?.alive, true);
+  assert.equal(runSettings({ ...settings, alive: false })?.alive, undefined);
+  assert.equal(runSettings(settings)?.alive, undefined);
+  assert.equal(runSettings({ ...settings, alive: "yes" }), undefined);
+});
+
+test("a pod whose runs were all stopped for their silence waits 5 minutes for their key jobs; 15 otherwise", async () => {
+  let now = 1_000_000;
+  const { instance, url } = await gateway({ upstream: "unused", now: () => now });
+  const expire = () => instance.expireRuns(POLICY.runIdleMs, POLICY.aliveIdleMs);
+  instance.startRun({ ...taskRun("a", "7", now), alive: true });
+  instance.startRun({ ...taskRun("b", "8", now), alive: true });
+  assert.equal(await sign(url, "a"), 200);
+  assert.equal(await sign(url, "b"), 200);
+  now += 5 * 60_000;
+  expire();
+  assert.equal(instance.serving, false);
+  assert.equal(instance.silent, true);
+  const stoppedAt = now;
+  assert.equal(expiry(instance, POLICY, stoppedAt + 5 * 60_000 - 1), undefined);
+  assert.match(expiry(instance, POLICY, stoppedAt + 5 * 60_000) ?? "", /no sign of life/);
+  // A key job that comes keeps the pod for its task's next run, for the kept-idle time.
+  now += 60_000;
+  instance.endRun({ tokenSha256: sha256("a"), keep: true });
+  assert.equal(instance.silent, false);
+  assert.equal(expiry(instance, POLICY, now + 15 * 60_000 - 1), undefined);
+  assert.match(expiry(instance, POLICY, now + 15 * 60_000) ?? "", /no key job ended them/);
+
+  // A run stopped for its budget, or for no request, beside it: 15 minutes.
+  const other = await gateway({ upstream: "unused", now: () => now });
+  other.instance.startRun({ ...taskRun("c", "7", now), alive: true });
+  other.instance.startRun(taskRun("d", "8", now, 0.01));
+  assert.equal(await sign(other.url, "c"), 200);
+  now += 5 * 60_000;
+  other.instance.expireRuns(POLICY.runIdleMs, POLICY.aliveIdleMs);
+  assert.equal(other.instance.serving, false);
+  assert.equal(other.instance.silent, false, "run d spent its budget");
+  assert.equal(expiry(other.instance, POLICY, now + 5 * 60_000), undefined);
+  assert.match(expiry(other.instance, POLICY, now + 15 * 60_000) ?? "", /no key job ended them/);
+});
+
 test("serves several runs at once, each to its own token, and ending one leaves the others", async () => {
   const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
   const { instance, url } = await gateway({ upstream: upstream.url });
@@ -547,7 +650,7 @@ test("a lone spent run stops and takes no more of the pod; the pod waits for its
   const upstream = await engine(() => ({ chunks: [JSON.stringify(completion)] }));
   let now = 1_000_000;
   const { instance, url } = await gateway({ upstream: upstream.url, now: () => now });
-  const policy: PodPolicy = { startBy: 0, keptIdleMs: 15 * 60_000, runIdleMs: 30 * 60_000 };
+  const policy: PodPolicy = { ...POLICY, startBy: 0 };
   // US$ 0.01 lasts 50 seconds alone.
   instance.startRun(taskRun("a", "7", now, 0.01));
   now += 50_000;
@@ -620,7 +723,7 @@ test("a run stopped for its budget answers 402, which agents do not retry; one s
 test("a pod whose stopped runs no key job ends terminates after its kept-idle time", async () => {
   let now = 1_000_000;
   const { instance } = await gateway({ upstream: "unused", now: () => now });
-  const policy: PodPolicy = { startBy: 0, keptIdleMs: 15 * 60_000, runIdleMs: 30 * 60_000 };
+  const policy: PodPolicy = { ...POLICY, startBy: 0 };
   instance.startRun(taskRun("a", "7", now));
   instance.startRun(taskRun("b", "8", now, 0.01));
   // Shared, run b's US$ 0.01 lasts 100 seconds; run a goes on, then goes silent.

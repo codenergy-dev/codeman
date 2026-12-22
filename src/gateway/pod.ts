@@ -30,6 +30,18 @@ export const GATEWAY_PORT = 8080;
  */
 export const FAILURE_GRACE_MS = 2 * 60_000;
 
+/**
+ * How long a run whose job signed its life goes without a sign before the gateway stops it
+ * (decision 3 of the plan to stop pods nobody uses sooner). Until its first sign, it has
+ * `runIdleMs` without a request, as any run (decision 7).
+ */
+export const ALIVE_IDLE_MS = 5 * 60_000;
+/**
+ * How long a pod waits for the key jobs of runs that were all stopped for their jobs' silence,
+ * instead of `keptIdleMs` (decision 4 of the same plan).
+ */
+export const SILENT_IDLE_MS = 5 * 60_000;
+
 /** When a pod terminates itself. See docs/inference/pods.md. */
 export interface PodPolicy {
   /** The model must be served by then, in milliseconds since the epoch. */
@@ -48,8 +60,12 @@ export interface PodPolicy {
    * for the key jobs that end the runs it stopped and read their usage.
    */
   keptIdleMs: number;
-  /** A run without requests for this long has lost its agent. */
+  /** A run without requests for this long has lost its agent, unless its job signs its life. */
   runIdleMs: number;
+  /** A run whose job signed its life and gave no sign for this long since has lost its job. */
+  aliveIdleMs: number;
+  /** What a pod waits instead of `keptIdleMs` when its runs were all stopped for that silence. */
+  silentIdleMs: number;
 }
 
 /** What the gateway knows that decides whether the pod is still useful. */
@@ -61,13 +77,19 @@ export interface PodState {
   lastActivity: number;
   /** Whether a run the gateway stopped, for its budget or its silence, waits for its close. */
   awaitingClose?: boolean | undefined;
+  /**
+   * Whether every run was stopped for its job's silence, one still waits for its close, and no
+   * task keeps the pod (`Gateway.silent`).
+   */
+  silent?: boolean | undefined;
 }
 
 /**
  * Why the pod should terminate itself now, or undefined while it is useful. The gateway stops a
- * run that spent its budget or lost its agent (`Gateway.expireRuns`), never the pod at once: a
- * pod without a run being served waits `keptIdleMs` from its last activity, for the next runs of
- * the tasks that keep it, and for the key jobs that end its stopped runs and read their usage.
+ * run that spent its budget or lost its agent or its job (`Gateway.expireRuns`), never the pod at
+ * once: a pod without a run being served waits `keptIdleMs` from its last activity, for the next
+ * runs of the tasks that keep it, and for the key jobs that end its stopped runs and read their
+ * usage; `silentIdleMs` when those runs were all stopped for their jobs' silence.
  */
 export function expiry(state: PodState, policy: PodPolicy, now: number): string | undefined {
   if (!state.ready) {
@@ -82,7 +104,9 @@ export function expiry(state: PodState, policy: PodPolicy, now: number): string 
     }
     return undefined;
   }
-  if (state.serving || now - state.lastActivity < policy.keptIdleMs) return undefined;
+  const wait = state.silent ? policy.silentIdleMs : policy.keptIdleMs;
+  if (state.serving || now - state.lastActivity < wait) return undefined;
+  if (state.silent) return "its runs' jobs gave no sign of life, and no key job ended them in time";
   return state.awaitingClose
     ? "it stopped its runs, and no key job ended them in time"
     : "no run came to use it";
@@ -146,6 +170,8 @@ export function podSettings(
       startBy,
       keptIdleMs: keptIdle * 60_000,
       runIdleMs: runIdle * 60_000,
+      aliveIdleMs: ALIVE_IDLE_MS,
+      silentIdleMs: SILENT_IDLE_MS,
       ...(startWithin === undefined ? {} : { startWithinMs: startWithin * 60_000, startedAt }),
     },
     ollama: parseOllamaVariables(env.CODEMAN_OLLAMA),

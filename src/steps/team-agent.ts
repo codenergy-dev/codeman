@@ -50,10 +50,11 @@ import type { TaskContext } from "../tasks.ts";
 import { oneLine, truncate } from "../text.ts";
 import { generatorBackends, startGeneratorTools } from "../tools/agent.ts";
 import { toolPodAccess } from "../tools/runs.ts";
-import { Watch } from "../watch.ts";
+import { LifeSigns, type SignedRun, Watch } from "../watch.ts";
 import {
   MAX_OUTPUT_BYTES,
   modelAccess,
+  podRuns,
   refusedPath,
   repositoryRules,
   stopReason,
@@ -106,6 +107,16 @@ export interface TeamResult {
 }
 
 export async function teamAgent(services: Services): Promise<void> {
+  // The step signs each agent's pod runs' life until its end (docs/inference/pods.md#signs-of-life).
+  const signs = new LifeSigns({ log: (message) => services.runtime.info(oneLine(message)) });
+  try {
+    await teamAgentJob(services, signs);
+  } finally {
+    await signs.stop();
+  }
+}
+
+async function teamAgentJob(services: Services, signs: LifeSigns): Promise<void> {
   const { runtime } = services;
   const task = readTask(runtime);
   const plan = readTeamPlan(runtime, task.number);
@@ -114,6 +125,34 @@ export async function teamAgent(services: Services): Promise<void> {
   const keys = JSON.parse(runtime.input("keys") || "{}") as Record<string, Record<string, string>>;
   const secret = runtime.input("encryption-secret", { required: true });
   const agents = plan.agents.filter((agent) => keys[agent.stage]?.status === "opened");
+  // From the step's first moment, each agent's own runs: its gateways stop a run that gives no
+  // sign for minutes. An agent whose keys cannot be read fails in its own turn, below.
+  signs.start(
+    agents.flatMap((agent): SignedRun[] => {
+      const keyed = keys[agent.stage] ?? {};
+      try {
+        const token = decrypt(keyed["encrypted-key"] ?? "", secret);
+        runtime.mask(token);
+        const tools = toolPodAccess(
+          keyed["tool-runs"] ?? "",
+          keyed["encrypted-tool-keys"] ?? "",
+          secret,
+          (one) => runtime.mask(one),
+        );
+        return podRuns(
+          {
+            name: `the ${agent.stage} agent's run`,
+            handle: keyed.handle ?? "",
+            baseUrl: keyed["base-url"] ?? "",
+            token,
+          },
+          tools,
+        );
+      } catch {
+        return [];
+      }
+    }),
+  );
   const merge = agents.find((agent) => agent.role === "merge");
   if (!merge) throw new Error("The merge agent has no key: the team cannot start.");
   const harnessName = runtime.input("harness") || "opencode";

@@ -190,7 +190,7 @@ async function main(): Promise<void> {
   setInterval(() => {
     // Spent or silent runs stop, alone or all together, and take no more of the pod's time. A
     // pod left without a run waits for the key jobs that end them and read their usage.
-    gateway.expireRuns(settings.policy.runIdleMs);
+    gateway.expireRuns(settings.policy.runIdleMs, settings.policy.aliveIdleMs);
     const reason = expiry(gateway, settings.policy, Date.now());
     if (reason) void terminate(reason);
   }, 15_000).unref();

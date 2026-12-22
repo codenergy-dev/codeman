@@ -164,6 +164,84 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /**
+ * How often the agent step signs the life of each of its pod runs, by reading its spend on the
+ * pod's gateway (docs/inference/pods.md#signs-of-life).
+ */
+export const ALIVE_MS = 60_000;
+
+/** A pod run whose life the agent step signs: a name for the logs, and the read of its spend. */
+export interface SignedRun {
+  name: string;
+  read: SpendSource;
+}
+
+/**
+ * The agent step's signs of life to its pod runs' gateways (decision 1 of the plan to stop pods
+ * nobody uses sooner): from `start` to `stop`, the step's whole length, hooks and wrap-up
+ * included, it reads each run's `GET /run` every `everyMs`, the first at once, whatever the
+ * `Watch` reads besides. A gateway that stops hearing them stops the run, then its pod. A failed
+ * read is logged once per run and tried again at the next sign; a gateway from before `GET /run`
+ * is not read again: it never stops a run for its silence.
+ */
+export class LifeSigns {
+  readonly #everyMs: number;
+  readonly #wait: (ms: number, signal: AbortSignal) => Promise<void>;
+  readonly #log: (message: string) => void;
+  readonly #stop = new AbortController();
+  #loop: Promise<void> | undefined;
+
+  constructor(
+    options: {
+      everyMs?: number;
+      wait?: (ms: number, signal: AbortSignal) => Promise<void>;
+      log?: (message: string) => void;
+    } = {},
+  ) {
+    this.#everyMs = options.everyMs ?? ALIVE_MS;
+    this.#wait = options.wait ?? pause;
+    this.#log = options.log ?? (() => undefined);
+  }
+
+  /** Starts signing for `runs`, once; nothing to sign when none. */
+  start(runs: readonly SignedRun[]): void {
+    if (this.#loop || runs.length === 0 || this.#stop.signal.aborted) return;
+    const signal = this.#stop.signal;
+    const failed = new Set<string>();
+    let live = [...runs];
+    this.#loop = (async () => {
+      while (!signal.aborted && live.length > 0) {
+        const outcomes = await Promise.all(
+          live.map(async (run) => {
+            try {
+              await run.read(AbortSignal.any([signal, AbortSignal.timeout(READ_MS)]));
+              return true;
+            } catch (error) {
+              if (error instanceof Unsupported) return false;
+              if (!failed.has(run.name) && !signal.aborted) {
+                failed.add(run.name);
+                this.#log(
+                  `Could not sign the life of ${run.name} on its pod's gateway (${error instanceof Error ? error.message : String(error)}); trying again every ${Math.round(this.#everyMs / 1000)} seconds.`,
+                );
+              }
+              return true;
+            }
+          }),
+        );
+        live = live.filter((_, index) => outcomes[index]);
+        if (signal.aborted || live.length === 0) return;
+        await this.#wait(this.#everyMs, signal);
+      }
+    })();
+  }
+
+  /** Stops signing, at the step's end. */
+  async stop(): Promise<void> {
+    this.#stop.abort();
+    await this.#loop;
+  }
+}
+
+/**
  * A run's spend from its gateway, on a pod or in the agent job for Serverless, with the run's
  * token. A gateway from before `GET /run` answers 404: it cannot tell.
  */

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { HARNESS_PROMPT, type WrapUp } from "../prompt.ts";
 import type { AgentRun } from "../sandbox.ts";
-import { type Spend, Watch } from "../watch.ts";
+import { LifeSigns, type Spend, Watch } from "../watch.ts";
 import { type Supervision, superviseAgent } from "./supervise.ts";
 
 const MINUTE = 60_000;
@@ -315,4 +315,76 @@ test("after hooks that fail start fix passes while they fail, up to their attemp
   });
   await superviseAgent(always.supervised);
   assert.equal(always.calls.length, 3, "the session and two fix passes");
+});
+
+test("the step's signs of life go on across its sessions, its hooks and its wrap-up, until it stops them", async () => {
+  // The signs, as the agent step starts them before anything else (docs/inference/pods.md#signs-of-life).
+  let phase = "setup";
+  const signed: string[] = [];
+  let tick = () => {};
+  let waits = 0;
+  const signs = new LifeSigns({
+    wait: (_ms, signal) =>
+      new Promise<void>((resolve) => {
+        waits++;
+        tick = resolve;
+        signal.addEventListener("abort", () => resolve(), { once: true });
+      }),
+  });
+  const settle = async (count: number) => {
+    while (waits < count) await new Promise((resolve) => setImmediate(resolve));
+  };
+  signs.start([
+    {
+      name: "the run",
+      read: async () => {
+        signed.push(phase);
+        return { spent: 0, limit: 1, refused: false };
+      },
+    },
+  ]);
+  /** A minute passes in the current phase: one more sign. */
+  const minute = async () => {
+    const count = waits;
+    tick();
+    await settle(count + 1);
+  };
+  await settle(1);
+
+  // Out of time: a session, then the wrap-up.
+  const timedOut = supervision([
+    async ({ clock }) => {
+      phase = "session";
+      await minute();
+      clock.now += 50 * MINUTE;
+      return { exitCode: null, timedOut: true };
+    },
+    async () => {
+      phase = "wrap-up";
+      await minute();
+      return done;
+    },
+  ]);
+  assert.equal((await superviseAgent(timedOut.supervised)).wrappedUp, true);
+  // With time left: a session, then the after hooks, which pass.
+  const hooked = supervision(
+    [
+      async () => {
+        phase = "session";
+        return done;
+      },
+    ],
+    {
+      fixPrompt: async () => {
+        phase = "hooks";
+        await minute();
+        return undefined;
+      },
+    },
+  );
+  await superviseAgent(hooked.supervised);
+  phase = "collect";
+  await minute();
+  await signs.stop();
+  assert.deepEqual(signed, ["setup", "session", "wrap-up", "hooks", "collect"]);
 });

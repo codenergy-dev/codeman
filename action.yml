@@ -46,6 +46,8 @@ inputs:
     description: "(start) The task's entry of select's tasks output, as JSON: the fields the node's jobs read from start when select admitted it."
   next:
     description: "(release-pod) The node due next in the task's leg, as apply outputs it."
+  next-keys:
+    description: "(release-pod) next-keys output of the apply job: the settings keys of the node due next. A kept pod whose key is not among them is released even though the task goes on; an empty value, when apply could not read them, keeps the pods for the task's next run."
   when:
     description: "(start, check) The node's `when`, as GitHub evaluated it: `false`, `0`, `null` and an empty value make the node idle in this run, and skip it when it is due."
     default: "true"
@@ -161,7 +163,7 @@ inputs:
   kept-tool-pods:
     description: "(release-pod) kept-tool-pods output of the close-key job: the tools' pods to release, by their runs, when the task does not go on. Empty releases none."
   continues:
-    description: "(release-pod) continues output of the apply job: true keeps the pod for the task's next run."
+    description: "(release-pod) continues output of the apply job: true keeps the pod for the task's next run, when next-keys allows."
   team:
     description: "(team-start, team-release) The team node's name, in the pipeline (docs/tasks/teams.md)."
   stages:
@@ -269,10 +271,12 @@ outputs:
     description: "(apply) A route node's chosen stages, separated by spaces; empty for other nodes."
   next:
     description: "(apply) The node due next in the task's leg; empty when none."
+  next-keys:
+    description: "(apply) When the task goes on to a node it names, the settings keys that node may run on, as a JSON list: its agents' pods' and their tools' pods'. Absent when they cannot be read."
   result:
     description: "(apply) The node's recorded outputs, as JSON."
   goes-on:
-    description: "(release-pod) Whether the task's leg goes on in this run, at the node due next: then the claim stays, and no next run starts."
+    description: "(release-pod) Whether the task's leg goes on in this run, at the node due next: then the claim stays, and no next run starts unless a pod was handed over."
   wanted:
     description: "(release-pod) Whether another run's select skipped the task while this run held it, and it had new commands: true or false. When true, the next run starts for them."
   handed-over:

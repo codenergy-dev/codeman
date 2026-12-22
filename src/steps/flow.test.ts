@@ -2869,6 +2869,7 @@ test("a due node whose `when` is false is skipped: the next node of its leg work
     { status: "done", summary: "Tested.", commitMessage: "Test the limiter" },
   );
   assert.equal(test.applied.outputs.next, "review");
+  assert.equal(test.applied.outputs["next-keys"], "[]", "review runs on no pod");
   // Review, skipped at the end of its leg, ends the claim: the next run finds it due again.
   const last = await leg.start("review", "");
   assert.match(last.logged("info").join("\n"), /no node of its leg is due after it/);

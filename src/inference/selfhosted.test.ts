@@ -61,6 +61,7 @@ import {
   releasePod,
   START_MINUTES,
   vllmDiskGb,
+  waitedLine,
 } from "./selfhosted.ts";
 import { vllm } from "./vllm.ts";
 
@@ -229,6 +230,7 @@ test("a run creates a pod for its settings, held in the registry, and gives the 
   assert.equal(run?.limit, 1.5);
   assert.equal(run?.pricePerSecond, 0.0002);
   assert.equal(run?.task, undefined);
+  assert.equal(run?.alive, undefined, "a run whose job signs no life, as a check's");
   assert.ok(!opened.handle.includes(opened.credential));
 
   const [record] = await registry.live();
@@ -283,12 +285,22 @@ test("close reads the run's usage, costs its time, and keeps the pod for the tas
 });
 
 test("the task's next run reuses its kept pod, with a new token and its own start", async () => {
-  const { gpu, gateways, open, advance } = setup();
+  const { gpu, gateways, open, make, registry, advance } = setup();
   const first = await open("7", "300", {}, repository, 1.5);
   advance(10 * 60_000);
   await first.provider.close(first.opened.handle, new FakeRuntime());
+  const [kept] = await registry.live();
+  assert.deepEqual(
+    kept?.leases.map((lease) => [lease.kind, lease.from?.toISOString()]),
+    [["keep", "2026-10-03T12:10:00.000Z"]],
+    "the keep lease records its start, the run's close",
+  );
   advance(2 * 60_000);
   const second = await open("7", "301");
+  assert.match(
+    second.runtime.logged("info").join("\n"),
+    /Pod pod1 waited 2\.0 minutes for this run since the task's run that kept it closed\./,
+  );
   assert.equal(gpu.created.length, 1, "no new pod");
   assert.deepEqual(second.opened.pods, [{ pod: "pod1", event: "joined" }]);
   assert.equal(second.handle.podId, "pod1");
@@ -299,6 +311,14 @@ test("the task's next run reuses its kept pod, with a new token and its own star
     second.runtime.logged("info").join("\n"),
     /Reusing pod pod1, kept from the task's last run/,
   );
+  // The agent job of open-key's runs signs their life: the gateway is asked to stop them without.
+  await second.provider.close(second.opened.handle, new FakeRuntime());
+  const third = make();
+  await third.open(
+    { task: "7", runId: "302", limit: 1, reservationMs: 3_600_000, alive: true },
+    new FakeRuntime(),
+  );
+  assert.equal(gateways.state("pod1").run?.alive, true);
 });
 
 test("a model change ends the task's keep lease on its pod, which no other task holds", async () => {
@@ -3461,4 +3481,24 @@ test("a group's pod gets disk for its generators' files and each family's wheels
   // FLUX.2 klein's 16.0 GB of files, and the diffusers family's wheels.
   assert.equal(generatorsDiskGb({ modelBytes: 15_980_131_745, families: ["diffusers"] }), 32);
   assert.equal(generatorsDiskGb({ modelBytes: 1, families: ["diffusers", "triposr"] }), 33);
+});
+
+test("open-key's line tells how long the pod waited since its keep lease began", () => {
+  const now = new Date("2026-10-03T12:20:00Z");
+  const from = new Date("2026-10-03T12:12:30Z");
+  const until = new Date("2026-10-03T12:27:30Z");
+  assert.equal(
+    waitedLine("pod1", { holder: "o/r#7", run: "300", kind: "keep", until, from }, now),
+    "Pod pod1 waited 7.5 minutes for this run since the task's run that kept it closed.",
+  );
+  assert.equal(
+    waitedLine("pod1", { holder: POOL_HOLDER, run: "300", kind: "keep", until, from }, now),
+    "Pod pod1 waited 7.5 minutes for this run since release-pod handed it over to the pool's ready tasks.",
+  );
+  assert.equal(
+    waitedLine("pod1", { holder: "o/r#7", run: "300", kind: "keep", until }, now),
+    undefined,
+    "a lease from before its start was recorded",
+  );
+  assert.equal(waitedLine("pod1", undefined, now), undefined, "a pod no lease kept for the task");
 });

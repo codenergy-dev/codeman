@@ -101,9 +101,11 @@ A pod is kept only for runs that will use it ([plan for keeping pods only for ru
 
 | When | The pod |
 | --- | --- |
-| The task goes on to another run | Stays under the task's keep lease. The task's next run starts at once ([the next run](../runs/runs-and-jobs.md#the-next-run)) |
-| The task does not go on, and a batch on the pod's key would take ready tasks of the pool now | Goes to them, under a pool keep lease ([handing a pod over](../runs/batches.md#handing-a-pod-over)) |
+| The task goes on to another run, on a node whose settings may run on the pod's key | Stays under the task's keep lease. The task's next run starts at once ([the next run](../runs/runs-and-jobs.md#the-next-run)) |
+| The task does not go on, or goes on to a node that runs on other keys only, as on OpenRouter, and a batch on the pod's key would take ready tasks of the pool now | Goes to them, under a pool keep lease ([handing a pod over](../runs/batches.md#handing-a-pod-over)) |
 | Neither, and no other task uses or keeps it | Is terminated |
+
+`apply` reads the keys the node due next may run on: at each count, its agents' profiles' keys when a pod serves them, and their own tools' pods' keys. It outputs them as `next-keys`, which `release-pod` compares with each kept pod's key, the agent's and its tools' ([decision 6 of the plan to stop pods nobody uses sooner](../plans/2026-12-12-stop-pods-nobody-uses-sooner.md)). When `apply` cannot read them, as when a profile's kind cannot be inferred, it outputs none, and the pods stay kept, as before.
 
 `select` also leaves out the seats of a pod whose leases all expired, and prefers a later profile's live pod to a new pod of an earlier one ([warm pods first](../settings/profiles.md#warm-pods-first)).
 
@@ -132,6 +134,7 @@ stateDiagram-v2
 
 - `release-pod` ends the task's keep lease when `apply` says the task does not go on: it is not ready, routing or in a routed stage. When that would end the pod, it first looks for ready tasks of the pool that a batch on the pod's key takes now, and hands the pod over to them with a pool keep lease.
 - No task counts the pool keep lease's time: `release-pod` released the task on the gateway first. It is the pod's [untracked time](../budget/spend.md#untracked-time).
+- A keep lease and a pool keep lease record when they began (`from`). The `open-key` that joins the pod and drops one logs how long the pod waited since: `Pod … waited 2.0 minutes for this run since the task's run that kept it closed.` These measures are for shortening the 15 minutes later ([decision 5 of the plan to stop pods nobody uses sooner](../plans/2026-12-12-stop-pods-nobody-uses-sooner.md)).
 - The job that leaves no unexpired lease on the pod ends it in the registry and terminates it. That is `close-key` with `pod-reuse: run` or when the gateway does not answer, or `release-pod`. `close-key` never hands a pod over: with `pod-reuse: run` a pod ends with its runs, and a silent gateway abandons it.
 - A pod whose gateway did not answer a close, or that a task could not join, takes no new task. It stays while other leases hold it.
 - When the job cannot reach the registry, the pod stays. It terminates itself once no run uses it, after 15 idle minutes ([self-termination](#self-termination)).
@@ -149,8 +152,10 @@ stateDiagram-v2
 | A Runpod pod's gateway's first answer | Within 2 minutes per GB of the image's compressed size of the pod's creation ([a slow Runpod host](#a-slow-runpod-host)) |
 | A Runpod pod's image starts downloading | Read once, 2 minutes after the pod's creation ([a slow Runpod host](#a-slow-runpod-host)) |
 | A failed start reported | 2 minutes, then the pod terminates itself |
-| A pod with no run served | 15 minutes, then it terminates itself |
-| A run without a request | 30 minutes, then the gateway stops it |
+| A pod with no run served | 15 minutes, then it terminates itself; 5 minutes when its runs were all stopped for their jobs' silence |
+| The agent job's [signs of life](#signs-of-life) | Every minute, from its `agent` step's start to its end |
+| A run that signed its life, without a sign since | 5 minutes, then the gateway stops it |
+| A run without a request, before its first sign or when its client asked for no signs | 30 minutes, then the gateway stops it |
 | The gateway's checks of its runs and its pod | Every 15 seconds |
 | `close-key`'s calls to `/admin/end` | 3 tries, 5 seconds apart |
 
@@ -801,6 +806,21 @@ On a group's pod whose services swap, vLLM starts with `--enable-sleep-mode` and
 
 What the task counts for the pod, beyond its runs, is in [spend](../budget/spend.md#self-hosted-runs).
 
+### Signs of life
+
+A gateway sees only its agents' requests, so it cannot tell a busy agent, such as one running a long test suite, from a job that is gone. The agent job tells it ([plan to stop pods nobody uses sooner](../plans/2026-12-12-stop-pods-nobody-uses-sooner.md)):
+
+1. `open-key` opens each pod run with `alive: true` ([routes](self-hosted.md#routes)): the agent's and each of its [tools' pods'](#a-tools-pod).
+2. Codeman's `agent` step reads each of those runs' `GET /run` every minute, from its first moment to its end: sessions, hooks and wrap-up included. A team's agent step does it for each of its agents' runs. The [watch's](../runs/agent.md#the-watch) reads count too.
+3. The gateway records each read as the run's sign of life. A sign is not the agent's activity: it moves neither the run's nor the pod's last activity.
+4. A run that signed, then gave no sign for 5 minutes, is stopped: `503` `run_stopped`, as a spent run's `402`.
+5. Until its first sign, a run has the 30 minutes without a request, as any run: its job's own steps before Codeman's (a runner's queue, the checkouts, the repository's `setup` action) and `open-key`'s wait for its tools' pods give no sign. So does the run of an `open-key` that died before it gave the run on ([decision 7 of the plan](../plans/2026-12-12-stop-pods-nobody-uses-sooner.md)).
+
+> [!NOTE]
+> A read that fails is logged once, and tried again at the next sign. A gateway from before `GET /run` is not read again; it never asked for signs.
+
+A run whose client sent no `alive`, as an older one, keeps the 30 minutes without a request.
+
 ### Self-termination
 
 A pod terminates itself, each provider its own way:
@@ -817,7 +837,8 @@ A pod terminates itself, each provider its own way:
 | 2 minutes after its start failed | The key jobs that wait for it have read why |
 | 15 minutes without a run being served | No run came to use it |
 | 15 minutes after the gateway stopped its last run | No key job ended the stopped runs in time |
+| 5 minutes after the gateway stopped its last run, when it stopped every run for its job's silence and no task keeps the pod | Their jobs are likely gone, though a `close-key` may still come |
 
-The gateway stops a run that spent its budget or went 30 minutes without a request, alone or with every other run on the pod. From then on, the run takes none of the pod's time.
+The gateway stops a run that spent its budget, or lost its job: 5 minutes after its last [sign of life](#signs-of-life), or 30 minutes without a request before its first sign or when its client asked for no signs. It stops each alone or with every other run on the pod. From then on, the run takes none of the pod's time.
 
-A pod left without a run that way waits the same 15 minutes, counted from the last stop. It waits for the key jobs to end its runs and read their usage, and then for the next runs of the tasks that keep it. When a `close-key` or `release-pod` leaves no lease on it, that job terminates it at once ([the plan for keeping a spent pod for its close](../plans/2026-10-15-keep-a-spent-pod-for-its-close.md)). Pods on older images behave otherwise ([upgrading](../installation/upgrading.md#a-spent-pod-waits-for-its-close)).
+A pod left without a run that way waits the same 15 minutes, counted from the last stop; 5 minutes when every run was stopped for its job's silence, one still waits for its `close-key`, and no task keeps the pod ([decision 4 of the plan to stop pods nobody uses sooner](../plans/2026-12-12-stop-pods-nobody-uses-sooner.md)). It waits for the key jobs to end its runs and read their usage, and then for the next runs of the tasks that keep it. When a `close-key` or `release-pod` leaves no lease on it, that job terminates it at once ([the plan for keeping a spent pod for its close](../plans/2026-10-15-keep-a-spent-pod-for-its-close.md)). Pods on older images behave otherwise ([upgrading](../installation/upgrading.md#a-spent-pod-waits-for-its-close)).

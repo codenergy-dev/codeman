@@ -154,10 +154,10 @@ A dispatch can be refused: the App is not installed on the repository, its permi
 
 A pod that served a run is handed over to the pool's ready tasks rather than terminated, when a batch on its key would take them now ([decision 1 of the plan for keeping pods only for runs that will use them](../plans/2026-11-27-keep-pods-only-for-runs-that-will-use-them.md)):
 
-1. `release-pod` would end the pod: the task does not go on, and no other unexpired lease holds it.
+1. `release-pod` would end the pod: the task does not go on, or goes on to a node that cannot use the pod ([keeping](../inference/pods.md#keeping)), and no other unexpired lease holds it.
 2. It reads the board as a `select` would: the snapshots of the members that agree, without the tasks an unexpired batch holds or a run [claims](runs-and-jobs.md#claims). It forms batches with the seats of the registry's live pods, this one included, and the organization's `warm-pods`.
 3. When a batch forms on the pod's key, the pod stays, under a [pool keep lease](../inference/pods.md#leases) of 15 minutes, and `release-pod` outputs `handed-over: true`. Otherwise it terminates the pod, as before.
-4. The task's `next-run` starts its own repository's `codeman.yml`. Its `select` forms the batch: it starts its own repository's tasks, and reserves the others', which its `dispatch` job wakes ([waking the other repositories](#waking-the-other-repositories)).
+4. The task's `next-run` starts its own repository's `codeman.yml`, even while the task's leg goes on in this run. Its `select` forms the batch: it starts its own repository's tasks, and reserves the others', which its `dispatch` job wakes ([waking the other repositories](#waking-the-other-repositories)).
 
 No job gets a new token: `release-pod` keeps its secrets and `id-token: write` only, and `next-run` its `actions: write` only.
 

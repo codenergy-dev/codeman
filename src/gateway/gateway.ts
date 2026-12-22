@@ -108,6 +108,12 @@ export interface RunSettings {
   agent?: string | undefined;
   /** The runs that share the pod, for those that come later to find it. */
   group?: string | undefined;
+  /**
+   * Whether the run's job signs its life with `GET /run`: once it signed, the gateway stops the run
+   * after `aliveIdleMs` without a sign, instead of `runIdleMs` without a request (decisions 3 and
+   * 7 of the plan to stop pods nobody uses sooner). Absent from older clients.
+   */
+  alive?: true | undefined;
 }
 
 /** A request on its way to the engine: an OpenAI-compatible route, such as `/v1/models`. */
@@ -177,6 +183,9 @@ function otherStop(message: string): Stop {
   return { status: 503, code: "run_stopped", message };
 }
 
+/** A run whose job gave no sign of life for `aliveIdleMs`: it has likely lost its job. */
+const SILENT: Stop = otherStop("This run's job gave no sign of life for too long.");
+
 /** Why the gateway stopped a run, as the reason its open requests are aborted with. */
 class RunStopped extends Error {
   readonly stop: Stop;
@@ -206,6 +215,8 @@ interface Run extends RunSettings {
   noWorkerSince?: number | undefined;
   /** When it started, or its last request arrived or ended. */
   lastActivity: number;
+  /** For a run that signs its life: when its job last read `GET /run`. */
+  lastSign?: number | undefined;
   /** Its requests being forwarded, to abort when it stops. */
   open: Set<AbortController>;
 }
@@ -527,6 +538,19 @@ export class Gateway {
     return this.#runs.some((run) => run.stopped !== undefined && !run.closed);
   }
 
+  /**
+   * Whether every run the pod served was stopped for its job's silence, one of them still waits
+   * for its key job, and no task keeps the pod: the pod then waits less for those key jobs
+   * (decision 4 of the plan to stop pods nobody uses sooner).
+   */
+  get silent(): boolean {
+    return (
+      this.awaitingClose &&
+      this.#runs.every((run) => run.stopped === SILENT) &&
+      this.#keepers().length === 0
+    );
+  }
+
   /** The runs being served, for the pod's limits. */
   get runs(): { deadline: number | undefined; lastActivity: number }[] {
     return this.#runs
@@ -553,15 +577,20 @@ export class Gateway {
   }
 
   /**
-   * Stops the runs whose budget is spent or whose agent made no request for `runIdleMs`, alone or
-   * all together: from then on they take none of the pod's time. Their key jobs still end them
-   * and read their usage; a pod left without a run waits for them (`expiry`).
+   * Stops the runs whose budget is spent, those whose job signed its life and then gave no sign
+   * for `aliveIdleMs`, and the others whose agent made no request for `runIdleMs`, a signing run
+   * before its first sign included (decision 7 of the plan to stop pods nobody uses sooner), alone
+   * or all together: from then on they take none of the pod's time. Their key jobs still end them
+   * and read their usage; a pod left without a run waits for them (`expiry`). Without
+   * `aliveIdleMs`, every run gets `runIdleMs`.
    */
-  expireRuns(runIdleMs: number): void {
+  expireRuns(runIdleMs: number, aliveIdleMs?: number): void {
     const now = this.#now();
     for (const run of this.#runs.filter((one) => one.active)) {
       if (!this.#withinBudget(run)) this.#stop(run, SPENT);
-      else if (now - run.lastActivity >= runIdleMs) {
+      else if (run.lastSign !== undefined && aliveIdleMs !== undefined) {
+        if (now - run.lastSign >= aliveIdleMs) this.#stop(run, SILENT);
+      } else if (now - run.lastActivity >= runIdleMs) {
         this.#stop(run, otherStop("This run made no request for too long."));
       }
     }
@@ -719,7 +748,8 @@ export class Gateway {
 
   /**
    * A run's spend, to its own token, until its key job ends it. A read is not the agent's
-   * activity: the agent job watches a silent run too, which must still stop.
+   * activity: the agent job watches a silent run too, which must still stop. It is the sign of
+   * life of a run that signs its own.
    */
   #spend(request: IncomingMessage, response: ServerResponse): void {
     const token = bearer(request);
@@ -729,6 +759,7 @@ export class Gateway {
       send(response, 401, error("Invalid token."));
       return;
     }
+    if (run.active && run.alive) run.lastSign = this.#now();
     const cost = this.#cost(run);
     const spent = run.stopped === SPENT || cost >= run.limit;
     send(response, 200, { cost, limit: run.limit, spent } satisfies RunSpend);
@@ -1010,7 +1041,7 @@ function parseJson(text: string): unknown {
 /** A run from `POST /admin/run`; undefined when a field is missing or out of range. */
 export function runSettings(body: unknown): RunSettings | undefined {
   if (typeof body !== "object" || body === null) return undefined;
-  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group, agent } =
+  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group, agent, alive } =
     body as Record<string, unknown>;
   const positive = (value: unknown): value is number =>
     typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -1021,10 +1052,12 @@ export function runSettings(body: unknown): RunSettings | undefined {
   if (agent !== undefined && (typeof agent !== "string" || !AGENT.test(agent) || !task)) {
     return undefined;
   }
+  if (alive !== undefined && typeof alive !== "boolean") return undefined;
   const named = {
     ...(task ? { task } : {}),
     ...(group ? { group } : {}),
     ...(agent ? { agent } : {}),
+    ...(alive ? { alive: true as const } : {}),
   };
   if (idleSeconds === undefined) {
     return { tokenSha256, limit, start, meter: { kind: "time", pricePerSecond }, ...named };

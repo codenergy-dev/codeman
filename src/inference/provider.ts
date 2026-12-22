@@ -35,6 +35,13 @@ export interface RunRequest {
    * generators). Absent otherwise.
    */
   siblings?: boolean | undefined;
+  /**
+   * Set when the agent job signs the run's life on its pod's gateway (`GET /run`, every
+   * `ALIVE_MS`): the gateway then stops the run once those signs stop, instead of after
+   * `RUN_IDLE_MINUTES` without a request (docs/inference/pods.md#signs-of-life). Absent otherwise, as
+   * for a check that opens a run without an agent job.
+   */
+  alive?: true | undefined;
 }
 
 export interface OpenedRun {

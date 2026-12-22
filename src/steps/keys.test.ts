@@ -121,8 +121,9 @@ test("opens a run limited to what remains of the task's budget, reserved in the 
   const { runtime, inference } = await open(store, {
     inputs: openInputs({ "agent-job-minutes": "130" }),
   });
+  // Its agent job signs its life, so a pod's gateway stops it once that job is gone.
   assert.deepEqual(inference.opened, [
-    { task: "7", runId: "300", limit: 1.75, reservationMs: 190 * 60_000 },
+    { task: "7", runId: "300", limit: 1.75, reservationMs: 190 * 60_000, alive: true },
   ]);
   assert.equal(runtime.outputs.status, "opened");
   assert.equal(runtime.outputs["key-limit"], "1.75");
@@ -811,14 +812,21 @@ test("a run whose Codeman commit is unknown fails before any pod, at no cost", a
   assert.deepEqual(releases.osv.asked, []);
 });
 
-test("release-pod hands the pod it would end over to a ready task of its key, and the next run starts", async () => {
+/** The run key of the kept pod in `releaseKept`, its profile's settings key. */
+const KEPT_KEY = "0123456789abcdef";
+
+/**
+ * release-pod for #7, whose run kept pod-1 of the `solo` profile while #8 waits on the board for
+ * it, with `inputs` added; `leg` gives #7's claim a leg in this run, on its code node.
+ */
+async function releaseKept(inputs: Record<string, string> = {}, leg = false) {
   const store = new MemoryStore();
   const now = Date.now();
   const solo = {
     tasks: 1,
     profile: "solo",
     place: 0,
-    key: "0123456789abcdef",
+    key: KEPT_KEY,
     pod: true,
     concurrency: { instances: 1, tasks: 1 },
   };
@@ -840,7 +848,7 @@ test("release-pod hands the pod it would end over to a ready task of its key, an
         status: "serving",
         live: true,
         pod: "pod-1",
-        key: "0123456789abcdef",
+        key: KEPT_KEY,
         capacity: 1,
         createdAt: new Date(now - 600_000),
         leases: [
@@ -865,33 +873,110 @@ test("release-pod hands the pod it would end over to a ready task of its key, an
       task: "7",
       inference: JSON.stringify({
         ...JSON.parse(POD_CHOICE),
-        concurrency: { key: "0123456789abcdef", instances: 1, tasks: 1 },
+        concurrency: { key: KEPT_KEY, instances: 1, tasks: 1 },
       }),
       "kept-pod": "pod-1",
       handle,
       "gpu-key": "rk",
       "ledger-run": "300-1-7",
+      ...inputs,
     },
     runId: "300",
     repository: { owner: "acme", name: "app" },
   });
   const platform = new FakePlatform({}, { owner: "acme", name: "app" });
+  if (leg) {
+    await store.write([
+      {
+        op: "set",
+        path: claimPath("acme/app", 7),
+        fields: claimFields({
+          repository: "acme/app",
+          number: 7,
+          workflowRun: "300",
+          attempt: 1,
+          claimedAt: new Date(now),
+          expiresAt: new Date(now + HOUR),
+          wanted: false,
+          leg: { first: "code", next: "code", settle: false, nodes: { code: "working" } },
+        }),
+      },
+    ]);
+  }
   await release(fakeServices(platform, runtime, undefined, undefined, undefined, store));
+  const pod = await store.get("pools/acme/pods/n1");
+  const leases = ((pod?.fields.leases ?? []) as { holder: string; kind: string }[]).map((lease) => [
+    lease.holder,
+    lease.kind,
+  ]);
+  return { runtime, store, pod, leases };
+}
+
+test("release-pod hands the pod it would end over to a ready task of its key, and the next run starts", async () => {
+  const { runtime, pod, leases } = await releaseKept();
   assert.equal(runtime.outputs["handed-over"], "true");
   const logged = runtime.logged("info");
   assert.ok(
     logged.some((line) => line.startsWith("Handed pod pod-1 to acme/app#8 of profile `solo`")),
     logged.join("\n"),
   );
-  const pod = await store.get("pools/acme/pods/n1");
   assert.equal(pod?.fields.live, true);
-  assert.deepEqual(
-    ((pod?.fields.leases ?? []) as { holder: string; kind: string }[]).map((lease) => [
-      lease.holder,
-      lease.kind,
-    ]),
-    [["pool", "keep"]],
-  );
+  assert.deepEqual(leases, [["pool", "keep"]]);
+});
+
+test("release-pod keeps a pod for the task's next node only when that node runs on its key", async () => {
+  // The next node runs on the pod's key, or apply could not read its keys: the pod stays kept.
+  const kept: Record<string, string>[] = [
+    { continues: "true", "next-keys": JSON.stringify(["00aa", KEPT_KEY]) },
+    { continues: "true" },
+    { continues: "true", "next-keys": "" },
+  ];
+  for (const inputs of kept) {
+    const { runtime, leases } = await releaseKept(inputs);
+    assert.equal(runtime.outputs["handed-over"], "false", JSON.stringify(inputs));
+    assert.ok(
+      runtime
+        .logged("info")
+        .includes("No pod to release: the task goes on to another run, which the pod is kept for."),
+    );
+    assert.deepEqual(leases, [["acme/app#7", "keep"]]);
+  }
+  // The next node runs on another key, or on OpenRouter, whose node has no key: the pod goes to
+  // the ready task of its key, as for a task that does not go on.
+  for (const inputs of [
+    { continues: "true", "next-keys": JSON.stringify(["00aa"]) },
+    { continues: "true", "next-keys": "[]" },
+    { continues: "false", "next-keys": JSON.stringify([KEPT_KEY]) },
+  ]) {
+    const { runtime, leases } = await releaseKept(inputs);
+    assert.equal(runtime.outputs["handed-over"], "true", JSON.stringify(inputs));
+    assert.equal(runtime.outputs["goes-on"], "false");
+    assert.equal(
+      runtime
+        .logged("info")
+        .includes(
+          "The task goes on to a node whose settings do not run on this pod: it is released for it.",
+        ),
+      inputs.continues === "true",
+    );
+    assert.deepEqual(leases, [["pool", "keep"]]);
+  }
+});
+
+test("release-pod hands over a pod the node due next in this run cannot use, and the next run starts", async () => {
+  const leg = { stage: "code", continues: "true", next: "review" };
+  const other = await releaseKept({ ...leg, "next-keys": JSON.stringify(["00aa"]) }, true);
+  assert.equal(other.runtime.outputs["goes-on"], "true");
+  assert.equal(other.runtime.outputs["handed-over"], "true");
+  assert.equal(other.runtime.outputs.wanted, "false");
+  assert.deepEqual(other.leases, [["pool", "keep"]]);
+  // The claim stays for the review node.
+  assert.ok(await other.store.get(claimPath("acme/app", 7)));
+  // The node due next runs on the pod's key: it stays kept, and no next run starts.
+  const same = await releaseKept({ ...leg, "next-keys": JSON.stringify([KEPT_KEY]) }, true);
+  assert.equal(same.runtime.outputs["goes-on"], "true");
+  assert.equal(same.runtime.outputs["handed-over"], "false");
+  assert.deepEqual(same.leases, [["acme/app#7", "keep"]]);
 });
 
 test("a pod run's close gives its processing, idle and start costs and its requests' times", async () => {
@@ -960,7 +1045,13 @@ test("open-key opens a run on a tool's own pod too, with half the limit, its tok
     tools,
   });
   // The task's US$ 2 split evenly: the agent's run, then its tool's pod's.
-  const request = { task: "7", runId: "300", reservationMs: 120 * 60_000, siblings: true };
+  const request = {
+    task: "7",
+    runId: "300",
+    reservationMs: 120 * 60_000,
+    siblings: true,
+    alive: true,
+  };
   assert.deepEqual(inference.opened, [{ ...request, limit: 1 }]);
   assert.deepEqual(tools.opened, [{ ...request, limit: 1 }]);
   assert.equal(runtime.outputs["key-limit"], "1.00");
@@ -1181,13 +1272,14 @@ test("release-pod releases the tool's kept pod: handed over to a ready task of i
       done: release(fakeServices(platform, runtime, undefined, undefined, undefined, store)),
     };
   };
-  // The task goes on to another run: its tool's pod is kept for it.
-  const goes = released({ continues: "true" });
+  // The task goes on to another run whose node runs the tool's key: its tool's pod is kept for it.
+  const goes = released({ continues: "true", "next-keys": '["0123456789abcdef"]' });
   await goes.done;
   assert.equal(goes.runtime.outputs["handed-over"], "false");
   assert.equal((await store.get("pools/acme/pods/n1"))?.fields.seats?.toString(), "acme/app#7");
 
-  const ends = released({});
+  // Its next node runs on other keys only: the tool's pod is released for it.
+  const ends = released({ continues: "true", "next-keys": '["00aa"]' });
   await ends.done;
   assert.equal(ends.runtime.outputs["handed-over"], "true");
   const logged = ends.runtime.logged("info");

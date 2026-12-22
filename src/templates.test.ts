@@ -440,6 +440,17 @@ test("each task's jobs read its own context and result, end its claim, and start
     stepInput(task, "release-pod", "continues"),
     `\${{ needs.apply.outputs.continues }}`,
   );
+  // It keeps the pods only for a next node that runs on their keys.
+  for (const [text, job] of [
+    [task, "release-pod"],
+    [team, "release"],
+  ] as const) {
+    assert.equal(
+      entries(text, ["jobs", "apply", "outputs"]).get("next-keys"),
+      `\${{ steps.codeman.outputs.next-keys }}`,
+    );
+    assert.equal(stepInput(text, job, "next-keys"), `\${{ needs.apply.outputs.next-keys }}`);
+  }
   assert.equal(
     entries(task, ["jobs", "release-pod", "outputs"]).get("wanted"),
     `\${{ steps.codeman.outputs.wanted }}`,
@@ -456,12 +467,17 @@ test("each task's jobs read its own context and result, end its claim, and start
 
   // next-run comes after the claim ended, and starts Codeman's workflow when the task moved,
   // another run wanted it, or its pod went to ready tasks, with a manual run's inputs. A task
-  // that goes on, whose pod close-key kept, so starts its next run at once.
+  // that goes on, whose pod close-key kept, so starts its next run at once. A pod handed over
+  // starts it even while the task's leg goes on in this run.
   const next = entries(task, ["jobs", "next-run"]);
   assert.equal(next.get("needs"), "[apply, release-pod]");
   assert.equal(
     next.get("if"),
-    "always() && needs.release-pod.outputs.goes-on != 'true' && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true' || needs.release-pod.outputs.handed-over == 'true')",
+    "always() && (needs.release-pod.outputs.handed-over == 'true' || (needs.release-pod.outputs.goes-on != 'true' && (needs.apply.outputs.chain == 'true' || needs.release-pod.outputs.wanted == 'true')))",
+  );
+  assert.equal(
+    entries(team, ["jobs", "next-run"]).get("if"),
+    "always() && (needs.release.outputs.handed-over == 'true' || (needs.release.outputs.goes-on != 'true' && (needs.apply.outputs.chain == 'true' || needs.release.outputs.wanted == 'true')))",
   );
   assert.deepEqual(
     entries(task, ["jobs", "next-run", "permissions"]),

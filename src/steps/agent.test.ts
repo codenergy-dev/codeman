@@ -5,7 +5,7 @@ import { GITHUB } from "../platform/github/conventions.ts";
 import { dropReasonText } from "../prompt.ts";
 import { DEFAULTS } from "../settings.ts";
 import type { TaskContext } from "../tasks.ts";
-import { checksChanges, droppedChanges, refusedPath } from "./agent.ts";
+import { checksChanges, droppedChanges, podRuns, refusedPath } from "./agent.ts";
 
 const task = {
   action: "implement",
@@ -98,4 +98,36 @@ test("a tool's file is refused where apply would drop it", () => {
   assert.equal(code("docs/a.webp", 101), "larger than 100 bytes (`max-file-bytes`)");
   const review = refusedPath({ ...task, stage: "review" }, GITHUB);
   assert.equal(review("docs/a.webp", 1), "the review stage's changes are discarded");
+});
+
+test("the step signs the life of its own run on a pod and of its tools' pods' runs, not of others", async () => {
+  const urls: string[] = [];
+  const fetchFn = (async (url: string | URL, init?: RequestInit) => {
+    urls.push(`${String(url)} ${new Headers(init?.headers).get("authorization")}`);
+    return new Response(JSON.stringify({ cost: 0, limit: 1, spent: false }));
+  }) as typeof fetch;
+  const pod = JSON.stringify({ mode: "pod", podId: "p1", nonce: "n", url: "https://p1" });
+  const tools = [{ profiles: ["speech", "music"], baseUrl: "https://p2/v1", token: "t2" }];
+  const runs = podRuns(
+    { name: "the run", handle: pod, baseUrl: "https://p1/v1", token: "t1" },
+    tools,
+    fetchFn,
+  );
+  assert.deepEqual(
+    runs.map((run) => run.name),
+    ["the run", "the run on the pod of speech, music"],
+  );
+  for (const run of runs) await run.read(AbortSignal.timeout(1_000));
+  assert.deepEqual(urls, ["https://p1/run Bearer t1", "https://p2/run Bearer t2"]);
+  // OpenRouter's and Serverless's runs have no pod: their tools' pods still sign.
+  const serverless = JSON.stringify({ mode: "serverless", endpoint: "e", url: "https://q" });
+  for (const handle of ["sk-hash", serverless]) {
+    assert.deepEqual(
+      podRuns({ name: "the run", handle, baseUrl: "", token: "t1" }, tools, fetchFn).map(
+        (run) => run.name,
+      ),
+      ["the run on the pod of speech, music"],
+    );
+  }
+  assert.deepEqual(podRuns({ name: "the run", handle: "", baseUrl: "", token: "" }, []), []);
 });

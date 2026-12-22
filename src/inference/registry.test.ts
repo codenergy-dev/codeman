@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { LAYOUT } from "../store/layout.ts";
 import { MemoryStore } from "../store/memory.ts";
 import {
   type Claim,
@@ -461,4 +462,54 @@ test("a team's agents share their task's one seat, each with its own run lease",
     (await later.pod(one.pod.nonce))?.leases.map((lease) => [lease.run, lease.agent]),
     [["301", "test"]],
   );
+});
+
+test("a keep lease records its start, which the next join returns; older leases have none", async () => {
+  const { store, registry, now, advance } = setup();
+  const pod = await created(registry, "o/r#7");
+  advance(10 * 60_000);
+  const closed = now();
+  await registry.leave(pod.nonce, "o/r#7", { keepUntil: new Date(closed.getTime() + 15 * 60_000) });
+  const kept = (await registry.pod(pod.nonce))?.leases[0];
+  assert.deepEqual([kept?.kind, kept?.from], ["keep", closed], "read back from the store");
+  assert.equal((await registry.pod(pod.nonce))?.leases.length, 1);
+  advance(3 * 60_000);
+  const joined = await registry.claim(description, "o/r#7", "301", LEASE);
+  assert.equal(joined.kind, "join");
+  assert.deepEqual(joined.kind === "join" && joined.kept?.from, closed);
+  assert.equal(
+    joined.kind === "join" && joined.pod.leases.find((lease) => lease.kind === "run")?.from,
+    undefined,
+    "a run lease has no start",
+  );
+  // A document an older version wrote: its keep lease has no start, and still reads, and joins.
+  await store.write([
+    {
+      op: "set",
+      path: LAYOUT.pod("O", pod.nonce),
+      fields: {
+        leases: [
+          { holder: "o/r#7", run: "301", kind: "keep", until: new Date(now().getTime() + 60_000) },
+        ],
+      },
+      merge: true,
+    },
+  ]);
+  const older = await registry.claim(description, "o/r#7", "302", LEASE);
+  assert.equal(older.kind, "join");
+  assert.equal(older.kind === "join" && older.kept?.kind, "keep");
+  assert.equal(older.kind === "join" && older.kept?.from, undefined);
+  // A pool keep lease records the hand-over.
+  await registry.leave(pod.nonce, "o/r#7", { keepUntil: new Date(now().getTime() + 60_000) });
+  advance(60_000);
+  const handedAt = now();
+  await registry.leave(pod.nonce, "o/r#7", {
+    onlyKeep: true,
+    poolKeepUntil: new Date(handedAt.getTime() + 15 * 60_000),
+  });
+  const taken = await registry.claim(description, "o/r#8", "303", LEASE);
+  assert.deepEqual(taken.kind === "join" && [taken.kept?.holder, taken.kept?.from], [
+    POOL_HOLDER,
+    handedAt,
+  ]);
 });

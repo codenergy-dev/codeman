@@ -145,6 +145,7 @@ While the agent works, Codeman's step watches the run, outside the sandbox, ever
 - The watch uses the run's own credential, which the agent already holds: the agent gets no new credential, and nothing that changes its limit. The gateway's limit, or the key's, stays the run's hard limit.
 - When the spend cannot be read, the watch goes on with the time alone. A gateway from before `GET /run` answers 404, and the job logs it once. OpenRouter may count a key's usage after its requests ([refreshing earlier runs](../inference/openrouter.md#refreshing-earlier-runs)), so its notice may come late.
 - On a pod, the run's spend includes the pod's start ([spend](../budget/spend.md#self-hosted-runs)). A run that starts past a threshold gets the notice with its first prompt, or goes straight to the wrap-up.
+- Apart from the watch, the step reads each of its pod runs' `GET /run` every minute, from its start to its end, hooks and wrap-up included: the run's [signs of life](../inference/pods.md#signs-of-life), without which its gateway stops it.
 
 ### The notice
 
