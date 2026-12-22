@@ -112,6 +112,7 @@ flowchart TD
 | 2026-12-07 | [The docs stage](#the-docs-stage) | `80e0972` | Every installation, which may now use it; pipelines with a stage of their own called `docs` | Pin the new commit in both files; rename such a stage | No: template version 7 stays |
 | 2026-12-07 | [Profiles by team size](#profiles-by-team-size) | `97c3207` | Every installation, which may now use it; organizations whose shared settings would use it | Pin the new commit in every repository before shared settings use `min-stages` or `max-stages` | No: template version 7 stays |
 | 2026-12-08 | [Generators and media stages](#generators-and-media-stages) | `58dff0c` and after | Every installation, which may now use them; pipelines with a stage of their own called `image`, `video`, `audio` or `model-3d` | Pin the new commit in every repository before shared settings use `group` or `kind`; rename such a stage | No: template version 7 stays |
+| 2026-12-21 | [Pods stop sooner once nobody uses them](#pods-stop-sooner-once-nobody-uses-them) | `5e3f280` | Pod profiles and tools' pods | Pin the new commit in both files | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -1136,7 +1137,7 @@ To roll back, between runs: remove the generator profiles, `group`, `kind` and t
 
 ### Pods stop sooner once nobody uses them
 
-- **Since:** 2026-12-21 ([plan to stop pods nobody uses sooner](../plans/2026-12-12-stop-pods-nobody-uses-sooner.md)).
+- **Since:** 2026-12-21, `5e3f280` ([plan to stop pods nobody uses sooner](../plans/2026-12-12-stop-pods-nobody-uses-sooner.md)).
 - **Who is affected:** pod profiles and tools' pods.
 - **Breaking:** no. The templates stay version 7; no setting, secret or variable changes.
 
