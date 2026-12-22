@@ -358,9 +358,10 @@ It exits 0 when every check and the cleanup pass, 1 otherwise, and 2 on a wrong 
 The same workflow runs it, with the input `check` set to `pod`, on the branch to check. The run's commit must hold the `dist/gateway.js` the check expects.
 
 ```sh
-gh workflow run e2e.yml --ref features/multi-service-pods -f check=pod -f pod-checks=ollama,vllm
-gh workflow run e2e.yml --ref features/multi-service-pods -f check=pod -f provider=salad
-gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=pod -f pod-checks=generate \
+BRANCH=features/my-change   # the branch to check
+gh workflow run e2e.yml --ref "$BRANCH" -f check=pod -f pod-checks=ollama,vllm
+gh workflow run e2e.yml --ref "$BRANCH" -f check=pod -f provider=salad
+gh workflow run e2e.yml --ref "$BRANCH" -f check=pod -f pod-checks=generate \
   -f generate-kinds=image,speech,music,3d -f generate-engine=ollama
 ```
 

@@ -41,7 +41,8 @@ The suite's fake OpenRouter follows OpenRouter's pages. The OpenRouter check cal
 ## From the workflow
 
 ```sh
-gh workflow run e2e.yml --ref features/multi-service-supervisor -f check=openrouter -f openrouter-kinds=image,video,speech
+BRANCH=features/my-change   # the branch to check
+gh workflow run e2e.yml --ref "$BRANCH" -f check=openrouter -f openrouter-kinds=image,video,speech
 ```
 
 - **The key:** the secret `CODEMAN_OPENROUTER_API_KEY` of the `E2E` environment, a regular OpenRouter API key, used only by Codeman's code outside the jail. The check's refusal of a management key, or of more than 1 USD left, is its own rule. Only the `openrouter` job names the environment, and only its step that runs the check gets the key; `npm ci` runs before, without it. The job never gets the management key.
