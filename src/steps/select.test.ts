@@ -48,6 +48,12 @@ test("warns of a team's agent that no settings serve at a size the team may run"
     teamSizeWarnings(layers(large), flow)[0] ?? "",
     /^Team `build`: no settings serve its merge agent when it runs 2 or 3 stages at once/,
   );
+  // A bound above 10: a team of 3 members never reaches it, so its rounds have no settings.
+  const huge = "profiles:\n  - name: huge\n    min-stages: 12\n    model: c/d";
+  assert.match(
+    teamSizeWarnings(layers(huge), flow)[0] ?? "",
+    /^Team `build`: no settings serve its merge agent when it runs 2 or 3 or 4 stages at once/,
+  );
   // A stage with no settings at any size is no team size's matter.
   const coderOnly = "profiles:\n  - name: coder\n    stages: [code]\n    model: a/b";
   assert.deepEqual(teamSizeWarnings(layers(coderOnly), flow), []);

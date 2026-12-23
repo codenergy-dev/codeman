@@ -171,13 +171,6 @@ export const DEFAULTS: Omit<Settings, "model"> = {
 export const MAX_TASKS = 10;
 
 /**
- * The most a profile's `min-stages` and `max-stages` name: the stages a node runs at once, 1 for a
- * single stage, a team's members and its merge agent (decision 1 of the plan for profiles by team
- * size).
- */
-export const MAX_STAGES = 10;
-
-/**
  * Bounds of some settings. The output limits keep what the agent writes within a comment of
  * 65,536 characters, GitHub's limit.
  */
@@ -838,11 +831,12 @@ function condition(entry: YamlEntry, name: ConditionName): Read<Stage[] | number
   }
   const count = value.kind === "scalar" && value.text !== "" ? Number(value.text) : Number.NaN;
   if (name === "min-stages" || name === "max-stages") {
-    if (!Number.isInteger(count) || count < 1 || count > MAX_STAGES) {
+    // No upper bound: a team has no cap on members (decision 4 of the plan for media stages in teams).
+    if (!Number.isInteger(count) || count < 1) {
       return {
         ok: false,
         line,
-        error: `\`${name}\` must be a whole number from 1 to ${MAX_STAGES}: the stages a node runs at once, 1 for a single stage, or a team's members and its merge agent.`,
+        error: `\`${name}\` must be a whole number from 1: the stages a node runs at once, 1 for a single stage, or a team's members and its merge agent.`,
       };
     }
     return { ok: true, value: count };
@@ -1314,6 +1308,20 @@ export function tasksPerRun(layers: readonly SettingsLayer[]): number {
     if (named !== undefined) most = Math.max(most, named);
   }
   return most;
+}
+
+/**
+ * The counts of stages at once where a profile's conditions may change: 1, and every `min-stages`
+ * and `max-stages` the profiles write. A stage served at some count is served at one of these.
+ */
+export function stageCountBounds(layers: readonly SettingsLayer[]): number[] {
+  const list = layers.find((layer) => layer.profiles !== undefined)?.profiles ?? [];
+  const counts = new Set([1]);
+  for (const { conditions } of list) {
+    if (conditions["min-stages"] !== undefined) counts.add(conditions["min-stages"]);
+    if (conditions["max-stages"] !== undefined) counts.add(conditions["max-stages"]);
+  }
+  return [...counts].sort((a, b) => a - b);
 }
 
 /**

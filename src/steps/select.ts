@@ -44,7 +44,6 @@ import {
   type GeneratorService,
   INPUT_SETTINGS,
   MAX_JOB_MINUTES,
-  MAX_STAGES,
   mostTasks,
   type PartialSettings,
   parseSetting,
@@ -60,6 +59,7 @@ import {
   SHARED_SETTINGS,
   servedCounts,
   settingSources,
+  stageCountBounds,
   tasksPerRun,
   type WarmPods,
 } from "../settings.ts";
@@ -1316,7 +1316,8 @@ export function teamSizeWarnings(
   for (const [team, { members }] of Object.entries(flow.teams ?? {})) {
     const sizes = members.map((_, index) => index + 2);
     for (const stage of [MERGE_AGENT_STAGE as Stage, ...members]) {
-      const all = Array.from({ length: MAX_STAGES }, (_, index) => index + 1);
+      // Served at some count: at one of the profiles' bounds, or at one of the team's sizes.
+      const all = [...new Set([...stageCountBounds(layers), ...sizes])];
       if (!all.some((count) => served(stage, count))) continue;
       const gaps = sizes.filter((count) => !served(stage, count));
       if (gaps.length === 0) continue;
