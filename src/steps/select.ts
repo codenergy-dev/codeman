@@ -1279,13 +1279,20 @@ function fromStateOf(labels: readonly string[], custom: readonly string[]): Stat
  */
 export function profileStageWarnings(
   layers: readonly SettingsLayer[],
-  flow: Pick<Flow, "order">,
+  flow: Pick<Flow, "order" | "teams">,
 ): string[] {
   const warnings: string[] = [];
+  // The stages the pipeline runs: its nodes', and its teams' members and merge agent.
+  const teams = Object.values(flow.teams ?? {});
+  const run = new Set<Stage>([
+    ...flow.order,
+    ...teams.flatMap((team) => team.members),
+    ...(teams.length > 0 ? [MERGE_AGENT_STAGE] : []),
+  ]);
   for (const layer of layers) {
     for (const profile of layer.profiles ?? []) {
       for (const stage of profile.conditions.stages ?? []) {
-        if (!flow.order.includes(stage)) {
+        if (!run.has(stage)) {
           warnings.push(
             `Profile \`${profile.name}\` names the stage \`${stage}\`, which is no node of the pipeline: it serves nothing here.`,
           );

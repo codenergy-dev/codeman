@@ -12,7 +12,7 @@ import { stagePolicy } from "../policy.ts";
 import { routePrompt, stagePrompt } from "../prompt.ts";
 import { decodeStatus, encodeStatus, handoffOf, isStatusComment, routeOf } from "../record.ts";
 import { parseSettings, servedCounts } from "../settings.ts";
-import { ROUTED_STAGES, type RoutedStage } from "../stages.ts";
+import { ROUTED_STAGES, type Stage } from "../stages.ts";
 import { isRunComment } from "../status.ts";
 import { MemoryStore } from "../store/memory.ts";
 import { FakeKindSources } from "../testing/fake-inference.ts";
@@ -106,26 +106,32 @@ async function applyStep(platform: FakePlatform, agentRan = true): Promise<FakeR
 }
 
 /** The routing agent's output: these stages run, and the others are left out. */
-function routeResult(stages: RoutedStage[]): void {
+function routeResult(stages: Stage[], choices: readonly Stage[] = ROUTED_STAGES): void {
   agentResult(
     {},
     {
       status: "done",
       summary: `Runs ${stages.join(", ")}.`,
       route: stages.map((stage) => ({ stage, brief: `Brief for ${stage}.` })),
-      skipped: ROUTED_STAGES.filter((stage) => !stages.includes(stage)).map((stage) => ({
-        stage,
-        reason: `No ${stage} needed.`,
-      })),
+      skipped: choices
+        .filter((stage) => !stages.includes(stage))
+        .map((stage) => ({
+          stage,
+          reason: `No ${stage} needed.`,
+        })),
     },
   );
 }
 
 /** Runs the routing agent, which chooses `stages`. */
-async function routeStep(platform: FakePlatform, stages: RoutedStage[]): Promise<FakeRuntime> {
+async function routeStep(
+  platform: FakePlatform,
+  stages: Stage[],
+  choices: readonly Stage[] = ROUTED_STAGES,
+): Promise<FakeRuntime> {
   const runtime = await selectStep(platform);
   assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["route", "route"]);
-  routeResult(stages);
+  routeResult(stages, choices);
   await applyStep(platform);
   return runtime;
 }
@@ -3673,19 +3679,24 @@ test("a repository extends a built-in, narrows it with a node's changes, and an 
 
 test("Codeman's image stage: image files only, its own file limit, and its images in the issue", async () => {
   const platform = new FakePlatform({
-    ...withNode(customNode("image", "review")),
+    // A routed node, between the route and review (decision 3 of the plan for media stages in
+    // teams): the route chooses it.
+    ...withNode(customNode("image", "route"), (text) =>
+      text.replace("  review:\n    needs: test\n", "  review:\n    needs: [test, image]\n"),
+    ),
     ".codeman/settings.yml": "model: a/b\n",
   });
   const { issue, branch } = await plannedTask(platform);
-  await routeStep(platform, ["code", "review"]);
+  await routeStep(
+    platform,
+    ["code", "image", "review"],
+    ["web", "design", "code", "test", "image", "review"],
+  );
   await selectStep(platform);
   agentResult(
     { "src/limit.ts": "export const limit = 10;\n" },
     { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
   );
-  await applyStep(platform);
-  await selectStep(platform);
-  agentResult({}, { status: "done", summary: "Looks right." });
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:image"]);
 
@@ -3732,7 +3743,7 @@ test("Codeman's image stage: image files only, its own file limit, and its image
     },
   );
   await applyStep(platform);
-  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
   assert.equal(platform.file(branch, "assets/hero.webp")?.length, large.length);
   assert.equal(platform.file(branch, "assets/icon.png"), "png!");
   assert.equal(platform.file(branch, "assets/notes.md"), undefined);

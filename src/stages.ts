@@ -20,7 +20,8 @@ export type BuiltInStage = (typeof STAGES)[number];
 /**
  * The stages Codeman publishes besides those of the default pipeline: a pipeline places them, and
  * Codeman reads their instructions from `stages/<name>.md` when the repository has none of its own.
- * They are custom stages otherwise: their labels are their own, and they are not routed.
+ * They are custom stages otherwise: their labels are their own, and only `ROUTED_PACKAGED_STAGES`
+ * are routed.
  */
 export const PACKAGED_STAGES = [
   "resolve-conflicts",
@@ -31,8 +32,40 @@ export const PACKAGED_STAGES = [
   "video",
   "audio",
   "model-3d",
+  "assets",
 ] as const;
 export type PackagedStage = (typeof PACKAGED_STAGES)[number];
+
+/**
+ * The packaged stages a route chooses among, as the routed built-ins, when a pipeline places them
+ * after the route, or when a dynamic team may run them (decision 3 of the plan for media stages in
+ * teams). Their contracts say `routed: true`, which a repository's file cannot change.
+ */
+export const ROUTED_PACKAGED_STAGES = [
+  "image",
+  "video",
+  "audio",
+  "model-3d",
+  "assets",
+] as const satisfies readonly PackagedStage[];
+
+/** Whether a packaged stage is routed. */
+export function isRoutedPackagedStage(value: unknown): boolean {
+  return typeof value === "string" && (ROUTED_PACKAGED_STAGES as readonly string[]).includes(value);
+}
+
+/**
+ * The stages a dynamic team may run, in the order the route lists them: every routed built-in
+ * but review, and every routed packaged stage. Its members are those without a node of their own
+ * (docs/tasks/teams.md).
+ */
+export const DYNAMIC_TEAM_STAGES: readonly Stage[] = [
+  "web",
+  "design",
+  ...ROUTED_PACKAGED_STAGES,
+  "code",
+  "test",
+];
 
 /**
  * The media stages, which make files with the generators' tools, and the kinds of tool each needs:

@@ -2345,6 +2345,47 @@ describe("groups and kinds", () => {
     assert.deepEqual(alone, { ok: true, value: [] });
   });
 
+  test("the assets stage gets a tool of every kind that profiles serve it", () => {
+    const layers = [
+      {},
+      {},
+      parse([
+        "model: openai/gpt-5",
+        "profiles:",
+        "  - name: painter",
+        "    stages: [assets, image]",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: black-forest-labs/FLUX.2-klein-4B",
+        "    kind: image",
+        "  - name: voice",
+        "    stages: [assets]",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: openbmb/VoxCPM2",
+        "    kind: speech",
+        "  - name: sculptor",
+        "    stages: [assets]",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: tencent/Hunyuan3D-2.1",
+        "    kind: 3d",
+      ]),
+    ];
+    assert.deepEqual(
+      run(layers, "assets")?.tools.map(({ kind, profile }) => [kind, profile]),
+      [
+        ["image", "painter"],
+        ["speech", "voice"],
+        ["3d", "sculptor"],
+      ],
+    );
+    assert.deepEqual(
+      run(layers, "image")?.tools.map(({ profile }) => profile),
+      ["painter"],
+    );
+  });
+
   test("a tool outside the agent's instance gets its pod: its own, or its group's", () => {
     const layers = [
       {},

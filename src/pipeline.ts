@@ -8,11 +8,12 @@ import {
 } from "./instructions.ts";
 import {
   DOCS_STAGE,
+  DYNAMIC_TEAM_STAGES,
   isPackagedStage,
   isStage,
   MERGE_AGENT_STAGE,
+  MERGE_STAGE,
   PREVIEW_STAGE,
-  ROUTED_STAGES,
   STAGE_NAME,
   STAGES,
   type Stage,
@@ -52,7 +53,7 @@ export interface CheckNode {
 /**
  * A team node (docs/tasks/teams.md): its members, the stages its agents work on at once, with a
  * merge agent. A dynamic team's `stages` is an expression, such as the route's choice: its
- * members are the built-in routed stages that have no node of their own.
+ * members are the routed built-in and packaged stages that have no node of their own.
  */
 export interface Team {
   members: Stage[];
@@ -322,13 +323,18 @@ export function readPipeline(
   }
   errors.push(...teamErrors(nodes, at));
 
-  // A dynamic team's members: the built-in routed stages with no node of their own.
+  // A dynamic team's members: the routed built-in and packaged stages with no node of their own,
+  // and in no other team.
   for (const node of nodes) {
     if (node.team?.dynamic) {
       node.team = {
         dynamic: true,
-        members: ROUTED_STAGES.filter(
-          (stage) => stage !== "review" && !nodes.some((other) => other.stage === stage),
+        members: DYNAMIC_TEAM_STAGES.filter(
+          (stage) =>
+            !nodes.some(
+              (other) =>
+                other.stage === stage || (other !== node && other.team?.members.includes(stage)),
+            ),
         ),
       };
       if (node.team.members.length === 0) {
@@ -703,14 +709,38 @@ function readTeam(
   if (twice !== undefined) {
     return `${at(stagesNode?.line ?? line)}: \`${id}\` lists \`${twice}\` twice in its \`stages\`.`;
   }
-  const own = members.find(
-    (stage) =>
-      ["plan", "route", "review", MERGE_AGENT_STAGE].includes(stage) || isPackagedStage(stage),
-  );
-  if (own !== undefined) {
-    return `${at(stagesNode?.line ?? line)}: \`${id}\` lists \`${own}\`, which cannot be a member: a team runs stages that work on the plan and commit their work, before review.`;
+  for (const stage of members) {
+    const why = notAMember(stage);
+    if (why !== undefined) {
+      return `${at(stagesNode?.line ?? line)}: \`${id}\` lists \`${stage}\`, which cannot be a member: ${why}.`;
+    }
   }
   return { members };
+}
+
+/**
+ * Why a stage cannot be a team's member, if it cannot: the stages that hold the task's loop, and
+ * three of Codeman's that have a place of their own (decision 1 of the plan for media stages in
+ * teams). Any other stage that commits its work may be one; `checkStages` refuses those that
+ * commit nothing.
+ */
+export function notAMember(stage: Stage): string | undefined {
+  switch (stage) {
+    case "plan":
+      return "the plan stage starts the task, and every member works from its plan";
+    case "route":
+      return "the route stage chooses the stages that run, a team's members among them";
+    case "review":
+      return "the review stage has the last word, after every member's work";
+    case MERGE_AGENT_STAGE:
+      return `the ${MERGE_AGENT_STAGE} stage is already every team's merge agent`;
+    case MERGE_STAGE:
+      return `the ${MERGE_STAGE} stage commits a merge of the default branch, which a team's replay cannot recreate: give it a node of its own`;
+    case PREVIEW_STAGE:
+      return `the ${PREVIEW_STAGE} stage presents the work after review, and a team comes before review: give it a node of its own`;
+    default:
+      return undefined;
+  }
 }
 
 /** What the team nodes need of the other nodes: members of no other node, one dynamic team. */

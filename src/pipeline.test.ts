@@ -677,9 +677,71 @@ test("reads a dynamic team, whose members are the routed stages without a node",
     SHA,
   );
   assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  // Every routed built-in but review, and the routed packaged stages: the media ones and assets.
   assert.deepEqual(read.ok && read.value.teams, {
-    build: { dynamic: true, members: ["web", "design", "code", "test"] },
+    build: {
+      dynamic: true,
+      members: ["web", "design", "image", "video", "audio", "model-3d", "assets", "code", "test"],
+    },
   });
+  if (read.ok) {
+    // The route offers them all, and the team runs those it chose.
+    const stages = {
+      ...DEFAULT_FLOW.stages,
+      ...Object.fromEntries(
+        (["image", "video", "audio", "model-3d", "assets"] as const).map((one) => [
+          one,
+          builtInStage(one),
+        ]),
+      ),
+    };
+    const flow = { ...read.value, stages };
+    assert.deepEqual(routeChoices(flow, ["route", "build", "review"]), [
+      "web",
+      "design",
+      "image",
+      "video",
+      "audio",
+      "model-3d",
+      "assets",
+      "code",
+      "test",
+      "review",
+    ]);
+    assert.ok(nodeChosen(flow, "build", new Set(["assets", "review"])));
+    assert.ok(!nodeChosen(flow, "build", new Set(["review"])));
+    assert.deepEqual(checkStages(read.value, read.value.nodes, stages), []);
+  }
+  // A stage with a node of its own, or in another team, is no member of the dynamic team.
+  const others = readPipeline(
+    teamPipeline(
+      ["team: build", `stages: \${{ needs.route.outputs.stages }}`],
+      [
+        "  media:",
+        "    needs: route",
+        `    uses: codenergy-dev/codeman/.github/workflows/team.yml@${SHA}`,
+        "    with:",
+        "      team: media",
+        "      stages: image audio",
+        "  assets:",
+        "    needs: route",
+        `    uses: codenergy-dev/codeman/.github/workflows/stage.yml@${SHA}`,
+        "    with:",
+        "      stage: assets",
+      ].join("\n"),
+    ).replace("    needs: team\n", "    needs: [team, media, assets]\n"),
+    FILE,
+    SHA,
+  );
+  assert.ok(others.ok, others.ok ? "" : others.errors.join("\n"));
+  assert.deepEqual(others.ok && others.value.teams?.build?.members, [
+    "web",
+    "design",
+    "video",
+    "model-3d",
+    "code",
+    "test",
+  ]);
   // Without a route before it, a dynamic team has no choice to take.
   const without = teamPipeline(["team: build", `stages: \${{ needs.route.outputs.stages }}`])
     .replace("entry: decisions fix changes", "entry: decisions")
@@ -712,9 +774,20 @@ test("refuses team nodes without what they need", () => {
   );
   assert.ok(many.ok, many.ok ? "" : many.errors.join("\n"));
   assert.deepEqual(many.ok && many.value.teams?.build?.members.length, 6);
-  assert.match(refused(["team: build", "stages: code review"]), /lists `review`, which cannot be/);
-  assert.match(refused(["team: build", "stages: code merge"]), /lists `merge`, which cannot be/);
-  assert.match(refused(["team: build", "stages: code docs"]), /lists `docs`, which cannot be/);
+  // The stages that hold the task's loop, and three of Codeman's with a place of their own, each
+  // with its reason (decision 1 of the plan for media stages in teams).
+  for (const [stage, why] of [
+    ["plan", /the plan stage starts the task/],
+    ["route", /the route stage chooses the stages that run/],
+    ["review", /the review stage has the last word/],
+    ["merge", /the merge stage is already every team's merge agent/],
+    ["resolve-conflicts", /commits a merge of the default branch, which a team's replay cannot/],
+    ["preview", /presents the work after review, and a team comes before review/],
+  ] as const) {
+    const refusal = refused(["team: build", `stages: code ${stage}`]);
+    assert.match(refusal, new RegExp(`lists \`${stage}\`, which cannot be a member`), stage);
+    assert.match(refusal, why, stage);
+  }
   assert.match(
     refused(
       ["team: build", "stages: design code"],
@@ -741,6 +814,99 @@ test("refuses team nodes without what they need", () => {
       ].join("\n"),
     ),
     /`team` and `other` both list `code`/,
+  );
+});
+
+test("a team may hold docs, the media stages, assets and the repository's own stages", () => {
+  const read = readPipeline(
+    teamPipeline(["team: build", "stages: code docs image video audio model-3d assets lint"]),
+    FILE,
+    SHA,
+  );
+  assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  if (!read.ok) return;
+  assert.deepEqual(read.value.teams?.build?.members, [
+    "code",
+    "docs",
+    "image",
+    "video",
+    "audio",
+    "model-3d",
+    "assets",
+    "lint",
+  ]);
+  const lint = stageFromFile("lint", {
+    text: "---\nlabel: codeman:linting\n---\nLint.\n",
+    path: "l.md",
+    kind: "repository",
+  });
+  assert.ok(lint.ok);
+  const stages = {
+    ...DEFAULT_FLOW.stages,
+    ...Object.fromEntries(
+      (["docs", "image", "video", "audio", "model-3d", "assets", "merge"] as const).map((one) => [
+        one,
+        builtInStage(one),
+      ]),
+    ),
+    lint: lint.ok ? lint.value : builtInStage("code"),
+  };
+  assert.deepEqual(checkStages(read.value, read.value.nodes, stages), []);
+  // docs and lint are not routed, so the team works on every leg; the route chooses among the
+  // others.
+  const flow = { ...read.value, stages };
+  assert.ok(!isRouted(flow, "build"));
+  assert.deepEqual(routeChoices(flow, ["route", "build", "review"]), [
+    "code",
+    "image",
+    "video",
+    "audio",
+    "model-3d",
+    "assets",
+    "review",
+  ]);
+  assert.ok(nodeChosen(flow, "build", new Set(["review"])));
+});
+
+test("a media node after the route is routed, and docs is not", () => {
+  const text = pipeline([
+    ["plan", "plan", [], "new replan"],
+    ["route", "route", ["plan"], "decisions fix changes"],
+    ["code", "code", ["route"]],
+    ["image", "image", ["route"]],
+    ["docs", "docs", ["code", "image"]],
+    ["review", "review", ["docs"]],
+  ]);
+  const read = readPipeline(text, FILE, SHA);
+  assert.ok(read.ok, read.ok ? "" : read.errors.join("\n"));
+  if (!read.ok) return;
+  const stages = {
+    ...DEFAULT_FLOW.stages,
+    image: builtInStage("image"),
+    docs: builtInStage("docs"),
+  };
+  assert.deepEqual(checkStages(read.value, read.value.nodes, stages), []);
+  const flow = { ...read.value, stages };
+  assert.ok(isRouted(flow, "image") && !isRouted(flow, "docs"));
+  assert.deepEqual(routeChoices(flow, leg(flow, "route")), ["code", "image", "review"]);
+  // A route that leaves image out leaves its node idle; docs always works.
+  const chosen = new Set(["code", "review"]);
+  assert.ok(!nodeChosen(flow, "image", chosen));
+  assert.ok(nodeChosen(flow, "docs", chosen));
+  // A routed media node after review is refused, as any routed node is.
+  const late = pipeline([
+    ["plan", "plan", [], "new replan"],
+    ["route", "route", ["plan"], "decisions fix changes"],
+    ["code", "code", ["route"]],
+    ["review", "review", ["code"]],
+    ["image", "image", ["review"]],
+  ]);
+  const after = readPipeline(late, FILE, SHA);
+  assert.ok(after.ok, after.ok ? "" : after.errors.join("\n"));
+  if (!after.ok) return;
+  assert.match(
+    checkStages(after.value, after.value.nodes, stages).join("\n"),
+    /the image stage is routed, but comes after review/,
   );
 });
 

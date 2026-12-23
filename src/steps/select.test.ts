@@ -18,6 +18,19 @@ test("warns of a profile that names a stage the pipeline has no node for", () =>
     profileStageWarnings([settings.value], { order: [...DEFAULT_FLOW.order, "showcase"] }),
     [],
   );
+  // A team's members and its merge agent are stages the pipeline runs.
+  const team = parseSettings(
+    "profiles:\n  - name: team\n    stages: [merge, image]\n    model: a/b",
+  );
+  assert.ok(team.ok);
+  if (!team.ok) return;
+  assert.deepEqual(
+    profileStageWarnings([team.value], {
+      order: ["plan", "route", "build", "review"],
+      teams: { build: { members: ["code", "image"], dynamic: true } },
+    }),
+    [],
+  );
 });
 
 test("warns of a team's agent that no settings serve at a size the team may run", () => {
