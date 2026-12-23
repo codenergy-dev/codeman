@@ -37,7 +37,7 @@ Each run that moves the task also posts a new comment on the issue, so the issue
 1. a title that says what the run worked on (a [stage](stages.md), recorded answers or accepted workflows) and how it ended, such as "Design stage: skipped";
 2. where the run's stage's instructions came from, with the file's path and blob SHA;
 3. the agent's report;
-4. the problems;
+4. the problems, such as the generator tools a [media stage](media-stages.md#without-its-tools) went without;
 5. what comes next: the next stage, the maintainers' decisions, accepting workflows, a maintainer, or reviewing the pull request;
 6. what the run spent.
 
@@ -66,7 +66,9 @@ The routing agent and each routed stage's agent read Codeman's earlier run comme
 | The agent | Safe Markdown: emphasis, code, lists, quotes and tables work, but HTML is escaped. Links and images show as their text followed by the URL. @mentions and issue references are broken with an invisible space, so they notify and link nothing. Its headings are lowered to level 5, so it cannot imitate Codeman's own, and a code block it leaves open is closed. Short fields stay on one line. |
 | Users, such as free-text answers | Fully inert text |
 
-The [preview](preview.md)'s report is the one exception: its links to files of its task's folder become links Codeman builds itself, pinned to a commit, and its images show inline ([how the issue shows the media](preview.md#how-the-issue-shows-the-media)). Their text stays inert, and every other link shows as text.
+The reports of the [preview](preview.md), the [media stages](media-stages.md) and [`assets`](assets-stage.md) are the exception, in a node of their own or in a team member's section: their links to files their stage may change become links Codeman builds itself, pinned to a commit, and their images show inline ([how the issue shows the media](preview.md#how-the-issue-shows-the-media), [its files](media-stages.md#how-the-issue-shows-its-files)). Their text stays inert, and every other link shows as text.
+
+A team's run comment has one section per agent, each rendered on its own, with its own stage's links ([teams](teams.md#status)).
 
 ## Conversation language
 

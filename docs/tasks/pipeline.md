@@ -2,13 +2,33 @@
 
 The [pipeline](../glossary.md#pipeline) is how Codeman works on a task: a GitHub Actions workflow of the repository, `.github/workflows/codeman-task.yml`, whose jobs are the [nodes](../glossary.md#node) Codeman runs. GitHub draws it as a graph in every run. This page says what a node is, how a run goes through the graph, what `select` checks, and how to change the pipeline.
 
-The default pipeline is [`templates/codeman-task.yml`](../../templates/codeman-task.yml): one node per built-in [stage](stages.md), in today's order.
+## The default pipeline
+
+The default pipeline is [`templates/codeman-task.yml`](../../templates/codeman-task.yml). Between the plan and review, it resolves conflicts with the default branch, runs the [stages](stages.md) the route chose at once, as a [team](teams.md), and checks the documentation; after review, it presents the work.
 
 ```mermaid
 flowchart LR
   plan["plan<br/>entry: new replan"] --> route["route<br/>entry: decisions fix changes"]
-  route --> web --> design --> code --> test --> review
+  route --> check["merge-check"] --> resolve["resolve-conflicts<br/>when conflicts"] --> build["build<br/>a dynamic team"]
+  route --> build
+  build --> docs --> review --> preview
 ```
+
+| Node | Calls | Works |
+| --- | --- | --- |
+| `plan` | `stage.yml` | On a new task and `/codeman replan` |
+| `route` | `stage.yml` | On answered decisions, `/codeman fix` and review's changes; it chooses the routed stages |
+| `merge-check` | `check.yml` | On every leg that reaches it: whether the task branch merges into the default branch ([check nodes](checks-and-hooks.md#check-nodes)) |
+| `resolve-conflicts` | `stage.yml` | When the check found conflicts, by its `when` |
+| `build` | `team.yml` | When the route chose one of its possible members: `web`, `design`, `image`, `video`, `audio`, `model-3d`, `assets`, `code` and `test`, with the merge agent beside them ([dynamic teams](teams.md#dynamic-teams)) |
+| `docs` | `stage.yml` | On every leg that reaches it ([the docs stage](docs-stage.md)) |
+| `review` | `stage.yml` | On every leg that reaches it, with the last word |
+| `preview` | `stage.yml` | Once review passed; the pull request is marked ready when it ends ([preview](preview.md)) |
+
+- **The team needs `route` directly**, beside `resolve-conflicts`, to read the route's `stages` output.
+- **One more agent per leg:** each leg whose route chose a member runs the merge agent beside the members.
+- **Single nodes instead:** a commented `code` node shows a single-stage node, with `setup`, `runner`, `instructions`, `changes`, `before`, `after` and `after-attempts`. To run the routed stages one after another, replace the team with such nodes, in order. A stage with a node of its own leaves the dynamic team, so the team may stay for the others.
+- **Earlier copies** keep their pipeline: the template stays version 7, and only a new copy holds this one ([upgrading](../installation/upgrading.md#media-stages-in-teams-and-the-assets-stage)).
 
 ## Nodes
 
@@ -31,7 +51,7 @@ A node is a job that calls Codeman's `stage.yml`, pinned to [Codeman's commit](.
 | Input | Required | Holds |
 | --- | --- | --- |
 | `task` | Yes | The task's context from `select`. Pass `${{ inputs.task }}` as it is. |
-| `stage` | Yes | The node's stage: `plan`, `route`, `web`, `design`, `code`, `test`, `review`, or one of the repository's own ([new stages](stage-instructions.md#new-stages)). Each stage is one node. |
+| `stage` | Yes | The node's stage: `plan`, `route`, `web`, `design`, `code`, `test`, `review`, [one Codeman publishes besides them](stages.md#stages-codeman-publishes-besides-the-seven) but `merge`, or one of the repository's own ([new stages](stage-instructions.md#new-stages)). Each stage is one node. |
 | `entry` | No | The [triggers](#entries) that start the pipeline at this node, separated by spaces. |
 | `setup` | No | The repository's [setup action](../runs/agent.md#the-repositorys-setup-action), for this node's agent. |
 | `runner` | No | The `agent` job's runner, `ubuntu-26.04` by default ([what the runner needs](../runs/agent.md#what-the-runner-needs)). |

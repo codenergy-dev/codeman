@@ -18,7 +18,7 @@ A [task](../glossary.md#task) goes through up to seven stages, in the default pi
 | Test | `test` | Yes | Integration and end-to-end tests where they apply, more unit tests where coverage is thin, and every check the repository has. What can only be tested outside the [task branch](../glossary.md#task-branch) (a deploy, a release) goes in a "Manual tests" section of its report, which the pull request's description shows; it is no reason to block. |
 | Review | `review` | Yes, always last | A critical review against the plan and the decisions, and a merge of the default branch in its sandbox to find conflicts and integration problems early. It changes nothing; its report goes on the pull request. It is not an approval to merge. |
 
-- Five stages are [routed](../glossary.md#routed-stage). The routing stage chooses among the routed nodes after it in the pipeline: in the default one, the four before review.
+- Five of the seven are [routed](../glossary.md#routed-stage), and so are the [media stages](media-stages.md) and [`assets`](assets-stage.md). The routing stage chooses among the routed nodes after it in the pipeline, a team's routed members included. In the [template's](pipeline.md#the-default-pipeline), those are review and the nine possible members of its [dynamic team](teams.md#dynamic-teams), which work at once.
 - Review always runs, last, and has the last word on whether the task is done. A pipeline must have it last ([what Codeman enforces](pipeline.md#what-codeman-enforces-and-what-it-teaches)).
 - The others run only when the route chooses them.
 - Every task of the default pipeline therefore goes through planning, routing and review, at least. A pipeline without a route runs every node of its leg ([without a route](pipeline.md#without-a-route)).
@@ -58,13 +58,17 @@ flowchart TD
 
 ### Stages Codeman publishes besides the seven
 
-`resolve-conflicts` merges the default branch into the task branch and resolves the conflicts, and Codeman commits a real merge. It is in no default pipeline: a pipeline places it, usually after a merge check, with a `when` ([checks and hooks](checks-and-hooks.md#resolve-conflicts)). Its label is `codeman:resolve-conflicts`, and it is not routed.
+A pipeline places them, as the [template](../../templates/codeman-task.yml) does:
 
-`docs` checks the documentation the task changed or affects, and fixes it: true to the code, coherent, unambiguous and concise. It changes documentation only. It is in no default pipeline: a pipeline places it before review, as the template's commented node shows ([the docs stage](docs-stage.md)). Its label is `codeman:docs`, and it is not routed.
+| Stage | Does | Routed | A team's member | In the template |
+| --- | --- | --- | --- | --- |
+| `resolve-conflicts` | Merges the default branch into the task branch and resolves the conflicts; Codeman commits a real merge ([checks and hooks](checks-and-hooks.md#resolve-conflicts)) | No: it works when its `when`, after a merge check, holds | No | After the merge check |
+| `docs` | Checks the documentation the task changed or affects, and fixes it: true to the code, coherent, unambiguous and concise. It changes documentation only ([the docs stage](docs-stage.md)) | No: its node works on every leg that reaches it | Yes | Before review |
+| `preview` | Presents the finished work, once review passed it: screenshots, recordings or explanatory images in `docs/preview/<the plan's name>/`, which the issue shows inline ([preview](preview.md)) | No: it works after review | No | After review |
+| `image`, `video`, `audio`, `model-3d` | Make one kind of media each, with the [generator tools](generator-tools.md) of its kind, or by other means without them ([media stages](media-stages.md)) | Yes | Yes | Possible members of the team |
+| `assets` | Makes media of any kind, with the generator tools profiles serve it, or by other means ([the assets stage](assets-stage.md)) | Yes | Yes | A possible member of the team |
 
-`preview` presents the finished work, once review passed it: screenshots, recordings or explanatory images in `docs/preview/<the plan's name>/`, which the issue shows inline. It is in no default pipeline: a pipeline places it after review, as the template's commented node shows ([preview](preview.md)). Its label is `codeman:preview`, and it is not routed.
-
-`image`, `video`, `audio` and `model-3d` make media with the [generator tools](generator-tools.md): images, videos, speech and music, and 3D models. Each changes only its kind of media files, needs a generator profile of its kind, and is in no default pipeline ([media stages](media-stages.md)). Their labels are `codeman:<stage>`, and they are not routed.
+Each one's label is `codeman:<stage>`, such as `codeman:resolve-conflicts`.
 
 `merge` is a [team's](teams.md) merge agent: it resolves the conflicts between the members' commits, and guides them through the team's chat. Only teams run it, never a node of its own ([the merge agent](teams.md#the-merge-agent)).
 
@@ -110,7 +114,7 @@ It reads the plan, the decisions, the requests, the earlier run comments and the
 
 ### What it chooses
 
-- The routed stages that run, among the routed nodes after it in the pipeline and in their order, each with a brief for its agent, always ending with review. Its prompt lists only those, each with its instructions' `description`: built-ins, and the repository's own stages whose instructions say `routed: true`.
+- The routed stages that run, among the routed nodes after it in the pipeline and in their order, each with a brief for its agent, always ending with review. Its prompt lists only those, each with its instructions' `description`: built-ins, the media stages, `assets`, and the repository's own stages whose instructions say `routed: true`.
 - The routed stages it leaves out, each with a reason. None of the routed stages before review is required: each task has its own needs.
 - The routed nodes it did not choose are idle in the runs that follow, until the next leg.
 
@@ -129,7 +133,7 @@ When the routing agent failed, ran out of time, or wrote an invalid output, the 
 | Just planned | Design |
 | Carrying out a request or a review | Code |
 
-The web stage never runs in this order.
+The web stage never runs in this order. In the template's dynamic team, the media stages and `assets` come between design and code: a task just planned runs them too, beside design, code and test, and each reports `skipped` when nobody asks for its media. A request or a review runs code and test only.
 
 ### What does not route
 

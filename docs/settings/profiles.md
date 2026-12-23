@@ -33,12 +33,12 @@ A profile's [conditions](../glossary.md#profile-condition) sit at its first leve
 
 | Condition | Holds when | Without it |
 | --- | --- | --- |
-| `stages` | The run's [stage](../tasks/stages.md) is one of the list: `plan` (planning), `route` (routing), `web`, `design`, `code`, `test`, `review`, one Codeman publishes besides them, such as `preview` or the [media stages](../tasks/media-stages.md), or a [stage of the repository's own](../tasks/stage-instructions.md#new-stages). Each is a [node](../tasks/pipeline.md#nodes) of the pipeline, named by its stage, so a profile serves a node by its stage's name | Every stage |
+| `stages` | The run's [stage](../tasks/stages.md) is one of the list: `plan` (planning), `route` (routing), `web`, `design`, `code`, `test`, `review`, one Codeman publishes besides them, such as `preview`, the [media stages](../tasks/media-stages.md) or [`assets`](../tasks/assets-stage.md), or a [stage of the repository's own](../tasks/stage-instructions.md#new-stages). Each is a [node](../tasks/pipeline.md#nodes) of the pipeline, named by its stage, so a profile serves a node by its stage's name | Every stage |
 | `tasks` | The batch's count is exactly this, from 1 to 10 | Any count |
 | `min-tasks` | The batch's count is at least this, from 1 to 10 | No lower bound |
 | `max-tasks` | The batch's count is at most this, from 1 to 10 | No upper bound |
-| `min-stages` | The node runs at least this many stages at once, from 1 to 10 | No lower bound |
-| `max-stages` | The node runs at most this many stages at once, from 1 to 10 | No upper bound |
+| `min-stages` | The node runs at least this many stages at once, a whole number from 1 | No lower bound |
+| `max-stages` | The node runs at most this many stages at once, a whole number from 1 | No upper bound |
 
 - **The [count](../glossary.md#count)** is the size of the run's [batch](../glossary.md#batch): the tasks that run at once with the same resolved settings.
   - On a pod, a batch may take tasks of the [pool's](../glossary.md#pool-of-organizations) other repositories, which share the pod ([batches across repositories](../runs/batches.md)).
@@ -47,7 +47,7 @@ A profile's [conditions](../glossary.md#profile-condition) sit at its first leve
   - So a planning task on OpenRouter and three code tasks on a pod are two batches, of 1 and of 3.
 - **The stages at once** are 1 for a single-stage node. For a [team](../tasks/teams.md), they are the members that work in the round plus the merge agent ([by team size](#by-team-size)).
 - **`tasks` goes alone.** `min-tasks` and `max-tasks` go together, as a range, or apart. `tasks` with either, or `min-tasks` above `max-tasks`, stops the run with an error. So does `min-stages` above `max-stages`.
-- **Any stage's name.** `stages` takes any name of lowercase letters, digits and hyphens, since an organization's settings serve repositories with different pipelines. `select` warns when a profile names a stage the repository's pipeline has no node for: it serves nothing there.
+- **Any stage's name.** `stages` takes any name of lowercase letters, digits and hyphens, since an organization's settings serve repositories with different pipelines. `select` warns when a profile names a stage the repository's pipeline does not run, as a node, a team's member or a team's merge agent: it serves nothing there.
 - **Only profiles have conditions.** The top level applies when no profile does, so a condition at the top level stops the run with an error that says to write it in a profile.
 - **Old conditions.** `when` and `parallel-tasks` stop the run with an error that says what to write ([renamed and removed settings](reference.md#renamed-and-removed-settings)).
 
@@ -281,7 +281,7 @@ profiles:
     group: atelier
 ```
 
-Here one pod serves `qwen3-coder:30b`, FLUX.2 klein and VoxCPM2, and a design run's task key pays for the writer's tokens and the illustrator's images. A media stage that no tool of its kind serves ends its run before the agent starts ([media stages](../tasks/media-stages.md#when-its-agent-does-not-run)).
+Here one pod serves `qwen3-coder:30b`, FLUX.2 klein and VoxCPM2, and a design run's task key pays for the writer's tokens and the illustrator's images. A media stage that no tool of its kind serves runs without it, with a warning, and makes its files by other means ([media stages](../tasks/media-stages.md#without-its-tools)).
 
 ## Concurrency
 
@@ -309,7 +309,7 @@ profiles:
 - **What counts together:** the instances of the same profile with the same resolved settings, its batch key ([batches](../runs/batches.md#terms)). A task's `/codeman set model` or `gpu` makes other settings, with their own count.
 - **What counts as busy:** a pod being created, serving, or abandoned, which still bills; a task with a run whose [budget reservation](../budget/budget.md#reservations) is open and not expired. A task counts once: a [team's](../tasks/teams.md#seats-keys-and-time) agents share its seat.
 - **A kept pod** has all its seats free, so the next batch takes it ([keeping](../inference/pods.md#keeping)).
-- **A [tool's pod](../inference/pods.md#a-tools-pod)** counts against its generator profile's `concurrency`. But `select` admits a task by its agent's seats only, so a tool's pod at its cap is a known limitation: `open-key` refuses that pod's run, the agent goes without the tool, and a [media stage](../tasks/media-stages.md#when-its-agent-does-not-run) that needs it fails.
+- **A [tool's pod](../inference/pods.md#a-tools-pod)** counts against its generator profile's `concurrency`. But `select` admits a task by its agent's seats only, so a tool's pod at its cap is a known limitation: `open-key` refuses that pod's run, and the agent goes without the tool, with a warning, a [media stage's](../tasks/media-stages.md#without-its-tools) too.
 - **Lowering it** terminates nothing: it takes effect as pods end and runs close.
 
 > [!NOTE]

@@ -6,7 +6,7 @@ Each [stage](stages.md) has instructions: a Markdown file whose body tells its a
 
 | File | Holds | Read from |
 | --- | --- | --- |
-| [`stages/<name>.md`](../../stages/code.md) | Codeman's built-in stages: `plan`, `route`, `web`, `design`, `code`, `test` and `review`; [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts), [`docs`](docs-stage.md), [`preview`](preview.md) and the [media stages](media-stages.md), `image`, `video`, `audio` and `model-3d`, which no default pipeline places; and [`merge`](teams.md#the-merge-agent), which teams run | Codeman's checkout, at the commit the pipeline pins |
+| [`stages/<name>.md`](../../stages/code.md) | Codeman's built-in stages: `plan`, `route`, `web`, `design`, `code`, `test` and `review`; [`resolve-conflicts`](checks-and-hooks.md#resolve-conflicts), [`docs`](docs-stage.md), [`preview`](preview.md), the [media stages](media-stages.md), `image`, `video`, `audio` and `model-3d`, and [`assets`](assets-stage.md), which a pipeline places; and [`merge`](teams.md#the-merge-agent), which teams run | Codeman's checkout, at the commit the pipeline pins |
 | `.codeman/stages/<name>.md` | The repository's stage of that name: a built-in overridden or extended, or a new stage | The repository's default branch |
 | A node's `instructions:` | Another file for that node | The default branch, or a public repository at a commit |
 
@@ -60,7 +60,7 @@ Render a showcase of the documentation into `docs/showcase/`, from `{{default-br
 | --- | --- | --- | --- |
 | `extends` | `codeman/<stage>`: add this body after the built-in's | Refused | Only its own stage's: `extends: codeman/code` in the code stage's file |
 | `label` | The task's state label while the stage works, `codeman:<lowercase name>` | `codeman:<stage>` by default; not one of Codeman's own states | Fixed |
-| `routed` | `true` when the routing agent chooses whether it runs | `false` by default | Fixed |
+| `routed` | `true` when the routing agent chooses whether it runs | `false` by default | Fixed: `true` for `web`, `design`, `code`, `test`, `review`, the media stages and `assets`. A file that writes another value is refused |
 | `description` | One line the routing agent reads | Required when routed | May replace the built-in's |
 | `changes` | `all`, `none`, or a list of paths in `.gitignore` syntax that it may change | `all` by default | A list that narrows the built-in's; refused for `plan`, `route` and `review` |
 | `statuses` | What it may report in `output.json` | Some of `done`, `skipped`, `partial`, `blocked`, `decisions`, `awaiting-workflow`; by default the first four | A subset of the built-in's; refused for `plan` and `route` |
@@ -82,7 +82,7 @@ A name that is no built-in is a new stage: lowercase letters, digits and hyphens
 
 - The pipeline may use it as a [node](pipeline.md#nodes), with its instructions in `.codeman/stages/<name>.md` or `instructions:`.
 - It may come after review, unrouted, and without `awaiting-workflow`: when review passes, its report goes on the pull request, and those nodes work; the last one to finish marks the pull request ready and the task done. It cannot send the work back: only review asks for changes.
-- A routed one comes before review, and the route chooses among it and the built-ins, with its `description`.
+- A routed one comes before review, and the route chooses among it and Codeman's routed stages, with its `description`. It is no possible member of a [dynamic team](teams.md#dynamic-teams): give it a node, or list it in a fixed team.
 - [Profiles](../settings/profiles.md#conditions)' `stages` take its name.
 - Its label is created on GitHub the first time a task gets it, as Codeman's own state labels are. A task whose label belongs to no stage of the pipeline any more reads as `new`: relabel it by hand.
 

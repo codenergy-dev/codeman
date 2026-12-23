@@ -54,7 +54,7 @@ A generator profile whose tool the agent's instance does not serve, on a pod out
 - **Which pod:** its group's, with the same settings hash as that group's agent runs, when the group's first profile is a language model; otherwise a pod of **generators only**: no engine (`CODEMAN_ENGINE` is `none`), its generators alone, and `generators-only` in its hash.
 - **Its capacity**, generators only: the profile's tasks. Its generators coexist when [what they need](#what-the-generators-need) fits the GPU, and swap among themselves otherwise. Either way, one job runs at a time.
 - **Its run:** `open-key` opens it beside the agent's, at the same time, with its own token, limit and [ledger run](../budget/budget.md#tools-pods). The agent job gets its gateway's URL and its token, [encrypted](../security/secrets.md); `close-key` ends it, and `release-pod` releases its kept pod, as the agent's.
-- **When it cannot open:** the agent goes without that tool, with a warning. A [media stage](../tasks/media-stages.md#when-its-agent-does-not-run) does not run: `open-key` ends what it opened and fails. Codeman does not fall back to another tool profile.
+- **When it cannot open:** the agent goes without that tool, with a warning, a [media stage's](../tasks/media-stages.md#without-its-tools) too. Codeman does not fall back to another tool profile.
 
 > [!NOTE]
 > `select` admits a task by its agent's seats only: a tool's pod at its profile's `concurrency` refuses that tool, and the agent goes without it.

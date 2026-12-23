@@ -113,6 +113,7 @@ flowchart TD
 | 2026-12-07 | [Profiles by team size](#profiles-by-team-size) | `97c3207` | Every installation, which may now use it; organizations whose shared settings would use it | Pin the new commit in every repository before shared settings use `min-stages` or `max-stages` | No: template version 7 stays |
 | 2026-12-08 | [Generators and media stages](#generators-and-media-stages) | `58dff0c` and after | Every installation, which may now use them; pipelines with a stage of their own called `image`, `video`, `audio` or `model-3d` | Pin the new commit in every repository before shared settings use `group` or `kind`; rename such a stage | No: template version 7 stays |
 | 2026-12-21 | [Pods stop sooner once nobody uses them](#pods-stop-sooner-once-nobody-uses-them) | `5e3f280` | Pod profiles and tools' pods | Pin the new commit in both files | No: template version 7 stays |
+| 2026-12-23 | [Media stages in teams, and the assets stage](#media-stages-in-teams-and-the-assets-stage) | `9d588ba` and after | Every installation; pipelines with a media node, or a stage of their own called `assets`; shared settings with `min-stages` or `max-stages` | Pin the new commit in both files; move a media node after review; remove `routed: false` from a media stage's file; rename such a stage | Yes for those pipelines: `select` refuses them. Template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -1162,6 +1163,46 @@ A pod runs the gateway of the commit that created it, and pods with different ga
 #### How to verify
 
 A task that rejoins its kept pod logs, in `open-key`, `Pod … waited … minutes for this run since the task's run that kept it closed.`
+
+### Media stages in teams, and the assets stage
+
+- **Since:** 2026-12-23, from `9d588ba` and after ([plan for media stages in teams and an assets stage](../plans/2026-12-23-media-stages-in-teams-and-an-assets-stage.md)).
+- **Who is affected:** every installation; above all a pipeline with a media node, a repository with a file of a media stage that writes `routed: false` or with a stage of its own called `assets`, and an organization whose `CODEMAN_SETTINGS` serve repositories on several commits.
+- **Breaking:** yes, for a media node after review, a media stage's file with `routed: false`, and some stages of the repository's own called `assets`: `select` refuses the pipeline. The templates stay version 7.
+
+Teams may now hold the media stages, `docs`, a new [`assets`](../tasks/assets-stage.md) stage and the repository's own stages. The media stages are routed, and run without their tools.
+
+| | Before | Now |
+| --- | --- | --- |
+| A team's members | `web`, `design`, `code`, `test` and the repository's own stages | Every stage that commits its work, but `plan`, `route`, `review`, `merge`, `resolve-conflicts` and `preview` ([members](../tasks/teams.md#members)) |
+| A dynamic team's possible members | `web`, `design`, `code`, `test` | Also `image`, `video`, `audio`, `model-3d` and `assets` ([dynamic teams](../tasks/teams.md#dynamic-teams)) |
+| A media node | Not routed: it worked on every leg that reached it, before or after review | Routed: after a route, it works only when the route chooses it. After review, refused |
+| `routed` in a media stage's file | `false`, or left out | `true`, or left out: `false` is refused |
+| A media stage without its tools | Its run ended before its agent started; `open-key` failed when its tools' pod could not open | Its agent runs and makes its files by other means, with a warning in the log and the run comment ([without its tools](../tasks/media-stages.md#without-its-tools)) |
+| Stages | Seven, `resolve-conflicts`, `merge`, `preview`, `docs` and the media stages | Also `assets`, routed, which a pipeline or a dynamic team places before review |
+| A file `.codeman/stages/assets.md` | A stage of the repository's own | A file of Codeman's `assets`, which narrows its contract and cannot change its label nor `routed` |
+| The route's fixed order, for a task just planned | From design, in the pipeline's order | The same; in a dynamic team, the media stages and `assets` too ([when its result cannot be used](../tasks/stages.md#when-its-result-cannot-be-used)) |
+| `min-stages`, `max-stages` | A whole number from 1 to 10 | A whole number from 1 |
+| A profile that names a team's member, or `merge` | `select` warned that it is no node of the pipeline | No warning |
+| The run comment's links | The preview's and a media node's files | Also an `assets` run's, and a media or `assets` member's in its team section. SVGs, fonts and more video, audio and 3D formats are links with their kind |
+| The template's pipeline | plan, route, web, design, code, test and review; the rest commented out | plan, route, merge-check, resolve-conflicts, a dynamic team, docs, review and preview; a single `code` node commented out ([the default pipeline](../tasks/pipeline.md#the-default-pipeline)) |
+| A group's pod's generators | Downloaded and installed at the pod's start | Each once a run that may use it opens, in the background; a job waits for its own ([the third stage](../inference/pods.md#the-third-stage)) |
+| `POST /admin/run` | — | `generatorKinds`, optional: the kinds the run's tools may use on the pod |
+
+A pod runs the gateway of the commit that created it. So pods that run when you pin the new commit download every generator at their start until they end: a gateway from before ignores `generatorKinds`. A newer gateway that gets none, as from an older `open-key`, prepares a generator at its first job.
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **Move a media node that comes after review** before it, and make review need the node before it: `select` refuses a routed node after review.
+3. **Remove `routed: false`** from `.codeman/stages/image.md`, `video.md`, `audio.md` and `model-3d.md`, if they have it.
+4. **Rename a stage of your own called `assets`**, if you have one: its node's `stage`, its file, `.codeman/stages/assets.md`, and the teams and profiles that name it. Otherwise the file narrows Codeman's `assets`, and `select` may refuse it.
+5. **Check your media nodes after a route.** The route now chooses them, from their `description`. A task whose route ran before the upgrade did not choose them: they stay idle until its next route. To steer the route, write a `description` in the stage's file ([the contract](../tasks/stage-instructions.md#the-contract)).
+6. **Before shared settings use `min-stages` or `max-stages` above 10**, pin the new commit in every repository that reads them: an older commit stops the run on them.
+7. **To use the new default pipeline**, copy `codeman-task.yml` again from the new commit, and keep your own jobs. Its `merge-check` asks for `checks: read` and `statuses: read`: `codeman.yml` must grant them, as its template does since [checks and hooks](#checks-and-hooks). Size the pod of the team's profiles for its agents ([calibrating a pod for a team](../tasks/teams.md#calibrating-a-pod-for-a-team)).
+8. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and warns of no team size that the settings leave unserved. A dynamic team may now run up to ten agents at once.
+
+To roll back, between runs: remove `assets`, the media members and the teams' new members, bring `min-stages` and `max-stages` back to 10 at most, then pin the older commit. A task left with `codeman:assets` goes back to a state of Codeman's by hand.
 
 ## Older versions
 

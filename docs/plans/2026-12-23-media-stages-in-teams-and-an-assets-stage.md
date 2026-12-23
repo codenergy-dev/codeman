@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-23T11:16:18-03:00
-updated_at: 2026-12-23T12:05:00-03:00
+updated_at: 2026-12-23T13:15:00-03:00
 commit: 3f94f4c
 ---
 
@@ -156,7 +156,7 @@ Answered by the maintainer on 2026-12-23.
     - `docs/glossary.md`;
     - `docs/installation/upgrading.md`.
 
-    Done when they match the code.
+    Done when they match the code. Done: `assets` got its own page, `docs/tasks/assets-stage.md`.
 11. **Build.** Rebuild `dist/`. `npm run lint`, `npm run typecheck` and `npm test` must pass. The maintainer decides whether the e2e suite runs, and where.
 12. **Complete.** Set `completed`.
 

@@ -98,8 +98,9 @@ Every node of Codeman takes `when`, which GitHub evaluates before the node start
 
 ## `resolve-conflicts`
 
-A stage Codeman publishes in [`stages/resolve-conflicts.md`](../../stages/resolve-conflicts.md), in no default pipeline: a pipeline places it, usually after the route and a merge check, with a `when`, as the [template](../../templates/codeman-task.yml) shows.
+A stage Codeman publishes in [`stages/resolve-conflicts.md`](../../stages/resolve-conflicts.md). A pipeline places it, usually after the route and a merge check, with a `when`, as the [template](../../templates/codeman-task.yml) does.
 
+- It is no [team's](teams.md#members) member: the team's replay cannot recreate its merge with the default branch.
 - It is unrouted: the route never drops it from a leg, and its `when` decides.
 - A repository's `.codeman/stages/resolve-conflicts.md`, or a node's `instructions`, may change its text, and narrow its contract, as for a built-in ([stage instructions](stage-instructions.md)).
 
