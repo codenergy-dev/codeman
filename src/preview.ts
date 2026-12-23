@@ -16,22 +16,35 @@ const IMAGES = new Set([".webp", ".png", ".jpg", ".jpeg", ".gif", ".avif"]);
 
 /**
  * The kinds of media the issue shows as a link, named beside its size: the platform plays none
- * from the repository inline (decision 9 of the plan for generators).
+ * from the repository inline (decision 9 of the plan for generators). An SVG is a link too: the
+ * platform may refuse it inline, and it may hold scripts. Other files are links with their size.
  */
 const LINK_KINDS: Readonly<Record<string, string>> = {
   ".mp4": "video",
+  ".m4v": "video",
   ".webm": "video",
   ".mov": "video",
+  ".mkv": "video",
+  ".ogv": "video",
   ".opus": "audio",
   ".ogg": "audio",
+  ".oga": "audio",
   ".mp3": "audio",
   ".wav": "audio",
   ".m4a": "audio",
+  ".aac": "audio",
   ".flac": "audio",
   ".glb": "3D model",
   ".gltf": "3D model",
   ".stl": "3D model",
   ".obj": "3D model",
+  ".fbx": "3D model",
+  ".usdz": "3D model",
+  ".svg": "vector image",
+  ".woff2": "font",
+  ".woff": "font",
+  ".ttf": "font",
+  ".otf": "font",
 };
 
 /** A task's folder: named after its plan, such as `docs/preview/2026-12-06-add-rate-limiting`. */

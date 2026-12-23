@@ -25,7 +25,7 @@ import {
   type RouteOutput,
 } from "../output.ts";
 import { type Flow, leg, legOf, nodeChosen, routeChoices, teamOf } from "../pipeline.ts";
-import type { Conventions } from "../platform/conventions.ts";
+import type { Conventions, MarkdownDialect } from "../platform/conventions.ts";
 import type { Platform } from "../platform/platform.ts";
 import type { FileChange, TreeFile } from "../platform/types.ts";
 import {
@@ -70,6 +70,7 @@ import {
   type SpendRow,
 } from "../spend.ts";
 import {
+  ASSETS_STAGE,
   customStates,
   isMediaStage,
   isWorkStage,
@@ -83,7 +84,14 @@ import {
 import { isStageState, type State } from "../state.ts";
 import { decisionsUrl, renderDecisions, renderRun, renderStatus, reportUrl } from "../status.ts";
 import { commandsAfter, type TaskContext } from "../tasks.ts";
-import { inlineText, type LinkResolver, oneLine, safeMarkdown, truncate } from "../text.ts";
+import {
+  inlineText,
+  type LinkResolver,
+  oneLine,
+  safeInline,
+  safeMarkdown,
+  truncate,
+} from "../text.ts";
 import {
   checkPlanResult,
   decodeText,
@@ -1456,52 +1464,70 @@ async function recordAnswers(task: TaskContext, io: Io): Promise<void> {
   });
 }
 
-/**
- * For a preview run, the report's links to files of the task's preview folder, as the branch holds
- * them now: images inline, other files as links, each pinned to the branch's head commit. For a
- * media stage's run, the same for the files of the branch its contract lets it change, by their
- * paths from the repository's root. Without them, as when the files cannot be read, the report's
- * links show as text.
- */
+/** Whether a stage's run comment shows its files: the preview's, the media stages' and assets'. */
+function showsFiles(stage: string | undefined): stage is Stage {
+  return stage === PREVIEW_STAGE || stage === ASSETS_STAGE || isMediaStage(stage);
+}
+
+/** For a run of a stage that shows its files, the report's links to them (`stageLinks`). */
 async function previewLinks(io: Io, task: TaskContext): Promise<LinkResolver | undefined> {
   const stage = task.stage;
-  if (task.action !== "implement" || (stage !== PREVIEW_STAGE && !isMediaStage(stage))) {
-    return undefined;
-  }
+  if (task.action !== "implement" || !showsFiles(stage)) return undefined;
+  return (await stageLinks(io, task, [stage])).get(stage);
+}
+
+/**
+ * For each of `stages`, the report's links to its files, as the branch holds them now: images
+ * inline, other files as links, each pinned to the branch's head commit. The preview's are the
+ * files of the task's preview folder; a media stage's or the assets stage's, the files of the
+ * branch its contract lets it change, by their paths from the repository's root. Without them, as
+ * when the files cannot be read, the report's links show as text.
+ */
+async function stageLinks(
+  io: Io,
+  task: TaskContext,
+  stages: readonly Stage[],
+): Promise<Map<Stage, LinkResolver>> {
+  const links = new Map<Stage, LinkResolver>();
+  if (stages.length === 0) return links;
   try {
     const head = await io.repo.branchSha(task.branch);
-    if (!head) return undefined;
-    const folder = stage === PREVIEW_STAGE ? `${previewPath(task.planPath)}/` : "";
-    const found = await io.repo.filesUnder(head, folder);
-    const allowed =
-      stage === PREVIEW_STAGE
-        ? undefined
-        : allowedPaths(
-            stagePolicy(
-              task,
-              stage,
-              io.conventions.workflows,
-              instructionsOf(task.flow, stage).contract.changes,
-            ),
-            [...found.keys()].filter((path) => path !== task.planPath),
-          );
-    const files = new Map<string, PreviewFile>();
-    for (const [path, file] of found) {
-      if (allowed && !allowed.has(path)) continue;
-      files.set(path.slice(folder.length), {
-        url: io.repo.fileUrl(head, path),
-        raw: io.repo.rawFileUrl(head, path),
-        size: file.size,
-      });
-    }
+    if (!head) return links;
     const md = io.conventions.markdown;
-    return (link) => previewLink(files, link, (text) => inlineText(text, md));
+    let tree: Map<string, TreeFile> | undefined;
+    for (const stage of stages) {
+      const folder = stage === PREVIEW_STAGE ? `${previewPath(task.planPath)}/` : "";
+      if (folder === "") tree ??= await io.repo.filesUnder(head, "");
+      const found = folder === "" ? (tree ?? new Map()) : await io.repo.filesUnder(head, folder);
+      const allowed =
+        stage === PREVIEW_STAGE
+          ? undefined
+          : allowedPaths(
+              stagePolicy(
+                task,
+                stage,
+                io.conventions.workflows,
+                instructionsOf(task.flow, stage).contract.changes,
+              ),
+              [...found.keys()].filter((path) => path !== task.planPath),
+            );
+      const files = new Map<string, PreviewFile>();
+      for (const [path, file] of found) {
+        if (allowed && !allowed.has(path)) continue;
+        files.set(path.slice(folder.length), {
+          url: io.repo.fileUrl(head, path),
+          raw: io.repo.rawFileUrl(head, path),
+          size: file.size,
+        });
+      }
+      links.set(stage, (link) => previewLink(files, link, (text) => inlineText(text, md)));
+    }
   } catch (error) {
     io.runtime.warning(
-      `Could not read the preview's files, so the report's links show as text: ${error instanceof Error ? error.message : String(error)}`,
+      `Could not read the stage's files, so the report's links show as text: ${error instanceof Error ? error.message : String(error)}`,
     );
-    return undefined;
   }
+  return links;
 }
 
 /** Each cut text of the agent's output, in the task's language. */
@@ -1553,6 +1579,8 @@ async function finish(
     record?: TaskRecord | undefined;
     message?: string;
     report?: string | undefined;
+    /** In place of `report`, Codeman's own Markdown for it, its untrusted parts already safe. */
+    reportMarkdown?: string | undefined;
     errors?: string[];
     /** The run could not start: leave the new requests for the next one. */
     retry?: boolean;
@@ -1672,6 +1700,7 @@ async function finish(
         message: view.message,
         instructions: node ? task.flow.stages?.[node]?.source : undefined,
         report: view.report,
+        reportMarkdown: view.reportMarkdown,
         links: view.report ? await previewLinks(io, task) : undefined,
         errors,
         hooks: hookResultsOfRun(io),
@@ -2045,8 +2074,22 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
         : "partial";
   // Each agent's pod time, from its close (team-close-key's `closed`).
   const closed = parseKeys(io.runtime.input("closed"));
+  // A media member's files, and an assets member's, show in its section, as a single node's do.
+  const links = await stageLinks(
+    io,
+    task,
+    members
+      .filter((one) => one.status !== "waiting" && showsFiles(one.stage))
+      .map((one) => one.stage),
+  );
   const sections = outcomes.map((one) =>
-    teamSection(t, one, parsePodTime(closed[one.stage]?.["pod-time"] ?? "")),
+    teamSection(
+      t,
+      io.conventions.markdown,
+      one,
+      parsePodTime(closed[one.stage]?.["pod-time"] ?? ""),
+      links.get(one.stage),
+    ),
   );
   const report = sections.join("\n\n");
   const teamOutputs = {
@@ -2079,7 +2122,7 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
       outcome: "blocked",
       record: ran({ ...record, next: hereOf(task, team) }, "blocked"),
       message: `${t.stageNeedsMaintainer(team)} ${t.stageBlockedHint}`,
-      report,
+      reportMarkdown: report,
       errors,
     });
   }
@@ -2094,7 +2137,7 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
       outcome: "decisions",
       record: withNode(ran(asked, "decisions"), team, { runs: 0 }),
       message: t.stageDecisions(team, added.length),
-      report,
+      reportMarkdown: report,
       errors,
     });
   }
@@ -2104,7 +2147,7 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
       outcome: "partial",
       record: ran({ ...record, next: hereOf(task, team) }, "partial"),
       message: reached ? `${t.teamPartial} ${t.maxRuns(team, runs, maxRuns)}` : t.teamPartial,
-      report,
+      reportMarkdown: report,
       errors,
     });
   }
@@ -2129,19 +2172,29 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
   return finish(io, task, stageState(next[0] ?? "review", flow), {
     outcome: "done",
     record: updated,
-    report,
+    reportMarkdown: report,
     errors,
   });
 }
 
-/** A section of the team's run comment: one member's, or the merge agent's. */
-function teamSection(t: Messages, one: TeamOutcome, podTime?: PodTime): string {
+/**
+ * A section of the team's run comment: one member's, or the merge agent's, as safe Markdown, with
+ * `links` resolving its report's links to its own stage's files.
+ */
+function teamSection(
+  t: Messages,
+  md: MarkdownDialect,
+  one: TeamOutcome,
+  podTime?: PodTime,
+  links?: LinkResolver,
+): string {
   const heading = one.role === "merge" ? t.teamMergeAgent : t.teamMember(one.stage);
   const text = [one.summary, one.why].filter((part): part is string => !!part).join("\n\n");
   // Outside the report's cut: the warning always shows.
   const warning = one.warning ? `\n\n${one.warning}` : "";
   const time = podTime ? `\n\n${t.teamPodTime(podTime, duration)}` : "";
-  return `#### ${heading}: ${one.status}\n\n${text === "" ? t.teamNoReport : truncate(text, 4000)}${warning}${time}`;
+  const body = `${text === "" ? t.teamNoReport : truncate(text, 4000)}${warning}${time}`;
+  return `##### ${safeInline(`${heading}: ${one.status}`, md)}\n\n${safeMarkdown(body, md, links)}`;
 }
 
 /** Each agent's key outputs, by stage, from `team-open-key`. */

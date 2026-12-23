@@ -3769,3 +3769,66 @@ test("Codeman's image stage: image files only, its own file limit, and its image
     run,
   );
 });
+
+test("Codeman's assets stage: media files only, rendered in the issue, its missing tools warned", async () => {
+  const platform = new FakePlatform({
+    ...withNode(customNode("assets", "route"), (text) =>
+      text.replace("  review:\n    needs: test\n", "  review:\n    needs: [test, assets]\n"),
+    ),
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  await routeStep(
+    platform,
+    ["assets", "review"],
+    ["web", "design", "code", "test", "assets", "review"],
+  );
+  const runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "assets"]);
+  agentResult(
+    {
+      "assets/hero.webp": "webp!",
+      "assets/icons/search.svg": "<svg/>",
+      "assets/fonts/body.woff2": "woff2!",
+      "assets/make-hero.py": "print('hero')\n",
+    },
+    {
+      status: "done",
+      summary: [
+        "![The hero](assets/hero.webp), ![The icon](assets/icons/search.svg),",
+        "[the body font](assets/fonts/body.woff2) and [the script](assets/make-hero.py).",
+      ].join("\n"),
+      commitMessage: "Make the limiter's assets",
+    },
+    { timedOut: false, missingTools: { kinds: ["video"], reason: "pod", profiles: ["clips"] } },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+  assert.equal(platform.file(branch, "assets/hero.webp"), "webp!");
+  assert.equal(platform.file(branch, "assets/icons/search.svg"), "<svg/>");
+  assert.equal(platform.file(branch, "assets/make-hero.py"), undefined, "a script is no media");
+  const head = platform.branches.get(branch) ?? "";
+  const run = platform.botComments(issue).at(-1) ?? "";
+  assert.match(run, /### Codeman · Assets stage: done/);
+  // Images inline, every other file a link with its kind and size, pinned to the commit.
+  assert.ok(run.includes(`![The hero](https://forge.test/o/r/raw/${head}/assets/hero.webp)`), run);
+  assert.ok(
+    run.includes(
+      `[The icon](https://forge.test/o/r/files/${head}/assets/icons/search.svg) (vector image, 6 B)`,
+    ),
+    run,
+  );
+  assert.ok(
+    run.includes(
+      `[the body font](https://forge.test/o/r/files/${head}/assets/fonts/body.woff2) (font, 6 B)`,
+    ),
+    run,
+  );
+  assert.ok(run.includes("the script (assets/make-hero.py)"), run);
+  assert.ok(
+    run.includes(
+      "- The assets stage ran without its generator tools of kind `video`: the pod of its profile `clips` could not open for this run.",
+    ),
+    run,
+  );
+});

@@ -459,7 +459,7 @@ test("a team of two members: each commit integrated, the history replayed, one r
   assert.equal(run.inference.closed.length, 3);
 });
 
-test("a media member without its tool runs beside the other: its warning in its section", async () => {
+test("a media member without its tool runs beside the other: its warning and its files in its section", async () => {
   const platform = new FakePlatform({
     ".codeman/settings.yml": TEAM_SETTINGS,
     ...teamPipeline("test image"),
@@ -477,13 +477,17 @@ test("a media member without its tool runs beside the other: its warning in its 
       {
         merge: { output: { status: "done", summary: "Integrated both members." } },
         test: {
-          output: { status: "done", summary: "Tested it.", commitMessage: "Test the limiter" },
+          output: {
+            status: "done",
+            summary: "Tested it, beside ![the hero](assets/hero.png).",
+            commitMessage: "Test the limiter",
+          },
           commit: "test",
         },
         image: {
           output: {
             status: "done",
-            summary: "Drew the hero as SVG, rendered to PNG.",
+            summary: "Drew ![the hero](assets/hero.png) as SVG, rendered to PNG.",
             commitMessage: "Draw the hero",
           },
           commit: "image",
@@ -515,11 +519,19 @@ test("a media member without its tool runs beside the other: its warning in its 
   assert.equal(platform.file(branch, "test/limit.test.ts"), "// limit\n");
   assert.equal(platform.file(branch, "assets/hero.png"), "png!");
   const comment = platform.botComments(issue).at(-1) ?? "";
-  assert.match(comment, /The test member: done\n\nTested it\.\n/);
-  assert.doesNotMatch(comment, /Tested it\.\n\nThe image stage/);
+  const head = platform.branches.get(branch) ?? "";
+  const warning =
+    "The image stage ran without its generator tools of kind `image`: no generator profile of kind `image` serves it (add one whose `stages` names image). Its agent made its files by other means, or reported what it could not make.";
+  // The image member's file shows inline in its own section, pinned to the commit; another
+  // member's link to it stays text, as its own stage may not change it.
+  assert.match(
+    comment,
+    /The test member: done\n\nTested it, beside the hero \(assets\/hero\.png\)\.\n/,
+  );
+  assert.doesNotMatch(comment, /beside the hero \(assets\/hero\.png\)\.\n\nThe image stage/);
   assert.ok(
     comment.includes(
-      "The image member: done\n\nDrew the hero as SVG, rendered to PNG.\n\nThe image stage ran without its generator tools of kind `image`: no generator profile of kind `image` serves it (add one whose `stages` names image). Its agent made its files by other means, or reported what it could not make.",
+      `##### The image member: done\n\nDrew ![the hero](https://forge.test/o/r/raw/${head}/assets/hero.png) as SVG, rendered to PNG.\n\n${warning}`,
     ),
     comment,
   );
