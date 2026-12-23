@@ -1,0 +1,79 @@
+# The pipeline a new copy of templates/codeman-task.yml runs (docs/tasks/pipeline.md), the
+# repository's own from its first commit (`pipeline: template`): plan, route, the merge check,
+# resolve-conflicts, the dynamic team `build`, docs, review and preview. The route chooses design
+# and code, so the team runs those two members with its merge agent; the merge check finds no
+# conflict, so resolve-conflicts idles; docs documents the work, review passes it, and preview
+# presents it and marks the pull request ready.
+name: The default template's pipeline takes a task from its plan to done through a dynamic team
+tags: [happy-path, pipeline, team, openrouter]
+runner: simulator
+timeout: 30m
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice], pipeline: template }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    route:
+      - steps:
+          - output:
+              summary: Design and code at once, then review.
+              route: [{ stage: design, brief: Draw the route's flow. }, { stage: code, brief: Add the route. }, { stage: review, brief: Check it. }]
+              # Every routed stage the route does not choose: the dynamic team's other possible members.
+              skipped: [{ stage: web, reason: Not needed. }, { stage: image, reason: Not needed. }, { stage: video, reason: Not needed. }, { stage: audio, reason: Not needed. }, { stage: model-3d, reason: Not needed. }, { stage: assets, reason: Not needed. }, { stage: test, reason: Not needed. }]
+    merge:
+      - steps:
+          - bash: grep -q 'the merge agent of the build team' .codeman/task.md
+          # Both members' commits in the integration branch, read-only in this jail.
+          - bash:
+              command: for i in $(seq 1 280); do [ "$(git -C /run/codeman-team/jail/integration log --format=%an | grep -cE '^Codeman \((design|code)\)$')" -ge 2 ] && exit 0; sleep 1; done; exit 1
+              timeout: 300000
+          - output: { status: done, summary: Integrated the design and code members' work. }
+    design:
+      - steps:
+          - write: { path: docs/design/health.md, content: "# The health route\n\n```mermaid\nflowchart LR\n  C[Client] --> H[GET /health] --> O[ok]\n```\n" }
+          - output: { status: done, summary: Draws the health route's flow., commitMessage: Draw the health route's flow }
+    code:
+      - steps:
+          - write: { path: src/health.ts, content: "export const ok = true;\n" }
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+    docs:
+      - steps:
+          - write: { path: docs/health.md, content: "# Health\n\n`GET /health` answers `ok`.\n" }
+          - output: { status: done, summary: Documented the health route., commitMessage: Document the health route }
+    review:
+      - steps: [{ output: { status: done, summary: The route, its flow and its page are right. } }]
+    preview:
+      - steps:
+          # The task's folder, as the instructions name it.
+          - bash: dir=$(sed -n 's/.*Write everything in `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$dir" && printf '# The health route\n\n`GET /health` answers `ok`.\n' > "$dir/README.md"
+          - output:
+              status: done
+              summary: "The app answers on /health: [the presentation](README.md)."
+              commitMessage: Present the health route
+actions:
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 40 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { ready: true, files: [docs/design/health.md, src/health.ts, docs/health.md] }
+      commits: { message: Present the health route }
+      comments:
+        - { kind: run, contains: ["#### The design member: done", "#### The code member: done", "#### The merge agent: done"] }
+        - { kind: run, contains: "Instructions: Codeman's built-in stages/docs.md" }
+        - { kind: run, contains: "Instructions: Codeman's built-in stages/preview.md" }
+      fakes:
+        llm:
+          # The merge check found no conflict: resolve-conflicts idled.
+          turns: { where: { issue: i1, stage: resolve-conflicts }, count: 0 }
+      store:
+        # One agent run each: plan, route, the merge agent, the two members the route chose, docs,
+        # review and preview.
+        - { collection: organizations/acme/runs, where: { status: closed }, count: 8 }
+      violations: none

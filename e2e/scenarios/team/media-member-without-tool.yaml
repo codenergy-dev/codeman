@@ -1,0 +1,77 @@
+# A media member without its tool (decision 2 of the plan for media stages in teams): the default
+# template's dynamic team runs the members the route chose, image and code. No generator profile
+# serves image, so its agent runs all the same, told in its task file that it has no image tool,
+# and makes its image by other means: here, a PNG it decodes. The team's agent job warns in its
+# log, and the image member's section of the run comment shows the warning beside its image.
+name: A media member without a generator runs all the same, with a warning in its log and section
+tags: [pipeline, team, openrouter]
+runner: simulator
+timeout: 30m
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice], pipeline: template }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a status page with its icon\n' > "$plan"
+          - output: { summary: Adds a status page with its icon., decisions: [] }
+    route:
+      - steps:
+          - output:
+              summary: The icon and the code at once, then review.
+              route: [{ stage: image, brief: Draw the status icon. }, { stage: code, brief: Add the status route. }, { stage: review, brief: Check it. }]
+              # Every routed stage the route does not choose: the dynamic team's other possible members.
+              skipped: [{ stage: web, reason: Not needed. }, { stage: design, reason: Not needed. }, { stage: video, reason: Not needed. }, { stage: audio, reason: Not needed. }, { stage: model-3d, reason: Not needed. }, { stage: assets, reason: Not needed. }, { stage: test, reason: Not needed. }]
+    merge:
+      - steps:
+          - bash:
+              command: for i in $(seq 1 280); do [ "$(git -C /run/codeman-team/jail/integration log --format=%an | grep -cE '^Codeman \((image|code)\)$')" -ge 2 ] && exit 0; sleep 1; done; exit 1
+              timeout: 300000
+          - output: { status: done, summary: Integrated the image and code members' work. }
+    image:
+      - steps:
+          # The task file says the stage has no image tool, and why.
+          - bash: grep -q '## Your generator tools' .codeman/task.md && grep -q 'no generator profile of kind `image` serves the image stage' .codeman/task.md
+          # A 1x1 PNG, made without a generator.
+          - bash: mkdir -p assets && printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYPj/HwADAgH/eL9GtQAAAABJRU5ErkJggg==' | base64 -d > assets/status.png
+          - output:
+              status: done
+              summary: "Made without a generator, from a PNG written by hand.\n\n![The status icon](assets/status.png)"
+              commitMessage: Draw the status icon
+    code:
+      - steps:
+          - write: { path: src/status.ts, content: "export const status = 'ok';\n" }
+          - output: { status: done, summary: Adds the status route., commitMessage: Add a status route }
+    docs:
+      - steps: [{ output: { status: skipped, summary: Nothing to document., reason: The route documents itself. } }]
+    review:
+      - steps: [{ output: { status: done, summary: The route and its icon are right. } }]
+    preview:
+      - steps:
+          - bash: dir=$(sed -n 's/.*Write everything in `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$dir" && printf '# The status page\n' > "$dir/README.md"
+          - output: { status: done, summary: "[The presentation](README.md)", commitMessage: Present the status page }
+actions:
+  - open-issue: { ref: i1, as: alice, title: Add a status page with its icon, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 40 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { ready: true, files: [assets/status.png, src/status.ts] }
+      comments:
+        - kind: run
+          contains:
+            - "#### The image member: done"
+            - "The image stage ran without its generator tools of kind `image`: no generator profile of kind `image` serves it"
+            - "/assets/status.png?raw=true)"
+            - "#### The code member: done"
+            - "#### The merge agent: done"
+      logs:
+        - job: Team (build)
+          contains: "The image stage goes without its generator tools of kind `image`: no generator profile of kind `image` serves the image stage."
+      fakes:
+        llm:
+          turns: { where: { issue: i1, stage: image }, count: { at-least: 2 } }
+      violations: none

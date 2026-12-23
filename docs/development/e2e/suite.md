@@ -6,7 +6,15 @@ This page is for whoever changes Codeman and wants to see a [task](../../glossar
 
 Codeman's bundles of the [e2e build](../guide.md#the-e2e-build) run the jobs of the templates and of Codeman's workflows, one container per job, against local fakes of GitHub, OpenRouter, Runpod, Salad, Google, Hugging Face's Hub, OSV.dev and nodejs.org, and a mirror of the generators' downloads. The bugs it is for showed only on real repositories; the [plan](../../plans/2026-10-20-end-to-end-test-suite.md#context) lists them.
 
-- **The workflows:** the job order, `if:` rules, matrices, the reusable workflows and the concurrency groups of runs and of jobs, read from `templates/codeman.yml` and `codeman-task.yml`, pinned to Codeman's repository on the fake, which holds `.github/workflows/select.yml` and `stage.yml` of the working tree. Each job gets its own workflow's identity in `job.workflow_*` and in its OIDC token's `job_workflow_ref`. Real outputs and artifacts cross the jobs. The fake GitHub lists the jobs that hold or wait for a group, as `gh api .../concurrency_groups/<group>` reads them.
+- **The workflows:** the job order, `if:` rules, matrices, the reusable workflows and the concurrency groups of runs and of jobs, read from `templates/codeman.yml` and the repository's `codeman-task.yml`, pinned to Codeman's repository on the fake, which holds Codeman's reusable workflows of the working tree (`select.yml`, `stage.yml`, `check.yml` and `team.yml`). Each job gets its own workflow's identity in `job.workflow_*` and in its OIDC token's `job_workflow_ref`. Real outputs and artifacts cross the jobs. The fake GitHub lists the jobs that hold or wait for a group, as `gh api .../concurrency_groups/<group>` reads them.
+- **The pipelines:** most scenarios run the classic pipeline, one node per built-in stage (`src/testing/classic-codeman-task.yml`), which their agents are scripted for, or push one of their own. Three run the real `templates/codeman-task.yml`, a new copy's default, through a dynamic team ([the pipeline](scenarios.md#organizations-and-repositories)):
+
+  | Scenario | Covers |
+  | --- | --- |
+  | `happy-path/default-template-to-done` | The whole default pipeline: a route that chooses `design` and `code`, the team with its merge agent, `resolve-conflicts` idle after the merge check, docs, review and preview |
+  | `team/media-member-without-tool` | A media member, `image`, that no generator profile serves: its agent runs, with the warning in the team job's log and in its section of the run comment |
+  | `generators/assets-in-a-team` | `assets` as a member, with its group's image generator: the pod prepares the image family for the run, and never a generator no run asked for |
+
 - **The jobs:** in the local runner image, plus `gh`, with the agent's [jail](../../runs/agent.md#the-jail).
 - **The agent:** OpenCode itself, downloaded from a local npm cache and checked against its pinned integrity. A scripted model gives its replies.
 - **GitHub:** every App token's permissions and every user's collaborator role, enforced. A token the fake did not give fails the scenario. The fake lists each token with the job that asked for it, as `<workflow file>/<job>`, such as `stage.yml/apply`, so a scenario checks that each job's token holds only what its workflow declares (`security/token-permissions`).
