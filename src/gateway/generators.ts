@@ -28,16 +28,18 @@ import {
   driverVersions,
   generatorsDriverCuda,
   gpuMemoryShort,
-  type HostCudaTooOld,
+  HostCudaTooOld,
   type LibcudaReading,
   nvidiaSmiSaid,
 } from "./host.ts";
 import { generatorServerFiles } from "./server-code.ts";
 
 // The pod's third stage (step 7 of the plan to generate images, video, audio and 3D on pods):
-// after the bootstrap's shell and Node.js stages, the gateway downloads what its generators need,
-// checks every file by its SHA-256, and installs it offline, in the background, while it serves
-// its primary engine. A file that does not match fails the generators alone: the primary goes on.
+// after the bootstrap's shell and Node.js stages, the gateway reads its generators' manifest; then,
+// once a run asks for some kinds (decision 5 of the plan for media stages in teams), it downloads
+// what their generators need, checks every file by its SHA-256, and installs it offline, in the
+// background, while it serves its primary engine. A failure fails generators alone: the primary
+// goes on.
 
 /** What `CODEMAN_GENERATORS` gives a group's pod: the manifest by URL and SHA-256, and its models. */
 export interface GeneratorsVariable {
@@ -212,7 +214,7 @@ export interface ServedGenerator {
 /** What the third stage installed, for the supervisor to start each family's server with. */
 export interface PreparedGenerators {
   variant: GeneratorVariant;
-  /** Each family's Python, in its virtual environment. */
+  /** Each prepared family's Python, in its virtual environment. */
   python: Record<string, string>;
   /** The generator server's `main.py`. */
   server: string;
@@ -246,30 +248,18 @@ export class TamperedFile extends Error {}
 /** The pod's disk cannot hold what the generators need. */
 export class DiskFull extends Error {}
 
-export interface PrepareOptions {
-  variable: GeneratorsVariable;
+/** How the third stage downloads, and where. */
+export interface DownloadOptions {
   /** Where everything goes: the bootstrap's working area's `generators/`. */
   home: string;
-  /** `cu130` on a GPU, `cpu` without one (`generatorVariant`). */
-  variant: GeneratorVariant;
   fetch?: typeof fetch | undefined;
   log: (message: string) => void;
   /** What the stage is doing, for the gateway's status. */
-  step?: (step: string) => void;
-  /** Runs a command; the default spawns it, with its output in the pod's log. */
-  run?: Run | undefined;
+  step?: (step: string | undefined) => void;
   /** Bytes free on the disk under `home`; the default asks the file system. */
   free?: ((directory: string) => Promise<number>) | undefined;
-  /** Downloads at once. */
-  parallel?: number | undefined;
   /** Waits between a download's tries. */
   retryMs?: number | undefined;
-  /**
-   * Runs once Python is installed, before the other files download, with its interpreter: the
-   * gateway reads the driver's CUDA with it when the pod's image has no `python3` (step 38 of the
-   * plan for generators). What it throws fails the generators, as a `HostCudaTooOld` does.
-   */
-  installedPython?: ((python: string) => Promise<void>) | undefined;
 }
 
 /** Runs `command` with `args` in a bare environment; rejects with its output's end when it fails. */
@@ -286,166 +276,552 @@ const MAX_RETRY_WAIT_MS = 60_000;
 /** A download that receives nothing for this long has stalled. */
 const STALL_MS = 120_000;
 
-/**
- * The third stage: downloads the manifest, checks it against `CODEMAN_GENERATORS`, then
- * downloads and installs Python, then each family's wheels for the pod's variant, the models'
- * files and the families' code, each checked by its SHA-256, and installs the wheels offline with
- * `pip --require-hashes --no-deps`. Throws `TamperedFile` on a file that does not match, and
- * `DiskFull` when the pod's disk cannot hold it; nothing it downloaded runs before its check.
- */
-export async function prepareGenerators(options: PrepareOptions): Promise<PreparedGenerators> {
-  const { variable, home, variant, log } = options;
-  const step = (text: string) => {
-    options.step?.(text);
-    log(`Generators: ${text}.`);
-  };
-  const fetchFn = options.fetch ?? fetch;
-  const run = options.run ?? spawnRun(log);
-  const free = options.free ?? freeBytes;
-  const downloads = join(home, "downloads");
-  await rm(home, { recursive: true, force: true });
-  await mkdir(downloads, { recursive: true, mode: 0o700 });
+/** What the gateway reads of its generators at its start: the manifest, and what it names. */
+export interface GeneratorsCatalog {
+  variable: GeneratorsVariable;
+  /** `cu130` on a GPU, `cpu` without one (`generatorVariant`). */
+  variant: GeneratorVariant;
+  manifest: GeneratorManifest;
+  /** The manifest's file on the pod, which the generator server checks the code it imports by. */
+  manifestFile: string;
+  /** Where the families' locks are: beside the manifest, at Codeman's commit. */
+  base: string;
+  served: ServedGenerator[];
+}
 
-  step("downloading the manifest");
+/**
+ * The third stage's start, at the gateway's: downloads the manifest, checks it against
+ * `CODEMAN_GENERATORS`, and checks that it names each model and a lock of the pod's variant for
+ * each family. Nothing else downloads before a run asks for it (`GeneratorsPreparation`).
+ */
+export async function readGeneratorsCatalog(
+  options: DownloadOptions & { variable: GeneratorsVariable; variant: GeneratorVariant },
+): Promise<GeneratorsCatalog> {
+  const { variable, home, variant } = options;
+  await rm(home, { recursive: true, force: true });
+  await mkdir(join(home, "downloads"), { recursive: true, mode: 0o700 });
+  options.step?.("downloading the manifest");
+  options.log("Generators: downloading the manifest.");
   const manifestFile = join(home, "manifest.json");
-  await download(fetchFn, variable.manifest.url, variable.manifest.sha256, manifestFile, options);
-  const manifestBytes = await readText(manifestFile);
-  const manifest = parseManifest(JSON.parse(manifestBytes));
+  await download(
+    options.fetch ?? fetch,
+    variable.manifest.url,
+    variable.manifest.sha256,
+    manifestFile,
+    options,
+  );
+  const manifest = parseManifest(JSON.parse(await readText(manifestFile)));
   const served = servedGenerators(manifest, variable.models);
   for (const model of variable.models) {
     if (!manifest.models[model]) throw new Error(`${model} is not in the manifest.`);
   }
-  const families = [...new Set(variable.models.map((model) => manifest.models[model]?.family))]
-    .filter((family): family is string => family !== undefined)
-    .sort();
-  // The locks sit beside the manifest at Codeman's commit, by their paths in the repository.
-  const base = variable.manifest.url.slice(0, -GENERATORS_MANIFEST.length);
-
-  step(`downloading the ${variant} locks of ${families.join(", ")}`);
-  const locks = new Map<string, GeneratorLock>();
-  for (const family of families) {
+  for (const family of familiesOf(manifest, variable.models)) {
     const entry = manifest.families[family]?.locks[variant];
     if (!entry || !SHA256.test(entry.sha256)) {
       throw new Error(`The manifest has no ${variant} lock for ${family}.`);
     }
-    const file = join(downloads, `${family}-${variant}.json`);
-    await download(fetchFn, `${base}${checkedPath(entry.path)}`, entry.sha256, file, options);
-    const lock = parseLock(JSON.parse(await readText(file)));
-    if (lock.family !== family || lock.variant !== variant) {
-      throw new TamperedFile(`${entry.path} is not the ${variant} lock of ${family}.`);
-    }
-    locks.set(family, lock);
+    checkedPath(entry.path);
   }
-
-  // Every file, by where it goes: Python, the wheels, the models' files and the families' code.
-  const weights = join(home, "models");
-  const code = join(home, "code");
-  const wheels = join(downloads, "wheels");
-  const files: { url: string; sha256: string; file: string; size?: number | undefined }[] = [];
-  const python = join(downloads, "python.tar.gz");
-  const wheelFiles = new Map<string, string>();
-  for (const lock of locks.values()) {
-    for (const one of lock.packages) {
-      if (wheelFiles.has(one.sha256)) continue;
-      const name = decodeURIComponent(new URL(one.url).pathname.split("/").pop() ?? "");
-      if (!/^[\w.+-]+\.whl$/.test(name)) throw new Error(`${one.url} does not name a wheel.`);
-      const file = join(wheels, one.sha256.slice(0, 16), name);
-      wheelFiles.set(one.sha256, file);
-      files.push({ url: one.url, sha256: one.sha256, file });
-    }
-  }
-  for (const model of variable.models) {
-    const entry = manifest.models[model] as GeneratorManifest["models"][string];
-    for (const one of entry.files) files.push(placed(one, join(weights, model)));
-  }
-  for (const family of families) {
-    for (const one of manifest.families[family]?.sources ?? []) {
-      files.push(placed(one, join(code, family)));
-    }
-  }
-  const known = files.reduce((total, one) => total + (one.size ?? 0), 0);
-  const available = await free(home);
-  if (known + RESERVE_BYTES > available) {
-    throw new DiskFull(
-      `The models' files take ${gb(known)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`,
-    );
-  }
-
-  // Python first, alone: the gateway may read the driver with it before the rest downloads.
-  step("downloading Python");
-  await download(fetchFn, manifest.python.url, manifest.python.sha256, python, options);
-  step("installing Python");
-  const runtime = join(home, "python");
-  await mkdir(runtime, { recursive: true });
-  // python-build-standalone's `install_only` archives hold `python/`.
-  await run("tar", ["-xzf", python, "-C", home, "--no-same-owner"], bareEnvironment(home));
-  await rm(python);
-  const interpreter = join(runtime, "bin", "python3");
-  await options.installedPython?.(interpreter);
-
-  step(`downloading ${files.length} files`);
-  let done = 0;
-  await inParallel(files, options.parallel ?? 4, async (one) => {
-    await download(fetchFn, one.url, one.sha256, one.file, options);
-    done++;
-    if (done % 25 === 0) options.step?.(`downloaded ${done} of ${files.length} files`);
-  });
-  log(`Generators: checked the SHA-256 of ${files.length + 1} files, Python's included.`);
-
-  const pythons: Record<string, string> = {};
-  for (const family of families) {
-    step(`installing the ${variant} wheels of ${family}`);
-    const venv = join(home, "venv", family);
-    await run(interpreter, ["-I", "-m", "venv", venv], bareEnvironment(home));
-    const lock = locks.get(family) as GeneratorLock;
-    const requirements = join(downloads, `${family}-requirements.txt`);
-    await writeFile(
-      requirements,
-      lock.packages
-        .map((one) => `${wheelFiles.get(one.sha256)} --hash=sha256:${one.sha256}\n`)
-        .join(""),
-    );
-    await run(
-      join(venv, "bin", "python"),
-      [
-        "-I",
-        "-m",
-        "pip",
-        "install",
-        "--no-index",
-        "--no-deps",
-        "--require-hashes",
-        "--only-binary=:all:",
-        "--no-cache-dir",
-        "--disable-pip-version-check",
-        "--no-input",
-        "-q",
-        "-r",
-        requirements,
-      ],
-      bareEnvironment(home),
-    );
-    pythons[family] = join(venv, "bin", "python");
-  }
-  await rm(downloads, { recursive: true, force: true });
-
-  // The server's code travels inside the gateway, which the bootstrap checked.
-  const server = join(home, "server");
-  for (const [path, content] of Object.entries(generatorServerFiles())) {
-    const file = join(server, checkedPath(path));
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, content, { mode: 0o644 });
-  }
-  step("ready");
+  options.step?.(undefined);
   return {
+    variable,
     variant,
-    python: pythons,
-    server: join(server, "main.py"),
-    models: weights,
-    code,
-    manifest: manifestFile,
+    manifest,
+    manifestFile,
+    // The locks sit beside the manifest at Codeman's commit, by their paths in the repository.
+    base: variable.manifest.url.slice(0, -GENERATORS_MANIFEST.length),
     served,
   };
+}
+
+/** The families of `models`, sorted. */
+function familiesOf(manifest: GeneratorManifest, models: readonly string[]): string[] {
+  return [...new Set(models.map((model) => manifest.models[model]?.family))]
+    .filter((family): family is string => family !== undefined)
+    .sort();
+}
+
+/**
+ * Where a generator, a family or Python stands in the pod's preparation: not asked for by any run
+ * yet, downloading and installing, ready, or failed for good on this pod.
+ */
+export type PreparationState = "not requested" | "preparing" | "prepared" | "failed";
+
+/**
+ * A failure of the preparation: the pod's, which fails every generator, when neither `family` nor
+ * `model` is set; otherwise that family's or that model's alone. `code` marks a cause the callers
+ * tell apart: `host-cuda` for the host's driver.
+ */
+export interface PreparationFailure {
+  family?: string | undefined;
+  model?: string | undefined;
+  reason: string;
+  code?: string | undefined;
+  /** What was thrown. */
+  error?: unknown;
+}
+
+export interface PreparationOptions extends DownloadOptions {
+  /** Runs a command; the default spawns it, with its output in the pod's log. */
+  run?: Run | undefined;
+  /** Downloads at once. */
+  parallel?: number | undefined;
+  /**
+   * Runs once Python is installed, before the other files download, with its interpreter: the
+   * gateway reads the driver's CUDA with it when the pod's image has no `python3` (step 38 of the
+   * plan for generators). What it throws fails the generators, as a `HostCudaTooOld` does.
+   */
+  installedPython?: ((python: string) => Promise<void>) | undefined;
+  /**
+   * Checks a family on the GPU once it is installed, before its server may start
+   * (`checkGeneratorsGpu`), with what is prepared then; gives why the check failed, which fails
+   * the family, or undefined when it passed.
+   */
+  checkFamily?:
+    | ((family: string, prepared: PreparedGenerators) => Promise<string | undefined>)
+    | undefined;
+  /** Told of each failure, once. */
+  failed?: ((failure: PreparationFailure) => void) | undefined;
+}
+
+/** A family's or a model's part of the preparation. */
+interface Part {
+  state: PreparationState;
+  /** Settles, never rejects, once the part is prepared or failed. */
+  done: Promise<void>;
+  settle: () => void;
+  failure?: PreparationFailure | undefined;
+}
+
+/** A file to download, and the parts it serves. */
+interface PartFile {
+  url: string;
+  sha256: string;
+  file: string;
+  size?: number | undefined;
+  parts: Part[];
+}
+
+/** Why a generator cannot be prepared on this pod. */
+export class PreparationError extends Error {
+  readonly code: string | undefined;
+  constructor(failure: PreparationFailure) {
+    super(failure.reason);
+    this.code = failure.code;
+  }
+}
+
+/**
+ * The third stage, per run (decision 5 of the plan for media stages in teams): what the
+ * generators of the kinds a run asks for need, prepared once per pod, in the background. Python
+ * first, once, alone: the gateway may read the driver with it before the rest downloads. Then, for
+ * each family not asked for yet, its lock for the pod's variant, its wheels, installed offline
+ * with `pip --require-hashes --no-deps` in its own environment, and its code; for each model not
+ * asked for yet, its files. Every file is checked by its SHA-256, and nothing it downloaded runs
+ * before its check. Each family is checked on the GPU before its server may start.
+ *
+ * One preparation runs at a time, so the disk's check before it counts what it downloads alone.
+ * A file whose SHA-256 differs, Python that cannot be installed, or a host whose driver is too old
+ * fails every generator; any other failure fails the families and models it concerns alone.
+ */
+export class GeneratorsPreparation {
+  readonly #catalog: GeneratorsCatalog;
+  readonly #options: PreparationOptions;
+  readonly #families = new Map<string, Part>();
+  readonly #models = new Map<string, Part>();
+  /** Each prepared family's Python. */
+  readonly #pythons: Record<string, string> = {};
+  #python: PreparationState = "not requested";
+  /** The interpreter, once installed. */
+  #interpreter: string | undefined;
+  #pod: PreparationFailure | undefined;
+  #step: string | undefined;
+  #chain: Promise<void> = Promise.resolve();
+  #batches = 0;
+
+  constructor(catalog: GeneratorsCatalog, options: PreparationOptions) {
+    this.#catalog = catalog;
+    this.#options = options;
+  }
+
+  /** What is prepared, for the supervisor to start a family's server with. */
+  get prepared(): PreparedGenerators {
+    const { home } = this.#options;
+    return {
+      variant: this.#catalog.variant,
+      python: { ...this.#pythons },
+      server: join(home, "server", "main.py"),
+      models: join(home, "models"),
+      code: join(home, "code"),
+      manifest: this.#catalog.manifestFile,
+      served: this.#catalog.served,
+    };
+  }
+
+  /**
+   * Prepares, in the background, what the generators of `kinds` need, unless a run asked for it
+   * already; kinds the pod does not serve are left out. Settles once all of it is prepared or failed.
+   */
+  request(kinds: readonly string[]): Promise<void> {
+    return this.#ensure(this.#catalog.served.filter((one) => kinds.includes(one.kind)));
+  }
+
+  /** Whether `model`'s generator may run now: its family, its files and its helpers' prepared. */
+  isReady(model: string): boolean {
+    const generator = this.#catalog.served.find((one) => one.model === model);
+    if (!generator || this.#pod) return false;
+    return this.#partsOf(generator).every((part) => part?.state === "prepared");
+  }
+
+  /**
+   * Resolves once `model`'s generator is prepared, and prepares it when no run asked for it yet;
+   * rejects with a `PreparationError` that says why it cannot be.
+   */
+  async ready(model: string): Promise<void> {
+    const generator = this.#catalog.served.find((one) => one.model === model);
+    if (!generator) throw new Error(`${model} is not served here.`);
+    await this.#ensure([generator]);
+    if (this.#pod) throw new PreparationError(this.#pod);
+    for (const part of this.#partsOf(generator)) {
+      if (part?.failure) throw new PreparationError(part.failure);
+    }
+  }
+
+  /** Where each part stands, for `/admin/status`. */
+  status(): Record<string, unknown> {
+    const { manifest, variable } = this.#catalog;
+    const state = (part: Part | undefined) => part?.state ?? "not requested";
+    return {
+      ...(this.#step ? { step: this.#step } : {}),
+      python: this.#python,
+      families: Object.fromEntries(
+        familiesOf(manifest, variable.models).map((family) => [
+          family,
+          state(this.#families.get(family)),
+        ]),
+      ),
+      models: Object.fromEntries(
+        [...variable.models].sort().map((model) => [model, state(this.#models.get(model))]),
+      ),
+    };
+  }
+
+  /** A generator's parts: its family, its files and its family's helpers'. */
+  #partsOf(generator: ServedGenerator): (Part | undefined)[] {
+    return [
+      this.#families.get(generator.family),
+      ...this.#modelsOf(generator).map((model) => this.#models.get(model)),
+    ];
+  }
+
+  /** The models a generator needs on the disk: its own, and its family's helpers. */
+  #modelsOf(generator: ServedGenerator): string[] {
+    const { manifest, variable } = this.#catalog;
+    const helpers = variable.models.filter(
+      (one) =>
+        manifest.models[one]?.kind === undefined &&
+        manifest.models[one]?.family === generator.family,
+    );
+    return [generator.model, ...helpers];
+  }
+
+  /** Schedules the parts of `generators` no run asked for yet; settles once all are done. */
+  #ensure(generators: readonly ServedGenerator[]): Promise<void> {
+    const families = [...new Set(generators.map((one) => one.family))].sort();
+    const models = [...new Set(generators.flatMap((one) => this.#modelsOf(one)))].sort();
+    const fresh = { families: [] as string[], models: [] as string[] };
+    for (const [names, parts, list] of [
+      [families, this.#families, fresh.families],
+      [models, this.#models, fresh.models],
+    ] as const) {
+      for (const name of names) {
+        if (parts.has(name)) continue;
+        let settle = () => {};
+        const done = new Promise<void>((resolve) => {
+          settle = resolve;
+        });
+        parts.set(name, { state: "preparing", done, settle });
+        list.push(name);
+      }
+    }
+    if (fresh.families.length > 0 || fresh.models.length > 0) {
+      this.#chain = this.#chain.then(() => this.#batch(fresh.families, fresh.models));
+    }
+    const parts = [
+      ...families.map((family) => this.#families.get(family)),
+      ...models.map((model) => this.#models.get(model)),
+    ];
+    return Promise.all(parts.map((part) => part?.done)).then(() => undefined);
+  }
+
+  /** One preparation: what one run asked for that no run had. Never rejects. */
+  async #batch(families: string[], models: string[]): Promise<void> {
+    const parts = [
+      ...families.map((family) => this.#families.get(family) as Part),
+      ...models.map((model) => this.#models.get(model) as Part),
+    ];
+    try {
+      if (!this.#pod) await this.#prepare(families, models);
+    } catch (error) {
+      this.#failPod(error);
+    } finally {
+      // Whatever the pod's failure left preparing fails with it.
+      for (const part of parts) {
+        if (part.state === "preparing" && this.#pod) this.#fail(part, this.#pod);
+      }
+      this.#setStep(undefined);
+    }
+  }
+
+  async #prepare(families: string[], models: string[]): Promise<void> {
+    const { manifest, variant, base } = this.#catalog;
+    const { home, log } = this.#options;
+    const fetchFn = this.#options.fetch ?? fetch;
+    const run = this.#options.run ?? spawnRun(log);
+    const free = this.#options.free ?? freeBytes;
+    const started = Date.now();
+    const downloads = join(home, "downloads", String(++this.#batches));
+    await mkdir(downloads, { recursive: true, mode: 0o700 });
+    const family = (name: string) => this.#families.get(name) as Part;
+    const model = (name: string) => this.#models.get(name) as Part;
+    const names = [...families, ...models].join(", ");
+    log(`Generators: a run asked for ${names}.`);
+
+    this.#setStep(`downloading the ${variant} locks of ${families.join(", ")}`);
+    const locks = new Map<string, GeneratorLock>();
+    for (const name of families) {
+      const entry = manifest.families[name]?.locks[variant] as { path: string; sha256: string };
+      const file = join(downloads, `${name}-${variant}.json`);
+      try {
+        await download(
+          fetchFn,
+          `${base}${checkedPath(entry.path)}`,
+          entry.sha256,
+          file,
+          this.#options,
+        );
+        const lock = parseLock(JSON.parse(await readText(file)));
+        if (lock.family !== name || lock.variant !== variant) {
+          throw new TamperedFile(`${entry.path} is not the ${variant} lock of ${name}.`);
+        }
+        locks.set(name, lock);
+      } catch (error) {
+        if (error instanceof TamperedFile) throw error;
+        this.#fail(family(name), { family: name, reason: `its lock: ${message(error)}`, error });
+      }
+    }
+
+    // Every file, by where it goes: the wheels, the models' files and the families' code.
+    const weights = join(home, "models");
+    const code = join(home, "code");
+    const files: PartFile[] = [];
+    const wheelFiles = new Map<string, PartFile>();
+    for (const [name, lock] of locks) {
+      for (const one of lock.packages) {
+        const known = wheelFiles.get(one.sha256);
+        if (known) {
+          known.parts.push(family(name));
+          continue;
+        }
+        const wheel = decodeURIComponent(new URL(one.url).pathname.split("/").pop() ?? "");
+        if (!/^[\w.+-]+\.whl$/.test(wheel)) throw new Error(`${one.url} does not name a wheel.`);
+        const entry = {
+          url: one.url,
+          sha256: one.sha256,
+          file: join(downloads, "wheels", one.sha256.slice(0, 16), wheel),
+          parts: [family(name)],
+        };
+        wheelFiles.set(one.sha256, entry);
+        files.push(entry);
+      }
+    }
+    for (const name of models) {
+      const entry = manifest.models[name] as GeneratorManifest["models"][string];
+      for (const one of entry.files) files.push(placed(one, join(weights, name), model(name)));
+    }
+    for (const name of locks.keys()) {
+      for (const one of manifest.families[name]?.sources ?? []) {
+        files.push(placed(one, join(code, name), family(name)));
+      }
+    }
+    const known = files.reduce((total, one) => total + (one.size ?? 0), 0);
+    const available = await free(home);
+    if (known + RESERVE_BYTES > available) {
+      const error = new DiskFull(
+        `The files of ${names} take ${gb(known)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`,
+      );
+      log(`Generators: ${error.message}`);
+      for (const name of families)
+        this.#fail(family(name), { family: name, reason: error.message, error });
+      for (const name of models)
+        this.#fail(model(name), { model: name, reason: error.message, error });
+      return;
+    }
+
+    if (this.#interpreter === undefined) await this.#installPython(run);
+    const interpreter = this.#interpreter as string;
+
+    this.#setStep(`downloading ${files.length} files`);
+    let done = 0;
+    await inParallel(files, this.#options.parallel ?? 4, async (one) => {
+      if (one.parts.every((part) => part.state === "failed")) return;
+      try {
+        await download(fetchFn, one.url, one.sha256, one.file, this.#options);
+      } catch (error) {
+        if (error instanceof TamperedFile) throw error;
+        for (const part of one.parts)
+          this.#fail(part, this.#failureOf(part, message(error), error));
+      }
+      done++;
+      if (done % 25 === 0) {
+        this.#step = `downloaded ${done} of ${files.length} files`;
+        this.#options.step?.(this.#step);
+      }
+    });
+    log(`Generators: checked the SHA-256 of ${done} files.`);
+    for (const name of models) this.#prepared(model(name));
+
+    const installed: string[] = [];
+    for (const name of locks.keys()) {
+      if (family(name).state === "failed") continue;
+      this.#setStep(`installing the ${variant} wheels of ${name}`);
+      const venv = join(home, "venv", name);
+      const lock = locks.get(name) as GeneratorLock;
+      try {
+        await run(interpreter, ["-I", "-m", "venv", venv], bareEnvironment(home));
+        const requirements = join(downloads, `${name}-requirements.txt`);
+        await writeFile(
+          requirements,
+          lock.packages
+            .map((one) => `${wheelFiles.get(one.sha256)?.file} --hash=sha256:${one.sha256}\n`)
+            .join(""),
+        );
+        await run(
+          join(venv, "bin", "python"),
+          [
+            "-I",
+            "-m",
+            "pip",
+            "install",
+            "--no-index",
+            "--no-deps",
+            "--require-hashes",
+            "--only-binary=:all:",
+            "--no-cache-dir",
+            "--disable-pip-version-check",
+            "--no-input",
+            "-q",
+            "-r",
+            requirements,
+          ],
+          bareEnvironment(home),
+        );
+      } catch (error) {
+        this.#fail(family(name), { family: name, reason: `its install: ${message(error)}`, error });
+        continue;
+      }
+      // Checked on the GPU before its server may start (decision 28 of the plan for generators).
+      this.#setStep(`checking the ${name} family's GPU`);
+      const python = join(venv, "bin", "python");
+      const prepared = this.prepared;
+      const failure = await this.#options.checkFamily?.(name, {
+        ...prepared,
+        python: { ...prepared.python, [name]: python },
+      });
+      if (failure !== undefined) {
+        this.#fail(family(name), { family: name, reason: failure });
+        continue;
+      }
+      this.#pythons[name] = python;
+      installed.push(name);
+    }
+    // The wheels go once installed.
+    await rm(downloads, { recursive: true, force: true });
+    for (const name of installed) this.#prepared(family(name));
+    log(
+      `Generators: prepared what a run asked for (${names}) after ${((Date.now() - started) / 60_000).toFixed(1)} minutes.`,
+    );
+  }
+
+  /** Python, downloaded alone, checked, unpacked; then the server's code, from the gateway. */
+  async #installPython(run: Run): Promise<void> {
+    const { home } = this.#options;
+    const { manifest } = this.#catalog;
+    this.#python = "preparing";
+    this.#setStep("downloading Python");
+    const archive = join(home, "downloads", "python.tar.gz");
+    await download(
+      this.#options.fetch ?? fetch,
+      manifest.python.url,
+      manifest.python.sha256,
+      archive,
+      this.#options,
+    );
+    this.#setStep("installing Python");
+    const runtime = join(home, "python");
+    await mkdir(runtime, { recursive: true });
+    // python-build-standalone's `install_only` archives hold `python/`.
+    await run("tar", ["-xzf", archive, "-C", home, "--no-same-owner"], bareEnvironment(home));
+    await rm(archive);
+    const interpreter = join(runtime, "bin", "python3");
+    await this.#options.installedPython?.(interpreter);
+    // The server's code travels inside the gateway, which the bootstrap checked.
+    const server = join(home, "server");
+    for (const [path, content] of Object.entries(generatorServerFiles())) {
+      const file = join(server, checkedPath(path));
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, content, { mode: 0o644 });
+    }
+    this.#interpreter = interpreter;
+    this.#python = "prepared";
+  }
+
+  #setStep(step: string | undefined): void {
+    this.#step = step;
+    this.#options.step?.(step);
+    if (step) this.#options.log(`Generators: ${step}.`);
+  }
+
+  /** A part's failure, by whether it is a family's or a model's. */
+  #failureOf(part: Part, reason: string, error: unknown): PreparationFailure {
+    for (const [family, one] of this.#families) {
+      if (one === part) return { family, reason, error };
+    }
+    for (const [model, one] of this.#models) {
+      if (one === part) return { model, reason, error };
+    }
+    return { reason, error };
+  }
+
+  #prepared(part: Part): void {
+    if (part.state !== "preparing") return;
+    part.state = "prepared";
+    part.settle();
+  }
+
+  #fail(part: Part, failure: PreparationFailure): void {
+    if (part.state !== "preparing") return;
+    part.state = "failed";
+    part.failure = failure;
+    part.settle();
+    // The pod's failure is told once, by `#failPod`.
+    if (failure !== this.#pod) this.#options.failed?.(failure);
+  }
+
+  /** Every generator fails, for what the whole pod shares: Python, the driver, a tampered file. */
+  #failPod(error: unknown): void {
+    if (this.#pod) return;
+    if (this.#python === "preparing") this.#python = "failed";
+    this.#pod = {
+      reason: message(error),
+      code: error instanceof HostCudaTooOld ? error.code : undefined,
+      error,
+    };
+    this.#options.failed?.(this.#pod);
+    for (const part of [...this.#families.values(), ...this.#models.values()]) {
+      this.#fail(part, this.#pod);
+    }
+  }
 }
 
 /** A path of the manifest, relative and inside its directory, or an error. */
@@ -457,12 +833,13 @@ function checkedPath(path: string): string {
   return clean;
 }
 
-function placed(one: ModelFile, directory: string) {
+function placed(one: ModelFile, directory: string, part: Part): PartFile {
   return {
     url: one.url,
     sha256: one.sha256,
     file: join(directory, checkedPath(one.path)),
     size: one.size,
+    parts: [part],
   };
 }
 
@@ -478,7 +855,7 @@ export async function download(
   url: string,
   sha256: string,
   file: string,
-  options: Pick<PrepareOptions, "free" | "retryMs" | "log">,
+  options: Pick<DownloadOptions, "free" | "retryMs" | "log">,
 ): Promise<void> {
   const free = options.free ?? freeBytes;
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });

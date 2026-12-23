@@ -1535,6 +1535,10 @@ export class PodInference implements InferenceProvider {
       ...(handle.shared && handle.agent ? { agent: handle.agent } : {}),
       // Older gateways ignore it, and keep the minutes without a request.
       ...(run.alive ? { alive: true } : {}),
+      // A group's pod prepares these generators for the run; older gateways prepared them all.
+      ...(this.#settings.generators?.length && run.generatorKinds?.length
+        ? { generatorKinds: run.generatorKinds }
+        : {}),
     });
     const served = generatorsOnly ? `its generators (${generatorsOf(this.#settings)})` : model;
     const how = own

@@ -3180,6 +3180,26 @@ test("a group's pod records its manifest; its services swap, and it takes one ta
   // Another task of the same group does not join it: its one seat is taken.
   const other = await swapping.open("8", "300", more);
   assert.deepEqual([handle.podId, other.handle.podId], ["pod1", "pod2"]);
+  // A run whose tools may use its generators asks its gateway to prepare their kinds; one without
+  // asks for none, and a pod without generators is never asked.
+  for (const [generators, generatorKinds, expected] of [
+    [[image], ["image"], ["image"]],
+    [[image], undefined, undefined],
+    [undefined, ["image"], undefined],
+  ] as const) {
+    const fake = setup({ generatorPeaks: {} });
+    await fake.make({ ...(generators ? { generators: [...generators] } : {}) }).open(
+      {
+        task: "7",
+        runId: "300",
+        limit: 1,
+        reservationMs: 3_600_000,
+        ...(generatorKinds ? { generatorKinds: [...generatorKinds] } : {}),
+      },
+      new FakeRuntime(),
+    );
+    assert.deepEqual(fake.gateways.state("pod1").run?.generatorKinds, expected);
+  }
 
   // With the peaks measured, and room for both on the GPU, the services coexist.
   const roomy = setup({

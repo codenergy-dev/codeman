@@ -18,6 +18,7 @@ import {
   familyCommand,
   familyEnvironment,
   familyGpuCap,
+  GeneratorsPreparation,
   GPU_CHECK_CODE,
   generatorsCudaRefusal,
   generatorsPeakBytes,
@@ -27,9 +28,11 @@ import {
   hostMemoryAskGb,
   LIBCUDA_PROBE_CODE,
   libcudaReading,
+  PreparationError,
+  type PreparationFailure,
   type PreparedGenerators,
-  prepareGenerators,
   probeLibcuda,
+  readGeneratorsCatalog,
   recheckGeneratorsGpu,
   servicesSwap,
   spawnCheck,
@@ -165,21 +168,46 @@ function runner() {
 
 const FREE = async () => 100e9;
 
+/** What a preparation's tests pass: the catalog's options, and the preparation's. */
+type Prepare = Omit<ConstructorParameters<typeof GeneratorsPreparation>[1], "failed"> &
+  Pick<Parameters<typeof readGeneratorsCatalog>[0], "variable" | "variant">;
+
+/** The manifest read at the gateway's start; then a preparation, each failure it tells kept. */
+async function preparation(options: Prepare) {
+  const catalog = await readGeneratorsCatalog(options);
+  const failures: PreparationFailure[] = [];
+  const preparing = new GeneratorsPreparation(catalog, {
+    ...options,
+    failed: (failure) => failures.push(failure),
+  });
+  return { preparing, failures };
+}
+
+/** As a run whose tools may use every kind the pod serves. */
+async function prepareAll(options: Prepare) {
+  const { preparing, failures } = await preparation(options);
+  await preparing.request(["image", "video", "speech", "music", "3d"]);
+  return { prepared: preparing.prepared, failures, preparing };
+}
+
 test("the third stage downloads, checks and installs everything for its variant", async () => {
   const { served, variable } = await world({ failOnce: "/painter/unet.safetensors" });
   const home = join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators");
   const commands = runner();
   const steps: string[] = [];
-  const prepared = await prepareGenerators({
+  const { prepared, failures, preparing } = await prepareAll({
     variable,
     home,
     variant: "cu130",
     log: () => {},
-    step: (step) => steps.push(step),
+    step: (step) => {
+      if (step) steps.push(step);
+    },
     run: commands.run,
     free: FREE,
     retryMs: 1,
   });
+  assert.deepEqual(failures, []);
   // Each generator's bytes count its files and its family's helpers', from the manifest.
   assert.deepEqual(prepared.served, [
     { model: "org/mesher", kind: "3d", family: "triposr", bytes: 12 + 8 },
@@ -222,13 +250,18 @@ test("the third stage downloads, checks and installs everything for its variant"
   assert.deepEqual(Object.keys(env).sort(), Object.keys(bareEnvironment(env.HOME ?? "")).sort());
   for (const name of ["HOME", "PATH", "PYTHONDONTWRITEBYTECODE"]) assert.ok(name in env, name);
   // The wheels go once installed; the server's code comes from the gateway itself.
-  assert.ok(!existsSync(join(home, "downloads")));
+  assert.deepEqual(readdirSync(join(home, "downloads")), []);
   assert.equal(readFileSync(prepared.server, "utf8"), generatorServerFiles()["main.py"]);
   assert.deepEqual(prepared.python, {
     diffusers: join(home, "venv/diffusers/bin/python"),
     triposr: join(home, "venv/triposr/bin/python"),
   });
-  assert.equal(steps.at(-1), "ready");
+  assert.equal(steps.at(-1), "checking the triposr family's GPU");
+  assert.deepEqual(preparing.status(), {
+    python: "prepared",
+    families: { diffusers: "prepared", triposr: "prepared" },
+    models: { "org/helper": "prepared", "org/mesher": "prepared", "org/painter": "prepared" },
+  });
 });
 
 test("a file whose SHA-256 differs is refused, and never kept", async () => {
@@ -242,18 +275,21 @@ test("a file whose SHA-256 differs is refused, and never kept", async () => {
     const { served, variable } = await world({ tamper: tampered });
     const home = join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators");
     const commands = runner();
-    await assert.rejects(
-      prepareGenerators({
-        variable,
-        home,
-        variant: "cpu",
-        log: () => {},
-        run: commands.run,
-        free: FREE,
-      }),
-      (error: unknown) => error instanceof TamperedFile && error.message.includes(tampered),
-      tampered,
-    );
+    const options = { variable, home, variant: "cpu" as const, log: () => {}, run: commands.run };
+    const refused = (error: unknown) =>
+      error instanceof TamperedFile && error.message.includes(tampered);
+    if (tampered.endsWith(GENERATORS_MANIFEST)) {
+      // The manifest, at the gateway's start.
+      await assert.rejects(prepareAll({ ...options, free: FREE }), refused, tampered);
+    } else {
+      // Any other file fails every generator, as the pod's failure.
+      const { failures, preparing } = await prepareAll({ ...options, free: FREE });
+      assert.equal(failures.length, 1, tampered);
+      assert.ok(refused(failures[0]?.error), tampered);
+      assert.equal(failures[0]?.family ?? failures[0]?.model, undefined, tampered);
+      assert.equal(preparing.isReady("org/painter"), false);
+      await assert.rejects(preparing.ready("org/painter"), PreparationError);
+    }
     // Tried once, and nothing ran but Python, checked and installed before the other files.
     assert.equal(served.requests.filter((path) => path === tampered).length, 1, tampered);
     assert.deepEqual(
@@ -273,19 +309,209 @@ test("a file whose SHA-256 differs is refused, and never kept", async () => {
 
 test("a disk without room for the models fails before any download", async () => {
   const { served, variable } = await world();
+  let free = 0;
   const home = join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators");
-  await assert.rejects(
-    prepareGenerators({
-      variable,
-      home,
-      variant: "cpu",
-      log: () => {},
-      run: runner().run,
-      free: async () => 1e9,
-    }),
-    (error: unknown) => error instanceof DiskFull && /give the pod more disk/.test(error.message),
+  const { failures, preparing } = await prepareAll({
+    variable,
+    home,
+    variant: "cpu",
+    log: () => {},
+    run: runner().run,
+    // Room for the manifest and the two locks, each checked as it downloads; then too little.
+    free: async () => [100e9, 100e9, 100e9][free++] ?? 1e9,
+  });
+  // The preparation's own families and models fail, not the pod: a later run may need less.
+  assert.deepEqual(
+    failures.map((one) => one.family ?? one.model),
+    ["diffusers", "triposr", "org/helper", "org/mesher", "org/painter"],
   );
+  for (const failure of failures) {
+    assert.ok(failure.error instanceof DiskFull);
+    assert.match(failure.reason, /give the pod more disk/);
+  }
   assert.ok(!served.requests.includes("/python.tar.gz"));
+  assert.equal((preparing.status() as { python: string }).python, "not requested");
+});
+
+test("a run's kinds download their families and models alone; a second run of them, nothing", async () => {
+  const { served, variable } = await world();
+  const home = join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators");
+  const commands = runner();
+  const { preparing, failures } = await preparation({
+    variable,
+    home,
+    variant: "cpu",
+    log: () => {},
+    run: commands.run,
+    free: FREE,
+  });
+  // The manifest alone at the start: nothing else before a run asks.
+  assert.deepEqual(served.requests, [`/commit/${GENERATORS_MANIFEST}`]);
+  assert.deepEqual(preparing.status(), {
+    python: "not requested",
+    families: { diffusers: "not requested", triposr: "not requested" },
+    models: {
+      "org/helper": "not requested",
+      "org/mesher": "not requested",
+      "org/painter": "not requested",
+    },
+  });
+  // A run without tools, or with kinds the pod does not serve, downloads nothing.
+  await preparing.request([]);
+  await preparing.request(["video", "speech"]);
+  assert.equal(served.requests.length, 1);
+  // A run of 3D: triposr's lock, wheels and code, the mesher and its helper; no diffusers.
+  const first = preparing.request(["3d"]);
+  const second = preparing.request(["3d"]);
+  await Promise.all([first, second]);
+  assert.deepEqual(failures, []);
+  const asked = served.requests.slice(1).sort();
+  assert.deepEqual(asked, [
+    "/commit/generators/locks/triposr-cpu.json",
+    "/helper/birefnet.py",
+    "/mesher/model.ckpt",
+    "/python.tar.gz",
+    "/tsr/system.py",
+    "/wheels/torch-cpu-py3-none-any.whl",
+    "/wheels/trimesh-cpu-py3-none-any.whl",
+  ]);
+  assert.ok(preparing.isReady("org/mesher"));
+  assert.ok(!preparing.isReady("org/painter"));
+  assert.deepEqual(Object.keys(preparing.prepared.python), ["triposr"]);
+  assert.deepEqual(preparing.status(), {
+    python: "prepared",
+    families: { diffusers: "not requested", triposr: "prepared" },
+    models: { "org/helper": "prepared", "org/mesher": "prepared", "org/painter": "not requested" },
+  });
+  // Another run of the same kinds downloads and installs nothing more.
+  const before = { requests: served.requests.length, commands: commands.commands.length };
+  await preparing.request(["3d"]);
+  await preparing.ready("org/mesher");
+  assert.deepEqual(
+    { requests: served.requests.length, commands: commands.commands.length },
+    before,
+  );
+  // Then a run of images: diffusers and the painter, and Python is not downloaded again.
+  await preparing.request(["image", "3d"]);
+  assert.equal(served.requests.filter((path) => path === "/python.tar.gz").length, 1);
+  assert.ok(served.requests.includes("/painter/unet.safetensors"));
+  assert.ok(preparing.isReady("org/painter"));
+  assert.deepEqual(
+    commands.commands.map(({ command }) => command.split("/").pop()),
+    ["tar", "python3", "python", "python3", "python"],
+  );
+});
+
+test("a job's generator no run asked for prepares at its first job, and a waiting one resolves", async () => {
+  const { served, variable } = await world();
+  const home = join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators");
+  const { preparing } = await preparation({
+    variable,
+    home,
+    variant: "cpu",
+    log: () => {},
+    run: runner().run,
+    free: FREE,
+  });
+  assert.equal(preparing.isReady("org/painter"), false);
+  const ready = preparing.ready("org/painter");
+  assert.equal(
+    (preparing.status() as { families: Record<string, string> }).families.diffusers,
+    "preparing",
+  );
+  await ready;
+  assert.ok(preparing.isReady("org/painter"));
+  assert.ok(served.requests.includes("/painter/unet.safetensors"));
+  assert.ok(!served.requests.includes("/mesher/model.ckpt"));
+  await assert.rejects(preparing.ready("org/nobody"), /not served here/);
+});
+
+test("a download or an install that fails, fails its family or its model alone", async () => {
+  // triposr's trimesh wheel is gone: triposr fails, diffusers and the models do not.
+  const gone = await world();
+  const commands = runner();
+  const first = await preparation({
+    variable: gone.variable,
+    home: join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators"),
+    variant: "cpu",
+    log: () => {},
+    run: commands.run,
+    free: FREE,
+    retryMs: 1,
+    fetch: async (input, init) =>
+      String(input).endsWith("/wheels/trimesh-cpu-py3-none-any.whl")
+        ? new Response("gone", { status: 404 })
+        : fetch(input, init),
+  });
+  await first.preparing.request(["image", "3d"]);
+  assert.equal(first.failures.length, 1);
+  assert.equal(first.failures[0]?.family, "triposr");
+  assert.match(first.failures[0]?.reason ?? "", /trimesh-cpu-py3-none-any\.whl.*404/);
+  assert.ok(first.preparing.isReady("org/painter"));
+  assert.ok(!first.preparing.isReady("org/mesher"));
+  await assert.rejects(first.preparing.ready("org/mesher"), /trimesh/);
+  assert.deepEqual(first.preparing.status(), {
+    python: "prepared",
+    families: { diffusers: "prepared", triposr: "failed" },
+    models: { "org/helper": "prepared", "org/mesher": "prepared", "org/painter": "prepared" },
+  });
+  // triposr's wheels installed nowhere: its pip never ran.
+  assert.equal(commands.commands.filter(({ args }) => args.includes("pip")).length, 1);
+
+  // An install that fails, and a GPU check that fails, fail their family alone.
+  const install = await world();
+  const failing = runner();
+  const second = await preparation({
+    variable: install.variable,
+    home: join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators"),
+    variant: "cu130",
+    log: () => {},
+    run: async (command, args, env) => {
+      await failing.run(command, args, env);
+      if (args.includes("pip") && command.includes("/venv/triposr/")) {
+        throw new Error("pip exited with code 1: no space left");
+      }
+    },
+    free: FREE,
+    checkFamily: async (family, prepared) => {
+      assert.ok(prepared.python[family]);
+      return family === "diffusers" ? "its GPU check exited with SIGSEGV" : undefined;
+    },
+  });
+  await second.preparing.request(["image", "3d"]);
+  assert.deepEqual(
+    second.failures.map(({ family, reason }) => [family, reason]),
+    [
+      ["diffusers", "its GPU check exited with SIGSEGV"],
+      ["triposr", "its install: pip exited with code 1: no space left"],
+    ],
+  );
+  assert.deepEqual(second.preparing.prepared.python, {});
+
+  // A model whose file fails fails alone: its family serves its other generators.
+  const model = await world();
+  const third = await preparation({
+    variable: model.variable,
+    home: join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators"),
+    variant: "cpu",
+    log: () => {},
+    run: runner().run,
+    free: FREE,
+    retryMs: 1,
+    fetch: async (input, init) =>
+      String(input).endsWith("/mesher/model.ckpt")
+        ? new Response("gone", { status: 404 })
+        : fetch(input, init),
+  });
+  await third.preparing.request(["image", "3d"]);
+  assert.deepEqual(
+    third.failures.map(({ family, model: name }) => family ?? name),
+    ["org/mesher"],
+  );
+  assert.deepEqual((third.preparing.status() as { families: Record<string, string> }).families, {
+    diffusers: "prepared",
+    triposr: "prepared",
+  });
 });
 
 /**
@@ -492,12 +718,14 @@ test("Python installs before the other files, and what reads the driver with it 
   const commands = runner();
   const steps: string[] = [];
   let seen: { python: string; requests: string[] } | undefined;
-  await prepareGenerators({
+  await prepareAll({
     variable,
     home,
     variant: "cu130",
     log: () => {},
-    step: (step) => steps.push(step),
+    step: (step) => {
+      if (step) steps.push(step);
+    },
     run: commands.run,
     free: FREE,
     installedPython: async (python) => {
@@ -518,21 +746,27 @@ test("Python installs before the other files, and what reads the driver with it 
   // A refusal there downloads nothing more, and installs no wheel.
   const refused = await world();
   const again = runner();
+  const { failures, preparing } = await prepareAll({
+    variable: refused.variable,
+    home: join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators"),
+    variant: "cu130",
+    log: () => {},
+    run: again.run,
+    free: FREE,
+    installedPython: async () => {
+      throw generatorsCudaRefusal("", { version: "12.8", paths: [] });
+    },
+  });
+  // The pod's failure, once, with the host's marker; every generator fails with it.
+  assert.equal(failures.length, 1);
+  assert.ok(failures[0]?.error instanceof HostCudaTooOld);
+  assert.match(failures[0]?.reason ?? "", /CUDA 12\.8, older than the 13\.0/);
+  assert.equal(failures[0]?.code, "host-cuda");
   await assert.rejects(
-    prepareGenerators({
-      variable: refused.variable,
-      home: join(mkdtempSync(join(tmpdir(), "codeman-gen-")), "generators"),
-      variant: "cu130",
-      log: () => {},
-      run: again.run,
-      free: FREE,
-      installedPython: async () => {
-        throw generatorsCudaRefusal("", { version: "12.8", paths: [] });
-      },
-    }),
-    (error: unknown) =>
-      error instanceof HostCudaTooOld && /CUDA 12\.8, older than the 13\.0/.test(error.message),
+    preparing.ready("org/mesher"),
+    (error: unknown) => error instanceof PreparationError && error.code === "host-cuda",
   );
+  assert.equal((preparing.status() as { python: string }).python, "failed");
   assert.ok(refused.served.requests.every((path) => !path.startsWith("/wheels/")));
   assert.deepEqual(
     again.commands.map(({ command }) => command),

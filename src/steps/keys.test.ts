@@ -1036,6 +1036,27 @@ function toolChoice(need = false): string {
   });
 }
 
+test("open-key gives the agent's group's pod the kinds of the tools it serves, and none without", async () => {
+  for (const [toolKinds, expected] of [
+    [["image", "speech"], { generatorKinds: ["image", "speech"] }],
+    [undefined, {}],
+  ] as const) {
+    const store = new MemoryStore();
+    await seedRuns(store, { "300-1-7": {} });
+    const choice = {
+      ...JSON.parse(POD_CHOICE),
+      generators: [{ kind: "image", model: "black-forest-labs/FLUX.2-klein-4B" }],
+      ...(toolKinds ? { toolKinds } : {}),
+    };
+    const { inference } = await open(store, {
+      inputs: openInputs({ inference: JSON.stringify(choice) }),
+    });
+    assert.equal(inference.opened.length, 1);
+    const { generatorKinds } = inference.opened[0] ?? {};
+    assert.deepEqual(generatorKinds === undefined ? {} : { generatorKinds }, expected);
+  }
+});
+
 test("open-key opens a run on a tool's own pod too, with half the limit, its token encrypted", async () => {
   const store = new MemoryStore();
   await seedRuns(store, { "300-1-7": {} });
@@ -1053,7 +1074,9 @@ test("open-key opens a run on a tool's own pod too, with half the limit, its tok
     alive: true,
   };
   assert.deepEqual(inference.opened, [{ ...request, limit: 1 }]);
-  assert.deepEqual(tools.opened, [{ ...request, limit: 1 }]);
+  // The tool's pod prepares the generators of its kinds for the run (decision 5 of the plan for
+  // media stages in teams); the agent's instance serves no tool, so its run asks for none.
+  assert.deepEqual(tools.opened, [{ ...request, limit: 1, generatorKinds: ["image"] }]);
   assert.equal(runtime.outputs["key-limit"], "1.00");
   const toolRuns = runtime.outputs["tool-runs"] ?? "";
   assert.deepEqual(parseToolRuns(toolRuns), [

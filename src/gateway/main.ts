@@ -16,6 +16,7 @@ import {
   checkGeneratorsGpu,
   familyCommand,
   familyGpuCap,
+  GeneratorsPreparation,
   type GeneratorsVariable,
   generatorsCudaRefusal,
   generatorsPeakBytes,
@@ -25,9 +26,8 @@ import {
   gpuMemoryTotal,
   hostMemoryAskGb,
   nvidiaSmiOutput,
-  type PreparedGenerators,
-  prepareGenerators,
   probeLibcuda,
+  readGeneratorsCatalog,
   recheckGeneratorsGpu,
   servicesSwap,
   startBeside,
@@ -275,11 +275,13 @@ function settled<T>(): Settled<T> {
 
 /**
  * Starts the pod's third stage in the background (generators.ts), and the supervisor that serves
- * the generators once it is done (supervisor.ts). A failure fails the generators alone: the
- * gateway reports it, and the primary goes on. On a GPU, it first reads the driver's CUDA through
- * `libcuda` (step 38 of the plan for generators), with the earliest Python the pod has: the
- * image's `python3`, as vLLM's has, at once; else the generators' own, once installed and before
- * the rest downloads. `libcuda` gets the reading, or undefined when there is none.
+ * the generators (supervisor.ts): it reads the manifest at once, then prepares each generator once
+ * a run asks for its kind, or its first job comes (decision 5 of the plan for media stages in
+ * teams). A failure fails generators alone: the gateway reports it, and the primary goes on. On a
+ * GPU, it first reads the driver's CUDA through `libcuda` (step 38 of the plan for generators),
+ * with the image's `python3`, as vLLM's has, at once; else with the generators' own, once a run's
+ * preparation installed it, before the rest downloads. `libcuda` gets the image's reading, or
+ * undefined when there is none. `prepared` settles once the manifest is read.
  */
 function startGenerators(
   variable: GeneratorsVariable,
@@ -312,78 +314,113 @@ function startGenerators(
     log,
   });
   gateway.generators = supervisor;
-  const prepare = async (): Promise<PreparedGenerators> => {
+  // What `libcuda` said, for a failed GPU check's message.
+  let reading: LibcudaReading | undefined;
+  const probe = async (python: string) => {
+    reading = await probeLibcuda(python, { home });
+    return reading;
+  };
+  // The e2e build's pods reach the fakes (src/e2e.ts); the published build, the internet.
+  const fetchFn = E2E?.fetch ?? fetch;
+  // Whether each family's allocator runs with expandable segments, as its check found (decision 40).
+  const expandable = new Map<string, boolean>();
+  // What to compare a failed GPU check with, logged once on the pod (step 38).
+  let contextLogged = false;
+  const context = async () => {
+    if (contextLogged) return [];
+    contextLogged = true;
+    return gpuCheckContext({ enginePid: host.enginePid(), smi });
+  };
+  const start = async (): Promise<GeneratorsPreparation> => {
     const python3 = await findCommand("python3", process.env);
-    const probe = async (python: string) => {
-      const reading = await probeLibcuda(python, { home });
-      libcuda.set(reading);
-      return reading;
-    };
-    const variant = await generatorVariant(smi, python3 ? () => probe(python3) : undefined);
-    if (variant !== "cu130") libcuda.set(undefined);
-    log(`Generators: installing ${variant} builds for ${variable.models.join(", ")}.`);
-    return prepareGenerators({
+    const variant = await generatorVariant(
+      smi,
+      python3
+        ? async () => {
+            const read = await probe(python3);
+            libcuda.set(read);
+            return read;
+          }
+        : undefined,
+    );
+    // Without the image's `python3`, the driver's line goes on without `libcuda`'s word.
+    libcuda.set(reading);
+    log(
+      `Generators: ${variant} builds of ${variable.models.join(", ")}, each prepared once a run asks for its kind.`,
+    );
+    const catalog = await readGeneratorsCatalog({
       variable,
       home,
       variant,
+      fetch: fetchFn,
+      log,
+      step: (text) => {
+        supervisor.step = text ?? "starting";
+      },
+    });
+    return new GeneratorsPreparation(catalog, {
+      home,
+      fetch: fetchFn,
+      log,
       // Without the image's `python3`, the generators' own reads the driver, and refuses an old
       // one before the wheels and the models download.
       installedPython:
         variant === "cu130" && !python3
           ? async (python) => {
-              const refusal = generatorsCudaRefusal(await smi(), await probe(python));
+              const output = await smi();
+              const read = await probe(python);
+              log(`Generators: ${driverLine(driverVersions(output), read)}`);
+              const refusal = generatorsCudaRefusal(output, read);
               if (refusal) throw refusal;
             }
           : undefined,
-      // The e2e build's pods reach the fakes (src/e2e.ts); the published build, the internet.
-      fetch: E2E?.fetch ?? fetch,
-      log,
-      step: (text) => {
-        supervisor.step = text;
+      // Before the family's server starts, beside the primary, which holds the GPU: a family whose
+      // check fails serves no jobs, and the others and the primary go on (decision 28).
+      checkFamily:
+        variant === "cu130"
+          ? async (family, prepared) => {
+              const said = await smi().then(
+                (output) => driverText(driverVersions(output)),
+                () => "unread",
+              );
+              const failures = await checkGeneratorsGpu(
+                { ...prepared, served: prepared.served.filter((one) => one.family === family) },
+                {
+                  home,
+                  driver: `${said}; ${libcudaText(reading)}`,
+                  log,
+                  context,
+                  expandable,
+                },
+              ).catch((error: unknown) => {
+                log(
+                  `Generators: the GPU check could not run: ${error instanceof Error ? error.message : error}`,
+                );
+                return new Map<string, string>();
+              });
+              return failures.get(family);
+            }
+          : undefined,
+      failed: (failure) => {
+        if (failure.family) supervisor.retire(failure.family, failure.reason);
+        else if (failure.model) supervisor.failModel(failure.model, failure.reason);
+        else supervisor.fail(failure.reason, failure.code);
       },
     });
   };
-  const started = Date.now();
-  const done = prepare().then(
-    async (prepared) => {
-      libcuda.set(undefined);
-      log(`Generators: ready after ${((Date.now() - started) / 60_000).toFixed(1)} minutes.`);
-      // Before any server starts, beside the primary, which holds the GPU: a family whose check
-      // fails serves no jobs, and the others and the primary go on (decision 28).
-      // Whether each family's allocator runs with expandable segments, as its check found (decision 40).
-      const expandable = new Map<string, boolean>();
-      if (prepared.variant === "cu130") {
-        supervisor.step = "checking the generators' GPU";
-        const said = await smi().then(
-          (output) => driverText(driverVersions(output)),
-          () => "unread",
-        );
-        const driver = `${said}; ${libcudaText(await libcuda.value)}`;
-        const context = () => gpuCheckContext({ enginePid: host.enginePid(), smi });
-        const failures = await checkGeneratorsGpu(prepared, {
-          home,
-          driver,
-          log,
-          context,
-          expandable,
-        }).catch((error: unknown) => {
-          log(
-            `Generators: the GPU check could not run: ${error instanceof Error ? error.message : error}`,
-          );
-          return new Map<string, string>();
-        });
-        for (const [family, failure] of failures) supervisor.retire(family, failure);
-      }
+  const done = start().then(
+    (preparation) => {
       const places = {
         home,
         sockets: join(base, "sockets"),
         outputs: join(base, "server-outputs"),
       };
       supervisor.ready(
-        prepared.served,
+        preparation.prepared.served,
         async (family) => {
           await mkdir(places.sockets, { recursive: true, mode: 0o700 });
           await mkdir(places.outputs, { recursive: true, mode: 0o700 });
+          const prepared = preparation.prepared;
           // Beside the primary, PyTorch's cache must not grow into what the engine needs (step 50).
           // Read now: the gateway swaps instead when the primary could not start beside them, and
           // no job comes before the primary serves.
@@ -409,9 +446,11 @@ function startGenerators(
             { log },
           );
         },
-        prepared.variant === "cu130"
-          ? (family) => recheckGeneratorsGpu(prepared, family, { home, log, expandable })
+        preparation.prepared.variant === "cu130"
+          ? (family) =>
+              recheckGeneratorsGpu(preparation.prepared, family, { home, log, expandable })
           : undefined,
+        preparation,
       );
     },
     (error: unknown) => {

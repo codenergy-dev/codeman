@@ -1442,7 +1442,8 @@ function manifestGenerators(
 }
 
 /**
- * Waits for the pod's third stage to end, reading the gateway's status, until the deadline. A
+ * Waits for the pod's third stage to end, reading the gateway's status, until the deadline: its
+ * generators known, and each family and model its run's kinds asked for prepared. A
  * gateway that gives none 5 times in a row ends the wait with its last HTTP status and what the
  * provider says of the pod: `stopped` is a pod that ended on its own, as when the provider's
  * credits run out.
@@ -1456,7 +1457,22 @@ async function untilInstalled(context: Context, handle: PodHandle): Promise<Fiel
       http = code;
     }).catch(() => undefined);
     const state = status?.generators?.state;
-    if (state === "ready") return { result: "pass" };
+    if (state === "ready") {
+      // Each family and model the run asked for prepared, or one failed.
+      const { preparation, failedFamilies, failedModels } = status?.generators ?? {};
+      const parts = [
+        ...Object.values(preparation?.families ?? {}),
+        ...Object.values(preparation?.models ?? {}),
+      ];
+      if (parts.includes("failed")) {
+        const failed = Object.keys({ ...failedFamilies, ...failedModels }).join(", ");
+        return {
+          result: "fail",
+          reason: `The pod's third stage failed for ${failed || "a generator"}: see the pod's log.`,
+        };
+      }
+      if (parts.every((part) => part === "prepared")) return { result: "pass" };
+    }
     if (state === "failed") {
       const { failureCode, failure } = status?.generators ?? {};
       return (
@@ -1968,7 +1984,12 @@ async function startPod(
     context.pods.pendingMaxDiskGb = candidate.maxDiskGb;
     context.starting = { event: `${check}.start`, fields };
     try {
-      const opened = await inference.open(runRequest(context), SILENT);
+      // A group's pod prepares the generators of the kinds its run asks for.
+      const kinds = [...new Set((extra.generators ?? []).map(({ kind }) => kind))];
+      const opened = await inference.open(
+        { ...runRequest(context), ...(kinds.length > 0 ? { generatorKinds: kinds } : {}) },
+        SILENT,
+      );
       return { kind: "opened", opened, inference, candidate, start, attempt };
     } catch (error) {
       const found = startFailure(context.report, error, candidate);
@@ -2118,6 +2139,13 @@ interface GatewayStatus {
     /** Whether the services swap, or coexist (step 26 of the plan for generators). */
     swaps?: unknown;
     measured?: { jobs?: MeasuredJob[]; swap?: Record<string, unknown>; gpu_total_mib?: unknown };
+    /**
+     * Where each family and model stands in the pod's preparation, which the run's kinds asked
+     * for (decision 5 of the plan for media stages in teams); absent from older gateways.
+     */
+    preparation?: { families?: Record<string, unknown>; models?: Record<string, unknown> };
+    failedFamilies?: Record<string, unknown>;
+    failedModels?: Record<string, unknown>;
   };
 }
 

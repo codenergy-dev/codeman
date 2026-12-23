@@ -157,6 +157,10 @@ class Models:
 
     def ensure(self, model):
         adapter = self.adapters[model]
+        # The gateway downloads each model once a run asks for it, and sends its jobs after.
+        directory = getattr(adapter, "directory", None)
+        if directory and not os.path.isdir(directory):
+            raise RuntimeError(f"{model} is not in {self.runtime.models}: the gateway has not downloaded it.")
         self.make_room(model)
         if not adapter.loaded:
             self._state(model, "loading")
@@ -459,9 +463,6 @@ def main(argv):
 
         torch.set_num_threads(arguments.threads)
     runtime = Runtime(arguments.family, arguments.models, arguments.code, device, gpu_cap=arguments.gpu_cap_bytes)
-    for kind, model in arguments.served:
-        if kind not in arguments.fake and not os.path.isdir(runtime.model_directory(model)):
-            raise SystemExit(f"{model} is not in {arguments.models}.")
     if arguments.manifest:
         log(f"checked {check_code(runtime, arguments.manifest)} source files against the manifest")
     models = Models(runtime, arguments.served, fake=set(arguments.fake))
