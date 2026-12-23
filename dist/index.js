@@ -22064,23 +22064,23 @@ var Salad = class {
     const pod = await this.#toPod(group2);
     if (pod.status === "running") return { ...pod, phase: "running" };
     if (pod.status !== "starting") return pod;
-    const listed = await this.#instances(id);
-    if (listed === void 0) return pod;
-    const allocated = (listed.instances ?? []).some(
+    const listed3 = await this.#instances(id);
+    if (listed3 === void 0) return pod;
+    const allocated = (listed3.instances ?? []).some(
       ({ state }) => state === "downloading" || state === "creating" || state === "running"
     );
-    return { ...pod, allocated, ...instancePhase(listed) };
+    return { ...pod, allocated, ...instancePhase(listed3) };
   }
   /** `GET .../instances`, recorded in `#nodes`; undefined when Salad does not list them. */
   async #instances(id) {
-    const listed = await this.#request(
+    const listed3 = await this.#request(
       `${this.#containers(id)}/instances`,
       "GET",
       void 0,
       [404]
     );
-    if (listed !== void 0) this.#nodes.record(id, parseInstances(listed), Date.now());
-    return listed;
+    if (listed3 !== void 0) this.#nodes.record(id, parseInstances(listed3), Date.now());
+    return listed3;
   }
   /**
    * When Salad began billing the group: its instance's start of `running`, as this process has
@@ -22099,9 +22099,9 @@ var Salad = class {
    * is deleted, which would stop it then. Undefined while an instance runs, or when it cannot tell.
    */
   async #billedUntil(id) {
-    const listed = await this.#instances(id).catch(() => void 0);
-    if (listed === void 0) return void 0;
-    const stop = stoppedAt(parseInstances(listed), this.#nodes.billed(id));
+    const listed3 = await this.#instances(id).catch(() => void 0);
+    if (listed3 === void 0) return void 0;
+    const stop = stoppedAt(parseInstances(listed3), this.#nodes.billed(id));
     return stop === void 0 ? void 0 : new Date(stop);
   }
   /**
@@ -22112,8 +22112,8 @@ var Salad = class {
    * names the organization and the project.
    */
   async #reallocate(id) {
-    const listed = await this.#instances(id);
-    const items = listed?.instances;
+    const listed3 = await this.#instances(id);
+    const items = listed3?.instances;
     const instance = (Array.isArray(items) ? items : []).find(
       (item) => item?.state === "downloading" && typeof item.id === "string" && item.id !== ""
     );
@@ -22261,11 +22261,11 @@ function price(gpu, priority = "high") {
       `Salad offers no priority \`${priority}\`; it offers ${SALAD_PRIORITIES.map((p) => `\`${p}\``).join(", ")}.`
     );
   }
-  const listed = Number(gpu.prices?.find((entry2) => entry2.priority === priority)?.price);
-  if (!Number.isFinite(listed) || !(listed > 0)) {
+  const listed3 = Number(gpu.prices?.find((entry2) => entry2.priority === priority)?.price);
+  if (!Number.isFinite(listed3) || !(listed3 > 0)) {
     throw new Error(`Salad lists no price for ${gpu.name} at the priority \`${priority}\`.`);
   }
-  return listed / 3600;
+  return listed3 / 3600;
 }
 function memoryGb(name2) {
   const memory = Number(/\((\d+(?:\.\d+)?)\s*GB\)/i.exec(name2)?.[1]);
@@ -22308,8 +22308,8 @@ function environment(env) {
   }
   return kept;
 }
-function instancePhase(listed) {
-  const items = listed?.instances;
+function instancePhase(listed3) {
+  const items = listed3?.instances;
   if (!Array.isArray(items)) return {};
   const rank = (phase) => phase === "stopping" ? -1 : POD_PHASES.indexOf(phase);
   const seen = items.flatMap(
@@ -22332,8 +22332,8 @@ function instancePhase(listed) {
     ...furthest.progress === void 0 ? {} : { pullingProgress: furthest.progress }
   };
 }
-function parseInstances(listed) {
-  const items = listed?.instances;
+function parseInstances(listed3) {
+  const items = listed3?.instances;
   if (!Array.isArray(items)) return [];
   return items.flatMap((item) => {
     const { machine_id, state, update_time } = item ?? {};
@@ -22654,7 +22654,25 @@ var PACKAGED_STAGES = [
   "image",
   "video",
   "audio",
-  "model-3d"
+  "model-3d",
+  "assets"
+];
+var ROUTED_PACKAGED_STAGES = [
+  "image",
+  "video",
+  "audio",
+  "model-3d",
+  "assets"
+];
+function isRoutedPackagedStage(value) {
+  return typeof value === "string" && ROUTED_PACKAGED_STAGES.includes(value);
+}
+var DYNAMIC_TEAM_STAGES = [
+  "web",
+  "design",
+  ...ROUTED_PACKAGED_STAGES,
+  "code",
+  "test"
 ];
 var MEDIA_STAGES = {
   image: ["image"],
@@ -22669,6 +22687,7 @@ var MERGE_STAGE = "resolve-conflicts";
 var MERGE_AGENT_STAGE = "merge";
 var DOCS_STAGE = "docs";
 var PREVIEW_STAGE = "preview";
+var ASSETS_STAGE = "assets";
 function isPackagedStage(value) {
   return typeof value === "string" && PACKAGED_STAGES.includes(value);
 }
@@ -23077,7 +23096,6 @@ var DEFAULTS = {
   provider: "openrouter"
 };
 var MAX_TASKS = 10;
-var MAX_STAGES = 10;
 var LIMIT_BOUNDS = {
   "max-decisions": { min: 1, max: 10 },
   "max-options": { min: 2, max: 6 },
@@ -23358,9 +23376,9 @@ function setting(entry2, what) {
     };
   }
   const items = value.kind === "list" && settingKind(name2) === "list" ? value.items : void 0;
-  const listed = items?.flatMap((item) => item.kind === "scalar" ? [item.text] : []);
-  if (items && listed?.length === items.length) {
-    const parsed2 = parseSetting(name2, listed.join(","));
+  const listed3 = items?.flatMap((item) => item.kind === "scalar" ? [item.text] : []);
+  if (items && listed3?.length === items.length) {
+    const parsed2 = parseSetting(name2, listed3.join(","));
     return parsed2.ok ? parsed2 : { ok: false, line, error: parsed2.error };
   }
   if (value.kind !== "scalar") {
@@ -23497,11 +23515,11 @@ function condition(entry2, name2) {
   }
   const count3 = value.kind === "scalar" && value.text !== "" ? Number(value.text) : Number.NaN;
   if (name2 === "min-stages" || name2 === "max-stages") {
-    if (!Number.isInteger(count3) || count3 < 1 || count3 > MAX_STAGES) {
+    if (!Number.isInteger(count3) || count3 < 1) {
       return {
         ok: false,
         line,
-        error: `\`${name2}\` must be a whole number from 1 to ${MAX_STAGES}: the stages a node runs at once, 1 for a single stage, or a team's members and its merge agent.`
+        error: `\`${name2}\` must be a whole number from 1: the stages a node runs at once, 1 for a single stage, or a team's members and its merge agent.`
       };
     }
     return { ok: true, value: count3 };
@@ -23734,6 +23752,15 @@ function tasksPerRun(layers) {
     if (named2 !== void 0) most = Math.max(most, named2);
   }
   return most;
+}
+function stageCountBounds(layers) {
+  const list6 = layers.find((layer) => layer.profiles !== void 0)?.profiles ?? [];
+  const counts = /* @__PURE__ */ new Set([1]);
+  for (const { conditions } of list6) {
+    if (conditions["min-stages"] !== void 0) counts.add(conditions["min-stages"]);
+    if (conditions["max-stages"] !== void 0) counts.add(conditions["max-stages"]);
+  }
+  return [...counts].sort((a, b) => a - b);
 }
 function mostTasks(layers, profile2) {
   const cap = tasksPerRun(layers);
@@ -24313,7 +24340,8 @@ function builtInStage(name2) {
 function wiringProblem(name2, contract) {
   if (contract.label !== `codeman:${stageState(name2)}`) return "its label is not its state's.";
   if (isPackagedStage(name2)) {
-    if (contract.routed) return "a stage of no default pipeline is not routed.";
+    if (contract.routed !== isRoutedPackagedStage(name2)) return "`routed` is wrong.";
+    if (contract.routed && !contract.description) return "a routed stage needs a description.";
     if (!commits(contract)) return "it commits its work.";
     return REQUIRED_STATUSES.some((status2) => !contract.statuses.includes(status2)) || contract.statuses.includes("changes") ? `its statuses must include ${REQUIRED_STATUSES.join(", ")}, and not changes.` : void 0;
   }
@@ -24670,18 +24698,30 @@ var PREVIEW_ROOT = "docs/preview";
 var IMAGES = /* @__PURE__ */ new Set([".webp", ".png", ".jpg", ".jpeg", ".gif", ".avif"]);
 var LINK_KINDS = {
   ".mp4": "video",
+  ".m4v": "video",
   ".webm": "video",
   ".mov": "video",
+  ".mkv": "video",
+  ".ogv": "video",
   ".opus": "audio",
   ".ogg": "audio",
+  ".oga": "audio",
   ".mp3": "audio",
   ".wav": "audio",
   ".m4a": "audio",
+  ".aac": "audio",
   ".flac": "audio",
   ".glb": "3D model",
   ".gltf": "3D model",
   ".stl": "3D model",
-  ".obj": "3D model"
+  ".obj": "3D model",
+  ".fbx": "3D model",
+  ".usdz": "3D model",
+  ".svg": "vector image",
+  ".woff2": "font",
+  ".woff": "font",
+  ".ttf": "font",
+  ".otf": "font"
 };
 function previewPath(planPath) {
   return `${PREVIEW_ROOT}/${posix.basename(planPath, ".md")}`;
@@ -24758,13 +24798,29 @@ var PROBLEM_KINDS = [
   "partly-extracted"
 ];
 function missingAttachmentsOf(manifest) {
-  const listed = manifest.attachments;
-  if (!Array.isArray(listed)) return [];
-  return listed.filter((item) => {
+  const listed3 = manifest.attachments;
+  if (!Array.isArray(listed3)) return [];
+  return listed3.filter((item) => {
     if (typeof item !== "object" || item === null) return false;
     const { name: name2, url, problem: problem2 } = item;
     return typeof name2 === "string" && typeof url === "string" && typeof problem2 === "object" && problem2 !== null && PROBLEM_KINDS.includes(problem2.kind) && (problem2.kind !== "refused" || problem2.reference === void 0 || typeof problem2.reference === "string" && problem2.reference.startsWith("https://"));
   });
+}
+var MISSING_TOOLS_REASONS = ["unserved", "pod", "start"];
+function missingToolsOf(manifest) {
+  const listed3 = manifest.missingTools;
+  if (typeof listed3 !== "object" || listed3 === null) return void 0;
+  const { kinds, reason, profiles: profiles2 } = listed3;
+  if (!Array.isArray(kinds) || kinds.length === 0) return void 0;
+  const read2 = kinds;
+  if (!read2.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text")) {
+    return void 0;
+  }
+  if (reason === void 0 || !MISSING_TOOLS_REASONS.includes(reason)) return void 0;
+  if (profiles2 !== void 0 && (!Array.isArray(profiles2) || !profiles2.every((profile2) => typeof profile2 === "string"))) {
+    return void 0;
+  }
+  return { kinds, reason, ...profiles2 !== void 0 ? { profiles: profiles2 } : {} };
 }
 
 // src/text.ts
@@ -25669,12 +25725,12 @@ var OllamaRegistry = class {
       if (typeof config !== "object" || config === null) {
         return { unknown: "Its config blob is not a JSON object." };
       }
-      const listed = Array.isArray(config.capabilities) ? config.capabilities.filter((one) => typeof one === "string") : [];
+      const listed3 = Array.isArray(config.capabilities) ? config.capabilities.filter((one) => typeof one === "string") : [];
       const format = config.model_format ?? "";
-      if (format !== "" && format !== "gguf") return [...new Set(listed)];
+      if (format !== "" && format !== "gguf") return [...new Set(listed3)];
       const metadata = await this.#metadata(base, manifest);
       if ("unknown" in metadata) return metadata;
-      return [.../* @__PURE__ */ new Set([...listed, ...ggufCapabilities(metadata.kv)])];
+      return [.../* @__PURE__ */ new Set([...listed3, ...ggufCapabilities(metadata.kv)])];
     });
   }
   /**
@@ -27228,11 +27284,11 @@ function samePackage(affected, pkg) {
 }
 function fixesFor(record, query) {
   const fixes = [];
-  let listed = false;
+  let listed3 = false;
   const above = [];
   for (const affected of record.affected ?? []) {
     if (!affected.package || !samePackage(affected.package, query.package)) continue;
-    if (affected.versions?.some((v) => compareVersions(v, query.version) === 0)) listed = true;
+    if (affected.versions?.some((v) => compareVersions(v, query.version) === 0)) listed3 = true;
     for (const range of affected.ranges ?? []) {
       if (range.type === "GIT") continue;
       const events = (range.events ?? []).flatMap((event) => eventOf(event));
@@ -27256,7 +27312,7 @@ function fixesFor(record, query) {
       }
     }
   }
-  const all = fixes.length > 0 ? fixes : listed ? above : [];
+  const all = fixes.length > 0 ? fixes : listed3 ? above : [];
   return [...new Set(all)].sort(compareVersions);
 }
 function eventOf(event) {
@@ -28375,6 +28431,7 @@ var Gateway = class {
       const run3 = runSettings(body);
       if (!run3) return send(response, 400, error("Invalid run."));
       this.startRun(run3);
+      if (run3.generatorKinds) this.generators?.prepare(run3.generatorKinds);
       return send(response, 200, this.status());
     }
     if (route === "POST /admin/end") {
@@ -28592,7 +28649,18 @@ function parseJson(text2) {
 }
 function runSettings(body) {
   if (typeof body !== "object" || body === null) return void 0;
-  const { tokenSha256, limit, start: start2, pricePerSecond, idleSeconds, task, group: group2, agent: agent2, alive } = body;
+  const {
+    tokenSha256,
+    limit,
+    start: start2,
+    pricePerSecond,
+    idleSeconds,
+    task,
+    group: group2,
+    agent: agent2,
+    alive,
+    generatorKinds
+  } = body;
   const positive3 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/.test(tokenSha256)) return void 0;
   if (!positive3(limit) || !positive3(start2) || !positive3(pricePerSecond)) return void 0;
@@ -28602,11 +28670,16 @@ function runSettings(body) {
     return void 0;
   }
   if (alive !== void 0 && typeof alive !== "boolean") return void 0;
+  if (generatorKinds !== void 0 && (!Array.isArray(generatorKinds) || generatorKinds.length > 16 || !generatorKinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text"))) {
+    return void 0;
+  }
+  const kinds = [...new Set(generatorKinds)];
   const named2 = {
     ...task ? { task } : {},
     ...group2 ? { group: group2 } : {},
     ...agent2 ? { agent: agent2 } : {},
-    ...alive ? { alive: true } : {}
+    ...alive ? { alive: true } : {},
+    ...kinds.length > 0 ? { generatorKinds: kinds } : {}
   };
   if (idleSeconds === void 0) {
     return { tokenSha256, limit, start: start2, meter: { kind: "time", pricePerSecond }, ...named2 };
@@ -29324,7 +29397,7 @@ function exchange(store, input) {
         tx.write({ op: "delete", path, if: { version } });
       }
       const starting = new Set([...honored, ...formed].map((task) => task.number));
-      const listed = free.filter(
+      const listed3 = free.filter(
         (task) => !starting.has(task.number) && task.offers.some((offer) => offer.pod)
       );
       tx.write({
@@ -29334,7 +29407,7 @@ function exchange(store, input) {
           repository,
           updatedAt: now,
           expiresAt: new Date(now.getTime() + BOARD_TTL_MS),
-          tasks: listed.map((task) => ({
+          tasks: listed3.map((task) => ({
             number: task.number,
             stage: task.stage,
             ...task.updatedAt ? { updatedAt: task.updatedAt } : {},
@@ -30387,9 +30460,9 @@ var PodInference = class {
     const owner = this.#options.repository.owner;
     const pool2 = this.#pool.id;
     const all = await this.#host.list({});
-    const listed = all.filter((pod) => ofPool(pod, pool2, owner));
+    const listed3 = all.filter((pod) => ofPool(pod, pool2, owner));
     const statuses = /* @__PURE__ */ new Map();
-    for (const pod of listed) statuses.set(pod.id, pod.status);
+    for (const pod of listed3) statuses.set(pod.id, pod.status);
     const held = /* @__PURE__ */ new Map();
     const terminated = /* @__PURE__ */ new Set();
     for (const record of await this.#registry.live(this.#account)) {
@@ -30422,7 +30495,7 @@ var PodInference = class {
         log.info(`Pod ${pod.pod} left the pod registry: it no longer exists.`);
       }
     }
-    for (const pod of listed) {
+    for (const pod of listed3) {
       if (terminated.has(pod.id) || pod.status === "terminated") continue;
       const record = held.get(pod.env.CODEMAN_NONCE ?? "");
       if (record && (record.pod === pod.id || record.status === "creating")) continue;
@@ -30569,11 +30642,11 @@ var PodInference = class {
       );
       throw error4;
     }
-    const { pod, listed } = launched;
+    const { pod, listed: listed3 } = launched;
     const registered2 = await this.#registry.register(record.nonce, {
       pod: pod.id,
       createdAt: pod.createdAt,
-      pricePerSecond: pod.pricePerSecond ?? listed
+      pricePerSecond: pod.pricePerSecond ?? listed3
     });
     const lifeOfPod = (one, price2) => ({
       record: record.nonce,
@@ -30586,16 +30659,16 @@ var PodInference = class {
         await terminatePod(this.#host, pod.id, void 0, {
           reason: "another task created the pod for these settings first",
           log,
-          life: { ...lifeOfPod(pod, listed), to: this.#now().getTime() }
+          life: { ...lifeOfPod(pod, listed3), to: this.#now().getTime() }
         })
       );
       return void 0;
     }
-    let current = { pod, listed };
-    const prices = /* @__PURE__ */ new Map([[pod.id, listed]]);
+    let current = { pod, listed: listed3 };
+    const prices = /* @__PURE__ */ new Map([[pod.id, listed3]]);
     const replace = {
       create: async (old) => {
-        const price2 = old.pricePerSecond ?? prices.get(old.id) ?? listed;
+        const price2 = old.pricePerSecond ?? prices.get(old.id) ?? listed3;
         if (!await this.#registry.replacing(record.nonce, old.id)) {
           throw new Error("the pod registry no longer holds it as serving");
         }
@@ -30631,7 +30704,7 @@ var PodInference = class {
       },
       retire: async (old, next, why) => {
         const life = {
-          ...lifeOfPod(old, prices.get(old.id) ?? listed),
+          ...lifeOfPod(old, prices.get(old.id) ?? listed3),
           to: this.#now().getTime()
         };
         const cost = usd(podCost(new Date(life.from), new Date(life.to), life.pricePerSecond));
@@ -30813,7 +30886,9 @@ var PodInference = class {
       ...handle.shared ? { task: handle.shared.task } : {},
       ...handle.shared && handle.agent ? { agent: handle.agent } : {},
       // Older gateways ignore it, and keep the minutes without a request.
-      ...run3.alive ? { alive: true } : {}
+      ...run3.alive ? { alive: true } : {},
+      // A group's pod prepares these generators for the run; older gateways prepared them all.
+      ...this.#settings.generators?.length && run3.generatorKinds?.length ? { generatorKinds: run3.generatorKinds } : {}
     });
     const served = generatorsOnly ? `its generators (${generatorsOf2(this.#settings)})` : model;
     const how = own ? `Pod ${podId} serves ${served} after ${((this.#now().getTime() - handle.start) / 6e4).toFixed(1)} minutes` : !shared2 ? `Reusing pod ${podId}, kept from the task's last run` : startedBefore ? `Sharing pod ${podId}, already serving ${served}` : `Sharing pod ${podId}, from its start`;
@@ -30917,13 +30992,13 @@ var PodInference = class {
       const pod = await this.#host.create(spec(this.#now()));
       this.#events.push({ pod: pod.id, event: "created" });
       const host = pod.host && prices.has(pod.host) ? pod.host : [...prices.keys()][0];
-      const listed = host && prices.get(host) || await this.#host.price(gpuType, host, priority);
+      const listed3 = host && prices.get(host) || await this.#host.price(gpuType, host, priority);
       const on = hosts.length > 1 || hosts[0] !== "secure" ? ` on ${host ?? hosts[0]} hosts` : "";
       const waited = generatorsOnly ? `its generators (${generatorsOf2(this.#settings)})` : model;
       log.info(
-        `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed * 3600)} per hour; waiting for ${waited}.`
+        `Created pod ${pod.id} with ${gpuType}${on}, at ${usd(listed3 * 3600)} per hour; waiting for ${waited}.`
       );
-      return { pod, listed };
+      return { pod, listed: listed3 };
     };
     return { ...await create(), again: create };
   }
@@ -31606,8 +31681,17 @@ function inferenceChoice(settings, record, options = {}) {
     ...options.parallel === void 0 ? {} : { parallel: options.parallel },
     ...options.batch === void 0 ? {} : { batch: options.batch },
     ...options.warmPods === "in-order" ? { warmPods: "in-order" } : {},
-    ...options.generators && options.generators.length > 0 ? { generators: options.generators.map(({ kind, model }) => ({ kind, model })) } : {}
+    ...options.generators && options.generators.length > 0 ? { generators: options.generators.map(({ kind, model }) => ({ kind, model })) } : {},
+    ...sharedToolKinds(options.tools ?? [], options.generators ?? [])
   };
+}
+function sharedToolKinds(tools, generators) {
+  const kinds = [
+    ...new Set(
+      tools.filter((tool) => tool.shared && generators.some(({ kind }) => kind === tool.kind)).map((tool) => tool.kind)
+    )
+  ];
+  return kinds.length > 0 ? { toolKinds: kinds } : {};
 }
 function toolPods(tools, options) {
   const pods = /* @__PURE__ */ new Map();
@@ -31679,11 +31763,13 @@ function parseInferenceChoice(text2) {
   const budgeted = isProviderName(choice2.provider) && Array.isArray(choice2.accounts) && choice2.accounts.every((name2) => typeof name2 === "string" && name2 !== "") && amount3(choice2.recorded?.spent) && (choice2.profile === void 0 || typeof choice2.profile === "string") && (choice2.pool === void 0 || validPool(choice2.pool)) && (choice2.concurrency === void 0 || validConcurrency(choice2.concurrency));
   if (!budgeted) throw new Error("The inference input is not a valid choice.");
   if (choice2.tools !== void 0) validToolPods(choice2.tools);
-  if (choice2.toolsNeed !== void 0) {
-    const kinds = choice2.toolsNeed;
-    if (!Array.isArray(kinds) || kinds.length === 0 || !kinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text")) {
-      throw new Error("The inference input is not a valid choice.");
-    }
+  const generatorKinds = (kinds) => Array.isArray(kinds) && kinds.length > 0 && kinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text");
+  if (choice2.toolsNeed !== void 0 && !generatorKinds(choice2.toolsNeed)) {
+    throw new Error("The inference input is not a valid choice.");
+  }
+  const toolKinds = choice2.toolKinds;
+  if (toolKinds !== void 0 && !generatorKinds(toolKinds)) {
+    throw new Error("The inference input is not a valid choice.");
   }
   if (choice2.provider === "openrouter") return choice2;
   const valid = typeof choice2.model === "string" && ENGINES[choice2.engine] !== void 0 && Array.isArray(choice2.pods) && (onPod(choice2) ? typeof choice2.gpu === "string" : typeof choice2.endpoint === "string");
@@ -31705,9 +31791,9 @@ function parseInferenceChoice(text2) {
   }
   if (onPod(choice2)) {
     const { hosts, priority } = choice2;
-    const listed = hosts === void 0 || Array.isArray(hosts) && hosts.length > 0 && new Set(hosts).size === hosts.length && hosts.every((host) => typeof host === "string" && isHostKind(host));
+    const listed3 = hosts === void 0 || Array.isArray(hosts) && hosts.length > 0 && new Set(hosts).size === hosts.length && hosts.every((host) => typeof host === "string" && isHostKind(host));
     const values = PROVIDERS[choice2.provider].settings.priority?.values ?? [];
-    if (!listed || priority !== void 0 && !values.includes(priority)) {
+    if (!listed3 || priority !== void 0 && !values.includes(priority)) {
       throw new Error("The inference input is not a valid choice.");
     }
   }
@@ -31747,8 +31833,8 @@ function validToolPods(value) {
   if (!Array.isArray(value) || value.length === 0) throw invalid();
   for (const one of value) {
     const { profiles: profiles2, kinds, pod } = one ?? {};
-    const listed = Array.isArray(profiles2) && profiles2.length > 0 && profiles2.every((name2) => typeof name2 === "string" && name2 !== "") && Array.isArray(kinds) && kinds.length > 0 && kinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text");
-    if (!listed || typeof pod !== "object" || pod === null) throw invalid();
+    const listed3 = Array.isArray(profiles2) && profiles2.length > 0 && profiles2.every((name2) => typeof name2 === "string" && name2 !== "") && Array.isArray(kinds) && kinds.length > 0 && kinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text");
+    if (!listed3 || typeof pod !== "object" || pod === null) throw invalid();
     if (pod.tools !== void 0 || pod.toolsNeed !== void 0) throw invalid();
     const parsed = parseInferenceChoice(JSON.stringify(pod));
     if (!onPod(parsed) || !parsed.generators) throw invalid();
@@ -38670,10 +38756,10 @@ function index(entries, limits) {
       const { directory, files, bytes, skipped } = entry2.extracted;
       lines.push(`  - Extracted to \`${directory}/\`: ${files} files, ${bytes} bytes.`);
       if (skipped.length > 0) {
-        const listed = skipped.slice(0, MAX_SKIPPED_LISTED).map((path) => `\`${path}\``);
-        const more = skipped.length - listed.length;
+        const listed3 = skipped.slice(0, MAX_SKIPPED_LISTED).map((path) => `\`${path}\``);
+        const more = skipped.length - listed3.length;
         lines.push(
-          `  - Skipped, never written: ${listed.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`
+          `  - Skipped, never written: ${listed3.join(", ")}${more > 0 ? `, and ${more} more` : ""}.`
         );
       }
     } else if (entry2.problem) {
@@ -39797,10 +39883,10 @@ function gitBlobSha(content) {
   return createHash8("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
 }
 function treeEntries(workspace, commit) {
-  const listed = git(workspace, ["ls-tree", "-r", "-z", "--full-tree", commit]);
-  if (listed.status !== 0) throw new Error(`git ls-tree failed on ${commit}.`);
+  const listed3 = git(workspace, ["ls-tree", "-r", "-z", "--full-tree", commit]);
+  if (listed3.status !== 0) throw new Error(`git ls-tree failed on ${commit}.`);
   const entries = /* @__PURE__ */ new Map();
-  for (const line of listed.stdout.split("\0")) {
+  for (const line of listed3.stdout.split("\0")) {
     const match = /^(\d+) \w+ ([0-9a-f]{40})\t(.+)$/s.exec(line);
     if (match?.[1] && match[2] && match[3])
       entries.set(match[3], { mode: match[1], sha: match[2] });
@@ -39835,12 +39921,12 @@ function mergeSection(merge4) {
 
 There is nothing to merge: the default branch's head, ${merge4.parent}, is already in the task branch.`;
   }
-  const listed = merge4.conflicts.length > 0 ? `These paths conflict, with markers left in the text files:
+  const listed3 = merge4.conflicts.length > 0 ? `These paths conflict, with markers left in the text files:
 
 ${merge4.conflicts.map((path) => `- \`${path.replace(/[`\r\n]+/g, " ")}\``).join("\n")}` : "git merged every path without conflicts; check that the result builds and passes its tests.";
   return `## The merge
 
-Codeman started the merge of the default branch's head, ${merge4.parent}, into the task branch's head, ${merge4.base}. Your working copy holds its result. ${listed}`;
+Codeman started the merge of the default branch's head, ${merge4.parent}, into the task branch's head, ${merge4.base}. Your working copy holds its result. ${listed3}`;
 }
 
 // src/output.ts
@@ -40301,9 +40387,9 @@ function readPipeline(text2, file, commit) {
       continue;
     }
     const entryNode = entry(options, "entry");
-    const listed = (scalarOf(entryNode) ?? "").split(/\s+/).filter((word) => word !== "");
+    const listed3 = (scalarOf(entryNode) ?? "").split(/\s+/).filter((word) => word !== "");
     const triggers = [];
-    for (const word of listed) {
+    for (const word of listed3) {
       if (!TRIGGERS.includes(word)) {
         errors.push(
           `${at(entryNode?.line ?? job.line)}: \`${job.key}\`'s entry \`${word}\` is not a trigger: ${TRIGGERS.join(", ")}.`
@@ -40341,8 +40427,10 @@ function readPipeline(text2, file, commit) {
     if (node.team?.dynamic) {
       node.team = {
         dynamic: true,
-        members: ROUTED_STAGES.filter(
-          (stage) => stage !== "review" && !nodes.some((other) => other.stage === stage)
+        members: DYNAMIC_TEAM_STAGES.filter(
+          (stage) => !nodes.some(
+            (other) => other.stage === stage || other !== node && other.team?.members.includes(stage)
+          )
         )
       };
       if (node.team.members.length === 0) {
@@ -40649,13 +40737,31 @@ function readTeam(id, options, line, at) {
   if (twice !== void 0) {
     return `${at(stagesNode?.line ?? line)}: \`${id}\` lists \`${twice}\` twice in its \`stages\`.`;
   }
-  const own = members.find(
-    (stage) => ["plan", "route", "review", MERGE_AGENT_STAGE].includes(stage) || isPackagedStage(stage)
-  );
-  if (own !== void 0) {
-    return `${at(stagesNode?.line ?? line)}: \`${id}\` lists \`${own}\`, which cannot be a member: a team runs stages that work on the plan and commit their work, before review.`;
+  for (const stage of members) {
+    const why = notAMember(stage);
+    if (why !== void 0) {
+      return `${at(stagesNode?.line ?? line)}: \`${id}\` lists \`${stage}\`, which cannot be a member: ${why}.`;
+    }
   }
   return { members };
+}
+function notAMember(stage) {
+  switch (stage) {
+    case "plan":
+      return "the plan stage starts the task, and every member works from its plan";
+    case "route":
+      return "the route stage chooses the stages that run, a team's members among them";
+    case "review":
+      return "the review stage has the last word, after every member's work";
+    case MERGE_AGENT_STAGE:
+      return `the ${MERGE_AGENT_STAGE} stage is already every team's merge agent`;
+    case MERGE_STAGE:
+      return `the ${MERGE_STAGE} stage commits a merge of the default branch, which a team's replay cannot recreate: give it a node of its own`;
+    case PREVIEW_STAGE:
+      return `the ${PREVIEW_STAGE} stage presents the work after review, and a team comes before review: give it a node of its own`;
+    default:
+      return void 0;
+  }
 }
 function teamErrors(nodes, at) {
   const errors = [];
@@ -40767,6 +40873,7 @@ var BUILT_IN = {
   review: "review"
 };
 var name = (stage) => BUILT_IN[stage] ?? stage;
+var listed = (items, and) => items.length > 1 ? `${items.slice(0, -1).join(", ")} ${and} ${items.at(-1)}` : items[0] ?? "";
 var number = (digits) => new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 var en = {
   locale: "en-US",
@@ -40992,6 +41099,19 @@ ${errors.map((error4) => `- ${error4.replace(/\s+/g, " ")}`).join("\n")}`,
     return `The attachment ${name2} (${url}) ${why}.`;
   },
   refusedAttachments: (reference, docs) => `The platform does not let workflows download the files attached to a private repository's issues and comments, whatever their token (see ${reference}). To give the agent such a file, upload it to a published release of the repository, and link the asset, or the release, in the issue: ${docs}`,
+  missingTools: (stage, missing) => {
+    const kinds = listed(
+      missing.kinds.map((kind) => `\`${kind}\``),
+      "and"
+    );
+    const profiles2 = missing.profiles ?? [];
+    const why = {
+      unserved: `no generator profile of kind ${kinds} serves it (add one whose \`stages\` names ${stage})`,
+      pod: `${profiles2.length > 1 ? "the pods of its profiles" : "the pod of its profile"} ${profiles2.map((profile2) => `\`${profile2}\``).join(", ")} could not open for this run`,
+      start: "the generators' tools could not start them"
+    }[missing.reason];
+    return `The ${name(stage)} stage ran without its generator tools of kind ${kinds}: ${why}. Its agent made its files by other means, or reported what it could not make.`;
+  },
   outOfTime: "The agent ran out of time. Its work so far is committed.",
   outOfTimeWrappedUp: "The agent ran out of time. A wrap-up left its work consistent, and it is committed.",
   outOfBudget: "The run's budget ran out. Its work so far is committed.",
@@ -41110,6 +41230,7 @@ var OUTCOMES2 = {
   failed: "falhou"
 };
 var OF_STAGE = (stage) => STAGES2[stage] ? `etapa de ${STAGES2[stage]}` : `etapa ${stage}`;
+var listed2 = (items, and) => items.length > 1 ? `${items.slice(0, -1).join(", ")} ${and} ${items.at(-1)}` : items[0] ?? "";
 var number2 = (digits) => new Intl.NumberFormat("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 var ptBR = {
   locale: "pt-BR",
@@ -41335,6 +41456,19 @@ ${errors.map((error4) => `- ${error4.replace(/\s+/g, " ")}`).join("\n")}`,
     return `O anexo ${name2} (${url}) ${why}.`;
   },
   refusedAttachments: (reference, docs) => `A plataforma n\xE3o deixa workflows baixarem os arquivos anexados a issues e coment\xE1rios de um reposit\xF3rio privado, seja qual for o token (veja ${reference}). Para dar um desses arquivos ao agente, envie-o para um release publicado do reposit\xF3rio e coloque na issue o link do asset, ou do release: ${docs}`,
+  missingTools: (stage, missing) => {
+    const kinds = listed2(
+      missing.kinds.map((kind) => `\`${kind}\``),
+      "e"
+    );
+    const profiles2 = missing.profiles ?? [];
+    const why = {
+      unserved: `nenhum perfil de gerador do tipo ${kinds} a atende (adicione um cujo \`stages\` cite ${stage})`,
+      pod: `${profiles2.length > 1 ? "os pods dos seus perfis" : "o pod do seu perfil"} ${profiles2.map((profile2) => `\`${profile2}\``).join(", ")} n\xE3o ${profiles2.length > 1 ? "puderam" : "p\xF4de"} abrir nesta execu\xE7\xE3o`,
+      start: "as ferramentas dos geradores n\xE3o puderam inici\xE1-las"
+    }[missing.reason];
+    return `A ${OF_STAGE(stage)} rodou sem suas ferramentas de gera\xE7\xE3o do tipo ${kinds}: ${why}. O agente fez os arquivos por outros meios, ou relatou o que n\xE3o conseguiu fazer.`;
+  },
   outOfTime: "O tempo do agente acabou. O trabalho feito at\xE9 aqui foi commitado.",
   outOfTimeWrappedUp: "O tempo do agente acabou. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
   outOfBudget: "O or\xE7amento da rodada acabou. O trabalho feito at\xE9 aqui foi commitado.",
@@ -41675,15 +41809,15 @@ Rewrite ${OUTPUT_FILE} so that it follows the shape and the limits in ${TASK_FIL
     );
   }
   if (dropped.length > 0) {
-    const listed = dropped.slice(0, MAX_DROPPED_LISTED).map(
+    const listed3 = dropped.slice(0, MAX_DROPPED_LISTED).map(
       ({ path, reason }) => `- \`${path.replace(/[\r\n`]+/g, " ")}\`: ${dropReasonText(reason)}.`
     );
     if (dropped.length > MAX_DROPPED_LISTED) {
-      listed.push(`- And ${dropped.length - MAX_DROPPED_LISTED} more.`);
+      listed3.push(`- And ${dropped.length - MAX_DROPPED_LISTED} more.`);
     }
     sections.push(`Codeman will not commit these changes:
 
-${listed.join("\n")}
+${listed3.join("\n")}
 
 For each one: if the work belongs to the task, move the work to a path Codeman commits; otherwise undo it, with \`git checkout -- <path>\`, or by deleting a file you added. When neither works, as for a workflow file under protected paths, leave it, and say in \`${OUTPUT_FILE}\` what a maintainer must do. Then correct the summary in \`${OUTPUT_FILE}\`, the plan's progress notes and any doc that mentions it: none may claim a change that will not be committed.`);
   }
@@ -42971,8 +43105,14 @@ var PodJob = class {
     const wait = this.#access.wait ?? ((ms, signal) => sleep8(ms, void 0, { signal }));
     let pause4 = FIRST_POLL_MS;
     let failures = 0;
+    let preparing = false;
     for (; ; ) {
       const left = deadline - this.#now();
+      if (left <= 0 && preparing) {
+        throw new GenerationError(
+          `The pod is still preparing this generator: it downloads its files once. Do other work, and try again in a few minutes.`
+        );
+      }
       if (left <= 0) {
         throw new GenerationError(
           `The job did not finish within ${Math.round(generation.waitMs / MINUTE)} minutes, so Codeman cancelled it. Ask for less: fewer steps, frames or seconds, or a smaller size.`
@@ -42999,7 +43139,14 @@ var PodJob = class {
       }
       failures = 0;
       const job = answer3.value;
+      preparing = job.preparing === true;
       if (job.state === "succeeded") return job;
+      if (job.state === "failed" && job.error_code === "host-cuda") {
+        const reason = typeof job.error === "string" ? ` ${providerText(job.error)}` : "";
+        throw new GenerationError(
+          `The pod's host cannot run the generators.${reason} No job on this pod can succeed: go on without this tool; another run may get a host that fits.`
+        );
+      }
       if (job.state === "failed" && job.error_code === HOST_MEMORY_CODE) {
         const reason = typeof job.error === "string" ? ` ${providerText(job.error)}` : "";
         throw new GenerationError(
@@ -43453,12 +43600,12 @@ async function openRouterBackend(access2, kind, model, log) {
     log.warning(`OpenRouter has no ${kind} generator Codeman uses: \`${model}\` serves no tool.`);
     return void 0;
   }
-  const listed = await catalogEntry(access2, kind, model);
-  if (typeof listed === "string") {
-    log.warning(`\`${model}\` serves no ${kind} tool: ${listed}.`);
+  const listed3 = await catalogEntry(access2, kind, model);
+  if (typeof listed3 === "string") {
+    log.warning(`\`${model}\` serves no ${kind} tool: ${listed3}.`);
     return void 0;
   }
-  const entry2 = await narrowed(access2, kind, listed);
+  const entry2 = await narrowed(access2, kind, listed3);
   const built = kind === "image" ? imageTools(entry2) : kind === "video" ? videoTools(entry2) : speechTools(entry2);
   if (built.tools.length === 0) {
     log.warning(`\`${model}\` serves no ${kind} tool: ${built.why ?? "none fits"}.`);
@@ -43780,22 +43927,69 @@ function agentFiles(worktree, user, scratch) {
     }
   };
 }
-function mediaToolsProblem(stage, tools, started, pods = []) {
-  if (!isMediaStage(stage)) return void 0;
-  const needed = MEDIA_STAGES[stage];
-  const kinds = needed.map((kind) => `\`${kind}\``).join(" or ");
-  const profiles2 = tools.filter((tool) => needed.includes(tool.kind));
-  if (profiles2.length === 0) {
-    return `The ${stage} stage makes its files with a generator's tool, and no generator profile of kind ${kinds} serves it: add one whose \`stages\` names ${stage}, in the agent's group.`;
-  }
+function missingTools(stage, tools, started, pods = []) {
   const reached = (tool) => tool.shared || pods.some(({ profiles: served }) => served.includes(tool.profile));
-  if (!profiles2.some(reached)) {
-    return `The ${stage} stage makes its files with a generator's tool, and its profile${profiles2.length > 1 ? "s" : ""} ${profiles2.map((tool) => `\`${tool.profile}\``).join(", ")} run${profiles2.length > 1 ? "" : "s"} on a pod of ${profiles2.length > 1 ? "their" : "its"} own, which open-key did not open for this run: see its log. The agent did not run.`;
+  const missing = (kinds) => {
+    const profiles2 = tools.filter((tool) => kinds.includes(tool.kind));
+    if (profiles2.length === 0) return { kinds: [...kinds], reason: "unserved" };
+    if (profiles2.some(reached)) return { kinds: [...kinds], reason: "start" };
+    return { kinds: [...kinds], reason: "pod", profiles: profiles2.map((tool) => tool.profile) };
+  };
+  if (isMediaStage(stage)) {
+    const needed = MEDIA_STAGES[stage];
+    return needed.some((kind) => started.includes(kind)) ? void 0 : missing(needed);
   }
-  if (started && !needed.some((kind) => started.includes(kind))) {
-    return `The ${stage} stage makes its files with a generator's tool, and no tool of kind ${kinds} could start: see the warnings above. The agent did not run.`;
+  if (stage !== ASSETS_STAGE) return void 0;
+  const lacking = [...new Set(tools.map((tool) => tool.kind))].filter(
+    (kind) => !started.includes(kind)
+  );
+  return lacking.length > 0 ? missing(lacking) : void 0;
+}
+function kindsText(kinds) {
+  const named2 = kinds.map((kind) => `\`${kind}\``);
+  return named2.length > 1 ? `${named2.slice(0, -1).join(", ")} and ${named2.at(-1)}` : named2[0] ?? "";
+}
+function missingToolsWhy(stage, missing) {
+  const profiles2 = missing.profiles ?? [];
+  switch (missing.reason) {
+    case "unserved":
+      return `no generator profile of kind ${kindsText(missing.kinds)} serves the ${stage} stage`;
+    case "pod":
+      return `${profiles2.length > 1 ? "the pods of its profiles" : "the pod of its profile"} ${profiles2.map((profile2) => `\`${profile2}\``).join(", ")} could not open for this run`;
+    case "start":
+      return "the generators' tools could not start them";
   }
-  return void 0;
+}
+function missingToolsWarning(stage, missing) {
+  return `The ${stage} stage goes without its generator tools of kind ${kindsText(missing.kinds)}: ${missingToolsWhy(stage, missing)}. Its agent runs all the same: it makes its files by other means, or reports what it could not make.`;
+}
+function toolsSection(stage, started, missing) {
+  const without = "Follow your instructions for working without your tools: make each file by other means when they can reach the quality it needs, and otherwise report `partial` or `blocked`, saying which files suffered and naming the tools that would help.";
+  if (isMediaStage(stage)) {
+    if (!missing) return void 0;
+    return `## Your generator tools
+
+Your stage makes its files with generator tools of kind ${kindsText(missing.kinds)}, and none is available in this run: ${missingToolsWhy(stage, missing)}. ${without}`;
+  }
+  if (stage !== ASSETS_STAGE) return void 0;
+  const kinds = [...new Set(started)];
+  const has = kinds.length > 0 ? `You have generator tools of kind ${kindsText(kinds)} in this run.` : "You have no generator tool in this run.";
+  const lacks = missing ? ` Those of kind ${kindsText(missing.kinds)} are not available: ${missingToolsWhy(stage, missing)}.` : kinds.length > 0 ? "" : " No generator profile serves this stage.";
+  const rest = kinds.length > 0 ? "Make every other file by other means." : "Make every file by other means.";
+  return `## Your generator tools
+
+${has}${lacks} ${rest} ${without}`;
+}
+function toolsNotice(inputs) {
+  const missing = missingTools(inputs.stage, inputs.tools, inputs.started, inputs.pods);
+  if (missing && inputs.stage) inputs.log.warning(missingToolsWarning(inputs.stage, missing));
+  return { missing, section: toolsSection(inputs.stage, inputs.started, missing) };
+}
+function withSection(prompt3, section) {
+  return `${prompt3.replace(/\n+$/, "")}
+
+${section}
+`;
 }
 async function startGeneratorTools(inputs) {
   if (inputs.backends.length === 0) return void 0;
@@ -43870,13 +44064,13 @@ function parseToolRuns(text2) {
   });
 }
 function toolPodAccess(runs, encrypted, secret, mask) {
-  const listed = parseToolRuns(runs);
-  if (listed.length === 0) return [];
+  const listed3 = parseToolRuns(runs);
+  if (listed3.length === 0) return [];
   const tokens2 = JSON.parse(decrypt(encrypted, secret));
-  if (!Array.isArray(tokens2) || tokens2.length !== listed.length || !tokens2.every((token) => typeof token === "string" && token !== "")) {
+  if (!Array.isArray(tokens2) || tokens2.length !== listed3.length || !tokens2.every((token) => typeof token === "string" && token !== "")) {
     throw new Error("Input encrypted-tool-keys does not hold a token for each of tool-runs.");
   }
-  return listed.map((run3, index2) => {
+  return listed3.map((run3, index2) => {
     const token = tokens2[index2];
     mask(token);
     return { profiles: run3.profiles, baseUrl: run3.baseUrl, token };
@@ -44070,8 +44264,6 @@ async function agentJob(services, reached, signs) {
   if (!harness) throw new Error(`Unknown harness "${harnessName}".`);
   const toolSettings = task.action === "implement" ? task.tools ?? [] : [];
   const stage = task.action === "implement" ? task.stage ?? "code" : void 0;
-  const noTools = mediaToolsProblem(stage, toolSettings, void 0, toolPods2);
-  if (noTools) throw new Error(noTools);
   const minutes = task.settings["agent-minutes"];
   const workspace = runtime2.workspace();
   runtime2.startGroup(`Install ${harness.name}`);
@@ -44164,6 +44356,7 @@ ${sections.join("\n\n")}
   let wrappedUp = false;
   let budget;
   let tools;
+  let unavailable;
   try {
     tools = await startGeneratorTools({
       backends: await generatorBackends({
@@ -44182,8 +44375,16 @@ ${sections.join("\n\n")}
       ),
       log: runtime2
     });
-    const missing2 = mediaToolsProblem(stage, toolSettings, tools?.kinds ?? [], toolPods2);
-    if (missing2) throw new Error(missing2);
+    const notice = toolsNotice({
+      stage,
+      tools: toolSettings,
+      started: tools?.kinds ?? [],
+      pods: toolPods2,
+      log: runtime2
+    });
+    unavailable = notice.missing;
+    if (notice.section)
+      writeAsAgent(`${worktree}/${TASK_FILE}`, withSection(prompt3, notice.section));
     runtime2.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
     const options = {
@@ -44311,6 +44512,7 @@ ${sections.join("\n\n")}
     changes,
     ...missing.length > 0 ? { attachments: missing } : {},
     ...hookResults.length > 0 ? { hooks: hookResults } : {},
+    ...unavailable ? { missingTools: unavailable } : {},
     ...merge4 ? {
       merge: mergeRecord(
         merge4,
@@ -44687,14 +44889,14 @@ var Integration = class {
    */
   commits(blobs) {
     mkdirSync7(blobs, { recursive: true });
-    const listed = this.#git([
+    const listed3 = this.#git([
       "rev-list",
       "--reverse",
       "--topo-order",
       "--parents",
       `${this.base}..HEAD`
     ]);
-    return listed.split("\n").filter((line) => line !== "").map((line) => {
+    return listed3.split("\n").filter((line) => line !== "").map((line) => {
       const [sha = "", ...parents] = line.split(" ");
       const message = this.#git(["log", "-1", "--format=%B", sha]).replace(/\n+$/, "");
       const author = this.#git(["log", "-1", "--format=%an", sha]).replace(
@@ -45303,9 +45505,8 @@ function renderRun(view) {
   if (view.message) lines.push(view.message, "");
   const md = view.conventions.markdown;
   if (view.instructions) lines.push(instructionsLine(t, md, view.instructions), "");
-  if (view.report) {
-    lines.push(`#### ${t.report}`, "", safeMarkdown(view.report, md, view.links), "");
-  }
+  const report = view.reportMarkdown ?? (view.report && safeMarkdown(view.report, md, view.links));
+  if (report) lines.push(`#### ${t.report}`, "", report, "");
   if (view.errors && view.errors.length > 0) {
     lines.push(`#### ${t.problems}`, "");
     for (const error4 of view.errors) lines.push(`- ${safeInline(error4, md)}`);
@@ -46617,10 +46818,16 @@ function fromStateOf(labels, custom) {
 }
 function profileStageWarnings(layers, flow) {
   const warnings = [];
+  const teams = Object.values(flow.teams ?? {});
+  const run3 = /* @__PURE__ */ new Set([
+    ...flow.order,
+    ...teams.flatMap((team) => team.members),
+    ...teams.length > 0 ? [MERGE_AGENT_STAGE] : []
+  ]);
   for (const layer of layers) {
     for (const profile2 of layer.profiles ?? []) {
       for (const stage of profile2.conditions.stages ?? []) {
-        if (!flow.order.includes(stage)) {
+        if (!run3.has(stage)) {
           warnings.push(
             `Profile \`${profile2.name}\` names the stage \`${stage}\`, which is no node of the pipeline: it serves nothing here.`
           );
@@ -46640,7 +46847,7 @@ function teamSizeWarnings(layers, flow) {
   for (const [team, { members }] of Object.entries(flow.teams ?? {})) {
     const sizes = members.map((_, index2) => index2 + 2);
     for (const stage of [MERGE_AGENT_STAGE, ...members]) {
-      const all = Array.from({ length: MAX_STAGES }, (_, index2) => index2 + 1);
+      const all = [.../* @__PURE__ */ new Set([...stageCountBounds(layers), ...sizes])];
       if (!all.some((count3) => served(stage, count3))) continue;
       const gaps = sizes.filter((count3) => !served(stage, count3));
       if (gaps.length === 0) continue;
@@ -47283,9 +47490,12 @@ async function open(services, ledger, run3) {
     // The agent job signs the life of each of its pod runs: the agent's and its tools'.
     alive: true
   };
+  const agentKinds = onPod(choice2) ? choice2.toolKinds : void 0;
   const [agentOpen, ...toolOpens] = await Promise.allSettled([
-    inference().open({ ...request2, limit }, runtime2),
-    ...toolsReserved.map((tool) => tool.provider.open({ ...request2, limit: tool.limit }, tool.log))
+    inference().open({ ...request2, limit, ...kindsOf(agentKinds) }, runtime2),
+    ...toolsReserved.map(
+      (tool) => tool.provider.open({ ...request2, limit: tool.limit, ...kindsOf(tool.tool.kinds) }, tool.log)
+    )
   ]);
   const toolRuns = recordTools(ledger, toolsReserved, toolOpens, runtime2);
   const closeTools2 = () => closeToolRuns(ledger, toolRuns, runtime2);
@@ -47321,20 +47531,9 @@ async function open(services, ledger, run3) {
   const need = choice2.toolsNeed;
   if (need && !toolRuns.some(({ run: one }) => one.kinds.some((kind) => need.includes(kind)))) {
     const kinds = need.map((kind) => `\`${kind}\``).join(" or ");
-    const reason = `The stage makes its files with a tool of kind ${kinds}, whose pod could not open: see the warnings above. The agent does not run.`;
-    runtime2.error(reason);
-    await closeTools2();
-    const usage = await inference().close(opened.handle, runtime2).catch((error4) => {
-      runtime2.warning(
-        `Could not end the agent's run, which ends with its reservation: ${error4 instanceof Error ? error4.message : error4}`
-      );
-      return void 0;
-    });
-    ledger.open(run3, limit, opened.pods);
-    if (usage) ledger.close(run3, usage, "");
-    else ledger.fail(run3, reason);
-    await ledger.flush(runtime2);
-    throw new Error(reason);
+    runtime2.warning(
+      `The stage makes its files with a tool of kind ${kinds}, whose pod could not open: see the warnings above. Its agent runs without it, and makes its files by other means.`
+    );
   }
   runtime2.output("status", "opened");
   runtime2.output("key-limit", limit.toFixed(2));
@@ -47351,6 +47550,9 @@ async function open(services, ledger, run3) {
     );
   }
   return { status: "opened", limit, pods: opened.pods };
+}
+function kindsOf(kinds) {
+  return kinds && kinds.length > 0 ? { generatorKinds: [...kinds] } : {};
 }
 function toolLog(log, tool) {
   const prefix = `[${tool.profiles.join(", ")}] `;
@@ -48428,7 +48630,7 @@ ${teamSection(context3, plan, agent2)}
 `;
       writeAsAgent(`${worktree}/${TASK_FILE}`, prompt3, user);
       writeAsAgent(`${worktree}/${RULES_PATH}`, rules, user);
-      prepared.push({ agent: agent2, user, worktree, context: context3 });
+      prepared.push({ agent: agent2, user, worktree, context: context3, prompt: prompt3 });
       result3.agents[agent2.stage] = { role: agent2.role };
     } catch (error4) {
       const message = error4 instanceof Error ? error4.message : String(error4);
@@ -48516,7 +48718,7 @@ ${teamSection(context3, plan, agent2)}
     )
   );
   const runOne = async (one) => {
-    const { agent: agent2, user, worktree, context: context3 } = one;
+    const { agent: agent2, user, worktree, context: context3, prompt: prompt3 } = one;
     const keyed = keys[agent2.stage] ?? {};
     const overlay = new OverlayRuntime(
       runtime2,
@@ -48554,6 +48756,16 @@ ${teamSection(context3, plan, agent2)}
       ),
       log: overlay
     });
+    const notice = toolsNotice({
+      stage: agent2.stage,
+      tools: context3.tools ?? [],
+      started: tools?.kinds ?? [],
+      pods,
+      log: overlay
+    });
+    if (notice.section) {
+      writeAsAgent(`${worktree}/${TASK_FILE}`, withSection(prompt3, notice.section), user);
+    }
     const mounts = {
       binds: [
         {
@@ -48602,8 +48814,8 @@ ${teamSection(context3, plan, agent2)}
         log: (message2) => overlay.info(oneLine(message2))
       });
       supervised = await superviseAgent({
-        run: (prompt3, resume, timeoutMs, interrupt) => runAsAgent(
-          harness.command({ ...options, prompt: prompt3, resume }),
+        run: (prompt4, resume, timeoutMs, interrupt) => runAsAgent(
+          harness.command({ ...options, prompt: prompt4, resume }),
           worktree,
           timeoutMs,
           runtime2,
@@ -48672,7 +48884,8 @@ ${teamSection(context3, plan, agent2)}
       ...supervised?.wrappedUp ? { wrappedUp: true } : {},
       ...supervised?.budget ? { budget: supervised.budget } : {},
       durationMs: Date.now() - started,
-      changes
+      changes,
+      ...notice.missing ? { missingTools: notice.missing } : {}
     };
     writeFileSync13(join13(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
     if (access2.stopped?.aborted) overlay.warning(`The run stopped: ${stopReason(access2.stopped)}`);
@@ -49570,9 +49783,9 @@ async function acceptWorkflows(task, io) {
   const head = await io.repo.branchSha(task.branch);
   const staged = head ? await io.repo.filesUnder(head, STAGED_WORKFLOWS_DIR) : /* @__PURE__ */ new Map();
   if (!head || staged.size === 0) return done(t.nothingStaged);
-  const listed = task.record.staged;
-  if (!listed) return done(t.stagedUnrecorded);
-  const changed = [.../* @__PURE__ */ new Set([...staged.keys(), ...Object.keys(listed)])].filter((path) => staged.get(path)?.sha !== listed[path]).sort().map((path) => workflowPath(path, io.conventions.workflows));
+  const listed3 = task.record.staged;
+  if (!listed3) return done(t.stagedUnrecorded);
+  const changed = [.../* @__PURE__ */ new Set([...staged.keys(), ...Object.keys(listed3)])].filter((path) => staged.get(path)?.sha !== listed3[path]).sort().map((path) => workflowPath(path, io.conventions.workflows));
   if (changed.length > 0) {
     return done(t.stagedChanged, [t.stagedChangedDetail(changed.join(", "))]);
   }
@@ -49770,42 +49983,52 @@ async function recordAnswers(task, io) {
     message: pending === 0 ? t.allAnswered : t.stillPending(pending)
   });
 }
+function showsFiles(stage) {
+  return stage === PREVIEW_STAGE || stage === ASSETS_STAGE || isMediaStage(stage);
+}
 async function previewLinks(io, task) {
   const stage = task.stage;
-  if (task.action !== "implement" || stage !== PREVIEW_STAGE && !isMediaStage(stage)) {
-    return void 0;
-  }
+  if (task.action !== "implement" || !showsFiles(stage)) return void 0;
+  return (await stageLinks(io, task, [stage])).get(stage);
+}
+async function stageLinks(io, task, stages) {
+  const links = /* @__PURE__ */ new Map();
+  if (stages.length === 0) return links;
   try {
     const head = await io.repo.branchSha(task.branch);
-    if (!head) return void 0;
-    const folder = stage === PREVIEW_STAGE ? `${previewPath(task.planPath)}/` : "";
-    const found = await io.repo.filesUnder(head, folder);
-    const allowed = stage === PREVIEW_STAGE ? void 0 : allowedPaths(
-      stagePolicy(
-        task,
-        stage,
-        io.conventions.workflows,
-        instructionsOf(task.flow, stage).contract.changes
-      ),
-      [...found.keys()].filter((path) => path !== task.planPath)
-    );
-    const files = /* @__PURE__ */ new Map();
-    for (const [path, file] of found) {
-      if (allowed && !allowed.has(path)) continue;
-      files.set(path.slice(folder.length), {
-        url: io.repo.fileUrl(head, path),
-        raw: io.repo.rawFileUrl(head, path),
-        size: file.size
-      });
-    }
+    if (!head) return links;
     const md = io.conventions.markdown;
-    return (link) => previewLink(files, link, (text2) => inlineText(text2, md));
+    let tree;
+    for (const stage of stages) {
+      const folder = stage === PREVIEW_STAGE ? `${previewPath(task.planPath)}/` : "";
+      if (folder === "") tree ??= await io.repo.filesUnder(head, "");
+      const found = folder === "" ? tree ?? /* @__PURE__ */ new Map() : await io.repo.filesUnder(head, folder);
+      const allowed = stage === PREVIEW_STAGE ? void 0 : allowedPaths(
+        stagePolicy(
+          task,
+          stage,
+          io.conventions.workflows,
+          instructionsOf(task.flow, stage).contract.changes
+        ),
+        [...found.keys()].filter((path) => path !== task.planPath)
+      );
+      const files = /* @__PURE__ */ new Map();
+      for (const [path, file] of found) {
+        if (allowed && !allowed.has(path)) continue;
+        files.set(path.slice(folder.length), {
+          url: io.repo.fileUrl(head, path),
+          raw: io.repo.rawFileUrl(head, path),
+          size: file.size
+        });
+      }
+      links.set(stage, (link) => previewLink(files, link, (text2) => inlineText(text2, md)));
+    }
   } catch (error4) {
     io.runtime.warning(
-      `Could not read the preview's files, so the report's links show as text: ${error4 instanceof Error ? error4.message : String(error4)}`
+      `Could not read the stage's files, so the report's links show as text: ${error4 instanceof Error ? error4.message : String(error4)}`
     );
-    return void 0;
   }
+  return links;
 }
 function cutTexts(t, cuts) {
   return cuts.map((cut) => t.cutText(cut.field, cut.length, cut.limit * MARGIN));
@@ -49880,7 +50103,8 @@ async function finish(io, task, state, view) {
   const errors = [
     ...problems.map((error4) => commandError(t, error4)),
     ...view.errors ?? [],
-    ...attachmentWarnings(io, t)
+    ...attachmentWarnings(io, t),
+    ...toolsWarnings(io, t, task)
   ];
   const stagedFiles = view.staged ?? (task.action === "implement" || task.action === "accept" ? await io.repo.filesUnder(task.branch, STAGED_WORKFLOWS_DIR).catch(() => void 0) : void 0);
   if (record && stagedFiles) {
@@ -49922,6 +50146,7 @@ async function finish(io, task, state, view) {
         message: view.message,
         instructions: node ? task.flow.stages?.[node]?.source : void 0,
         report: view.report,
+        reportMarkdown: view.reportMarkdown,
         links: view.report ? await previewLinks(io, task) : void 0,
         errors,
         hooks: hookResultsOfRun(io),
@@ -50039,6 +50264,12 @@ function attachmentWarnings(io, t) {
     ...reference ? [t.refusedAttachments(reference, RELEASES_DOCS_URL)] : []
   ];
 }
+function toolsWarnings(io, t, task) {
+  if (task.action !== "implement") return [];
+  const manifest = readJson(join14(io.resultDir, "manifest.json"));
+  const missing = isManifest(manifest) ? missingToolsOf(manifest) : void 0;
+  return missing ? [t.missingTools(task.stage ?? "code", missing)] : [];
+}
 async function teamApply(services) {
   const { runtime: runtime2 } = services;
   const task = readTask(runtime2);
@@ -50088,6 +50319,8 @@ async function applyTeam(task, plan, io) {
       });
       continue;
     }
+    const missing = missingToolsOf(manifest);
+    const known = missing ? { ...base, warning: t.missingTools(agent2.stage, missing) } : base;
     const context3 = agentContext(task, agent2);
     const output = existsSync7(join14(dir, "output.json")) ? parseStageOutput(
       readFileSync12(join14(dir, "output.json"), "utf8").slice(0, MAX_OUTPUT_BYTES),
@@ -50099,7 +50332,7 @@ async function applyTeam(task, plan, io) {
     const unintegrated = agent2.role === "member" && ran2.commit !== void 0 && !ran2.integrated;
     if (!output.ok) {
       const status3 = manifest.timedOut ? "out-of-time" : manifest.budget ? "out-of-budget" : "failed";
-      outcomes.push({ ...base, status: status3, why: status3 === "failed" ? output.error : void 0 });
+      outcomes.push({ ...known, status: status3, why: status3 === "failed" ? output.error : void 0 });
       continue;
     }
     warnings.push(...cutTexts(t, output.value.cuts).map((text2) => `${agent2.stage}: ${text2}`));
@@ -50110,7 +50343,7 @@ async function applyTeam(task, plan, io) {
     if (status2 === "awaiting-workflow" || status2 === "changes") status2 = "partial";
     if (unintegrated && (status2 === "done" || status2 === "skipped")) status2 = "partial";
     outcomes.push({
-      ...base,
+      ...known,
       status: status2,
       summary: status2 === "skipped" ? output.value.reason : output.value.summary,
       reason: output.value.reason,
@@ -50207,8 +50440,19 @@ async function applyTeam(task, plan, io) {
     (status2) => status2 === "blocked" || status2 === "failed"
   ) ? "blocked" : added.length > 0 ? "decisions" : members.every((one) => one.status === "done" || one.status === "skipped") && Object.values(round2).every((status2) => status2 === "done" || status2 === "skipped") ? "done" : "partial";
   const closed = parseKeys(io.runtime.input("closed"));
+  const links = await stageLinks(
+    io,
+    task,
+    members.filter((one) => one.status !== "waiting" && showsFiles(one.stage)).map((one) => one.stage)
+  );
   const sections = outcomes.map(
-    (one) => teamSection2(t, one, parsePodTime(closed[one.stage]?.["pod-time"] ?? ""))
+    (one) => teamSection2(
+      t,
+      io.conventions.markdown,
+      one,
+      parsePodTime(closed[one.stage]?.["pod-time"] ?? ""),
+      links.get(one.stage)
+    )
   );
   const report = sections.join("\n\n");
   const teamOutputs = {
@@ -50239,7 +50483,7 @@ async function applyTeam(task, plan, io) {
       outcome: "blocked",
       record: ran({ ...record, next: hereOf(task, team) }, "blocked"),
       message: `${t.stageNeedsMaintainer(team)} ${t.stageBlockedHint}`,
-      report,
+      reportMarkdown: report,
       errors
     });
   }
@@ -50254,7 +50498,7 @@ async function applyTeam(task, plan, io) {
       outcome: "decisions",
       record: withNode(ran(asked, "decisions"), team, { runs: 0 }),
       message: t.stageDecisions(team, added.length),
-      report,
+      reportMarkdown: report,
       errors
     });
   }
@@ -50264,7 +50508,7 @@ async function applyTeam(task, plan, io) {
       outcome: "partial",
       record: ran({ ...record, next: hereOf(task, team) }, "partial"),
       message: reached ? `${t.teamPartial} ${t.maxRuns(team, runs, maxRuns)}` : t.teamPartial,
-      report,
+      reportMarkdown: report,
       errors
     });
   }
@@ -50288,19 +50532,23 @@ async function applyTeam(task, plan, io) {
   return finish(io, task, stageState(next[0] ?? "review", flow), {
     outcome: "done",
     record: updated,
-    report,
+    reportMarkdown: report,
     errors
   });
 }
-function teamSection2(t, one, podTime) {
+function teamSection2(t, md, one, podTime, links) {
   const heading = one.role === "merge" ? t.teamMergeAgent : t.teamMember(one.stage);
   const text2 = [one.summary, one.why].filter((part) => !!part).join("\n\n");
+  const warning2 = one.warning ? `
+
+${one.warning}` : "";
   const time = podTime ? `
 
 ${t.teamPodTime(podTime, duration)}` : "";
-  return `#### ${heading}: ${one.status}
+  const body = `${text2 === "" ? t.teamNoReport : truncate(text2, 4e3)}${warning2}${time}`;
+  return `##### ${safeInline(`${heading}: ${one.status}`, md)}
 
-${text2 === "" ? t.teamNoReport : truncate(text2, 4e3)}${time}`;
+${safeMarkdown(body, md, links)}`;
 }
 function parseKeys(text2) {
   if (text2 === "") return {};

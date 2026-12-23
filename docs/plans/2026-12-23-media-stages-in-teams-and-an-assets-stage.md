@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-12-23T11:16:18-03:00
-updated_at: 2026-12-23T13:15:00-03:00
+updated_at: 2026-12-23T14:10:00-03:00
 commit: 3f94f4c
 ---
 
@@ -81,7 +81,7 @@ Answered by the maintainer on 2026-12-23.
    - The gateway downloads, checks and installs the families and models of those kinds once, in the background, while the agent works.
    - A job waits for the downloads it needs.
    - Loading into memory stays at the first job.
-6. **What `assets` may change.** **Answer:** the media formats widely used across fields, from the research below. Every extension listed is media-only, and none also names code or configuration. The byte limits are those of `video`: 64 MiB a file and 64 MiB a run. A repository narrows or widens the list by overriding the stage's contract in `.codeman/stages/assets.md`.
+6. **What `assets` may change.** **Answer:** the media formats widely used across fields, from the research below. Every extension listed is media-only, and none also names code or configuration. The byte limits are those of `video`: 64 MiB a file and 64 MiB a run. A repository narrows the list by overriding the stage's contract in `.codeman/stages/assets.md`. A built-in's contract can only be narrowed, so a stage of the repository's own, under another name, widens it (corrected on 2026-12-23 to match the code).
    - The scripts it writes to synthesize media stay in its temporary directory. Its report says how each file was made.
 
    | Category | Extensions |
@@ -146,6 +146,8 @@ Answered by the maintainer on 2026-12-23.
    - a job that waits for its model;
    - a download that fails for one family alone;
    - a run without tools that downloads nothing.
+
+   Done: also a job that triggers its own preparation when no run asked for it. A family's server now checks a model's directory when the model loads, so it can start before all its models are downloaded.
 9. **The template** (decision 9). Done when `src/templates.test.ts` and the pipeline's checks accept the new default, and its comments match.
 10. **Docs.** Update:
     - `docs/tasks/teams.md`: members, a media member, one group's pod serving the team's agents and its generators, and a swap pod's side effects;
@@ -157,8 +159,24 @@ Answered by the maintainer on 2026-12-23.
     - `docs/installation/upgrading.md`.
 
     Done when they match the code. Done: `assets` got its own page, `docs/tasks/assets-stage.md`.
-11. **Build.** Rebuild `dist/`. `npm run lint`, `npm run typecheck` and `npm test` must pass. The maintainer decides whether the e2e suite runs, and where.
-12. **Complete.** Set `completed`.
+11. **Build.** Rebuild `dist/`. `npm run lint`, `npm run typecheck` and `npm test` must pass. The maintainer decides whether the e2e suite runs, and where. Done: 1,896 Node tests and the generator server's 69 Python tests pass.
+12. **Complete.** Set `completed`. Done on 2026-12-23.
+
+## Taken while implementing (2026-12-23)
+
+Not asked; recorded for the review.
+
+- **The tests' pipeline.** Unit tests and e2e scenarios run their scripted agents on the previous default pipeline, frozen in `src/testing/classic-codeman-task.yml`. No e2e scenario runs the new default template yet.
+- **The dynamic team's order:** web, design, image, video, audio, model-3d, assets, code, test.
+- **A template team needs the route directly** (`needs: [route, resolve-conflicts]`): a job reads only the outputs of the jobs its own `needs` lists.
+- **SVG in the run comment** shows as a link, not inline: the comment embeds WebP, PNG, JPEG, GIF and AVIF only.
+
+## Follow-ups
+
+For the maintainer to decide:
+
+- **A failed route widens a dynamic team.** When the routing agent fails, a dynamic team runs every possible member (`roundMembers` in `src/rounds.ts`): with the template's default, nine members and the merge agent, where four ran before. Each media stage and `assets` reports `skipped` when the plan asks for none of its media, but still costs an agent run. One option is to run only web, design, code and test after a failed route.
+- **A GitHub fact without its page.** The `needs` rule above has no page in `docs/web/` yet; adding it needs a fetch of GitHub's contexts reference, which the maintainer authorizes.
 
 ## Out of scope
 

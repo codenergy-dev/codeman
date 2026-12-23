@@ -2,8 +2,8 @@
 # The generalist media stage, routed, which may be a team's member: its agent makes and refines
 # every kind of media asked of it, with the generators' tools of every kind that profiles serve it,
 # and otherwise by other means, such as SVG or code. It changes media files only, the formats
-# widely used across fields, wherever the repository keeps them; a node's `changes` narrows them,
-# and `.codeman/stages/assets.md` narrows or replaces the list.
+# widely used across fields, wherever the repository keeps them; a node's `changes` and
+# `.codeman/stages/assets.md` narrow them. A stage of the repository's own widens them.
 label: codeman:assets
 routed: true
 description: >-

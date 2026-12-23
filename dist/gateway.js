@@ -263,6 +263,10 @@ class Models:
 
     def ensure(self, model):
         adapter = self.adapters[model]
+        # The gateway downloads each model once a run asks for it, and sends its jobs after.
+        directory = getattr(adapter, "directory", None)
+        if directory and not os.path.isdir(directory):
+            raise RuntimeError(f"{model} is not in {self.runtime.models}: the gateway has not downloaded it.")
         self.make_room(model)
         if not adapter.loaded:
             self._state(model, "loading")
@@ -565,9 +569,6 @@ def main(argv):
 
         torch.set_num_threads(arguments.threads)
     runtime = Runtime(arguments.family, arguments.models, arguments.code, device, gpu_cap=arguments.gpu_cap_bytes)
-    for kind, model in arguments.served:
-        if kind not in arguments.fake and not os.path.isdir(runtime.model_directory(model)):
-            raise SystemExit(f"{model} is not in {arguments.models}.")
     if arguments.manifest:
         log(f"checked {check_code(runtime, arguments.manifest)} source files against the manifest")
     models = Models(runtime, arguments.served, fake=set(arguments.fake))
@@ -2442,6 +2443,7 @@ var Gateway = class {
       const run = runSettings(body);
       if (!run) return send(response, 400, error("Invalid run."));
       this.startRun(run);
+      if (run.generatorKinds) this.generators?.prepare(run.generatorKinds);
       return send(response, 200, this.status());
     }
     if (route === "POST /admin/end") {
@@ -2659,7 +2661,18 @@ function parseJson(text) {
 }
 function runSettings(body) {
   if (typeof body !== "object" || body === null) return void 0;
-  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group, agent, alive } = body;
+  const {
+    tokenSha256,
+    limit,
+    start,
+    pricePerSecond,
+    idleSeconds,
+    task,
+    group,
+    agent,
+    alive,
+    generatorKinds
+  } = body;
   const positive2 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/.test(tokenSha256)) return void 0;
   if (!positive2(limit) || !positive2(start) || !positive2(pricePerSecond)) return void 0;
@@ -2669,11 +2682,16 @@ function runSettings(body) {
     return void 0;
   }
   if (alive !== void 0 && typeof alive !== "boolean") return void 0;
+  if (generatorKinds !== void 0 && (!Array.isArray(generatorKinds) || generatorKinds.length > 16 || !generatorKinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text"))) {
+    return void 0;
+  }
+  const kinds = [...new Set(generatorKinds)];
   const named = {
     ...task ? { task } : {},
     ...group ? { group } : {},
     ...agent ? { agent } : {},
-    ...alive ? { alive: true } : {}
+    ...alive ? { alive: true } : {},
+    ...kinds.length > 0 ? { generatorKinds: kinds } : {}
   };
   if (idleSeconds === void 0) {
     return { tokenSha256, limit, start, meter: { kind: "time", pricePerSecond }, ...named };
@@ -3696,145 +3714,421 @@ var MAX_TRIES = 20;
 var IDLE_TRIES = 3;
 var MAX_RETRY_WAIT_MS = 6e4;
 var STALL_MS = 12e4;
-async function prepareGenerators(options) {
-  const { variable, home, variant, log } = options;
-  const step = (text) => {
-    options.step?.(text);
-    log(`Generators: ${text}.`);
-  };
-  const fetchFn = options.fetch ?? fetch;
-  const run = options.run ?? spawnRun(log);
-  const free = options.free ?? freeBytes;
-  const downloads = join3(home, "downloads");
+async function readGeneratorsCatalog(options) {
+  const { variable, home, variant } = options;
   await rm2(home, { recursive: true, force: true });
-  await mkdir(downloads, { recursive: true, mode: 448 });
-  step("downloading the manifest");
+  await mkdir(join3(home, "downloads"), { recursive: true, mode: 448 });
+  options.step?.("downloading the manifest");
+  options.log("Generators: downloading the manifest.");
   const manifestFile = join3(home, "manifest.json");
-  await download(fetchFn, variable.manifest.url, variable.manifest.sha256, manifestFile, options);
-  const manifestBytes = await readText(manifestFile);
-  const manifest = parseManifest(JSON.parse(manifestBytes));
+  await download(
+    options.fetch ?? fetch,
+    variable.manifest.url,
+    variable.manifest.sha256,
+    manifestFile,
+    options
+  );
+  const manifest = parseManifest(JSON.parse(await readText(manifestFile)));
   const served = servedGenerators(manifest, variable.models);
   for (const model of variable.models) {
     if (!manifest.models[model]) throw new Error(`${model} is not in the manifest.`);
   }
-  const families = [...new Set(variable.models.map((model) => manifest.models[model]?.family))].filter((family) => family !== void 0).sort();
-  const base = variable.manifest.url.slice(0, -GENERATORS_MANIFEST.length);
-  step(`downloading the ${variant} locks of ${families.join(", ")}`);
-  const locks = /* @__PURE__ */ new Map();
-  for (const family of families) {
+  for (const family of familiesOf(manifest, variable.models)) {
     const entry = manifest.families[family]?.locks[variant];
     if (!entry || !SHA2562.test(entry.sha256)) {
       throw new Error(`The manifest has no ${variant} lock for ${family}.`);
     }
-    const file = join3(downloads, `${family}-${variant}.json`);
-    await download(fetchFn, `${base}${checkedPath(entry.path)}`, entry.sha256, file, options);
-    const lock = parseLock(JSON.parse(await readText(file)));
-    if (lock.family !== family || lock.variant !== variant) {
-      throw new TamperedFile(`${entry.path} is not the ${variant} lock of ${family}.`);
-    }
-    locks.set(family, lock);
+    checkedPath(entry.path);
   }
-  const weights = join3(home, "models");
-  const code = join3(home, "code");
-  const wheels = join3(downloads, "wheels");
-  const files = [];
-  const python = join3(downloads, "python.tar.gz");
-  const wheelFiles = /* @__PURE__ */ new Map();
-  for (const lock of locks.values()) {
-    for (const one of lock.packages) {
-      if (wheelFiles.has(one.sha256)) continue;
-      const name = decodeURIComponent(new URL(one.url).pathname.split("/").pop() ?? "");
-      if (!/^[\w.+-]+\.whl$/.test(name)) throw new Error(`${one.url} does not name a wheel.`);
-      const file = join3(wheels, one.sha256.slice(0, 16), name);
-      wheelFiles.set(one.sha256, file);
-      files.push({ url: one.url, sha256: one.sha256, file });
-    }
-  }
-  for (const model of variable.models) {
-    const entry = manifest.models[model];
-    for (const one of entry.files) files.push(placed(one, join3(weights, model)));
-  }
-  for (const family of families) {
-    for (const one of manifest.families[family]?.sources ?? []) {
-      files.push(placed(one, join3(code, family)));
-    }
-  }
-  const known = files.reduce((total, one) => total + (one.size ?? 0), 0);
-  const available = await free(home);
-  if (known + RESERVE_BYTES > available) {
-    throw new DiskFull(
-      `The models' files take ${gb(known)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`
-    );
-  }
-  step("downloading Python");
-  await download(fetchFn, manifest.python.url, manifest.python.sha256, python, options);
-  step("installing Python");
-  const runtime = join3(home, "python");
-  await mkdir(runtime, { recursive: true });
-  await run("tar", ["-xzf", python, "-C", home, "--no-same-owner"], bareEnvironment(home));
-  await rm2(python);
-  const interpreter = join3(runtime, "bin", "python3");
-  await options.installedPython?.(interpreter);
-  step(`downloading ${files.length} files`);
-  let done = 0;
-  await inParallel(files, options.parallel ?? 4, async (one) => {
-    await download(fetchFn, one.url, one.sha256, one.file, options);
-    done++;
-    if (done % 25 === 0) options.step?.(`downloaded ${done} of ${files.length} files`);
-  });
-  log(`Generators: checked the SHA-256 of ${files.length + 1} files, Python's included.`);
-  const pythons = {};
-  for (const family of families) {
-    step(`installing the ${variant} wheels of ${family}`);
-    const venv = join3(home, "venv", family);
-    await run(interpreter, ["-I", "-m", "venv", venv], bareEnvironment(home));
-    const lock = locks.get(family);
-    const requirements = join3(downloads, `${family}-requirements.txt`);
-    await writeFile(
-      requirements,
-      lock.packages.map((one) => `${wheelFiles.get(one.sha256)} --hash=sha256:${one.sha256}
-`).join("")
-    );
-    await run(
-      join3(venv, "bin", "python"),
-      [
-        "-I",
-        "-m",
-        "pip",
-        "install",
-        "--no-index",
-        "--no-deps",
-        "--require-hashes",
-        "--only-binary=:all:",
-        "--no-cache-dir",
-        "--disable-pip-version-check",
-        "--no-input",
-        "-q",
-        "-r",
-        requirements
-      ],
-      bareEnvironment(home)
-    );
-    pythons[family] = join3(venv, "bin", "python");
-  }
-  await rm2(downloads, { recursive: true, force: true });
-  const server = join3(home, "server");
-  for (const [path, content] of Object.entries(generatorServerFiles())) {
-    const file = join3(server, checkedPath(path));
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, content, { mode: 420 });
-  }
-  step("ready");
+  options.step?.(void 0);
   return {
+    variable,
     variant,
-    python: pythons,
-    server: join3(server, "main.py"),
-    models: weights,
-    code,
-    manifest: manifestFile,
+    manifest,
+    manifestFile,
+    // The locks sit beside the manifest at Codeman's commit, by their paths in the repository.
+    base: variable.manifest.url.slice(0, -GENERATORS_MANIFEST.length),
     served
   };
 }
+function familiesOf(manifest, models) {
+  return [...new Set(models.map((model) => manifest.models[model]?.family))].filter((family) => family !== void 0).sort();
+}
+var PreparationError = class extends Error {
+  code;
+  constructor(failure) {
+    super(failure.reason);
+    this.code = failure.code;
+  }
+};
+var GeneratorsPreparation = class {
+  #catalog;
+  #options;
+  #families = /* @__PURE__ */ new Map();
+  #models = /* @__PURE__ */ new Map();
+  /** Each prepared family's Python. */
+  #pythons = {};
+  #python = "not requested";
+  /** The interpreter, once installed. */
+  #interpreter;
+  #pod;
+  #step;
+  #chain = Promise.resolve();
+  #batches = 0;
+  constructor(catalog, options) {
+    this.#catalog = catalog;
+    this.#options = options;
+  }
+  /** What is prepared, for the supervisor to start a family's server with. */
+  get prepared() {
+    const { home } = this.#options;
+    return {
+      variant: this.#catalog.variant,
+      python: { ...this.#pythons },
+      server: join3(home, "server", "main.py"),
+      models: join3(home, "models"),
+      code: join3(home, "code"),
+      manifest: this.#catalog.manifestFile,
+      served: this.#catalog.served
+    };
+  }
+  /**
+   * Prepares, in the background, what the generators of `kinds` need, unless a run asked for it
+   * already; kinds the pod does not serve are left out. Settles once all of it is prepared or failed.
+   */
+  request(kinds) {
+    return this.#ensure(this.#catalog.served.filter((one) => kinds.includes(one.kind)));
+  }
+  /** Whether `model`'s generator may run now: its family, its files and its helpers' prepared. */
+  isReady(model) {
+    const generator = this.#catalog.served.find((one) => one.model === model);
+    if (!generator || this.#pod) return false;
+    return this.#partsOf(generator).every((part) => part?.state === "prepared");
+  }
+  /**
+   * Resolves once `model`'s generator is prepared, and prepares it when no run asked for it yet;
+   * rejects with a `PreparationError` that says why it cannot be.
+   */
+  async ready(model) {
+    const generator = this.#catalog.served.find((one) => one.model === model);
+    if (!generator) throw new Error(`${model} is not served here.`);
+    await this.#ensure([generator]);
+    if (this.#pod) throw new PreparationError(this.#pod);
+    for (const part of this.#partsOf(generator)) {
+      if (part?.failure) throw new PreparationError(part.failure);
+    }
+  }
+  /** Where each part stands, for `/admin/status`. */
+  status() {
+    const { manifest, variable } = this.#catalog;
+    const state = (part) => part?.state ?? "not requested";
+    return {
+      ...this.#step ? { step: this.#step } : {},
+      python: this.#python,
+      families: Object.fromEntries(
+        familiesOf(manifest, variable.models).map((family) => [
+          family,
+          state(this.#families.get(family))
+        ])
+      ),
+      models: Object.fromEntries(
+        [...variable.models].sort().map((model) => [model, state(this.#models.get(model))])
+      )
+    };
+  }
+  /** A generator's parts: its family, its files and its family's helpers'. */
+  #partsOf(generator) {
+    return [
+      this.#families.get(generator.family),
+      ...this.#modelsOf(generator).map((model) => this.#models.get(model))
+    ];
+  }
+  /** The models a generator needs on the disk: its own, and its family's helpers. */
+  #modelsOf(generator) {
+    const { manifest, variable } = this.#catalog;
+    const helpers = variable.models.filter(
+      (one) => manifest.models[one]?.kind === void 0 && manifest.models[one]?.family === generator.family
+    );
+    return [generator.model, ...helpers];
+  }
+  /** Schedules the parts of `generators` no run asked for yet; settles once all are done. */
+  #ensure(generators) {
+    const families = [...new Set(generators.map((one) => one.family))].sort();
+    const models = [...new Set(generators.flatMap((one) => this.#modelsOf(one)))].sort();
+    const fresh = { families: [], models: [] };
+    for (const [names, parts2, list3] of [
+      [families, this.#families, fresh.families],
+      [models, this.#models, fresh.models]
+    ]) {
+      for (const name of names) {
+        if (parts2.has(name)) continue;
+        let settle = () => {
+        };
+        const done = new Promise((resolve) => {
+          settle = resolve;
+        });
+        parts2.set(name, { state: "preparing", done, settle });
+        list3.push(name);
+      }
+    }
+    if (fresh.families.length > 0 || fresh.models.length > 0) {
+      this.#chain = this.#chain.then(() => this.#batch(fresh.families, fresh.models));
+    }
+    const parts = [
+      ...families.map((family) => this.#families.get(family)),
+      ...models.map((model) => this.#models.get(model))
+    ];
+    return Promise.all(parts.map((part) => part?.done)).then(() => void 0);
+  }
+  /** One preparation: what one run asked for that no run had. Never rejects. */
+  async #batch(families, models) {
+    const parts = [
+      ...families.map((family) => this.#families.get(family)),
+      ...models.map((model) => this.#models.get(model))
+    ];
+    try {
+      if (!this.#pod) await this.#prepare(families, models);
+    } catch (error3) {
+      this.#failPod(error3);
+    } finally {
+      for (const part of parts) {
+        if (part.state === "preparing" && this.#pod) this.#fail(part, this.#pod);
+      }
+      this.#setStep(void 0);
+    }
+  }
+  async #prepare(families, models) {
+    const { manifest, variant, base } = this.#catalog;
+    const { home, log } = this.#options;
+    const fetchFn = this.#options.fetch ?? fetch;
+    const run = this.#options.run ?? spawnRun(log);
+    const free = this.#options.free ?? freeBytes;
+    const started = Date.now();
+    const downloads = join3(home, "downloads", String(++this.#batches));
+    await mkdir(downloads, { recursive: true, mode: 448 });
+    const family = (name) => this.#families.get(name);
+    const model = (name) => this.#models.get(name);
+    const names = [...families, ...models].join(", ");
+    log(`Generators: a run asked for ${names}.`);
+    this.#setStep(`downloading the ${variant} locks of ${families.join(", ")}`);
+    const locks = /* @__PURE__ */ new Map();
+    for (const name of families) {
+      const entry = manifest.families[name]?.locks[variant];
+      const file = join3(downloads, `${name}-${variant}.json`);
+      try {
+        await download(
+          fetchFn,
+          `${base}${checkedPath(entry.path)}`,
+          entry.sha256,
+          file,
+          this.#options
+        );
+        const lock = parseLock(JSON.parse(await readText(file)));
+        if (lock.family !== name || lock.variant !== variant) {
+          throw new TamperedFile(`${entry.path} is not the ${variant} lock of ${name}.`);
+        }
+        locks.set(name, lock);
+      } catch (error3) {
+        if (error3 instanceof TamperedFile) throw error3;
+        this.#fail(family(name), { family: name, reason: `its lock: ${message(error3)}`, error: error3 });
+      }
+    }
+    const weights = join3(home, "models");
+    const code = join3(home, "code");
+    const files = [];
+    const wheelFiles = /* @__PURE__ */ new Map();
+    for (const [name, lock] of locks) {
+      for (const one of lock.packages) {
+        const known2 = wheelFiles.get(one.sha256);
+        if (known2) {
+          known2.parts.push(family(name));
+          continue;
+        }
+        const wheel = decodeURIComponent(new URL(one.url).pathname.split("/").pop() ?? "");
+        if (!/^[\w.+-]+\.whl$/.test(wheel)) throw new Error(`${one.url} does not name a wheel.`);
+        const entry = {
+          url: one.url,
+          sha256: one.sha256,
+          file: join3(downloads, "wheels", one.sha256.slice(0, 16), wheel),
+          parts: [family(name)]
+        };
+        wheelFiles.set(one.sha256, entry);
+        files.push(entry);
+      }
+    }
+    for (const name of models) {
+      const entry = manifest.models[name];
+      for (const one of entry.files) files.push(placed(one, join3(weights, name), model(name)));
+    }
+    for (const name of locks.keys()) {
+      for (const one of manifest.families[name]?.sources ?? []) {
+        files.push(placed(one, join3(code, name), family(name)));
+      }
+    }
+    const known = files.reduce((total, one) => total + (one.size ?? 0), 0);
+    const available = await free(home);
+    if (known + RESERVE_BYTES > available) {
+      const error3 = new DiskFull(
+        `The files of ${names} take ${gb(known)} GB and the pod's disk has ${gb(available)} GB free: give the pod more disk.`
+      );
+      log(`Generators: ${error3.message}`);
+      for (const name of families)
+        this.#fail(family(name), { family: name, reason: error3.message, error: error3 });
+      for (const name of models)
+        this.#fail(model(name), { model: name, reason: error3.message, error: error3 });
+      return;
+    }
+    if (this.#interpreter === void 0) await this.#installPython(run);
+    const interpreter = this.#interpreter;
+    this.#setStep(`downloading ${files.length} files`);
+    let done = 0;
+    await inParallel(files, this.#options.parallel ?? 4, async (one) => {
+      if (one.parts.every((part) => part.state === "failed")) return;
+      try {
+        await download(fetchFn, one.url, one.sha256, one.file, this.#options);
+      } catch (error3) {
+        if (error3 instanceof TamperedFile) throw error3;
+        for (const part of one.parts)
+          this.#fail(part, this.#failureOf(part, message(error3), error3));
+      }
+      done++;
+      if (done % 25 === 0) {
+        this.#step = `downloaded ${done} of ${files.length} files`;
+        this.#options.step?.(this.#step);
+      }
+    });
+    log(`Generators: checked the SHA-256 of ${done} files.`);
+    for (const name of models) this.#prepared(model(name));
+    const installed = [];
+    for (const name of locks.keys()) {
+      if (family(name).state === "failed") continue;
+      this.#setStep(`installing the ${variant} wheels of ${name}`);
+      const venv = join3(home, "venv", name);
+      const lock = locks.get(name);
+      try {
+        await run(interpreter, ["-I", "-m", "venv", venv], bareEnvironment(home));
+        const requirements = join3(downloads, `${name}-requirements.txt`);
+        await writeFile(
+          requirements,
+          lock.packages.map((one) => `${wheelFiles.get(one.sha256)?.file} --hash=sha256:${one.sha256}
+`).join("")
+        );
+        await run(
+          join3(venv, "bin", "python"),
+          [
+            "-I",
+            "-m",
+            "pip",
+            "install",
+            "--no-index",
+            "--no-deps",
+            "--require-hashes",
+            "--only-binary=:all:",
+            "--no-cache-dir",
+            "--disable-pip-version-check",
+            "--no-input",
+            "-q",
+            "-r",
+            requirements
+          ],
+          bareEnvironment(home)
+        );
+      } catch (error3) {
+        this.#fail(family(name), { family: name, reason: `its install: ${message(error3)}`, error: error3 });
+        continue;
+      }
+      this.#setStep(`checking the ${name} family's GPU`);
+      const python = join3(venv, "bin", "python");
+      const prepared = this.prepared;
+      const failure = await this.#options.checkFamily?.(name, {
+        ...prepared,
+        python: { ...prepared.python, [name]: python }
+      });
+      if (failure !== void 0) {
+        this.#fail(family(name), { family: name, reason: failure });
+        continue;
+      }
+      this.#pythons[name] = python;
+      installed.push(name);
+    }
+    await rm2(downloads, { recursive: true, force: true });
+    for (const name of installed) this.#prepared(family(name));
+    log(
+      `Generators: prepared what a run asked for (${names}) after ${((Date.now() - started) / 6e4).toFixed(1)} minutes.`
+    );
+  }
+  /** Python, downloaded alone, checked, unpacked; then the server's code, from the gateway. */
+  async #installPython(run) {
+    const { home } = this.#options;
+    const { manifest } = this.#catalog;
+    this.#python = "preparing";
+    this.#setStep("downloading Python");
+    const archive = join3(home, "downloads", "python.tar.gz");
+    await download(
+      this.#options.fetch ?? fetch,
+      manifest.python.url,
+      manifest.python.sha256,
+      archive,
+      this.#options
+    );
+    this.#setStep("installing Python");
+    const runtime = join3(home, "python");
+    await mkdir(runtime, { recursive: true });
+    await run("tar", ["-xzf", archive, "-C", home, "--no-same-owner"], bareEnvironment(home));
+    await rm2(archive);
+    const interpreter = join3(runtime, "bin", "python3");
+    await this.#options.installedPython?.(interpreter);
+    const server = join3(home, "server");
+    for (const [path, content] of Object.entries(generatorServerFiles())) {
+      const file = join3(server, checkedPath(path));
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, content, { mode: 420 });
+    }
+    this.#interpreter = interpreter;
+    this.#python = "prepared";
+  }
+  #setStep(step) {
+    this.#step = step;
+    this.#options.step?.(step);
+    if (step) this.#options.log(`Generators: ${step}.`);
+  }
+  /** A part's failure, by whether it is a family's or a model's. */
+  #failureOf(part, reason, error3) {
+    for (const [family, one] of this.#families) {
+      if (one === part) return { family, reason, error: error3 };
+    }
+    for (const [model, one] of this.#models) {
+      if (one === part) return { model, reason, error: error3 };
+    }
+    return { reason, error: error3 };
+  }
+  #prepared(part) {
+    if (part.state !== "preparing") return;
+    part.state = "prepared";
+    part.settle();
+  }
+  #fail(part, failure) {
+    if (part.state !== "preparing") return;
+    part.state = "failed";
+    part.failure = failure;
+    part.settle();
+    if (failure !== this.#pod) this.#options.failed?.(failure);
+  }
+  /** Every generator fails, for what the whole pod shares: Python, the driver, a tampered file. */
+  #failPod(error3) {
+    if (this.#pod) return;
+    if (this.#python === "preparing") this.#python = "failed";
+    this.#pod = {
+      reason: message(error3),
+      code: error3 instanceof HostCudaTooOld ? error3.code : void 0,
+      error: error3
+    };
+    this.#options.failed?.(this.#pod);
+    for (const part of [...this.#families.values(), ...this.#models.values()]) {
+      this.#fail(part, this.#pod);
+    }
+  }
+};
 function checkedPath(path) {
   const clean = normalize(path);
   if (isAbsolute(clean) || clean === ".." || clean.startsWith(`..${sep}`) || clean !== path) {
@@ -3842,12 +4136,13 @@ function checkedPath(path) {
   }
   return clean;
 }
-function placed(one, directory) {
+function placed(one, directory, part) {
   return {
     url: one.url,
     sha256: one.sha256,
     file: join3(directory, checkedPath(one.path)),
-    size: one.size
+    size: one.size,
+    parts: [part]
   };
 }
 async function download(fetchFn, url, sha2562, file, options) {
@@ -4930,6 +5225,10 @@ var Supervisor = class {
   #served = [];
   #launch;
   #gpuCheck;
+  /** What prepares the generators per run; without one, every generator is prepared. */
+  #preparer;
+  /** The kinds the runs asked for before the generators were known. */
+  #requested = /* @__PURE__ */ new Set();
   #primary;
   /** Who has the GPU, when the services swap. */
   #gpu = "primary";
@@ -4951,6 +5250,8 @@ var Supervisor = class {
   #failedFamilies = /* @__PURE__ */ new Map();
   /** The cause's marker of a family's failure, when known: `host-memory`. */
   #failedCodes = /* @__PURE__ */ new Map();
+  /** The models whose files could not be prepared, each with why. */
+  #failedModels = /* @__PURE__ */ new Map();
   /** Each server's OOM kills before it started, and the model of its last job. */
   #oomBefore = /* @__PURE__ */ new WeakMap();
   #serving = /* @__PURE__ */ new WeakMap();
@@ -4997,16 +5298,38 @@ var Supervisor = class {
     this.#step = text;
   }
   /**
-   * The third stage is done: the families can start. `gpuCheck`, on a GPU only, is asked after a
-   * job's CUDA error.
+   * The generators are known: jobs are taken, each family's server starts on demand. `gpuCheck`,
+   * on a GPU only, is asked after a job's CUDA error. With `preparer`, each generator downloads
+   * once a run asks for its kind, and its jobs wait for it; without, all are prepared already.
    */
-  ready(served, launch, gpuCheck) {
+  ready(served, launch, gpuCheck, preparer) {
     this.#served = [...served];
     this.#launch = launch;
     this.#gpuCheck = gpuCheck;
+    this.#preparer = preparer;
     this.#state = "ready";
     this.#step = "ready";
+    if (preparer && this.#requested.size > 0) preparer.request([...this.#requested]);
+    this.#requested.clear();
     this.#pump();
+  }
+  /**
+   * A run opened that may use the generators of `kinds` (decision 5 of the plan for media stages
+   * in teams): what they need starts preparing, in the background, unless a run asked for it.
+   */
+  prepare(kinds) {
+    if (kinds.length === 0 || this.#state === "failed") return;
+    if (this.#preparer) this.#preparer.request(kinds);
+    else if (this.#state === "preparing") for (const kind of kinds) this.#requested.add(kind);
+  }
+  /** A model's files could not be prepared: its jobs fail, and new ones get `503`. */
+  failModel(model, failure) {
+    this.#failedModels.set(model, failure);
+    this.#options.log(`${model} serves no jobs: ${failure}`);
+    for (const job of this.#queue.filter((one) => one.model === model)) {
+      this.#queue.splice(this.#queue.indexOf(job), 1);
+      this.#finish(job, "failed", `${model} failed: ${failure}`);
+    }
   }
   /**
    * The third stage failed: the generators never serve, and the primary goes on. `code` marks a
@@ -5017,7 +5340,7 @@ var Supervisor = class {
     this.#failure = reason;
     this.#failureCode = code;
     this.#options.log(`The generators will not serve: ${reason}`);
-    for (const job of [...this.#queue]) this.#finish(job, "failed", reason);
+    for (const job of this.#queue.splice(0)) this.#finish(job, "failed", reason, code);
   }
   /** The primary serves: jobs may run, and swap it out when the services swap. */
   set primary(primary) {
@@ -5037,6 +5360,8 @@ var Supervisor = class {
       models: this.#served.map(({ model, kind, family }) => ({ model, kind, family })),
       families: [...this.#processes.keys()],
       ...this.#failedFamilies.size > 0 ? { failedFamilies: Object.fromEntries(this.#failedFamilies) } : {},
+      ...this.#failedModels.size > 0 ? { failedModels: Object.fromEntries(this.#failedModels) } : {},
+      ...this.#preparer ? { preparation: this.#preparer.status() } : {},
       queued: this.#queue.length,
       running: jobs.filter((job) => job.state === "running").length,
       measured: {
@@ -5095,13 +5420,13 @@ var Supervisor = class {
   }
   async #submit(caller, request, response) {
     if (this.#state !== "ready") {
-      const preparing = this.#state === "preparing";
+      const preparing2 = this.#state === "preparing";
       return send2(
         response,
         503,
         error2(
-          preparing ? `The generators are not ready yet: ${this.#step}.` : `The generators failed: ${this.#failure}`,
-          preparing ? "generators_preparing" : this.#failureCode === "host-cuda" ? "host_cuda" : "generators_failed"
+          preparing2 ? `The generators are not ready yet: ${this.#step}.` : `The generators failed: ${this.#failure}`,
+          preparing2 ? "generators_preparing" : this.#failureCode === "host-cuda" ? "host_cuda" : "generators_failed"
         )
       );
     }
@@ -5139,6 +5464,14 @@ var Supervisor = class {
         )
       );
     }
+    const failedModel = this.#failedModels.get(served.model);
+    if (failedModel) {
+      return send2(
+        response,
+        503,
+        error2(`${served.model} failed: ${failedModel}`, "generators_failed")
+      );
+    }
     const pending = [...this.#jobs.values()].filter(
       (job2) => job2.run === caller.run && !FINAL.has(job2.state)
     );
@@ -5152,29 +5485,12 @@ var Supervisor = class {
     if (this.#queue.length >= MAX_QUEUED) {
       return send2(response, 429, error2(`${MAX_QUEUED} jobs wait already; try again later.`));
     }
-    let checked;
-    for (let attempt = 1; !checked; attempt++) {
-      try {
-        const server = await this.#process(served.family);
-        checked = await readJson(await server.request("POST", "/validate", text));
-      } catch (failure) {
-        if (attempt < 2) continue;
-        return send2(
-          response,
-          503,
-          error2(
-            `The ${served.family} generator server could not check the job: ${message2(failure)}`
-          )
-        );
+    const preparing = this.#preparer !== void 0 && !this.#preparer.isReady(served.model);
+    if (!preparing) {
+      const refused = await this.#check(served.family, text);
+      if (refused) {
+        return send2(response, refused.status, error2(refused.reason));
       }
-    }
-    if (checked.status !== 200) {
-      const reason = checked.value?.error;
-      return send2(
-        response,
-        checked.status >= 400 && checked.status < 500 ? checked.status : 502,
-        error2(typeof reason === "string" ? reason : "The generator server refused the job.")
-      );
     }
     const now = this.#now();
     const record = caller.record();
@@ -5192,16 +5508,80 @@ var Supervisor = class {
       record,
       measured: {},
       cancel: new AbortController(),
-      deleted: false
+      deleted: false,
+      ...preparing ? { preparing: true } : {}
     };
     this.#jobs.set(job.id, job);
     this.#queue.push(job);
+    if (preparing) void this.#prepared(job);
     this.#pump();
     response.writeHead(202, {
       "Content-Type": "application/json",
       Location: `/generators/jobs/${job.id}`
     });
     response.end(JSON.stringify(describe(job)));
+  }
+  /**
+   * Has the family's server check a job's parameters (`POST /validate`), twice at most, since a swap
+   * may stop the server between its start and the check. Gives the refusal's status and reason, or
+   * undefined when the job may run.
+   */
+  async #check(family, text) {
+    let checked;
+    for (let attempt = 1; !checked; attempt++) {
+      try {
+        const server = await this.#process(family);
+        checked = await readJson(await server.request("POST", "/validate", text));
+      } catch (failure) {
+        if (attempt < 2) continue;
+        return {
+          status: 503,
+          reason: `The ${family} generator server could not check the job: ${message2(failure)}`
+        };
+      }
+    }
+    if (checked.status === 200) return void 0;
+    const reason = checked.value?.error;
+    return {
+      status: checked.status >= 400 && checked.status < 500 ? checked.status : 502,
+      reason: typeof reason === "string" ? reason : "The generator server refused the job."
+    };
+  }
+  /**
+   * Waits for a job's generator to be prepared, which asks for it when no run did, then has its
+   * family's server check it; the job then takes its place in the queue, or fails with why.
+   */
+  async #prepared(job) {
+    try {
+      await this.#preparer?.ready(job.model);
+    } catch (failure) {
+      const code = failure.code;
+      this.#unqueue(job);
+      return this.#finish(
+        job,
+        "failed",
+        `${job.model} could not be prepared: ${message2(failure)}`,
+        typeof code === "string" ? code : void 0
+      );
+    }
+    if (FINAL.has(job.state)) return;
+    const refused = await this.#check(job.family, job.body);
+    if (FINAL.has(job.state)) return;
+    if (refused) {
+      this.#unqueue(job);
+      return this.#finish(job, "failed", refused.reason);
+    }
+    job.preparing = void 0;
+    this.#pump();
+  }
+  /** Takes a job from the queue, when it is there. */
+  #unqueue(job) {
+    const at = this.#queue.indexOf(job);
+    if (at >= 0) this.#queue.splice(at, 1);
+  }
+  /** Whether a job waits that may take its place now. */
+  #waiting() {
+    return this.#queue.filter((job) => !job.preparing);
   }
   /** Streams a succeeded job's output from the gateway's copy. */
   async #output(job, response) {
@@ -5239,8 +5619,10 @@ var Supervisor = class {
    */
   #next() {
     if (this.#active.size > 0) return void 0;
-    const job = this.#queue.shift();
-    if (job) this.#active.add(job);
+    const job = this.#waiting()[0];
+    if (!job) return void 0;
+    this.#unqueue(job);
+    this.#active.add(job);
     return job;
   }
   /**
@@ -5309,7 +5691,7 @@ var Supervisor = class {
     } finally {
       this.#swapping = false;
     }
-    if (this.#queue.length > 0) this.#pump();
+    if (this.#waiting().length > 0) this.#pump();
   }
   /** Runs a job with the GPU to itself, the primary and the other families' servers out of it. */
   async #runSwapped(job) {
@@ -5324,7 +5706,7 @@ var Supervisor = class {
     const need = this.#need([job]);
     if (need && need.bytes > this.#madeRoom) await this.#moreRoom(need);
     await this.#run(job);
-    if (this.#queue[0]?.family !== job.family) await this.#stopFamily(job.family, true);
+    if (this.#waiting()[0]?.family !== job.family) await this.#stopFamily(job.family, true);
   }
   /**
    * Makes sure that the host's memory holds a job's generator before its server gets the job, in
@@ -5421,7 +5803,7 @@ var Supervisor = class {
     const started = this.#now();
     await this.#options.queue.hold();
     this.#gpu = "generators";
-    const next = this.#need([job, ...this.#queue]);
+    const next = this.#need([job, ...this.#waiting()]);
     this.#madeRoom = next?.bytes ?? 0;
     try {
       const unloading = this.#now();
@@ -5887,6 +6269,8 @@ function describe(job) {
     // The host, not the job, when `host-memory` or `host-gpu` (decisions 23 and 34 of the plan for
     // generators).
     ...job.errorCode ? { error_code: job.errorCode } : {},
+    // Its generator downloads first: once a run asks for its kind, or its first job comes.
+    ...job.preparing ? { preparing: true } : {},
     output: job.state === "succeeded" ? job.output ?? null : null
   };
 }
@@ -6470,72 +6854,100 @@ function startGenerators(variable, gateway, log, host) {
     log
   });
   gateway.generators = supervisor;
-  const prepare = async () => {
+  let reading;
+  const probe2 = async (python) => {
+    reading = await probeLibcuda(python, { home });
+    return reading;
+  };
+  const fetchFn = E2E?.fetch ?? fetch;
+  const expandable = /* @__PURE__ */ new Map();
+  let contextLogged = false;
+  const context = async () => {
+    if (contextLogged) return [];
+    contextLogged = true;
+    return gpuCheckContext({ enginePid: host.enginePid(), smi });
+  };
+  const start = async () => {
     const python3 = await findCommand("python3", process.env);
-    const probe2 = async (python) => {
-      const reading = await probeLibcuda(python, { home });
-      libcuda.set(reading);
-      return reading;
-    };
-    const variant = await generatorVariant(smi, python3 ? () => probe2(python3) : void 0);
-    if (variant !== "cu130") libcuda.set(void 0);
-    log(`Generators: installing ${variant} builds for ${variable.models.join(", ")}.`);
-    return prepareGenerators({
+    const variant = await generatorVariant(
+      smi,
+      python3 ? async () => {
+        const read = await probe2(python3);
+        libcuda.set(read);
+        return read;
+      } : void 0
+    );
+    libcuda.set(reading);
+    log(
+      `Generators: ${variant} builds of ${variable.models.join(", ")}, each prepared once a run asks for its kind.`
+    );
+    const catalog = await readGeneratorsCatalog({
       variable,
       home,
       variant,
+      fetch: fetchFn,
+      log,
+      step: (text) => {
+        supervisor.step = text ?? "starting";
+      }
+    });
+    return new GeneratorsPreparation(catalog, {
+      home,
+      fetch: fetchFn,
+      log,
       // Without the image's `python3`, the generators' own reads the driver, and refuses an old
       // one before the wheels and the models download.
       installedPython: variant === "cu130" && !python3 ? async (python) => {
-        const refusal2 = generatorsCudaRefusal(await smi(), await probe2(python));
+        const output = await smi();
+        const read = await probe2(python);
+        log(`Generators: ${driverLine(driverVersions(output), read)}`);
+        const refusal2 = generatorsCudaRefusal(output, read);
         if (refusal2) throw refusal2;
       } : void 0,
-      // The e2e build's pods reach the fakes (src/e2e.ts); the published build, the internet.
-      fetch: E2E?.fetch ?? fetch,
-      log,
-      step: (text) => {
-        supervisor.step = text;
-      }
-    });
-  };
-  const started = Date.now();
-  const done = prepare().then(
-    async (prepared) => {
-      libcuda.set(void 0);
-      log(`Generators: ready after ${((Date.now() - started) / 6e4).toFixed(1)} minutes.`);
-      const expandable = /* @__PURE__ */ new Map();
-      if (prepared.variant === "cu130") {
-        supervisor.step = "checking the generators' GPU";
+      // Before the family's server starts, beside the primary, which holds the GPU: a family whose
+      // check fails serves no jobs, and the others and the primary go on (decision 28).
+      checkFamily: variant === "cu130" ? async (family, prepared) => {
         const said = await smi().then(
           (output) => driverText(driverVersions(output)),
           () => "unread"
         );
-        const driver = `${said}; ${libcudaText(await libcuda.value)}`;
-        const context = () => gpuCheckContext({ enginePid: host.enginePid(), smi });
-        const failures = await checkGeneratorsGpu(prepared, {
-          home,
-          driver,
-          log,
-          context,
-          expandable
-        }).catch((error3) => {
+        const failures = await checkGeneratorsGpu(
+          { ...prepared, served: prepared.served.filter((one) => one.family === family) },
+          {
+            home,
+            driver: `${said}; ${libcudaText(reading)}`,
+            log,
+            context,
+            expandable
+          }
+        ).catch((error3) => {
           log(
             `Generators: the GPU check could not run: ${error3 instanceof Error ? error3.message : error3}`
           );
           return /* @__PURE__ */ new Map();
         });
-        for (const [family, failure] of failures) supervisor.retire(family, failure);
+        return failures.get(family);
+      } : void 0,
+      failed: (failure) => {
+        if (failure.family) supervisor.retire(failure.family, failure.reason);
+        else if (failure.model) supervisor.failModel(failure.model, failure.reason);
+        else supervisor.fail(failure.reason, failure.code);
       }
+    });
+  };
+  const done = start().then(
+    (preparation) => {
       const places = {
         home,
         sockets: join6(base, "sockets"),
         outputs: join6(base, "server-outputs")
       };
       supervisor.ready(
-        prepared.served,
+        preparation.prepared.served,
         async (family) => {
           await mkdir4(places.sockets, { recursive: true, mode: 448 });
           await mkdir4(places.outputs, { recursive: true, mode: 448 });
+          const prepared = preparation.prepared;
           const cap = familyGpuCap(prepared.served, family, {
             swaps: supervisor.swaps,
             keptBytes: generatorsPeakBytes(process.env)
@@ -6558,7 +6970,8 @@ function startGenerators(variable, gateway, log, host) {
             { log }
           );
         },
-        prepared.variant === "cu130" ? (family) => recheckGeneratorsGpu(prepared, family, { home, log, expandable }) : void 0
+        preparation.prepared.variant === "cu130" ? (family) => recheckGeneratorsGpu(preparation.prepared, family, { home, log, expandable }) : void 0,
+        preparation
       );
     },
     (error3) => {
