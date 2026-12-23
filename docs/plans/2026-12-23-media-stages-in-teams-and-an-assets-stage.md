@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-12-23T11:16:18-03:00
-updated_at: 2026-12-23T14:10:00-03:00
+updated_at: 2026-12-23T15:20:00-03:00
 commit: 3f94f4c
 ---
 
@@ -176,7 +176,7 @@ Not asked; recorded for the review.
 For the maintainer to decide:
 
 - **A failed route widens a dynamic team.** When the routing agent fails, a dynamic team runs every possible member (`roundMembers` in `src/rounds.ts`): with the template's default, nine members and the merge agent, where four ran before. Each media stage and `assets` reports `skipped` when the plan asks for none of its media, but still costs an agent run. One option is to run only web, design, code and test after a failed route.
-- **A GitHub fact without its page.** The `needs` rule above has no page in `docs/web/` yet; adding it needs a fetch of GitHub's contexts reference, which the maintainer authorizes.
+- **A GitHub fact without its page.** Done on 2026-12-23, as the maintainer asked: [the `needs` context](../web/github/contexts-reference.md#needs-context), linked from the teams page.
 
 ## Out of scope
 

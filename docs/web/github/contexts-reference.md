@@ -2,7 +2,7 @@
 title: Contexts reference
 url: https://docs.github.com/en/actions/reference/workflows-and-actions/contexts
 created_at: 2026-10-13T20:48:00-03:00
-updated_at: 2026-11-30T13:39:20-03:00
+updated_at: 2026-12-23T15:20:00-03:00
 tool: docs/web/tools/github.md
 ---
 
@@ -55,3 +55,8 @@ Each workflow key may use only some contexts:
 - `secrets` holds the names and values of the secrets available to a workflow run, and always includes `GITHUB_TOKEN` (the section's opening paragraphs).
 - The context is the same for each job of a workflow run, and any step of a job can access it (the section's table, row `secrets`).
 - The page does not say which secrets reach the runner of a job that does not reference them.
+
+## `needs` context
+
+- `needs` holds the outputs and result of each job defined as a **direct** dependency of the current job, by job ID: `needs.<job_id>.outputs.<output name>` and `needs.<job_id>.result` (`success`, `failure`, `cancelled` or `skipped`) (the section's opening paragraph and table).
+- It does not include implicitly dependent jobs, such as the dependencies of a dependency (the section's opening paragraph). So a job that reads another job's outputs lists that job in its own `needs`, even when it already depends on it through a job in between.

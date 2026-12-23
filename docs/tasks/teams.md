@@ -60,7 +60,7 @@ A member works at the same time as the others. A `docs` member, for one, checks 
 `stages: ${{ needs.route.outputs.stages }}` runs the stages the route chose. Its possible members are `web`, `design`, `image`, `video`, `audio`, `model-3d`, `assets`, `code` and `test`: the [routed](../glossary.md#routed-stage) stages Codeman publishes, but review, that have no node of their own and are in no other team. The route's prompt lists them, each with its `description`.
 
 - A route node must come before it, and only one team of a pipeline may be dynamic.
-- Make the team need the route directly, as the template does, beside any other node it follows: a job reads the outputs of the jobs its own `needs` lists.
+- Make the team need the route directly, as the template does, beside any other node it follows: a job reads the outputs of the jobs its own `needs` lists, not those of their dependencies ([the `needs` context](../web/github/contexts-reference.md#needs-context)).
 - A route node's `stages` output holds its choice, separated by spaces. When it is empty, as in a run that started after the route, the team takes the route's choice from the task's record.
 - A routed stage of the repository's own is no possible member: list it in a fixed team, or give it a node.
 - When the route chooses none of its members, the team is idle in that leg, and so is its merge agent.
