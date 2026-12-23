@@ -26,12 +26,17 @@ export function codemanWorkflows(): Record<string, string> {
   );
 }
 
-/** The templates as a repository installs them, pinned to Codeman's commit `sha`, by path. */
+/**
+ * The workflow files a scenario's repository starts with, pinned to Codeman's commit `sha`, by
+ * path: the template `codeman.yml`, and the classic pipeline, one node per built-in stage, which
+ * the scenarios' agents are scripted for (`src/testing/classic-codeman-task.yml`, the template
+ * before it ran a dynamic team). A scenario pushes another pipeline to change it.
+ */
 export function installedTemplates(sha: string): Record<string, string> {
-  const read = (name: string) =>
-    readFileSync(join(ROOT, "templates", name), "utf8").replaceAll(COMMIT_PLACEHOLDER, sha);
+  const read = (path: string) =>
+    readFileSync(join(ROOT, path), "utf8").replaceAll(COMMIT_PLACEHOLDER, sha);
   return {
-    ".github/workflows/codeman.yml": read("codeman.yml"),
-    ".github/workflows/codeman-task.yml": read("codeman-task.yml"),
+    ".github/workflows/codeman.yml": read("templates/codeman.yml"),
+    ".github/workflows/codeman-task.yml": read("src/testing/classic-codeman-task.yml"),
   };
 }
