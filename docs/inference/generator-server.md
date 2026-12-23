@@ -15,7 +15,7 @@ One process per family, each with its family's Python environment from Codeman's
 
 ## Starting and stopping
 
-The gateway installs each family's environment in the pod's [third stage](pods.md#the-third-stage), then starts a family's server when it first needs it ([the supervisor](pods.md#the-supervisor)), with a command such as:
+The gateway installs each family's environment in the pod's [third stage](pods.md#the-third-stage), once a run asks for one of its kinds, then starts a family's server when it first needs it ([the supervisor](pods.md#the-supervisor)), with a command such as:
 
 ```sh
 <venv>/bin/python -X faulthandler -I generators/server/main.py --family diffusers \
@@ -26,7 +26,7 @@ The gateway installs each family's environment in the pod's [third stage](pods.m
 | Option | Meaning |
 | --- | --- |
 | `--family` | `diffusers` or `triposr` |
-| `--models` | The weights' directory: each model in `<models>/<model ID>/`, as the gateway downloaded and checked them |
+| `--models` | The weights' directory: each model in `<models>/<model ID>/`, as the gateway downloaded and checked them. A model served whose directory is not there yet fails its load, not the server's start: the gateway downloads each model once a run asks for it, and sends its jobs after |
 | `--serve KIND:MODEL` | A model to serve, repeated; its kind must be one of its family's |
 | `--listen` | `unix:<absolute path>`, `127.0.0.1:<port>` or `[::1]:<port>`; anything else is refused |
 | `--code` | The families' code, `<code>/<family>/`: TripoSR's package for `triposr` |

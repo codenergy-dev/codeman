@@ -37,6 +37,7 @@ import {
 import { accountOf, isHourlyAccount } from "../inference/providers.ts";
 import { PodRegistry, UNAVAILABLE_MINUTES } from "../inference/registry.ts";
 import { type PodTakers, releasePod } from "../inference/selfhosted.ts";
+import type { GeneratorKind } from "../kinds.ts";
 import { type Ledger, ledgerRun } from "../ledger.ts";
 import type { Pool } from "../pool.ts";
 import type { Log } from "../runtime/runtime.ts";
@@ -238,9 +239,14 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
     alive: true,
   };
   // The agent's instance and the tools' pods open at once: each may wait for its pod's start.
+  // Each pod prepares the generators of the kinds the run's tools may use there, once, in the
+  // background (decision 5 of the plan for media stages in teams).
+  const agentKinds = onPod(choice) ? choice.toolKinds : undefined;
   const [agentOpen, ...toolOpens] = await Promise.allSettled([
-    inference().open({ ...request, limit }, runtime),
-    ...toolsReserved.map((tool) => tool.provider.open({ ...request, limit: tool.limit }, tool.log)),
+    inference().open({ ...request, limit, ...kindsOf(agentKinds) }, runtime),
+    ...toolsReserved.map((tool) =>
+      tool.provider.open({ ...request, limit: tool.limit, ...kindsOf(tool.tool.kinds) }, tool.log),
+    ),
   ]);
   const toolRuns = recordTools(ledger, toolsReserved, toolOpens, runtime);
   const closeTools = () => closeToolRuns(ledger, toolRuns, runtime);
@@ -318,6 +324,11 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
     );
   }
   return { status: "opened", limit, pods: opened.pods };
+}
+
+/** A run request's `generatorKinds`, when there are any. */
+function kindsOf(kinds: readonly GeneratorKind[] | undefined): Pick<RunRequest, "generatorKinds"> {
+  return kinds && kinds.length > 0 ? { generatorKinds: [...kinds] } : {};
 }
 
 /** A tool pod whose run the ledger reserved, and the provider that opens it. */

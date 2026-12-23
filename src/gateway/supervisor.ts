@@ -161,6 +161,11 @@ interface Job {
   cancel: AbortController;
   /** Deleted: no route finds it, and its output goes once it ends. */
   deleted: boolean;
+  /**
+   * Waits for its generator's preparation, then for its family's server to check it: no job takes
+   * its place before (`#next`).
+   */
+  preparing?: true | undefined;
 }
 
 /**
@@ -250,6 +255,24 @@ interface Stopped {
  */
 export type GpuCheck = (family: string) => Promise<string | undefined>;
 
+/**
+ * The pod's preparation of its generators, per run (`GeneratorsPreparation` in generators.ts):
+ * what a run's kinds need downloads and installs once, in the background.
+ */
+export interface Preparer {
+  /** Prepares what the generators of `kinds` need, unless a run asked for it already. */
+  request(kinds: readonly string[]): unknown;
+  /** Whether `model`'s generator may run now. */
+  isReady(model: string): boolean;
+  /**
+   * Resolves once `model`'s generator is prepared, preparing it when no run asked for it; rejects
+   * with why it cannot be, and its `code` when it has one.
+   */
+  ready(model: string): Promise<void>;
+  /** Where each part stands, for `/admin/status`. */
+  status(): Record<string, unknown>;
+}
+
 export interface SupervisorOptions {
   /** Whether the services swap: the primary unloads while a generator runs (decision 6). */
   swaps: boolean;
@@ -281,6 +304,10 @@ export class Supervisor {
   #served: ServedGenerator[] = [];
   #launch: Launch | undefined;
   #gpuCheck: GpuCheck | undefined;
+  /** What prepares the generators per run; without one, every generator is prepared. */
+  #preparer: Preparer | undefined;
+  /** The kinds the runs asked for before the generators were known. */
+  readonly #requested = new Set<string>();
   #primary: Primary | undefined;
   /** Who has the GPU, when the services swap. */
   #gpu: "primary" | "generators" = "primary";
@@ -302,6 +329,8 @@ export class Supervisor {
   readonly #failedFamilies = new Map<string, string>();
   /** The cause's marker of a family's failure, when known: `host-memory`. */
   readonly #failedCodes = new Map<string, string>();
+  /** The models whose files could not be prepared, each with why. */
+  readonly #failedModels = new Map<string, string>();
   /** Each server's OOM kills before it started, and the model of its last job. */
   readonly #oomBefore = new WeakMap<FamilyProcess, Promise<number | undefined>>();
   readonly #serving = new WeakMap<FamilyProcess, string>();
@@ -354,16 +383,45 @@ export class Supervisor {
   }
 
   /**
-   * The third stage is done: the families can start. `gpuCheck`, on a GPU only, is asked after a
-   * job's CUDA error.
+   * The generators are known: jobs are taken, each family's server starts on demand. `gpuCheck`,
+   * on a GPU only, is asked after a job's CUDA error. With `preparer`, each generator downloads
+   * once a run asks for its kind, and its jobs wait for it; without, all are prepared already.
    */
-  ready(served: readonly ServedGenerator[], launch: Launch, gpuCheck?: GpuCheck): void {
+  ready(
+    served: readonly ServedGenerator[],
+    launch: Launch,
+    gpuCheck?: GpuCheck,
+    preparer?: Preparer,
+  ): void {
     this.#served = [...served];
     this.#launch = launch;
     this.#gpuCheck = gpuCheck;
+    this.#preparer = preparer;
     this.#state = "ready";
     this.#step = "ready";
+    if (preparer && this.#requested.size > 0) preparer.request([...this.#requested]);
+    this.#requested.clear();
     this.#pump();
+  }
+
+  /**
+   * A run opened that may use the generators of `kinds` (decision 5 of the plan for media stages
+   * in teams): what they need starts preparing, in the background, unless a run asked for it.
+   */
+  prepare(kinds: readonly string[]): void {
+    if (kinds.length === 0 || this.#state === "failed") return;
+    if (this.#preparer) this.#preparer.request(kinds);
+    else if (this.#state === "preparing") for (const kind of kinds) this.#requested.add(kind);
+  }
+
+  /** A model's files could not be prepared: its jobs fail, and new ones get `503`. */
+  failModel(model: string, failure: string): void {
+    this.#failedModels.set(model, failure);
+    this.#options.log(`${model} serves no jobs: ${failure}`);
+    for (const job of this.#queue.filter((one) => one.model === model)) {
+      this.#queue.splice(this.#queue.indexOf(job), 1);
+      this.#finish(job, "failed", `${model} failed: ${failure}`);
+    }
   }
 
   /**
@@ -375,7 +433,7 @@ export class Supervisor {
     this.#failure = reason;
     this.#failureCode = code;
     this.#options.log(`The generators will not serve: ${reason}`);
-    for (const job of [...this.#queue]) this.#finish(job, "failed", reason);
+    for (const job of this.#queue.splice(0)) this.#finish(job, "failed", reason, code);
   }
 
   /** The primary serves: jobs may run, and swap it out when the services swap. */
@@ -399,6 +457,10 @@ export class Supervisor {
       ...(this.#failedFamilies.size > 0
         ? { failedFamilies: Object.fromEntries(this.#failedFamilies) }
         : {}),
+      ...(this.#failedModels.size > 0
+        ? { failedModels: Object.fromEntries(this.#failedModels) }
+        : {}),
+      ...(this.#preparer ? { preparation: this.#preparer.status() } : {}),
       queued: this.#queue.length,
       running: jobs.filter((job) => job.state === "running").length,
       measured: {
@@ -520,6 +582,14 @@ export class Supervisor {
         ),
       );
     }
+    const failedModel = this.#failedModels.get(served.model);
+    if (failedModel) {
+      return send(
+        response,
+        503,
+        error(`${served.model} failed: ${failedModel}`, "generators_failed"),
+      );
+    }
     const pending = [...this.#jobs.values()].filter(
       (job) => job.run === caller.run && !FINAL.has(job.state),
     );
@@ -533,31 +603,14 @@ export class Supervisor {
     if (this.#queue.length >= MAX_QUEUED) {
       return send(response, 429, error(`${MAX_QUEUED} jobs wait already; try again later.`));
     }
-    // The family's server checks the parameters now, so a bad one never waits for a swap.
-    let checked: { status: number; value: unknown } | undefined;
-    // Twice: a swap may stop the server between its start and the check.
-    for (let attempt = 1; !checked; attempt++) {
-      try {
-        const server = await this.#process(served.family);
-        checked = await readJson(await server.request("POST", "/validate", text));
-      } catch (failure) {
-        if (attempt < 2) continue;
-        return send(
-          response,
-          503,
-          error(
-            `The ${served.family} generator server could not check the job: ${message(failure)}`,
-          ),
-        );
+    // A generator no run prepared yet: the job waits for it, and is checked then (`#prepared`).
+    const preparing = this.#preparer !== undefined && !this.#preparer.isReady(served.model);
+    if (!preparing) {
+      // The family's server checks the parameters now, so a bad one never waits for a swap.
+      const refused = await this.#check(served.family, text);
+      if (refused) {
+        return send(response, refused.status, error(refused.reason));
       }
-    }
-    if (checked.status !== 200) {
-      const reason = (checked.value as { error?: unknown } | null)?.error;
-      return send(
-        response,
-        checked.status >= 400 && checked.status < 500 ? checked.status : 502,
-        error(typeof reason === "string" ? reason : "The generator server refused the job."),
-      );
     }
     const now = this.#now();
     const record = caller.record();
@@ -576,15 +629,86 @@ export class Supervisor {
       measured: {},
       cancel: new AbortController(),
       deleted: false,
+      ...(preparing ? { preparing: true as const } : {}),
     };
     this.#jobs.set(job.id, job);
     this.#queue.push(job);
+    if (preparing) void this.#prepared(job);
     this.#pump();
     response.writeHead(202, {
       "Content-Type": "application/json",
       Location: `/generators/jobs/${job.id}`,
     });
     response.end(JSON.stringify(describe(job)));
+  }
+
+  /**
+   * Has the family's server check a job's parameters (`POST /validate`), twice at most, since a swap
+   * may stop the server between its start and the check. Gives the refusal's status and reason, or
+   * undefined when the job may run.
+   */
+  async #check(
+    family: string,
+    text: string,
+  ): Promise<{ status: number; reason: string } | undefined> {
+    let checked: { status: number; value: unknown } | undefined;
+    for (let attempt = 1; !checked; attempt++) {
+      try {
+        const server = await this.#process(family);
+        checked = await readJson(await server.request("POST", "/validate", text));
+      } catch (failure) {
+        if (attempt < 2) continue;
+        return {
+          status: 503,
+          reason: `The ${family} generator server could not check the job: ${message(failure)}`,
+        };
+      }
+    }
+    if (checked.status === 200) return undefined;
+    const reason = (checked.value as { error?: unknown } | null)?.error;
+    return {
+      status: checked.status >= 400 && checked.status < 500 ? checked.status : 502,
+      reason: typeof reason === "string" ? reason : "The generator server refused the job.",
+    };
+  }
+
+  /**
+   * Waits for a job's generator to be prepared, which asks for it when no run did, then has its
+   * family's server check it; the job then takes its place in the queue, or fails with why.
+   */
+  async #prepared(job: Job): Promise<void> {
+    try {
+      await this.#preparer?.ready(job.model);
+    } catch (failure) {
+      const code = (failure as { code?: unknown }).code;
+      this.#unqueue(job);
+      return this.#finish(
+        job,
+        "failed",
+        `${job.model} could not be prepared: ${message(failure)}`,
+        typeof code === "string" ? code : undefined,
+      );
+    }
+    if (FINAL.has(job.state)) return;
+    const refused = await this.#check(job.family, job.body);
+    if (FINAL.has(job.state)) return;
+    if (refused) {
+      this.#unqueue(job);
+      return this.#finish(job, "failed", refused.reason);
+    }
+    job.preparing = undefined;
+    this.#pump();
+  }
+
+  /** Takes a job from the queue, when it is there. */
+  #unqueue(job: Job): void {
+    const at = this.#queue.indexOf(job);
+    if (at >= 0) this.#queue.splice(at, 1);
+  }
+
+  /** Whether a job waits that may take its place now. */
+  #waiting(): Job[] {
+    return this.#queue.filter((job) => !job.preparing);
   }
 
   /** Streams a succeeded job's output from the gateway's copy. */
@@ -625,8 +749,11 @@ export class Supervisor {
    */
   #next(): Job | undefined {
     if (this.#active.size > 0) return undefined;
-    const job = this.#queue.shift();
-    if (job) this.#active.add(job);
+    // A job that waits for its generator's preparation keeps its place, and lets the others by.
+    const job = this.#waiting()[0];
+    if (!job) return undefined;
+    this.#unqueue(job);
+    this.#active.add(job);
     return job;
   }
 
@@ -704,7 +831,7 @@ export class Supervisor {
       this.#swapping = false;
     }
     // A job that came while the primary loaded again.
-    if (this.#queue.length > 0) this.#pump();
+    if (this.#waiting().length > 0) this.#pump();
   }
 
   /** Runs a job with the GPU to itself, the primary and the other families' servers out of it. */
@@ -721,7 +848,7 @@ export class Supervisor {
     const need = this.#need([job]);
     if (need && need.bytes > this.#madeRoom) await this.#moreRoom(need);
     await this.#run(job);
-    if (this.#queue[0]?.family !== job.family) await this.#stopFamily(job.family, true);
+    if (this.#waiting()[0]?.family !== job.family) await this.#stopFamily(job.family, true);
   }
 
   /**
@@ -829,7 +956,7 @@ export class Supervisor {
     this.#gpu = "generators";
     // Room for the largest generator waiting once the completions ended; a larger one that comes
     // later asks again (`#moreRoom`).
-    const next = this.#need([job, ...this.#queue]);
+    const next = this.#need([job, ...this.#waiting()]);
     this.#madeRoom = next?.bytes ?? 0;
     try {
       const unloading = this.#now();
@@ -1345,6 +1472,8 @@ function describe(job: Job): Record<string, unknown> {
     // The host, not the job, when `host-memory` or `host-gpu` (decisions 23 and 34 of the plan for
     // generators).
     ...(job.errorCode ? { error_code: job.errorCode } : {}),
+    // Its generator downloads first: once a run asks for its kind, or its first job comes.
+    ...(job.preparing ? { preparing: true } : {}),
     output: job.state === "succeeded" ? (job.output ?? null) : null,
   };
 }

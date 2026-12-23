@@ -398,6 +398,16 @@ test("reads a run from the admin route only with every field in range", () => {
     undefined,
   );
   assert.equal(runSettings(null), undefined);
+  // The kinds its tools may use, which a group's pod prepares: optional, each a generator's once.
+  const base = { tokenSha256: hash, limit: 1, start: 5, pricePerSecond: 0.1 };
+  assert.deepEqual(
+    runSettings({ ...base, generatorKinds: ["image", "3d", "image"] })?.generatorKinds,
+    ["image", "3d"],
+  );
+  assert.equal("generatorKinds" in (runSettings({ ...base, generatorKinds: [] }) ?? {}), false);
+  for (const generatorKinds of [["text"], ["sound"], "image", [1]]) {
+    assert.equal(runSettings({ ...base, generatorKinds }), undefined, String(generatorKinds));
+  }
 });
 
 /** A pod's run of a task, at US$ 0.72 per hour. */

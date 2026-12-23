@@ -41,7 +41,7 @@ A profile of a [group](../settings/profiles.md#groups) on a pod gets the group's
 - **In practice,** with a model of about 1 GB, all five of the manifest's generators coexist on 48 GB and up, the four without the video on 24 GB, and speech alone on 16 GB.
 - **A peak never refuses a pod** (decision 35 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md)): it is measured at the generator server's defaults, and a smaller job may fit. A job too large for the GPU fails with its own out-of-memory error.
 
-- **What it downloads**, resolved by `open-key` before any pod: Codeman's [generators manifest](../development/dependencies.md#re-lock-the-generators), `generators/manifest.json`, names Python, each family's wheel locks for `cpu` and `cu130`, and each model's files at a pinned revision, all by URL and SHA-256. The [release policy](../security/release-policy.md#a-groups-generators) checks the families' whole tree. The pod gets the manifest's URL at Codeman's commit and its SHA-256, and the models it serves, in `CODEMAN_GENERATORS`, within Salad's 1,000 characters per variable; the gateway downloads and checks the rest in its [third stage](#the-third-stage). The manifest's SHA-256 is part of the pod settings.
+- **What it downloads**, resolved by `open-key` before any pod: Codeman's [generators manifest](../development/dependencies.md#re-lock-the-generators), `generators/manifest.json`, names Python, each family's wheel locks for `cpu` and `cu130`, and each model's files at a pinned revision, all by URL and SHA-256. The [release policy](../security/release-policy.md#a-groups-generators) checks the families' whole tree. The pod gets the manifest's URL at Codeman's commit and its SHA-256, and the models it serves, in `CODEMAN_GENERATORS`, within Salad's 1,000 characters per variable; the gateway downloads and checks the rest in its [third stage](#the-third-stage), each generator once a run that may use it opens. The manifest's SHA-256 is part of the pod settings.
 - **What serves them:** Codeman's [generator server](generator-server.md), one process per family, which the gateway's [supervisor](#the-supervisor) starts and alone reaches.
 
 > [!NOTE]
@@ -84,6 +84,7 @@ The gateway splits each second of the pod by what used it ([plan to count a pod'
 
 - **A request is processed** from when the gateway forwards it to the engine to its end. Its time in [the gateway's queue](self-hosted.md#the-queue) before that, its [waiting time](../glossary.md#waiting-time), costs nothing.
 - **A generator's job is a request** of its run, processed from when it takes its place to its end ([generators on the pod](#generators-on-the-pod)).
+- **A generator's preparation** runs while the runs that asked for it are open: its seconds are split as any other, mostly as idle time. A generator no run asks for costs nothing ([the third stage](#the-third-stage)).
 - **A request counts while its run is open.** One that still streams after its run ended or stopped costs nothing more.
 - **A team's agents** each have a run: each pays its own requests, and they share their task's part of an idle second.
 - **The parts add up.** Each second some run or keeper covers is split whole, so the runs' and keepers' parts add up to the pod's price over that time.
@@ -210,7 +211,7 @@ sequenceDiagram
     K->>P: Register its ID, now serving
   end
   K->>G: Poll /health, up to 25 minutes from the pod's creation
-  K->>G: POST /admin/run with the token's hash, the limit and the seat
+  K->>G: POST /admin/run with the token's hash, the limit, the seat and the tools' kinds
   K-->>K: Encrypt the token, output the gateway's URL
 ```
 
@@ -298,7 +299,7 @@ A group's pod's disk also holds its generators: their models' files, and 16 GB p
 A vLLM pod also gets a container disk sized for its model, and `open-key` checks that Hugging Face serves the model publicly. Its host's CUDA must be 13.0 or newer ([vLLM settings](../settings/vllm.md#cuda)), and so must a [group's pod's](#a-groups-pod), whatever its engine, for its generators' torch:
 
 - **On Runpod,** the pod asks for such a host (`minCudaVersion`), and `open-key` checks that one has room. Otherwise it stops the run, at no cost.
-- **On Salad,** which cannot pick hosts by CUDA version, the gateway reads the driver's version before it starts vLLM, and before it downloads the generators' wheels and models. An older one fails the pod's start, or its generators ([the third stage](#the-third-stage)).
+- **On Salad,** which cannot pick hosts by CUDA version, the gateway reads the driver's version before it starts vLLM, and before it downloads the generators' wheels and models, at the first preparation. An older one fails the pod's start, or its generators ([the third stage](#the-third-stage)).
 
 On any provider, the gateway reads `nvidia-smi` once, for every use above, and logs what it says of the driver once ([decision 28 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)):
 
@@ -487,25 +488,47 @@ A [group's pod](#a-groups-pod) serves its generators beside its model, through i
 
 #### The third stage
 
-After the bootstrap's two stages, the gateway prepares the generators ([`generators.ts`](../../src/gateway/generators.ts)) in the background, while it starts and serves the primary engine:
+After the bootstrap's two stages, the gateway prepares the generators ([`generators.ts`](../../src/gateway/generators.ts)) in the background, while it starts and serves the primary engine. It downloads a generator only once a run that may use it opens ([decision 5 of the plan for media stages in teams](../plans/2026-12-23-media-stages-in-teams-and-an-assets-stage.md#decisions)).
+
+**At the gateway's start:**
 
 1. **The variant:** `cu130`, torch 2.14.1 on the CUDA 13.0 runtime as vLLM's image (the CUDA 13.2 runtime crashed under Salad's WSL2, [decision 31 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)), when `nvidia-smi` runs, `cpu` when the pod has no `nvidia-smi`. A driver older than CUDA 13.0, by [what libcuda says](#what-libcuda-says) else by `nvidia-smi`, fails the generators, as the host's fault, rather than run them on the CPU unseen.
-2. **The manifest**, from `CODEMAN_GENERATORS`, checked by its SHA-256; then each family's lock for the variant, beside it at the same commit, checked by the manifest's SHA-256.
-3. **The disk:** the models' files and 2 GB must fit in what is free. Each download checks its own size too.
-4. **Python**, downloaded alone, checked by its SHA-256, and unpacked. Without the image's `python3`, it reads [what libcuda says](#what-libcuda-says) then.
-5. **The downloads:** the wheels, the models' files and the families' code, 4 at once. Each is hashed as it is written, and kept only when its SHA-256 matches. A download that breaks on the way resumes: see [a download that breaks](#a-download-that-breaks).
-6. **The installs:** each family gets its virtual environment, and pip installs its wheels offline, with `--no-index --no-deps --require-hashes --only-binary=:all:`. The wheels are deleted after.
-7. **The server's code**, from the gateway's own bundle, which the bootstrap checked.
-8. **The GPU check**, on a `cu130` pod only: see [the generators' GPU check](#the-generators-gpu-check).
+2. **The manifest**, from `CODEMAN_GENERATORS`, checked by its SHA-256. It must name each model, and a lock of the variant for each family.
+
+The supervisor then takes jobs (`generators.state` is `ready`). Nothing else downloads yet.
+
+**When a run opens:** `open-key` sends, in `POST /admin/run`, the kinds the run's tools may use on that pod (`generatorKinds`): the agent's tools its own group's pod serves, or a [tool's pod's](#a-tools-pod) kinds. The gateway prepares, once per pod, what those kinds' generators need and no run asked for yet:
+
+| Part | What it downloads and installs |
+| --- | --- |
+| Python | Once per pod, at the first preparation: downloaded alone, checked, unpacked; then the server's code, from the gateway's own bundle, which the bootstrap checked. Without the image's `python3`, it reads [what libcuda says](#what-libcuda-says) then |
+| A family | Its lock for the variant, beside the manifest at the same commit and checked by its SHA-256; its wheels, installed offline in its own virtual environment with `--no-index --no-deps --require-hashes --only-binary=:all:`, then deleted; its code; then its [GPU check](#the-generators-gpu-check) |
+| A model | Its files; a generator's family's helpers come with it, as BiRefNet with TripoSR |
+
+- **One preparation at a time,** in the order the runs asked. A run whose kinds are prepared, or preparing, starts none.
+- **The disk,** before each preparation: its files' known sizes and 2 GB must fit in what is free. Each download checks its own size too.
+- **The downloads:** 4 at once. Each is hashed as it is written, and kept only when its SHA-256 matches. A download that breaks on the way resumes: see [a download that breaks](#a-download-that-breaks).
+- **A run without tools on the pod,** or from an older `open-key`, asks for nothing: its pod downloads nothing for it.
+- **A job** whose generator is not prepared waits for it, in the queue, and asks for it when no run did. Its family's server checks it once it is prepared ([the supervisor](#the-supervisor)).
 
 | Outcome | Then |
 | --- | --- |
-| Done | The [supervisor](#the-supervisor) serves jobs |
-| A file whose SHA-256 differs | Refused at once and deleted, before anything downloaded runs; the generators fail |
-| A disk too small, a download that adds no byte in 3 tries in a row or that reaches 20 tries, or an install that fails | The generators fail |
+| Done | The generator's jobs run |
+| A file whose SHA-256 differs | Refused at once and deleted, before anything downloaded runs; every generator fails |
+| Python that cannot be downloaded or installed, or a driver older than CUDA 13.0 | Every generator fails |
+| A disk too small for a preparation | Its families and models fail; a later run's may fit |
+| A family's lock, wheel, code or install that fails, or its GPU check | That family fails; the others go on |
+| A model's file that fails | That model fails; its family serves its other generators |
+
+A download fails after 3 tries in a row that add no byte, or 20 tries in all. A part that failed stays failed on the pod.
 
 > [!IMPORTANT]
-> A failure fails the generators alone. The gateway goes on serving the primary, reports the reason in `/admin/status` (`generators.failure`), and answers new jobs with `503` `generators_failed`. For a host's driver older than CUDA 13.0, the status adds `generators.failureCode: host-cuda`, and jobs get `503` `host_cuda`: the tool tells the agent that the pod's host cannot run them, and to go on without it.
+> A failure fails generators alone. The gateway goes on serving the primary, and `/admin/status` says why:
+>
+> - **Every generator:** `generators.state` is `failed`, with `generators.failure`; new jobs get `503` `generators_failed`, and waiting jobs fail. For a host's driver older than CUDA 13.0, the status adds `generators.failureCode: host-cuda`, jobs get `503` `host_cuda`, and a waiting job fails with `error_code: host-cuda`: the tool tells the agent that the pod's host cannot run them, and to go on without it.
+> - **A family or a model:** `generators.failedFamilies` or `generators.failedModels`, by name; its jobs get `503`, and its waiting jobs fail.
+>
+> `generators.preparation` gives the state of Python, of each family and of each model: `not requested`, `preparing`, `prepared` or `failed`, and the current `step`.
 
 Python, pip and the generator servers run in a bare environment: `PATH`, `HOME`, the libraries' path and NVIDIA's variables. They never get the pod's own variables, such as Runpod's key.
 
@@ -543,15 +566,15 @@ On a GPU pod with generators, the gateway also asks the driver itself, without t
 | The Python that runs it | When |
 | --- | --- |
 | The image's `python3`, as vLLM's image has | At the third stage's start, before the manifest downloads |
-| Else the generators' own, as on Ollama's image | Once Python is downloaded and installed, alone, before the wheels and the models download |
+| Else the generators' own, as on Ollama's image | At the first preparation, once Python is downloaded and installed, alone, before the wheels and the models download |
 
 - **The version check:** `libcuda`'s version, when it gives one, is the driver's for the generators, since the CUDA runtime sees it; else `nvidia-smi`'s. Older than 13.0, the generators fail as the host's fault (`host-cuda`), as for `nvidia-smi`'s.
-- **The driver's line** waits for it, and adds it: "The host's driver is 581.57, for CUDA 13.0; libcuda says CUDA 13.0 (/usr/lib/wsl/lib/libcuda.so.1)." or "nvidia-smi gave neither the driver's version nor its CUDA version; libcuda says CUDA 13.0 (/usr/lib/wsl/lib/libcuda.so.1).". When both versions differ, it adds ", which the generators' version check takes"; when something failed, ", but cuInit returned CUDA_ERROR_NO_DEVICE (100)", or "libcuda gave no CUDA version: libcuda.so.1 could not be loaded: …".
+- **The driver's line** waits for the image's reading, and adds it. The generators' own reading gets a line of its own, of the same form: "The host's driver is 581.57, for CUDA 13.0; libcuda says CUDA 13.0 (/usr/lib/wsl/lib/libcuda.so.1)." or "nvidia-smi gave neither the driver's version nor its CUDA version; libcuda says CUDA 13.0 (/usr/lib/wsl/lib/libcuda.so.1).". When both versions differ, it adds ", which the generators' version check takes"; when something failed, ", but cuInit returned CUDA_ERROR_NO_DEVICE (100)", or "libcuda gave no CUDA version: libcuda.so.1 could not be loaded: …".
 - vLLM's check of CUDA reads `nvidia-smi` only, as before.
 
 ##### The generators' GPU check
 
-Before any generator server starts, the gateway runs each family's Python once, one family after the other, as it starts its server (`-X faulthandler -I`, the same bare environment and `HOME`), on a tiny CUDA operation: `torch.zeros(1, device="cuda")`, then `torch.cuda.synchronize()`. It runs beside the primary engine, which holds the GPU then; the allocation is a few bytes ([decision 28 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)), then one block of 64 MiB, which tells whether PyTorch's [expandable segments](generator-server.md#the-gpus-memory) work on the host (decision 40). Its output goes to the pod's log; meanwhile, jobs get `503` `generators_preparing`, at the step "checking the generators' GPU".
+Before a family's server may start, once its wheels are installed, the gateway runs its Python once, as it starts its server (`-X faulthandler -I`, the same bare environment and `HOME`), on a tiny CUDA operation: `torch.zeros(1, device="cuda")`, then `torch.cuda.synchronize()`. One family's check runs at a time, in its preparation. It runs beside the primary engine, which holds the GPU then; the allocation is a few bytes ([decision 28 of the plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md#decisions)), then one block of 64 MiB, which tells whether PyTorch's [expandable segments](generator-server.md#the-gpus-memory) work on the host (decision 40). Its output goes to the pod's log; meanwhile, the family's jobs wait, at the step "checking the diffusers family's GPU".
 
 | The check | Then |
 | --- | --- |
@@ -560,7 +583,7 @@ Before any generator server starts, the gateway runs each family's Python once, 
 | Fails with expandable segments | "Generators: the diffusers family's GPU check failed with expandable segments; it runs again without them." The check runs again without them, and its result stands, as in the rows above and below |
 | Exits with an error, dies by a signal, or runs past 120 s | The family serves no jobs, as one whose server stopped too often ([the supervisor](#the-supervisor)): "The diffusers generators serve no more jobs: its GPU check exited with SIGSEGV (nvidia-smi: driver 581.57, no CUDA version; libcuda: CUDA 13.0): Fatal Python error: Segmentation fault, most recent call first: …". Its jobs get `503`: "The diffusers generators failed: its GPU check …". The other families and the primary go on |
 
-When any family's check failed, the gateway also logs, once, what to compare it with (`gpuCheckContext` in [`host.ts`](../../src/gateway/host.ts)):
+When a family's check fails, the gateway also logs, once per pod, what to compare it with (`gpuCheckContext` in [`host.ts`](../../src/gateway/host.ts)):
 
 - **The engine's `libcuda`:** the paths of `libcuda` in the `/proc/<pid>/maps` of the primary engine's process and its descendants, such as vLLM's engine process: "Generators: the engine's processes mapped /usr/lib/wsl/lib/libcuda.so.1.", or "Generators: no engine process mapped libcuda.", as for an engine that has not loaded CUDA. At most 64 processes are read.
 - **`nvidia-smi`:** its first 6 lines that are not a table's border, joined with " / " and cut to 400 characters: "Generators: nvidia-smi printed: Mon Dec 14 12:00:00 2026 / NVIDIA-SMI 581.57 Driver Version: 581.57 CUDA Version: 13.0 / …", or "Generators: nvidia-smi failed: …".
@@ -589,11 +612,12 @@ Out of memory (`OutOfMemoryError`, `CUDA out of memory`, `CUDA error: out of mem
 The gateway's supervisor ([`supervisor.ts`](../../src/gateway/supervisor.ts)) runs the generators' jobs:
 
 - **On demand:** a family's [generator server](generator-server.md) starts when it first gets a job, on a Unix socket that only the gateway's user can open. It loads each model at its first job.
+- **Prepared first:** a job whose generator the [third stage](#the-third-stage) has not prepared is taken (`202`, with `preparing: true` in its state) and waits in the queue; it asks for its preparation when no run did. Once prepared, its family's server checks it, and it takes its place. The jobs behind it whose generators are prepared go first. The tool's call waits within its own time; when that runs out first, it tells the agent that the pod is still preparing the generator, and the preparation goes on.
 - **Checked, then queued:** the family's server checks each job's parameters (`POST /validate`) before the job joins the queue, so a bad parameter never costs a swap.
 - **One queue, one job at a time** on the pod, whatever its family, first come, first served (decision 36 of the [plan for generators](../plans/2026-12-08-generate-images-video-audio-and-3d-on-pods.md), step 48). When the services coexist, the primary goes on answering. PyTorch's cache in one family's process may grow into all the GPU's free memory, which a second family's job could not take back. `#next`, in the supervisor, is the only place that decides whether a job starts.
 - **The next job starts** once the one before is over, however it ended: done, failed, cancelled or late, its server crashed or not started. A cancelled job goes on in its server until its pipeline's next step: when the services coexist, the next one waits for it, 60 seconds at most, then the server is stopped.
 - **The host's memory checked** before each job goes to its server ([before every job](#before-every-job)).
-- **Jobs wait** for the primary's first start, whose [fit](../glossary.md#fit) a generator would distort.
+- **Jobs wait** for the primary's first start, whose [fit](../glossary.md#fit) a generator would distort, and for their generator's preparation.
 - **Outputs:** once a job succeeds, the gateway copies its output, checks its size and SHA-256 against the server's, deletes it from the server, and streams the copy to the caller.
 - **Cancellation:** deleting a job, or the end or stop of its run, takes it from the queue, or cancels it on its server, and deletes its output.
 - **A crash** fails the running job, with the server's last lines; after a dump of Python's `faulthandler`, as on `SIGSEGV`, with its first line and the crashed thread's last 4 calls instead, the dump kept whole in the pod's log. The next job starts the server again. A family whose server stops 3 times in 30 minutes serves no more jobs. A server killed for [the host's memory](#the-hosts-memory) says so instead.

@@ -171,7 +171,7 @@ agent:
 `delay` and `usage` apply to the turn after them; after the last step, to the final reply.
 
 > [!NOTE]
-> A pod's generators are ready minutes after its gateway: its tools answer that the pod is still preparing them until then. The `generators` scenarios' first call to a pod's tool retries `while: still preparing`, 40 times every 30 seconds.
+> A pod prepares a generator once a run whose tools may use it opens, which takes minutes: a tool's job waits for it, and a call that runs out of time while it waits answers that the pod is still preparing it. The `generators` scenarios' first call to a pod's tool retries `while: still preparing`, 40 times every 30 seconds.
 
 > [!NOTE]
 > `delay` takes a number of milliseconds, not a duration such as `2s`.

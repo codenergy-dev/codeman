@@ -259,6 +259,8 @@ interface JobState {
   error?: unknown;
   /** `host-memory` or `host-gpu` when the host's memory or GPU, not the job, failed it. */
   error_code?: unknown;
+  /** Set while its generator downloads on the pod, which a run's tools or its first job ask for. */
+  preparing?: unknown;
   output?: Record<string, unknown> | null;
 }
 
@@ -312,8 +314,16 @@ class PodJob {
     const wait = this.#access.wait ?? ((ms, signal) => sleep(ms, undefined, { signal }));
     let pause = FIRST_POLL_MS;
     let failures = 0;
+    // Whether the job waited for its generator's download at the last poll.
+    let preparing = false;
     for (;;) {
       const left = deadline - this.#now();
+      if (left <= 0 && preparing) {
+        // Its download goes on without the job (decision 5 of the plan for media stages in teams).
+        throw new GenerationError(
+          `The pod is still preparing this generator: it downloads its files once. Do other work, and try again in a few minutes.`,
+        );
+      }
       if (left <= 0) {
         throw new GenerationError(
           `The job did not finish within ${Math.round(generation.waitMs / MINUTE)} minutes, so Codeman cancelled it. Ask for less: fewer steps, frames or seconds, or a smaller size.`,
@@ -340,7 +350,15 @@ class PodJob {
       }
       failures = 0;
       const job = answer.value as JobState;
+      preparing = job.preparing === true;
       if (job.state === "succeeded") return job;
+      if (job.state === "failed" && job.error_code === "host-cuda") {
+        // The host's driver, found as the generator's preparation installed Python (decision 20).
+        const reason = typeof job.error === "string" ? ` ${providerText(job.error)}` : "";
+        throw new GenerationError(
+          `The pod's host cannot run the generators.${reason} No job on this pod can succeed: go on without this tool; another run may get a host that fits.`,
+        );
+      }
       if (job.state === "failed" && job.error_code === HOST_MEMORY_CODE) {
         // The host, not the request (decision 23 of the plan for generators).
         const reason = typeof job.error === "string" ? ` ${providerText(job.error)}` : "";
