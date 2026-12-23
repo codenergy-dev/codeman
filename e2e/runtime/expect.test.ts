@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MemoryStore } from "../../src/store/memory.ts";
-import { type CheckContext, check, fakeList, matches, teeStatus, vllmMetrics } from "./expect.ts";
+import {
+  type CheckContext,
+  check,
+  fakeList,
+  logProblem,
+  matches,
+  teeStatus,
+  vllmMetrics,
+} from "./expect.ts";
 import type { Fakes } from "./fakes.ts";
 import { type Expectation, FAKE_LISTS } from "./scenario/schema.ts";
 
@@ -253,4 +261,27 @@ test("every list a scenario may check is read from its fake's control API", asyn
       assert.deepEqual(read, [`GET /${fake}/${list}`]);
     }
   }
+});
+
+test("a log check finds its texts in the log of a job its name matches", () => {
+  const jobs = () => [
+    {
+      name: "Codeman task / build / Team (build)",
+      log: "::warning::The image stage goes without its generator tools",
+    },
+    { name: "Codeman task / build / Apply", log: "Applied." },
+  ];
+  const match = (job: string[], contains: string[], count?: number) => ({
+    job,
+    contains,
+    count: count === undefined ? undefined : { kind: "equals" as const, value: count },
+  });
+  assert.equal(logProblem(match(["Team (build)"], ["goes without"]), { jobs }), undefined);
+  assert.equal(logProblem(match([], ["Applied."]), { jobs }), undefined);
+  assert.equal(logProblem(match(["Apply"], ["goes without"], 0), { jobs }), undefined);
+  assert.match(
+    logProblem(match(["Apply"], ["goes without"]), { jobs }) ?? "",
+    /no a log of a job named "Apply" with "goes without"; such jobs: Codeman task \/ build \/ Apply/,
+  );
+  assert.match(logProblem(match([], ["x"]), {}) ?? "", /cannot read the jobs' logs/);
 });

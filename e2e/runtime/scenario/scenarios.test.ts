@@ -8,6 +8,7 @@ import type { Stage } from "../../../src/stages.ts";
 import { TOOL_KINDS } from "../../../src/tools/generators.ts";
 import { E2E_GENERATORS } from "../../fakes/mirror/mirror.ts";
 import { E2E_MODELS } from "../../fakes/openrouter/generators.ts";
+import { installedTemplates } from "../templates.ts";
 import { loadScenario, SCENARIOS_ROOT, scenarioFiles } from "./load.ts";
 
 // Every scenario of the suite parses, so `npm test` checks a new one before the e2e run does.
@@ -99,12 +100,16 @@ test("each generators scenario's pipeline passes select's checks, and its settin
     .filter((one) => one.profiles.includes("generators"));
   assert.ok(scenarios.length >= 8);
   for (const scenario of scenarios) {
+    // The pipeline it pushes, else the one its repository starts with.
     const pushed = scenario.actions.find(
       (action) => action.kind === "push" && typeof action.files[file] === "string",
     );
-    assert.ok(pushed?.kind === "push", `${scenario.id}: it pushes no pipeline`);
-    const repository = async (path: string) => pushed.files[path] ?? undefined;
-    const text = (pushed.files[file] ?? "").replaceAll(COMMIT_PLACEHOLDER, sha);
+    const files: Record<string, string | null> =
+      pushed?.kind === "push"
+        ? pushed.files
+        : installedTemplates(sha, scenario.world.repositories[0]?.pipeline);
+    const repository = async (path: string) => files[path] ?? undefined;
+    const text = (files[file] ?? "").replaceAll(COMMIT_PLACEHOLDER, sha);
     const flow = await resolvePipeline(text, file, sha, {
       repository,
       public: async () => undefined,
@@ -112,12 +117,19 @@ test("each generators scenario's pipeline passes select's checks, and its settin
     assert.ok(flow.ok, `${scenario.id}: ${flow.ok ? "" : flow.errors.join(" ")}`);
     const layer = parseSettings(scenario.world.organizations[0]?.settings ?? "", SHARED_SETTINGS);
     assert.ok(layer.ok, `${scenario.id}: ${layer.ok ? "" : layer.error}`);
-    for (const stage of flow.value.order) {
+    // The nodes, and each team's members and merge agent.
+    const teams = Object.values(flow.value.teams ?? {});
+    const stages = new Set<Stage>([
+      ...flow.value.order.filter((stage) => !flow.value.teams?.[stage]),
+      ...teams.flatMap((team) => team.members),
+      ...(teams.length > 0 ? ["merge"] : []),
+    ]);
+    for (const stage of stages) {
       const run = resolveRun([{}, {}, {}, layer.value], { stage, tasks: 1 });
       assert.ok(run.ok, `${scenario.id} ${stage}: ${run.ok ? "" : run.error}`);
     }
     for (const stage of Object.keys(scenario.agent.script.i1 ?? {})) {
-      assert.ok(flow.value.order.includes(stage), `${scenario.id}: no node runs ${stage}`);
+      assert.ok(stages.has(stage), `${scenario.id}: no node runs ${stage}`);
     }
   }
 });

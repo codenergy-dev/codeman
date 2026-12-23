@@ -31,11 +31,13 @@ import {
   JOBS,
   type Lags,
   type LedgerMatch,
+  type LogMatch,
   type OpenRouterWorld,
   type Organization,
   type OsvAdvisory,
   type OsvWorld,
   type Pattern,
+  PIPELINES,
   type PodMatch,
   PROFILES,
   PROVIDER_SECRETS,
@@ -236,6 +238,7 @@ function worldOf(value: unknown, path: Path, options: ValidateOptions): World {
       "variables",
       "secrets",
       "submodules",
+      "pipeline",
     ]);
     required(repo, at, ["name", "fixture"]);
     const name = text(repo.name, [...at, "name"]);
@@ -264,6 +267,10 @@ function worldOf(value: unknown, path: Path, options: ValidateOptions): World {
       variables: variablesOf(repo.variables, [...at, "variables"]),
       secrets: repo.secrets === undefined ? undefined : secretsOf(repo.secrets, [...at, "secrets"]),
       submodules: submodulesOf(repo.submodules, [...at, "submodules"]),
+      pipeline:
+        repo.pipeline === undefined
+          ? "classic"
+          : choice(repo.pipeline, [...at, "pipeline"], PIPELINES),
     } satisfies Repository;
   });
   if (repositories.length === 0) {
@@ -1028,6 +1035,7 @@ const EXPECT_FIELDS = [
   "fakes",
   "pods",
   "engine",
+  "logs",
   "violations",
 ];
 const ISSUE_CHECKS = ["labels", "no-labels", "comments", "commits", "pull-request"];
@@ -1076,6 +1084,7 @@ function expectationOf(value: unknown, path: Path, context: Context): Expectatio
         : list(fields.pods, at("pods"), (item, where) => podMatchOf(item, where, context)),
     engine:
       fields.engine === undefined ? undefined : engineOf(fields.engine, at("engine"), context),
+    logs: fields.logs === undefined ? undefined : list(fields.logs, at("logs"), logMatchOf),
     violations:
       fields.violations === undefined
         ? undefined
@@ -1102,6 +1111,18 @@ function commentMatchOf(value: unknown, path: Path, context: Context): CommentMa
           ? [text(fields.contains, [...path, "contains"])]
           : list(fields.contains, [...path, "contains"], text),
     by,
+    count: fields.count === undefined ? undefined : countOf(fields.count, [...path, "count"]),
+  };
+}
+
+function logMatchOf(value: unknown, path: Path): LogMatch {
+  const fields = record(value, path, ["job", "contains", "count"]);
+  required(fields, path, ["contains"]);
+  const texts = (item: unknown, at: Path) =>
+    typeof item === "string" ? [text(item, at)] : list(item, at, text);
+  return {
+    job: fields.job === undefined ? [] : texts(fields.job, [...path, "job"]),
+    contains: texts(fields.contains, [...path, "contains"]),
     count: fields.count === undefined ? undefined : countOf(fields.count, [...path, "count"]),
   };
 }

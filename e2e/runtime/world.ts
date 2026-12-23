@@ -18,7 +18,7 @@ import { codemanWorkflows, installedTemplates } from "./templates.ts";
 /**
  * Builds a scenario's world on fakes that were just reset: its users, organizations and
  * repositories (each from its fixture, with Codeman's workflow templates pinned to Codeman's
- * commit), Codeman's own public repository with its reusable workflows, the App and its installations, the
+ * commit, and the pipeline it names), Codeman's own public repository with its reusable workflows, the App and its installations, the
  * Google side that admits the scenario's owners, Runpod's, Salad's and OpenRouter's setups, and the agent's
  * script on the scripted model. Each scenario gets its own Firestore project, so no document of
  * an earlier scenario is in its store.
@@ -107,7 +107,6 @@ export async function buildWorld(
   const codemanSha = await github.resolve(codeman.fullName, codeman.defaultBranch);
   if (!codemanSha) throw new Error("Codeman's repository on the fake has no commit.");
 
-  const workflows = installedTemplates(codemanSha);
   const ownerIds = new Set<string>();
   for (const repository of world.repositories) {
     const collaborators: Record<string, Role> = { ...repository.collaborators };
@@ -117,7 +116,10 @@ export async function buildWorld(
       name: repository.name.split("/")[1] ?? repository.name,
       private: repository.private,
       drafts: repository.drafts,
-      files: { ...fixtureFiles(repository.fixture), ...workflows },
+      files: {
+        ...fixtureFiles(repository.fixture),
+        ...installedTemplates(codemanSha, repository.pipeline),
+      },
       ...(Object.keys(repository.submodules).length > 0
         ? { submodules: repository.submodules }
         : {}),

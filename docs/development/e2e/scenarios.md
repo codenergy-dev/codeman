@@ -99,6 +99,7 @@ actions:
 | `settings` | Both | `CODEMAN_SETTINGS`, as a mapping or as the [settings file's](../../settings/reference.md) text. A repository's replaces the organization's whole | Unset |
 | `variables` | Both | Other variables, `{ NAME: value }`, not `GITHUB_*` nor `CODEMAN_SETTINGS` | None |
 | `secrets` | Both | The provider secrets given: `openrouter`, `runpod`, `runpod-serverless` | A repository's organization's, else all three |
+| `pipeline` | Repository | The `codeman-task.yml` of its first commit: `classic`, one node per built-in stage (`src/testing/classic-codeman-task.yml`), which most scenarios' agents are scripted for; or `template`, the real `templates/codeman-task.yml`, as a new copy holds it, with its dynamic team | `classic` |
 | `submodules` | Repository | `{ path: sha }`: gitlinks of its first commit, as `git submodule add` records them, such as `{ vendor/lib: "<40 hex>" }`. The commit need not exist; the checkout leaves the path empty | None |
 
 A repository whose owner is no organization of the world belongs to a user account.
@@ -124,8 +125,8 @@ A repository whose owner is no organization of the world belongs to a user accou
 
 ### What the runtime adds
 
-- Codeman's own repository on the fake, with its workflows `select.yml` and `stage.yml` from the working tree. A `push` of a workflow file pins it as the templates do: `<codeman-commit-sha>` becomes that repository's commit.
-- Codeman's workflow templates in each repository's `.github/workflows/`, pinned to that repository's commit.
+- Codeman's own repository on the fake, with its reusable workflows `select.yml`, `stage.yml`, `check.yml` and `team.yml` from the working tree. A `push` of a workflow file pins it as the templates do: `<codeman-commit-sha>` becomes that repository's commit.
+- Codeman's workflow templates in each repository's `.github/workflows/`, pinned to Codeman's repository's commit: `templates/codeman.yml`, and the pipeline its `pipeline` field names as `codeman-task.yml`. A scenario that pushes its own pipeline replaces it.
 - The App, its private key, the key encryption secret, and fake provider keys.
 - The Google side, which admits the world's repository owners, and a new Firestore project.
 
@@ -172,6 +173,9 @@ agent:
 
 > [!NOTE]
 > A pod prepares a generator once a run whose tools may use it opens, which takes minutes: a tool's job waits for it, and a call that runs out of time while it waits answers that the pod is still preparing it. The `generators` scenarios' first call to a pod's tool retries `while: still preparing`, 40 times every 30 seconds.
+
+> [!NOTE]
+> With `pipeline: template`, the routed stages are the dynamic team's nine possible members. The route's output names each one in `route` or in `skipped`; otherwise the route fails, and the team runs them all. A team's script also gives the `merge` stage, its merge agent, as [`happy-path/default-template-to-done.yaml`](../../../e2e/scenarios/happy-path/default-template-to-done.yaml) does.
 
 > [!NOTE]
 > `delay` takes a number of milliseconds, not a duration such as `2s`.
@@ -267,6 +271,7 @@ A fake's key with a mapping that has no `path` takes the second form, such as `r
 | `fakes` | `{ <fake>: { <list>: { where, count } } }` | A fake's list has matching items |
 | `pods` | `[{ ref, pod, status, where, count }]` | The fake Runpod's pods. `ref` names the last that matches, for later checks; `pod` checks one named before |
 | `engine` | `{ pod, gateway, ollama, vllm, tee }` | A pod's gateway `/admin/status`, with the admin token derived from the account's key and the pod's `CODEMAN_NONCE`; Ollama's `/api/ps`, through the tee; vLLM's first model of `/v1/models`, with its `metrics` ([below](#vllms-metrics)); what the tee saw ([below](#the-tees-view)). `pod` is a ref; without it, the only live pod. A terminated pod gives its last state, read just before its container was removed |
+| `logs` | `[{ job, contains, count }]` | For each, as many jobs as `count`, at least one by default, ended with a log that holds each text of `contains`, required. `job` is text or texts the job's name holds, such as `Team (build)`; any job without it. Every run's jobs count, those that ended so far |
 | `violations` | `none` | No fake recorded a violation |
 
 Every scenario also ends with an implicit `violations: none`.
