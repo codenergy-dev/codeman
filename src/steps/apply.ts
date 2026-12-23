@@ -84,7 +84,13 @@ import { isStageState, type State } from "../state.ts";
 import { decisionsUrl, renderDecisions, renderRun, renderStatus, reportUrl } from "../status.ts";
 import { commandsAfter, type TaskContext } from "../tasks.ts";
 import { inlineText, type LinkResolver, oneLine, safeMarkdown, truncate } from "../text.ts";
-import { checkPlanResult, decodeText, isManifest, missingAttachmentsOf } from "../validate.ts";
+import {
+  checkPlanResult,
+  decodeText,
+  isManifest,
+  missingAttachmentsOf,
+  missingToolsOf,
+} from "../validate.ts";
 import {
   frontMatter,
   isWebPath,
@@ -1615,6 +1621,7 @@ async function finish(
     ...problems.map((error) => commandError(t, error)),
     ...(view.errors ?? []),
     ...attachmentWarnings(io, t),
+    ...toolsWarnings(io, t, task),
   ];
   // Workflows the agent wrote that wait for a maintainer, as they are on the branch now. The
   // record keeps each listed file's blob: an accept moves only those versions.
@@ -1811,6 +1818,14 @@ function attachmentWarnings(io: Io, t: Messages): string[] {
   ];
 }
 
+/** The generator tools a stage's agent went without, from its manifest, if it has one. */
+function toolsWarnings(io: Io, t: Messages, task: TaskContext): string[] {
+  if (task.action !== "implement") return [];
+  const manifest = readJson(join(io.resultDir, "manifest.json"));
+  const missing = isManifest(manifest) ? missingToolsOf(manifest) : undefined;
+  return missing ? [t.missingTools(task.stage ?? "code", missing)] : [];
+}
+
 /**
  * A team node's apply (docs/tasks/teams.md): replays the integration branch's commits on the task
  * branch, merges included, then records each member's status and outputs and the team's, and
@@ -1843,6 +1858,8 @@ interface TeamOutcome {
   summary?: string | undefined;
   reason?: string | undefined;
   why?: string | undefined;
+  /** The generator tools it went without, in its section. */
+  warning?: string | undefined;
   declared: Record<string, string | number | boolean | string[]>;
   decisions: TaskRecord["decisions"];
   commitMessage?: string | undefined;
@@ -1882,6 +1899,8 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
       });
       continue;
     }
+    const missing = missingToolsOf(manifest);
+    const known = missing ? { ...base, warning: t.missingTools(agent.stage, missing) } : base;
     const context = agentContext(task, agent);
     const output = existsSync(join(dir, "output.json"))
       ? parseStageOutput(
@@ -1899,7 +1918,7 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
         : manifest.budget
           ? "out-of-budget"
           : "failed";
-      outcomes.push({ ...base, status, why: status === "failed" ? output.error : undefined });
+      outcomes.push({ ...known, status, why: status === "failed" ? output.error : undefined });
       continue;
     }
     warnings.push(...cutTexts(t, output.value.cuts).map((text) => `${agent.stage}: ${text}`));
@@ -1910,7 +1929,7 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
     if (status === "awaiting-workflow" || status === "changes") status = "partial";
     if (unintegrated && (status === "done" || status === "skipped")) status = "partial";
     outcomes.push({
-      ...base,
+      ...known,
       status,
       summary: status === "skipped" ? output.value.reason : output.value.summary,
       reason: output.value.reason,
@@ -2119,8 +2138,10 @@ async function applyTeam(task: TaskContext, plan: TeamPlan, io: Io): Promise<voi
 function teamSection(t: Messages, one: TeamOutcome, podTime?: PodTime): string {
   const heading = one.role === "merge" ? t.teamMergeAgent : t.teamMember(one.stage);
   const text = [one.summary, one.why].filter((part): part is string => !!part).join("\n\n");
+  // Outside the report's cut: the warning always shows.
+  const warning = one.warning ? `\n\n${one.warning}` : "";
   const time = podTime ? `\n\n${t.teamPodTime(podTime, duration)}` : "";
-  return `#### ${heading}: ${one.status}\n\n${text === "" ? t.teamNoReport : truncate(text, 4000)}${time}`;
+  return `#### ${heading}: ${one.status}\n\n${text === "" ? t.teamNoReport : truncate(text, 4000)}${warning}${time}`;
 }
 
 /** Each agent's key outputs, by stage, from `team-open-key`. */

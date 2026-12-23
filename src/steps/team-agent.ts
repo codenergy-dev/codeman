@@ -48,7 +48,12 @@ import type { Services } from "../services.ts";
 import { MERGE_AGENT_STAGE } from "../stages.ts";
 import type { TaskContext } from "../tasks.ts";
 import { oneLine, truncate } from "../text.ts";
-import { generatorBackends, startGeneratorTools } from "../tools/agent.ts";
+import {
+  generatorBackends,
+  startGeneratorTools,
+  toolsNotice,
+  withSection,
+} from "../tools/agent.ts";
 import { toolPodAccess } from "../tools/runs.ts";
 import { LifeSigns, type SignedRun, Watch } from "../watch.ts";
 import {
@@ -213,7 +218,7 @@ async function teamAgentJob(services: Services, signs: LifeSigns): Promise<void>
       const prompt = `${stagePrompt(context, minutes, services.conventions, new Date(deadline))}\n\n${teamSection(context, plan, agent)}\n`;
       writeAsAgent(`${worktree}/${TASK_FILE}`, prompt, user);
       writeAsAgent(`${worktree}/${RULES_PATH}`, rules, user);
-      prepared.push({ agent, user, worktree, context });
+      prepared.push({ agent, user, worktree, context, prompt });
       result.agents[agent.stage] = { role: agent.role };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -307,7 +312,7 @@ async function teamAgentJob(services: Services, signs: LifeSigns): Promise<void>
   );
 
   const runOne = async (one: Prepared): Promise<void> => {
-    const { agent, user, worktree, context } = one;
+    const { agent, user, worktree, context, prompt } = one;
     const keyed = keys[agent.stage] ?? {};
     const overlay = new OverlayRuntime(
       runtime,
@@ -347,6 +352,18 @@ async function teamAgentJob(services: Services, signs: LifeSigns): Promise<void>
       ),
       log: overlay,
     });
+    // A member without its tools runs all the same, told so, with a warning in the log and in its
+    // section of the run comment (decision 2 of the plan for media stages in teams).
+    const notice = toolsNotice({
+      stage: agent.stage,
+      tools: context.tools ?? [],
+      started: tools?.kinds ?? [],
+      pods,
+      log: overlay,
+    });
+    if (notice.section) {
+      writeAsAgent(`${worktree}/${TASK_FILE}`, withSection(prompt, notice.section), user);
+    }
     const mounts: JailMounts = {
       binds: [
         {
@@ -478,6 +495,7 @@ async function teamAgentJob(services: Services, signs: LifeSigns): Promise<void>
       ...(supervised?.budget ? { budget: supervised.budget } : {}),
       durationMs: Date.now() - started,
       changes,
+      ...(notice.missing ? { missingTools: notice.missing } : {}),
     };
     writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
     if (access.stopped?.aborted) overlay.warning(`The run stopped: ${stopReason(access.stopped)}`);
@@ -544,6 +562,8 @@ interface Prepared {
   user: AgentUser;
   worktree: string;
   context: TaskContext;
+  /** Its task file, as first written. */
+  prompt: string;
 }
 
 /**

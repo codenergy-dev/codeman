@@ -331,7 +331,7 @@ test("a choice carries its tools' pods, one per pod, and what a media stage need
       accounts: ["runpod"],
     },
   );
-  assert.deepEqual(choice.toolsNeed, ["3d"], "the model-3d stage runs only with its tool's pod");
+  assert.deepEqual(choice.toolsNeed, ["3d"], "the model-3d stage's tool runs only on its pod");
   assert.deepEqual(parseInferenceChoice(JSON.stringify(choice)), choice);
   // The preview needs no tool: its pod opens when it can.
   const preview = resolveRun([{}, {}, file.value], { stage: "preview", tasks: 1 });

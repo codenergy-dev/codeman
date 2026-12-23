@@ -170,3 +170,19 @@ test("a waiting task's panel says when its fallbacks cannot serve it either", ()
   assert.ok(!en.waitingForTasks(4, "four", 3, 1).includes("other settings"));
   assert.ok(ptBR.waitingForTasks(4, "four", 3, 1, 1).includes("A outra configuração"));
 });
+
+test("a stage that ran without its generator tools says why, in each language", () => {
+  const pod = {
+    kinds: ["speech" as const, "music" as const],
+    reason: "pod" as const,
+    profiles: ["voice"],
+  };
+  assert.equal(
+    en.missingTools("audio", pod),
+    "The audio stage ran without its generator tools of kind `speech` and `music`: the pod of its profile `voice` could not open for this run. Its agent made its files by other means, or reported what it could not make.",
+  );
+  assert.equal(
+    ptBR.missingTools("audio", pod),
+    "A etapa audio rodou sem suas ferramentas de geração do tipo `speech` e `music`: o pod do seu perfil `voice` não pôde abrir nesta execução. O agente fez os arquivos por outros meios, ou relatou o que não conseguiu fazer.",
+  );
+});

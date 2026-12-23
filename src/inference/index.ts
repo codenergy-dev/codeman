@@ -171,8 +171,9 @@ interface Budgeted {
    */
   tools?: ToolPodChoice[] | undefined;
   /**
-   * The kinds a media stage needs a tool of, one at least, when only `tools` may serve them: the
-   * run does not open without one of them (step 12 of the plan for generators). Absent otherwise.
+   * The kinds a media stage makes its files with, when only `tools` may serve them: `open-key`
+   * warns when none of their pods opens, and the agent runs without them (decision 2 of the plan
+   * for media stages in teams). Absent otherwise.
    */
   toolsNeed?: GeneratorKind[] | undefined;
 }

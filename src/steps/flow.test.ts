@@ -6,7 +6,6 @@ import { after, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { claimsOf, endClaim } from "../claims.ts";
 import type { Change, Manifest } from "../collect.ts";
-import { encrypt } from "../crypto.ts";
 import { GITHUB } from "../platform/github/conventions.ts";
 import { stagePolicy } from "../policy.ts";
 import { routePrompt, stagePrompt } from "../prompt.ts";
@@ -26,7 +25,7 @@ import {
 } from "../testing/fake-platform.ts";
 import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { exampleSettings } from "../testing/settings-example.ts";
-import { agent } from "./agent.ts";
+import { toolsNotice } from "../tools/agent.ts";
 import { apply, checkMerge } from "./apply.ts";
 import { check, checkStart, checkStop } from "./check.ts";
 import { readTask } from "./common.ts";
@@ -54,7 +53,10 @@ async function selectStep(platform: FakePlatform): Promise<FakeRuntime> {
 function agentResult(
   files: Record<string, string | null>,
   output: unknown,
-  run: Pick<Manifest, "timedOut" | "wrappedUp" | "budget" | "attachments" | "hooks" | "merge"> = {
+  run: Pick<
+    Manifest,
+    "timedOut" | "wrappedUp" | "budget" | "attachments" | "hooks" | "merge" | "missingTools"
+  > = {
     timedOut: false,
   },
 ): void {
@@ -3706,20 +3708,22 @@ test("Codeman's image stage: image files only, its own file limit, and its image
   const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
   assert.match(prompt, /files over 16777216 bytes/);
   assert.match(prompt, /`media_generate_image`/);
-  // No image profile serves the stage: its agent job fails before anything is installed.
-  const SECRET = "a-secret-of-at-least-32-characters!";
-  const job = new FakeRuntime({
-    inputs: {
-      workdir,
-      "encrypted-key": encrypt("key", SECRET),
-      "encryption-secret": SECRET,
-    },
+  // No image profile serves the stage: its agent runs all the same, told so, with a warning in
+  // the job's log and in the run comment (decision 2 of the plan for media stages in teams).
+  const told = readTask(runtime);
+  const warned: string[] = [];
+  const notice = toolsNotice({
+    stage: told.stage,
+    tools: told.tools ?? [],
+    started: [],
+    log: { warning: (line) => warned.push(line) },
   });
-  await assert.rejects(
-    agent(fakeServices(platform, job)),
-    /The image stage makes its files with a generator's tool, and no generator profile of kind `image` serves it/,
+  assert.deepEqual(notice.missing, { kinds: ["image"], reason: "unserved" });
+  assert.match(
+    warned.join("\n"),
+    /The image stage goes without its generator tools of kind `image`/,
   );
-  assert.equal(JSON.parse(job.outputs["gateway-usage"] ?? "{}").requests, 0);
+  assert.match(notice.section ?? "", /none is available in this run/);
   assert.match(
     prompt,
     /Change only the paths that match `\*\.webp`, `\*\.png`, `\*\.jpg`, `\*\.jpeg`/,
@@ -3741,6 +3745,7 @@ test("Codeman's image stage: image files only, its own file limit, and its image
       ].join("\n"),
       commitMessage: "Draw the limiter's images",
     },
+    { timedOut: false, ...(notice.missing ? { missingTools: notice.missing } : {}) },
   );
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
@@ -3757,4 +3762,10 @@ test("Codeman's image stage: image files only, its own file limit, and its image
   // A file the stage may not change, and one the branch does not hold, stay text.
   assert.ok(run.includes("the source (src/limit.ts)"), run);
   assert.ok(run.includes("gone (assets/gone.webp)"), run);
+  assert.ok(
+    run.includes(
+      "- The image stage ran without its generator tools of kind `image`: no generator profile of kind `image` serves it (add one whose `stages` names image). Its agent made its files by other means, or reported what it could not make.",
+    ),
+    run,
+  );
 });

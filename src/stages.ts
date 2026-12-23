@@ -68,8 +68,9 @@ export const DYNAMIC_TEAM_STAGES: readonly Stage[] = [
 ];
 
 /**
- * The media stages, which make files with the generators' tools, and the kinds of tool each needs:
- * at least one of them, or its agent has nothing to work with (docs/tasks/media-stages.md).
+ * The media stages, which make files with the generators' tools, and the kinds of tool each uses:
+ * without one of them, its agent runs all the same, with a warning, and makes its files by other
+ * means (docs/tasks/media-stages.md).
  */
 export const MEDIA_STAGES = {
   image: ["image"],
@@ -101,6 +102,12 @@ export const DOCS_STAGE: PackagedStage = "docs";
  * (docs/tasks/preview.md).
  */
 export const PREVIEW_STAGE: PackagedStage = "preview";
+
+/**
+ * The generalist media stage: it makes every kind of media, with the generators' tools of every
+ * kind that profiles serve it, or by other means (docs/tasks/media-stages.md).
+ */
+export const ASSETS_STAGE: PackagedStage = "assets";
 
 /** Whether a name is one of the stages Codeman publishes besides the default pipeline's. */
 export function isPackagedStage(value: unknown): value is PackagedStage {

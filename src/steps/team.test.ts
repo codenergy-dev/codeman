@@ -109,7 +109,13 @@ function teamResult(
   base: string,
   agents: Record<
     string,
-    { role?: "member" | "merge"; output: unknown; commit?: string; integrated?: boolean }
+    {
+      role?: "member" | "merge";
+      output: unknown;
+      commit?: string;
+      integrated?: boolean;
+      missingTools?: Manifest["missingTools"];
+    }
   >,
   commits: TestCommit[] = [],
 ): void {
@@ -167,6 +173,7 @@ function teamResult(
       exitCode: 0,
       timedOut: false,
       changes: [],
+      ...(agent.missingTools ? { missingTools: agent.missingTools } : {}),
     };
     writeFileSync(join(own, "manifest.json"), JSON.stringify(manifest));
     writeFileSync(join(own, "output.json"), JSON.stringify(agent.output));
@@ -450,6 +457,72 @@ test("a team of two members: each commit integrated, the history replayed, one r
   assert.deepEqual(Object.keys(result.members as object), ["code", "test"]);
   assert.equal(team.released?.outputs["goes-on"], "true", "review works next in this run");
   assert.equal(run.inference.closed.length, 3);
+});
+
+test("a media member without its tool runs beside the other: its warning in its section", async () => {
+  const platform = new FakePlatform({
+    ".codeman/settings.yml": TEAM_SETTINGS,
+    ...teamPipeline("test image"),
+  });
+  const { issue, run } = await atTheTeam(
+    platform,
+    "57",
+    undefined,
+    ["test", "image"],
+    ["web", "design", "code"],
+  );
+  const team = await run.team((base) =>
+    teamResult(
+      base,
+      {
+        merge: { output: { status: "done", summary: "Integrated both members." } },
+        test: {
+          output: { status: "done", summary: "Tested it.", commitMessage: "Test the limiter" },
+          commit: "test",
+        },
+        image: {
+          output: {
+            status: "done",
+            summary: "Drew the hero as SVG, rendered to PNG.",
+            commitMessage: "Draw the hero",
+          },
+          commit: "image",
+          missingTools: { kinds: ["image"], reason: "unserved" },
+        },
+      },
+      [
+        {
+          name: "test",
+          parents: [base],
+          author: "test",
+          message: "Test the limiter",
+          files: { "test/limit.test.ts": "// limit\n" },
+        },
+        {
+          name: "image",
+          parents: ["test"],
+          author: "image",
+          message: "Draw the hero",
+          files: { "assets/hero.png": "png!" },
+        },
+      ],
+    ),
+  );
+  // Both members ran and their work is on the branch; the team is done.
+  assert.equal(team.applied?.outputs.status, "done");
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+  const branch = record(platform, issue)?.branch ?? "";
+  assert.equal(platform.file(branch, "test/limit.test.ts"), "// limit\n");
+  assert.equal(platform.file(branch, "assets/hero.png"), "png!");
+  const comment = platform.botComments(issue).at(-1) ?? "";
+  assert.match(comment, /The test member: done\n\nTested it\.\n/);
+  assert.doesNotMatch(comment, /Tested it\.\n\nThe image stage/);
+  assert.ok(
+    comment.includes(
+      "The image member: done\n\nDrew the hero as SVG, rendered to PNG.\n\nThe image stage ran without its generator tools of kind `image`: no generator profile of kind `image` serves it (add one whose `stages` names image). Its agent made its files by other means, or reported what it could not make.",
+    ),
+    comment,
+  );
 });
 
 test("a member without a seat waits for a later run while the other works", async () => {

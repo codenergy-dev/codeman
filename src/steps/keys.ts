@@ -281,25 +281,12 @@ async function open(services: Services, ledger: Ledger, run: string): Promise<Op
   runtime.mask(opened.credential);
   const need = choice.toolsNeed;
   if (need && !toolRuns.some(({ run: one }) => one.kinds.some((kind) => need.includes(kind)))) {
-    // A media stage's agent would have nothing to work with (step 12 of the plan for generators):
-    // the run ends before it starts, and records what it spent.
+    // A media stage's agent runs without its tools, and its job says why (decision 2 of the plan
+    // for media stages in teams): the tools' runs that did not open are recorded above.
     const kinds = need.map((kind) => `\`${kind}\``).join(" or ");
-    const reason = `The stage makes its files with a tool of kind ${kinds}, whose pod could not open: see the warnings above. The agent does not run.`;
-    runtime.error(reason);
-    await closeTools();
-    const usage = await inference()
-      .close(opened.handle, runtime)
-      .catch((error: unknown) => {
-        runtime.warning(
-          `Could not end the agent's run, which ends with its reservation: ${error instanceof Error ? error.message : error}`,
-        );
-        return undefined;
-      });
-    ledger.open(run, limit, opened.pods);
-    if (usage) ledger.close(run, usage, "");
-    else ledger.fail(run, reason);
-    await ledger.flush(runtime);
-    throw new Error(reason);
+    runtime.warning(
+      `The stage makes its files with a tool of kind ${kinds}, whose pod could not open: see the warnings above. Its agent runs without it, and makes its files by other means.`,
+    );
   }
   runtime.output("status", "opened");
   runtime.output("key-limit", limit.toFixed(2));
