@@ -26,10 +26,12 @@ from . import encode, gpu, tasks
 from .jobs import Busy, Jobs
 
 # No network at run time: the libraries read only the local directories they are given.
+# transformers 5.25 and later would otherwise swap layers for compiled kernels from the Hub on a GPU.
 OFFLINE = {
     "HF_HUB_OFFLINE": "1",
     "TRANSFORMERS_OFFLINE": "1",
     "HF_DATASETS_OFFLINE": "1",
+    "USE_HUB_KERNELS": "NO",
     "HF_HUB_DISABLE_TELEMETRY": "1",
     "HF_HUB_DISABLE_PROGRESS_BARS": "1",
     "DO_NOT_TRACK": "1",

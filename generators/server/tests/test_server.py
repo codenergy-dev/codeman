@@ -338,6 +338,7 @@ class Arguments(unittest.TestCase):
     def test_offline_environment(self):
         self.assertEqual(generators.OFFLINE["HF_HUB_OFFLINE"], "1")
         self.assertEqual(generators.OFFLINE["TRANSFORMERS_OFFLINE"], "1")
+        self.assertEqual(generators.OFFLINE["USE_HUB_KERNELS"], "NO")
 
 
 class CheckCode(unittest.TestCase):

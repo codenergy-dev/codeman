@@ -12,11 +12,11 @@
       "locks": {
         "cpu": {
           "path": "generators/locks/diffusers-cpu.json",
-          "sha256": "a68760439d665f9f5c8efe98dc406c764ddb066770b54c5d87546d232d94c572"
+          "sha256": "4bb8b6a6102ba6f0bdde9b4c4a5f3b61919d6f28075d338bb4f98252f9c5921b"
         },
         "cu130": {
           "path": "generators/locks/diffusers-cu130.json",
-          "sha256": "e362b423e91ac386122eba24fa91ceaefce3b035eabcb4407ad0f2473f5d6032"
+          "sha256": "7a13f477b713ceeb9acf9bd06f612e1f25016e09b7e3e41851f504dbbec01576"
         }
       }
     },
@@ -24,11 +24,11 @@
       "locks": {
         "cpu": {
           "path": "generators/locks/triposr-cpu.json",
-          "sha256": "b42b5a5496b630972c35ef6ebe9168d871ded3224789944e88187517d3145288"
+          "sha256": "349c91179040aeb252406da9879c5a87d3f42d2c3e593d3080cde4b8a782ecf2"
         },
         "cu130": {
           "path": "generators/locks/triposr-cu130.json",
-          "sha256": "7791914d17d01f8d303e4ac82ba4c7ac7042408afe364b1137c49710a19ff83e"
+          "sha256": "ce1f39c5b0650c2fc195d388b27fc4c2b3e0dd327b88bd1472abf71b617d6c7f"
         }
       },
       "sources": [

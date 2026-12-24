@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-24T15:30:00-03:00
-updated_at: 2026-12-24T16:40:00-03:00
+updated_at: 2026-12-24T17:20:00-03:00
 commit: e5bc78d
 ---
 
@@ -40,8 +40,11 @@ Answered by the maintainer on 2026-12-24:
    - its declared requirements against the locked `huggingface-hub`, `tokenizers` and `safetensors`.
 
    Done when the [dependencies](../development/dependencies.md) page records it, in its audit log and its tables.
+   - **Done on 2026-12-24.** Apache-2.0, the same 6 owners, attested, no advisory. `kernels` 0.19.3 (Apache-2.0, attested, a Rust extension whose crates are permissive but two MPL-2.0) and `tomlkit` 0.15.3 (MIT, no attestation) come with it; no advisory, no install script. Codeman's release policy, run on every generator against PyPI, PyTorch's index and OSV.dev: no block; one warning, a moderate Pillow advisory without a fix, published 2026-12-22, which the server does not reach. Recorded with the finding on Hub kernels.
 4. **Relock.** Run `scripts/lock-generators.ts` so transformers is 5.27.1 in each lock that holds it. Keep every other package at its locked version, unless transformers requires another one, and record each that moves. Done when `generators/locks/` and `generators/manifest.json` hold 5.27.1, and the diff moves no package that the upgrade does not explain.
+   - **Done on 2026-12-24.** transformers 5.24.1 → 5.27.1, `kernels` 0.19.3 and `tomlkit` 0.15.3 added, in all four locks; nothing else moved, models and TripoSR's sources unchanged. The script took 2.5 minutes.
 5. **Generator server.** Run the server's Python tests (`cd generators/server && python3 -I -B -m unittest discover -s tests -t .`), on the new tree where they import it. Done when they pass. If TripoSR's patches or VoxCPM2 break on 5.27.1, try 5.25.1, the first release with the fix, and record why.
+   - **Done on 2026-12-24.** 69 tests pass (`USE_HUB_KERNELS` included). The spot image with the new `cpu` locks imports TripoSR's patched code and VoxCPM2's modules offline; the [spot tests](../development/generator-server.md#spot-tests-on-cpu), with the e2e mirror's files, passed every job: TripoSR loads `model.ckpt` with the renamed ViT keys and makes meshes, BiRefNet included; FLUX.2 klein, Wan, the tiny VoxCPM2 and the fake music succeed. The diffusers run then fails its last assertion, that `/unload` names all four models: `spot/run.py` predates the server's one model per process (`86c28bf`), which unloads only the last; not a transformers break, left as it is.
 6. **E2E.** Run the `generators` scenarios locally that install the diffusers or TripoSR family, with `--down`. Done when they pass.
 7. **Docs.** The [dependencies](../development/dependencies.md) page names 5.27.1 wherever it states the version locked today, and keeps the history. Add an [upgrading](../installation/upgrading.md) entry if a repository must do anything. Done when no page states 5.24.1 as the version locked today.
 8. **Build.** `npm run lint`, `npm run typecheck`, `npm test` and `npm run build` pass, and `dist/` is current. Done when all pass.

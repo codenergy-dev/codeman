@@ -4,7 +4,7 @@
   "variant": "cpu",
   "requirements": [
     "diffusers==0.43.0",
-    "transformers==5.24.1",
+    "transformers==5.27.1",
     "accelerate==1.16.0",
     "ftfy==6.3.1",
     "imageio-ffmpeg==0.8.2",
@@ -22,7 +22,7 @@
   "noDeps": [
     "voxcpm==2.0.3"
   ],
-  "resolvedWith": "pip 26.3, python:3.12-slim for linux/amd64, --only-binary=:all:; PyPI uploaded prior to 2026-12-01T00:00:00Z, then https://download.pytorch.org/whl/cpu",
+  "resolvedWith": "pip 26.3, python:3.12-slim for linux/amd64, --only-binary=:all:; PyPI uploaded prior to 2026-12-17T00:00:00Z, then https://download.pytorch.org/whl/cpu",
   "packages": [
     {
       "name": "accelerate",
@@ -173,6 +173,12 @@
       "version": "1.6.0",
       "url": "https://files.pythonhosted.org/packages/18/53/84099323c2ec4be98d935f63c033ac4151ee83836ca1050ede3b3aadf155/joblib-1.6.0-py3-none-any.whl",
       "sha256": "3dbbf9f6e4b592a2357b854608e980fe6390d131d7a82f011a377ef2ebef7aba"
+    },
+    {
+      "name": "kernels",
+      "version": "0.19.3",
+      "url": "https://files.pythonhosted.org/packages/ab/de/508de106e3c502b854a7150c1cbd4be201ee0f4fdf5a03cfa716256dd3a3/kernels-0.19.3-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+      "sha256": "93e947f89d41afb366e51578def8bc992ee8acb053e47ca4dd7199656037b40e"
     },
     {
       "name": "lazy-importer",
@@ -391,6 +397,12 @@
       "sha256": "376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87"
     },
     {
+      "name": "tomlkit",
+      "version": "0.15.3",
+      "url": "https://files.pythonhosted.org/packages/c3/49/6b0a22e69c844c0b18cb66c206bdd791693d0cf845badc5f84e6448f2192/tomlkit-0.15.3-py3-none-any.whl",
+      "sha256": "a83ce6de3b648e68dd9b50aabadad749ba823eb58b1d026f3c0a283c4767a9c1"
+    },
+    {
       "name": "torch",
       "version": "2.14.1+cpu",
       "url": "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl",
@@ -410,9 +422,9 @@
     },
     {
       "name": "transformers",
-      "version": "5.24.1",
-      "url": "https://files.pythonhosted.org/packages/1c/45/8aa25aeec09086bfd5fa094b91917ff52025c55907363fc94022eac4a0df/transformers-5.24.1-py3-none-any.whl",
-      "sha256": "505b39d3e45a3715f3acb81b858eb245ce1a462373b7f99e26f0dcd41ed4cd0f"
+      "version": "5.27.1",
+      "url": "https://files.pythonhosted.org/packages/07/b3/ddfec4c96dec0665e71b5d3df9137959e934888d392fa491532b90e8ba12/transformers-5.27.1-py3-none-any.whl",
+      "sha256": "fa82934c056b7cbec8f5db14b2a9ed6ea80ca9e61594f35e434ce208ed5f3ca8"
     },
     {
       "name": "truststore",

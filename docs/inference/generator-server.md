@@ -44,7 +44,7 @@ The gateway installs each family's environment in the pod's [third stage](pods.m
 - **One model at a time:** a model's load first unloads the one the process holds, so that its memory never counts two ([the host's memory](pods.md#the-hosts-memory), [the GPU's](pods.md#what-the-generators-need)). The same model asked again stays loaded, as after its job: in the host's memory for diffusers' pipelines, on the GPU for the others.
 - **A job that fails or is cancelled** unloads its model too: a pipeline interrupted under CPU offload may leave a part of it on the GPU. An input image refused before the model runs does not. An unload that fails is logged, and the job ends as it did.
 - **Stop** with `SIGTERM`: running jobs are cancelled, the socket and the outputs are removed, and the process exits 0. Stopping the process is also the surest way to free a GPU.
-- **Offline:** the server sets `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE` and `HF_DATASETS_OFFLINE` before any library loads, and loads models from `--models` only, with safetensors, or `weights_only=True` for TripoSR's and VoxCPM2's pickles. It makes no network request.
+- **Offline:** the server sets `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE` and `HF_DATASETS_OFFLINE` before any library loads, and `USE_HUB_KERNELS=NO`, so transformers loads no compiled kernels from the Hub ([Hub kernels](../development/dependencies.md#hub-kernels)), and loads models from `--models` only, with safetensors, or `weights_only=True` for TripoSR's and VoxCPM2's pickles. It makes no network request.
 
 ## Routes
 

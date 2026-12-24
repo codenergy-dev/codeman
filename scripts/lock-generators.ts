@@ -5,14 +5,15 @@
 //   node scripts/lock-generators.ts
 //
 // It needs Docker and the network: pip 26.3 resolves each family in `python:3.12-slim` for
-// linux/amd64, first on PyPI with the policy's minimum age, then once per variant against
-// PyTorch's index with those versions as constraints. The models' files come from the Hub's API
+// linux/amd64, first on PyPI with the policy's minimum age and the committed locks' versions as
+// constraints, then once per variant against PyTorch's index with that pass's versions as
+// constraints. The models' files come from the Hub's API
 // at their pinned revisions, and TripoSR's code from GitHub at its commit; files the Hub keeps
 // in git, which it gives no SHA-256 for, are downloaded and hashed. Nothing it downloads runs.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -22,10 +23,11 @@ import {
   type GeneratorManifest,
   type LockedPackage,
   type ModelFile,
+  parseLock,
 } from "../src/inference/generator-releases.ts";
 
 /** pip refuses anything uploaded after this: the release policy's 7 days before the lock. */
-const UPLOADED_PRIOR_TO = "2026-12-01T00:00:00Z";
+const UPLOADED_PRIOR_TO = "2026-12-17T00:00:00Z";
 const PIP = "26.3";
 const IMAGE = "python:3.12-slim";
 /** Versions pip would otherwise take too young on PyPI for the CUDA tree (the audit). */
@@ -47,7 +49,7 @@ const FAMILIES: Record<string, { requirements: string[]; noDeps?: string[] }> = 
   diffusers: {
     requirements: [
       "diffusers==0.43.0",
-      "transformers==5.24.1",
+      "transformers==5.27.1",
       "accelerate==1.16.0",
       "ftfy==6.3.1",
       "imageio-ffmpeg==0.8.2",
@@ -66,7 +68,7 @@ const FAMILIES: Record<string, { requirements: string[]; noDeps?: string[] }> = 
   // Decision 16, with TripoSR's patches: no torchmcubes, rembg, gradio, xatlas nor moderngl.
   triposr: {
     requirements: [
-      "transformers==5.24.1",
+      "transformers==5.27.1",
       "einops",
       "omegaconf",
       "trimesh==5.2.2",
@@ -202,6 +204,8 @@ function resolveLocks(work: string): GeneratorLock[] {
   for (const [family, { requirements, noDeps }] of Object.entries(FAMILIES)) {
     writeFileSync(join(input, `${family}.txt`), `${requirements.join("\n")}\n`);
     writeFileSync(join(input, `${family}-nodeps.txt`), `${(noDeps ?? []).join("\n")}\n`);
+    const pinned = [...requirements, ...(noDeps ?? [])];
+    writeFileSync(join(input, `${family}-held.txt`), `${held(family, pinned).join("\n")}\n`);
   }
   writeFileSync(join(input, "cuda.txt"), `${CUDA_CONSTRAINTS.join("\n")}\n`);
   writeFileSync(join(input, "resolve.sh"), RESOLVE);
@@ -247,6 +251,30 @@ function resolveLocks(work: string): GeneratorLock[] {
   return locks;
 }
 
+/**
+ * The versions a family's committed locks hold, as constraints, so a relock moves only what a
+ * changed requirement needs: without their local labels, which PyTorch's builds add, and without
+ * torch and the packages the family pins (`name==version`), which keep their own pins. Delete a
+ * family's locks to resolve its whole tree again at `UPLOADED_PRIOR_TO`.
+ */
+function held(family: string, requirements: string[]): string[] {
+  const pins = requirements.filter((one) => one.includes("==")).map((one) => one.split("==")[0]);
+  const pinned = new Set(["torch", ...pins].map((one) => normalized(one ?? "")));
+  const versions = new Map<string, string>();
+  for (const variant of GENERATOR_VARIANTS) {
+    const path = join(out, "locks", `${family}-${variant}.json`);
+    if (!existsSync(path)) continue;
+    for (const { name, version } of parseLock(JSON.parse(readFileSync(path, "utf8"))).packages) {
+      if (!pinned.has(name)) versions.set(name, version.split("+")[0] ?? version);
+    }
+  }
+  return [...versions].map(([name, version]) => `${name}==${version}`).sort();
+}
+
+function normalized(name: string): string {
+  return name.toLowerCase().replace(/[-_.]+/g, "-");
+}
+
 /** The packages of one of pip's installation reports. */
 function installed(file: string): LockedPackage[] {
   const report = JSON.parse(readFileSync(file, "utf8")) as {
@@ -259,7 +287,7 @@ function installed(file: string): LockedPackage[] {
     const sha = download_info.archive_info?.hashes?.sha256;
     if (!sha) throw new Error(`pip gave no SHA-256 for ${metadata.name} ${metadata.version}.`);
     return {
-      name: metadata.name.toLowerCase().replace(/[-_.]+/g, "-"),
+      name: normalized(metadata.name),
       version: metadata.version,
       url: download_info.url,
       sha256: sha,
@@ -267,12 +295,13 @@ function installed(file: string): LockedPackage[] {
   });
 }
 
-/** pip's two passes, in the container: PyPI with the minimum age, then each variant. */
+/** pip's two passes, in the container: PyPI with the minimum age and the held versions, then each variant. */
 const RESOLVE = `set -eu
 python -m pip install -q --disable-pip-version-check --root-user-action=ignore pip==${PIP}
 P="pip install --disable-pip-version-check --root-user-action=ignore -q --dry-run --ignore-installed --only-binary=:all:"
 for family in $FAMILIES; do
-  $P --uploaded-prior-to ${UPLOADED_PRIOR_TO} -r /in/$family.txt "torch==${TORCH}" --report /tmp/$family-pypi.json
+  $P --uploaded-prior-to ${UPLOADED_PRIOR_TO} -c /in/$family-held.txt -r /in/$family.txt "torch==${TORCH}" \\
+    --report /tmp/$family-pypi.json
   python - "$family" <<'PY'
 import json, sys
 family = sys.argv[1]
