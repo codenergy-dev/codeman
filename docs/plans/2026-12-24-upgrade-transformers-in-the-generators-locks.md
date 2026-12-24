@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-24T15:30:00-03:00
-updated_at: 2026-12-24T15:30:00-03:00
+updated_at: 2026-12-24T16:40:00-03:00
 commit: e5bc78d
 ---
 
@@ -31,6 +31,7 @@ Answered by the maintainer on 2026-12-24:
 
 1. **Plan.** This file.
 2. **Sources.** Save the advisory's OSV.dev record in `docs/web/osv/`, and transformers 5.27.1's PyPI page in `docs/web/pypi/`, with a command, as their tools say. Done when both pages exist.
+   - **Done on 2026-12-24.** Also the PyPI pages of `kernels` 0.19.3 and `tomlkit` 0.15.3, the OSV.dev record of the Pillow advisory the policy now warns of, and transformers' `hub_kernels.py` and `modeling_utils.py` at `v5.27.1`, in `docs/web/transformers/`.
 3. **Audit.** Check transformers 5.27.1 and every package that moves with it:
    - license;
    - maintainers;
@@ -45,6 +46,13 @@ Answered by the maintainer on 2026-12-24:
 7. **Docs.** The [dependencies](../development/dependencies.md) page names 5.27.1 wherever it states the version locked today, and keeps the history. Add an [upgrading](../installation/upgrading.md) entry if a repository must do anything. Done when no page states 5.24.1 as the version locked today.
 8. **Build.** `npm run lint`, `npm run typecheck`, `npm test` and `npm run build` pass, and `dist/` is current. Done when all pass.
 9. **Complete.** Set `completed`. Then the maintainer runs the pod check again.
+
+## Taken while implementing
+
+- **What moves with transformers:** every release with the fix, 5.25.0 to 5.27.1, requires `kernels>=0.19.1,<0.20` and `huggingface-hub>=2.4.0`. The locks hold `huggingface-hub` 2.5.0, `tokenizers` 0.23.3 and `safetensors` 0.8.0, which satisfy it, so only `kernels` and its one new requirement, `tomlkit`, join both families' trees. 5.25.1 would bring the same two, so it is no fallback for them.
+- **The lock script holds the rest:** `scripts/lock-generators.ts` takes the committed locks' versions as constraints of its PyPI pass, but for the packages a requirement pins, so a relock moves only what a changed requirement needs. `UPLOADED_PRIOR_TO` moves to 2026-12-17, 7 days before the lock, which admits transformers 5.27.1 (2026-12-11); the two new packages resolve at that cutoff.
+- **Hub kernels stay off:** from 5.25.0, with `kernels` installed, `from_pretrained` defaults to `use_kernels=True`, which on CUDA replaces layers such as RMSNorm with compiled kernels it downloads from the Hub (`kernels-community/*`), at no revision Codeman pins. 5.24.1 defaulted to `False`. The generator server adds `USE_HUB_KERNELS=NO` to its offline environment, which keeps 5.24.1's behavior: no code from the Hub, no network at run time. The CPU e2e suite cannot show it, since no Hub kernel maps to CPU.
+- **Sources:** the PyPI pages of `kernels` and `tomlkit` are recorded too, as for every package the audit names.
 
 ## Out of scope
 
