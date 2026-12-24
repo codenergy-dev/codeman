@@ -384,8 +384,8 @@ export const en: Messages = {
   routeChosen: (stages) => `The routing agent chose these stages, in order: ${stages}.`,
   routeLabel: "Route",
   leftOutLabel: "Left out",
-  routeFallback: (stages) =>
-    `Codeman could not use the routing agent's result, so the stages run in their fixed order: ${stages}.`,
+  routeBlocked: (unfinished) =>
+    `Codeman could not use the routing agent's result, so the task is blocked: no stage runs on a route that did not work.${unfinished ? " The agent did not finish: the run log says why, and if it ran out of time, raise `agent-minutes` in the settings or the profile that serve the route." : ""} Comment \`/codeman continue <guidance>\` to route again: the routing agent reads your guidance. If the plan itself must change, comment \`/codeman replan <what to change>\`.`,
   workDone:
     "The work is done and reviewed. Review the pull request. To ask for changes, submit a review that requests them, or comment `/codeman fix <what to change>` on the pull request.",
 

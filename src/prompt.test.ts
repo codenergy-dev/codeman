@@ -633,7 +633,7 @@ test("the routing agent learns the stages, why it runs, and the output's shape",
     {
       ...task,
       action: "route",
-      route: { trigger: "fix", fallback: "code" },
+      route: { trigger: "fix" },
       requests: [{ kind: "fix", author: "alice", text: "Rename the limiter." }],
       record: planned,
     },
@@ -699,7 +699,7 @@ test("a stage gets the routing agent's brief as data", () => {
     45,
     GITHUB,
   );
-  assert.ok(!empty.includes("## Brief from the routing agent"), "the fixed order has no brief");
+  assert.ok(!empty.includes("## Brief from the routing agent"), "an empty brief adds no section");
 });
 
 test("every agent reads docs/web/ as data, and the web stage records pages from their sources", () => {

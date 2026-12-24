@@ -53,6 +53,7 @@ import {
   reportOf,
   restarted,
   type TaskRecord,
+  unroutedRequests,
   withNode,
   writeAnswers,
 } from "../record.ts";
@@ -966,22 +967,21 @@ export async function checkMerge(
 
 /**
  * Records the routing agent's choice and starts its first stage; review always ends the route.
- * A route that cannot be used falls back to the fixed order, so a router failure does not stop
- * the task.
+ * A route that cannot be used blocks the task: no routed node runs on it, and its requests wait
+ * for the route after `/codeman continue`.
  */
 async function applyRoute(task: TaskContext, io: Io): Promise<void> {
   if (!task.record) return blocked(io, task, "The task has no record of its plan.");
   const t = say(task);
-  // The requests the router handled, which its stages read again.
+  // The requests the router handled, which its stages read again: from those an earlier route
+  // that could not be used left.
+  const after = unroutedRequests(task.record)?.after ?? {
+    commentId: task.record.processedCommentId,
+    reviewId: task.record.processedReviewId ?? 0,
+  };
   const requests =
     task.requests.length > 0 || task.reviews.length > 0
-      ? {
-          after: {
-            commentId: task.record.processedCommentId,
-            reviewId: task.record.processedReviewId ?? 0,
-          },
-          upTo: task.processed,
-        }
+      ? { after, upTo: task.processed }
       : undefined;
   // The routed nodes after the route in its leg, among which it chooses.
   const choices = routeChoices(task.flow, task.leg);
@@ -997,37 +997,47 @@ async function applyRoute(task: TaskContext, io: Io): Promise<void> {
         trigger: task.trigger ?? task.record?.trigger,
       },
       "route",
-      { status: view.outcome === "done" ? "done" : "failed", runs: 0, outputs: { route } },
+      { status: "done", runs: 0, outputs: { route } },
     );
     // A dynamic team's members (docs/tasks/teams.md): `${{ needs.route.outputs.stages }}`.
     io.runtime.output("stages", route.stages.map((step) => step.stage).join(" "));
     return finish(io, task, stageState(next[0] ?? "review", task.flow), { ...view, record });
   };
-  const fallback = (error: string): Promise<void> => {
-    // The leg's routed nodes, from the fallback's on when the pipeline has it.
-    const from = choices.indexOf(task.route?.fallback ?? "design");
-    const stages = from === -1 ? choices : choices.slice(from);
-    io.runtime.warning(oneLine(error));
-    return start(
-      { stages: stages.map((stage) => ({ stage, brief: "" })), skipped: [], requests },
+  const block = (error: string, unfinished: boolean): Promise<void> => {
+    io.runtime.error(oneLine(error));
+    // It resumes at the route, with no stage chosen: no routed node of this run starts, and the
+    // requests it saw stay for the next route.
+    const record: TaskRecord = withNode(
       {
-        outcome: "failed",
-        message: t.routeFallback(stages.map((stage) => t.stage(stage)).join(", ")),
-        errors: [error],
+        ...(task.record as TaskRecord),
+        next: task.leg,
+        trigger: task.trigger ?? task.record?.trigger,
+      },
+      "route",
+      {
+        status: "failed",
+        runs: 0,
+        outputs: { route: { stages: [], skipped: [], requests } },
       },
     );
+    return finish(io, task, "blocked", {
+      outcome: "failed",
+      record,
+      message: t.routeBlocked(unfinished),
+      errors: [error],
+    });
   };
 
   const outputFile = join(io.resultDir, "output.json");
   if (io.jobs.agentJob !== "success" || !existsSync(outputFile)) {
-    return fallback("The routing agent did not finish, or wrote no output.json.");
+    return block("The routing agent did not finish, or wrote no output.json.", true);
   }
   const output = parseRouteOutput(
     readFileSync(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
     outputLimits(task.settings),
     choices,
   );
-  if (!output.ok) return fallback(output.error);
+  if (!output.ok) return block(output.error, false);
   const { value } = output;
   const cuts = cutTexts(t, value.cuts);
   // Kept short: the record lives in the status comment, which the platform limits in size.

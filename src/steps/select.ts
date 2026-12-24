@@ -35,6 +35,7 @@ import {
   routeOf,
   statusMarker,
   type TaskRecord,
+  unroutedRequests,
 } from "../record.ts";
 import { type UnservedAgent, unservedAgent } from "../rounds.ts";
 import type { Runtime } from "../runtime/runtime.ts";
@@ -649,8 +650,14 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
         ? applyCommands(record, sources).record.decisions.filter((decision) => decision.answer)
         : [];
     const resume = pending === "resume";
-    // A route's stages read the requests its router handled, then any newer ones.
-    const window = action === "implement" ? routeOf(record)?.requests : undefined;
+    // A route's stages read the requests its router handled, then any newer ones; a route reads
+    // those an earlier route left when its result could not be used.
+    const window =
+      action === "implement"
+        ? routeOf(record)?.requests
+        : action === "route"
+          ? unroutedRequests(record)
+          : undefined;
     const windowReviews = window
       ? authorizedReviews(
           talk.reviews,
@@ -1154,7 +1161,7 @@ export interface ResumePoint {
   leg: Stage[];
   /** The trigger that starts the leg in this run; none when the task goes on where it was. */
   trigger?: Trigger | undefined;
-  /** For the route: why it runs, and the first routed node of its fallback. */
+  /** For the route: why it runs. */
   route?: TaskContext["route"];
 }
 
@@ -1205,14 +1212,7 @@ export function resumePoint(
     node,
     leg,
     trigger,
-    ...(node === "route"
-      ? {
-          route: {
-            trigger: routeTrigger,
-            fallback: routeTrigger === "fix" || routeTrigger === "changes" ? "code" : "design",
-          },
-        }
-      : {}),
+    ...(node === "route" ? { route: { trigger: routeTrigger } } : {}),
   };
 }
 
@@ -1243,7 +1243,7 @@ export function afterSettle(
       node,
       leg,
       trigger: "decisions",
-      ...(node === "route" ? { route: { trigger: "decisions", fallback: "design" } } : {}),
+      ...(node === "route" ? { route: { trigger: "decisions" } } : {}),
     };
   }
   const stopped = record.next?.[0];
@@ -1257,7 +1257,7 @@ export function afterSettle(
     return {
       node: stopped,
       leg,
-      ...(stopped === "route" ? { route: { trigger: "continue", fallback: "design" } } : {}),
+      ...(stopped === "route" ? { route: { trigger: "continue" } } : {}),
     };
   }
   return undefined;

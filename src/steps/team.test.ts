@@ -899,6 +899,52 @@ test("a team that no settings serve at its size stops, and the next run blocks t
   );
 });
 
+test("a route that cannot be used blocks the task: the dynamic team runs no member and no merge agent", async () => {
+  const path = ".ci/workflows/codeman-task.yml";
+  const files = teamPipeline();
+  const dynamic = (files[path] ?? "").replace(
+    "stages: code test",
+    `stages: \${{ needs.route.outputs.stages }}`,
+  );
+  assert.notEqual(dynamic, files[path]);
+  const platform = new FakePlatform({
+    ".codeman/settings.yml": TEAM_SETTINGS,
+    ...files,
+    [path]: dynamic,
+  });
+  platform.maintainers.add("alice");
+  const issue = platform.openIssue("alice", "Add a limiter", "Limit requests.");
+  const planning = new Run(platform, "710");
+  await planning.select();
+  const { planPath } = readTask(new FakeRuntime({ inputs: { workdir, task: "1" } }));
+  await planning.work(
+    "plan",
+    { summary: "Adds a limiter.", decisions: [] },
+    { [planPath]: "# Plan\n" },
+  );
+  const run = new Run(platform, "71");
+  await run.select();
+  await run.idle("plan");
+  // A route without review cannot be used.
+  const routed = await run.work("route", {
+    status: "done",
+    summary: "Code alone.",
+    route: [{ stage: "code", brief: "Brief for code." }],
+    skipped: [],
+  });
+  assert.equal(routed.outputs.continues, "false");
+  assert.equal(routed.outputs.stages, undefined);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
+  for (const stage of ["web", "design"]) await run.idle(stage);
+
+  const team = await run.team(() => assert.fail("no agent of the team runs"), "");
+  assert.equal(team.started.outputs.works, "false", "the team does not start");
+  assert.equal(team.started.outputs.agents, undefined, "no member and no merge agent");
+  assert.match(team.started.logged("info").join("\n"), /the route did not choose it/);
+  assert.deepEqual(record(platform, issue)?.next?.[0], "route", "it resumes at the route");
+  assert.match(platform.botComments(issue).at(-1) ?? "", /so the task is blocked/);
+});
+
 test("a member asking for decisions waits for the answers while the other's work is kept", async () => {
   const platform = new FakePlatform({
     ".codeman/settings.yml": TEAM_SETTINGS,

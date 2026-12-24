@@ -391,8 +391,8 @@ export const ptBR: Messages = {
   routeChosen: (stages) => `O agente de roteamento escolheu estas etapas, nesta ordem: ${stages}.`,
   routeLabel: "Rota",
   leftOutLabel: "Deixadas de fora",
-  routeFallback: (stages) =>
-    `O Codeman não conseguiu usar o resultado do agente de roteamento, então as etapas rodam na ordem fixa: ${stages}.`,
+  routeBlocked: (unfinished) =>
+    `O Codeman não conseguiu usar o resultado do agente de roteamento, então a tarefa está bloqueada: nenhuma etapa roda sem um roteamento válido.${unfinished ? " O agente não terminou: o log da rodada diz por quê, e, se o tempo acabou, aumente o `agent-minutes` nas configurações ou no perfil que atendem o roteamento." : ""} Comente \`/codeman continue <orientação>\` para rotear de novo: o agente de roteamento lê a sua orientação. Se o próprio plano precisar mudar, comente \`/codeman replan <o que mudar>\`.`,
   workDone:
     "O trabalho está feito e revisado. Revise o pull request. Para pedir mudanças, envie uma revisão pedindo-as ou comente `/codeman fix <o que mudar>` no pull request.",
 

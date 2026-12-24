@@ -304,8 +304,11 @@ export interface Messages {
   routeChosen(stages: string): string;
   routeLabel: string;
   leftOutLabel: string;
-  /** The router's result could not be used: the stages run in their fixed order. */
-  routeFallback(stages: string): string;
+  /**
+   * The router's result could not be used, so the task is blocked, and how to try again;
+   * `unfinished` when the agent did not finish or wrote no output.
+   */
+  routeBlocked(unfinished: boolean): string;
 
   // Accepting workflows.
   accepted(by: string, paths: string): string;

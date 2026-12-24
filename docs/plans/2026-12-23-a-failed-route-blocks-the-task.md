@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-23T18:10:00-03:00
-updated_at: 2026-12-23T18:25:00-03:00
+updated_at: 2026-12-23T19:10:00-03:00
 commit: 0089176
 ---
 
@@ -55,14 +55,22 @@ Answered by the maintainer on 2026-12-23: 1. A, every pipeline. 2. A, add the sc
    - the message gives what to do.
 
    The `route.fallback` field of the task context, which only the fixed order read, goes away. Done when the unit tests cover each case: an agent that failed, a missing `output.json`, and an invalid one.
+
+   Done: `applyRoute` blocks, and `route.fallback` is gone. An agent that failed and a missing `output.json` share one path, which a test covers with no `output.json`. A route without review covers an invalid one.
 3. **What to do, in the message.** The run comment names the reason, then says how to try again:
    - `/codeman continue <guidance>` routes again, the guidance reaching the router;
    - `/codeman replan <what to change>` applies when the plan itself must change;
    - when the agent did not finish, the run's log and the profile's time limit say why.
 
    Both languages carry it. Done when `en` and `pt-BR` have the message and a test reads it.
+
+   Done: `routeBlocked` replaces `routeFallback`, and tests read it in both languages.
 4. **The same run idles after the route.** When the route blocks, no routed node of the same workflow run starts, and a dynamic team runs no member and no merge agent. Done when a test covers the team.
+
+   Done: the blocked state already stops the run: `continues` is false, so the claim ends and later nodes are idle. The route also records no stage chosen and writes no `stages` output, so a dynamic team's round is empty. A team test covers it.
 5. **The requests survive.** A route started by `/codeman fix`, or by a review, that blocks keeps its requests unhandled, so the route after `/codeman continue` reads them again. Done when a test covers it, or the test shows it already holds.
+
+   Done: it did not hold. A blocked finish marks the requests handled, so the route after `/codeman continue` saw only the guidance. Now the blocked route records the window of requests it saw, and the next route reads it again, as do the stages it chooses. Tests cover a `/codeman fix` and a review requesting changes.
 6. **E2E.** Write `failures/route-fails-blocks` and run it locally, alone, with `--down`. Done when it passes.
 7. **Docs.** Update these pages:
    - [stages](../tasks/stages.md#when-its-result-cannot-be-used): replace the fixed order with the block.
@@ -75,6 +83,12 @@ Answered by the maintainer on 2026-12-23: 1. A, every pipeline. 2. A, add the sc
    Done when no page describes the fixed order for a failed route.
 8. **Build.** `npm run lint`, `npm run typecheck`, `npm test` and `npm run build` pass, and `dist/` is current. Done when all pass.
 9. **Complete.** Set `completed`.
+
+## Taken while implementing
+
+- **Where the requests wait.** A route that cannot be used records itself as `failed`, with no stage chosen and the window of requests it saw. The handled IDs still advance, so the requests start no run again. The next route reads the window, and keeps its start for the stages it chooses.
+- **One message for an agent that did not finish.** An agent that failed and a missing `output.json` look alike in the job's results, so one message covers both. It points to the run log and to `agent-minutes`.
+- **Other blocks before the route's logic.** A route blocked before its agent ran, as without a key, still marks the requests handled. That is not a route whose result cannot be used, so it is left as it is.
 
 ## Out of scope
 
