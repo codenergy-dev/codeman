@@ -7,9 +7,9 @@
 // It needs Docker and the network: pip 26.3 resolves each family in `python:3.12-slim` for
 // linux/amd64, first on PyPI with the policy's minimum age and the committed locks' versions as
 // constraints, then once per variant against PyTorch's index with that pass's versions as
-// constraints. The models' files come from the Hub's API
-// at their pinned revisions, and TripoSR's code from GitHub at its commit; files the Hub keeps
-// in git, which it gives no SHA-256 for, are downloaded and hashed. Nothing it downloads runs.
+// constraints. The models' files come from the Hub's API at their pinned revisions, and TripoSR's
+// code from GitHub at its commit; files the Hub keeps in git, which it gives no SHA-256 for, are
+// downloaded and hashed. Nothing it downloads runs.
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
