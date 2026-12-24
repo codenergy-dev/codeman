@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-12-24T15:30:00-03:00
-updated_at: 2026-12-24T17:12:40-03:00
+updated_at: 2026-12-24T17:45:00-03:00
 commit: e5bc78d
 ---
 
@@ -26,6 +26,8 @@ Answered by the maintainer on 2026-12-24:
 - Upgrade transformers rather than add an exception.
 - Work on the branch `features/media-stages-in-teams-and-an-assets-stage`, in a plan of its own.
 - Run the e2e scenarios this needs locally.
+
+Approved by the maintainer on 2026-12-24, after implementation: `kernels` 0.19.3 and `tomlkit` 0.15.3, which transformers 5.27.1 requires, join the locks; the generator server keeps `USE_HUB_KERNELS=NO` (see Taken while implementing).
 
 ## Steps
 
