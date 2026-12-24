@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-24T15:30:00-03:00
-updated_at: 2026-12-24T17:20:00-03:00
+updated_at: 2026-12-24T16:33:48-03:00
 commit: e5bc78d
 ---
 
@@ -48,6 +48,7 @@ Answered by the maintainer on 2026-12-24:
 6. **E2E.** Run the `generators` scenarios locally that install the diffusers or TripoSR family, with `--down`. Done when they pass.
 7. **Docs.** The [dependencies](../development/dependencies.md) page names 5.27.1 wherever it states the version locked today, and keeps the history. Add an [upgrading](../installation/upgrading.md) entry if a repository must do anything. Done when no page states 5.24.1 as the version locked today.
 8. **Build.** `npm run lint`, `npm run typecheck`, `npm test` and `npm run build` pass, and `dist/` is current. Done when all pass.
+   - **Done on 2026-12-24.** Lint (403 files) and typecheck pass; `npm test`: 1,920 tests, 1,909 pass, 11 skipped, none fail. `dist/gateway.js` embeds the generator server, so it changes with `USE_HUB_KERNELS`.
 9. **Complete.** Set `completed`. Then the maintainer runs the pod check again.
 
 ## Taken while implementing
