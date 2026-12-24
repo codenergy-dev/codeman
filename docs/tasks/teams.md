@@ -20,7 +20,7 @@ A team is a job that calls Codeman's `team.yml`, pinned to [Codeman's commit](..
     secrets: *codeman
 ```
 
-The [template](../../templates/codeman-task.yml) shows one, commented out.
+The [template](../../templates/codeman-task.yml) runs one by default: `build`, a [dynamic team](#dynamic-teams) between the conflicts' resolution and docs ([the default pipeline](pipeline.md#the-default-pipeline)).
 
 ### Inputs
 
@@ -37,21 +37,34 @@ Its outputs are a stage node's, `status` and `result`. `result` holds `{ report,
 
 ### Members
 
-`select` refuses a team when:
+Every stage that commits its work may be a member: `web`, `design`, `code`, `test`, [`docs`](docs-stage.md), the [media stages](media-stages.md), [`assets`](assets-stage.md), and the repository's own stages. `select` refuses a team when:
 
 | Rule | Why |
 | --- | --- |
 | It lists no stage | A team runs at least one member, besides its merge agent |
 | It lists a stage twice | Each member is one agent |
-| A member is `plan`, `route`, `review`, `merge`, a stage Codeman publishes besides the seven (`resolve-conflicts`, `docs`, `preview`, or a [media stage](media-stages.md)), or a stage that commits nothing | Members work on the plan and commit their work, before review |
+| A member is `plan` | The plan stage starts the task, and every member works from its plan |
+| A member is `route` | The route chooses the stages that run, a team's members among them |
+| A member is `review` | Review has the last word, after every member's work |
+| A member is `merge` | Every team already runs it, as its [merge agent](#the-merge-agent) |
+| A member is `resolve-conflicts` | It commits a merge of the default branch, which the team's [replay](#what-lands-on-the-task-branch) cannot recreate: give it a node of its own |
+| A member is `preview` | It presents the work after review, and a team comes before review: give it a node of its own |
+| A member commits nothing, as a stage with `changes: none` | Members commit their work |
 | A member has a node of its own, or is in another team | A stage is one node, or one team's member |
 | Its name is one of Codeman's stages, or another node's | A node's name is its own |
 
+A member works at the same time as the others. A `docs` member, for one, checks the documentation while the code is written: a `docs` node after the team sees their finished work instead.
+
 ### Dynamic teams
 
-`stages: ${{ needs.route.outputs.stages }}` runs the stages the route chose. Its possible members are the built-in routed stages, `web`, `design`, `code` and `test`, that have no node of their own. A route node must come before it, and only one team of a pipeline may be dynamic.
+`stages: ${{ needs.route.outputs.stages }}` runs the stages the route chose. Its possible members are `web`, `design`, `image`, `video`, `audio`, `model-3d`, `assets`, `code` and `test`: the [routed](../glossary.md#routed-stage) stages Codeman publishes, but review, that have no node of their own and are in no other team. The route's prompt lists them, each with its `description`.
 
-A route node's `stages` output holds its choice, separated by spaces. When it is empty, as in a run that started after the route, the team takes the route's choice from the task's record.
+- A route node must come before it, and only one team of a pipeline may be dynamic.
+- Make the team need the route directly, as the template does, beside any other node it follows: a job reads the outputs of the jobs its own `needs` lists, not those of their dependencies ([the `needs` context](../web/github/contexts-reference.md#needs-context)).
+- A route node's `stages` output holds its choice, separated by spaces. When it is empty, as in a run that started after the route, the team takes the route's choice from the task's record.
+- A routed stage of the repository's own is no possible member: list it in a fixed team, or give it a node.
+- When the route chooses none of its members, the team is idle in that leg, and so is its merge agent.
+- When the route's result cannot be used, the task blocks, and the team is idle: no member and no merge agent works ([when its result cannot be used](stages.md#when-its-result-cannot-be-used)).
 
 ## How a team runs
 
@@ -100,6 +113,16 @@ An agent whose stage a generator serves also gets the [generator tools](generato
 > [!IMPORTANT]
 > A member's messages are untrusted text for the others, as the issue's text is. The chat gives no agent a way to act on another's files: it only relays text.
 
+### Media members
+
+A [media stage](media-stages.md) or [`assets`](assets-stage.md) works in a team as it does in a node of its own:
+
+- **Its tools.** It gets its stage's [generator tools](generator-tools.md) beside the chat: on its group's pod, on a [tool's pod](../inference/pods.md#a-tools-pod), or on OpenRouter.
+- **Requests.** The other members ask it for files through the chat, and it tells each where its files are as soon as they exist. A member reads them on the integration branch once they are merged.
+- **Without its tools,** its agent runs all the same, and makes its files by other means. The job's log has a warning, and so does the member's section of the run comment ([without its tools](media-stages.md#without-its-tools)).
+- **Its files** show in its section of the run comment, as a single node's do ([how the issue shows its files](media-stages.md#how-the-issue-shows-its-files)).
+- **Its limits.** The replay checks its commit against its own stage's contract: its formats, `max-file-bytes` and `max-bytes`.
+
 ### Seats, keys and time
 
 A team runs as many members as its `stages` list. The runner's CPU and memory, which their harnesses share, and the profiles that serve them are yours to size.
@@ -134,6 +157,50 @@ profiles:
 ```
 
 With vLLM, set `max-num-seqs` and `max-model-len` the same way. Fewer parallel requests keep a larger context, and the agents then take turns at the engine.
+
+#### One pod for the team and its generators
+
+A [group](../settings/profiles.md#groups) puts the team's language model and its generators on one pod. Here a single pod serves every agent of a team of `design`, `image`, `assets` and `code`, and the image and speech tools:
+
+```yaml
+profiles:
+  - name: crew               # every agent of the team, the merge agent included
+    stages: [merge, design, image, assets, code]
+    provider: runpod-pod
+    gpu: NVIDIA RTX PRO 6000 Blackwell Server Edition
+    model: qwen3-coder:30b
+    group: studio
+    concurrency: 1           # one pod for the task's five agents
+    ollama:
+      num-parallel: 5        # the merge agent and four members, side by side
+      context-length: 65536
+  - name: painter            # the image tool of design, image and assets, on the same pod
+    stages: [design, image, assets]
+    model: black-forest-labs/FLUX.2-klein-4B
+    group: studio
+  - name: narrator           # the speech tool of assets, on the same pod
+    stages: [assets]
+    model: openbmb/VoxCPM2
+    group: studio
+```
+
+- **One seat:** the task holds one seat of the pod for its five agents and their tools ([a group's pod](../inference/pods.md#a-groups-pod)).
+- **Downloads:** the pod downloads FLUX.2 klein and VoxCPM2 once, when the first run whose tools may use them opens, in the background ([the third stage](../inference/pods.md#the-third-stage)). A tool's call waits for its generator until then.
+- **Coexist or swap:** `open-key` decides it before the pod, from the GPU's memory, the model, its context and the generators' needs.
+
+#### What a shared pod costs the team
+
+Codeman does not refuse these configurations. Their side effects are the maintainer's to choose:
+
+| On the pod | Side effect |
+| --- | --- |
+| The services swap | While a generation runs, the language model is unloaded: every agent on the pod, the whole team's, waits for the job and the model's reload, within `agent-minutes` ([swapping](../inference/pods.md#swapping)). A swap pod takes one task at a time |
+| The services coexist | Generations run beside the model, which keeps less of the GPU for its K/V cache: less context or fewer parallel requests ([side by side](../inference/pods.md#side-by-side)) |
+| Several members generate | One job runs at a time on a pod: the others wait in its queue ([the supervisor](../inference/pods.md#the-supervisor)) |
+| More agents than parallel requests | Their requests wait in the gateway's queue ([the queue](../inference/self-hosted.md#the-queue)) |
+| A generator's first use | Its download, while the tool's call waits |
+
+Time in a queue costs nothing. A generation is a request of its agent's run, and the model's reload after it is idle time ([splitting](../inference/pods.md#splitting)). To keep the team's model serving, put the generators on a [tool's pod](../inference/pods.md#a-tools-pod), outside the group, at the price of a second pod.
 
 ## What lands on the task branch
 

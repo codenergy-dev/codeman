@@ -6,13 +6,12 @@ import { after, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { claimsOf, endClaim } from "../claims.ts";
 import type { Change, Manifest } from "../collect.ts";
-import { encrypt } from "../crypto.ts";
 import { GITHUB } from "../platform/github/conventions.ts";
 import { stagePolicy } from "../policy.ts";
 import { routePrompt, stagePrompt } from "../prompt.ts";
 import { decodeStatus, encodeStatus, handoffOf, isStatusComment, routeOf } from "../record.ts";
 import { parseSettings, servedCounts } from "../settings.ts";
-import { ROUTED_STAGES, type RoutedStage } from "../stages.ts";
+import { ROUTED_STAGES, type Stage } from "../stages.ts";
 import { isRunComment } from "../status.ts";
 import { MemoryStore } from "../store/memory.ts";
 import { FakeKindSources } from "../testing/fake-inference.ts";
@@ -26,7 +25,7 @@ import {
 } from "../testing/fake-platform.ts";
 import { FakeRuntime } from "../testing/fake-runtime.ts";
 import { exampleSettings } from "../testing/settings-example.ts";
-import { agent } from "./agent.ts";
+import { toolsNotice } from "../tools/agent.ts";
 import { apply, checkMerge } from "./apply.ts";
 import { check, checkStart, checkStop } from "./check.ts";
 import { readTask } from "./common.ts";
@@ -54,7 +53,10 @@ async function selectStep(platform: FakePlatform): Promise<FakeRuntime> {
 function agentResult(
   files: Record<string, string | null>,
   output: unknown,
-  run: Pick<Manifest, "timedOut" | "wrappedUp" | "budget" | "attachments" | "hooks" | "merge"> = {
+  run: Pick<
+    Manifest,
+    "timedOut" | "wrappedUp" | "budget" | "attachments" | "hooks" | "merge" | "missingTools"
+  > = {
     timedOut: false,
   },
 ): void {
@@ -106,26 +108,32 @@ async function applyStep(platform: FakePlatform, agentRan = true): Promise<FakeR
 }
 
 /** The routing agent's output: these stages run, and the others are left out. */
-function routeResult(stages: RoutedStage[]): void {
+function routeResult(stages: Stage[], choices: readonly Stage[] = ROUTED_STAGES): void {
   agentResult(
     {},
     {
       status: "done",
       summary: `Runs ${stages.join(", ")}.`,
       route: stages.map((stage) => ({ stage, brief: `Brief for ${stage}.` })),
-      skipped: ROUTED_STAGES.filter((stage) => !stages.includes(stage)).map((stage) => ({
-        stage,
-        reason: `No ${stage} needed.`,
-      })),
+      skipped: choices
+        .filter((stage) => !stages.includes(stage))
+        .map((stage) => ({
+          stage,
+          reason: `No ${stage} needed.`,
+        })),
     },
   );
 }
 
 /** Runs the routing agent, which chooses `stages`. */
-async function routeStep(platform: FakePlatform, stages: RoutedStage[]): Promise<FakeRuntime> {
+async function routeStep(
+  platform: FakePlatform,
+  stages: Stage[],
+  choices: readonly Stage[] = ROUTED_STAGES,
+): Promise<FakeRuntime> {
   const runtime = await selectStep(platform);
   assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["route", "route"]);
-  routeResult(stages);
+  routeResult(stages, choices);
   await applyStep(platform);
   return runtime;
 }
@@ -329,7 +337,7 @@ test("the routing agent chooses the stages, and review has the last word", async
 
   // A plan without decisions goes to the router too; it leaves out web, design and test.
   let runtime = await routeStep(platform, ["code", "review"]);
-  assert.deepEqual(readTask(runtime).route, { trigger: "decisions", fallback: "design" });
+  assert.deepEqual(readTask(runtime).route, { trigger: "decisions" });
   assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
   const routed = platform.botComments(issue).at(-1) ?? "";
   assert.match(routed, /### Codeman · Next stages chosen/);
@@ -362,7 +370,7 @@ test("the routing agent chooses the stages, and review has the last word", async
   platform.say(issue, "alice", "/codeman fix Rename the limiter.");
   runtime = await selectStep(platform);
   assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["route", "route"]);
-  assert.deepEqual(readTask(runtime).route, { trigger: "fix", fallback: "code" });
+  assert.deepEqual(readTask(runtime).route, { trigger: "fix" });
   routeResult(["code", "review"]);
   await applyStep(platform);
   runtime = await selectStep(platform);
@@ -389,23 +397,147 @@ test("the routing agent chooses the stages, and review has the last word", async
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
   runtime = await selectStep(platform);
-  assert.deepEqual(readTask(runtime).route, { trigger: "changes", fallback: "code" });
+  assert.deepEqual(readTask(runtime).route, { trigger: "changes" });
 
-  // A route without review cannot be used: the stages run in their fixed order.
+  // A route without review cannot be used: the task blocks, and no stage runs on it.
   routeResult(["code"]);
+  const unusable = await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
+  assert.equal(unusable.outputs.continues, "false", "no node of the run goes on");
+  assert.equal(unusable.outputs.stages, undefined, "a dynamic team gets no member");
+  const blocked = platform.botComments(issue).at(-1) ?? "";
+  assert.match(blocked, /route must end with review/);
+  assert.match(
+    blocked,
+    /could not use the routing agent's result, so the task is blocked: no stage runs on a route that did not work\./,
+  );
+  assert.ok(!blocked.includes("did not finish"), "the agent finished");
+  assert.match(blocked, /`\/codeman continue <guidance>` to route again/);
+  assert.match(blocked, /`\/codeman replan <what to change>`/);
+  assert.deepEqual(routeOf(record(platform, issue))?.stages, []);
+  assert.deepEqual(record(platform, issue)?.next, [
+    "route",
+    "web",
+    "design",
+    "code",
+    "test",
+    "review",
+  ]);
+
+  // Continue routes again: the router still reads review's report, and the route goes on.
+  platform.say(issue, "alice", "/codeman continue End the route with review.");
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["route", "route"]);
+  assert.deepEqual(readTask(runtime).route, { trigger: "continue" });
+  assert.match(routePrompt(readTask(runtime), GITHUB), /Name the unit\./);
+  routeResult(["code", "review"]);
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:coding"]);
-  const fallback = platform.botComments(issue).at(-1) ?? "";
-  assert.match(fallback, /route must end with review/);
-  assert.match(
-    fallback,
-    /could not use the routing agent's result, so the stages run in their fixed order: code, test, review\./,
-  );
   assert.deepEqual(
     routeOf(record(platform, issue))?.stages.map((step) => step.stage),
-    ["code", "test", "review"],
+    ["code", "review"],
   );
-  assert.deepEqual(record(platform, issue)?.next, ["code", "test", "review"]);
+});
+
+test("a route that cannot be used keeps its requests for the route after continue", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  await routeStep(platform, ["review"]);
+  let runtime = await selectStep(platform);
+  agentResult({}, { status: "done", summary: "Nothing to change." });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+
+  // A fix whose route did not finish blocks the task, and says where to look.
+  platform.say(issue, "alice", "/codeman fix Rename the limiter.");
+  runtime = await selectStep(platform);
+  assert.deepEqual(readTask(runtime).route, { trigger: "fix" });
+  agentResult({}, undefined);
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
+  const blocked = platform.botComments(issue).at(-1) ?? "";
+  assert.match(blocked, /wrote no output\.json/);
+  assert.match(blocked, /The agent did not finish: the run log says why/);
+  assert.match(blocked, /`agent-minutes`/);
+
+  // The route after continue reads the fix with the guidance, and so do the stages it chooses.
+  platform.say(issue, "alice", "/codeman continue Code alone is enough.");
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["route", "route"]);
+  assert.deepEqual(readTask(runtime).route, { trigger: "continue" });
+  const asked = [
+    ["fix", "Rename the limiter."],
+    ["continue", "Code alone is enough."],
+  ];
+  assert.deepEqual(
+    readTask(runtime).requests.map((request) => [request.kind, request.text]),
+    asked,
+  );
+  routeResult(["code", "review"]);
+  await applyStep(platform);
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "code"]);
+  assert.deepEqual(
+    readTask(runtime).requests.map((request) => [request.kind, request.text]),
+    asked,
+  );
+});
+
+test("a route that cannot be used keeps a review's changes for the route after continue", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\n" });
+  const { issue } = await plannedTask(platform);
+  await routeStep(platform, ["code", "review"]);
+  await selectStep(platform);
+  agentResult(
+    { "src/limit.ts": "export const limit = 10;\n" },
+    { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
+  );
+  await applyStep(platform);
+  await selectStep(platform);
+  agentResult({}, { status: "done", summary: "Looks right." });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+  const reviewId = platform.review(1001, "alice", "changes-requested", "Name the unit.");
+  let runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["route", "route"]);
+  assert.equal(readTask(runtime).route?.trigger, "fix");
+  agentResult({}, { status: "done", summary: "No route." });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
+  assert.equal(record(platform, issue)?.processedReviewId, reviewId, "it starts no run again");
+
+  platform.say(issue, "alice", "/codeman continue Try again.");
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["route", "route"]);
+  assert.deepEqual(
+    readTask(runtime).reviews.map((review) => [review.id, review.body]),
+    [[reviewId, "Name the unit."]],
+  );
+  routeResult(["code", "review"]);
+  await applyStep(platform);
+  runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "code"]);
+  assert.deepEqual(
+    readTask(runtime).reviews.map((review) => review.id),
+    [reviewId],
+  );
+});
+
+test("a route that cannot be used is blocked in the task's language", async () => {
+  const platform = new FakePlatform({ ".codeman/settings.yml": "model: a/b\nlanguage: pt-BR\n" });
+  const { issue } = await plannedTask(platform);
+  const runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["route", "route"]);
+  agentResult({}, { status: "done", summary: "Nada." });
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
+  const blocked = platform.botComments(issue).at(-1) ?? "";
+  assert.match(
+    blocked,
+    /O Codeman não conseguiu usar o resultado do agente de roteamento, então a tarefa está bloqueada/,
+  );
+  assert.match(blocked, /`\/codeman continue <orientação>` para rotear de novo/);
+  assert.match(blocked, /`\/codeman replan <o que mudar>`/);
 });
 
 test("a route of review alone lets review decide that nothing was needed", async () => {
@@ -445,7 +577,7 @@ test("a task blocked at its route routes again on continue", async () => {
   platform.say(issue, "alice", "/codeman continue Check again.");
   const runtime = await selectStep(platform);
   assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["route", "route"]);
-  assert.deepEqual(readTask(runtime).route, { trigger: "continue", fallback: "design" });
+  assert.deepEqual(readTask(runtime).route, { trigger: "continue" });
   assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
 });
 
@@ -489,7 +621,7 @@ test("a fix posted while decisions are pending is reported in the run comment", 
   await applyStep(platform, false);
   const runtime = await selectStep(platform);
   assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["route", "route"]);
-  assert.deepEqual(readTask(runtime).route, { trigger: "decisions", fallback: "design" });
+  assert.deepEqual(readTask(runtime).route, { trigger: "decisions" });
   assert.deepEqual(readTask(runtime).requests, []);
 });
 
@@ -1287,7 +1419,7 @@ test("pods: select hands the task's pods to the key jobs, and apply takes the le
   };
   assert.deepEqual(choice.recorded, { spent: 0.3 });
   assert.deepEqual(choice.pods, ["pod1"]);
-  routeResult(["code"]);
+  routeResult(["code", "review"]);
   // close-key's figures from the ledger, where the pod's cost passed its runs'.
   runtime = await applied("2", {
     "task-spent": "0.3000",
@@ -1386,7 +1518,7 @@ test("each row keeps its run's provider, older rows read as before, and the olde
   });
   const selected = await selectStep(platform);
   assert.equal(JSON.parse(selected.outputs.inference ?? "").provider, "runpod-serverless");
-  routeResult(["code"]);
+  routeResult(["code", "review"]);
   await applyStep(platform);
   assert.deepEqual(
     record(platform, issue)?.spending?.rows.map((row) => row.provider ?? row.inference),
@@ -2450,7 +2582,7 @@ test("profiles pick the tasks: a stage nothing serves blocks the task, which con
   platform.say(issue, "alice", "/codeman continue");
   selected = await selectStep(platform);
   assert.deepEqual([selected.outputs.action, selected.outputs.stage], ["route", "route"]);
-  assert.deepEqual(readTask(selected).route, { trigger: "continue", fallback: "design" });
+  assert.deepEqual(readTask(selected).route, { trigger: "continue" });
 });
 
 test("profiles pick the tasks: runs without an agent need no model, and go first", async () => {
@@ -3263,7 +3395,7 @@ test("answers that leave no decision pending go on to the route in the same run"
   assert.equal(route.outputs.works, "true");
   const context = readTask(new FakeRuntime({ inputs: { workdir, task: "1" } }));
   assert.equal(context.action, "route");
-  assert.deepEqual(context.route, { trigger: "decisions", fallback: "design" });
+  assert.deepEqual(context.route, { trigger: "decisions" });
   assert.equal(context.record?.decisions[0]?.answer?.option, "b");
   assert.deepEqual(stateLabels(platform, issue), ["codeman:routing"]);
   // The state it came from is settle's: a key the month refuses sends it back there, to wait.
@@ -3673,19 +3805,24 @@ test("a repository extends a built-in, narrows it with a node's changes, and an 
 
 test("Codeman's image stage: image files only, its own file limit, and its images in the issue", async () => {
   const platform = new FakePlatform({
-    ...withNode(customNode("image", "review")),
+    // A routed node, between the route and review (decision 3 of the plan for media stages in
+    // teams): the route chooses it.
+    ...withNode(customNode("image", "route"), (text) =>
+      text.replace("  review:\n    needs: test\n", "  review:\n    needs: [test, image]\n"),
+    ),
     ".codeman/settings.yml": "model: a/b\n",
   });
   const { issue, branch } = await plannedTask(platform);
-  await routeStep(platform, ["code", "review"]);
+  await routeStep(
+    platform,
+    ["code", "image", "review"],
+    ["web", "design", "code", "test", "image", "review"],
+  );
   await selectStep(platform);
   agentResult(
     { "src/limit.ts": "export const limit = 10;\n" },
     { status: "done", summary: "Added the limiter.", commitMessage: "Add a limiter" },
   );
-  await applyStep(platform);
-  await selectStep(platform);
-  agentResult({}, { status: "done", summary: "Looks right." });
   await applyStep(platform);
   assert.deepEqual(stateLabels(platform, issue), ["codeman:image"]);
 
@@ -3695,20 +3832,22 @@ test("Codeman's image stage: image files only, its own file limit, and its image
   const prompt = stagePrompt(readTask(runtime), 50, GITHUB);
   assert.match(prompt, /files over 16777216 bytes/);
   assert.match(prompt, /`media_generate_image`/);
-  // No image profile serves the stage: its agent job fails before anything is installed.
-  const SECRET = "a-secret-of-at-least-32-characters!";
-  const job = new FakeRuntime({
-    inputs: {
-      workdir,
-      "encrypted-key": encrypt("key", SECRET),
-      "encryption-secret": SECRET,
-    },
+  // No image profile serves the stage: its agent runs all the same, told so, with a warning in
+  // the job's log and in the run comment (decision 2 of the plan for media stages in teams).
+  const told = readTask(runtime);
+  const warned: string[] = [];
+  const notice = toolsNotice({
+    stage: told.stage,
+    tools: told.tools ?? [],
+    started: [],
+    log: { warning: (line) => warned.push(line) },
   });
-  await assert.rejects(
-    agent(fakeServices(platform, job)),
-    /The image stage makes its files with a generator's tool, and no generator profile of kind `image` serves it/,
+  assert.deepEqual(notice.missing, { kinds: ["image"], reason: "unserved" });
+  assert.match(
+    warned.join("\n"),
+    /The image stage goes without its generator tools of kind `image`/,
   );
-  assert.equal(JSON.parse(job.outputs["gateway-usage"] ?? "{}").requests, 0);
+  assert.match(notice.section ?? "", /none is available in this run/);
   assert.match(
     prompt,
     /Change only the paths that match `\*\.webp`, `\*\.png`, `\*\.jpg`, `\*\.jpeg`/,
@@ -3730,9 +3869,10 @@ test("Codeman's image stage: image files only, its own file limit, and its image
       ].join("\n"),
       commitMessage: "Draw the limiter's images",
     },
+    { timedOut: false, ...(notice.missing ? { missingTools: notice.missing } : {}) },
   );
   await applyStep(platform);
-  assert.deepEqual(stateLabels(platform, issue), ["codeman:done"]);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
   assert.equal(platform.file(branch, "assets/hero.webp")?.length, large.length);
   assert.equal(platform.file(branch, "assets/icon.png"), "png!");
   assert.equal(platform.file(branch, "assets/notes.md"), undefined);
@@ -3746,4 +3886,73 @@ test("Codeman's image stage: image files only, its own file limit, and its image
   // A file the stage may not change, and one the branch does not hold, stay text.
   assert.ok(run.includes("the source (src/limit.ts)"), run);
   assert.ok(run.includes("gone (assets/gone.webp)"), run);
+  assert.ok(
+    run.includes(
+      "- The image stage ran without its generator tools of kind `image`: no generator profile of kind `image` serves it (add one whose `stages` names image). Its agent made its files by other means, or reported what it could not make.",
+    ),
+    run,
+  );
+});
+
+test("Codeman's assets stage: media files only, rendered in the issue, its missing tools warned", async () => {
+  const platform = new FakePlatform({
+    ...withNode(customNode("assets", "route"), (text) =>
+      text.replace("  review:\n    needs: test\n", "  review:\n    needs: [test, assets]\n"),
+    ),
+    ".codeman/settings.yml": "model: a/b\n",
+  });
+  const { issue, branch } = await plannedTask(platform);
+  await routeStep(
+    platform,
+    ["assets", "review"],
+    ["web", "design", "code", "test", "assets", "review"],
+  );
+  const runtime = await selectStep(platform);
+  assert.deepEqual([runtime.outputs.action, runtime.outputs.stage], ["implement", "assets"]);
+  agentResult(
+    {
+      "assets/hero.webp": "webp!",
+      "assets/icons/search.svg": "<svg/>",
+      "assets/fonts/body.woff2": "woff2!",
+      "assets/make-hero.py": "print('hero')\n",
+    },
+    {
+      status: "done",
+      summary: [
+        "![The hero](assets/hero.webp), ![The icon](assets/icons/search.svg),",
+        "[the body font](assets/fonts/body.woff2) and [the script](assets/make-hero.py).",
+      ].join("\n"),
+      commitMessage: "Make the limiter's assets",
+    },
+    { timedOut: false, missingTools: { kinds: ["video"], reason: "pod", profiles: ["clips"] } },
+  );
+  await applyStep(platform);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+  assert.equal(platform.file(branch, "assets/hero.webp"), "webp!");
+  assert.equal(platform.file(branch, "assets/icons/search.svg"), "<svg/>");
+  assert.equal(platform.file(branch, "assets/make-hero.py"), undefined, "a script is no media");
+  const head = platform.branches.get(branch) ?? "";
+  const run = platform.botComments(issue).at(-1) ?? "";
+  assert.match(run, /### Codeman · Assets stage: done/);
+  // Images inline, every other file a link with its kind and size, pinned to the commit.
+  assert.ok(run.includes(`![The hero](https://forge.test/o/r/raw/${head}/assets/hero.webp)`), run);
+  assert.ok(
+    run.includes(
+      `[The icon](https://forge.test/o/r/files/${head}/assets/icons/search.svg) (vector image, 6 B)`,
+    ),
+    run,
+  );
+  assert.ok(
+    run.includes(
+      `[the body font](https://forge.test/o/r/files/${head}/assets/fonts/body.woff2) (font, 6 B)`,
+    ),
+    run,
+  );
+  assert.ok(run.includes("the script (assets/make-hero.py)"), run);
+  assert.ok(
+    run.includes(
+      "- The assets stage ran without its generator tools of kind `video`: the pod of its profile `clips` could not open for this run.",
+    ),
+    run,
+  );
 });

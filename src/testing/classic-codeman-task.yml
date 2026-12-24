@@ -1,0 +1,224 @@
+# The classic pipeline the unit and e2e tests run by default: plan, route, web, design, code, test
+# and review, one node each. It is templates/codeman-task.yml as it was before the template ran
+# a dynamic team by default (decision 9 of docs/plans/2026-12-23-media-stages-in-teams-and-an-
+# assets-stage.md), kept so that the tests' flows stay as they were. The template's own tests read
+# the template.
+# The pipeline: how Codeman works on one task. codeman.yml calls it once per task select picked,
+# at once. Copy it to .github/workflows/codeman-task.yml, next to codeman.yml.
+# Each job that calls Codeman's stage.yml is a node: one stage, run by its own agent. select reads
+# this file from the default branch and starts each task at its resume point; the nodes after it
+# work one after another, until one stops the flow, and the others pass, idle. A node's `entry`
+# lists the triggers that start the pipeline at it.
+# Pin Codeman's commit after the @ of each uses: below: the same full commit SHA of
+# codenergy-dev/codeman's main as in codeman.yml. select refuses a pipeline that pins another.
+# What you may change, and what select checks:
+# https://github.com/codenergy-dev/codeman/blob/main/docs/tasks/pipeline.md
+name: Codeman task
+
+on:
+  workflow_call:
+    inputs:
+      # The task's context, from select, as JSON. Pass it on as it is.
+      task:
+        type: string
+        required: true
+
+# Jobs you add here get no token permission unless they ask for one.
+permissions: {}
+
+jobs:
+  # Writes the plan and asks the maintainers its decisions. New tasks and /codeman replan start
+  # here.
+  plan:
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    # The most a node's jobs ask for: the agent job's, the OIDC token of the jobs that use
+    # Codeman's store, which the agent job never gets, and next-run's actions: write, which no
+    # other job gets. Each job asks for its own.
+    permissions: &permissions
+      contents: read
+      actions: write
+      issues: read
+      pull-requests: read
+      id-token: write
+    with:
+      task: ${{ inputs.task }}
+      stage: plan
+      entry: new replan
+    # Each by name, and only these: a call to another organization's workflow cannot inherit
+    # secrets. Each of Codeman's jobs uses only the ones it needs.
+    secrets: &codeman
+      CODEMAN_GITHUB_APP_PRIVATE_KEY: ${{ secrets.CODEMAN_GITHUB_APP_PRIVATE_KEY }}
+      CODEMAN_OPENROUTER_MANAGEMENT_KEY: ${{ secrets.CODEMAN_OPENROUTER_MANAGEMENT_KEY }}
+      CODEMAN_KEY_ENCRYPTION_SECRET: ${{ secrets.CODEMAN_KEY_ENCRYPTION_SECRET }}
+      CODEMAN_RUNPOD_API_KEY: ${{ secrets.CODEMAN_RUNPOD_API_KEY }}
+      CODEMAN_RUNPOD_SERVERLESS_KEY: ${{ secrets.CODEMAN_RUNPOD_SERVERLESS_KEY }}
+      CODEMAN_SALAD_API_KEY: ${{ secrets.CODEMAN_SALAD_API_KEY }}
+
+  # Chooses which of the stages after it carry out the plan, each with a brief. Answered
+  # decisions, /codeman fix and review's changes start here. Without it, list these triggers in
+  # the first stage after the plan.
+  route:
+    needs: plan
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: route
+      entry: decisions fix changes
+    secrets: *codeman
+
+  # A check without an LLM: whether the task branch merges into the default branch, and which
+  # paths conflict. It reads through GitHub's API and runs git merge-tree, which runs none of the
+  # repository's code. To resolve conflicts early, uncomment it and resolve-conflicts below, and
+  # make web need resolve-conflicts. Other checks wait for the pull request's CI (check: ci), or
+  # run a command of the repository in the agent's jail (check: run, run: npm test). Their
+  # outputs feed the `when` of the nodes after them. See docs/tasks/checks-and-hooks.md.
+  # merge-check:
+  #   needs: route
+  #   uses: codenergy-dev/codeman/.github/workflows/check.yml@<codeman-commit-sha>
+  #   # What a check's jobs ask for: the claim's OIDC token, read access to the branches, the pull
+  #   # request and its checks, and actions: write to start the next run.
+  #   permissions:
+  #     contents: read
+  #     actions: write
+  #     pull-requests: read
+  #     checks: read
+  #     statuses: read
+  #     id-token: write
+  #   with:
+  #     task: ${{ inputs.task }}
+  #     check: merge
+
+  # Merges the default branch into the task branch and resolves the conflicts: it works only when
+  # the merge check found some, and is skipped otherwise, as its `when` says. Codeman commits the
+  # merge with both parents.
+  # resolve-conflicts:
+  #   needs: merge-check
+  #   uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+  #   permissions: *permissions
+  #   with:
+  #     task: ${{ inputs.task }}
+  #     stage: resolve-conflicts
+  #     when: ${{ fromJSON(needs.merge-check.outputs.result).conflicts }}
+  #   secrets: *codeman
+
+  # Records the documentation of the third-party services the task relies on, in docs/web/.
+  web:
+    needs: route
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: web
+    secrets: *codeman
+
+  # Draws flows and screens, when the task has any.
+  design:
+    needs: web
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: design
+    secrets: *codeman
+
+  # Implements the plan, with unit tests.
+  code:
+    needs: design
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: code
+      # Tools the agent needs that the runner image lacks: the folder of a composite action of
+      # this repository, run from the default branch before the agent's jail, as the runner's
+      # user, next to the job's secrets. Make it install tools only, such as actions/setup-node
+      # pinned to a full SHA, and never run the repository's code (npm ci, make, tests): that
+      # code may be the agent's. See docs/security/risks.md, risk 3. Any node takes it.
+      # setup: .github/actions/codeman-setup
+      # The agent job's runner, ubuntu-26.04 by default; the jobs that hold keys stay on it. The
+      # job first checks that the runner holds the agent's jail. A self-hosted runner keeps what
+      # a job leaves on it and runs other work next to the agent: that is yours to secure. See
+      # docs/runs/agent.md, what the runner needs. Any node takes it.
+      # runner: ubuntu-26.04-arm
+      # The stage's instructions come from .codeman/stages/code.md on the default branch when it
+      # has one, else from Codeman's own; `instructions` names another file, here or in a public
+      # repository pinned by commit. `changes` narrows the paths the stage may change. See
+      # docs/tasks/stage-instructions.md. Any node takes them.
+      # instructions: organization-a/repository-a/stages/code.md@<full commit SHA>
+      # changes: src/** test/**
+      # The repository's commands around the agent, one per line, run in its jail, as the agent:
+      # `before` ones before its first session, whose output it reads; `after` ones after each
+      # session, whose failures go back to it through the fix pass, up to after-attempts times.
+      # See docs/tasks/checks-and-hooks.md. Any node takes before; nodes that commit, after.
+      # before: npm ci
+      # after: |
+      #   npm run lint
+      #   npm test
+      # after-attempts: 2
+    secrets: *codeman
+
+  # Adds integration and end-to-end tests, and runs every check the repository has.
+  test:
+    needs: code
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: test
+    secrets: *codeman
+
+  # A team: several stages at once, each by its own agent in its own jail, with a merge agent
+  # that integrates their commits as they land, and a chat through which they coordinate. To run
+  # design and code side by side, remove their two nodes above, uncomment this one, and make test
+  # need it. The task holds one seat of a profile however many of its agents it serves: on a pod,
+  # they share it, so size its parallel requests for them. To run the routed stages the route
+  # chose instead, pass `stages: ${{ needs.route.outputs.stages }}`. See docs/tasks/teams.md.
+  # build:
+  #   needs: web
+  #   uses: codenergy-dev/codeman/.github/workflows/team.yml@<codeman-commit-sha>
+  #   permissions: *permissions
+  #   with:
+  #     task: ${{ inputs.task }}
+  #     team: build
+  #     stages: design code
+  #   secrets: *codeman
+
+  # Checks the documentation the task changed or affects, and fixes it: true to the code, coherent,
+  # unambiguous and concise. It changes documentation only (Markdown, MDX, reStructuredText,
+  # AsciiDoc and docs/), never other tasks' plans, and reports what the code gets wrong to review.
+  # To use it, uncomment it, and make review need docs. See docs/tasks/docs-stage.md.
+  # docs:
+  #   needs: test
+  #   uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+  #   permissions: *permissions
+  #   with:
+  #     task: ${{ inputs.task }}
+  #     stage: docs
+  #   secrets: *codeman
+
+  # Reviews the work against the plan, and has the last word: it passes the task, asks the
+  # maintainers, or sends it back to the node whose entry lists `changes`.
+  review:
+    needs: test
+    uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+    permissions: *permissions
+    with:
+      task: ${{ inputs.task }}
+      stage: review
+    secrets: *codeman
+
+  # Presents the finished work once review passes: screenshots, recordings, or images that explain
+  # what has nothing visual to show, in docs/preview/<the plan's name>/, which the issue shows
+  # inline. Its runs commit at most 4 MiB each. To present your tasks, uncomment it; the pull
+  # request is then marked ready when it ends. To photograph your application, add `before`
+  # commands that install its dependencies; to give it ffmpeg or libwebp's tools, a `setup`
+  # action, as the code node shows. See docs/tasks/preview.md.
+  # preview:
+  #   needs: review
+  #   uses: codenergy-dev/codeman/.github/workflows/stage.yml@<codeman-commit-sha>
+  #   permissions: *permissions
+  #   with:
+  #     task: ${{ inputs.task }}
+  #     stage: preview
+  #   secrets: *codeman

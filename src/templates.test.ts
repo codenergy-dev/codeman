@@ -40,7 +40,28 @@ function node(id: string): Record<string, unknown> {
   return found;
 }
 
-const NODES = ["plan", "route", "web", "design", "code", "test", "review"];
+/**
+ * The pipeline's nodes, in order: plan, route, the merge check and resolve-conflicts, a dynamic
+ * team, docs, review and preview (decision 9 of the plan for media stages in teams).
+ */
+const NODES = [
+  "plan",
+  "route",
+  "merge-check",
+  "resolve-conflicts",
+  "build",
+  "docs",
+  "review",
+  "preview",
+];
+/** The nodes that share the anchors' permissions and secrets: all but the check. */
+const AGENT_NODES = NODES.filter((id) => id !== "merge-check");
+/** The workflow each node calls. */
+const WORKFLOW: Record<string, string> = {
+  ...Object.fromEntries(NODES.map((id) => [id, "stage.yml"])),
+  "merge-check": "check.yml",
+  build: "team.yml",
+};
 
 /** The lines under the key at `path`, each key found below the one before it. */
 function block(text: string, path: readonly string[]): string[] {
@@ -120,29 +141,42 @@ test("the run calls the pipeline per task with select's task as JSON, whose node
     new Map([["task", `\${{ toJSON(matrix.task) }}`]]),
   );
 
-  // The pipeline passes the task on as it is, to one node per stage, in today's order, with the
-  // triggers on plan and route.
+  // The pipeline passes the task on as it is, to each node in order, with the triggers on plan
+  // and route: the team runs the stages the route chose, after the merge check and
+  // resolve-conflicts.
   assert.deepEqual([...entries(pipeline, ["on", "workflow_call", "inputs"]).keys()], ["task"]);
   assert.deepEqual([...entries(pipeline, ["jobs"]).keys()], NODES);
   for (const [index, id] of NODES.entries()) {
     const job = node(id);
     assert.equal(
       job.uses,
-      `codenergy-dev/codeman/.github/workflows/stage.yml@${COMMIT_PLACEHOLDER}`,
+      `codenergy-dev/codeman/.github/workflows/${WORKFLOW[id]}@${COMMIT_PLACEHOLDER}`,
     );
-    assert.equal(job.needs, index === 0 ? undefined : NODES[index - 1], id);
+    const needs = id === "build" ? ["route", "resolve-conflicts"] : NODES[index - 1];
+    assert.deepEqual(job.needs, index === 0 ? undefined : needs, id);
     const entry = { plan: "new replan", route: "decisions fix changes" }[id];
-    assert.deepEqual(job.with, {
-      task: `\${{ inputs.task }}`,
-      stage: id,
-      ...(entry ? { entry } : {}),
-    });
+    const inputs =
+      id === "merge-check"
+        ? { check: "merge" }
+        : id === "build"
+          ? { team: "build", stages: `\${{ needs.route.outputs.stages }}` }
+          : {
+              stage: id,
+              ...(entry ? { entry } : {}),
+              ...(id === "resolve-conflicts"
+                ? { when: `\${{ fromJSON(needs.merge-check.outputs.result).conflicts }}` }
+                : {}),
+            };
+    assert.deepEqual(job.with, { task: `\${{ inputs.task }}`, ...inputs }, id);
   }
-  // The secrets and permissions, written once with anchors.
+  // The secrets and permissions, written once with anchors; the check asks for its own.
   assert.match(pipeline, /^ {4}secrets: &codeman$/m);
-  assert.equal(pipeline.match(/^ {4}secrets: \*codeman$/gm)?.length, NODES.length - 1);
+  assert.equal(pipeline.match(/^ {4}secrets: \*codeman$/gm)?.length, AGENT_NODES.length - 1);
   assert.match(pipeline, /^ {4}permissions: &permissions$/m);
-  assert.equal(pipeline.match(/^ {4}permissions: \*permissions$/gm)?.length, NODES.length - 1);
+  assert.equal(
+    pipeline.match(/^ {4}permissions: \*permissions$/gm)?.length,
+    AGENT_NODES.length - 1,
+  );
   assert.deepEqual(
     [...entries(task, ["on", "workflow_call", "inputs"]).keys()],
     [
@@ -175,9 +209,9 @@ test("the run calls the pipeline per task with select's task as JSON, whose node
     outputs,
     /jobs\.apply\.outputs\.result \|\| fromJSON\(inputs\.task\)\.results\[inputs\.stage\] \|\| '\{\}'/,
   );
-  // The setup action and the runner, shown commented out in the pipeline.
-  assert.match(pipeline, /^ {6}# setup: \.github\/actions\/codeman-setup$/m);
-  assert.match(pipeline, /^ {6}# runner: ubuntu-26\.04-arm$/m);
+  // The setup action and the runner, shown in the commented single-stage node.
+  assert.match(pipeline, /^ {2}# {5}# setup: \.github\/actions\/codeman-setup$/m);
+  assert.match(pipeline, /^ {2}# {5}# runner: ubuntu-26\.04-arm$/m);
 
   // Each field stage.yml reads is one of select's, which also gives the title for the job's
   // name, the action for settle and the logs, and the stage and whether it runs an agent.
@@ -262,7 +296,13 @@ test("the agent job's timeout comes from the settings, and open-key reserves pas
 
 test("each job keeps the secrets it had before parallel tasks, and the agent job its permissions", () => {
   const declared = entries(task, ["on", "workflow_call", "secrets"]);
-  for (const id of NODES) {
+  assert.deepEqual(
+    [...entries(team, ["on", "workflow_call", "secrets"]).keys()].sort(),
+    [...declared.keys()].sort(),
+  );
+  // The check node uses no secret.
+  assert.equal(node("merge-check").secrets, undefined);
+  for (const id of AGENT_NODES) {
     const passed = node(id).secrets as Record<string, string>;
     assert.deepEqual(Object.keys(passed).sort(), [...declared.keys()].sort());
     for (const [name, value] of Object.entries(passed)) {
@@ -313,13 +353,25 @@ test("each job keeps the secrets it had before parallel tasks, and the agent job
   ]);
   // next-run starts workflows: the call grants actions: write, which only that job asks for.
   const most = new Map([...read, ["actions", "write"], ["id-token", "write"]]);
-  for (const id of NODES) {
+  for (const id of AGENT_NODES) {
     assert.deepEqual(new Map(Object.entries(node(id).permissions as object)), most, id);
   }
   // The caller also grants what a check node's jobs read: check runs and commit statuses.
   assert.deepEqual(
     entries(caller, ["permissions"]),
     new Map([...most, ["checks", "read"], ["statuses", "read"]]),
+  );
+  // The check node asks for those, without issues: read.
+  assert.deepEqual(
+    new Map(Object.entries(node("merge-check").permissions as object)),
+    new Map([
+      ["contents", "read"],
+      ["actions", "write"],
+      ["pull-requests", "read"],
+      ["checks", "read"],
+      ["statuses", "read"],
+      ["id-token", "write"],
+    ]),
   );
   assert.ok(!entries(caller, ["jobs", "select"]).has("permissions"));
   assert.ok(!entries(caller, ["jobs", "task"]).has("permissions"));
@@ -712,7 +764,9 @@ test("no other job runs Codeman, and the templates pin Codeman's workflows by on
   ]);
   assert.deepEqual(
     calls(pipeline),
-    NODES.map(() => `codenergy-dev/codeman/.github/workflows/stage.yml@${COMMIT_PLACEHOLDER}`),
+    NODES.map(
+      (id) => `codenergy-dev/codeman/.github/workflows/${WORKFLOW[id]}@${COMMIT_PLACEHOLDER}`,
+    ),
   );
   for (const text of [caller, pipeline]) assert.ok(!/^\s+(steps|runs-on):/m.test(text));
   // Codeman's own workflows are called only.

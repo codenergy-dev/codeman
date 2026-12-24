@@ -250,6 +250,16 @@ export function routeOf(record: TaskRecord | null | undefined): Route | undefine
   return record?.nodes?.route?.outputs?.route;
 }
 
+/**
+ * The requests a route whose result could not be used left to the next route: a blocked route
+ * records them with no stage chosen, so the route after `/codeman continue` reads them again.
+ */
+export function unroutedRequests(record: TaskRecord | null | undefined): Route["requests"] {
+  const node = record?.nodes?.route;
+  const route = node?.outputs?.route;
+  return node?.status === "failed" && route?.stages.length === 0 ? route.requests : undefined;
+}
+
 /** What the node that worked last left for the next one. */
 export function handoffOf(
   record: TaskRecord | null | undefined,

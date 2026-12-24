@@ -32,6 +32,10 @@ One stage of one task: one agent, run by the harness in the task's `agent` job, 
 
 A token of the [GitHub App](#github-app)'s installation, which a job requests with the App's private key, with only the permissions it needs. The token action revokes it when the job ends. See [secrets](security/secrets.md#github-app-private-key).
 
+### Assets stage
+
+The stage Codeman publishes to make media of any kind, `assets`: with the generator tools of every kind that profiles serve it, or by other means, such as SVG or scripts. It changes media files only, is routed, and may be a [team's](#team) member. See [the assets stage](tasks/assets-stage.md).
+
 ### Attribute condition
 
 The expression on the Workload Identity provider that decides which GitHub OIDC tokens reach the backend: those of the organization's repositories, or of listed ones, from `codeman.yml` on the default branch, and from a job of Codeman's own workflows. It is not a profile condition. See [installation](installation/setup.md#4-set-up-the-backend).
@@ -158,7 +162,7 @@ The context and parallel requests at which a pod's model and its K/V cache fit w
 
 ### Fixed order
 
-The routed nodes of the route's leg in the pipeline's order, which run without a route when the routing agent's result cannot be used. They start at design when the task was just planned, and at code otherwise, so web never runs. See [when its result cannot be used](tasks/stages.md#when-its-result-cannot-be-used).
+The routed nodes of a leg in the pipeline's order, a dynamic team's members included, which a task whose record has no route, from before routing, runs. A route whose result cannot be used no longer falls back to it: the task blocks. See [when its result cannot be used](tasks/stages.md#when-its-result-cannot-be-used).
 
 ### Flex price
 
@@ -290,11 +294,11 @@ A user with admin or write permission on the repository; GitHub reports maintain
 
 ### Media stage
 
-One of the stages Codeman publishes to make media with the generator tools: `image`, `video`, `audio` and `model-3d`. Its run ends before its agent starts when no tool of its kinds serves it. See [media stages](tasks/media-stages.md).
+One of the four stages Codeman publishes to make one kind of media each with the generator tools: `image`, `video`, `audio` and `model-3d`. It is routed, and may be a [team's](#team) member. Without a tool of its kinds, its agent runs all the same, with a warning, and makes its files by other means. See [media stages](tasks/media-stages.md).
 
 ### Member
 
-One of a [team's](#team) stages, run by its own agent, in its own jail, at the same time as the team's other members. See [teams](tasks/teams.md).
+One of a [team's](#team) stages, run by its own agent, in its own jail, at the same time as the team's other members. Any stage that commits its work may be one, but `plan`, `route`, `review`, `merge`, `resolve-conflicts` and `preview`. See [members](tasks/teams.md#members).
 
 ### Merge agent
 
@@ -407,7 +411,7 @@ One `changes` from review, which counts as one of review's [runs in a row](#runs
 
 ### Routed stage
 
-A stage that the routing stage may choose: web, design, code, test, review, which always runs last, or a stage of the repository's own whose [contract](#contract) says `routed: true`. See [routing](tasks/stages.md#routing).
+A stage that the routing stage may choose: web, design, code, test, review, which always runs last, the [media stages](#media-stage), [`assets`](#assets-stage), or a stage of the repository's own whose [contract](#contract) says `routed: true`. See [routing](tasks/stages.md#routing).
 
 ### Run
 
@@ -469,7 +473,7 @@ The hash of what serves a task at a [count](#count): the profile, provider, mode
 
 ### Stage
 
-A step of a task that an agent runs: one of Codeman's seven, `plan`, `route`, `web`, `design`, `code`, `test` and `review`; one Codeman publishes for a pipeline to place, such as `resolve-conflicts`, `docs` or `preview`; or one of the repository's own, named in its pipeline. Each is one [node](#node) of the pipeline, and has [instructions](#stage-instructions). Every agent run is a stage; recording answers and accepting workflows are not. See [stages](tasks/stages.md).
+A step of a task that an agent runs: one of Codeman's seven, `plan`, `route`, `web`, `design`, `code`, `test` and `review`; one Codeman publishes for a pipeline to place, such as `resolve-conflicts`, `docs`, `preview`, the [media stages](#media-stage) or [`assets`](#assets-stage); or one of the repository's own, named in its pipeline. Each is one [node](#node) of the pipeline, and has [instructions](#stage-instructions). Every agent run is a stage; recording answers and accepting workflows are not. See [stages](tasks/stages.md).
 
 ### Stage instructions
 

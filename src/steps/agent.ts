@@ -92,9 +92,11 @@ import { oneLine } from "../text.ts";
 import {
   type AgentTools,
   generatorBackends,
-  mediaToolsProblem,
+  type MissingTools,
   startGeneratorTools,
   type ToolPodAccess,
+  toolsNotice,
+  withSection,
 } from "../tools/agent.ts";
 import { toolPodAccess } from "../tools/runs.ts";
 import { gatewaySpend, LifeSigns, type SignedRun, Watch } from "../watch.ts";
@@ -217,9 +219,6 @@ async function agentJob(services: Services, reached: () => void, signs: LifeSign
   // Only a routed stage's agent makes files: planning and routing commit none.
   const toolSettings = task.action === "implement" ? (task.tools ?? []) : [];
   const stage = task.action === "implement" ? (task.stage ?? "code") : undefined;
-  // A media stage without its tool fails before anything is installed, as it would later.
-  const noTools = mediaToolsProblem(stage, toolSettings, undefined, toolPods);
-  if (noTools) throw new Error(noTools);
   const minutes = task.settings["agent-minutes"];
   const workspace = runtime.workspace();
 
@@ -333,6 +332,7 @@ async function agentJob(services: Services, reached: () => void, signs: LifeSign
   let wrappedUp = false;
   let budget: Supervised["budget"];
   let tools: AgentTools | undefined;
+  let unavailable: MissingTools | undefined;
   try {
     // The generators' tools of the stage (decision 8 of the plan for generators).
     tools = await startGeneratorTools({
@@ -352,9 +352,18 @@ async function agentJob(services: Services, reached: () => void, signs: LifeSign
       ),
       log: runtime,
     });
-    // A media stage's agent would have nothing to work with: its run ends before it starts.
-    const missing = mediaToolsProblem(stage, toolSettings, tools?.kinds ?? [], toolPods);
-    if (missing) throw new Error(missing);
+    // A stage without its tools runs all the same, told so, with a warning (decision 2 of the
+    // plan for media stages in teams).
+    const notice = toolsNotice({
+      stage,
+      tools: toolSettings,
+      started: tools?.kinds ?? [],
+      pods: toolPods,
+      log: runtime,
+    });
+    unavailable = notice.missing;
+    if (notice.section)
+      writeAsAgent(`${worktree}/${TASK_FILE}`, withSection(prompt, notice.section));
     runtime.info(`Running ${harness.name} with ${task.model} for up to ${minutes} minutes.`);
     const started = Date.now();
     const options: HarnessOptions = {
@@ -514,6 +523,7 @@ async function agentJob(services: Services, reached: () => void, signs: LifeSign
     changes,
     ...(missing.length > 0 ? { attachments: missing } : {}),
     ...(hookResults.length > 0 ? { hooks: hookResults } : {}),
+    ...(unavailable ? { missingTools: unavailable } : {}),
     ...(merge
       ? {
           merge: mergeRecord(

@@ -402,11 +402,8 @@ export interface TaskContext {
   admission?:
     | { own: PartialSettings; inherited: SettingsLayer[]; pool: Pool; warmPods: WarmPods }
     | undefined;
-  /**
-   * For `route`: what made the router run, and the first stage of the fixed order that runs
-   * when its result cannot be used.
-   */
-  route?: { trigger: RouteTrigger; fallback: Stage } | undefined;
+  /** For `route`: what made the router run. */
+  route?: { trigger: RouteTrigger } | undefined;
   /** For `accept`: the comment that accepted the staged workflows. */
   accept?: TaskComment | undefined;
   /** Finished runs of the workflows the agent waited for, whose results it gets. */

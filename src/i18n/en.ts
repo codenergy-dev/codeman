@@ -26,6 +26,10 @@ const BUILT_IN: Record<string, string> = {
 /** A stage's name: a built-in's, or the repository's own stage's as it is. */
 const name = (stage: string): string => BUILT_IN[stage] ?? stage;
 
+/** Items joined with commas, the last with `and`. */
+const listed = (items: readonly string[], and: string): string =>
+  items.length > 1 ? `${items.slice(0, -1).join(", ")} ${and} ${items.at(-1)}` : (items[0] ?? "");
+
 const number = (digits: number) =>
   new Intl.NumberFormat("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
@@ -322,6 +326,19 @@ export const en: Messages = {
   },
   refusedAttachments: (reference, docs) =>
     `The platform does not let workflows download the files attached to a private repository's issues and comments, whatever their token (see ${reference}). To give the agent such a file, upload it to a published release of the repository, and link the asset, or the release, in the issue: ${docs}`,
+  missingTools: (stage, missing) => {
+    const kinds = listed(
+      missing.kinds.map((kind) => `\`${kind}\``),
+      "and",
+    );
+    const profiles = missing.profiles ?? [];
+    const why = {
+      unserved: `no generator profile of kind ${kinds} serves it (add one whose \`stages\` names ${stage})`,
+      pod: `${profiles.length > 1 ? "the pods of its profiles" : "the pod of its profile"} ${profiles.map((profile) => `\`${profile}\``).join(", ")} could not open for this run`,
+      start: "the generators' tools could not start them",
+    }[missing.reason];
+    return `The ${name(stage)} stage ran without its generator tools of kind ${kinds}: ${why}. Its agent made its files by other means, or reported what it could not make.`;
+  },
   outOfTime: "The agent ran out of time. Its work so far is committed.",
   outOfTimeWrappedUp:
     "The agent ran out of time. A wrap-up left its work consistent, and it is committed.",
@@ -367,8 +384,8 @@ export const en: Messages = {
   routeChosen: (stages) => `The routing agent chose these stages, in order: ${stages}.`,
   routeLabel: "Route",
   leftOutLabel: "Left out",
-  routeFallback: (stages) =>
-    `Codeman could not use the routing agent's result, so the stages run in their fixed order: ${stages}.`,
+  routeBlocked: (unfinished) =>
+    `Codeman could not use the routing agent's result, so the task is blocked: no stage runs on a route that did not work.${unfinished ? " The agent did not finish: the run log says why, and if it ran out of time, raise `agent-minutes` in the settings or the profile that serve the route." : ""} Comment \`/codeman continue <guidance>\` to route again: the routing agent reads your guidance. If the plan itself must change, comment \`/codeman replan <what to change>\`.`,
   workDone:
     "The work is done and reviewed. Review the pull request. To ask for changes, submit a review that requests them, or comment `/codeman fix <what to change>` on the pull request.",
 

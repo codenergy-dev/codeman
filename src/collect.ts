@@ -13,6 +13,7 @@ import {
   sudoArgs,
   sudoCapture,
 } from "./sandbox.ts";
+import type { MissingTools } from "./tools/agent.ts";
 
 export interface Change {
   path: string;
@@ -47,6 +48,8 @@ export interface Manifest {
   hooks?: HookResult[];
   /** The resolve-conflicts stage's merge, which apply commits with two parents. */
   merge?: MergeRecord;
+  /** The generator tools the agent went without, and why, for the run comment's warning. */
+  missingTools?: MissingTools;
 }
 
 /**

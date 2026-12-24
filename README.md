@@ -30,8 +30,11 @@ The stages the routing agent chooses from are:
 
 - **web**: the documentation of the third-party services the task relies on, in `docs/web/`;
 - **design**: flows and screen drafts;
+- **image**, **video**, **audio**, **model-3d** and **assets**: the media the task needs, made with [generators](docs/tasks/generator-tools.md) when you add them, or by other means, such as SVG or code;
 - **code** and **test**;
 - **review**, which always runs, and has the last word.
+
+In the default pipeline, the stages it chooses before review work at once, as a [team](docs/tasks/teams.md) that coordinates through a chat. A **docs** stage then checks the documentation, and after review a **preview** stage presents the work.
 
 Other commands accept every recommendation (`/codeman approve`), ask for a revised plan (`/codeman replan <what to change>`), or pick another model for the task (`/codeman set model <openrouter-model-id>`). See [commands](docs/tasks/commands.md).
 

@@ -10,6 +10,7 @@ import {
 import { request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
 import type { InferenceEngine } from "../inference/engine.ts";
+import { type GeneratorKind, isKind } from "../kinds.ts";
 import type { PodLog } from "./log.ts";
 import type { FitReport } from "./pod.ts";
 import type { PrimaryQueue, Supervisor } from "./supervisor.ts";
@@ -114,6 +115,12 @@ export interface RunSettings {
    * 7 of the plan to stop pods nobody uses sooner). Absent from older clients.
    */
   alive?: true | undefined;
+  /**
+   * The kinds of the generators the run's tools may use on the pod: a group's pod prepares them
+   * once, in the background (decision 5 of the plan for media stages in teams). Absent from older
+   * clients and from runs without tools there: nothing downloads for the run.
+   */
+  generatorKinds?: GeneratorKind[] | undefined;
 }
 
 /** A request on its way to the engine: an OpenAI-compatible route, such as `/v1/models`. */
@@ -788,6 +795,7 @@ export class Gateway {
       const run = runSettings(body);
       if (!run) return send(response, 400, error("Invalid run."));
       this.startRun(run);
+      if (run.generatorKinds) this.generators?.prepare(run.generatorKinds);
       return send(response, 200, this.status());
     }
     if (route === "POST /admin/end") {
@@ -1041,8 +1049,18 @@ function parseJson(text: string): unknown {
 /** A run from `POST /admin/run`; undefined when a field is missing or out of range. */
 export function runSettings(body: unknown): RunSettings | undefined {
   if (typeof body !== "object" || body === null) return undefined;
-  const { tokenSha256, limit, start, pricePerSecond, idleSeconds, task, group, agent, alive } =
-    body as Record<string, unknown>;
+  const {
+    tokenSha256,
+    limit,
+    start,
+    pricePerSecond,
+    idleSeconds,
+    task,
+    group,
+    agent,
+    alive,
+    generatorKinds,
+  } = body as Record<string, unknown>;
   const positive = (value: unknown): value is number =>
     typeof value === "number" && Number.isFinite(value) && value > 0;
   if (typeof tokenSha256 !== "string" || !/^[0-9a-f]{64}$/.test(tokenSha256)) return undefined;
@@ -1053,11 +1071,21 @@ export function runSettings(body: unknown): RunSettings | undefined {
     return undefined;
   }
   if (alive !== undefined && typeof alive !== "boolean") return undefined;
+  if (
+    generatorKinds !== undefined &&
+    (!Array.isArray(generatorKinds) ||
+      generatorKinds.length > 16 ||
+      !generatorKinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text"))
+  ) {
+    return undefined;
+  }
+  const kinds = [...new Set(generatorKinds as GeneratorKind[] | undefined)];
   const named = {
     ...(task ? { task } : {}),
     ...(group ? { group } : {}),
     ...(agent ? { agent } : {}),
     ...(alive ? { alive: true as const } : {}),
+    ...(kinds.length > 0 ? { generatorKinds: kinds } : {}),
   };
   if (idleSeconds === undefined) {
     return { tokenSha256, limit, start, meter: { kind: "time", pricePerSecond }, ...named };

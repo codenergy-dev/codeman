@@ -35,6 +35,7 @@ import {
   routeOf,
   statusMarker,
   type TaskRecord,
+  unroutedRequests,
 } from "../record.ts";
 import { type UnservedAgent, unservedAgent } from "../rounds.ts";
 import type { Runtime } from "../runtime/runtime.ts";
@@ -44,7 +45,6 @@ import {
   type GeneratorService,
   INPUT_SETTINGS,
   MAX_JOB_MINUTES,
-  MAX_STAGES,
   mostTasks,
   type PartialSettings,
   parseSetting,
@@ -60,6 +60,7 @@ import {
   SHARED_SETTINGS,
   servedCounts,
   settingSources,
+  stageCountBounds,
   tasksPerRun,
   type WarmPods,
 } from "../settings.ts";
@@ -649,8 +650,14 @@ async function selectTasks(services: Services, written: number[]): Promise<void>
         ? applyCommands(record, sources).record.decisions.filter((decision) => decision.answer)
         : [];
     const resume = pending === "resume";
-    // A route's stages read the requests its router handled, then any newer ones.
-    const window = action === "implement" ? routeOf(record)?.requests : undefined;
+    // A route's stages read the requests its router handled, then any newer ones; a route reads
+    // those an earlier route left when its result could not be used.
+    const window =
+      action === "implement"
+        ? routeOf(record)?.requests
+        : action === "route"
+          ? unroutedRequests(record)
+          : undefined;
     const windowReviews = window
       ? authorizedReviews(
           talk.reviews,
@@ -1154,7 +1161,7 @@ export interface ResumePoint {
   leg: Stage[];
   /** The trigger that starts the leg in this run; none when the task goes on where it was. */
   trigger?: Trigger | undefined;
-  /** For the route: why it runs, and the first routed node of its fallback. */
+  /** For the route: why it runs. */
   route?: TaskContext["route"];
 }
 
@@ -1205,14 +1212,7 @@ export function resumePoint(
     node,
     leg,
     trigger,
-    ...(node === "route"
-      ? {
-          route: {
-            trigger: routeTrigger,
-            fallback: routeTrigger === "fix" || routeTrigger === "changes" ? "code" : "design",
-          },
-        }
-      : {}),
+    ...(node === "route" ? { route: { trigger: routeTrigger } } : {}),
   };
 }
 
@@ -1243,7 +1243,7 @@ export function afterSettle(
       node,
       leg,
       trigger: "decisions",
-      ...(node === "route" ? { route: { trigger: "decisions", fallback: "design" } } : {}),
+      ...(node === "route" ? { route: { trigger: "decisions" } } : {}),
     };
   }
   const stopped = record.next?.[0];
@@ -1257,7 +1257,7 @@ export function afterSettle(
     return {
       node: stopped,
       leg,
-      ...(stopped === "route" ? { route: { trigger: "continue", fallback: "design" } } : {}),
+      ...(stopped === "route" ? { route: { trigger: "continue" } } : {}),
     };
   }
   return undefined;
@@ -1279,13 +1279,20 @@ function fromStateOf(labels: readonly string[], custom: readonly string[]): Stat
  */
 export function profileStageWarnings(
   layers: readonly SettingsLayer[],
-  flow: Pick<Flow, "order">,
+  flow: Pick<Flow, "order" | "teams">,
 ): string[] {
   const warnings: string[] = [];
+  // The stages the pipeline runs: its nodes', and its teams' members and merge agent.
+  const teams = Object.values(flow.teams ?? {});
+  const run = new Set<Stage>([
+    ...flow.order,
+    ...teams.flatMap((team) => team.members),
+    ...(teams.length > 0 ? [MERGE_AGENT_STAGE] : []),
+  ]);
   for (const layer of layers) {
     for (const profile of layer.profiles ?? []) {
       for (const stage of profile.conditions.stages ?? []) {
-        if (!flow.order.includes(stage)) {
+        if (!run.has(stage)) {
           warnings.push(
             `Profile \`${profile.name}\` names the stage \`${stage}\`, which is no node of the pipeline: it serves nothing here.`,
           );
@@ -1316,7 +1323,8 @@ export function teamSizeWarnings(
   for (const [team, { members }] of Object.entries(flow.teams ?? {})) {
     const sizes = members.map((_, index) => index + 2);
     for (const stage of [MERGE_AGENT_STAGE as Stage, ...members]) {
-      const all = Array.from({ length: MAX_STAGES }, (_, index) => index + 1);
+      // Served at some count: at one of the profiles' bounds, or at one of the team's sizes.
+      const all = [...new Set([...stageCountBounds(layers), ...sizes])];
       if (!all.some((count) => served(stage, count))) continue;
       const gaps = sizes.filter((count) => !served(stage, count));
       if (gaps.length === 0) continue;

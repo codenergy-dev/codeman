@@ -510,6 +510,36 @@ ${runpod}actions:
   );
 });
 
+test("a repository starts with the classic pipeline, or the real template", () => {
+  const world = (repository: string) => `name: A case
+world:
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice]${repository} }
+actions:
+  - open-issue: { ref: i1, as: alice, title: Add a route }
+`;
+  assert.equal(parse(world("")).world.repositories[0]?.pipeline, "classic");
+  assert.equal(parse(world(", pipeline: template")).world.repositories[0]?.pipeline, "template");
+  rejects(world(", pipeline: default"), "world.repositories[0].pipeline", /classic|template/);
+});
+
+test("logs checks the jobs' logs by the job's name and their texts", () => {
+  const scenario = parse(
+    `${WORLD}actions:\n  - expect:\n      logs:\n        - { job: Team (build), contains: goes without }\n        - { contains: [a, b], count: 0 }\n`,
+  );
+  const expectation = scenario.actions[0];
+  assert.ok(expectation?.kind === "expect");
+  assert.deepEqual(expectation.logs, [
+    { job: ["Team (build)"], contains: ["goes without"], count: undefined },
+    { job: [], contains: ["a", "b"], count: { kind: "equals", value: 0 } },
+  ]);
+  rejects(
+    `${WORLD}actions:\n  - expect:\n      logs: [{ job: Apply }]\n`,
+    "actions[0].expect.logs[0].contains",
+    /missing/,
+  );
+});
+
 test("not takes a pattern, and the fake GitHub's tokens are a list", () => {
   const scenario = parse(
     `${WORLD}actions:\n  - expect:\n      fakes:\n        github:\n          tokens: { where: { job: codeman.yml/select, scopes: { not: [metadata=read] } }, count: 0 }\n`,

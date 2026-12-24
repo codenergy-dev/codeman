@@ -18,7 +18,7 @@ import {
   writeAsAgentInJail,
 } from "../sandbox.ts";
 import type { ToolSettings } from "../settings.ts";
-import { isMediaStage, MEDIA_STAGES } from "../stages.ts";
+import { ASSETS_STAGE, isMediaStage, MEDIA_STAGES } from "../stages.ts";
 import { oneLine } from "../text.ts";
 import {
   type AgentFiles,
@@ -176,35 +176,132 @@ export interface AgentTools {
 }
 
 /**
- * Why a media stage's agent would have nothing to work with, so that its run ends before the agent
- * starts: no tool of the kinds its stage needs (`MEDIA_STAGES`). `started` is what the tools'
- * server offers once started; before, only the stage's tool profiles are checked, a tool outside
- * the agent's instance by `pods`, the pods `open-key` opened. Undefined for a media stage with one
- * of its tools, and for any other stage, whose tools are optional, as the preview's and design's
- * are.
+ * The generator tools a stage's agent goes without, and why (decision 2 of the plan for media
+ * stages in teams): its agent runs all the same, with a warning in its job's log and in its run
+ * comment, and its prompt says so. Written in the agent job's manifest, for the run comment.
  */
-export function mediaToolsProblem(
+export interface MissingTools {
+  /** The kinds it goes without. */
+  kinds: GeneratorKind[];
+  /**
+   * Why: no generator profile of these kinds serves the stage (`unserved`), their profiles run on
+   * pods of their own that `open-key` did not open for the run (`pod`), or the tools' server could
+   * not start them (`start`).
+   */
+  reason: "unserved" | "pod" | "start";
+  /** The profiles whose pods did not open, for `pod`. */
+  profiles?: string[] | undefined;
+}
+
+/**
+ * The generator tools a stage's agent goes without, once its tools' server started with `started`
+ * kinds: a media stage's, when none of the kinds its stage makes files with started
+ * (`MEDIA_STAGES`); the assets stage's, each kind of its profiles that did not start. Undefined
+ * otherwise, and for every other stage, whose tools are optional, as the preview's and design's
+ * are. `pods` are the pods `open-key` opened for the run's tools outside the agent's instance.
+ */
+export function missingTools(
   stage: string | undefined,
   tools: readonly ToolSettings[],
-  started?: readonly GeneratorKind[],
+  started: readonly GeneratorKind[],
   pods: readonly Pick<ToolPodAccess, "profiles">[] = [],
-): string | undefined {
-  if (!isMediaStage(stage)) return undefined;
-  const needed: readonly GeneratorKind[] = MEDIA_STAGES[stage];
-  const kinds = needed.map((kind) => `\`${kind}\``).join(" or ");
-  const profiles = tools.filter((tool) => needed.includes(tool.kind));
-  if (profiles.length === 0) {
-    return `The ${stage} stage makes its files with a generator's tool, and no generator profile of kind ${kinds} serves it: add one whose \`stages\` names ${stage}, in the agent's group.`;
-  }
+): MissingTools | undefined {
   const reached = (tool: ToolSettings) =>
     tool.shared || pods.some(({ profiles: served }) => served.includes(tool.profile));
-  if (!profiles.some(reached)) {
-    return `The ${stage} stage makes its files with a generator's tool, and its profile${profiles.length > 1 ? "s" : ""} ${profiles.map((tool) => `\`${tool.profile}\``).join(", ")} run${profiles.length > 1 ? "" : "s"} on a pod of ${profiles.length > 1 ? "their" : "its"} own, which open-key did not open for this run: see its log. The agent did not run.`;
+  const missing = (kinds: readonly GeneratorKind[]): MissingTools => {
+    const profiles = tools.filter((tool) => kinds.includes(tool.kind));
+    if (profiles.length === 0) return { kinds: [...kinds], reason: "unserved" };
+    if (profiles.some(reached)) return { kinds: [...kinds], reason: "start" };
+    return { kinds: [...kinds], reason: "pod", profiles: profiles.map((tool) => tool.profile) };
+  };
+  if (isMediaStage(stage)) {
+    const needed: readonly GeneratorKind[] = MEDIA_STAGES[stage];
+    return needed.some((kind) => started.includes(kind)) ? undefined : missing(needed);
   }
-  if (started && !needed.some((kind) => started.includes(kind))) {
-    return `The ${stage} stage makes its files with a generator's tool, and no tool of kind ${kinds} could start: see the warnings above. The agent did not run.`;
+  if (stage !== ASSETS_STAGE) return undefined;
+  const lacking = [...new Set(tools.map((tool) => tool.kind))].filter(
+    (kind) => !started.includes(kind),
+  );
+  return lacking.length > 0 ? missing(lacking) : undefined;
+}
+
+/** Kinds as code, joined with `and`. */
+function kindsText(kinds: readonly GeneratorKind[]): string {
+  const named = kinds.map((kind) => `\`${kind}\``);
+  return named.length > 1
+    ? `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`
+    : (named[0] ?? "");
+}
+
+/** Why a stage goes without its tools, in English, for its job's log and its agent's prompt. */
+export function missingToolsWhy(stage: string, missing: MissingTools): string {
+  const profiles = missing.profiles ?? [];
+  switch (missing.reason) {
+    case "unserved":
+      return `no generator profile of kind ${kindsText(missing.kinds)} serves the ${stage} stage`;
+    case "pod":
+      return `${profiles.length > 1 ? "the pods of its profiles" : "the pod of its profile"} ${profiles.map((profile) => `\`${profile}\``).join(", ")} could not open for this run`;
+    case "start":
+      return "the generators' tools could not start them";
   }
-  return undefined;
+}
+
+/** The warning in the job's log of a stage that goes without its tools: its agent runs. */
+export function missingToolsWarning(stage: string, missing: MissingTools): string {
+  return `The ${stage} stage goes without its generator tools of kind ${kindsText(missing.kinds)}: ${missingToolsWhy(stage, missing)}. Its agent runs all the same: it makes its files by other means, or reports what it could not make.`;
+}
+
+/**
+ * The task file's section on the generator tools: a media stage's, when it goes without them; the
+ * assets stage's, always, with the kinds it has. Undefined for the other stages.
+ */
+export function toolsSection(
+  stage: string | undefined,
+  started: readonly GeneratorKind[],
+  missing: MissingTools | undefined,
+): string | undefined {
+  const without =
+    "Follow your instructions for working without your tools: make each file by other means when they can reach the quality it needs, and otherwise report `partial` or `blocked`, saying which files suffered and naming the tools that would help.";
+  if (isMediaStage(stage)) {
+    if (!missing) return undefined;
+    return `## Your generator tools\n\nYour stage makes its files with generator tools of kind ${kindsText(missing.kinds)}, and none is available in this run: ${missingToolsWhy(stage, missing)}. ${without}`;
+  }
+  if (stage !== ASSETS_STAGE) return undefined;
+  const kinds = [...new Set(started)];
+  const has =
+    kinds.length > 0
+      ? `You have generator tools of kind ${kindsText(kinds)} in this run.`
+      : "You have no generator tool in this run.";
+  const lacks = missing
+    ? ` Those of kind ${kindsText(missing.kinds)} are not available: ${missingToolsWhy(stage, missing)}.`
+    : kinds.length > 0
+      ? ""
+      : " No generator profile serves this stage.";
+  const rest =
+    kinds.length > 0 ? "Make every other file by other means." : "Make every file by other means.";
+  return `## Your generator tools\n\n${has}${lacks} ${rest} ${without}`;
+}
+
+/**
+ * What a stage's agent is told of its generator tools once their server started with `started`
+ * kinds: the tools it goes without, for its manifest, with a warning in the log; and the task
+ * file's section on its tools, if any.
+ */
+export function toolsNotice(inputs: {
+  stage: string | undefined;
+  tools: readonly ToolSettings[];
+  started: readonly GeneratorKind[];
+  pods?: readonly Pick<ToolPodAccess, "profiles">[] | undefined;
+  log: Pick<Log, "warning">;
+}): { missing?: MissingTools | undefined; section?: string | undefined } {
+  const missing = missingTools(inputs.stage, inputs.tools, inputs.started, inputs.pods);
+  if (missing && inputs.stage) inputs.log.warning(missingToolsWarning(inputs.stage, missing));
+  return { missing, section: toolsSection(inputs.stage, inputs.started, missing) };
+}
+
+/** A task file with a section added at its end. */
+export function withSection(prompt: string, section: string): string {
+  return `${prompt.replace(/\n+$/, "")}\n\n${section}\n`;
 }
 
 /**

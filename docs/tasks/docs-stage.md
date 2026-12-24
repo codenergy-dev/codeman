@@ -48,9 +48,9 @@ Comments and docstrings in code are not in its reach: it reports the wrong ones 
 
 ## Add it to the pipeline
 
-The docs stage is in no default pipeline. The [template](../../templates/codeman-task.yml) shows its node commented out, between test and review.
+The [template](../../templates/codeman-task.yml) has a `docs` node, between the team and review. A pipeline copied before it, or without it, adds the node:
 
-1. Uncomment the `docs` node in `.github/workflows/codeman-task.yml`. Its `needs` is `test`.
+1. Add the `docs` node to `.github/workflows/codeman-task.yml`, after the last node that commits work, such as `test` or a team.
 2. Make review need it: `needs: docs`.
 
 ```yaml
@@ -69,7 +69,7 @@ The docs stage is in no default pipeline. The [template](../../templates/codeman
 
 - `select` refuses a `docs` node that does not come before review, since review must see its changes ([what Codeman enforces](pipeline.md#what-codeman-enforces-and-what-it-teaches)).
 - It is not routed: it works on every [leg](../glossary.md#leg) that reaches it, whatever the route chose. A `when` skips it for some tasks ([checks and hooks](checks-and-hooks.md)).
-- It cannot be a [team](teams.md)'s member: it checks work that is already done.
+- It may be a [team](teams.md#members)'s member. It then works beside the others, while their work is not done yet; a node of its own after the team checks their finished work.
 
 ## What it reports
 

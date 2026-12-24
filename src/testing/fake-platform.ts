@@ -91,20 +91,21 @@ interface StoredChangeRequest extends ChangeRequest {
 export const FAKE_CODEMAN_COMMIT = "c0de0000000000000000000000000000000000c0";
 
 /**
- * The templates as a repository of this platform has them: in its workflow directory, with
- * Codeman's commit pinned.
+ * The workflow files a repository of this platform has: the template `codeman.yml`, and the
+ * classic pipeline, one node per built-in stage (`classic-codeman-task.yml`, the template before
+ * it ran a dynamic team), in its workflow directory, with Codeman's commit pinned.
  */
 export function pipelineFiles(
   dir = FAKE_CONVENTIONS.workflows.dir,
   commit = FAKE_CODEMAN_COMMIT,
 ): Record<string, string> {
-  const read = (name: string) =>
-    readFileSync(new URL(`../../templates/${name}`, import.meta.url), "utf8")
+  const read = (url: URL) =>
+    readFileSync(url, "utf8")
       .replaceAll(COMMIT_PLACEHOLDER, commit)
       .replaceAll("./.github/workflows/", `./${dir}`);
   return {
-    [`${dir}codeman.yml`]: read("codeman.yml"),
-    [`${dir}codeman-task.yml`]: read("codeman-task.yml"),
+    [`${dir}codeman.yml`]: read(new URL("../../templates/codeman.yml", import.meta.url)),
+    [`${dir}codeman-task.yml`]: read(new URL("classic-codeman-task.yml", import.meta.url)),
   };
 }
 

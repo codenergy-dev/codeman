@@ -4,6 +4,7 @@ import type { StageStatus } from "./output.ts";
 import {
   type BuiltInStage,
   isPackagedStage,
+  isRoutedPackagedStage,
   isStage,
   type PackagedStage,
   type Stage,
@@ -485,7 +486,8 @@ export function builtInStage(name: BuiltInStage | PackagedStage): StageInstructi
 function wiringProblem(name: BuiltInStage | PackagedStage, contract: Contract): string | undefined {
   if (contract.label !== `codeman:${stageState(name)}`) return "its label is not its state's.";
   if (isPackagedStage(name)) {
-    if (contract.routed) return "a stage of no default pipeline is not routed.";
+    if (contract.routed !== isRoutedPackagedStage(name)) return "`routed` is wrong.";
+    if (contract.routed && !contract.description) return "a routed stage needs a description.";
     if (!commits(contract)) return "it commits its work.";
     return REQUIRED_STATUSES.some((status) => !contract.statuses.includes(status)) ||
       contract.statuses.includes("changes")

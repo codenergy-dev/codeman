@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { parseStatus } from "./collect.ts";
 import { GITHUB } from "./platform/github/conventions.ts";
 import { checkChanges } from "./policy.ts";
-import { checkPlanResult, decodeText } from "./validate.ts";
+import { checkPlanResult, decodeText, missingToolsOf } from "./validate.ts";
 
 const plan = "plans/2026-09-24-x.md";
 const manifest = (changes: unknown[]) => ({
@@ -75,4 +75,30 @@ test("rejects a missing, deleted, non-file or oversized plan", () => {
 test("decodes only valid UTF-8", () => {
   assert.equal(decodeText(Buffer.from("olá", "utf8")), "olá");
   assert.equal(decodeText(Buffer.from([0xff, 0xfe, 0x00])), undefined);
+});
+
+test("reads the tools an agent went without from its manifest, and none from an older one", () => {
+  const manifest = {
+    version: 1 as const,
+    harness: "test",
+    exitCode: 0,
+    timedOut: false,
+    changes: [],
+  };
+  assert.equal(missingToolsOf(manifest), undefined);
+  const pod = { kinds: ["video" as const], reason: "pod" as const, profiles: ["clips"] };
+  assert.deepEqual(missingToolsOf({ ...manifest, missingTools: pod }), pod);
+  for (const missingTools of [
+    { kinds: [], reason: "unserved" },
+    { kinds: ["text"], reason: "unserved" },
+    { kinds: ["image"], reason: "lost" },
+    { kinds: ["image"], reason: "pod", profiles: [1] },
+    "image",
+  ]) {
+    assert.equal(
+      missingToolsOf({ ...manifest, missingTools } as unknown as typeof manifest),
+      undefined,
+      JSON.stringify(missingTools),
+    );
+  }
 });

@@ -1,6 +1,8 @@
 import type { AttachmentProblem, MissingAttachment } from "./attachments.ts";
 import type { Manifest } from "./collect.ts";
+import { isKind } from "./kinds.ts";
 import type { Parsed } from "./output.ts";
+import type { MissingTools } from "./tools/agent.ts";
 
 export const MAX_PLAN_BYTES = 256 * 1024;
 
@@ -81,4 +83,29 @@ export function missingAttachmentsOf(manifest: Manifest): MissingAttachment[] {
         (typeof problem.reference === "string" && problem.reference.startsWith("https://")))
     );
   });
+}
+
+const MISSING_TOOLS_REASONS: readonly MissingTools["reason"][] = ["unserved", "pod", "start"];
+
+/**
+ * The generator tools the agent went without, from its manifest, when they read well: undefined
+ * for an older manifest, which has none, and for one that does not.
+ */
+export function missingToolsOf(manifest: Manifest): MissingTools | undefined {
+  const listed: unknown = manifest.missingTools;
+  if (typeof listed !== "object" || listed === null) return undefined;
+  const { kinds, reason, profiles } = listed as Partial<MissingTools>;
+  if (!Array.isArray(kinds) || kinds.length === 0) return undefined;
+  const read: unknown[] = kinds;
+  if (!read.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text")) {
+    return undefined;
+  }
+  if (reason === undefined || !MISSING_TOOLS_REASONS.includes(reason)) return undefined;
+  if (
+    profiles !== undefined &&
+    (!Array.isArray(profiles) || !profiles.every((profile) => typeof profile === "string"))
+  ) {
+    return undefined;
+  }
+  return { kinds, reason, ...(profiles !== undefined ? { profiles } : {}) };
 }

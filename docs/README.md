@@ -24,11 +24,12 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [The pipeline](tasks/pipeline.md) | Know the nodes of `codeman-task.yml`, where each task resumes, and what you may change |
 | [Stages](tasks/stages.md) | Know what each stage does, and how routing chooses them |
 | [Stage instructions](tasks/stage-instructions.md) | Override, extend or add stages, with their instructions and contracts |
-| [Teams](tasks/teams.md) | Run several stages at once, each by its own agent, with a merge agent and a chat between them |
+| [Teams](tasks/teams.md) | Run several stages at once, media stages included, each by its own agent, with a merge agent and a chat between them |
 | [The docs stage](tasks/docs-stage.md) | Check and fix the documentation each task changes or affects, before review |
 | [Preview](tasks/preview.md) | Present each task's finished work with screenshots, recordings or explanatory images, shown in the issue |
 | [Generator tools](tasks/generator-tools.md) | Know the tools an agent gets when a generator serves its stage, and where their files go |
-| [Media stages](tasks/media-stages.md) | Make images, videos, speech, music and 3D models with the `image`, `video`, `audio` and `model-3d` stages |
+| [Media stages](tasks/media-stages.md) | Make images, videos, speech, music and 3D models with the `image`, `video`, `audio` and `model-3d` stages, with generator tools or without |
+| [The assets stage](tasks/assets-stage.md) | Make and refine media of any kind, in the formats used across fields, with generator tools or by other means |
 | [Checks and hooks](tasks/checks-and-hooks.md) | Check a task without an LLM, skip nodes with `when`, resolve conflicts with a real merge, and run the repository's commands around an agent |
 | [Commands](tasks/commands.md) | Steer a task with `/codeman` commands |
 | [Comments](tasks/comments.md) | Read the status, decisions and run comments |

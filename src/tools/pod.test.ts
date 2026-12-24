@@ -316,6 +316,37 @@ test("a failed job, one past its wait, and a mismatched output fail, and the job
   );
   assert.equal(slow.seen.at(-1)?.method, "DELETE");
 
+  // A job that still waits for its generator's download when time is up: the download goes on.
+  let later = 0;
+  const preparing = fakeGateway([
+    () => json(202, { id: ID, state: "queued", preparing: true }),
+    ...Array.from({ length: 50 }, () => () => {
+      later += 10_000;
+      return json(200, { id: ID, state: "queued", preparing: true });
+    }),
+  ]);
+  preparing.access.now = () => later;
+  await assert.rejects(
+    podBackend(preparing.access, "image", "m").generate(generation({ waitMs: 60_000 })),
+    /The pod is still preparing this generator: .* try again in a few minutes\.$/,
+  );
+  assert.equal(preparing.seen.at(-1)?.method, "DELETE");
+  // One whose preparation found the host's driver too old.
+  const cuda = fakeGateway([
+    () => json(202, { id: ID, state: "queued", preparing: true }),
+    () =>
+      json(200, {
+        id: ID,
+        state: "failed",
+        error: "m could not be prepared: the host's driver supports CUDA 12.8.",
+        error_code: "host-cuda",
+      }),
+  ]);
+  await assert.rejects(
+    podBackend(cuda.access, "image", "m").generate(generation()),
+    /The pod's host cannot run the generators\. m could not be prepared: .* go on without this tool/,
+  );
+
   const tampered = fakeGateway([
     () => json(202, { id: ID, state: "queued" }),
     () => succeeded(SAMPLES.webp),

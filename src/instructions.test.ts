@@ -205,6 +205,8 @@ test("a repository's file of a built-in only narrows its contract; extends adds 
     /the code stage's label is `codeman:coding`/,
   );
   assert.match(errors("web", "routed: false"), /whether the web stage is routed is Codeman's/);
+  assert.match(errors("image", "routed: false"), /whether the image stage is routed is Codeman's/);
+  assert.match(errors("docs", "routed: true"), /whether the docs stage is routed is Codeman's/);
   assert.match(errors("review", "changes:\n  - src/**"), /review stage's changes are Codeman's/);
   assert.match(errors("plan", "changes: all"), /the plan only/);
   assert.match(errors("code", "statuses: [done, partial, blocked, decisions]"), /narrows them/);
@@ -436,11 +438,17 @@ test("the media stages change their media only, with the limits of their files",
   for (const name of Object.keys(MEDIA_STAGES) as MediaStage[]) {
     const { contract, body } = builtInStage(name);
     assert.equal(contract.label, `codeman:${name}`);
-    assert.equal(contract.routed, false);
+    // Routed, so its description is what the route reads (decision 3 of the plan for media stages
+    // in teams).
+    assert.equal(contract.routed, true);
     assert.ok(contract.description, name);
     assert.deepEqual(contract.statuses, ["done", "skipped", "partial", "blocked"]);
     assert.deepEqual([contract.maxFileBytes, contract.maxBytes], limits[name], name);
     assert.match(body, /`media_generate_/, name);
+    // Without its tools, it makes the media by other means, or says which tools would help.
+    assert.match(body, /Without your|Without a tool/, name);
+    assert.match(body, /headless Chrome|`ffmpeg`|`espeak-ng`/, name);
+    assert.match(body, /name the tools that would help/, name);
     const checked = checkChanges(
       {
         version: 1,
@@ -459,6 +467,76 @@ test("the media stages change their media only, with the limits of their files",
     assert.deepEqual(checked.ok && checked.value.accepted.map((one) => one.path), kept[name]);
     assert.deepEqual(checked.ok && checked.value.dropped.map((one) => one.path), dropped);
   }
+});
+
+test("the assets stage changes the media formats widely used across fields, and routes", () => {
+  const { contract, body } = builtInStage("assets");
+  assert.equal(contract.label, "codeman:assets");
+  assert.equal(contract.routed, true);
+  assert.ok(contract.description);
+  assert.deepEqual(contract.statuses, ["done", "skipped", "partial", "blocked"]);
+  assert.deepEqual(
+    [contract.maxFileBytes, contract.maxBytes],
+    [64 * 1024 * 1024, 64 * 1024 * 1024],
+  );
+  // Every pattern names one extension, at any depth: none of code or configuration.
+  assert.equal(contract.changes.kind, "only");
+  const patterns = contract.changes.kind === "only" ? contract.changes.layers.flat() : [];
+  assert.equal(patterns.length, 128);
+  assert.ok(
+    patterns.every((pattern) => /^\*\.[a-z0-9]+$/.test(pattern)),
+    patterns.join(" "),
+  );
+  assert.equal(new Set(patterns).size, patterns.length, "no extension twice");
+  for (const ambiguous of ["json", "bin", "pdf", "ts", "tsx", "mod", "xml", "html", "zip"]) {
+    assert.ok(!patterns.includes(`*.${ambiguous}`), ambiguous);
+  }
+  const kept = [
+    "assets/hero.webp",
+    "icons/search.svg",
+    "fonts/inter.woff2",
+    "textures/stone.ktx2",
+    "grade.cube",
+    "clips/intro.mov",
+    "captions/intro.vtt",
+    "sfx/click.flac",
+    "music/theme.mid",
+    "models/lamp.glb",
+    "scenes/room.usdz",
+    "levels/one.tmx",
+    "anim/loader.lottie",
+    "source/hero.psd",
+  ];
+  const dropped = ["src/a.ts", "README.md", "data.json", "model.bin", "doc.pdf", "page.html"];
+  const checked = checkChanges(
+    {
+      version: 1,
+      harness: "h",
+      exitCode: 0,
+      timedOut: false,
+      changes: [...kept, ...dropped].map((path) => ({
+        path,
+        status: "added",
+        type: "file",
+        size: 1,
+      })),
+    },
+    stagePolicy(
+      { ...task, settings: { ...task.settings, "max-files": 100 } },
+      "assets",
+      GITHUB.workflows,
+      contract.changes,
+    ),
+  );
+  assert.deepEqual(checked.ok && checked.value.accepted.map((one) => one.path), kept);
+  assert.deepEqual(checked.ok && checked.value.dropped.map((one) => one.path), dropped);
+  // It reads the team's requests, chooses between a tool and other means, and keeps its scripts
+  // out of the repository.
+  assert.match(body, /team's chat/);
+  assert.match(body, /`media_generate_image`/);
+  assert.match(body, /\*\*Other means\*\*/);
+  assert.match(body, /temporary directory, never in the repository/);
+  assert.match(body, /name the tools that would help/);
 });
 
 test("the preview stage changes only its task's folder, named after the plan", () => {

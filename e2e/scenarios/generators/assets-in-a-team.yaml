@@ -1,0 +1,117 @@
+# The assets stage as a member of the default template's dynamic team, with a generator's tool
+# (decisions 5 to 8 of the plan for media stages in teams): the route chooses assets and code.
+# assets runs on its group's pod, Ollama's, beside the image generator; code and the merge agent
+# run on OpenRouter. The group also serves a 3D generator, to model-3d only, which no run of the
+# task may use. The pod downloads a generator only once a run that may use it opens, so it
+# prepares the image family for the assets run, which waits for it, and never TripoSR. The run
+# comment renders the image in the assets member's section.
+name: The assets stage draws an image with its group's generator as a member of a dynamic team
+tags: [generators, pods, ollama, team]
+runner: simulator
+profiles: [generators]
+timeout: 60m
+world:
+  organizations:
+    - name: acme
+      settings:
+        model: deepseek/deepseek-v4.1-flash
+        task-budget: 3
+        profiles:
+          - { name: director, stages: [assets], provider: runpod-pod, gpu: NVIDIA GeForce RTX 4090, model: qwen2.5:0.5b, group: studio }
+          - { name: painter, stages: [assets], model: optimum-intel-internal-testing/tiny-random-flux.2-klein, kind: image, group: studio }
+          - { name: sculptor, stages: [model-3d], model: stabilityai/TripoSR, kind: 3d, group: studio }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice], pipeline: template }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a landing page with its hero image\n' > "$plan"
+          - output: { summary: Adds a landing page with its hero image., decisions: [] }
+    route:
+      - steps:
+          - output:
+              summary: The hero image and the page at once, then review.
+              route: [{ stage: assets, brief: Draw the hero image. }, { stage: code, brief: Add the landing page. }, { stage: review, brief: Check it. }]
+              # Every routed stage the route does not choose: the dynamic team's other possible members.
+              skipped: [{ stage: web, reason: Not needed. }, { stage: design, reason: Not needed. }, { stage: image, reason: Not needed. }, { stage: video, reason: Not needed. }, { stage: audio, reason: Not needed. }, { stage: model-3d, reason: Not needed. }, { stage: test, reason: Not needed. }]
+    merge:
+      - steps:
+          # The assets member waits for the image family's download first: each poll waits up to
+          # ten minutes.
+          - bash:
+              command: for i in $(seq 1 580); do [ "$(git -C /run/codeman-team/jail/integration log --format=%an | grep -cE '^Codeman \((assets|code)\)$')" -ge 2 ] && exit 0; sleep 1; done; exit 1
+              timeout: 600000
+          - bash:
+              command: for i in $(seq 1 580); do [ "$(git -C /run/codeman-team/jail/integration log --format=%an | grep -cE '^Codeman \((assets|code)\)$')" -ge 2 ] && exit 0; sleep 1; done; exit 1
+              timeout: 600000
+          - bash:
+              command: for i in $(seq 1 580); do [ "$(git -C /run/codeman-team/jail/integration log --format=%an | grep -cE '^Codeman \((assets|code)\)$')" -ge 2 ] && exit 0; sleep 1; done; exit 1
+              timeout: 600000
+          - output: { status: done, summary: Integrated the assets and code members' work. }
+    assets:
+      - steps:
+          # The task file names the kinds of tools it has.
+          - bash: grep -q 'You have generator tools of kind `image` in this run.' .codeman/task.md
+          - mcp:
+              tool: media_generate_image
+              input: { prompt: A city at night in flat colours., path: assets/hero.webp, width: 64, height: 64, steps: 2, seed: 1 }
+              retry: { while: still preparing, times: 40, every: 30000 }
+          - output:
+              status: done
+              summary: "Generated with the image generator.\n\n![The hero image](assets/hero.webp)"
+              commitMessage: Draw the hero image
+    code:
+      - steps:
+          - write: { path: src/landing.ts, content: "export const hero = 'assets/hero.webp';\n" }
+          - output: { status: done, summary: Adds the landing page., commitMessage: Add the landing page }
+    docs:
+      - steps: [{ output: { status: skipped, summary: Nothing to document., reason: The page documents itself. } }]
+    review:
+      - steps: [{ output: { status: done, summary: The page and its image are right. } }]
+    preview:
+      - steps:
+          - bash: dir=$(sed -n 's/.*Write everything in `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$dir" && printf '# The landing page\n' > "$dir/README.md"
+          - output: { status: done, summary: "[The presentation](README.md)", commitMessage: Present the landing page }
+actions:
+  - open-issue: { ref: i1, as: alice, title: Add a landing page with its hero image, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 40 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { ready: true, files: [assets/hero.webp, src/landing.ts] }
+      comments:
+        - kind: run
+          contains:
+            - "#### The assets member: done"
+            - "/assets/hero.webp?raw=true)"
+            - "#### The code member: done"
+            - "#### The merge agent: done"
+      # The group's one pod: Ollama's model, with the generators beside it.
+      pods:
+        - ref: p1
+          where: { env: { CODEMAN_MODEL: qwen2.5:0.5b, CODEMAN_ENGINE: ollama } }
+        - { where: { env: { CODEMAN_MODEL: { not: qwen2.5:0.5b } } }, count: 0 }
+  # The pod prepared the image family for the assets run, and nothing for the 3D generator, which
+  # no run asked for: per-run downloads, not the whole group's at the pod's start.
+  - expect:
+      engine:
+        pod: p1
+        gateway:
+          generators:
+            state: ready
+            preparation:
+              families: { diffusers: prepared, triposr: not requested }
+              models:
+                optimum-intel-internal-testing/tiny-random-flux.2-klein: prepared
+                stabilityai/TripoSR: not requested
+            measured: { jobs: { at-least: 1 } }
+      fakes:
+        mirror:
+          requests: { where: { path: { contains: TripoSR } }, count: 0 }
+      violations: none
+  # The mirror names the models' files by their IDs: it served the image generator's.
+  - expect:
+      fakes:
+        mirror:
+          requests: { where: { path: { contains: tiny-random-flux.2-klein } }, count: { at-least: 1 } }

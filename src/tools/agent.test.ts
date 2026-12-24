@@ -10,8 +10,12 @@ import {
   MEDIA_SOCKET,
   mediaMounts,
   mediaServer,
-  mediaToolsProblem,
+  missingTools,
+  missingToolsWarning,
   TOOL_PATHS,
+  toolsNotice,
+  toolsSection,
+  withSection,
 } from "./agent.ts";
 import { Generators } from "./generators.ts";
 
@@ -176,40 +180,96 @@ test("a tool of the agent's OpenRouter group runs on its task key, from the mode
   ]);
 });
 
-test("a media stage without its tool ends before its agent starts; other stages go without", () => {
+test("a media stage without its tool runs, told why; other stages go without", () => {
   const image = tool("image", "runpod-pod", true);
-  // Before the server starts, only the profiles are checked.
-  assert.match(
-    mediaToolsProblem("image", []) ?? "",
-    /^The image stage makes its files with a generator's tool, and no generator profile of kind `image` serves it: add one whose `stages` names image, in the agent's group\.$/,
-  );
-  assert.match(
-    mediaToolsProblem("audio", [image]) ?? "",
-    /no generator profile of kind `speech` or `music` serves it/,
-  );
+  assert.deepEqual(missingTools("image", [], []), { kinds: ["image"], reason: "unserved" });
+  assert.deepEqual(missingTools("audio", [image], []), {
+    kinds: ["speech", "music"],
+    reason: "unserved",
+  });
   const video = tool("video", "runpod-pod", false);
-  assert.match(
-    mediaToolsProblem("video", [video]) ?? "",
-    /its profile `video-profile` runs on a pod of its own, which open-key did not open for this run: see its log\. The agent did not run\./,
-  );
-  // Its pod's run, which open-key opened, serves it.
-  assert.equal(
-    mediaToolsProblem("video", [video], undefined, [{ profiles: ["video-profile"] }]),
-    undefined,
-  );
-  assert.equal(mediaToolsProblem("image", [image]), undefined);
-  // Once started, the server must offer one of them: it may have failed to start.
-  assert.match(
-    mediaToolsProblem("image", [image], []) ?? "",
-    /no tool of kind `image` could start: see the warnings above\. The agent did not run\./,
-  );
-  assert.equal(mediaToolsProblem("image", [image], ["image"]), undefined);
-  assert.equal(
-    mediaToolsProblem("audio", [tool("music", "openrouter", true)], ["music"]),
-    undefined,
-  );
+  assert.deepEqual(missingTools("video", [video], []), {
+    kinds: ["video"],
+    reason: "pod",
+    profiles: ["video-profile"],
+  });
+  // Its pod's run opened, or its profile is on the agent's own instance: the server did not start.
+  assert.deepEqual(missingTools("video", [video], [], [{ profiles: ["video-profile"] }]), {
+    kinds: ["video"],
+    reason: "start",
+  });
+  assert.deepEqual(missingTools("image", [image], []), { kinds: ["image"], reason: "start" });
+  assert.equal(missingTools("image", [image], ["image"]), undefined);
+  assert.equal(missingTools("audio", [tool("music", "openrouter", true)], ["music"]), undefined);
   // The preview, design and code stages use tools when they have them, and run without.
   for (const stage of ["preview", "design", "code", undefined]) {
-    assert.equal(mediaToolsProblem(stage, [], []), undefined, stage);
+    assert.equal(missingTools(stage, [image], []), undefined, stage);
   }
+  // The assets stage misses each kind of its profiles that did not start, and none without any.
+  assert.equal(missingTools("assets", [], []), undefined);
+  assert.deepEqual(missingTools("assets", [image, video], ["image"]), {
+    kinds: ["video"],
+    reason: "pod",
+    profiles: ["video-profile"],
+  });
+
+  assert.equal(
+    missingToolsWarning("image", { kinds: ["image"], reason: "unserved" }),
+    "The image stage goes without its generator tools of kind `image`: no generator profile of kind `image` serves the image stage. Its agent runs all the same: it makes its files by other means, or reports what it could not make.",
+  );
+  assert.match(
+    missingToolsWarning("audio", {
+      kinds: ["speech", "music"],
+      reason: "pod",
+      profiles: ["a", "b"],
+    }),
+    /of kind `speech` and `music`: the pods of its profiles `a`, `b` could not open for this run\./,
+  );
+  assert.match(
+    missingToolsWarning("image", { kinds: ["image"], reason: "start" }),
+    /: the generators' tools could not start them\./,
+  );
+});
+
+test("the task file says which tools a media stage goes without, and which the assets stage has", () => {
+  assert.equal(toolsSection("image", ["image"], undefined), undefined);
+  assert.equal(toolsSection("code", [], undefined), undefined);
+  const media = toolsSection("image", [], { kinds: ["image"], reason: "unserved" }) ?? "";
+  assert.match(
+    media,
+    /^## Your generator tools\n\nYour stage makes its files with generator tools of kind `image`, and none is available in this run: no generator profile of kind `image` serves the image stage\. Follow your instructions for working without your tools/,
+  );
+  assert.match(
+    media,
+    /report `partial` or `blocked`, saying which files suffered and naming the tools that would help\.$/,
+  );
+  assert.match(
+    toolsSection("assets", ["image", "speech"], undefined) ?? "",
+    /You have generator tools of kind `image` and `speech` in this run\. Make every other file by other means\./,
+  );
+  assert.match(
+    toolsSection("assets", ["image"], { kinds: ["video"], reason: "start" }) ?? "",
+    /kind `image` in this run\. Those of kind `video` are not available: the generators' tools could not start them\./,
+  );
+  assert.match(
+    toolsSection("assets", [], undefined) ?? "",
+    /You have no generator tool in this run\. No generator profile serves this stage\. Make every file by other means\./,
+  );
+  assert.equal(withSection("# Task\n\nDo it.\n\n", "## More"), "# Task\n\nDo it.\n\n## More\n");
+
+  // The notice warns in the log only when tools are missing.
+  const warnings: string[] = [];
+  const log = { warning: (line: string) => warnings.push(line) };
+  const none = toolsNotice({ stage: "image", tools: [], started: [], log });
+  assert.deepEqual(none.missing, { kinds: ["image"], reason: "unserved" });
+  assert.match(none.section ?? "", /none is available in this run/);
+  assert.equal(warnings.length, 1);
+  const served = toolsNotice({
+    stage: "image",
+    tools: [tool("image", "runpod-pod", true)],
+    started: ["image"],
+    log,
+  });
+  assert.deepEqual(served, { missing: undefined, section: undefined });
+  assert.equal(warnings.length, 1);
 });

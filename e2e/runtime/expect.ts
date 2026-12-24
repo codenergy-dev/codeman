@@ -6,6 +6,7 @@ import type {
   EngineMatch,
   Expectation,
   FakeMatch,
+  LogMatch,
   Pattern,
   PodMatch,
   StoreMatch,
@@ -32,6 +33,8 @@ export interface CheckContext {
   engine?(
     podId: string,
   ): Promise<{ gateway?: unknown; ollama?: unknown; vllm?: unknown; tee?: unknown }>;
+  /** The jobs that ended so far, of every run, with their logs. */
+  jobs?(): readonly { name: string; log: string }[];
 }
 
 export async function check(expectation: Expectation, context: CheckContext): Promise<string[]> {
@@ -179,6 +182,10 @@ export async function check(expectation: Expectation, context: CheckContext): Pr
     problems.push(...(await podProblems(match, context)));
   }
   if (expectation.engine) problems.push(...(await engineProblems(expectation.engine, context)));
+  for (const match of expectation.logs ?? []) {
+    const problem = logProblem(match, context);
+    if (problem) problems.push(problem);
+  }
   if (expectation.violations === "none") problems.push(...(await violations(context)));
   return problems;
 }
@@ -433,6 +440,23 @@ function commentProblem(
   if (found.length > 0) return undefined;
   const kinds = comments.map((comment) => firstLine(comment.body));
   return `no ${what}; its comments: ${list(kinds)}`;
+}
+
+/** Whether the jobs' logs hold a match's texts, in as many jobs as it counts. */
+export function logProblem(
+  match: LogMatch,
+  context: Pick<CheckContext, "jobs">,
+): string | undefined {
+  if (!context.jobs) return "The runtime cannot read the jobs' logs here.";
+  const jobs = context.jobs().filter((job) => match.job.every((text) => job.name.includes(text)));
+  const found = jobs.filter((job) => match.contains.every((text) => job.log.includes(text)));
+  const what = `a log${match.job.length ? ` of a job named ${list(match.job.map((text) => `"${text}"`))}` : ""} with ${list(match.contains.map((text) => `"${text}"`))}`;
+  if (match.count) {
+    const problem = matches(match.count, found.length);
+    return problem ? `${what}: ${problem}` : undefined;
+  }
+  if (found.length > 0) return undefined;
+  return `no ${what}; such jobs: ${list(jobs.map((job) => job.name))}`;
 }
 
 async function storeProblems(match: StoreMatch, store: StoreReader): Promise<string[]> {
@@ -770,6 +794,7 @@ export function describe(expectation: Expectation): string {
   if (expectation.fakes) parts.push("fake checks");
   if (expectation.pods) parts.push("pod checks");
   if (expectation.engine) parts.push("an engine check");
+  if (expectation.logs) parts.push(`${expectation.logs.length} log checks`);
   if (expectation.violations) parts.push("no violations");
   return `${expectation.issue ? `${expectation.issue}: ` : ""}${parts.join("; ")}`;
 }

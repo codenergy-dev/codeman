@@ -26,10 +26,12 @@ from . import encode, gpu, tasks
 from .jobs import Busy, Jobs
 
 # No network at run time: the libraries read only the local directories they are given.
+# transformers 5.25 and later would otherwise swap layers for compiled kernels from the Hub on a GPU.
 OFFLINE = {
     "HF_HUB_OFFLINE": "1",
     "TRANSFORMERS_OFFLINE": "1",
     "HF_DATASETS_OFFLINE": "1",
+    "USE_HUB_KERNELS": "NO",
     "HF_HUB_DISABLE_TELEMETRY": "1",
     "HF_HUB_DISABLE_PROGRESS_BARS": "1",
     "DO_NOT_TRACK": "1",
@@ -157,6 +159,10 @@ class Models:
 
     def ensure(self, model):
         adapter = self.adapters[model]
+        # The gateway downloads each model once a run asks for it, and sends its jobs after.
+        directory = getattr(adapter, "directory", None)
+        if directory and not os.path.isdir(directory):
+            raise RuntimeError(f"{model} is not in {self.runtime.models}: the gateway has not downloaded it.")
         self.make_room(model)
         if not adapter.loaded:
             self._state(model, "loading")
@@ -459,9 +465,6 @@ def main(argv):
 
         torch.set_num_threads(arguments.threads)
     runtime = Runtime(arguments.family, arguments.models, arguments.code, device, gpu_cap=arguments.gpu_cap_bytes)
-    for kind, model in arguments.served:
-        if kind not in arguments.fake and not os.path.isdir(runtime.model_directory(model)):
-            raise SystemExit(f"{model} is not in {arguments.models}.")
     if arguments.manifest:
         log(f"checked {check_code(runtime, arguments.manifest)} source files against the manifest")
     models = Models(runtime, arguments.served, fake=set(arguments.fake))

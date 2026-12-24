@@ -256,6 +256,25 @@ test("a pod's choice carries its group's generators, checked again when read", (
   assert.deepEqual(choice.provider === "runpod-pod" && choice.generators, [image]);
   assert.deepEqual(parseInferenceChoice(JSON.stringify(choice)), choice);
   assert.equal("generators" in inferenceChoice(pod, null, { generators: [] }), false);
+  // The kinds of the run's tools its own pod serves, which `open-key` asks that pod to prepare.
+  const tool = (kind: "image" | "speech", shared: boolean) => ({
+    kind,
+    profile: kind,
+    settings: pod,
+    shared,
+  });
+  const served = inferenceChoice(pod, null, {
+    generators: [image],
+    tools: [tool("image", true), tool("image", true), tool("speech", true), tool("image", false)],
+  });
+  assert.deepEqual(served.provider === "runpod-pod" && served.toolKinds, ["image"]);
+  assert.deepEqual(parseInferenceChoice(JSON.stringify(served)), served);
+  assert.equal("toolKinds" in choice, false);
+  assert.equal(
+    "toolKinds" in
+      inferenceChoice(pod, null, { generators: [image], tools: [tool("image", false)] }),
+    false,
+  );
   for (const generators of [[], [{ kind: "text", model: "a/b" }], [{ kind: "image" }], "x"]) {
     assert.throws(
       () => parseInferenceChoice(JSON.stringify({ ...choice, generators })),
@@ -331,7 +350,7 @@ test("a choice carries its tools' pods, one per pod, and what a media stage need
       accounts: ["runpod"],
     },
   );
-  assert.deepEqual(choice.toolsNeed, ["3d"], "the model-3d stage runs only with its tool's pod");
+  assert.deepEqual(choice.toolsNeed, ["3d"], "the model-3d stage's tool runs only on its pod");
   assert.deepEqual(parseInferenceChoice(JSON.stringify(choice)), choice);
   // The preview needs no tool: its pod opens when it can.
   const preview = resolveRun([{}, {}, file.value], { stage: "preview", tasks: 1 });
@@ -363,6 +382,13 @@ test("a choice carries its tools' pods, one per pod, and what a media stage need
     () => parseInferenceChoice(JSON.stringify({ ...choice, toolsNeed: ["text"] })),
     /not a valid/,
   );
+  for (const toolKinds of [[], ["text"], "image"]) {
+    assert.throws(
+      () => parseInferenceChoice(JSON.stringify({ ...choice, toolKinds })),
+      /not a valid/,
+      JSON.stringify(toolKinds),
+    );
+  }
 });
 
 test("a choice carries the pool its organization agrees on, and a pod's its batch", () => {

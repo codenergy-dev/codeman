@@ -1,4 +1,5 @@
 import type { PodTime, Span } from "../gateway/usage.ts";
+import type { GeneratorKind } from "../kinds.ts";
 import type { Log } from "../runtime/runtime.ts";
 
 /**
@@ -42,6 +43,12 @@ export interface RunRequest {
    * for a check that opens a run without an agent job.
    */
   alive?: true | undefined;
+  /**
+   * The kinds of the generators the run's tools may use on its pod, which a group's pod prepares
+   * once when the run opens (decision 5 of the plan for media stages in teams). Absent when the
+   * run has no tool there: nothing downloads for it.
+   */
+  generatorKinds?: GeneratorKind[] | undefined;
 }
 
 export interface OpenedRun {

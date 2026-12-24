@@ -523,6 +523,20 @@ test("conditions sit at the profile's first level, and hold for the run's count"
   );
   assert.equal(atOnce(big, "test", 4), false, "another stage");
   assert.equal(applies(big, { stage: "code", tasks: 3, stageCount: 4 }), false, "both counts");
+  // Any whole number from 1: a team has no cap on members (decision 4 of the plan for media
+  // stages in teams).
+  const one = profile("    max-stages: 1");
+  assert.deepEqual(one.conditions, { "max-stages": 1 });
+  assert.deepEqual(
+    [1, 2].map((count) => atOnce(one, "code", count)),
+    [true, false],
+  );
+  const large = profile("    min-stages: 11");
+  assert.deepEqual(large.conditions, { "min-stages": 11 });
+  assert.deepEqual(
+    [10, 11, 40].map((count) => atOnce(large, "code", count)),
+    [false, true, true],
+  );
   const exactly = profile("    min-stages: 3", "    max-stages: 3");
   assert.deepEqual(
     [2, 3, 4].map((count) => atOnce(exactly, "design", count)),
@@ -1010,9 +1024,9 @@ test("rejects malformed profiles, naming the line", () => {
     ],
     [
       "profiles:\n  - name: a\n    min-stages: 0",
-      "line 3: `min-stages` must be a whole number from 1 to 10: the stages a node runs at once, 1 for a single stage, or a team's members and its merge agent.",
+      "line 3: `min-stages` must be a whole number from 1: the stages a node runs at once, 1 for a single stage, or a team's members and its merge agent.",
     ],
-    ["profiles:\n  - name: a\n    max-stages: 11", "line 3: `max-stages` must be a whole number"],
+    ["profiles:\n  - name: a\n    max-stages: 0", "line 3: `max-stages` must be a whole number"],
     ["profiles:\n  - name: a\n    max-stages: two", "line 3: `max-stages` must be a whole number"],
     [
       "profiles:\n  - name: a\n    min-stages: 4\n    max-stages: 3",
@@ -2329,6 +2343,47 @@ describe("groups and kinds", () => {
     // Nor does a generator serve a stage that no agent serves.
     const alone = servedCounts([{}, {}, parse(["profiles:", ...voice])], "audio");
     assert.deepEqual(alone, { ok: true, value: [] });
+  });
+
+  test("the assets stage gets a tool of every kind that profiles serve it", () => {
+    const layers = [
+      {},
+      {},
+      parse([
+        "model: openai/gpt-5",
+        "profiles:",
+        "  - name: painter",
+        "    stages: [assets, image]",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: black-forest-labs/FLUX.2-klein-4B",
+        "    kind: image",
+        "  - name: voice",
+        "    stages: [assets]",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: openbmb/VoxCPM2",
+        "    kind: speech",
+        "  - name: sculptor",
+        "    stages: [assets]",
+        "    provider: runpod-pod",
+        "    gpu: NVIDIA RTX 4090",
+        "    model: tencent/Hunyuan3D-2.1",
+        "    kind: 3d",
+      ]),
+    ];
+    assert.deepEqual(
+      run(layers, "assets")?.tools.map(({ kind, profile }) => [kind, profile]),
+      [
+        ["image", "painter"],
+        ["speech", "voice"],
+        ["3d", "sculptor"],
+      ],
+    );
+    assert.deepEqual(
+      run(layers, "image")?.tools.map(({ profile }) => profile),
+      ["painter"],
+    );
   });
 
   test("a tool outside the agent's instance gets its pod: its own, or its group's", () => {

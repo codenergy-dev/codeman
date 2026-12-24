@@ -337,10 +337,7 @@ export async function nodeContext(
     stage: isWorkStage(stage) ? stage : undefined,
     leg,
     trigger: resume?.node === stage ? resume.trigger : undefined,
-    route:
-      stage === "route"
-        ? (resume?.route ?? { trigger: "decisions", fallback: "design" })
-        : undefined,
+    route: stage === "route" ? (resume?.route ?? { trigger: "decisions" }) : undefined,
     record,
     // Where it was before this node: a node refused its key goes back there (`apply`).
     fromState: state.ok ? state.state : stageState(stage, base.flow),

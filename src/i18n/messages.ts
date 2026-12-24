@@ -5,6 +5,7 @@ import type { DropReason } from "../policy.ts";
 import type { CommandProblem } from "../problems.ts";
 import type { Stage } from "../stages.ts";
 import type { State } from "../state.ts";
+import type { MissingTools } from "../tools/agent.ts";
 
 /** How a run ended. */
 export type RunOutcome =
@@ -255,6 +256,11 @@ export interface Messages {
    * and how to give the agent such files through a release, with `docs`.
    */
   refusedAttachments(reference: string, docs: string): string;
+  /**
+   * A stage's agent ran without its generator tools of some kinds, and why (decision 2 of the plan
+   * for media stages in teams).
+   */
+  missingTools(stage: Stage, missing: MissingTools): string;
   outOfTime: string;
   outOfTimeWrappedUp: string;
   /** The run's budget stopped it: its provider refused it, or it reached the reserve. */
@@ -298,8 +304,11 @@ export interface Messages {
   routeChosen(stages: string): string;
   routeLabel: string;
   leftOutLabel: string;
-  /** The router's result could not be used: the stages run in their fixed order. */
-  routeFallback(stages: string): string;
+  /**
+   * The router's result could not be used, so the task is blocked, and how to try again;
+   * `unfinished` when the agent did not finish or wrote no output.
+   */
+  routeBlocked(unfinished: boolean): string;
 
   // Accepting workflows.
   accepted(by: string, paths: string): string;

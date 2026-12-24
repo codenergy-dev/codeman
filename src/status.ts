@@ -235,6 +235,8 @@ export interface RunView {
   instructions?: InstructionsSource | undefined;
   /** The agent's summary. Rendered as untrusted text. */
   report?: string | undefined;
+  /** In place of `report`, Codeman's own Markdown for it, its untrusted parts already made safe. */
+  reportMarkdown?: string | undefined;
   /** Codeman's own Markdown for some of the report's links, such as the preview's media. */
   links?: LinkResolver | undefined;
   /** Problems with commands or the agent's output. Rendered as untrusted text. */
@@ -253,9 +255,8 @@ export function renderRun(view: RunView): string {
   if (view.message) lines.push(view.message, "");
   const md = view.conventions.markdown;
   if (view.instructions) lines.push(instructionsLine(t, md, view.instructions), "");
-  if (view.report) {
-    lines.push(`#### ${t.report}`, "", safeMarkdown(view.report, md, view.links), "");
-  }
+  const report = view.reportMarkdown ?? (view.report && safeMarkdown(view.report, md, view.links));
+  if (report) lines.push(`#### ${t.report}`, "", report, "");
   if (view.errors && view.errors.length > 0) {
     lines.push(`#### ${t.problems}`, "");
     for (const error of view.errors) lines.push(`- ${safeInline(error, md)}`);

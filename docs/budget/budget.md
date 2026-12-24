@@ -101,8 +101,8 @@ A run whose tools run on [pods of their own](../inference/pods.md#a-tools-pod) h
 
 - **Its ID** is the agent's run's with `tool.<n>` before the task: `123-1-7` has `123-1-tool.1-7`. It records the agent's run (`agentRun`) and the tool profiles it serves (`tools`).
 - **Its limit:** the agent's part of what remains is split evenly between the agent and its tools' pods, as a team's agents split theirs. `open-key` reserves the agent's first, then each pod's, in the same transaction's way, so together they never pass a budget.
-- **Refused or failed:** a pod's run that a budget refuses, or whose pod cannot open, is `refused` or `failed` at no cost; the agent goes on without its tools, unless its [media stage](../tasks/media-stages.md#when-its-agent-does-not-run) needs them.
-- **Closed** by `close-key` with the agent's run, at its pod's cost. The run's `run-cost` is their sum. When the agent's run cannot open, or a media stage's tool cannot, `open-key` closes the pods' runs it opened.
+- **Refused or failed:** a pod's run that a budget refuses, or whose pod cannot open, is `refused` or `failed` at no cost; the agent goes on without its tools, a [media stage's](../tasks/media-stages.md#without-its-tools) too.
+- **Closed** by `close-key` with the agent's run, at its pod's cost. The run's `run-cost` is their sum. When the agent's run cannot open, `open-key` closes the pods' runs it opened.
 
 The tasks of one workflow run, as many as its [profiles' counts](../settings/profiles.md#how-many-tasks-a-run-takes) picked, open at once in no set order. So do those of a [batch](../glossary.md#batch), in each repository's run. One refused for the month goes back, and the others keep the profile they were picked with, so a pod may serve fewer tasks than its batch.
 

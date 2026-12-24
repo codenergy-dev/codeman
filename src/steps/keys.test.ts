@@ -1036,6 +1036,27 @@ function toolChoice(need = false): string {
   });
 }
 
+test("open-key gives the agent's group's pod the kinds of the tools it serves, and none without", async () => {
+  for (const [toolKinds, expected] of [
+    [["image", "speech"], { generatorKinds: ["image", "speech"] }],
+    [undefined, {}],
+  ] as const) {
+    const store = new MemoryStore();
+    await seedRuns(store, { "300-1-7": {} });
+    const choice = {
+      ...JSON.parse(POD_CHOICE),
+      generators: [{ kind: "image", model: "black-forest-labs/FLUX.2-klein-4B" }],
+      ...(toolKinds ? { toolKinds } : {}),
+    };
+    const { inference } = await open(store, {
+      inputs: openInputs({ inference: JSON.stringify(choice) }),
+    });
+    assert.equal(inference.opened.length, 1);
+    const { generatorKinds } = inference.opened[0] ?? {};
+    assert.deepEqual(generatorKinds === undefined ? {} : { generatorKinds }, expected);
+  }
+});
+
 test("open-key opens a run on a tool's own pod too, with half the limit, its token encrypted", async () => {
   const store = new MemoryStore();
   await seedRuns(store, { "300-1-7": {} });
@@ -1053,7 +1074,9 @@ test("open-key opens a run on a tool's own pod too, with half the limit, its tok
     alive: true,
   };
   assert.deepEqual(inference.opened, [{ ...request, limit: 1 }]);
-  assert.deepEqual(tools.opened, [{ ...request, limit: 1 }]);
+  // The tool's pod prepares the generators of its kinds for the run (decision 5 of the plan for
+  // media stages in teams); the agent's instance serves no tool, so its run asks for none.
+  assert.deepEqual(tools.opened, [{ ...request, limit: 1, generatorKinds: ["image"] }]);
   assert.equal(runtime.outputs["key-limit"], "1.00");
   const toolRuns = runtime.outputs["tool-runs"] ?? "";
   assert.deepEqual(parseToolRuns(toolRuns), [
@@ -1091,7 +1114,7 @@ test("open-key opens a run on a tool's own pod too, with half the limit, its tok
   assert.deepEqual(masked, ["tool-credential-300"]);
 });
 
-test("a tool's pod that cannot open: the agent goes without it, unless its stage needs it", async () => {
+test("a tool's pod that cannot open: the agent goes without it, a media stage's with a warning", async () => {
   const store = new MemoryStore();
   await seedRuns(store, { "300-1-7": {}, "301-1-7": {} });
   const tools = new FakeInference({ prefix: "tool-" });
@@ -1106,18 +1129,25 @@ test("a tool's pod that cannot open: the agent goes without it, unless its stage
   const failed = await run(store, "300-1-tool.1-7");
   assert.deepEqual([failed?.status, failed?.cost], ["failed", 0]);
 
-  // A media stage's agent would have nothing to work with: its run ends before it starts.
+  // A media stage's agent runs without its tool, with a warning (decision 2 of the plan for media
+  // stages in teams): its run stays open, its tool's run is recorded as failed.
   const inference = new FakeInference();
-  await assert.rejects(
-    open(store, {
-      inference,
-      inputs: openInputs({ inference: toolChoice(true), "ledger-run": "301-1-7" }),
-      tools,
-    }),
-    /tool of kind `image`, whose pod could not open/,
+  const media = await open(store, {
+    inference,
+    inputs: openInputs({ inference: toolChoice(true), "ledger-run": "301-1-7" }),
+    tools,
+  });
+  assert.equal(media.runtime.outputs.status, "opened");
+  assert.equal(media.runtime.outputs.handle, "handle-300");
+  assert.equal(media.runtime.outputs["tool-runs"], undefined);
+  assert.match(
+    media.runtime.logged("warning").join("\n"),
+    /tool of kind `image`, whose pod could not open: see the warnings above\. Its agent runs without it/,
   );
-  assert.deepEqual(inference.closed, ["handle-300"], "the agent's run ended");
-  assert.equal((await run(store, "301-1-7"))?.status, "closed");
+  assert.deepEqual(media.runtime.logged("error"), []);
+  assert.deepEqual(inference.closed, [], "the agent's run goes on");
+  assert.deepEqual(tools.closed, []);
+  assert.equal((await run(store, "301-1-7"))?.status, "open");
   assert.equal((await run(store, "301-1-tool.1-7"))?.status, "failed");
 });
 

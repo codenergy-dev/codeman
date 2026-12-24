@@ -1,0 +1,101 @@
+# A route whose result cannot be used blocks the task (docs/tasks/stages.md, "When its result
+# cannot be used"), in the pipeline of a new copy of templates/codeman-task.yml (`pipeline:
+# template`). The routing agent's output leaves out review, and its fix pass keeps it so: apply
+# blocks the task with the reason and how to try again, and no node after the route works, so the
+# dynamic team `build` runs no member and no merge agent. Then `/codeman continue` routes again,
+# with the guidance in the routing agent's task, and the task goes on to done through the team.
+name: A route that cannot be used blocks the task, and continue routes it again to done
+tags: [failures, pipeline, team, openrouter]
+runner: simulator
+timeout: 30m
+world:
+  organizations:
+    - { name: acme, settings: { model: deepseek/deepseek-v4.1-flash, task-budget: 2 } }
+  repositories:
+    - { name: acme/app, fixture: node-small, maintainers: [alice], pipeline: template }
+agent:
+  i1:
+    plan:
+      - steps:
+          - bash: plan=$(sed -n 's/.*Create the plan at `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$(dirname "$plan")" && printf '# Add a health route\n' > "$plan"
+          - output: { summary: Adds a health route., decisions: [] }
+    route:
+      # A route without review, which apply cannot use; the fix pass keeps it.
+      - steps:
+          - output: &unusable
+              summary: Code alone.
+              route: [{ stage: code, brief: Add the route. }]
+              skipped: [{ stage: web, reason: Not needed. }, { stage: design, reason: Not needed. }, { stage: image, reason: Not needed. }, { stage: video, reason: Not needed. }, { stage: audio, reason: Not needed. }, { stage: model-3d, reason: Not needed. }, { stage: assets, reason: Not needed. }, { stage: test, reason: Not needed. }]
+        fix:
+          - output: *unusable
+      # After `/codeman continue`: the guidance reaches the routing agent, and the route ends with
+      # review.
+      - steps:
+          - bash: grep -q 'End the route with review.' .codeman/task.md
+          - output:
+              summary: Code, then review.
+              route: [{ stage: code, brief: Add the route. }, { stage: review, brief: Check it. }]
+              # Every routed stage the route does not choose: the dynamic team's other possible members.
+              skipped: [{ stage: web, reason: Not needed. }, { stage: design, reason: Not needed. }, { stage: image, reason: Not needed. }, { stage: video, reason: Not needed. }, { stage: audio, reason: Not needed. }, { stage: model-3d, reason: Not needed. }, { stage: assets, reason: Not needed. }, { stage: test, reason: Not needed. }]
+    merge:
+      - steps:
+          - bash: grep -q 'the merge agent of the build team' .codeman/task.md
+          # The code member's commit in the integration branch, read-only in this jail.
+          - bash:
+              command: for i in $(seq 1 280); do git -C /run/codeman-team/jail/integration log --format=%an | grep -q '^Codeman (code)$' && exit 0; sleep 1; done; exit 1
+              timeout: 300000
+          - output: { status: done, summary: Integrated the code member's work. }
+    code:
+      - steps:
+          - write: { path: src/health.ts, content: "export const ok = true;\n" }
+          - output: { status: done, summary: Adds the route., commitMessage: Add a health route }
+    docs:
+      - steps:
+          - write: { path: docs/health.md, content: "# Health\n\n`GET /health` answers `ok`.\n" }
+          - output: { status: done, summary: Documented the health route., commitMessage: Document the health route }
+    review:
+      - steps: [{ output: { status: done, summary: The route and its page are right. } }]
+    preview:
+      - steps:
+          # The task's folder, as the instructions name it.
+          - bash: dir=$(sed -n 's/.*Write everything in `\([^`]*\)`.*/\1/p' .codeman/task.md) && mkdir -p "$dir" && printf '# The health route\n\n`GET /health` answers `ok`.\n' > "$dir/README.md"
+          - output:
+              status: done
+              summary: "The app answers on /health: [the presentation](README.md)."
+              commitMessage: Present the health route
+actions:
+  - open-issue: { ref: i1, as: alice, title: Add a health route, labels: [codeman] }
+  - run: { event: issues.labeled, max-runs: 20 }
+  - expect:
+      issue: i1
+      labels: [codeman:blocked]
+      comments:
+        - kind: run
+          contains:
+            - route must end with review
+            - Codeman could not use the routing agent's result, so the task is blocked
+            - Comment `/codeman continue <guidance>` to route again
+            - "`/codeman replan <what to change>`"
+      fakes:
+        llm:
+          # The member the unusable route named did not work.
+          turns: { where: { issue: i1, stage: code }, count: 0 }
+      store:
+        # The plan's and the route's runs alone: no node after the route worked, so no member of
+        # the team and no merge agent.
+        - { collection: organizations/acme/runs, count: 2 }
+        - { collection: organizations/acme/runs, where: { status: closed, stage: route }, count: 1 }
+  - comment: { issue: i1, as: alice, body: "/codeman continue End the route with review." }
+  - run: { event: issue_comment.created, max-runs: 40 }
+  - expect:
+      issue: i1
+      labels: [codeman:done]
+      pull-request: { ready: true, files: [src/health.ts, docs/health.md] }
+      commits: { message: Present the health route }
+      comments:
+        - { kind: run, contains: ["#### The code member: done", "#### The merge agent: done"] }
+      store:
+        # One agent run each: plan, the two routes, the merge agent, the code member, docs, review
+        # and preview.
+        - { collection: organizations/acme/runs, where: { status: closed }, count: 8 }
+      violations: none

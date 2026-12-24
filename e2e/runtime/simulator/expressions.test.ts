@@ -244,6 +244,13 @@ const SAMPLE: Contexts = {
     "close-key": { result: "skipped", outputs: {} },
     apply: { result: "success", outputs: { chain: "true", continues: "false" } },
     task: { result: "success", outputs: {} },
+    // The template's nodes before its team: the route's choice, and the merge check's result.
+    route: { result: "success", outputs: { status: "done", result: "{}", stages: "code test" } },
+    "merge-check": {
+      result: "success",
+      outputs: { status: "passed", result: '{"conflicts":false}' },
+    },
+    "resolve-conflicts": { result: "success", outputs: { status: "idle", result: "{}" } },
   },
   matrix: {
     task: { number: "1", title: "Add a cache" },

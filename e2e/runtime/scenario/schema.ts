@@ -39,6 +39,14 @@ export type Runner = (typeof RUNNERS)[number];
 export const PROFILES = ["ollama", "vllm", "generators"] as const;
 export type Profile = (typeof PROFILES)[number];
 
+/**
+ * The pipeline a repository starts with: `classic`, one node per built-in stage
+ * (`src/testing/classic-codeman-task.yml`), which most scenarios' agents are scripted for; or
+ * `template`, the real `templates/codeman-task.yml`, which a new copy of the template holds.
+ */
+export const PIPELINES = ["classic", "template"] as const;
+export type Pipeline = (typeof PIPELINES)[number];
+
 // The world
 
 export interface World {
@@ -110,6 +118,8 @@ export interface Repository {
   variables: Record<string, string>;
   /** Submodules of its first commit: each path's commit SHA, as a gitlink. */
   submodules: Record<string, string>;
+  /** The `codeman-task.yml` its first commit holds. */
+  pipeline: Pipeline;
   /** Undefined: the organization's, or every provider's for a user account. */
   secrets: ProviderSecret[] | undefined;
 }
@@ -490,8 +500,19 @@ export interface Expectation {
   fakes: FakeMatch[] | undefined;
   pods: PodMatch[] | undefined;
   engine: EngineMatch | undefined;
+  logs: LogMatch[] | undefined;
   /** No fake recorded a violation: a token it did not give, a turn no script covered… */
   violations: "none" | undefined;
+}
+
+/** The jobs' logs, of every run so far. */
+export interface LogMatch {
+  /** Texts the job's name holds, such as `Team (build)`; any job when empty. */
+  job: string[];
+  /** Texts its log holds, all of them. */
+  contains: string[];
+  /** How many jobs match: at least one when undefined. */
+  count: Pattern | undefined;
 }
 
 /** Codeman's comments by their marker (src/status.ts, src/record.ts), or any comment. */

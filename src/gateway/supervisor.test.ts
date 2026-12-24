@@ -14,6 +14,7 @@ import { NO_PRIMARY } from "./pod.ts";
 import {
   type GpuCheck,
   type HostMemoryReaders,
+  type Preparer,
   type Primary,
   RUN_PENDING,
   Supervisor,
@@ -97,6 +98,8 @@ async function setup(
     served?: ServedGenerator[];
     /** What the gateway does once the third stage is done, before the supervisor is ready. */
     beforeReady?: (supervisor: Supervisor) => void;
+    /** What prepares the generators per run; without one, all are prepared. */
+    preparer?: Preparer;
   } = {},
 ): Promise<Setup> {
   const served = options.served ?? SERVED;
@@ -163,7 +166,7 @@ async function setup(
         },
       );
     };
-    supervisor.ready(served, launch, options.gpuCheck);
+    supervisor.ready(served, launch, options.gpuCheck, options.preparer);
     const fake: Primary = {
       unload: async () => {
         primary.push("unload");
@@ -1398,4 +1401,165 @@ test("a job cancelled while the host's memory is checked never reaches its serve
   free();
   assert.equal((await pod.run("sculptor")).state, "succeeded");
   assert.deepEqual(startedJobs(pod.events), ["sculptor"]);
+});
+
+/** A preparation the test settles: each model's `ready` waits until `prepare` or `fail`. */
+function preparation(prepared: string[] = []) {
+  const ready = new Set(prepared);
+  const requested: string[][] = [];
+  const asked: string[] = [];
+  const waiting = new Map<string, { resolve: () => void; reject: (error: Error) => void }[]>();
+  const preparer: Preparer = {
+    request: (kinds) => requested.push([...kinds]),
+    isReady: (model) => ready.has(model),
+    ready: (model) => {
+      asked.push(model);
+      if (ready.has(model)) return Promise.resolve();
+      return new Promise((resolve, reject) => {
+        waiting.set(model, [...(waiting.get(model) ?? []), { resolve, reject }]);
+      });
+    },
+    status: () => ({ models: Object.fromEntries([...ready].map((model) => [model, "prepared"])) }),
+  };
+  return {
+    preparer,
+    requested,
+    asked,
+    prepare: (model: string) => {
+      ready.add(model);
+      for (const one of waiting.get(model) ?? []) one.resolve();
+      waiting.delete(model);
+    },
+    fail: (model: string, error: Error) => {
+      for (const one of waiting.get(model) ?? []) one.reject(error);
+      waiting.delete(model);
+    },
+  };
+}
+
+test("a job whose generator is not prepared waits for it, lets prepared ones by, then is checked", async () => {
+  const prep = preparation(["org/sculptor"]);
+  const { url, gateway, events: file } = await setup({ preparer: prep.preparer });
+  startRun(gateway, "alpha", "1");
+  const painted = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/painter",
+    task: "image",
+    prompt: "a fox",
+  });
+  // Taken at once, and it waits: no run asked for the painter, so its first job does.
+  assert.equal(painted.status, 202);
+  assert.equal(painted.json.preparing, true);
+  assert.equal(painted.json.state, "queued");
+  assert.deepEqual(prep.asked, ["org/painter"]);
+  // A job of a prepared generator goes before it.
+  const sculpted = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/sculptor",
+    task: "3d",
+    prompt: "a mesh",
+  });
+  assert.equal((await finished(url, "alpha", sculpted.json.id as string)).state, "succeeded");
+  const waiting = await call(url, "alpha", "GET", `/generators/jobs/${painted.json.id}`);
+  assert.deepEqual([waiting.json.state, waiting.json.preparing], ["queued", true]);
+  // No diffusers server started for it: nothing could check it yet.
+  assert.ok(!events(file).includes("start a fox"));
+  prep.prepare("org/painter");
+  const done = await finished(url, "alpha", painted.json.id as string);
+  assert.equal(done.state, "succeeded");
+  assert.equal(done.preparing, undefined);
+  assert.deepEqual(
+    events(file).filter((line) => line.startsWith("start")),
+    ["start a mesh", "start a fox"],
+  );
+  // The status says where the preparation stands.
+  const status = gateway.status() as { generators: { preparation?: unknown } };
+  assert.deepEqual(status.generators.preparation, {
+    models: { "org/sculptor": "prepared", "org/painter": "prepared" },
+  });
+});
+
+test("a waiting job that its server refuses once prepared, or whose preparation fails, fails", async () => {
+  const prep = preparation();
+  const { url, gateway } = await setup({ preparer: prep.preparer });
+  startRun(gateway, "alpha", "1");
+  const post = (body: Record<string, unknown>) =>
+    call(url, "alpha", "POST", "/generators/jobs", body);
+  const bad = await post({ model: "org/painter", task: "image", prompt: "a", width: 8192 });
+  const mesh = await post({ model: "org/sculptor", task: "3d", prompt: "a mesh" });
+  assert.deepEqual([bad.status, mesh.status], [202, 202]);
+  prep.prepare("org/painter");
+  const refused = await finished(url, "alpha", bad.json.id as string);
+  assert.equal(refused.state, "failed");
+  assert.match(refused.error as string, /between 64 and 2048/);
+  prep.fail("org/sculptor", new Error("its install: pip exited with code 1"));
+  const failed = await finished(url, "alpha", mesh.json.id as string);
+  assert.equal(failed.state, "failed");
+  assert.equal(
+    failed.error,
+    "org/sculptor could not be prepared: its install: pip exited with code 1",
+  );
+  // A pod-wide failure for the host's driver marks the job, for the tool to tell the agent.
+  const cuda = await post({ model: "org/sculptor", task: "3d", prompt: "again" });
+  prep.fail(
+    "org/sculptor",
+    Object.assign(new Error("The host's driver supports CUDA 12.8."), { code: "host-cuda" }),
+  );
+  const host = await finished(url, "alpha", cuda.json.id as string);
+  assert.equal(host.error_code, "host-cuda");
+});
+
+test("a run's kinds start the preparation, also before the generators are known", async () => {
+  const prep = preparation();
+  let early: Supervisor | undefined;
+  const { url, supervisor } = await setup({
+    preparer: prep.preparer,
+    beforeReady: (one) => {
+      early = one;
+      // A run that opened while the manifest downloaded: its kinds wait for it.
+      one.prepare(["image"]);
+      one.prepare([]);
+    },
+  });
+  assert.equal(early, supervisor);
+  assert.deepEqual(prep.requested, [["image"]]);
+  // A run opened through the gateway's route asks for its kinds; one without asks for nothing.
+  const open = (body: Record<string, unknown>) =>
+    fetch(`${url}/admin/run`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        tokenSha256: sha256(String(body.token)),
+        limit: 1,
+        start: Date.now(),
+        pricePerSecond: 0.001,
+        task: String(body.task),
+        ...(body.extra as object),
+      }),
+    }).then((response) => response.status);
+  assert.equal(await open({ token: "beta", task: "2", extra: { generatorKinds: ["3d"] } }), 200);
+  assert.equal(await open({ token: "gamma", task: "3", extra: {} }), 200);
+  assert.equal(await open({ token: "delta", task: "4", extra: { generatorKinds: ["text"] } }), 400);
+  assert.deepEqual(prep.requested, [["image"], ["3d"]]);
+});
+
+test("a model whose files failed serves no jobs, and its waiting jobs fail", async () => {
+  const prep = preparation();
+  const { url, gateway, supervisor } = await setup({ preparer: prep.preparer });
+  startRun(gateway, "alpha", "1");
+  const posted = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/painter",
+    task: "image",
+    prompt: "a",
+  });
+  supervisor.failModel("org/painter", "downloading https://x/y failed: it answered 404");
+  const failed = await finished(url, "alpha", posted.json.id as string);
+  assert.equal(failed.error, "org/painter failed: downloading https://x/y failed: it answered 404");
+  const again = await call(url, "alpha", "POST", "/generators/jobs", {
+    model: "org/painter",
+    task: "image",
+    prompt: "b",
+  });
+  assert.equal(again.status, 503);
+  assert.equal((again.json.error as { code?: string }).code, "generators_failed");
+  const status = supervisor.status() as { failedModels?: Record<string, string> };
+  assert.deepEqual(Object.keys(status.failedModels ?? {}), ["org/painter"]);
 });

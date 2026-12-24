@@ -320,6 +320,14 @@ class Arguments(unittest.TestCase):
         models.ensure("org/painter")
         self.assertEqual(order, ["cap", "load"])
 
+    def test_a_model_not_downloaded_yet_fails_its_load_alone(self):
+        folder = tempfile.mkdtemp()
+        runtime = Runtime("diffusers", folder)
+        models = Models(runtime, [("image", "org/painter")])
+        with self.assertRaisesRegex(RuntimeError, "org/painter is not in .*: the gateway has not downloaded it"):
+            models.ensure("org/painter")
+        self.assertEqual(models.states["org/painter"], "unloaded")
+
     def test_model_directories_stay_inside(self):
         runtime = Runtime("diffusers", "/models")
         self.assertEqual(runtime.model_directory("org/painter"), os.path.realpath("/models") + "/org/painter")
@@ -330,6 +338,7 @@ class Arguments(unittest.TestCase):
     def test_offline_environment(self):
         self.assertEqual(generators.OFFLINE["HF_HUB_OFFLINE"], "1")
         self.assertEqual(generators.OFFLINE["TRANSFORMERS_OFFLINE"], "1")
+        self.assertEqual(generators.OFFLINE["USE_HUB_KERNELS"], "NO")
 
 
 class CheckCode(unittest.TestCase):

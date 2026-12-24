@@ -261,6 +261,7 @@ export class ScenarioRun {
       issues: this.issues,
       pods: this.pods,
       ...(this.context.engine ? { engine: this.context.engine } : {}),
+      jobs: () => this.context.simulator.runs.flatMap((run) => run.jobs),
     };
   }
 

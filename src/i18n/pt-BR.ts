@@ -28,6 +28,10 @@ const OUTCOMES = {
 const OF_STAGE = (stage: string) =>
   STAGES[stage] ? `etapa de ${STAGES[stage]}` : `etapa ${stage}`;
 
+/** Items joined with commas, the last with `and`. */
+const listed = (items: readonly string[], and: string): string =>
+  items.length > 1 ? `${items.slice(0, -1).join(", ")} ${and} ${items.at(-1)}` : (items[0] ?? "");
+
 const number = (digits: number) =>
   new Intl.NumberFormat("pt-BR", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
@@ -329,6 +333,19 @@ export const ptBR: Messages = {
   },
   refusedAttachments: (reference, docs) =>
     `A plataforma não deixa workflows baixarem os arquivos anexados a issues e comentários de um repositório privado, seja qual for o token (veja ${reference}). Para dar um desses arquivos ao agente, envie-o para um release publicado do repositório e coloque na issue o link do asset, ou do release: ${docs}`,
+  missingTools: (stage, missing) => {
+    const kinds = listed(
+      missing.kinds.map((kind) => `\`${kind}\``),
+      "e",
+    );
+    const profiles = missing.profiles ?? [];
+    const why = {
+      unserved: `nenhum perfil de gerador do tipo ${kinds} a atende (adicione um cujo \`stages\` cite ${stage})`,
+      pod: `${profiles.length > 1 ? "os pods dos seus perfis" : "o pod do seu perfil"} ${profiles.map((profile) => `\`${profile}\``).join(", ")} não ${profiles.length > 1 ? "puderam" : "pôde"} abrir nesta execução`,
+      start: "as ferramentas dos geradores não puderam iniciá-las",
+    }[missing.reason];
+    return `A ${OF_STAGE(stage)} rodou sem suas ferramentas de geração do tipo ${kinds}: ${why}. O agente fez os arquivos por outros meios, ou relatou o que não conseguiu fazer.`;
+  },
   outOfTime: "O tempo do agente acabou. O trabalho feito até aqui foi commitado.",
   outOfTimeWrappedUp:
     "O tempo do agente acabou. Uma rodada de fechamento deixou o trabalho consistente, e ele foi commitado.",
@@ -374,8 +391,8 @@ export const ptBR: Messages = {
   routeChosen: (stages) => `O agente de roteamento escolheu estas etapas, nesta ordem: ${stages}.`,
   routeLabel: "Rota",
   leftOutLabel: "Deixadas de fora",
-  routeFallback: (stages) =>
-    `O Codeman não conseguiu usar o resultado do agente de roteamento, então as etapas rodam na ordem fixa: ${stages}.`,
+  routeBlocked: (unfinished) =>
+    `O Codeman não conseguiu usar o resultado do agente de roteamento, então a tarefa está bloqueada: nenhuma etapa roda sem um roteamento válido.${unfinished ? " O agente não terminou: o log da rodada diz por quê, e, se o tempo acabou, aumente o `agent-minutes` nas configurações ou no perfil que atendem o roteamento." : ""} Comente \`/codeman continue <orientação>\` para rotear de novo: o agente de roteamento lê a sua orientação. Se o próprio plano precisar mudar, comente \`/codeman replan <o que mudar>\`.`,
   workDone:
     "O trabalho está feito e revisado. Revise o pull request. Para pedir mudanças, envie uma revisão pedindo-as ou comente `/codeman fix <o que mudar>` no pull request.",
 

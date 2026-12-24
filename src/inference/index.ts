@@ -105,6 +105,12 @@ export type PodChoice = SelfHostedChoice & {
    */
   generators?: PodGenerator[] | undefined;
   /**
+   * The kinds of the run's tools that the agent's own pod serves, among its generators: `open-key`
+   * gives them to its gateway, which prepares those generators for the run (decision 5 of the
+   * plan for media stages in teams). Absent without any, and from older choices.
+   */
+  toolKinds?: GeneratorKind[] | undefined;
+  /**
    * Set when the pod serves its generators only, with no language model: a tool's pod whose group
    * has no agent profile, or that is outside any group (decision 4 of the plan for generators).
    * `model` is then its first generator's, and no engine starts. Absent otherwise.
@@ -171,8 +177,9 @@ interface Budgeted {
    */
   tools?: ToolPodChoice[] | undefined;
   /**
-   * The kinds a media stage needs a tool of, one at least, when only `tools` may serve them: the
-   * run does not open without one of them (step 12 of the plan for generators). Absent otherwise.
+   * The kinds a media stage makes its files with, when only `tools` may serve them: `open-key`
+   * warns when none of their pods opens, and the agent runs without them (decision 2 of the plan
+   * for media stages in teams). Absent otherwise.
    */
   toolsNeed?: GeneratorKind[] | undefined;
 }
@@ -254,7 +261,23 @@ export function inferenceChoice(
     ...(options.generators && options.generators.length > 0
       ? { generators: options.generators.map(({ kind, model }) => ({ kind, model })) }
       : {}),
+    ...sharedToolKinds(options.tools ?? [], options.generators ?? []),
   };
+}
+
+/** The kinds of the tools the agent's own pod serves, among its generators (`toolKinds`). */
+function sharedToolKinds(
+  tools: readonly ToolSettings[],
+  generators: readonly { kind: GeneratorKind }[],
+): Pick<PodChoice, "toolKinds"> {
+  const kinds = [
+    ...new Set(
+      tools
+        .filter((tool) => tool.shared && generators.some(({ kind }) => kind === tool.kind))
+        .map((tool) => tool.kind),
+    ),
+  ];
+  return kinds.length > 0 ? { toolKinds: kinds } : {};
 }
 
 /**
@@ -362,15 +385,16 @@ export function parseInferenceChoice(text: string): InferenceChoice {
     (choice.concurrency === undefined || validConcurrency(choice.concurrency));
   if (!budgeted) throw new Error("The inference input is not a valid choice.");
   if (choice.tools !== undefined) validToolPods(choice.tools);
-  if (choice.toolsNeed !== undefined) {
-    const kinds: unknown = choice.toolsNeed;
-    if (
-      !Array.isArray(kinds) ||
-      kinds.length === 0 ||
-      !kinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text")
-    ) {
-      throw new Error("The inference input is not a valid choice.");
-    }
+  const generatorKinds = (kinds: unknown) =>
+    Array.isArray(kinds) &&
+    kinds.length > 0 &&
+    kinds.every((kind) => typeof kind === "string" && isKind(kind) && kind !== "text");
+  if (choice.toolsNeed !== undefined && !generatorKinds(choice.toolsNeed)) {
+    throw new Error("The inference input is not a valid choice.");
+  }
+  const toolKinds: unknown = (choice as { toolKinds?: unknown }).toolKinds;
+  if (toolKinds !== undefined && !generatorKinds(toolKinds)) {
+    throw new Error("The inference input is not a valid choice.");
   }
   if (choice.provider === "openrouter") return choice;
   const valid =

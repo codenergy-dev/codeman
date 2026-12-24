@@ -109,7 +109,13 @@ function teamResult(
   base: string,
   agents: Record<
     string,
-    { role?: "member" | "merge"; output: unknown; commit?: string; integrated?: boolean }
+    {
+      role?: "member" | "merge";
+      output: unknown;
+      commit?: string;
+      integrated?: boolean;
+      missingTools?: Manifest["missingTools"];
+    }
   >,
   commits: TestCommit[] = [],
 ): void {
@@ -167,6 +173,7 @@ function teamResult(
       exitCode: 0,
       timedOut: false,
       changes: [],
+      ...(agent.missingTools ? { missingTools: agent.missingTools } : {}),
     };
     writeFileSync(join(own, "manifest.json"), JSON.stringify(manifest));
     writeFileSync(join(own, "output.json"), JSON.stringify(agent.output));
@@ -450,6 +457,84 @@ test("a team of two members: each commit integrated, the history replayed, one r
   assert.deepEqual(Object.keys(result.members as object), ["code", "test"]);
   assert.equal(team.released?.outputs["goes-on"], "true", "review works next in this run");
   assert.equal(run.inference.closed.length, 3);
+});
+
+test("a media member without its tool runs beside the other: its warning and its files in its section", async () => {
+  const platform = new FakePlatform({
+    ".codeman/settings.yml": TEAM_SETTINGS,
+    ...teamPipeline("test image"),
+  });
+  const { issue, run } = await atTheTeam(
+    platform,
+    "57",
+    undefined,
+    ["test", "image"],
+    ["web", "design", "code"],
+  );
+  const team = await run.team((base) =>
+    teamResult(
+      base,
+      {
+        merge: { output: { status: "done", summary: "Integrated both members." } },
+        test: {
+          output: {
+            status: "done",
+            summary: "Tested it, beside ![the hero](assets/hero.png).",
+            commitMessage: "Test the limiter",
+          },
+          commit: "test",
+        },
+        image: {
+          output: {
+            status: "done",
+            summary: "Drew ![the hero](assets/hero.png) as SVG, rendered to PNG.",
+            commitMessage: "Draw the hero",
+          },
+          commit: "image",
+          missingTools: { kinds: ["image"], reason: "unserved" },
+        },
+      },
+      [
+        {
+          name: "test",
+          parents: [base],
+          author: "test",
+          message: "Test the limiter",
+          files: { "test/limit.test.ts": "// limit\n" },
+        },
+        {
+          name: "image",
+          parents: ["test"],
+          author: "image",
+          message: "Draw the hero",
+          files: { "assets/hero.png": "png!" },
+        },
+      ],
+    ),
+  );
+  // Both members ran and their work is on the branch; the team is done.
+  assert.equal(team.applied?.outputs.status, "done");
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:reviewing"]);
+  const branch = record(platform, issue)?.branch ?? "";
+  assert.equal(platform.file(branch, "test/limit.test.ts"), "// limit\n");
+  assert.equal(platform.file(branch, "assets/hero.png"), "png!");
+  const comment = platform.botComments(issue).at(-1) ?? "";
+  const head = platform.branches.get(branch) ?? "";
+  const warning =
+    "The image stage ran without its generator tools of kind `image`: no generator profile of kind `image` serves it (add one whose `stages` names image). Its agent made its files by other means, or reported what it could not make.";
+  // The image member's file shows inline in its own section, pinned to the commit; another
+  // member's link to it stays text, as its own stage may not change it.
+  assert.match(
+    comment,
+    /The test member: done\n\nTested it, beside the hero \(assets\/hero\.png\)\.\n/,
+  );
+  assert.doesNotMatch(comment, /beside the hero \(assets\/hero\.png\)\.\n\nThe image stage/);
+  assert.ok(
+    comment.includes(
+      `##### The image member: done\n\nDrew ![the hero](https://forge.test/o/r/raw/${head}/assets/hero.png) as SVG, rendered to PNG.\n\n${warning}`,
+    ),
+    comment,
+  );
 });
 
 test("a member without a seat waits for a later run while the other works", async () => {
@@ -812,6 +897,52 @@ test("a team that no settings serve at its size stops, and the next run blocks t
     selected.logged("warning").join("\n"),
     /no settings apply to the build team's merge agent with 4 stages at once; blocked\./,
   );
+});
+
+test("a route that cannot be used blocks the task: the dynamic team runs no member and no merge agent", async () => {
+  const path = ".ci/workflows/codeman-task.yml";
+  const files = teamPipeline();
+  const dynamic = (files[path] ?? "").replace(
+    "stages: code test",
+    `stages: \${{ needs.route.outputs.stages }}`,
+  );
+  assert.notEqual(dynamic, files[path]);
+  const platform = new FakePlatform({
+    ".codeman/settings.yml": TEAM_SETTINGS,
+    ...files,
+    [path]: dynamic,
+  });
+  platform.maintainers.add("alice");
+  const issue = platform.openIssue("alice", "Add a limiter", "Limit requests.");
+  const planning = new Run(platform, "710");
+  await planning.select();
+  const { planPath } = readTask(new FakeRuntime({ inputs: { workdir, task: "1" } }));
+  await planning.work(
+    "plan",
+    { summary: "Adds a limiter.", decisions: [] },
+    { [planPath]: "# Plan\n" },
+  );
+  const run = new Run(platform, "71");
+  await run.select();
+  await run.idle("plan");
+  // A route without review cannot be used.
+  const routed = await run.work("route", {
+    status: "done",
+    summary: "Code alone.",
+    route: [{ stage: "code", brief: "Brief for code." }],
+    skipped: [],
+  });
+  assert.equal(routed.outputs.continues, "false");
+  assert.equal(routed.outputs.stages, undefined);
+  assert.deepEqual(stateLabels(platform, issue), ["codeman:blocked"]);
+  for (const stage of ["web", "design"]) await run.idle(stage);
+
+  const team = await run.team(() => assert.fail("no agent of the team runs"), "");
+  assert.equal(team.started.outputs.works, "false", "the team does not start");
+  assert.equal(team.started.outputs.agents, undefined, "no member and no merge agent");
+  assert.match(team.started.logged("info").join("\n"), /the route did not choose it/);
+  assert.deepEqual(record(platform, issue)?.next?.[0], "route", "it resumes at the route");
+  assert.match(platform.botComments(issue).at(-1) ?? "", /so the task is blocked/);
 });
 
 test("a member asking for decisions waits for the answers while the other's work is kept", async () => {
