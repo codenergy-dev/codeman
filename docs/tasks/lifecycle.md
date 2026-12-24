@@ -33,7 +33,8 @@ stateDiagram-v2
   planning --> blocked: the plan failed
   awaiting --> ready: every decision answered
   ready --> routing: the next run
-  routing --> stage: the route, or the fixed order
+  routing --> stage: the route
+  routing --> blocked: the route's result cannot be used
   stage --> stage: next stage, partial, out of time
   stage --> routing: fix, or review asks for changes (the entries)
   stage --> awaiting: design or review asks decisions
@@ -43,7 +44,7 @@ stateDiagram-v2
   stage --> done: review passes
   stage --> blocked: blocked, invalid result, max-runs, branch moved
   blocked --> stage: continue, or workflows accepted
-  blocked --> routing: fix, or continue before the first route
+  blocked --> routing: fix, or continue at the route
   done --> routing: fix, or continue
   done --> [*]: the issue closes
 ```
@@ -116,6 +117,7 @@ How to go on from `codeman:blocked` depends on why the task blocked.
 
 | Cause | How to go on |
 | --- | --- |
+| The routing agent failed, ran out of time, or wrote no output or an invalid one ([when its result cannot be used](stages.md#when-its-result-cannot-be-used)) | `/codeman continue <guidance>` routes again, or `/codeman replan <what to change>` when the plan itself must change |
 | A routed stage reported `blocked` | `/codeman continue <guidance>`, or `/codeman replan <what to change>` when the request needs a revised plan |
 | A routed stage wrote no result or an invalid one | `/codeman continue <guidance>` |
 | A routed stage ran `max-runs` times in a row unfinished | `/codeman continue <guidance>` |

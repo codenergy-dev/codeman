@@ -64,6 +64,7 @@ A member works at the same time as the others. A `docs` member, for one, checks 
 - A route node's `stages` output holds its choice, separated by spaces. When it is empty, as in a run that started after the route, the team takes the route's choice from the task's record.
 - A routed stage of the repository's own is no possible member: list it in a fixed team, or give it a node.
 - When the route chooses none of its members, the team is idle in that leg, and so is its merge agent.
+- When the route's result cannot be used, the task blocks, and the team is idle: no member and no merge agent works ([when its result cannot be used](stages.md#when-its-result-cannot-be-used)).
 
 ## How a team runs
 

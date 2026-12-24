@@ -126,14 +126,17 @@ A route without review is an invalid result.
 
 ### When its result cannot be used
 
-When the routing agent failed, ran out of time, or wrote an invalid output, the routed nodes after it run in the pipeline's order, from where the task was. The run comment says so.
+When the routing agent failed, ran out of time, wrote no `output.json`, or wrote an invalid one, the task goes to `codeman:blocked`:
 
-| The task was | The fixed order starts at |
-| --- | --- |
-| Just planned | Design |
-| Carrying out a request or a review | Code |
+- No routed node runs: the nodes after the route in the same run are idle, and a [dynamic team](teams.md#dynamic-teams) runs no member and no merge agent.
+- The run comment gives the reason, then how to try again:
+  - `/codeman continue <guidance>` routes again, and the routing agent reads the guidance.
+  - `/codeman replan <what to change>` revises the plan, when the plan itself must change.
+  - When the agent did not finish, the run's log says why; if it ran out of time, raise `agent-minutes` for the route.
+- The requests the route saw, a `/codeman fix` or a review's changes, stay for the next route: it reads them again beside the guidance, and so do the stages it chooses.
 
-The web stage never runs in this order. In the template's dynamic team, the media stages and `assets` come between design and code: a task just planned runs them too, beside design, code and test, and each reports `skipped` when nobody asks for its media. A request or a review runs code and test only.
+> [!NOTE]
+> A task whose record has no route, from before routing, still runs the routed nodes of its leg in the pipeline's order, every member of a dynamic team included.
 
 ### What does not route
 

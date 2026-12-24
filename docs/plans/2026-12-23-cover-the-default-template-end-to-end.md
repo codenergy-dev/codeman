@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-12-23T15:40:00-03:00
-updated_at: 2026-12-23T17:35:00-03:00
+updated_at: 2026-12-23T19:40:00-03:00
 commit: 49d3794
 ---
 
@@ -57,5 +57,5 @@ Not asked; recorded for the review.
 ## Out of scope
 
 - Migrating the existing scenarios to the new template.
-- A scenario of a failed route in a dynamic team: its behavior is a follow-up of the plan for media stages in teams.
+- A scenario of a failed route in a dynamic team: its behavior is a follow-up of the plan for media stages in teams. Later covered by `failures/route-fails-blocks`, in the [plan for a failed route that blocks the task](2026-12-23-a-failed-route-blocks-the-task.md).
 - Running the rest of the suite. The maintainer decides whether it runs, and where.

@@ -175,7 +175,7 @@ agent:
 > A pod prepares a generator once a run whose tools may use it opens, which takes minutes: a tool's job waits for it, and a call that runs out of time while it waits answers that the pod is still preparing it. The `generators` scenarios' first call to a pod's tool retries `while: still preparing`, 40 times every 30 seconds.
 
 > [!NOTE]
-> With `pipeline: template`, the routed stages are the dynamic team's nine possible members. The route's output names each one in `route` or in `skipped`; otherwise the route fails, and the team runs them all. A team's script also gives the `merge` stage, its merge agent, as [`happy-path/default-template-to-done.yaml`](../../../e2e/scenarios/happy-path/default-template-to-done.yaml) does.
+> With `pipeline: template`, the routed stages are the dynamic team's nine possible members. The route's output names each one in `route` or in `skipped`; otherwise its result cannot be used, and the task blocks, as [`failures/route-fails-blocks.yaml`](../../../e2e/scenarios/failures/route-fails-blocks.yaml) shows. A team's script also gives the `merge` stage, its merge agent, as [`happy-path/default-template-to-done.yaml`](../../../e2e/scenarios/happy-path/default-template-to-done.yaml) does.
 
 > [!NOTE]
 > `delay` takes a number of milliseconds, not a duration such as `2s`.

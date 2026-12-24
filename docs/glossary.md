@@ -162,7 +162,7 @@ The context and parallel requests at which a pod's model and its K/V cache fit w
 
 ### Fixed order
 
-The routed nodes of the route's leg in the pipeline's order, a team's routed members included, which run without a route when the routing agent's result cannot be used. They start at design when the task was just planned, and at code otherwise, so web never runs. See [when its result cannot be used](tasks/stages.md#when-its-result-cannot-be-used).
+The routed nodes of a leg in the pipeline's order, a dynamic team's members included, which a task whose record has no route, from before routing, runs. A route whose result cannot be used no longer falls back to it: the task blocks. See [when its result cannot be used](tasks/stages.md#when-its-result-cannot-be-used).
 
 ### Flex price
 

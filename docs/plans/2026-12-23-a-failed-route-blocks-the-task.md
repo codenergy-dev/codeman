@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-23T18:10:00-03:00
-updated_at: 2026-12-23T19:10:00-03:00
+updated_at: 2026-12-23T20:00:00-03:00
 commit: 0089176
 ---
 
@@ -72,6 +72,8 @@ Answered by the maintainer on 2026-12-23: 1. A, every pipeline. 2. A, add the sc
 
    Done: it did not hold. A blocked finish marks the requests handled, so the route after `/codeman continue` saw only the guidance. Now the blocked route records the window of requests it saw, and the next route reads it again, as do the stages it chooses. Tests cover a `/codeman fix` and a review requesting changes.
 6. **E2E.** Write `failures/route-fails-blocks` and run it locally, alone, with `--down`. Done when it passes.
+
+   Done: it passed locally on 2026-12-23 (`[e2e] PASS failures/route-fails-blocks (386.5s)`, `1 passed, 0 failed.`), and `--down` stopped the services. The route's output leaves out review, and its fix pass keeps it so: the task blocks with the new message, and only the plan and the route have runs. After `/codeman continue`, the routing agent's task holds the guidance, and the task reaches done through the code member and the merge agent.
 7. **Docs.** Update these pages:
    - [stages](../tasks/stages.md#when-its-result-cannot-be-used): replace the fixed order with the block.
    - [lifecycle](../tasks/lifecycle.md): the diagram gets `routing --> blocked`, and the blocked table gets a row for a failed route.
@@ -81,6 +83,8 @@ Answered by the maintainer on 2026-12-23: 1. A, every pipeline. 2. A, add the sc
    - The follow-up of the plan for media stages in teams: point to this plan.
 
    Done when no page describes the fixed order for a failed route.
+
+   Done: stages, lifecycle (diagram and blocked table), teams, the glossary's fixed order, the e2e suite and scenarios pages, and an upgrading entry with the media entry's row. The media plan's follow-up points here, and the default-template plan's out-of-scope line gets a pointer.
 8. **Build.** `npm run lint`, `npm run typecheck`, `npm test` and `npm run build` pass, and `dist/` is current. Done when all pass.
 9. **Complete.** Set `completed`.
 
@@ -89,6 +93,7 @@ Answered by the maintainer on 2026-12-23: 1. A, every pipeline. 2. A, add the sc
 - **Where the requests wait.** A route that cannot be used records itself as `failed`, with no stage chosen and the window of requests it saw. The handled IDs still advance, so the requests start no run again. The next route reads the window, and keeps its start for the stages it chooses.
 - **One message for an agent that did not finish.** An agent that failed and a missing `output.json` look alike in the job's results, so one message covers both. It points to the run log and to `agent-minutes`.
 - **Other blocks before the route's logic.** A route blocked before its agent ran, as without a key, still marks the requests handled. That is not a route whose result cannot be used, so it is left as it is.
+- **The glossary.** Its fixed order described the failed route's fallback; it now names records without a route, which still use it, and says a failed route blocks.
 
 ## Out of scope
 

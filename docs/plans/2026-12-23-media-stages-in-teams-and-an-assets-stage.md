@@ -1,7 +1,7 @@
 ---
 status: completed
 created_at: 2026-12-23T11:16:18-03:00
-updated_at: 2026-12-23T15:20:00-03:00
+updated_at: 2026-12-23T19:40:00-03:00
 commit: 3f94f4c
 ---
 
@@ -175,7 +175,7 @@ Not asked; recorded for the review.
 
 For the maintainer to decide:
 
-- **A failed route widens a dynamic team.** When the routing agent fails, a dynamic team runs every possible member (`roundMembers` in `src/rounds.ts`): with the template's default, nine members and the merge agent, where four ran before. Each media stage and `assets` reports `skipped` when the plan asks for none of its media, but still costs an agent run. One option is to run only web, design, code and test after a failed route.
+- **A failed route widens a dynamic team.** When the routing agent fails, a dynamic team runs every possible member (`roundMembers` in `src/rounds.ts`): with the template's default, nine members and the merge agent, where four ran before. Each media stage and `assets` reports `skipped` when the plan asks for none of its media, but still costs an agent run. One option is to run only web, design, code and test after a failed route. Decided on 2026-12-23: a failed route blocks the task, in every pipeline ([plan for a failed route that blocks the task](2026-12-23-a-failed-route-blocks-the-task.md)).
 - **A GitHub fact without its page.** Done on 2026-12-23, as the maintainer asked: [the `needs` context](../web/github/contexts-reference.md#needs-context), linked from the teams page.
 
 ## Out of scope

@@ -114,6 +114,7 @@ flowchart TD
 | 2026-12-08 | [Generators and media stages](#generators-and-media-stages) | `58dff0c` and after | Every installation, which may now use them; pipelines with a stage of their own called `image`, `video`, `audio` or `model-3d` | Pin the new commit in every repository before shared settings use `group` or `kind`; rename such a stage | No: template version 7 stays |
 | 2026-12-21 | [Pods stop sooner once nobody uses them](#pods-stop-sooner-once-nobody-uses-them) | `5e3f280` | Pod profiles and tools' pods | Pin the new commit in both files | No: template version 7 stays |
 | 2026-12-23 | [Media stages in teams, and the assets stage](#media-stages-in-teams-and-the-assets-stage) | `9d588ba` and after | Every installation; pipelines with a media node, or a stage of their own called `assets`; shared settings with `min-stages` or `max-stages` | Pin the new commit in both files; move a media node after review; remove `routed: false` from a media stage's file; rename such a stage | Yes for those pipelines: `select` refuses them. Template version 7 stays |
+| 2026-12-23 | [A failed route blocks the task](#a-failed-route-blocks-the-task) | `be0c514` | Every installation; tasks whose routing agent fails or writes an output Codeman cannot use | None | No: template version 7 stays |
 
 The [older versions](#older-versions) entries say what Codeman does with tasks, pod images and records from before some of these changes.
 
@@ -1181,7 +1182,7 @@ Teams may now hold the media stages, `docs`, a new [`assets`](../tasks/assets-st
 | A media stage without its tools | Its run ended before its agent started; `open-key` failed when its tools' pod could not open | Its agent runs and makes its files by other means, with a warning in the log and the run comment ([without its tools](../tasks/media-stages.md#without-its-tools)) |
 | Stages | Seven, `resolve-conflicts`, `merge`, `preview`, `docs` and the media stages | Also `assets`, routed, which a pipeline or a dynamic team places before review |
 | A file `.codeman/stages/assets.md` | A stage of the repository's own | A file of Codeman's `assets`, which narrows its contract and cannot change its label nor `routed` |
-| The route's fixed order, for a task just planned | From design, in the pipeline's order | The same; in a dynamic team, the media stages and `assets` too ([when its result cannot be used](../tasks/stages.md#when-its-result-cannot-be-used)) |
+| The route's fixed order, for a task just planned | From design, in the pipeline's order | The same; in a dynamic team, the media stages and `assets` too. Since [a failed route blocks the task](#a-failed-route-blocks-the-task), no fixed order runs: the task blocks |
 | `min-stages`, `max-stages` | A whole number from 1 to 10 | A whole number from 1 |
 | A profile that names a team's member, or `merge` | `select` warned that it is no node of the pipeline | No warning |
 | The run comment's links | The preview's and a media node's files | Also an `assets` run's, and a media or `assets` member's in its team section. SVGs, fonts and more video, audio and 3D formats are links with their kind |
@@ -1203,6 +1204,28 @@ A pod runs the gateway of the commit that created it. So pods that run when you 
 8. **Check it.** Run Codeman by hand: `Codeman / Select tasks` passes, and warns of no team size that the settings leave unserved. A dynamic team may now run up to ten agents at once.
 
 To roll back, between runs: remove `assets`, the media members and the teams' new members, bring `min-stages` and `max-stages` back to 10 at most, then pin the older commit. A task left with `codeman:assets` goes back to a state of Codeman's by hand.
+
+### A failed route blocks the task
+
+- **Since:** 2026-12-23, `be0c514` ([plan for a failed route that blocks the task](../plans/2026-12-23-a-failed-route-blocks-the-task.md)).
+- **Who is affected:** every installation; tasks whose routing agent fails, runs out of time, or writes no output or an invalid one.
+- **Breaking:** no. Nothing changes in settings or workflow files, and the templates stay version 7.
+
+| | Before | Now |
+| --- | --- | --- |
+| A route whose result cannot be used | The routed nodes ran in a fixed order: from design for a task just planned, from code for a request or a review; in a dynamic team, every possible member | The task goes to `codeman:blocked`, and no routed node of the run works ([when its result cannot be used](../tasks/stages.md#when-its-result-cannot-be-used)) |
+| Its run comment | Listed the stages of the fixed order | Gives the reason, then how to try again: `/codeman continue <guidance>` or `/codeman replan <what to change>` |
+| A `/codeman fix` or a review's changes it saw | Handled | Read again by the route after `/codeman continue`, and by the stages it chooses |
+| A record without a route, from before routing | The fixed order | The same |
+
+#### What to do
+
+1. **Pin the new commit** after each `@` of Codeman's workflows, in `codeman.yml` and `codeman-task.yml`, the same in both.
+2. **Go on with a blocked task** as its run comment says: `/codeman continue <guidance>` routes it again.
+
+#### How to verify
+
+A task whose route cannot be used ends its run in `codeman:blocked`, and the run comment says "Codeman could not use the routing agent's result, so the task is blocked".
 
 ## Older versions
 
