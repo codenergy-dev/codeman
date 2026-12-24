@@ -41140,7 +41140,7 @@ ${errors.map((error4) => `- ${error4.replace(/\s+/g, " ")}`).join("\n")}`,
   routeChosen: (stages) => `The routing agent chose these stages, in order: ${stages}.`,
   routeLabel: "Route",
   leftOutLabel: "Left out",
-  routeFallback: (stages) => `Codeman could not use the routing agent's result, so the stages run in their fixed order: ${stages}.`,
+  routeBlocked: (unfinished) => `Codeman could not use the routing agent's result, so the task is blocked: no stage runs on a route that did not work.${unfinished ? " The agent did not finish: the run log says why, and if it ran out of time, raise `agent-minutes` in the settings or the profile that serve the route." : ""} Comment \`/codeman continue <guidance>\` to route again: the routing agent reads your guidance. If the plan itself must change, comment \`/codeman replan <what to change>\`.`,
   workDone: "The work is done and reviewed. Review the pull request. To ask for changes, submit a review that requests them, or comment `/codeman fix <what to change>` on the pull request.",
   accepted: (by, paths) => `${by} accepted ${paths}, now in \`.github/workflows/\` on the task branch.`,
   acceptWaits: "Codeman goes on when their runs finish.",
@@ -41497,7 +41497,7 @@ ${errors.map((error4) => `- ${error4.replace(/\s+/g, " ")}`).join("\n")}`,
   routeChosen: (stages) => `O agente de roteamento escolheu estas etapas, nesta ordem: ${stages}.`,
   routeLabel: "Rota",
   leftOutLabel: "Deixadas de fora",
-  routeFallback: (stages) => `O Codeman n\xE3o conseguiu usar o resultado do agente de roteamento, ent\xE3o as etapas rodam na ordem fixa: ${stages}.`,
+  routeBlocked: (unfinished) => `O Codeman n\xE3o conseguiu usar o resultado do agente de roteamento, ent\xE3o a tarefa est\xE1 bloqueada: nenhuma etapa roda sem um roteamento v\xE1lido.${unfinished ? " O agente n\xE3o terminou: o log da rodada diz por qu\xEA, e, se o tempo acabou, aumente o `agent-minutes` nas configura\xE7\xF5es ou no perfil que atendem o roteamento." : ""} Comente \`/codeman continue <orienta\xE7\xE3o>\` para rotear de novo: o agente de roteamento l\xEA a sua orienta\xE7\xE3o. Se o pr\xF3prio plano precisar mudar, comente \`/codeman replan <o que mudar>\`.`,
   workDone: "O trabalho est\xE1 feito e revisado. Revise o pull request. Para pedir mudan\xE7as, envie uma revis\xE3o pedindo-as ou comente `/codeman fix <o que mudar>` no pull request.",
   accepted: (by, paths) => `${by} aceitou ${paths}, agora em \`.github/workflows/\` na branch da tarefa.`,
   acceptWaits: "O Codeman continua quando essas execu\xE7\xF5es terminarem.",
@@ -41624,6 +41624,11 @@ function withNode(record, stage, node) {
 }
 function routeOf(record) {
   return record?.nodes?.route?.outputs?.route;
+}
+function unroutedRequests(record) {
+  const node = record?.nodes?.route;
+  const route = node?.outputs?.route;
+  return node?.status === "failed" && route?.stages.length === 0 ? route.requests : void 0;
 }
 function handoffOf(record) {
   const stage = record?.last;
@@ -46410,7 +46415,7 @@ async function selectTasks(services, written) {
     const replan = action === "plan" ? replanRequests(sources) : [];
     const settled = action === "plan" && record ? applyCommands(record, sources).record.decisions.filter((decision) => decision.answer) : [];
     const resume = pending === "resume";
-    const window2 = action === "implement" ? routeOf(record)?.requests : void 0;
+    const window2 = action === "implement" ? routeOf(record)?.requests : action === "route" ? unroutedRequests(record) : void 0;
     const windowReviews = window2 ? authorizedReviews(
       talk.reviews,
       reviewComments,
@@ -46774,12 +46779,7 @@ function resumePoint(flow, action, labels, record, requests2) {
     node,
     leg: leg2,
     trigger,
-    ...node === "route" ? {
-      route: {
-        trigger: routeTrigger,
-        fallback: routeTrigger === "fix" || routeTrigger === "changes" ? "code" : "design"
-      }
-    } : {}
+    ...node === "route" ? { route: { trigger: routeTrigger } } : {}
   };
 }
 function actionOf(node) {
@@ -46795,7 +46795,7 @@ function afterSettle(flow, action, labels, record, comments) {
       node,
       leg: leg2,
       trigger: "decisions",
-      ...node === "route" ? { route: { trigger: "decisions", fallback: "design" } } : {}
+      ...node === "route" ? { route: { trigger: "decisions" } } : {}
     };
   }
   const stopped2 = record.next?.[0];
@@ -46804,7 +46804,7 @@ function afterSettle(flow, action, labels, record, comments) {
     return {
       node: stopped2,
       leg: leg2,
-      ...stopped2 === "route" ? { route: { trigger: "continue", fallback: "design" } } : {}
+      ...stopped2 === "route" ? { route: { trigger: "continue" } } : {}
     };
   }
   return void 0;
@@ -47198,7 +47198,7 @@ async function nodeContext(services, base, stage, started) {
     stage: isWorkStage(stage) ? stage : void 0,
     leg: leg2,
     trigger: resume?.node === stage ? resume.trigger : void 0,
-    route: stage === "route" ? resume?.route ?? { trigger: "decisions", fallback: "design" } : void 0,
+    route: stage === "route" ? resume?.route ?? { trigger: "decisions" } : void 0,
     record,
     // Where it was before this node: a node refused its key goes back there (`apply`).
     fromState: state.ok ? state.state : stageState(stage, base.flow),
@@ -49624,18 +49624,16 @@ async function checkMerge(io, task, manifest, policy) {
 async function applyRoute(task, io) {
   if (!task.record) return blocked(io, task, "The task has no record of its plan.");
   const t = say(task);
-  const requests2 = task.requests.length > 0 || task.reviews.length > 0 ? {
-    after: {
-      commentId: task.record.processedCommentId,
-      reviewId: task.record.processedReviewId ?? 0
-    },
-    upTo: task.processed
-  } : void 0;
+  const after = unroutedRequests(task.record)?.after ?? {
+    commentId: task.record.processedCommentId,
+    reviewId: task.record.processedReviewId ?? 0
+  };
+  const requests2 = task.requests.length > 0 || task.reviews.length > 0 ? { after, upTo: task.processed } : void 0;
   const choices = routeChoices(task.flow, task.leg);
   const start2 = (route, view) => {
     const chosen = new Set(route.stages.map((step) => step.stage));
-    const after = task.leg.slice(1).filter((node) => nodeChosen(task.flow, node, chosen));
-    const next = after.length > 0 ? after : ["review"];
+    const after2 = task.leg.slice(1).filter((node) => nodeChosen(task.flow, node, chosen));
+    const next = after2.length > 0 ? after2 : ["review"];
     const record = withNode(
       {
         ...task.record,
@@ -49643,34 +49641,43 @@ async function applyRoute(task, io) {
         trigger: task.trigger ?? task.record?.trigger
       },
       "route",
-      { status: view.outcome === "done" ? "done" : "failed", runs: 0, outputs: { route } }
+      { status: "done", runs: 0, outputs: { route } }
     );
     io.runtime.output("stages", route.stages.map((step) => step.stage).join(" "));
     return finish(io, task, stageState(next[0] ?? "review", task.flow), { ...view, record });
   };
-  const fallback = (error4) => {
-    const from = choices.indexOf(task.route?.fallback ?? "design");
-    const stages2 = from === -1 ? choices : choices.slice(from);
-    io.runtime.warning(oneLine(error4));
-    return start2(
-      { stages: stages2.map((stage) => ({ stage, brief: "" })), skipped: [], requests: requests2 },
+  const block2 = (error4, unfinished) => {
+    io.runtime.error(oneLine(error4));
+    const record = withNode(
       {
-        outcome: "failed",
-        message: t.routeFallback(stages2.map((stage) => t.stage(stage)).join(", ")),
-        errors: [error4]
+        ...task.record,
+        next: task.leg,
+        trigger: task.trigger ?? task.record?.trigger
+      },
+      "route",
+      {
+        status: "failed",
+        runs: 0,
+        outputs: { route: { stages: [], skipped: [], requests: requests2 } }
       }
     );
+    return finish(io, task, "blocked", {
+      outcome: "failed",
+      record,
+      message: t.routeBlocked(unfinished),
+      errors: [error4]
+    });
   };
   const outputFile = join14(io.resultDir, "output.json");
   if (io.jobs.agentJob !== "success" || !existsSync7(outputFile)) {
-    return fallback("The routing agent did not finish, or wrote no output.json.");
+    return block2("The routing agent did not finish, or wrote no output.json.", true);
   }
   const output = parseRouteOutput(
     readFileSync12(outputFile, "utf8").slice(0, MAX_OUTPUT_BYTES),
     outputLimits(task.settings),
     choices
   );
-  if (!output.ok) return fallback(output.error);
+  if (!output.ok) return block2(output.error, false);
   const { value } = output;
   const cuts = cutTexts(t, value.cuts);
   const skipped = value.skipped.map(({ stage, reason }) => ({

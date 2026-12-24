@@ -1,7 +1,7 @@
 ---
-status: in progress
+status: completed
 created_at: 2026-12-23T18:10:00-03:00
-updated_at: 2026-12-23T20:00:00-03:00
+updated_at: 2026-12-23T20:15:00-03:00
 commit: 0089176
 ---
 
@@ -86,7 +86,11 @@ Answered by the maintainer on 2026-12-23: 1. A, every pipeline. 2. A, add the sc
 
    Done: stages, lifecycle (diagram and blocked table), teams, the glossary's fixed order, the e2e suite and scenarios pages, and an upgrading entry with the media entry's row. The media plan's follow-up points here, and the default-template plan's out-of-scope line gets a pointer.
 8. **Build.** `npm run lint`, `npm run typecheck`, `npm test` and `npm run build` pass, and `dist/` is current. Done when all pass.
+
+   Done: lint and typecheck pass, `npm test` passes 1909 tests (11 skipped, 0 failed), and `dist/` is rebuilt; lint and the tests pass again after the build.
 9. **Complete.** Set `completed`.
+
+   Done.
 
 ## Taken while implementing
 
