@@ -26,7 +26,7 @@ The app talks to its child process in JSON lines over standard input and output 
 ### A single instance
 
 - A broker that finds the socket's path taken connects to it. If another broker answers, the new one ends.
-- If nobody answers, the socket was left by a crash. The broker renames it, deletes it and listens.
+- If nobody answers within 2 seconds, the socket was left by a crash. The broker renames it, deletes it and listens.
 - Two brokers that start together may both do that. So every 5 seconds, and before each operation, a broker checks that the path still leads to its own socket, by its device and inode. If not, it locks.
 - Two brokers never overwrite each other's file: a write [checks the generation](vault.md#writing) first.
 
@@ -34,13 +34,13 @@ The app talks to its child process in JSON lines over standard input and output 
 
 A Unix socket, at `run/broker.sock` in the vault's directory. Nothing listens on the network, except [on the loopback, while the person signs in to GitHub](credentials.md#the-loopback-ports).
 
-- The directory `run/` is `0700`, and is checked as [the vault's directory](vault.md#where-it-is) is. The socket gets mode `0600` right after it is made, since Node.js creates it with more.
+- The directory `run/` is `0700`, and is checked as [the vault's directory](vault.md#where-it-is) is. The socket is made under another name in `run/`, gets mode `0600`, since Node.js creates it with more, and only then is linked to its path. A link fails when the path is taken, so two brokers cannot both take it.
 - Node.js does not tell who connects to a socket. So the directory is what keeps other users out, and nothing tells one program of the user from another.
 - A path over 103 bytes on macOS, or 107 on Linux, is refused with a message, since [the system refuses it](../web/nodejs/node-doc-api-net-md-at-ce7aaf1.md).
 
 ### Messages
 
-One JSON object per line, in UTF-8, each way. Every message has the protocol's version, `v`, and the caller's `id`, which the answer repeats.
+One JSON object per line, in UTF-8, each way. Every message has the protocol's version, `v`, and the caller's `id`, which the answer repeats: 1 to 64 letters, digits, `-` or `_`. The `id` of an answer is `null` when the broker could not read the caller's.
 
 | From the caller | Fields |
 | --- | --- |
@@ -58,7 +58,7 @@ To make its keys, an interface needs the vault's ID, the salt and Argon2id's par
 
 The request is in base64url so that no reader of the message can change a byte of it. The interface decodes it, and does everything from the result.
 
-The codes are `bad-message`, `unknown-operation`, `bad-arguments`, `locked`, `not-confirmed`, `expired`, `slow-down`, `busy`, `changed` and `failed`. No message repeats what the caller sent.
+The codes are `bad-message`, `unknown-operation`, `bad-arguments`, `locked`, `not-confirmed`, `expired`, `slow-down`, `busy`, `changed` and `failed`. `expired` is also the answer to a request that was spent, dropped or never made. No message repeats what the caller sent.
 
 ### Limits
 
@@ -68,8 +68,8 @@ The codes are `bad-message`, `unknown-operation`, `bad-arguments`, `locked`, `no
 | An answer | 1 MiB |
 | A request for a proof | 16 KiB, before base64url |
 | Connections at once | 32 |
-| Messages waiting on a connection | 16 |
-| Requests waiting for a proof | 1 for each connection |
+| Messages without an answer on a connection | 16. The next ones get `busy` |
+| Requests waiting for a proof | 1 for each connection. An operation that needs another gets `busy` |
 | A line that does not end | The connection is closed after 10 seconds |
 | A connection with nothing pending | Closed after a minute |
 
@@ -113,6 +113,8 @@ Node.js gets no notice of sleep. The broker finds out in two ways:
 2. It cancels its calls to services. A renewal of the GitHub sign-in, or a write of the vault's file, gets up to 10 seconds to end, since cutting it would lose the sign-in.
 3. It answers `locked` to the operations it cancelled, closes the socket and ends.
 
+A broker that is locked already ends in the same way, so `vault.lock` always ends the process. The log has the reason: `idle`, `sleep`, `asked`, `reset`, `socket`, `file`, `signal` when the system ends the process, or `unused` after a minute without a connection.
+
 ## Wrong proofs
 
 - Up to 4 wrong passwords or proofs in a row cost nothing. From the fifth, the broker refuses every attempt for 1 second, then 2, 4 and so on, up to 60 seconds. It answers `slow-down`, with the time left.
@@ -139,6 +141,7 @@ On Intel, that entitlement is `allow-unsigned-executable-memory`, as step 1 of t
 ### Files that would hold memory
 
 - **Core dumps.** The broker starts with `ulimit -c 0`. On Linux, [a system that pipes core dumps to a program](../web/linux-man-pages/core-5-linux-manual-page.md) ignores that limit. `status` says when the system is one of these.
+- **The Mac's crash reports.** `ulimit -c 0` does not stop them. When a process crashes, macOS writes one in the user's directory, with the processor's registers and the calls in progress, but not the memory. The broker cannot turn it off.
 - **Reports, heap snapshots and profiles.** Node.js writes them only when an option asks for it. The broker starts with none, and refuses to run with one.
 - **Uncaught errors.** The broker logs the error's code and ends, without its message or its stack.
 
@@ -162,7 +165,7 @@ Node.js obeys environment variables that load other code, trust other certificat
 | `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `OPENSSL_CONF` | Trust another certificate, or change the TLS library |
 | `NODE_USE_ENV_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY` | Send requests through a proxy |
 
-- **The broker** starts with an empty environment, and its options on the command line. It checks both as it starts, and ends if it finds a variable of this table, any `NODE_*`, or an option it does not expect.
+- **The broker** starts with an empty environment, and its options on the command line. It checks both as it starts, and ends if it finds a variable of this table, any `NODE_*` or `OPENSSL_*`, a proxy's in lower case, or an option it does not expect.
 - **The CLI** starts through a launcher of its own, a short shell script that keeps only `TERM`, `LANG` and `LC_*`. If the CLI finds one of these variables, it does not ask for a password, and says which one.
 - **The app** starts its child process with an empty environment.
 

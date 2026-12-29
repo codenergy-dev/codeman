@@ -20,8 +20,6 @@ export type VaultErrorCode =
   | "replaced"
   /** The write failed, and the old file is in place. */
   | "write-failed"
-  /** The new file is in place, but the system did not confirm that it is on the disk. */
-  | "unflushed"
   /** The vault would pass the limit of its file. */
   | "too-large"
   /** A value the vault does not accept from its caller. */
@@ -45,7 +43,7 @@ export class VaultError extends Error {
 
 /** Whether the broker must lock after an error: what it holds may no longer be what is on disk. */
 export function mustLock(error: unknown): boolean {
-  return error instanceof VaultError && (error.code === "replaced" || error.code === "unflushed");
+  return error instanceof VaultError && error.code === "replaced";
 }
 
 /** The code of a system's error, such as `ENOSPC`, without its message, which holds paths. */

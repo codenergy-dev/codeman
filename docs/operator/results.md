@@ -78,14 +78,16 @@ The broker writes one JSON line for each call, refused ones included, in `log/br
 | `target` | The service, and the organization or repository, when there is one |
 | `outcome` | `done`, `refused`, `not-confirmed`, `expired`, `cancelled` or `failed` |
 | `method` | `password` or `touch-id`, when there was a proof |
-| `code` | The error's code, or the reason for a lock |
+| `code` | The error's code, or [the reason for a lock](broker.md#when-it-locks) |
 | `duration` | In milliseconds |
 | `generation` | The vault's, when it opens or is written |
+| `count` | How many more calls the line stands for, when it stands for several |
 
 - **What never enters it:** the values returned, other arguments, a credential or a piece of one, a password or its length, a proof, a service's error text, and who called, which the broker cannot know. Each line goes through layers 3 and 4 too.
 - **Size.** At 5 MiB, the file becomes `broker.1.jsonl`, and the older ones move up. Four are kept, so the log takes at most 25 MiB.
-- **Repeats.** The same safe read with the same outcome is logged once a minute, with a count. An agent that asks all the time does not push the rest out.
-- **Before it acts.** The broker logs a confirmed operation as it starts and as it ends. If it cannot write the log, it refuses everything but `status` and `vault.lock`.
+- **Unanswered.** A request for a proof that nobody answers leaves its line when it expires, or when its connection closes.
+- **Repeats.** What any program can repeat without a proof is logged at once, then once a minute with a count: the same safe read, refusal or unanswered request, with the same outcome. So an agent that asks all the time does not push the rest out. Each wrong proof keeps a line of its own, since [the broker slows them down](broker.md#wrong-proofs).
+- **Before it acts.** The broker logs a confirmed operation as it starts, on a line without `outcome`, and as it ends. If it cannot write the log, it refuses everything but `status` and `vault.lock`.
 
 > [!NOTE]
 > Any program of the user can read, change or delete the log. It shows what the broker did, to a person who looks. It is not evidence against an attacker on the same account.

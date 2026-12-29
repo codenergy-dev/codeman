@@ -3,7 +3,7 @@
 The [operator](../glossary.md#operator) is what a person runs on their own computer to see how Codeman is set up: a [broker](../glossary.md#broker), a CLI and a [Mac app](../glossary.md#mac-app). This page says what it protects, from whom, what it does not protect, and what each operation needs before it runs.
 
 > [!NOTE]
-> The maintainer approved this design on 2026-12-29. So far, `src/operator/` has the code of the vault's file and of the proofs' computation. The broker, the CLI and the app do not exist yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
+> The maintainer approved this design on 2026-12-29. So far, `src/operator/` has the vault, the broker with the operations on the vault, and the client that reaches it. The services, the CLI and the app do not exist yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
 
 | Page | Read it to … |
 | --- | --- |
@@ -99,12 +99,12 @@ The first delivery has these, besides the reads of `doctor`. Where one needs les
 | --- | --- | --- |
 | `status`, `log` | Safe read | Nothing, even while the vault is locked: they return no value of a service |
 | `vault.lock` | Write | Nothing: it only takes access away |
-| `vault.create` | Write | That no vault exists. The person types the new password twice |
+| `vault.create` | Write | That no vault exists. The person types the new password twice. The new vault stays locked until an unlock |
 | `vault.unlock` | Write | A proof, sent with the key that opens the file |
 | `vault.change-password` | Write | A proof from the current password. Touch ID is not enough |
 | `vault.add-touch-id` | Write | A proof from the password |
 | `vault.remove-touch-id` | Write | A proof |
-| `vault.reset` | Write | The person types a word in the terminal or the app. It cannot need a proof, since it is for a forgotten password. It [moves the old file aside](vault.md#corruption), and deletes nothing |
+| `vault.reset` | Write | The person types a word in the terminal or the app. It cannot need a proof, since it is for a forgotten password. It [moves the old file aside](vault.md#corruption), deletes nothing, and locks. `vault.create` then makes the new vault |
 | `service.connect`, `service.replace`, `service.disconnect` | Write | A proof |
 
 **Unlocking is a confirmation too.** It lets every program of the user make safe reads until the vault [locks](broker.md#locking), 15 minutes after the last confirmation. The person sees that sentence before the password.
@@ -174,7 +174,7 @@ An interface that read the bytes wrongly could show a wrong text. It could not m
 
 ### Secrets in a request
 
-A secret argument is never in the request. Two pairs stand for it: its length, and the SHA-256 of its bytes. So the proof binds the exact value, and the interface can compare it with what it sent. The interface refuses if they differ.
+A secret argument is never in the request. Two pairs stand for it: its length, and its SHA-256. Both are of the text as it was sent, in Unicode code points and over its UTF-8 bytes. So the proof binds the exact value, and the interface can compare it with what it sent. The interface refuses if they differ.
 
 A digest lets whoever sees it test guesses. The request goes only to the connection that sent the value, and is never logged. These are all the secret arguments of this delivery:
 
@@ -195,7 +195,7 @@ A digest lets whoever sees it test guesses. The request goes only to the connect
 - **Single use.** The broker spends the request before it checks the proof. A wrong proof spends it too, and the interface asks again with a new request.
 - **Two minutes.** After that, the request is gone. The broker measures it with its own clock.
 - **One connection.** Only the connection that asked can answer. When it closes, its requests are gone.
-- **One vault.** Locking the vault, changing its password or replacing a credential drops every waiting request.
+- **One vault.** Locking the vault, changing its password or replacing a credential drops every waiting request. The broker applies it to every write that changes the vault's file.
 - **Facts checked again.** Just before running, the broker reads again each fact that may have changed. If one did, it refuses, and the person sees a new request.
 - **Comparison in constant time**, with `crypto.timingSafeEqual`.
 

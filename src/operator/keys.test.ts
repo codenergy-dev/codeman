@@ -243,7 +243,12 @@ test("the broker's side cannot reach the code that takes a password", () => {
       follow(match[1] ?? "");
     }
   };
-  follow("./vault.ts");
-  assert.ok(reached.has("./storage.ts") && reached.has("./proof.ts"), [...reached].join());
-  assert.ok(!reached.has("./caller-keys.ts") && !reached.has("./password.ts"));
+  follow("./broker-main.ts");
+  for (const file of ["run", "broker", "vault", "storage", "proof"]) {
+    assert.ok(reached.has(`./${file}.ts`), [...reached].join());
+  }
+  // Nor the interfaces' side, which computes proofs.
+  for (const file of ["caller-keys", "password", "client", "request-reader"]) {
+    assert.ok(!reached.has(`./${file}.ts`), file);
+  }
 });

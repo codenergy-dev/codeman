@@ -108,7 +108,7 @@ The checkable form of [the operator's security](security.md) and the pages besid
 
 | ID | Requirement | Step |
 | --- | --- | --- |
-| L-1 | Every call leaves a line, refused and wrong ones included. Repeated safe reads may share one, with a count | 3 |
+| L-1 | Every call leaves a line, refused and wrong ones included. What repeats without a proof may share one, with a count, so it cannot push the rest out | 3 |
 | L-2 | No line holds a returned value, a secret argument, a password, a proof or a service's error text | 3, 5 |
 | L-3 | Files are `0600`, move on at 5 MiB, and never take more than 25 MiB | 3 |
 | L-4 | When the log cannot be written, only `status` and `vault.lock` work | 3 |

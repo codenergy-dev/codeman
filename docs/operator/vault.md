@@ -202,4 +202,4 @@ An older copy of the vault is genuine, so it decrypts: with its password of then
 | The data key | The password is wrong, or that entry was changed. The two cannot be told apart | Wrong password, or a damaged file |
 | The body, after the data key opened | The file was changed or damaged | The file was changed |
 
-The broker never writes over a file it could not open. `vault.reset` renames it to `vault.json.old-<date>`, such as `vault.json.old-20261229T170852Z`, and makes a new vault, and the person connects the services again. The old file still holds the old credentials, so the core says to revoke them, and to delete the file.
+The broker never writes over a file it could not open. `vault.reset` renames it to `vault.json.old-<date>`, such as `vault.json.old-20261229T170852Z`. `vault.create` then makes a new vault, and the person connects the services again. The old file still holds the old credentials, so the core says to revoke them, and to delete the file.

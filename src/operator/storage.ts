@@ -13,7 +13,6 @@ export type Files = Pick<
   typeof fs,
   | "closeSync"
   | "fstatSync"
-  | "fsyncSync"
   | "lstatSync"
   | "openSync"
   | "readSync"
@@ -23,7 +22,7 @@ export type Files = Pick<
   | "writeSync"
 >;
 
-const { O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
+const { O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_SYNC, O_WRONLY } = fs.constants;
 const LEFTOVER = /^vault\.json\.new-[0-9a-f]{32}$/;
 
 /** The bytes of the vault's file, after checking its place; undefined when there is none. */
@@ -43,7 +42,8 @@ export interface Replacement {
 /**
  * Puts a new file in the vault's place, whole or not at all: it writes a file beside it, reads it
  * back, and renames it. See docs/operator/vault.md#writing. It looks at the file on disk before it
- * starts and again just before the rename, since flushing takes time.
+ * starts and again just before the rename, since writing takes time. Each write waits for the disk
+ * (`O_SYNC`): Node.js refuses `fsync` under the permission model that the broker runs with.
  */
 export function replaceVault(place: Place, replacement: Replacement, files: Files = fs): void {
   const { expected, bytes, verify } = replacement;
@@ -51,7 +51,8 @@ export function replaceVault(place: Place, replacement: Replacement, files: File
   const path = `${place.vault}.new-${randomBytes(16).toString("hex")}`;
   let descriptor: number;
   try {
-    descriptor = files.openSync(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+    const flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_SYNC;
+    descriptor = files.openSync(path, flags, 0o600);
   } catch (error) {
     throw writeFailed(error);
   }
@@ -60,7 +61,6 @@ export function replaceVault(place: Place, replacement: Replacement, files: File
       for (let at = 0; at < bytes.length; ) {
         at += files.writeSync(descriptor, bytes, at, bytes.length - at);
       }
-      files.fsyncSync(descriptor);
     } finally {
       files.closeSync(descriptor);
     }
@@ -79,7 +79,6 @@ export function replaceVault(place: Place, replacement: Replacement, files: File
     }
     throw error instanceof VaultError ? error : writeFailed(error);
   }
-  flushDirectory(place, files);
 }
 
 /** Deletes what a crash left of a write. Only a broker that starts calls it, before any write. */
@@ -107,7 +106,6 @@ export function moveVaultAside(place: Place, now: Date, files: Files = fs): stri
   } catch (error) {
     throw writeFailed(error);
   }
-  flushDirectory(place, files);
   return path;
 }
 
@@ -164,22 +162,6 @@ function readOwnFile(path: string, files: Files): Buffer | undefined {
     throw error instanceof VaultError ? error : unreadable(`the system says ${systemCode(error)}`);
   } finally {
     files.closeSync(descriptor);
-  }
-}
-
-function flushDirectory(place: Place, files: Files): void {
-  try {
-    const descriptor = files.openSync(place.directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-    try {
-      files.fsyncSync(descriptor);
-    } finally {
-      files.closeSync(descriptor);
-    }
-  } catch (error) {
-    throw new VaultError(
-      "unflushed",
-      `The vault's file was replaced, but the system did not confirm it (${systemCode(error)}).`,
-    );
   }
 }
 

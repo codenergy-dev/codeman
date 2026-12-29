@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-29T17:34:07-03:00
+updated_at: 2026-12-29T18:22:52-03:00
 commit: e87b134
 ---
 
@@ -336,7 +336,7 @@ Written on 2026-12-29: [the operator's security](../operator/security.md). The m
 
 ### 3. Build the vault and the broker
 
-The vault is built, in `src/operator/`. The broker is next.
+Done on 2026-12-29, in `src/operator/`, with tests on macOS and Linux. Two things need the services, so step 4 adds them: the answers kept for 30 seconds, and the limit on calls to each service.
 
 - The vault's file is encrypted with AES-256-GCM, under a random key that the password's key wraps. It is replaced atomically, and only its owner can read it.
 - The broker listens on a Unix socket in a directory only the user can open, and locks itself as decision 10 says.

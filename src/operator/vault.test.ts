@@ -33,8 +33,12 @@ const CONTENTS: VaultContents = {
 const names = (place: Place) => fs.readdirSync(place.directory).sort();
 const mode = (path: string) => fs.lstatSync(path).mode & 0o777;
 
-/** Without the flushes, which take tens of milliseconds each. The first test has them. */
-const files: Files = { ...fs, fsyncSync: () => {} };
+/** Without waiting for the disk, which takes milliseconds a write. The first test does wait. */
+const files: Files = {
+  ...fs,
+  openSync: ((path: string, flags: number, mode?: number) =>
+    fs.openSync(path, flags & ~fs.constants.O_SYNC, mode)) as typeof fs.openSync,
+};
 
 /** A vault with both methods and some contents, at generation 3. */
 function fullVault(place: Place) {
@@ -393,27 +397,23 @@ test("V-6, V-11: a file put in place during a write is not overwritten", (t) => 
   const place = temporaryPlace(t);
   const { password } = fullVault(place);
   const other = Buffer.from("another program's file");
-  // The flush of the new file is the slow moment.
-  const changing: Files = {
+  // Writing the new file is the slow moment.
+  const during = (path: string): Files => ({
     ...files,
-    fsyncSync: (descriptor) => {
-      fs.fsyncSync(descriptor);
-      fs.writeFileSync(place.vault, other, { mode: 0o600 });
-    },
-  };
-  const vault = openVault(place, "password", password.wrapKey(), { files: changing });
+    writeSync: ((descriptor: number, bytes: Buffer, offset: number, length: number) => {
+      fs.writeFileSync(path, other, { mode: 0o600 });
+      return fs.writeSync(descriptor, bytes, offset, length);
+    }) as typeof fs.writeSync,
+  });
+  const vault = openVault(place, "password", password.wrapKey(), { files: during(place.vault) });
   assert.throws(() => vault.replaceContents(CONTENTS), { code: "replaced" });
   assert.deepEqual(fs.readFileSync(place.vault), other);
 
   const empty = temporaryPlace(t);
-  const race: Files = {
-    ...fs,
-    fsyncSync: () => fs.writeFileSync(empty.vault, other, { mode: 0o600 }),
-  };
-  assert.throws(
-    () => createVault(empty, newVaultId(), new TestKeys().password(), { files: race }),
-    { code: "exists" },
-  );
+  const race = { files: during(empty.vault) };
+  assert.throws(() => createVault(empty, newVaultId(), new TestKeys().password(), race), {
+    code: "exists",
+  });
   assert.deepEqual(fs.readFileSync(empty.vault), other);
   assert.deepEqual(names(empty), ["vault.json"]);
 });
@@ -548,12 +548,14 @@ test("V-5: a creation stopped at any call leaves no vault, or a whole one", (t) 
 test("V-5: a write the system refuses leaves the vault usable, and no file behind", (t) => {
   const place = temporaryPlace(t);
   const { password } = fullVault(place);
-  for (const name of ["writeSync", "fsyncSync", "renameSync"] as const) {
+  for (const name of ["openSync", "writeSync", "renameSync"] as const) {
     let full = false;
     const failing = {
       ...files,
       [name]: (...args: unknown[]) => {
-        if (full) throw Object.assign(new Error("planted"), { code: "ENOSPC" });
+        // The file on the disk still opens to be read.
+        const reads = name === "openSync" && !((args[1] as number) & fs.constants.O_CREAT);
+        if (full && !reads) throw Object.assign(new Error("planted"), { code: "ENOSPC" });
         return (files[name] as (...args: unknown[]) => unknown)(...args);
       },
     } as Files;
@@ -592,24 +594,21 @@ test("V-5: a new file that does not read back as written never replaces the old 
   assert.deepEqual(names(place), ["vault.json"]);
 });
 
-test("V-5: a directory that does not flush makes the vault lock", (t) => {
+test("V-5: the new file is opened so that each write waits for the disk", (t) => {
   const place = temporaryPlace(t);
   const { password } = fullVault(place);
-  let flushes = 0;
-  const changing: Files = {
+  const created: number[] = [];
+  const watching: Files = {
     ...files,
-    fsyncSync: (descriptor) => {
-      flushes += 1;
-      if (flushes === 2) throw Object.assign(new Error("planted"), { code: "EIO" });
-      fs.fsyncSync(descriptor);
-    },
+    openSync: ((path: string, flags: number, mode?: number) => {
+      if (flags & fs.constants.O_CREAT) created.push(flags);
+      return files.openSync(path, flags, mode);
+    }) as typeof fs.openSync,
   };
-  const vault = openVault(place, "password", password.wrapKey(), { files: changing });
-  assert.throws(
-    () => vault.replaceContents(CONTENTS),
-    (error: VaultError) => error.code === "unflushed" && mustLock(error),
-  );
-  assert.equal(openVault(place, "password", password.wrapKey()).generation, 4);
+  openVault(place, "password", password.wrapKey(), { files: watching }).replaceContents(CONTENTS);
+  assert.equal(created.length, 1);
+  const { O_SYNC, O_EXCL, O_NOFOLLOW } = fs.constants;
+  for (const flag of [O_SYNC, O_EXCL, O_NOFOLLOW]) assert.ok((created[0] ?? 0) & flag);
 });
 
 test("leftovers of a write are deleted, and nothing else is", (t) => {
