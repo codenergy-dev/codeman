@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-29T14:18:15-03:00
+updated_at: 2026-12-29T14:41:11-03:00
 commit: e87b134
 ---
 
@@ -57,9 +57,9 @@ Four points decided whether the app can do the setup itself. Each was checked in
 
 | Threat | Covered | How |
 | --- | --- | --- |
-| Malware that collects known files, such as `~/.config/gh` and `~/.config/gcloud` | Yes | Nothing readable is on disk: the vault's file is encrypted |
+| Malware that collects known files, such as `~/.config/gh` and `~/.config/gcloud` | Yes, as far as the password is strong | Nothing readable is on disk: the vault's file is encrypted |
 | An agent that reads files, environment variables or logs by accident | Yes | No credential is in them, and no operation returns one |
-| An agent with a shell that runs the CLI on purpose | Yes, for anything beyond a safe read | The broker asks for a proof only the person can give ([decision 10](#10-how-the-person-unlocks-and-confirms)) |
+| An agent with a shell that asks the broker on purpose | Yes, for anything beyond a safe read | The broker asks for a proof only the person can give ([decision 10](#10-how-the-person-unlocks-and-confirms)) |
 | Text in an issue or a log that tells an agent what to do | In part | Permissions limit what a deceived agent can call; the text is marked as untrusted |
 | An attacker already running as the user, who records the keyboard or reads another program's memory | **No** | The documentation says so |
 
@@ -284,11 +284,33 @@ Try each on throwaway accounts or projects, and record the result here. Where on
 
 The maintainer runs what needs their accounts, and approves each creation first.
 
+#### Results
+
+Of 2026-12-29, on an Intel Mac with macOS 15.8:
+
+| To prove | Result |
+| --- | --- |
+| One operator App for two organizations; an address on this computer | Waiting for the maintainer. The trial passes against a fake GitHub, which proves only the trial |
+| An uploaded key | Waiting for the maintainer. The trial passes against a fake Google |
+| Node.js in a signed app | Proven for Node.js 24.24.0 on Intel, with one entitlement, `allow-unsigned-executable-memory`; `allow-jit` alone crashes. Not tried on Apple Silicon |
+| Notarization | Waiting: it needs a Developer ID certificate |
+| Touch ID | No other program tried could read the item: one of the same team, one signed by nobody, and the app's own Node.js with another script. That the app gets it after a finger waits for the maintainer |
+
+#### What the design and the trials changed
+
+- **The vault holds the operator App's client secret.** GitHub requires it to sign in through the browser and to renew that sign-in.
+- **The App registers five fixed local addresses**, since GitHub does not accept a port chosen at random.
+- **The vault locks before the Mac sleeps only while the app is open.** Node.js gets no notice of sleep, so otherwise it locks on waking, before answering.
+- **Salad gives one key to each user.** The operator needs a second Salad user, or revoking its key would stop Codeman's runs.
+- **Distributing the app also needs** an App ID and a Developer ID provisioning profile, for the keychain that Touch ID protects.
+
 **Done when** each row has a result in this plan, and what was created is deleted.
 
 ### 2. Write the security design
 
-Create `docs/operator/security.md`, with the threat model, the classes, the proofs, the vault's file format and what is not covered. Link it from the [security overview](../security/overview.md).
+Create `docs/operator/security.md` and the pages beside it, with the threat model, the classes, the proofs, the vault's file format and what is not covered. Link it from the [security overview](../security/overview.md).
+
+Written on 2026-12-29: [the operator's security](../operator/security.md). It waits for the maintainer's review.
 
 **Done when** the maintainer has reviewed it, before any code of step 3.
 

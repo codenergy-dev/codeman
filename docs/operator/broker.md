@@ -130,7 +130,9 @@ While unlocked, the broker holds the data key, the credentials and the services'
 > [!WARNING]
 > The official Node.js for macOS is signed with `get-task-allow`, and with entitlements that let environment variables and unsigned libraries load code into it ([entitlements](../web/nodejs/node-tools-osx-entitlements-plist-at-ce7aaf1.md)). So a debugger of the same user can read a broker started from a checkout. The Node.js inside the app is signed again without them.
 
-The app's Node.js keeps only the entitlements that just-in-time compilation needs, under the [hardened runtime](../web/apple/hardened-runtime.md). [Notarization refuses](../web/apple/resolving-common-notarization-issues.md) `get-task-allow` in any case.
+The app's Node.js keeps only the entitlement that just-in-time compilation needs, under the [hardened runtime](../web/apple/hardened-runtime.md). [Notarization refuses](../web/apple/resolving-common-notarization-issues.md) `get-task-allow` in any case.
+
+On Intel, that entitlement is `allow-unsigned-executable-memory`, as step 1 of the [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#results) found with Node.js 24.24.0. Apple Silicon is not tried yet. `NODE_OPTIONS` still loads code into this Node.js, so [the clean environment](#environment) and the absence of a keychain entitlement are what protect it.
 
 ### Files that would hold memory
 
