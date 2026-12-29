@@ -71,6 +71,19 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 | [Forks](security/forks.md) | Know what a fork gets, and what to set |
 | [Release policy](security/release-policy.md) | Know what is checked before a pod runs an engine's release, and what a block means |
 
+## Operate from your computer
+
+Under design: an app and a CLI that check, from your own computer, how Codeman is set up. No code of it exists yet.
+
+| Page | Read it to … |
+| --- | --- |
+| [The operator's security](operator/security.md) | Know what the app and the CLI protect, what they do not, and what each operation asks of you |
+| [The vault](operator/vault.md) | Know the encrypted file that holds the credentials, and its password |
+| [The broker](operator/broker.md) | Know the process that opens the vault, and when it locks |
+| [What operations return](operator/results.md) | Know how answers are kept free of credentials, and what the log keeps |
+| [The operator's credentials](operator/credentials.md) | Know what is stored for each service, and how to revoke it |
+| [Requirements](operator/requirements.md) | Find the checkable requirements the tests refer to |
+
 ## How it works
 
 | Page | Read it to … |

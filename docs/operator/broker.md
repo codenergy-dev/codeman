@@ -1,0 +1,172 @@
+# The broker
+
+The [broker](../glossary.md#broker) is the only process that opens [the vault](vault.md). This page describes how it starts, its socket and messages, when it locks, and what surrounds it: memory, environment variables and network. What it asks before an operation is in [the operator's security](security.md).
+
+## Life
+
+```mermaid
+stateDiagram-v2
+  [*] --> Locked: the first caller starts it
+  Locked --> Unlocked: an unlock, with a proof
+  Unlocked --> [*]: locks after 15 minutes, on sleep or when asked
+  Locked --> [*]: a minute without a connection
+```
+
+**Locking ends the process.** Node.js cannot reliably erase what it had in memory ([memory](#memory)), and the end of the process gives that memory back to the system. The next caller starts a new broker, locked.
+
+### Starting
+
+1. The CLI, or the app's child process, connects to the socket. If a broker answers, it uses that one.
+2. Otherwise it starts one, detached, through `/bin/sh`, which sets `ulimit -c 0` and replaces itself with Node.js in [a clean environment](#environment).
+3. The broker checks its own environment and [the directories](vault.md#where-it-is), then listens. Any failed check ends it with a reason.
+4. The caller waits up to 5 seconds for it to answer.
+
+The app talks to its child process in JSON lines over standard input and output ([decision 12](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#12-how-the-app-talks-to-the-core)). That child is not the broker: it is a caller like the CLI, which connects to the same socket.
+
+### A single instance
+
+- A broker that finds the socket's path taken connects to it. If another broker answers, the new one ends.
+- If nobody answers, the socket was left by a crash. The broker renames it, deletes it and listens.
+- Two brokers that start together may both do that. So every 5 seconds, and before each operation, a broker checks that the path still leads to its own socket, by its device and inode. If not, it locks.
+- Two brokers never overwrite each other's file: a write [checks the generation](vault.md#writing) first.
+
+## The socket
+
+A Unix socket, at `run/broker.sock` in the vault's directory. Nothing listens on the network, except [on the loopback, while the person signs in to GitHub](credentials.md#the-loopback-ports).
+
+- The directory `run/` is `0700`, and is checked as [the vault's directory](vault.md#where-it-is) is. The socket gets mode `0600` right after it is made, since Node.js creates it with more.
+- Node.js does not tell who connects to a socket. So the directory is what keeps other users out, and nothing tells one program of the user from another.
+- A path over 103 bytes on macOS, or 107 on Linux, is refused with a message, since [the system refuses it](../web/nodejs/node-doc-api-net-md-at-ce7aaf1.md).
+
+### Messages
+
+One JSON object per line, in UTF-8, each way. Every message has the protocol's version, `v`, and the caller's `id`, which the answer repeats.
+
+| From the caller | Fields |
+| --- | --- |
+| An operation | `v`, `id`, `op`, `args` |
+| A confirmation | `v`, `id`, `confirm` (the request's number), `method`, `proof` |
+| An unlock | The same, with `key`: the [wrap key](vault.md#keys) |
+
+| From the broker | Fields |
+| --- | --- |
+| An answer | `v`, `id`, `result` |
+| A request for a proof | `v`, `id`, `request`: [the exact bytes the proof covers](security.md#the-request), in base64url |
+| An error | `v`, `id`, `error`, with a `code` and a `message` |
+
+The request is in base64url so that no reader of the message can change a byte of it. The interface decodes it, and does everything from the result.
+
+The codes are `bad-message`, `unknown-operation`, `bad-arguments`, `locked`, `not-confirmed`, `expired`, `slow-down`, `busy`, `changed` and `failed`. No message repeats what the caller sent.
+
+### Limits
+
+| Limit | Value |
+| --- | --- |
+| A line from a caller | 64 KiB |
+| An answer | 1 MiB |
+| A request for a proof | 16 KiB, before base64url |
+| Connections at once | 32 |
+| Messages waiting on a connection | 16 |
+| Requests waiting for a proof | 1 for each connection |
+| A line that does not end | The connection is closed after 10 seconds |
+| A connection with nothing pending | Closed after a minute |
+
+### Malformed input
+
+- A line that is too long, is not valid UTF-8, or is not one JSON object gets `bad-message`, and the connection is closed.
+- A message with an unknown version, a missing or unknown field, or a field of the wrong type gets `bad-message`. The connection stays open.
+- The broker reads only the fields it declares, and never copies a caller's keys into an object of its own.
+- When a key appears twice, `JSON.parse` keeps the last. The broker writes the request from its own reading, so what the person sees is still what runs.
+- No input ends the broker. An unexpected error answers `failed`, and is logged by its code only.
+
+## Locking
+
+The vault locks when the first of these happens:
+
+- **15 minutes without use**, where only an accepted proof counts as use, the unlock's included;
+- **the computer sleeps**;
+- **a caller asks**, with `vault.lock`;
+- **the Mac app quits**, which its child process notices even after a crash;
+- **something is wrong**: the socket or the file is no longer the broker's own.
+
+### Why safe reads do not count
+
+The broker cannot tell the person's reads from an agent's. If a safe read counted, an agent that asks every minute would keep the vault open for days. A proof is the only sign that the person is there.
+
+So a person who only looks at the app sees it lock 15 minutes after the last confirmation. The app keeps what it already showed, says when it was read, and asks for Touch ID to refresh it.
+
+### Sleep
+
+Node.js gets no notice of sleep. The broker finds out in two ways:
+
+- **On the Mac, with the app open.** The app gets [notice before the sleep](../web/apple/willsleepnotification.md), which it may delay for up to 30 seconds. It asks the broker to lock, and lets the Mac sleep.
+- **Without the app, and on Linux.** The broker keeps a beat every 5 seconds. When it wakes and more than 30 seconds passed since the last beat, by either of its two clocks, it locks before answering anything.
+
+> [!NOTE]
+> In the second way, the data key stays in memory while the computer sleeps, and may be written to disk by hibernation. Lock the vault yourself, or encrypt the disk, if that matters to you.
+
+### When it locks
+
+1. The broker refuses new operations, and drops the requests waiting for a proof.
+2. It cancels its calls to services. A renewal of the GitHub sign-in, or a write of the vault's file, gets up to 10 seconds to end, since cutting it would lose the sign-in.
+3. It answers `locked` to the operations it cancelled, closes the socket and ends.
+
+## Wrong proofs
+
+- Up to 4 wrong passwords or proofs in a row cost nothing. From the fifth, the broker refuses every attempt for 1 second, then 2, 4 and so on, up to 60 seconds. It answers `slow-down`, with the time left.
+- The count is the broker's, not the connection's, so opening another connection does not help. An accepted proof ends it.
+- Each wrong proof is [logged](results.md#the-log).
+
+This slows down guessing through the broker, and shows it. It is not what makes guessing hard: a program of the user can end the broker, which forgets the count, or [guess from the file](vault.md#guessing-the-password) without it. The same program can also use up the attempts, so that the person has to wait.
+
+## Memory
+
+While unlocked, the broker holds the data key, the credentials and the services' short-lived tokens. What Node.js allows is limited:
+
+- **What is done.** The data key and the proof keys are `KeyObject`s, which keep them out of JavaScript's memory and print nothing. Other secrets are buffers, filled with zeros after use, and the process ends at each lock.
+- **What cannot be done.** A string cannot be erased, and an `Authorization` header is one. The garbage collector may leave copies. Node.js cannot keep memory out of the swap file. So a secret may stay in memory until the process ends.
+- **Another program reading it.** On Linux, it depends on the system's settings for debuggers. On the Mac, it depends on how Node.js is signed.
+
+> [!WARNING]
+> The official Node.js for macOS is signed with `get-task-allow`, and with entitlements that let environment variables and unsigned libraries load code into it ([entitlements](../web/nodejs/node-tools-osx-entitlements-plist-at-ce7aaf1.md)). So a debugger of the same user can read a broker started from a checkout. The Node.js inside the app is signed again without them.
+
+The app's Node.js keeps only the entitlements that just-in-time compilation needs, under the [hardened runtime](../web/apple/hardened-runtime.md). [Notarization refuses](../web/apple/resolving-common-notarization-issues.md) `get-task-allow` in any case.
+
+### Files that would hold memory
+
+- **Core dumps.** The broker starts with `ulimit -c 0`. On Linux, [a system that pipes core dumps to a program](../web/linux-man-pages/core-5-linux-manual-page.md) ignores that limit. `status` says when the system is one of these.
+- **Reports, heap snapshots and profiles.** Node.js writes them only when an option asks for it. The broker starts with none, and refuses to run with one.
+- **Uncaught errors.** The broker logs the error's code and ends, without its message or its stack.
+
+## The inspector
+
+A program that opens Node.js's inspector in the broker reads everything in it:
+
+- The broker starts with `--disable-sigusr1`. Without it, [a signal](../web/nodejs/node-doc-api-cli-md-at-ce7aaf1.md) from any program of the user opens the inspector.
+- It starts with `--permission`, which keeps the process from opening its own inspector, and gives back only what it needs: reading its code, and reading and writing its directory. It cannot start a program, a worker or a native addon.
+- Node.js calls that model a [seat belt](../web/nodejs/node-doc-api-permissions-md-at-ce7aaf1.md). It limits mistakes in the broker's own code, not malicious code.
+
+## Environment
+
+Node.js obeys environment variables that load other code, trust other certificates or send traffic elsewhere. An editor or a shell may have set them without any bad intent.
+
+| Variables | What they could do |
+| --- | --- |
+| `NODE_OPTIONS`, `NODE_PATH`, `NODE_V8_COVERAGE`, `NODE_COMPILE_CACHE` | Load code into the process, open the inspector, or write files from it |
+| `DYLD_*`, `LD_*` | Load a library into the process |
+| `NODE_TLS_REJECT_UNAUTHORIZED` | Accept any certificate |
+| `NODE_EXTRA_CA_CERTS`, `NODE_USE_SYSTEM_CA`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `OPENSSL_CONF` | Trust another certificate, or change the TLS library |
+| `NODE_USE_ENV_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY` | Send requests through a proxy |
+
+- **The broker** starts with an empty environment, and its options on the command line. It checks both as it starts, and ends if it finds a variable of this table, any `NODE_*`, or an option it does not expect.
+- **The CLI** starts through a launcher of its own, a short shell script that keeps only `TERM`, `LANG` and `LC_*`. If the CLI finds one of these variables, it does not ask for a password, and says which one.
+- **The app** starts its child process with an empty environment.
+
+This guards against settings left in a shell. A program of the user can still change the launcher ([what is not covered](security.md#what-is-not-covered)).
+
+## Network
+
+- **Certificates.** The broker trusts only the list of certificate authorities inside Node.js, which it sets itself with [`tls.setDefaultCACertificates`](../web/nodejs/node-doc-api-tls-md-at-955266b.md). So it does not work on a network that decrypts HTTPS to inspect it, nor behind a mandatory proxy.
+- **Hosts.** Each service has a list of hosts in the code. The broker sends a credential only to the hosts of its own service, over HTTPS.
+- **Redirects** are refused: an answer that sends the broker to another address is a failure.
+- **Repeated reads.** The same safe read, asked again within 30 seconds, gets the earlier answer. The broker also holds its calls to each service under a limit of its own. Otherwise an agent could spend a rate limit that [Codeman's jobs share](credentials.md#salad).

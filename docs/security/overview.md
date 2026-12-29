@@ -7,6 +7,7 @@ These pages tell you whether Codeman is safe to run on your repository. This pag
 | [Secrets](secrets.md) | Know which secrets Codeman uses, and why each one is safe |
 | [Risks](risks.md) | Know the real risks, from most to least severe, and how to protect against them |
 | [Forks](forks.md) | Know what someone who forks your repository gets, and can start in it |
+| [The operator's security](../operator/security.md) | Know what the app and the CLI for your own computer, now under design, protect and do not |
 
 The mechanisms themselves are described in [the other docs](../README.md).
 

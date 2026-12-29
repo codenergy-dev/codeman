@@ -6,7 +6,7 @@ The terms the docs use, one meaning each. A term with several meanings points to
 
 ### Account
 
-Always qualified: the OpenRouter account, whose credits the task keys spend; the [GPU account](#gpu-account), on Runpod or Salad; or the backend's [service account](#service-account), in Google Cloud. A GitHub user account counts as its own organization.
+Always qualified: the OpenRouter account, whose credits the task keys spend; the [GPU account](#gpu-account), on Runpod or Salad; or the backend's [service account](#service-account), in Google Cloud. The [operator](#operator) has a service account of its own there, always called the operator's. A GitHub user account counts as its own organization.
 
 ### Account fingerprint
 
@@ -66,6 +66,10 @@ The command of a pod: it downloads Node.js and the [gateway](#gateway), checks e
 
 The routing agent's instructions to one routed stage it chooses. The routing stage's run comment shows each brief. See [routing](tasks/stages.md#routing).
 
+### Broker
+
+The [operator's](#operator) only process that opens the [vault](#vault). It listens on a Unix socket, offers named [operations](#operation), and trusts no caller. It is not the [gateway](#gateway) of a pod. See [the broker](operator/broker.md).
+
 ## C
 
 ### Cache of fits
@@ -121,6 +125,10 @@ The tests that every [store](#store) must pass ([`src/store/contract.ts`](../src
 The size of a batch, from 1 to 10, which a profile's `tasks`, `min-tasks` and `max-tasks` conditions test. The counts also decide how many tasks a workflow run takes. See [profiles](settings/profiles.md#conditions).
 
 ## D
+
+### Data key
+
+The random key that encrypts the body of the [vault's](#vault) file. The file holds it encrypted, once by a key made from the password and once by one made from the [Touch ID key](#touch-id-key). See [keys](operator/vault.md#keys).
 
 ### Declared output
 
@@ -192,7 +200,7 @@ Codeman's Python program that runs a pod's generators, one process per family of
 
 ### GitHub App
 
-The App that a maintainer registers for Codeman, under the owner that runs it. Codeman's jobs act as it, with [App tokens](#app-token), rather than with the workflow's `GITHUB_TOKEN`. Its private key is the `CODEMAN_GITHUB_APP_PRIVATE_KEY` secret. See [installation](installation/setup.md#1-register-the-github-app).
+The App that a maintainer registers for Codeman, under the owner that runs it. Codeman's jobs act as it, with [App tokens](#app-token), rather than with the workflow's `GITHUB_TOKEN`. Its private key is the `CODEMAN_GITHUB_APP_PRIVATE_KEY` secret. It is neither the [operator App](#operator-app) nor the [Mac app](#mac-app). See [installation](installation/setup.md#1-register-the-github-app).
 
 ### GPU account
 
@@ -288,6 +296,10 @@ The nodes a trigger starts: its [entry](#entry) node, then the nodes after it in
 
 ## M
 
+### Mac app
+
+The [operator's](#operator) app for macOS: only an interface, which asks the [broker](#broker) through a child process. Not a GitHub App. See [the operator's security](operator/security.md).
+
 ### Maintainer
 
 A user with admin or write permission on the repository; GitHub reports maintain as write. Only maintainers' issues are tasks, and only their comments count. See [commands](tasks/commands.md).
@@ -306,7 +318,7 @@ The agent of a [team](#team) that resolves the conflicts between its members' co
 
 ### Management key
 
-`CODEMAN_OPENROUTER_MANAGEMENT_KEY`: the OpenRouter key that creates, lists and changes the account's other keys. Only `open-key` and `close-key` hold it, to create and end [task keys](#task-key). See [secrets](security/secrets.md#openrouter-management-key).
+`CODEMAN_OPENROUTER_MANAGEMENT_KEY`: the OpenRouter key that creates, lists and changes the account's other keys. Only `open-key` and `close-key` hold it, to create and end [task keys](#task-key). The [operator's](#operator) is another key ([credentials](operator/credentials.md#openrouter)). See [secrets](security/secrets.md#openrouter-management-key).
 
 ### Manual run's inputs
 
@@ -332,6 +344,22 @@ A job of the [pipeline](#pipeline) that calls Codeman's `stage.yml`: one [stage]
 ### OIDC token
 
 The token that GitHub gives a job granted `id-token: write`, which proves its repository and workflow. Only `select`, `open-key`, `close-key` and `release-pod` request it, to reach the [backend](#backend). See [access](backend/backend.md#access).
+
+### Operation
+
+What a program can ask of the [broker](#broker), by its name, such as `doctor`. Its class says what it needs: nothing more than an unlocked vault for a safe read, a [proof](#proof) for a sensitive read, a write or what costs money. It is not an [action](#action). See [classes](operator/security.md#classes).
+
+### Operator
+
+Codeman's programs on a person's own computer, which read how the services are set up: the [broker](#broker), the CLI and the [Mac app](#mac-app). It is not a person, and no part of a [workflow run](#workflow-run). See [the operator's security](operator/security.md).
+
+### Operator App
+
+The second GitHub App, read-only, through which a person signs in to the [operator](#operator): one for each [pool of organizations](#pool-of-organizations). No run uses it. It is not the [GitHub App](#github-app) that runs Codeman. See [the operator's credentials](operator/credentials.md#github).
+
+### Operator's identity pool
+
+The Google Cloud pool, apart from the [Workload Identity pool](#workload-identity-pool) of the jobs, whose provider accepts the tokens that a [vault](#vault) signs. Its identities may act only as the operator's read-only service account. See [the operator's credentials](operator/credentials.md#google-cloud).
 
 ### Organization's settings
 
@@ -369,7 +397,7 @@ The hash of what a pod serves: its model, GPU type, image and `pod-reuse`, its `
 
 ### Pool
 
-Always qualified: a [Workload Identity pool](#workload-identity-pool), in Google Cloud, or a [pool of organizations](#pool-of-organizations), in the settings.
+Always qualified: a [Workload Identity pool](#workload-identity-pool) or the [operator's identity pool](#operators-identity-pool), in Google Cloud, or a [pool of organizations](#pool-of-organizations), in the settings.
 
 ### Pool of organizations
 
@@ -383,9 +411,17 @@ An entry of `profiles`: a name, profile conditions, and the provider, model and 
 
 A profile's `stages`, `tasks`, `min-tasks`, `max-tasks`, `min-stages` or `max-stages`, which decide when it applies. It is not an attribute condition. See [conditions](settings/profiles.md#conditions).
 
+### Proof
+
+What shows the [broker](#broker) that the person agreed to one [operation](#operation) with its exact arguments: a code made with the [proof key](#proof-key) over the request. It works once, for two minutes. See [proofs](operator/security.md#proofs).
+
+### Proof key
+
+The key that makes [proofs](#proof), derived from the vault's password or from the [Touch ID key](#touch-id-key). It does not open the [vault](#vault). See [keys](operator/vault.md#keys).
+
 ### Provider
 
-Always qualified: an [inference provider](#inference-provider), in the settings, or the [Workload Identity provider](#workload-identity-provider), in Google Cloud.
+Always qualified: an [inference provider](#inference-provider), in the settings, or the [Workload Identity provider](#workload-identity-provider), in Google Cloud. The provider of the [operator's identity pool](#operators-identity-pool) is always called the operator's.
 
 ### Provider settings
 
@@ -533,6 +569,10 @@ A pod that serves a generator outside the agent's [instance](#instance): its [gr
 
 The settings outside `profiles`; for a run, what the first four layers resolve to, which is each profile's base. With a `model`, it serves the agent runs that no profile serves. See [settings](settings/reference.md).
 
+### Touch ID key
+
+The random key that the [Mac app](#mac-app) keeps in the Mac's keychain, readable only after Touch ID. It unlocks the [vault](#vault) and makes [proofs](#proof), as the password does. See [from Touch ID](operator/security.md#from-touch-id).
+
 ## U
 
 ### Untracked time
@@ -540,6 +580,10 @@ The settings outside `profiles`; for a run, what the first four layers resolve t
 The part of a pod's life, at its price, that no ledger run counts, such as the time after its tasks' last closes. It counts only in the organization's month. See [self-hosted runs](budget/spend.md#self-hosted-runs).
 
 ## V
+
+### Vault
+
+The encrypted file, on a person's own computer, with the credentials the [operator](#operator) uses. Only the [broker](#broker) opens it, with the password or Touch ID. It holds none of the secrets of Codeman's jobs. See [the vault](operator/vault.md).
 
 ### Version
 
@@ -561,7 +605,7 @@ One run of the `codeman.yml` workflow: `select`, then each task it picked throug
 
 ### Workload Identity pool
 
-The Google Cloud pool, `codeman`, whose identities may act as the backend's service account. It is not a pool of organizations. See [installation](installation/setup.md#4-set-up-the-backend).
+The Google Cloud pool, `codeman`, whose identities may act as the backend's service account. It is not a pool of organizations, nor the [operator's identity pool](#operators-identity-pool). See [installation](installation/setup.md#4-set-up-the-backend).
 
 ### Workload Identity provider
 
