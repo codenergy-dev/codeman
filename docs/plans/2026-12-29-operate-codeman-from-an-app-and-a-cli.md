@@ -1,0 +1,390 @@
+---
+status: in progress
+created_at: 2026-12-29T13:47:56-03:00
+updated_at: 2026-12-29T14:18:15-03:00
+commit: e87b134
+---
+
+# Operate Codeman from an app and a CLI
+
+## Goal
+
+A person can see, from an app or a terminal on their computer, whether each service Codeman relies on is set up correctly. The credentials this needs stay in an encrypted vault, which neither agents nor common credential-stealing malware can read from the user's directory.
+
+This plan delivers the vault, the read-only diagnosis and the Integrations screen. The [later deliveries](#later-deliveries) build on them, each with a plan of its own.
+
+## Context
+
+### The problem
+
+- Codeman's setup spans GitHub, Google Cloud, Firebase and up to three model providers. A person follows [Installation](../installation/setup.md) by hand, then learns what is wrong from a run's log ([Check the setup](../installation/setup.md#6-check-the-setup)).
+- [Upgrading](../installation/upgrading.md) is a long page that each repository's owner reads and applies by hand.
+- The tools used today, `gh` and `gcloud`, leave credentials in the user's directory. Any program or agent running as the user can read them there.
+- Agents on the person's computer cannot ask about Codeman without those credentials.
+
+### What the maintainer asked for
+
+- Validate the external configuration of every service, in every organization and repository that uses Codeman.
+- Keep the services' credentials out of reach of malware and of agents.
+- Give local agents an MCP server whose every tool has a permission, with only the safest queries on at first.
+- Protect sensitive information in what the tools return.
+- Guide the person through setup and upgrades, or do them for the person when asked.
+- Prepare Codeman to run on the person's own machine instead of GitHub Actions, on any operating system.
+
+### What the code gives
+
+| Area | Today | Use here |
+| --- | --- | --- |
+| Google | `serviceAccountTokens` trades an OIDC token for a service account's token (`src/store/google.ts`) | The same exchange, with a token the vault signs |
+| Settings | Parsed and validated in `src/settings.ts` | `doctor` validates `CODEMAN_SETTINGS` with the same code |
+| Backend | Paths and fields in `src/store/layout.ts` | Reading runs and spend |
+| MCP | A server without dependencies, over a Unix socket (`src/mcp.ts`) | Delivery 2 |
+| Runtime | One interface for where Codeman runs (`src/runtime/runtime.ts`) | Delivery 5 |
+| Dependencies | Two at runtime | The core adds none |
+
+### What was checked
+
+Four points decided whether the app can do the setup itself. Each was checked in the services' documentation on 2026-12-29. Nothing was tried against a real account: [step 1](#1-try-the-risky-parts) does that.
+
+| Question | Answer | Consequence |
+| --- | --- | --- |
+| Can the app create a GitHub App, and get its private key without a downloaded file? | Yes. The [manifest flow](../web/github/registering-a-github-app-from-a-manifest.md) returns the key to the program that started it, within one hour | The person confirms once, on GitHub. The manifest has no field for the [device flow](../web/github/modifying-a-github-app-registration.md#enabling-or-disabling-the-device-flow), which is a checkbox on GitHub |
+| Can a person's sign-in write the organization's secrets? | Yes. GitHub lists `PUT /orgs/{org}/actions/secrets/{secret_name}` for user access tokens, under the App's organization permission "Secrets" ([source](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps#organization-permissions-for-secrets)) | A value must be [encrypted with libsodium](../web/github/encrypting-secrets-for-the-rest-api.md). Node.js has neither the cipher nor the hash size this needs, so delivery 3 needs a package or code of our own |
+| Can a Firebase project be created without the console? | Yes, in two calls: create a Google Cloud project, then [`projects.addFirebase`](../web/firebase/method-projects-addfirebase.md) ([guide](../web/firebase/set-up-and-manage-a-firebase-project-using-the-management-rest-api.md)) | The person needs permission to create projects |
+| Can the app reach Google without leaving a credential in the user's directory? | Yes, and without any Google credential at all. Google accepts an identity provider whose [public keys are uploaded](../web/google-cloud/configure-workload-identity-federation-with-other-identity-providers.md) | The vault holds the private key, and signs its own short-lived tokens ([decision 9](#9-how-the-vault-reaches-google-cloud)) |
+
+### The threat model
+
+| Threat | Covered | How |
+| --- | --- | --- |
+| Malware that collects known files, such as `~/.config/gh` and `~/.config/gcloud` | Yes | Nothing readable is on disk: the vault's file is encrypted |
+| An agent that reads files, environment variables or logs by accident | Yes | No credential is in them, and no operation returns one |
+| An agent with a shell that runs the CLI on purpose | Yes, for anything beyond a safe read | The broker asks for a proof only the person can give ([decision 10](#10-how-the-person-unlocks-and-confirms)) |
+| Text in an issue or a log that tells an agent what to do | In part | Permissions limit what a deceived agent can call; the text is marked as untrusted |
+| An attacker already running as the user, who records the keyboard or reads another program's memory | **No** | The documentation says so |
+
+> [!IMPORTANT]
+> Docker does not protect the vault. Any program that can use Docker can enter a container or read its volume, and on Linux the `docker` group is equivalent to root ([Docker](https://docs.docker.com/engine/install/linux-postinstall/)). So the vault does not depend on it.
+
+### The design
+
+```mermaid
+flowchart LR
+  subgraph callers["Callers, never trusted with a credential"]
+    app["App (Flutter)"]
+    cli["CLI"]
+    mcp["MCP server<br/>(delivery 2)"]
+  end
+  subgraph core["Core (Node.js)"]
+    broker["Broker: operations,<br/>confirmation, redaction, log"]
+    vault[("Vault<br/>encrypted file")]
+  end
+  app --> broker
+  cli --> broker
+  mcp -.-> broker
+  broker --- vault
+  broker --> github["GitHub"]
+  broker --> google["Google Cloud"]
+  broker --> models["OpenRouter, Runpod, Salad"]
+```
+
+- **The broker** is the only process that decrypts the vault. It offers named operations, such as "check the backend". No operation returns a credential.
+- **Every caller is treated as an agent would be.** The broker cannot tell the person's terminal from an agent's, so it never relies on who is calling. An agent with a shell can therefore make any safe read while the vault is unlocked, even one its MCP permissions turn off.
+- **Each operation has a class**, which decides what it needs:
+
+  | Class | Example | At first |
+  | --- | --- | --- |
+  | Safe read | Whether a variable exists | Allowed while the vault is unlocked |
+  | Sensitive read | A run's log | Needs a proof |
+  | Write | Open an upgrade's pull request | Needs a proof; delivery 3 |
+  | Costs money | Start a pod | Needs a proof; delivery 3 |
+  | Returns a secret | Read a key | Does not exist |
+
+- **What an operation returns is protected in layers:**
+  1. Each operation declares the fields it returns. A field nobody declared is dropped.
+  2. Fields that a service's documentation calls sensitive are masked, with the page recorded in `docs/web/`.
+  3. Any value held in the vault is replaced by a placeholder, wherever it appears.
+  4. Known credential formats, such as `ghp_` and `sk-or-`, are replaced too.
+- **Every call is logged**, refused ones included, without the values it returned.
+
+### The interface
+
+The maintainer approved a navigable prototype. Its shape:
+
+- A side menu with Material Symbols icons: Integrations, Vault, Agents, Versions, Execution, Spend, Log, CLI and Appearance.
+- **Integrations** as a diagram of blocks, one per service, whose inner units link to what they depend on. A list shows the same content.
+- Lenses highlight problems, a run's path, credentials or agents. With many repositories, the diagram shows those with a problem and groups the rest ("36 up to date").
+- **CLI** is a screen of its own, a terminal that runs Codeman's commands only.
+- A sober look: Libre Franklin, small corners, and a choice of themes with light and dark modes.
+
+This delivery ships Integrations, Vault, Log, CLI and Appearance. The other items appear with the delivery that makes them work.
+
+## Decisions
+
+### Answered
+
+The maintainer answered these on 2026-12-29:
+
+1. **Interface.** **Answer:** the prototype, as described in [The interface](#the-interface).
+2. **Threat model.** **Answer:** protect against credential-stealing malware and accidental reads. An attacker already active as the user is out of scope, and the documentation says so.
+3. **App framework.** **Answer:** Flutter, for several platforms.
+4. **Core language.** **Answer:** TypeScript on Node.js for the broker, the CLI and the MCP server, reusing `src/`. Flutter is only the interface.
+5. **Distribution.** **Answer:** on the Mac, a direct download signed with a Developer ID and notarized, outside the App Store. Phones get a companion app, after the desktop.
+6. **Order.** **Answer:** the vault, the diagnosis and Integrations first; then MCP, fixes and upgrades; local execution last.
+
+### Asked in this plan
+
+The maintainer accepted each recommendation on 2026-12-29, decision 8 after it was changed to fit pools. The same day, the maintainer set how the work is done:
+
+- subagents implement the steps, and the main agent coordinates and reviews them;
+- the work is committed on `main`, without asking for each commit, until the plan is completed. Pushing still needs to be asked for.
+
+#### 7. What this plan covers
+
+- a) **Only the first delivery, with a plan for each later one.** Each is reviewed with what the previous one taught.
+- b) Everything in one plan. The later parts would be guesses, revised many times.
+
+**Recommendation:** a.
+
+**Answer:** a, on 2026-12-29.
+
+#### 8. How the vault reaches GitHub
+
+- a) **A second GitHub App, the "operator", one for each [pool of organizations](../glossary.md#pool-of-organizations).** An organization without a pool is a pool alone. The App is created from the app, in one member, and installed on the others. It starts with read-only permissions, and each organization's owner approves more when a delivery needs them.
+- b) The same, with one operator App in each organization. A person who runs a pool would create, and sign in to, one App per member.
+- c) Widen the App that runs Codeman. Its key is in GitHub Actions, so a leaked run token could then change the organization's secrets.
+- d) One App published by Codeman for everyone. Setup is shorter, but every organization would trust a key that Codeman's maintainers hold.
+
+**Recommendation:** a. The first version of this plan recommended b, which did not consider pools.
+
+- **The App that runs Codeman does not change.** Its installations, key, secrets and variables stay as they are, so a pool that shares it keeps working. The operator App is not used by any run.
+- **In a pool, the operator App is public**, since a private App can only be installed on [the account that owns it](../web/github/making-a-github-app-public-or-private.md). Public means that anyone may install it, not that anyone sees the pool: a sign-in reaches only what both the person and the App can.
+- **Its private key is discarded** when the App is created, since the vault acts only through a person's sign-in. So, unlike the App that runs Codeman, it adds no key that reaches every member ([risk 8](../security/risks.md#8-a-pool-shares-one-app-key)).
+- **Another person of the pool, on another computer,** signs in to the same App with the device flow, which needs no secret. An owner ticks **Enable Device Flow** once for that.
+
+The person signs in through the browser, with [PKCE](../web/github/generating-a-user-access-token-for-a-github-app.md), and no extra step on GitHub. The token lasts 8 hours, and the [refresh token](../web/github/refreshing-user-access-tokens.md) 6 months; both stay in the vault.
+
+**Answer:** a, on 2026-12-29.
+
+#### 9. How the vault reaches Google Cloud
+
+- a) **The vault is an identity provider of its own.** It creates a key pair, and the public half is uploaded to a workload identity pool made only for it. The vault signs a token that Google trades for one of a read-only service account, valid for up to an hour. This is how Codeman's jobs reach the backend today, with GitHub's tokens.
+- b) A service account key in the vault. It is simpler, but it is a permanent credential that works anywhere if copied.
+- c) The person's Google sign-in in the vault. It can do everything the person can, in every project.
+
+**Recommendation:** a. An owner sets it up once, by running a script in [Cloud Shell](https://shell.cloud.google.com). The app shows the script first, and it only creates or changes the pool, the provider, the account and its read-only roles. No Google credential ever reaches the computer.
+
+> [!WARNING]
+> The operator never uses the workload identity pool of Codeman's jobs. Every identity of that pool may act as [Codeman's service account](../installation/backend-maintenance.md), which writes to the backend. A pool of its own leaves the jobs' provider and its condition untouched.
+
+A pool of organizations shares one backend, so this is done once for all its members.
+
+**Answer:** a, on 2026-12-29.
+
+#### 10. How the person unlocks and confirms
+
+- a) **A vault password everywhere, and Touch ID in the Mac app.** The password becomes the key through Argon2id, [built into Node.js](../web/nodejs/node-doc-api-crypto-md-at-955266b.md) since 24.7. The app keeps a second key in the keychain [behind Touch ID](../web/apple/accessing-keychain-items-with-face-id-or-touch-id.md). A confirmation proves one of the two for that one operation.
+- b) Only the system's biometrics. The CLI alone, and Linux, would have no way to confirm.
+- c) Only the system's keychain, without asking. Any agent could then use the vault.
+
+**Recommendation:** a. The vault locks after 15 minutes without use, when the computer sleeps, or on request. There is no recovery: a forgotten password means connecting the services again, which loses nothing in them.
+
+**Answer:** a, on 2026-12-29.
+
+#### 11. Adding Flutter
+
+- a) **Flutter 3.50.4 pinned, with no package from pub.dev.** The Mac's Touch ID and keychain calls are a few lines of Swift in the app's own project. The Libre Franklin font and the icons used are files in the repository, with their licenses.
+- b) Flutter with `local_auth`, `flutter_secure_storage` and `material_symbols_icons`. It is less code, and three more projects to audit and follow.
+
+**Recommendation:** a. See the [audit](#audit).
+
+**Answer:** a, on 2026-12-29.
+
+#### 12. How the app talks to the core
+
+- a) **The app starts the core as a child process, and they exchange JSON lines.** Nothing listens on the network, and Node.js deals with the socket of each system.
+- b) A local HTTP server. Any page in the browser and any program can try to reach it, so it needs its own defenses.
+
+**Recommendation:** a.
+
+**Answer:** a, on 2026-12-29.
+
+#### 13. How the core is shipped
+
+- a) **The official Node.js binary inside the app, with Codeman's bundle.** Its checksum is verified, and it is signed again with the app.
+- b) Node.js's single executable. Its documentation still marks the feature as in [active development](https://nodejs.org/docs/latest-v24.x/api/single-executable-applications.html).
+- c) Ask the person to install Node.js. It is one more step, with a version the app does not control.
+
+**Recommendation:** a. Without the app, the CLI runs from a checkout with Node.js 24.7 or later.
+
+**Answer:** a, on 2026-12-29.
+
+#### 14. Where the code lives
+
+- a) **This repository:** the core in `src/operator/`, the app in `app/`. `doctor` and the workflows it checks change together. The new code never enters `dist/`, which the action runs.
+- b) A repository of its own. The action's checkout stays smaller, but every change to settings or templates needs two pull requests.
+
+**Recommendation:** a.
+
+**Answer:** a, on 2026-12-29.
+
+#### 15. Platforms of this delivery
+
+- a) **The app on macOS, and the CLI on macOS and Linux.** The Mac app is built for Apple Silicon and Intel.
+- b) macOS, Windows and Linux at once. Windows needs its own confirmation, its own local channel, and a signature that costs money or a place in the Microsoft Store.
+
+**Recommendation:** a. macOS 26 is the last version for Intel Macs, and Flutter is [phasing out Intel](../web/flutter/supported-deployment-platforms.md), so the Intel build ends when Flutter's support does.
+
+**Answer:** a, on 2026-12-29.
+
+#### 16. Languages of the app
+
+- a) **English and Brazilian Portuguese**, from a table in the app. The CLI and the documentation stay in English.
+- b) English only.
+
+**Recommendation:** a.
+
+**Answer:** a, on 2026-12-29.
+
+## Audit
+
+Checked on 2026-12-29, for decision 11.
+
+| Subject | Finding |
+| --- | --- |
+| What it is | Google's framework for apps on several platforms, with the Dart language. Needed because decision 3 chose it; the alternative, a web page in a system window, was not chosen |
+| License | BSD-3-Clause, for Flutter and for Dart |
+| Maintenance | Google, with frequent releases: 3.50.4 is from 2026-12-21, eight days before this audit, and is the fourth fix of 3.50 |
+| Vulnerabilities | One of high severity in 2026: [forged TLS certificates](../web/dart-lang/tls-mitm-vulnerability-on-android-windows-and-linux-due-to-compromised-emudhra-i.md) on Android, Windows and Linux, fixed in 3.47.8. In this design the app opens no connection of its own |
+| Packages it brings | `characters`, `collection`, `material_color_utilities`, `meta` and `vector_math`, all by the Dart and Flutter teams, pinned by the lockfile |
+| Install | An archive, checked against the SHA-256 of Flutter's [release list](../web/tools/flutter.md); never a script piped into a shell |
+| Data it sends | The `flutter` tool sends usage and crash reports [unless turned off](../web/flutter/flutter-crash-reporting.md). `flutter --disable-analytics` is part of the setup, on developers' machines and on CI. This concerns the tool |
+| Permissions | It runs on the developer's machine and on CI. A build that signs also has access to the signing key |
+
+SHA-256 of the pinned macOS archives, from the release list:
+
+- x64: `e8bda45ddb055a6358e5d466f98390a713e52de3703980fd248e9660be03a539`
+- arm64: `1a2b7f8d79929ac65234d9e779f88be6f7ef94b1244abd694637c371ed72f8ed`
+
+The machine used to write this plan has Flutter 3.47.1, which the vulnerability affects on other platforms. It must move to the pinned version before step 7.
+
+## Steps
+
+### 1. Try the risky parts
+
+Try each on throwaway accounts or projects, and record the result here. Where one fails, its fallback applies, and this plan is updated before the code.
+
+| To prove | Fallback |
+| --- | --- |
+| One public operator App, installed on two organizations, shows both to one sign-in | One operator App for each organization |
+| GitHub accepts an address on this computer, `http://127.0.0.1:<port>`, for the manifest and for the sign-in; its [documentation](../web/github/about-the-user-authorization-callback-url.md) does not say | The person ticks **Enable Device Flow** once, and signs in with a code |
+| Google trades a token signed by an uploaded key for a service account's token | Decision 9, option b, asked again |
+| An app that carries Node.js passes Apple's [notarization](../web/apple/notarizing-macos-software-before-distribution.md), and Node.js runs in it | Decision 13, asked again |
+| Touch ID releases a keychain item to the signed app, and to no other program | The password alone |
+
+The maintainer runs what needs their accounts, and approves each creation first.
+
+**Done when** each row has a result in this plan, and what was created is deleted.
+
+### 2. Write the security design
+
+Create `docs/operator/security.md`, with the threat model, the classes, the proofs, the vault's file format and what is not covered. Link it from the [security overview](../security/overview.md).
+
+**Done when** the maintainer has reviewed it, before any code of step 3.
+
+### 3. Build the vault and the broker
+
+- The vault's file is encrypted with AES-256-GCM, under a random key that the password's key wraps. It is replaced atomically, and only its owner can read it.
+- The broker listens on a Unix socket in a directory only the user can open, and locks itself as decision 10 says.
+- A proof is bound to one operation and its arguments, and works once.
+- Wrong passwords are slowed down, and logged.
+
+**Done when** tests show that:
+
+- the file holds no credential in clear, and a changed byte makes it unreadable;
+- every operation of the list refuses to return a value held in the vault;
+- a proof fails for another operation, for other arguments and on a second use.
+
+### 4. Connect the services
+
+| Service | What the vault holds | Access |
+| --- | --- | --- |
+| GitHub | The operator App's sign-in (decision 8) | Read-only: metadata, contents, Actions, variables, the names of secrets, and the organization's installations |
+| Google Cloud | The vault's private key (decision 9) | Read-only: Firestore, its rules, the pool and the project's policy. The step finds the smallest set of roles |
+| OpenRouter | A management key for the operator only | OpenRouter's recorded pages describe no read-only management key. The broker offers only reads, and the page says so |
+| Runpod | A key with the [Read Only](../web/runpod/manage-credentials.md) permission | Read-only |
+| Salad | An API key | The recorded pages describe no permissions for a key. The step checks, and records the answer |
+
+- Before coding, record the pages still missing in `docs/web/`, such as Firebase's API for rules.
+- Refresh the recorded page of [GitHub App permissions](../web/github/permissions-required-for-github-apps.md), which lacks the organization's "Secrets". Approving this plan authorizes that refresh.
+
+**Done when** each service can be connected, checked, replaced and disconnected, and disconnecting says what to revoke on the service's side.
+
+### 5. Protect what operations return
+
+Implement the four layers of [the design](#the-design), with a table in `docs/operator/` of each service's sensitive fields and the page each comes from.
+
+**Done when** a test runs every operation against answers full of planted credentials and unknown fields, and none comes out.
+
+### 6. Write `doctor` and the CLI
+
+- Commands: `status`, `doctor`, `connect`, `vault`, `log` and `help`. Each has a `--json` output, with a version in it.
+- `doctor` checks, for each organization and repository, the causes that [Check the setup](../installation/setup.md#6-check-the-setup) lists, before a run finds them:
+  - the App: registered, installed on the repository, with the permissions it needs;
+  - secrets and variables: present and visible to the repository, and variables well formed;
+  - workflow files: the template's version, one commit in both, that commit on Codeman's `main`;
+  - the backend: the database, its rules, the service account's roles, the pool and its condition;
+  - the providers that the settings use: a key that works, and credits left;
+  - in a pool of organizations, what its members must share ([add an organization](../installation/pool.md#add-an-organization)): the same App, public and installed on each; the same `pool` list; every member's ID in the backend's condition; and the same commit of Codeman.
+- Each problem says what is wrong, what it causes, and the section of the documentation that fixes it.
+
+> [!NOTE]
+> GitHub never returns a secret's value. `doctor` can tell that a secret exists, not that it is right. It says so, and points to the manual run that proves it.
+
+**Done when** each cause of that table that can be seen from outside has a check with a passing and a failing test, and the others are listed in the documentation.
+
+### 7. Build the app
+
+- Create `app/`, with the pinned Flutter, the themes and the side menu.
+- Build Integrations (diagram and list), Vault, Log, CLI and Appearance, and the first-run flow that connects the services.
+- The diagram works by keyboard and with a screen reader, and the list offers all it shows.
+- The CLI screen runs Codeman's commands only, never a shell.
+
+**Done when** the maintainer has used it on their own organization, and the app's tests cover each screen with no problem, with problems, and with the vault locked.
+
+### 8. Check, sign and release
+
+- Add a CI job that analyzes and tests the app, and tests the core on macOS and Linux. It changes CI, so its pull request asks for approval, with the cost of macOS runners.
+- Sign and notarize the first releases on the maintainer's Mac, so the signing key does not go to CI.
+- Publish the app with its SHA-256. The app says when there is a new version, and does not update itself.
+
+**Done when** a downloaded release opens on another Mac without a warning, and its steps are in `docs/operator/`.
+
+### 9. Document and review
+
+- Add an "Operate from your computer" section to `docs/README.md`, with pages for installing, connecting, `doctor` and security. Mention it in the README and in Installation.
+- Add Flutter and the shipped Node.js to [Dependencies](../development/dependencies.md), and the new terms to the [glossary](../glossary.md).
+- Review the security of the whole change against `docs/operator/security.md`.
+
+**Done when** the maintainer has the review's findings and none is open.
+
+## Later deliveries
+
+Each gets its own plan, and its own decisions.
+
+| Delivery | What it adds | Already known |
+| --- | --- | --- |
+| 2. Agents | The MCP server; off, ask or on for each tool and agent; the Agents screen | Only safe reads are on at first. Text from issues and logs is marked as untrusted |
+| 3. Fixes, setup and upgrades | The full guided setup; fixes for what `doctor` finds; upgrades by pull request; the Versions and Spend screens | Each entry of Upgrading needs a form that a program can read. Changes to a repository always go through a pull request. Encrypting secrets needs `libsodium-wrappers` or code of our own |
+| 4. More platforms | The app on Windows and Linux; the phone companion, to approve requests and follow runs | [Signing on Windows](../web/microsoft/code-signing-options-for-windows-app-developers.md) is free through the Store as MSIX; outside it, it has a cost and depends on the country. How a phone reaches the computer is not designed |
+| 5. Local execution | The agent's job on the person's machine first, then a whole run; the Execution screen | [Another runtime](../development/platforms.md#adding-a-runtime) needs a new security review. A runner of one's own is not for public repositories ([GitHub](../web/github/secure-use-reference.md)) |
+
+To keep delivery 5 possible, the core refers to runs through the existing `Runtime` and `Platform` interfaces, and never assumes that a run is on GitHub Actions.
+
+## Out of scope
+
+- Any change to a service, other than creating the operator's own access in step 4.
+- Any change to how Codeman's jobs run or to the secrets they use.
+- The deliveries 2 to 5.
+- Protection against an attacker who already controls the user's session.
+- Sharing one vault between people or computers.
