@@ -157,11 +157,13 @@ The broker alone writes the file. It writes after each operation that changes th
 
 1. Read the file on disk again. If its `vault` or `generation` is not the one the broker holds, stop, and lock. The core compares every byte, so a file damaged since then is not overwritten either.
 2. Encrypt the body with a new nonce and the next generation.
-3. Write it to a new file in the same directory, `vault.json.new-<random>`, created with mode `0600` and only if it does not exist. Flush it to the disk.
+3. Write it to a new file in the same directory, `vault.json.new-<random>`, created with mode `0600` and only if it does not exist. It is opened with `O_SYNC`, so each write waits for the disk.
 4. Read that file back, and decrypt it.
-5. Look at the file on disk once more, as in step 1, since a flush takes time. Rename the new one to `vault.json`, and flush the directory.
+5. Look at the file on disk once more, as in step 1, since writing takes time. Rename the new one to `vault.json`.
 
-A crash leaves either the old file or the new one, whole. The next broker deletes a leftover `vault.json.new-*`.
+A crash of the broker leaves either the old file or the new one, whole. A power cut may bring back the old file or, in rare cases, damage it: Node.js refuses to flush a file or a directory under [its permission model](broker.md#the-inspector) ([decision 17](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#17-flushing-the-vaults-file-or-nodejss-permission-model)). The person then signs in to GitHub again, or connects the services again.
+
+The next broker deletes a leftover `vault.json.new-*`.
 
 ## Changing the password
 
