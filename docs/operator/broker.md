@@ -54,6 +54,8 @@ One JSON object per line, in UTF-8, each way. Every message has the protocol's v
 | A request for a proof | `v`, `id`, `request`: [the exact bytes the proof covers](security.md#the-request), in base64url |
 | An error | `v`, `id`, `error`, with a `code` and a `message` |
 
+To make its keys, an interface needs the vault's ID, the salt and Argon2id's parameters. `status` gives them, even while the vault is locked, since [the file shows them](vault.md#what-is-in-the-clear) anyway. The interface checks Argon2id's [bounds](vault.md#guessing-the-password) before it spends any memory.
+
 The request is in base64url so that no reader of the message can change a byte of it. The interface decodes it, and does everything from the result.
 
 The codes are `bad-message`, `unknown-operation`, `bad-arguments`, `locked`, `not-confirmed`, `expired`, `slow-down`, `busy`, `changed` and `failed`. No message repeats what the caller sent.

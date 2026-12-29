@@ -3,7 +3,7 @@
 The [operator](../glossary.md#operator) is what a person runs on their own computer to see how Codeman is set up: a [broker](../glossary.md#broker), a CLI and a [Mac app](../glossary.md#mac-app). This page says what it protects, from whom, what it does not protect, and what each operation needs before it runs.
 
 > [!NOTE]
-> The maintainer approved this design on 2026-12-29. No code of the operator exists yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
+> The maintainer approved this design on 2026-12-29. So far, `src/operator/` has the code of the vault's file and of the proofs' computation. The broker, the CLI and the app do not exist yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
 
 | Page | Read it to … |
 | --- | --- |
@@ -184,7 +184,7 @@ A digest lets whoever sees it test guesses. The request goes only to the connect
 | `vault.add-touch-id` | The wrap key and the proof key made from the new Touch ID key | No: they come from 32 random bytes |
 | `vault.change-password` | The wrap key and the proof key made from the new password | Only by guessing the password, at the full cost of Argon2id for each guess. The vault's file allows the same ([guessing](vault.md#guessing-the-password)) |
 
-- **`vault.create`** has no request, since there is no proof yet. Its message carries the salt, Argon2id's parameters, the wrap key and the proof key.
+- **`vault.create`** has no request, since there is no proof yet. Its message carries the vault's ID, which the interface makes at random because the keys depend on it, the salt, Argon2id's parameters, the wrap key and the proof key.
 - **`vault.unlock`** has no secret argument. The wrap key goes with the proof, not in the request.
 - **GitHub and Google Cloud** have none: the broker gets the sign-in and makes the private key itself.
 - **Technical arguments.** `vault.change-password` also sends the new salt and Argon2id's parameters. They are not secret, and mean nothing to a reader. So they are in the request as they are, and the interface compares them, but does not show them.

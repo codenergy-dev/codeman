@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-29T17:19:40-03:00
+updated_at: 2026-12-29T17:25:24-03:00
 commit: e87b134
 ---
 
@@ -246,6 +246,17 @@ A pool of organizations shares one backend, so this is done once for all its mem
 
 **Answer:** a, on 2026-12-29.
 
+#### 17. Flushing the vault's file, or Node.js's permission model
+
+Found in step 3. The design asks for both, and Node.js refuses it: with [`--permission`](../web/nodejs/node-doc-api-permissions-md-at-ce7aaf1.md), `fsync` fails with `ERR_ACCESS_DENIED`, on Node.js 24.21.0 and on 24.24.0. The broker could not save a vault.
+
+- a) **Keep `--permission`, and write the file with `O_SYNC`.** The broker still cannot start a program, or touch a file outside its directory. The directory is not flushed, and on a Mac the drive may still hold the data in its cache. So a power cut during a write may bring back the earlier vault, or in rare cases damage the file. The person then signs in to GitHub again, or connects the services again. A crash of the broker alone loses nothing.
+- b) Keep the flush, and drop `--permission`. The vault resists a power cut, and a mistake in the broker's code is no longer held back.
+
+**Recommendation:** a. What it may lose can be made again in minutes, and nothing in the services is lost.
+
+**Answer:** open. It holds back only how the broker starts and how the file is flushed.
+
 ## Audit
 
 Checked on 2026-12-29, for decision 11.
@@ -322,6 +333,8 @@ Written on 2026-12-29: [the operator's security](../operator/security.md). The m
 **Done when** the maintainer has reviewed it, before any code of step 3.
 
 ### 3. Build the vault and the broker
+
+The vault is built, in `src/operator/`. The broker is next, and decision 17 is open.
 
 - The vault's file is encrypted with AES-256-GCM, under a random key that the password's key wraps. It is replaced atomically, and only its owner can read it.
 - The broker listens on a Unix socket in a directory only the user can open, and locks itself as decision 10 says.

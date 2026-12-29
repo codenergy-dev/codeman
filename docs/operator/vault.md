@@ -26,8 +26,10 @@ The [vault](../glossary.md#vault) is one encrypted file with the credentials the
 - **No rule on its characters.** The core refuses only the obvious, and says why:
   - fewer than 6 different characters;
   - fewer than 8 characters left without "codeman", the user's name and the computer's name;
-  - a run of the alphabet, of digits or of a keyboard's row, such as `12345678`;
+  - a password that is, from start to end, a run of the alphabet, of digits or of a keyboard's rows, such as `12345678`, in either direction;
   - one of the most common passwords, from a short list in the code.
+- **Case.** The last three of these rules ignore it.
+- **Unicode.** Text that is not well formed, such as half of a surrogate pair, is refused.
 - **Password managers** work: the prompt accepts pasting.
 
 ### Encouraging a long password
@@ -86,7 +88,7 @@ wrap key  = HKDF-SHA256(key, salt = vault ID, info = "codeman vault wrap v1 <met
 proof key = HKDF-SHA256(key, salt = vault ID, info = "codeman vault proof v1 <method>", 32 bytes)
 ```
 
-`<method>` is `password` or `touch-id`. The two keys are apart so that confirming one operation never gives away what opens the file.
+`<method>` is `password` or `touch-id`, and the salt is the ID's 16 bytes, not their text. The two keys are apart so that confirming one operation never gives away what opens the file.
 
 ## The file
 
@@ -117,7 +119,8 @@ JSON in UTF-8, at most 1 MiB. Bytes are in base64url.
 
 - `memory` is in blocks of 1 KiB, as [Node.js takes it](../web/nodejs/node-doc-api-crypto-md-at-955266b.md).
 - `generation` counts the writes of this vault, from 1.
-- There is exactly one `password` entry, and at most one `touch-id` entry.
+- There is exactly one `password` entry, then at most one `touch-id` entry.
+- The file is [canonical JSON](#encryption), with nothing after it. The example has spaces only to be read.
 - The bytes must be exactly those the core writes for the same content. So a changed space, or another spelling of the same base64url, makes the file invalid.
 - An unknown field, format, version or method makes the core refuse the file, without changing it. A newer version says to update Codeman.
 
@@ -130,10 +133,19 @@ Everything is encrypted with AES-256-GCM, with a tag of 128 bits. A shorter tag 
 | The data key, once for each method | That method's wrap key | 12 random bytes | `format`, `version`, `vault`, and the entry's `method` and `kdf` |
 | The body | The data key | 12 random bytes, new at each write | The whole file but `body`: `format`, `version`, `vault`, `generation` and `keys` |
 
-Associated data is written as canonical JSON, after a label, `codeman vault key v1` or `codeman vault body v1`, and a zero byte. Canonical JSON has its keys sorted, no space between tokens, and only strings, integers, lists and objects. Only the core writes and reads it.
+Associated data is one object with the fields of the table, written as canonical JSON after a label, `codeman vault key v1` or `codeman vault body v1`, and a zero byte. A `touch-id` entry has no `kdf`. Canonical JSON has its keys sorted, no space between tokens, and only strings, integers, lists and objects. Only the core writes and reads it.
 
 - **Nonces never repeat.** A wrap key encrypts one data key only, since each new password or Touch ID key has a new salt or value. A data key encrypts once for each write. NIST allows [2^32 encryptions](../web/nist/nist-special-publication-800-38d-recommendation-for-block-cipher-modes-of-operat.md) with random nonces, and a vault is written a few times a day.
 - **Nothing can be mixed.** A changed byte, parameter or generation, or an entry added, removed or taken from another copy, makes the body fail to decrypt.
+
+### The body
+
+Decrypted, the body is two parts, one after the other:
+
+1. The proof keys, 32 bytes each, in the order of `keys`. They are outside the JSON so that opening the vault makes no string of them, since a string [cannot be erased](broker.md#memory).
+2. Canonical JSON with two objects, `credentials` and `settings`. Each has texts by name, such as `runpod`. A name has lowercase letters and digits, in parts joined by `.` or `-`, and at most 64 characters.
+
+[What operations return](results.md#why-16-characters) says what goes in each, and why a credential has at least 24 characters.
 
 ### What is in the clear
 
@@ -143,11 +155,11 @@ Anyone who reads the file sees that it is a Codeman vault, its version, its ID, 
 
 The broker alone writes the file. It writes after each operation that changes the vault, and each time GitHub [renews the sign-in](credentials.md#github). A safe read can therefore cause a write.
 
-1. Read the file on disk again. If its `vault` or `generation` is not the one the broker holds, stop, and lock.
+1. Read the file on disk again. If its `vault` or `generation` is not the one the broker holds, stop, and lock. The core compares every byte, so a file damaged since then is not overwritten either.
 2. Encrypt the body with a new nonce and the next generation.
 3. Write it to a new file in the same directory, `vault.json.new-<random>`, created with mode `0600` and only if it does not exist. Flush it to the disk.
 4. Read that file back, and decrypt it.
-5. Rename it to `vault.json`, and flush the directory.
+5. Look at the file on disk once more, as in step 1, since a flush takes time. Rename the new one to `vault.json`, and flush the directory.
 
 A crash leaves either the old file or the new one, whole. The next broker deletes a leftover `vault.json.new-*`.
 
@@ -159,6 +171,11 @@ The change removes the Touch ID entry, since the broker does not have the Touch 
 
 > [!WARNING]
 > A new password does not protect old copies of the file, such as backups. If someone may know the old password, also [revoke the credentials](credentials.md) at their services.
+
+## Adding and removing Touch ID
+
+- **Adding it again**, as after enrolling a new finger, replaces the earlier entry in one write.
+- **Removing it**, or replacing it, keeps the data key. The Touch ID key no longer opens the new file, but it opens an older copy, and the data key in it opens newer files. That key is only in the Mac's keychain, so this matters only if someone took it from there. In that case, change the password, which makes a new data key.
 
 ## An older copy put back
 
@@ -183,4 +200,4 @@ An older copy of the vault is genuine, so it decrypts: with its password of then
 | The data key | The password is wrong, or that entry was changed. The two cannot be told apart | Wrong password, or a damaged file |
 | The body, after the data key opened | The file was changed or damaged | The file was changed |
 
-The broker never writes over a file it could not open. `vault.reset` renames it to `vault.json.old-<date>` and makes a new vault, and the person connects the services again. The old file still holds the old credentials, so the core says to revoke them, and to delete the file.
+The broker never writes over a file it could not open. `vault.reset` renames it to `vault.json.old-<date>`, such as `vault.json.old-20261229T170852Z`, and makes a new vault, and the person connects the services again. The old file still holds the old credentials, so the core says to revoke them, and to delete the file.
