@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-29T17:32:20-03:00
+updated_at: 2026-12-29T17:34:07-03:00
 commit: e87b134
 ---
 
@@ -318,6 +318,8 @@ Of 2026-12-29, on an Intel Mac with macOS 15.8:
 - **Salad gives one key to each user.** A second Salad user for the operator is recommended, not required. The maintainer shares the jobs' user for now, and [the design](../operator/credentials.md#sharing-the-jobs-user) says what that costs.
 - **Google's permissions take minutes to apply.** It refused the owner of a new project the creation of the pool, which worked later, and refused the first exchanges of a new account. The setup script and `service.connect` wait and try again on that refusal only.
 - **Distributing the app also needs** an App ID and a Developer ID provisioning profile, for the keychain that Touch ID protects.
+
+The trials' GitHub App, Google project and keychain item were deleted on 2026-12-29. Only notarization has no result yet, and step 8 needs it.
 
 **Done when** each row has a result in this plan, and what was created is deleted.
 
