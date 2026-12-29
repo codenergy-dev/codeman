@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { createPublicKey, verify } from "node:crypto";
+import { createPublicKey } from "node:crypto";
 import { type TestContext, test } from "node:test";
-import { adviceOf, factOf, ServiceBroker, type ServiceRequest, turn } from "../testing/services.ts";
+import { GoogleService, keyOf, part } from "../testing/google-service.ts";
+import { adviceOf, factOf, ServiceBroker, turn } from "../testing/services.ts";
 import { REUSE_MS } from "./broker.ts";
+import { findFormats } from "./credential-formats.ts";
 import { newPrivateKey, publicJwk, setupScript, signedToken } from "./google.ts";
 import type { VaultContents } from "./vault.ts";
 
@@ -10,79 +12,12 @@ const PROJECT = "my-project-1";
 const NUMBER = "123456789012";
 const POOL = `projects/${NUMBER}/locations/global/workloadIdentityPools/codeman-operator`;
 const AUDIENCE = `https://iam.googleapis.com/${POOL}/providers/vault`;
-const ACCOUNT = `codeman-operator@${PROJECT}.iam.gserviceaccount.com`;
 const SCRIPT = { service: "google", how: "script", project: PROJECT };
 const FINISH = { service: "google", how: "finish", "project-number": NUMBER };
-const DENIED = {
-  status: 403,
-  body: { error: { code: 403, status: "PERMISSION_DENIED", message: "planted" } },
-};
-
-const part = (token: string, index: number) =>
-  JSON.parse(Buffer.from(token.split(".")[index] as string, "base64url").toString());
-
-/** Google's side: the keys that the provider has, and how long it refuses the new account. */
-class Google {
-  keys: ReturnType<typeof publicJwk>[] = [];
-  refusals = 0;
-  readonly signed: string[] = [];
-  readonly given: string[] = [];
-
-  constructor(broker: ServiceBroker) {
-    broker.services.on("POST sts.googleapis.com/v1/token", (call) => this.#exchange(call));
-    broker.services.on("POST iamcredentials.googleapis.com/", ({ to, headers, body }) => {
-      if (this.refusals > 0) {
-        this.refusals -= 1;
-        return DENIED;
-      }
-      const path = decodeURIComponent(to);
-      assert.ok(path.endsWith(`/v1/projects/-/serviceAccounts/${ACCOUNT}:generateAccessToken`), to);
-      assert.equal(headers.authorization, `Bearer ${this.given.at(-1)}`);
-      const { lifetime } = JSON.parse(body);
-      assert.match(lifetime, /^\d+s$/);
-      const expireTime = new Date(broker.clock.wall() + 3_600_000).toISOString();
-      return { body: { accessToken: this.#give("ya29.access"), expireTime } };
-    });
-  }
-
-  #give(start: string): string {
-    this.given.push(`${start}-${newPrivateKey()}`);
-    return this.given.at(-1) as string;
-  }
-
-  #exchange({ body }: ServiceRequest) {
-    const form = body.startsWith("{")
-      ? new Map<string, string>(Object.entries(JSON.parse(body)))
-      : new Map(new URLSearchParams(body));
-    const token = [...form.values()].find((value) => /^eyJ/.test(value)) as string;
-    this.signed.push(token);
-    const { kid, alg } = part(token, 0);
-    const key = this.keys.find((one) => one.kid === kid);
-    const [text, signature] = [token.slice(0, token.lastIndexOf(".")), token.split(".")[2]];
-    const good =
-      key &&
-      alg === "ES256" &&
-      verify(
-        "sha256",
-        Buffer.from(text),
-        { key: createPublicKey({ format: "jwk", key: { ...key } }), dsaEncoding: "ieee-p1363" },
-        Buffer.from(signature as string, "base64url"),
-      );
-    if (!good) return { status: 400, body: { error: "invalid_grant", error_description: token } };
-    return { body: { access_token: this.#give("federated"), expires_in: 3600 } };
-  }
-}
-
 const start = async (t: TestContext, contents?: VaultContents) => {
   const broker = await ServiceBroker.start(t, contents ? { contents } : {});
-  return { broker, google: new Google(broker) };
+  return { broker, google: new GoogleService(broker) };
 };
-
-/** The public key of a script, as the person's Cloud Shell gets it. */
-function keyOf(answer: Record<string, unknown> | undefined) {
-  const [, key] = /^key='(.*)'$/m.exec(String(answer?.script)) ?? [];
-  return JSON.parse(key as string) as ReturnType<typeof publicJwk>;
-}
 
 test("C-4: the broker makes the key, and only its public half leaves, in the script", async (t) => {
   const { broker, google } = await start(t);
@@ -113,6 +48,18 @@ test("C-4: each vault has a key of its own", () => {
   const keys = new Set(Array.from({ length: 50 }, newPrivateKey));
   assert.equal(keys.size, 50);
   for (const key of keys) assert.equal(Buffer.from(key, "base64url").length, 32);
+});
+
+test("C-4: a key whose public half looks like a credential is not used", () => {
+  // Made for this test. Its public half has `ghr_` and 16 letters and digits.
+  const unlucky = "8UJGFHebZQCC_O_g93Fz8OOggUYF-BivkPIkxNQsFMw";
+  assert.equal(findFormats(setupScript(PROJECT, unlucky)).length, 1);
+  const good = newPrivateKey();
+  const draws = [unlucky, good];
+  assert.equal(
+    newPrivateKey(() => draws.shift() as string),
+    good,
+  );
 });
 
 test("C-6: a token lasts 5 minutes in all, for one audience and one subject", () => {
@@ -149,7 +96,7 @@ test("C-6: connecting trades a token of the vault, waits while Google refuses th
   assert.deepEqual(Object.keys(credentials), ["google.key"]);
   assert.deepEqual(settings, { "google.project": PROJECT, "google.project-number": NUMBER });
   const { state, account } = await broker.check("google");
-  assert.deepEqual([state, account], ["connected", PROJECT]);
+  assert.deepEqual([state, account], ["connected", { untrusted: PROJECT }]);
   // Someone removes the key at Google.
   google.keys = [];
   broker.pass(REUSE_MS);

@@ -10,12 +10,13 @@ This page describes how the [broker](broker.md) keeps credentials out of what an
 The broker applies them in this order, to every answer and every error, before it leaves the process:
 
 1. **Declared fields.** Each operation declares the fields it returns, with their type and limits. A field nobody declared is dropped. A value of another type makes the operation fail.
-2. **Sensitive fields.** A field that a service's documentation calls sensitive becomes `[hidden]`. A table lists them, each with its page in `docs/web/`. Such a field may only be declared to say whether it exists.
+2. **Sensitive fields.** A field that a service's documentation calls sensitive becomes `[hidden]`. [A table](sensitive-fields.md) lists them, each with its page in `docs/web/`. Such a field may only be declared to say whether it exists.
 3. **Values of the vault.** Each value held in the vault becomes `[vault: <name>]`, wherever it appears ([below](#values-of-the-vault)).
 4. **Known formats.** Text with the form of a credential becomes `[credential]`, even one the vault does not hold ([below](#known-formats)).
 
 - Layers 3 and 4 look at every string and at the names of fields. They look again at the whole answer as it will be sent, and an answer that still matches there is refused.
-- If a layer fails, the operation fails. Nothing is returned unprotected.
+- If a layer fails, the operation fails. Nothing is returned unprotected. An error that cannot be checked gives way to a fixed text.
+- A [request for a proof](security.md#the-request) is never cleaned, since the person must read exactly what the proof covers. One that would hold a credential is refused.
 - Headers and addresses of a service's answer are never returned.
 
 ## Values of the vault
@@ -23,9 +24,10 @@ The broker applies them in this order, to every answer and every error, before i
 ### What is looked for
 
 - **Values.** Every credential in the vault, and each token the broker got from a service since it unlocked, the replaced ones included. A private key counts by its secret numbers and by the lines of its text form, without the header every key shares.
-- **Pieces.** Any 16 characters in a row of a value, so a credential cut short by a log or a limit is found too.
+- **Secret arguments.** A key that a caller sends is looked for in the answer to that call, even before the vault holds it. It becomes `[vault: <argument>]`.
+- **Pieces.** Any 16 characters in a row of a value, so a credential cut short by a log or a limit is found too. At least 12 of them must be ones that the search does not ignore ([splits](#what-is-looked-for)).
 - **Forms.** The value as it is, as written inside JSON, in percent-encoding, in hexadecimal, and in base64 and base64url. A value encoded inside a longer text gives one of three different results, by its position, so all three are looked for.
-- **Splits.** The search ignores spaces, line breaks, quotes, commas, `+`, backslashes, terminal codes and characters without width. So a value broken over several lines of one string is found.
+- **Splits.** The search ignores spaces, line breaks, quotes, commas, `+`, backslashes, terminal codes and characters without width. So a value broken over several lines of one string is found. One broken over the strings of a list is found too, but only by the last look, which refuses the answer.
 
 ### Why 16 characters
 
@@ -33,13 +35,17 @@ The broker applies them in this order, to every answer and every error, before i
 - A shorter piece would also let a caller test guesses of a credential, by making a service return text it chose and looking for the placeholder. Sixteen characters of a random value are too many to guess.
 - So the vault refuses to hold a credential under 24 characters. Names, IDs and addresses are kept as settings, and are not looked for.
 
+### What a search costs
+
+The broker is one process, and a service chooses what it answers. So a search goes over an answer a fixed number of times, however many values it looks for, and never compares one part again and again. An answer built to need more comparisons than a real one ever takes makes the operation fail, like any other failure of a layer.
+
 ### What stays uncertain
 
 This layer does not find:
 
-- a value split over two answers, or over two fields with other text between;
+- a value split over two answers, or over two strings with other text between, such as the name of a field;
 - a piece under 16 characters;
-- a value encoded twice, compressed, encrypted, reversed or with its case changed;
+- a value encoded twice, written in hexadecimal with a separator between the bytes, compressed, encrypted, reversed or with its case changed;
 - a credential the vault never held, unless layer 4 knows its format.
 
 No operation should return such text. A caller that could make one do so would still need a [sensitive read](security.md#classes), and so a proof.
@@ -49,18 +55,24 @@ No operation should return such text. A caller that could make one do so would s
 | Format | What it is |
 | --- | --- |
 | `ghp_`, `github_pat_`, `gho_`, `ghu_`, `ghr_`, `ghs_`, `gha_` | [GitHub's tokens](../web/github/token-expiration-and-revocation.md) |
-| `sk-or-` | OpenRouter's keys |
+| `sk-or-` | [OpenRouter's keys](../web/openrouter/get-current-api-key.md) |
+| `rpa_` | [Runpod's keys](../web/runpod/connect-ai-coding-tools-with-model-apis.md) |
+| `AIza` and 35 more characters | [Google Cloud's API keys](../web/google-cloud/manage-api-keys.md) |
 | Three base64url parts joined by dots, the first starting with `eyJ` | A signed token, such as an OIDC token |
 | `-----BEGIN … PRIVATE KEY-----` and what follows | A private key |
 
-Step 5 completes this table with the formats of Google Cloud, Runpod and Salad, each with the page that shows it.
+- **No format to look for.** Google Cloud's access tokens are [opaque](../web/google-cloud/token-types.md), and no page of Salad shows the form of its keys. Those are found only as values of the vault.
+- **Names stay.** A prefix alone is no credential. After it come at least 16 letters and digits in a row, not all of them small letters, so a name such as `gha_cache_of_the_workflow` stays.
+- **Coincidences.** A random public value, such as a public key, may look like a credential. The broker draws its own again when one does. The SHA-256 of a [secret argument](security.md#the-request) cannot be drawn again: about one key in 200,000 is refused for it, and the way out is a new key from the service.
+- **A private key** goes on to its last line, also over the strings of one list, as in a log. Without a last line, it goes on to the end of the string or the list.
+- **As it is.** A format is looked for in plain text, not in the [forms](#what-is-looked-for) or the splits of layer 3.
 
 ## Untrusted text
 
 Names, messages and logs that come from a service may be written by anyone, to deceive the person or an agent.
 
-- **Marked.** A returned text that Codeman did not write has the form `{ "untrusted": "<text>" }`. A caller that gives it to an agent says that it is data, not instructions.
-- **Cleaned.** Control characters and terminal codes are removed, as are characters that change the direction of text or have no width. A name is one line of at most 200 characters, and a longer text at most 4,000.
+- **Marked.** A returned text that Codeman did not write has the form `{ "untrusted": "<text>" }`. A caller that gives it to an agent says that it is data, not instructions. In `service.check`, those are `account` and `organizations`: the other texts are Codeman's own.
+- **Cleaned.** Control characters and terminal codes are removed, as are characters that change the direction of text or have no width. A name is one line of at most 200 characters, and a longer text at most 4,000. The limit comes after the layers, so it never cuts a credential before it is found. A text that was cut ends with `…`.
 - **In the terminal,** the CLI prints it on one line, or indented under a line that says who wrote it.
 - **In a confirmation,** it is shown [with codes](security.md#what-the-person-sees), so nothing in it is lost.
 

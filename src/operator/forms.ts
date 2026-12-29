@@ -1,5 +1,7 @@
 import { decodeBase64url } from "./base64url.ts";
 import { hasExactly, isPlainObject } from "./canonical.ts";
+import { HIDDEN, isSensitive } from "./sensitive-fields.ts";
+import { cleanedText, UNTRUSTED_KINDS, type UntrustedKind } from "./untrusted.ts";
 
 /** The form of an argument or of a returned field: what the broker accepts, and nothing else. */
 export type Form =
@@ -12,7 +14,14 @@ export type Form =
   | { readonly type: "bytes"; readonly length: number }
   /** From 1 to `max` values as an argument, and from none as a returned field. */
   | { readonly type: "list"; readonly of: Form; readonly max: number }
-  | { readonly type: "object"; readonly fields: Fields };
+  | { readonly type: "object"; readonly fields: Fields }
+  /**
+   * Text that Codeman did not write, only as a returned field. The operation gives the text, and
+   * the answer has `{ "untrusted": "<text>" }`. `pattern` covers the text once it is cleaned.
+   */
+  | { readonly type: "untrusted"; readonly kind: UntrustedKind; readonly pattern?: RegExp }
+  /** Something whose value is never returned, only that there is one. Only as a returned field. */
+  | { readonly type: "hidden" };
 
 /** The fields of an object by name. One that is `optional` may be missing. */
 export type Fields = Readonly<Record<string, Field>>;
@@ -33,6 +42,8 @@ const PROPERTIES: Readonly<Record<Form["type"], readonly string[]>> = {
   bytes: ["length"],
   list: ["of", "max"],
   object: ["fields"],
+  untrusted: ["kind"],
+  hidden: [],
 };
 const FIELD_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 
@@ -52,7 +63,8 @@ export function formProblem(form: unknown): string | undefined {
   const type = form.type as Form["type"];
   const { optional, pattern, ...rest } = form;
   if (optional !== undefined && optional !== true) return "has a wrong `optional`";
-  if (pattern !== undefined && !(type === "text" && pattern instanceof RegExp)) {
+  const mayHavePattern = type === "text" || type === "untrusted";
+  if (pattern !== undefined && !(mayHavePattern && pattern instanceof RegExp)) {
     return "has a wrong `pattern`";
   }
   if (!hasExactly(rest, ["type", ...PROPERTIES[type]])) {
@@ -81,7 +93,10 @@ export function formProblem(form: unknown): string | undefined {
       return count("max") ? formProblem(value.of) : "has no limit";
     case "object":
       return fieldsProblem(value.fields);
+    case "untrusted":
+      return UNTRUSTED_KINDS.includes(value.kind as UntrustedKind) ? undefined : "has no kind";
     case "boolean":
+    case "hidden":
       return undefined;
   }
 }
@@ -93,6 +108,9 @@ export function fieldsProblem(fields: unknown): string | undefined {
     if (!isDeclaredName(name)) return `has a field named ${JSON.stringify(name)}`;
     const problem = formProblem(field);
     if (problem) return `has a field, ${name}, which ${problem}`;
+    if (isSensitive(name) && (field as Field).type !== "hidden") {
+      return `has a field, ${name}, which a service calls sensitive, so it is only declared as hidden`;
+    }
   }
   return undefined;
 }
@@ -109,7 +127,7 @@ export function takeForm(form: Form, value: unknown): Value | undefined {
         // The second length is the exact one, and counting it is slow on a long text.
         value.length <= form.max * 2 &&
         [...value].length <= form.max &&
-        (!form.pattern || new RegExp(`^(?:${form.pattern.source})$`, "u").test(value))
+        fits(form.pattern, value)
         ? value
         : undefined;
     case "choice":
@@ -134,7 +152,23 @@ export function takeForm(form: Form, value: unknown): Value | undefined {
     }
     case "object":
       return takeFields(form.fields, value);
+    case "untrusted": {
+      if (typeof value !== "string") return undefined;
+      const text = cleanedText(value, form.kind);
+      return fits(form.pattern, text) ? { untrusted: text } : undefined;
+    }
+    case "hidden":
+      return isEmpty(value) ? undefined : HIDDEN;
   }
+}
+
+function fits(pattern: RegExp | undefined, text: string): boolean {
+  return !pattern || new RegExp(`^(?:${pattern.source})$`, "u").test(text);
+}
+
+/** How services say that there is no value. */
+function isEmpty(value: unknown): boolean {
+  return value === undefined || value === null || value === "";
 }
 
 /** The declared fields of a value; undefined when one is missing or does not have its form. */
@@ -146,7 +180,8 @@ export function takeFields(
   const taken: Record<string, Value> = {};
   for (const [name, field] of Object.entries(fields)) {
     const given = Object.hasOwn(value, name) ? value[name] : undefined;
-    if (given === undefined && field.optional) continue;
+    const isMissing = field.type === "hidden" ? isEmpty(given) : given === undefined;
+    if (isMissing && field.optional) continue;
     const item = takeForm(field, given);
     if (item === undefined) return undefined;
     taken[name] = item;

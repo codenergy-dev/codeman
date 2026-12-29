@@ -2,7 +2,7 @@ import { Attempts } from "./attempts.ts";
 import { encodeBase64url } from "./base64url.ts";
 import type { Clock } from "./clock.ts";
 import { mustLock, ServiceError, systemCode, VaultError } from "./errors.ts";
-import { takeFields } from "./forms.ts";
+import { takeFields, type Value } from "./forms.ts";
 import type { Log, LogEntry, Outcome } from "./log.ts";
 import {
   type AnswerBody,
@@ -22,14 +22,15 @@ import {
   type Registry,
   readArguments,
   registry,
-  secretValues,
+  secretArguments,
   targetOf,
 } from "./operations.ts";
 import type { Place } from "./place.ts";
 import { verifyProof } from "./proof.ts";
+import { Protection, withFieldLimits } from "./protection.ts";
 import { Refusal, refusalFrom } from "./refusal.ts";
 import { MAX_REQUEST_BYTES, newRequestNumber, REQUEST_LIFE_MS, requestBytes } from "./request.ts";
-import { holdsSecret } from "./secrets.ts";
+import { type Secret, SecretIndex } from "./secrets.ts";
 import type { Network } from "./service-http.ts";
 import { Services } from "./services.ts";
 import { type OpenVault, openVault, readVaultHeader, type VaultOptions } from "./vault.ts";
@@ -108,6 +109,8 @@ const goneError = () =>
 
 /** A message being handled, which a lock can stop. */
 class Task {
+  /** The secret arguments of its operation, which no answer to it may hold. */
+  secrets: readonly Secret[] = [];
   readonly #controller = new AbortController();
   readonly #stopped: Promise<never>;
   #stop: () => void = () => {};
@@ -169,6 +172,8 @@ export class Broker {
   readonly #attempts: Attempts;
   readonly #callers = new Map<Caller, CallerState>();
   readonly #tasks = new Set<Task>();
+  /** Every value of the vault and of the services since the unlock, to look for them. */
+  readonly #known = new SecretIndex();
   #vault: OpenVault | undefined;
   #lastProof = 0;
   #lastBeat: { monotonic: number; wall: number };
@@ -236,7 +241,7 @@ export class Broker {
   /** Answers a line that is not a message, and closes the connection when nothing can follow it. */
   refuseLine(caller: Caller, { id, why, fatal }: Omit<BadMessage, "kind">): void {
     const refusal = new Refusal("bad-message", why);
-    this.#record({ event: "operation", outcome: "refused", code: refusal.code }, [], true);
+    this.#record({ event: "operation", outcome: "refused", code: refusal.code }, undefined, true);
     this.#send(caller, id, { error: asBody(refusal) });
     if (fatal) caller.close();
   }
@@ -316,7 +321,7 @@ export class Broker {
       this.#leave(task);
       await this.#shutDown(lock);
     }
-    this.#send(caller, message.id, body);
+    this.#send(caller, message.id, body, task);
     state.pending -= 1;
     this.#leave(task);
     if (lock) this.#end();
@@ -339,6 +344,7 @@ export class Broker {
       operation = findOperation(this.#operations, message.op, message.args);
       this.#checkLog(operation);
       args = readArguments(operation, message.args);
+      task.secrets = secretArguments(operation, args);
       const need = needOf(operation);
       if (need !== "nothing" && need !== "unlock" && !this.#vault) throw lockedError();
       if (need !== "nothing" && need !== "unlocked" && (state.waiting || state.writing)) {
@@ -379,7 +385,8 @@ export class Broker {
     if (bytes.length > MAX_REQUEST_BYTES) {
       throw new Refusal("failed", "The request for a proof would be larger than 16 KiB.");
     }
-    if (holdsSecret(bytes.toString("utf8"), this.#secrets(operation, args))) throw leakError();
+    // The person must read exactly what the proof covers, so this is refused and never cleaned.
+    if (this.#protection(task).stillHolds(bytes.toString("utf8"))) throw leakError();
     return { number, operation, args, facts, bytes, vault, since: this.#now() };
   }
 
@@ -416,6 +423,7 @@ export class Broker {
     // Spent, whatever comes next: a second answer finds nothing.
     state.waiting = undefined;
     const { operation, args } = waiting;
+    task.secrets = secretArguments(operation, args);
     const { method } = message;
     const target = targetOf(operation, args, false);
     const about = { operation: operation.name, class: operation.class, target, method };
@@ -440,7 +448,7 @@ export class Broker {
       if (this.#vault) this.#lastProof = this.#now();
       if (!unlock) await this.#checkFacts(waiting, task);
       const whole = targetOf(operation, args, true);
-      if (!this.#record({ event: "operation", ...about, target: whole }, [])) throw logError();
+      if (!this.#record({ event: "operation", ...about, target: whole }, task)) throw logError();
       if (!this.#vault) {
         olderCopy = opened.generation < (this.#setup.log.lastGeneration() ?? 0);
         this.#vault = opened;
@@ -457,7 +465,7 @@ export class Broker {
           outcome: outcomeOf(refusal),
           code: codeOf(error),
         },
-        [],
+        task,
         // Wrong proofs are slowed down, so each keeps its line. What is refused meanwhile is not.
         refusal.code === "slow-down",
       );
@@ -543,7 +551,7 @@ export class Broker {
       // The computer may have slept while it ran.
       this.#lockIfDue();
       if (task.signal.aborted && isRead(operation)) throw lockedError();
-      answer = this.#answer(operation, args, value);
+      answer = this.#answer(operation, value, task);
     } catch (error) {
       failure = stoppedBy(task, error);
     }
@@ -565,7 +573,7 @@ export class Broker {
         duration: Math.max(0, Math.round(this.#now() - started)),
         generation: unlocked ? after : wrote,
       },
-      this.#secrets(operation, args),
+      task,
       wrote === undefined && (operation.class === "safe-read" || (!answer && !method)),
     );
     if (!answer) throw new Logged(failure);
@@ -634,35 +642,39 @@ export class Broker {
         duration: Math.max(0, Math.round(this.#now() - started)),
         generation: extra.written,
       },
-      [],
+      task,
     );
     this.#leave(task);
     if (mustLock(failure)) this.lock("file");
   }
 
-  /** The answer with the declared fields only, once nothing of the vault was found in it. */
-  #answer(operation: Operation, args: Arguments, value: unknown): AnswerBody {
-    const result = takeFields(operation.returns, value);
-    if (!result) throw new TypeError("An operation returned something that it does not declare.");
+  /**
+   * The answer, through the four layers of docs/operator/results.md and the last look. An error in
+   * any of them is the operation's own, so nothing of the answer goes out.
+   */
+  #answer(operation: Operation, value: unknown, task: Task): AnswerBody {
+    const declared = takeFields(operation.returns, value);
+    if (!declared) throw new TypeError("An operation returned something that it does not declare.");
+    const protection = this.#protection(task);
+    const result = withFieldLimits(operation.returns, protection.value(declared));
     const text = JSON.stringify(result);
     // Leaves room for the message around it.
     if (Buffer.byteLength(text) > MAX_ANSWER_BYTES - 1024) {
       throw new Refusal("failed", "The answer would be larger than 1 MiB.");
     }
-    if (holdsSecret(text, this.#secrets(operation, args))) throw leakError();
+    if (protection.stillHolds(text)) throw leakError();
     return { result };
   }
 
   /**
-   * What must not leave: the vault's credentials, those that a service gave since the unlock, and
-   * the secret arguments of the operation.
+   * What looks for the values that must not leave: the vault's credentials, those that a service
+   * gave since the unlock, and the secret arguments of a call.
    */
-  #secrets(operation?: Operation, args?: Arguments): string[] {
-    return [
-      ...Object.values(this.#vault?.contents.credentials ?? {}),
-      ...this.#services.passing,
-      ...(operation && args ? secretValues(operation, args) : []),
-    ];
+  #protection(task?: Task): Protection {
+    const credentials = Object.entries(this.#vault?.contents.credentials ?? {});
+    const held = credentials.map(([name, value]) => ({ name, value }));
+    for (const secret of [...held, ...this.#services.passing]) this.#known.add(secret);
+    return new Protection(this.#known, held, task?.secrets);
   }
 
   #context(
@@ -720,7 +732,7 @@ export class Broker {
     const target = targetOf(operation, args, false);
     this.#record(
       { event: "operation", operation: name, class: ofClass, target, outcome, code },
-      [],
+      undefined,
       true,
     );
   }
@@ -741,31 +753,57 @@ export class Broker {
         outcome: outcomeOf(refusal),
         code: refusal.code,
       },
-      [],
+      undefined,
       true,
     );
   }
 
-  /** Writes a line of the log, unless it would hold a secret. False when it is not written. */
-  #record(entry: Omit<LogEntry, "time">, secrets: string[], repeats = false): boolean {
+  /** Writes a line of the log, through layers 3 and 4. False when it is not written. */
+  #record(entry: Omit<LogEntry, "time">, task?: Task, repeats = false): boolean {
     const { log } = this.#setup;
-    const safe = holdsSecret(JSON.stringify(entry), [...secrets, ...this.#secrets()])
-      ? { event: entry.event, outcome: "failed" as const, code: "leak" }
-      : entry;
+    const safe = this.#safeEntry(entry, task);
     return repeats ? log.writeRepeated(safe) : log.write(safe);
   }
 
-  /** The last step of every answer. Whatever happened before, this one holds no credential. */
-  #send(caller: Caller, id: string | null, body: AnswerBody): void {
-    const secrets = this.#secrets();
-    const line = answerLine(id, body);
-    if (holdsSecret(line, secrets)) {
-      // The caller's own `id` may be what holds it.
-      const named = holdsSecret(id ?? "", secrets) ? null : id;
-      caller.send(answerLine(named, { error: asBody(leakError()) }));
-    } else {
-      caller.send(line);
+  #safeEntry(entry: Omit<LogEntry, "time">, task?: Task): Omit<LogEntry, "time"> {
+    try {
+      const protection = this.#protection(task);
+      const given = Object.entries(entry).filter(([, value]) => value !== undefined);
+      const safe = protection.value(Object.fromEntries(given) as Value);
+      if (!protection.stillHolds(JSON.stringify(safe))) return safe as unknown as typeof entry;
+    } catch {
+      // As below: the line says that there was one, and nothing else.
     }
+    return { event: entry.event, outcome: "failed", code: "leak" };
+  }
+
+  /** The last step of every answer. Whatever happened before, this one holds no credential. */
+  #send(caller: Caller, id: string | null, body: AnswerBody, task?: Task): void {
+    let line: string;
+    try {
+      line = this.#safeLine(id, body, task);
+    } catch {
+      // Not even the caller's own `id` was looked at.
+      line = answerLine(null, { error: asBody(unprotectedError()) });
+    }
+    caller.send(line);
+  }
+
+  #safeLine(id: string | null, body: AnswerBody, task?: Task): string {
+    const protection = this.#protection(task);
+    const own = id !== null && protection.stillHolds(id) ? null : id;
+    const leak = answerLine(own, { error: asBody(leakError()) });
+    if ("request" in body) {
+      // Its bytes are what is searched. Their base64url may hold a piece of a signed token by
+      // coincidence, since both encode the same public names.
+      const line = answerLine(own, body);
+      const bytes = Buffer.from(body.request, "base64url").toString("utf8");
+      return protection.stillHolds(bytes) || protection.holdsWhole(line) ? leak : line;
+    }
+    const safe =
+      "error" in body ? { error: protection.value(body.error) as typeof body.error } : body;
+    const line = answerLine(own, safe);
+    return protection.stillHolds(line) ? leak : line;
   }
 
   #shutDown(reason: LockReason): Promise<void> {
@@ -777,7 +815,7 @@ export class Broker {
   async #close(reason: LockReason): Promise<void> {
     this.#dropAll("locked");
     if (this.#vault) {
-      this.#record({ event: "lock", code: reason, generation: this.#vault.generation }, []);
+      this.#record({ event: "lock", code: reason, generation: this.#vault.generation });
     }
     this.#graceEnds = this.#now() + GRACE_MS;
     const settled = new Promise<void>((resolve) => {
@@ -822,8 +860,9 @@ class Logged extends Error {
 
 const changedError = () =>
   new Refusal("changed", "Something changed since the request was made. Look at it again.");
-const leakError = () =>
-  new Refusal("failed", "The answer held a value of the vault, so it was not sent.");
+const leakError = () => new Refusal("failed", "The answer held a credential, so it was not sent.");
+const unprotectedError = () =>
+  new Refusal("failed", "The answer could not be checked for credentials, so it was not sent.");
 const logError = () =>
   new Refusal("failed", "The log cannot be written, so only status and vault.lock work.");
 const notConfirmedError = (message = "The proof is wrong.") =>

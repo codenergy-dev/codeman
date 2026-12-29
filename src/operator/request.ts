@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { encodeBase64url } from "./base64url.ts";
+import { drawn } from "./credential-formats.ts";
 import type { Arguments, Operation } from "./operations.ts";
 
 /** How long a person has to answer a request. */
@@ -8,7 +9,7 @@ export const MAX_REQUEST_BYTES = 16 * 1024;
 export const REQUEST_NUMBER_BYTES = 32;
 
 export function newRequestNumber(): string {
-  return encodeBase64url(randomBytes(REQUEST_NUMBER_BYTES));
+  return drawn(() => encodeBase64url(randomBytes(REQUEST_NUMBER_BYTES)), String);
 }
 
 export interface RequestContent {

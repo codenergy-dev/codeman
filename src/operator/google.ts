@@ -2,6 +2,7 @@ import { createECDH, createHash, createPrivateKey, generateKeyPairSync, sign } f
 import { readFileSync } from "node:fs";
 import { type GoogleIdentity, serviceAccountTokens } from "../store/google.ts";
 import { encodeBase64url } from "./base64url.ts";
+import { drawn } from "./credential-formats.ts";
 import { ServiceError } from "./errors.ts";
 import type { Context } from "./operations.ts";
 import { Refusal } from "./refusal.ts";
@@ -49,7 +50,12 @@ export interface PublicJwk {
 }
 
 /** A new private key: the number alone, in base64url, from which the public half is computed. */
-export function newPrivateKey(): string {
+export function newPrivateKey(draw: () => string = drawPrivateKey): string {
+  // The vault keeps it, so a script that came out changed would do so each time.
+  return drawn(draw, (key) => JSON.stringify(publicJwk(key)));
+}
+
+function drawPrivateKey(): string {
   const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   return privateKey.export({ format: "jwk" }).d as string;
 }
@@ -168,7 +174,7 @@ export class GoogleCloud {
   /** The same exchange as the jobs' own, with a token that the vault signs in GitHub's place. */
   async #token(context: Context, project: string, number: string, key: string): Promise<string> {
     const { http, clock } = this.#services;
-    const keep = (token: string) => this.#services.keep("google", token);
+    const keep = (token: string) => this.#services.keep("google", "token", token);
     const tokens = serviceAccountTokens(operatorIdentity(project, number), {
       idToken: async (audience) => {
         const token = signedToken(key, audience, clock.wall());

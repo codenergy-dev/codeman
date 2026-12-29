@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { isPlainObject } from "./canonical.ts";
+import { drawn } from "./credential-formats.ts";
 import { ServiceError } from "./errors.ts";
 import {
   escapeHtml,
@@ -231,8 +232,8 @@ export class GitHub {
     }
     const attempt = this.#begin();
     const state = randomText();
-    const verifier = randomText();
-    this.#services.keep("github", verifier);
+    const verifier = drawn(randomText, challengeOf);
+    this.#services.keep("github", "verifier", verifier);
     const listener = await this.#listen(attempt, state);
     this.#run(context, attempt, async (background, signal) => {
       try {
@@ -264,7 +265,7 @@ export class GitHub {
       client_id: client,
       redirect_uri: listener.address,
       state,
-      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge: challengeOf(verifier),
       code_challenge_method: "S256",
       // The browser may be signed in with another account than the one the person means.
       prompt: "select_account",
@@ -315,7 +316,7 @@ export class GitHub {
     const answer = await this.#form(`${WEB}/login/device/code`, { client_id: client });
     if (isPlainObject(answer) && answer.error !== undefined) throw refusedTrade(answer.error);
     const device = textIn(answer, "device_code", DEVICE_CODE);
-    this.#services.keep("github", device);
+    this.#services.keep("github", "device-code", device);
     return {
       code: textIn(answer, "user_code", USER_CODE),
       device,
@@ -439,7 +440,7 @@ export class GitHub {
     delete answer.pem;
     delete answer.webhook_secret;
     const secret = textIn(answer, "client_secret", CLIENT_SECRET);
-    this.#services.keep("github", secret);
+    this.#services.keep("github", "client-secret", secret);
     const client = textIn(answer, "client_id", CLIENT_ID);
     const slug = textIn(answer, "slug", SLUG);
     const { permissions } = answer;
@@ -578,7 +579,7 @@ export class GitHub {
   #pair(answer: Record<string, unknown>): Pair {
     if (answer.error !== undefined) throw refusedTrade(answer.error);
     const access = textIn(answer, "access_token", ACCESS_TOKEN);
-    this.#services.keep("github", access);
+    this.#services.keep("github", "access-token", access);
     if (answer.refresh_token === undefined) {
       throw new Refusal(
         "failed",
@@ -586,7 +587,7 @@ export class GitHub {
       );
     }
     const refresh = textIn(answer, "refresh_token", REFRESH_TOKEN);
-    this.#services.keep("github", refresh);
+    this.#services.keep("github", "refresh-token", refresh);
     const after = (name: string) =>
       new Date(this.#services.clock.wall() + secondsIn(answer, name) * 1000).toISOString();
     return {
@@ -676,6 +677,11 @@ const ended = () => new ServiceError("refused", ENDED);
 const unreadable = () => failure("github", "unreadable");
 const cancelled = () => new Refusal("changed", "Another attempt, or a lock, took its place.");
 const late = () => new Refusal("expired", "Nobody came back from GitHub in 10 minutes.");
+
+/** What GitHub is shown of a PKCE verifier, before it is given the verifier itself. */
+function challengeOf(verifier: string): string {
+  return createHash("sha256").update(verifier).digest("base64url");
+}
 
 /** The message of an error written for a person. Any other may quote anything. */
 function messageOf(error: unknown): string {

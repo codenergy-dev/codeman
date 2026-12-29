@@ -12,6 +12,7 @@ import {
   type TestBrokerOptions,
 } from "../testing/operator.ts";
 import { PLANTED } from "../testing/operator-operations.ts";
+import { SPELLINGS } from "../testing/planted.ts";
 import { TestKeys, temporaryPlace } from "../testing/vaults.ts";
 import { encodeBase64url } from "./base64url.ts";
 import { GRACE_MS } from "./broker.ts";
@@ -775,24 +776,6 @@ test("V-12: an unlock warns when the log knows a later generation", async (t) =>
   });
 });
 
-/** The spellings of a value that `results.md` lists. */
-const SPELLINGS: Record<string, (value: string) => string> = {
-  "as it is": (value) => value,
-  "inside JSON": (value) => JSON.stringify({ value }),
-  "inside JSON inside JSON": (value) => JSON.stringify(JSON.stringify({ value })),
-  "percent-encoded": encodeURIComponent,
-  hexadecimal: (value) => Buffer.from(value).toString("hex"),
-  "upper-case hexadecimal": (value) => Buffer.from(value).toString("hex").toUpperCase(),
-  ...Object.fromEntries(
-    ["", "a", "ab"].flatMap((before) =>
-      (["base64", "base64url"] as const).map((encoding) => [
-        `${encoding} after ${before.length} bytes`,
-        (value: string) => Buffer.from(`${before}${value} and more`).toString(encoding),
-      ]),
-    ),
-  ),
-};
-
 test("R-3: no answer, error or log line holds a value of the vault, in any spelling", async (t) => {
   const operator = start(t);
   const caller = await operator.unlocked();
@@ -811,9 +794,14 @@ test("R-3: no answer, error or log line holds a value of the vault, in any spell
       operator.world.work = work;
       const answer = await caller.ask("test.work");
       if (where === "an undeclared field") assert.deepEqual(answer.result, { items: [] });
+      else if (where.startsWith("a field")) assert.ok(answer.result, `${name}, ${where}`);
       else assert.ok(answer.error && !answer.result, `${name}, ${where}`);
       const seen = JSON.stringify(answer);
-      assert.ok(!seen.includes(spell(PLANTED)) && !seen.includes("planted"), `${name}, ${where}`);
+      if (/^(?:a field|an error for)/.test(where)) {
+        assert.match(seen, /before .*\[vault: planted\].* after/, `${name}, ${where}`);
+      }
+      const rest = seen.replaceAll("[vault: planted]", "");
+      assert.ok(!rest.includes(spell(PLANTED)) && !rest.includes("planted"), `${name}, ${where}`);
     }
   }
   // A value that could pass for an error's code stays out of the log too.
@@ -823,10 +811,14 @@ test("R-3: no answer, error or log line holds a value of the vault, in any spell
   );
   operator.world.work = () => Promise.reject(Object.assign(new Error("x"), { code: KEY }));
   assert.equal(code(await caller.ask("test.work")), "failed");
-  assert.equal(operator.lines().at(-1)?.code, "leak");
+  assert.equal(operator.lines().at(-1)?.code, "[vault: a]");
   // Nor does the request for a proof, by its facts.
-  operator.world.account = `account ${PLANTED}`;
-  assert.equal(code(await caller.ask("test.read", READ)), "failed");
+  // It is refused and not cleaned: the person would confirm something else than what they read.
+  for (const secret of [PLANTED, PLANTED.slice(3, 23), `ghp_${"A1".repeat(18)}`]) {
+    operator.world.account = `account ${secret}`;
+    const { error, request } = await caller.ask("test.read", READ);
+    assert.deepEqual([error?.code, request], ["failed", undefined]);
+  }
   // The vault's own operations return none of it.
   for (const { name } of VAULT_OPERATIONS) {
     const answer = await operator.caller().ask(name);
@@ -851,7 +843,7 @@ test("R-3: a secret argument does not come back, even one that the vault does no
   const operator = start(t, { operations: [...VAULT_OPERATIONS, echo] });
   const caller = await operator.unlocked();
   const answer = await caller.run("test.echo", { key: KEY }, operator.password.given());
-  assert.equal(code(answer), "failed");
+  assert.deepEqual(answer.result, { text: "the service refused [vault: key]" });
   assert.ok(!JSON.stringify(caller.answers).includes(KEY));
 });
 

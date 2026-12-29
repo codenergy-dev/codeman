@@ -3,6 +3,7 @@ import { GitHub } from "./github.ts";
 import { GoogleCloud } from "./google.ts";
 import { RETURN_PORTS } from "./loopback.ts";
 import type { Context } from "./operations.ts";
+import type { Secret } from "./secrets.ts";
 import { type Network, ServiceHttp } from "./service-http.ts";
 import type { ServiceName } from "./service-names.ts";
 import { Timers } from "./timers.ts";
@@ -28,8 +29,8 @@ export class Services {
   readonly github: GitHub;
   readonly google: GoogleCloud;
   readonly #contents: () => VaultContents | undefined;
-  /** What a service gave, or the vault held, since the unlock. */
-  readonly #passing: { readonly service: ServiceName; readonly value: string }[] = [];
+  /** What a service gave, or the vault held, since the unlock, by its value. */
+  readonly #passing = new Map<string, { readonly service: ServiceName; readonly name: string }>();
   /** Changes when a check would say something else, without any change of the vault. */
   version = 0;
 
@@ -48,14 +49,18 @@ export class Services {
   }
 
   /** The tokens and the credentials of a moment ago, which no answer may hold either. */
-  get passing(): string[] {
-    return this.#passing.map(({ value }) => value);
+  get passing(): Secret[] {
+    return [...this.#passing].map(([value, { name }]) => ({ name, value }));
   }
 
-  /** Remembers a secret that is not in the vault, before anything else is done with it. */
-  keep(service: ServiceName, value: string): void {
-    if (this.#passing.some((one) => one.value === value)) return;
-    this.#passing.push({ service, value });
+  /**
+   * Remembers a secret that is not in the vault, before anything else is done with it. The name is
+   * what takes its place in an answer.
+   */
+  keep(service: ServiceName, name: string, value: string): void {
+    if (!this.#passing.has(value)) {
+      this.#passing.set(value, { service, name: fullName(service, name) });
+    }
   }
 
   /** Writes a service's values in the vault, or throws and leaves them as they were. */
@@ -64,7 +69,7 @@ export class Services {
     const { contents } = vault;
     for (const name of Object.keys(credentials ?? {})) {
       const earlier = contents.credentials[fullName(service, name)];
-      if (earlier !== undefined) this.keep(service, earlier);
+      if (earlier !== undefined) this.keep(service, name, earlier);
     }
     vault.replaceContents({
       credentials: merged(service, contents.credentials, credentials),
@@ -77,7 +82,7 @@ export class Services {
     const held = Object.entries(this.#contents()?.credentials ?? {});
     return [
       ...held.filter(([name]) => !belongs(service, name)).map(([, value]) => value),
-      ...this.#passing.filter((one) => one.service !== service).map(({ value }) => value),
+      ...[...this.#passing].filter(([, one]) => one.service !== service).map(([value]) => value),
     ];
   }
 }

@@ -27,6 +27,7 @@ The app talks to its child process in JSON lines over standard input and output 
 
 - A broker that finds the socket's path taken connects to it. If another broker answers, the new one ends.
 - If nobody answers within 2 seconds, the socket was left by a crash. The broker renames it, deletes it and listens.
+- What a crash left in `run/` under a temporary name is deleted after an hour. A newer one may be of a broker that is still starting.
 - Two brokers that start together may both do that. So every 5 seconds, and before each operation, a broker checks that the path still leads to its own socket, by its device and inode. If not, it locks.
 - Two brokers never overwrite each other's file: a write [checks the generation](vault.md#writing) first.
 

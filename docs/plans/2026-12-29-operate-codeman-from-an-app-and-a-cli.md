@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-29T18:57:34-03:00
+updated_at: 2026-12-29T20:05:13-03:00
 commit: e87b134
 ---
 
@@ -355,7 +355,6 @@ Built in `src/operator/`, and tested against services on the same computer and a
 
 - **Permissions of a key.** Salad says that no key is read-only or for one organization. Runpod does not report what a key may do. OpenRouter says whether it is a management key ([how each is checked](../operator/credentials.md#connecting)).
 - **Roles.** The four of step 1 cover these reads, and Google's pages list only read permissions for each.
-- **For step 5.** The tokens a service gave since the unlock are already held back from every answer, whole. Replacing them, and their pieces, stays in step 5.
 - **For step 6.** `src/store/google.ts` asks for a token that reaches only Firestore. `doctor` also reads the rules, the pool and the policy, which need [a wider scope](../web/firebase/method-projects-releases-get.md).
 
 | Service | What the vault holds | Access |
@@ -372,6 +371,11 @@ Built in `src/operator/`, and tested against services on the same computer and a
 **Done when** each service can be connected, checked, replaced and disconnected, and disconnecting says what to revoke on the service's side.
 
 ### 5. Protect what operations return
+
+Done. [What operations return](../operator/results.md) says what each layer finds and what stays uncertain, and [Sensitive fields](../operator/sensitive-fields.md) has the table. What it changed:
+
+- **An error at the start.** When several brokers started at once, one could delete the socket of another that was still starting, which then ended with an error. This came from step 3, and is corrected.
+- **For step 6.** `service.check` gives `account` and `organizations` as [untrusted text](../operator/results.md#untrusted-text), so the CLI shows them as such.
 
 Implement the four layers of [the design](#the-design), with a table in `docs/operator/` of each service's sensitive fields and the page each comes from.
 

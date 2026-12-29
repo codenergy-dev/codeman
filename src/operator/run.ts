@@ -33,8 +33,9 @@ export async function runBroker(launch: Launch, operations: readonly Operation[]
     log?.write({
       event: "end",
       outcome: "failed",
-      // Only codes of the system and of Node.js: any other may be text from anywhere.
-      code: /^E[A-Z0-9]+$|^ERR_[A-Z0-9_]+$/.test(code) ? code : "uncaught",
+      // Only codes of the system, shorter than a piece of a credential, and of Node.js: any other
+      // may be text from anywhere.
+      code: /^E[A-Z0-9]{1,14}$|^ERR(?:_[A-Z0-9]{1,15}){1,8}$/.test(code) ? code : "uncaught",
     });
     leave(1);
   });

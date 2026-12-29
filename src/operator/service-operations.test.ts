@@ -219,7 +219,7 @@ test("C-8: disconnecting deletes the credential from the file, and says what is 
   // The key of a moment ago is still held back: an answer with it is refused.
   broker.services.on(READS.runpod, { body: { id: KEYS.openrouter } });
   const { error } = await broker.me.ask("service.connect", ARGS.runpod);
-  assert.match(String(error?.message), /held a value of the vault/);
+  assert.match(String(error?.message), /held a credential/);
 });
 
 test("a replaced key keeps nothing of the earlier one, which is named for its removal", async (t) => {

@@ -28,7 +28,8 @@ const only = (value: string): Argument => ({ form: { type: "choice", of: [value]
 const TIME: Form = { type: "text", max: 24 };
 const PROBLEM: Form = { type: "text", max: 1000 };
 const ADDRESS: Form = { type: "text", max: 2000, pattern: /https?:\/\/[\x21-\x7e]+/ };
-const ACCOUNT: Form = { type: "text", max: 100, pattern: /[A-Za-z0-9_-]+/ };
+/** A name that a person chose at the service, or that the service gave. */
+const ACCOUNT: Form = { type: "untrusted", kind: "name", pattern: /[A-Za-z0-9_-]+/ };
 const PROJECT: Form = { type: "text", max: 30, pattern: /[a-z][a-z0-9-]{4,28}[a-z0-9]/ };
 const PROJECT_NUMBER: Form = { type: "text", max: 20, pattern: /[1-9][0-9]{5,19}/ };
 const ORGANIZATION: Form = { type: "text", max: 63, pattern: /[a-z][a-z0-9-]{0,61}[a-z0-9]/ };
@@ -513,7 +514,7 @@ const CHECK: Operation = {
     problem: { ...PROBLEM, optional: true },
     /** GitHub's and Runpod's account, Google Cloud's project, or Salad's organization. */
     account: { ...ACCOUNT, optional: true },
-    organizations: { type: "list", of: GITHUB_NAME, max: 100, optional: true },
+    organizations: { type: "list", of: ACCOUNT, max: 100, optional: true },
     permission: { type: "text", max: 200, optional: true },
     /** For another person, who signs in to the same App with a code. It is public. */
     "client-id": { type: "text", max: 60, pattern: CLIENT_ID, optional: true },

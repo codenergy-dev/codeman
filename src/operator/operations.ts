@@ -14,6 +14,7 @@ import type { LogEntry } from "./log.ts";
 import type { Place } from "./place.ts";
 import { proofKeyFrom } from "./proof.ts";
 import { Refusal } from "./refusal.ts";
+import type { Secret } from "./secrets.ts";
 import type { Services } from "./services.ts";
 import type { OpenVault, VaultOptions } from "./vault.ts";
 
@@ -301,8 +302,9 @@ function argumentProblem(name: string, declaration: unknown): string | undefined
   const form = rest.form as Form & { optional?: true };
   if (form.optional) return "is optional, and a request could not say that it is missing";
   const single = form.type === "list" ? form.of : form;
-  if (single.type === "object" || single.type === "list")
+  if (["object", "list", "untrusted", "hidden"].includes(single.type)) {
     return "is not one value, or a list of them";
+  }
   if (secret) {
     if (form.type !== "text" && form.type !== "bytes")
       return "is secret, and neither text nor bytes";
@@ -339,9 +341,9 @@ export function readArguments(operation: Operation, given: Record<string, unknow
   return new Arguments(values);
 }
 
-/** The values of the secret arguments, which no answer and no line of the log may hold. */
-export function secretValues(operation: Operation, args: Arguments): string[] {
+/** The secret arguments by their names, which no answer and no line of the log may hold. */
+export function secretArguments(operation: Operation, args: Arguments): Secret[] {
   return Object.entries(operation.arguments)
     .filter(([, argument]) => argument.secret)
-    .map(([name]) => args.text(name));
+    .map(([name]) => ({ name, value: args.text(name) }));
 }

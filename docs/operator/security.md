@@ -3,7 +3,7 @@
 The [operator](../glossary.md#operator) is what a person runs on their own computer to see how Codeman is set up: a [broker](../glossary.md#broker), a CLI and a [Mac app](../glossary.md#mac-app). This page says what it protects, from whom, what it does not protect, and what each operation needs before it runs.
 
 > [!NOTE]
-> The maintainer approved this design on 2026-12-29. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, and the client that reaches it. `doctor`, the CLI and the app do not exist yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
+> The maintainer approved this design on 2026-12-29. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, the layers that protect what they return, and the client that reaches it. `doctor`, the CLI and the app do not exist yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
 
 | Page | Read it to … |
 | --- | --- |

@@ -146,8 +146,8 @@ test("C-9, C-11: a sign-in names the port that listens, and shows no secret", as
   const { service, checked: _, ...found } = await broker.check("github");
   assert.deepEqual(found, {
     state: "connected",
-    account: "octocat",
-    organizations: ["acme"],
+    account: { untrusted: "octocat" },
+    organizations: [{ untrusted: "acme" }],
     permission: "read only",
     "client-id": github.client.id,
   });
@@ -521,11 +521,12 @@ test("L-2: hostile answers of GitHub leave nothing in an answer or the log", asy
   // An account named after a token, which has the form of a name.
   github.login = access.replace("ghu_", "");
   pass();
-  assert.equal((await broker.check("github")).account, github.login);
+  const { account } = await broker.check("github");
+  assert.deepEqual(account, { untrusted: "[vault: github.access-token]" });
   github.login = refresh;
   pass();
-  const { error } = await broker.me.ask("service.check", { service: "github" });
-  assert.match(String(error?.message), /held a value of the vault/);
+  const named = { untrusted: "[vault: github.refresh-token]" };
+  assert.deepEqual((await broker.check("github")).account, named);
   for (const login of ["a b", "\u202eevil", "a".repeat(101), 7, null, { login: access }]) {
     pass();
     github.organizations = [login as string];

@@ -45,6 +45,8 @@ export class FakeServices {
   readonly #handlers: [string, Handler][] = [];
   readonly #base: string;
   readonly network: Network;
+  /** Changes every answer before it is sent, such as by planting credentials in it. */
+  change: (reply: ServiceReply) => ServiceReply = (reply) => reply;
   /** The calls without an answer yet. */
   inFlight = 0;
 
@@ -82,7 +84,7 @@ export class FakeServices {
       const reply = await (services as FakeServices).#answer(call);
       if (reply === "hang") return;
       if (reply === "cut") return void incoming.socket.destroy();
-      const { status = 200, headers = {}, body = "" } = reply;
+      const { status = 200, headers = {}, body = "" } = (services as FakeServices).change(reply);
       response.writeHead(status, headers);
       response.end(typeof body === "string" ? body : JSON.stringify(body));
     });

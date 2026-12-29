@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { encodeBase64url } from "./base64url.ts";
+import { drawn } from "./credential-formats.ts";
 import { Refusal } from "./refusal.ts";
 
 /**
@@ -22,7 +23,7 @@ export function returnAddress(port: number): string {
 
 /** 32 random bytes, for a `state`, a PKCE verifier or an address that works once. */
 export function randomText(): string {
-  return encodeBase64url(randomBytes(32));
+  return drawn(() => encodeBase64url(randomBytes(32)), String);
 }
 
 /** What the browser gets: a page, or another address to go to. */

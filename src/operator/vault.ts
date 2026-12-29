@@ -2,6 +2,7 @@ import { createSecretKey, type KeyObject, randomBytes } from "node:crypto";
 import { decodeBase64url, encodeBase64url } from "./base64url.ts";
 import { canonicalJson, hasExactly, isPlainObject } from "./canonical.ts";
 import { type Sealed, seal, unseal } from "./cipher.ts";
+import { drawn } from "./credential-formats.ts";
 import { VaultError } from "./errors.ts";
 import { type Kdf, kdfProblem } from "./kdf.ts";
 import { ensureDirectory, type Place } from "./place.ts";
@@ -74,7 +75,8 @@ interface State {
 
 /** A new vault's ID. It is made before the vault, since the keys depend on it. */
 export function newVaultId(): string {
-  return encodeBase64url(randomBytes(VAULT_ID_BYTES));
+  // It is in every request for a proof, and one that looks like a credential would stop them all.
+  return drawn(() => encodeBase64url(randomBytes(VAULT_ID_BYTES)), String);
 }
 
 /**

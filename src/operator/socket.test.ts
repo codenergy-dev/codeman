@@ -131,7 +131,10 @@ test(
     await new Promise<void>((resolve) => crashed.listen(join(place.run, "gone"), resolve));
     fs.linkSync(join(place.run, "gone"), place.socket);
     await new Promise((resolve) => crashed.close(resolve));
-    fs.writeFileSync(join(place.run, "new-0123abc"), "");
+    const left = join(place.run, "new-0123abc");
+    fs.writeFileSync(left, "");
+    const hoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    fs.utimesSync(left, hoursAgo, hoursAgo);
     const stale = fs.lstatSync(place.socket).ino;
 
     const first = net.createServer((socket) => socket.end("{}\n"));
@@ -153,6 +156,17 @@ test(
     assert.ok(fs.existsSync(place.socket));
   },
 );
+
+test("B-1: a broker leaves the socket of another that is still starting", LIMIT, async (t) => {
+  const place = shortPlace(t);
+  ensureDirectory(place.run);
+  const starting = join(place.run, "new-0123abc");
+  fs.writeFileSync(starting, "");
+  const server = net.createServer();
+  t.after(() => server.close());
+  await ownSocket(place, server);
+  assert.ok(fs.existsSync(starting));
+});
 
 test(
   "B-1: many brokers that start at once, over a crashed one's socket, end as one",

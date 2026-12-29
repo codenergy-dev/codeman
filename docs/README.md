@@ -73,7 +73,7 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 
 ## Operate from your computer
 
-Under design: an app and a CLI that check, from your own computer, how Codeman is set up. No code of it exists yet.
+Under design: an app and a CLI that check, from your own computer, how Codeman is set up. The parts that hold the credentials exist, and nothing to run yet.
 
 | Page | Read it to … |
 | --- | --- |
@@ -81,6 +81,7 @@ Under design: an app and a CLI that check, from your own computer, how Codeman i
 | [The vault](operator/vault.md) | Know the encrypted file that holds the credentials, and its password |
 | [The broker](operator/broker.md) | Know the process that opens the vault, and when it locks |
 | [What operations return](operator/results.md) | Know how answers are kept free of credentials, and what the log keeps |
+| [Sensitive fields](operator/sensitive-fields.md) | Find the fields of the services' answers that are never returned, and why |
 | [The operator's credentials](operator/credentials.md) | Know what is stored for each service, and how to revoke it |
 | [Requirements](operator/requirements.md) | Find the checkable requirements the tests refer to |
 

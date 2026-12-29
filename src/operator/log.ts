@@ -36,11 +36,17 @@ export interface LogEntry {
   count?: number | undefined;
 }
 
-const WORD = { type: "text", max: 64, pattern: /[A-Za-z][A-Za-z0-9_.-]*/ } as const;
+/** What `protection.ts` puts in the place of a credential, also in a line. */
+const PLACEHOLDER = /\[(?:credential|vault: [a-z0-9.-]{1,64})\]/.source;
+const WORD = {
+  type: "text",
+  max: 200,
+  pattern: new RegExp(`(?:[A-Za-z]|${PLACEHOLDER})(?:[A-Za-z0-9_.-]|${PLACEHOLDER})*`),
+} as const;
 const TARGET = {
   type: "text",
-  max: 160,
-  pattern: /[a-z][a-z0-9-]*(?:\/[A-Za-z0-9._-]+)*/,
+  max: 300,
+  pattern: new RegExp(`[a-z][a-z0-9-]*(?:/(?:[A-Za-z0-9._-]|${PLACEHOLDER})+)*`),
 } as const;
 const COUNT = { type: "integer", least: 0, most: Number.MAX_SAFE_INTEGER } as const;
 

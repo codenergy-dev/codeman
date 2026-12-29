@@ -20,6 +20,8 @@ const MAX_PATH_BYTES = { darwin: 103, linux: 107 } as const;
 const PROBE_MS = 2_000;
 /** What a crash may leave in `run/`: a socket not yet in its place, or one taken out of it. */
 const TEMPORARY = /^(?:new|old)-[0-9a-f]{7}$/;
+/** A younger one may be of a broker that is still starting, and that takes far less than this. */
+const LEFT_BEHIND_MS = 60 * 60_000;
 
 /** Another broker serves this vault, so this one has nothing to do. */
 export class AnotherBroker extends Error {}
@@ -142,13 +144,23 @@ function takeAway(place: Place, tried: Identity): void {
     );
   }
   const aside = join(place.run, temporaryName("old"));
-  fs.renameSync(place.socket, aside);
-  fs.unlinkSync(aside);
+  try {
+    fs.renameSync(place.socket, aside);
+  } catch (error) {
+    // Another broker that is starting took it away first.
+    if (systemCode(error) === "ENOENT") return;
+    throw error;
+  }
+  fs.rmSync(aside, { force: true });
 }
 
+/** Removes what a crash left in `run/`, and nothing of a broker that is starting now. */
 function removeTemporary(place: Place): void {
   for (const name of fs.readdirSync(place.run)) {
-    if (TEMPORARY.test(name)) fs.rmSync(join(place.run, name), { force: true });
+    if (!TEMPORARY.test(name)) continue;
+    const path = join(place.run, name);
+    const made = fs.lstatSync(path, { throwIfNoEntry: false })?.mtimeMs;
+    if (made !== undefined && Date.now() - made >= LEFT_BEHIND_MS) fs.rmSync(path, { force: true });
   }
 }
 
