@@ -116,7 +116,7 @@ The vault is an identity provider of its own. It signs a short-lived token, whic
 
 The provider names an issuer, an address that identifies who signs. While keys are uploaded, Google does not visit it. If someone [deletes the uploaded keys](../web/google-cloud/configure-workload-identity-federation-with-other-identity-providers.md#delete-all-uploaded-oidc-jwks), Google fetches the keys from that address. Whoever controls it would then be accepted as the vault.
 
-So the issuer is under `.invalid`, a domain that nobody can register, such as `https://operator.codeman.invalid`. Step 1 of the plan checks that Google accepts it. If it does not, the issuer must be an address Codeman controls.
+So the issuer is under `.invalid`, a domain that nobody can register, such as `https://operator.codeman.invalid`. Google accepted it in step 1's trial.
 
 ### Revoke
 

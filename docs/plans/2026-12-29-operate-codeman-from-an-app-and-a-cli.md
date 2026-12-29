@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-29T17:08:42-03:00
+updated_at: 2026-12-29T17:19:40-03:00
 commit: e87b134
 ---
 
@@ -293,7 +293,8 @@ Of 2026-12-29, on an Intel Mac with macOS 15.8:
 | One operator App for two organizations | Proven: one sign-in saw both, with the eight read-only permissions granted in each |
 | An address on this computer | Proven, for the manifest and for the sign-in with PKCE. GitHub also accepted a port that was not registered, which the design does not rely on |
 | Renewing the sign-in | It needs the client secret, and ends the previous token at once |
-| An uploaded key | Not proven yet. Google refused to create the pool in a project made moments before (`PERMISSION_DENIED`), so the key was never tried. The trial now waits and tries again |
+| An uploaded key | Proven, with an ES256 key and the issuer `https://operator.codeman.invalid`. Another subject, another key and an expired token were refused |
+| The four read-only roles | Proven: they read Firestore, its rules, the pool, its provider and the project's policy, and could not write to Firestore |
 | Node.js in a signed app | Proven for Node.js 24.24.0 on Intel, with one entitlement, `allow-unsigned-executable-memory`; `allow-jit` alone crashes. Not tried on Apple Silicon |
 | Notarization | Waiting: it needs a Developer ID certificate |
 | Touch ID | Proven. No other program tried could read the item: one of the same team, one signed by nobody, and the app's own Node.js with another script. The app got it after a finger, and not after Cancel |
@@ -304,6 +305,7 @@ Of 2026-12-29, on an Intel Mac with macOS 15.8:
 - **The App registers five fixed local addresses**, since GitHub does not accept a port chosen at random.
 - **The vault locks before the Mac sleeps only while the app is open.** Node.js gets no notice of sleep, so otherwise it locks on waking, before answering.
 - **Salad gives one key to each user.** A second Salad user for the operator is recommended, not required. The maintainer shares the jobs' user for now, and [the design](../operator/credentials.md#sharing-the-jobs-user) says what that costs.
+- **Google's permissions take minutes to apply.** It refused the owner of a new project the creation of the pool, which worked later, and refused the first exchanges of a new account. The setup script and `service.connect` wait and try again on that refusal only.
 - **Distributing the app also needs** an App ID and a Developer ID provisioning profile, for the keychain that Touch ID protects.
 
 **Done when** each row has a result in this plan, and what was created is deleted.
