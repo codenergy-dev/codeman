@@ -3,7 +3,7 @@
 This page lists what [the vault](vault.md) holds for each service: what it reaches if stolen, how long it lasts, and how to revoke it. The credentials of Codeman's jobs are others, in [secrets](../security/secrets.md).
 
 > [!IMPORTANT]
-> Never put a credential of Codeman's jobs in the vault. Each one here is made for the operator, so revoking it stops no run. [Salad](#salad) needs a user of its own for that.
+> Never put a credential of Codeman's jobs in the vault. Each one here is made for the operator, so revoking it stops no run. The one exception is [Salad](#sharing-the-jobs-user), when the operator shares the jobs' user.
 
 ## Summary
 
@@ -44,7 +44,7 @@ The [operator App](../glossary.md#operator-app) is a second GitHub App, one for 
 
 ### The loopback ports
 
-GitHub sends the browser back only to an address registered in the App. Without wildcard matching, it [must match exactly](../web/github/about-the-user-authorization-callback-url.md#wildcard-matching-for-callback-urls). With it, the port still must. The page names no exception for an address on the same computer. So the system cannot choose the port: the App registers a fixed list.
+GitHub sends the browser back only to an address registered in the App. Without wildcard matching, it [must match exactly](../web/github/about-the-user-authorization-callback-url.md#wildcard-matching-for-callback-urls). With it, the port still must. The page names no exception for an address on the same computer. In step 1's trial, GitHub did accept a port that was not registered. The operator does not rely on it, since nothing documents it: the App registers a fixed list.
 
 ```text
 http://127.0.0.1:17653/github/return
@@ -57,7 +57,7 @@ http://127.0.0.1:29653/github/return
 - **In the code and in the App.** The manifest gives these as `callback_urls`, five of the 10 that GitHub allows. They are below the ports that macOS and Linux give to outgoing connections by default.
 - **The first that is free.** The broker takes it, and names it in `redirect_uri`. It never shares a port, and keeps it until the sign-in ends.
 - **None free.** The sign-in fails before the browser opens. It says which ports were tried, and that another program holds them.
-- **Wildcard matching stays off.** The manifest has no field for it, so step 1 checks a new App's setting.
+- **Wildcard matching stays off.** The manifest has no field for it. It was off in the new App of step 1's trial.
 - **A change of the list** reaches only new Apps. An owner adds the new address to an existing one by hand.
 
 > [!IMPORTANT]
@@ -141,5 +141,30 @@ So the issuer is under `.invalid`, a domain that nobody can register, such as `h
 
 - **What is stored.** A Salad user's API key. Each user has [one key](../web/salad/using-the-api.md#authentication), which reaches every organization and project of that user, with no narrower permission in the recorded pages.
 - **Reach.** Everything the user can do, including creating containers that spend the credits.
-- **A user of its own.** With the same user as Codeman's jobs, the key would be the same one. Revoking it would stop every pod run, and the operator's reads would use [the jobs' rate limit](../web/salad/using-the-api.md#rate-limits) of 240 requests a minute. So the operator uses a second Salad user, which belongs only to Codeman's organization.
+- **A user of its own is recommended**: a second Salad user, which belongs only to Codeman's organization. Its key is revoked, and its requests are counted, apart from the jobs'. It does not reach less: it can spend the same credits.
 - **Revoke.** As that user, choose **Change API Key** in Salad's portal, with the previous key ending **Now** ([refreshing](../web/salad/using-the-api.md#refreshing-api-keys)).
+
+### Sharing the jobs' user
+
+The operator also works with the Salad user of Codeman's jobs. The vault then holds the same key as the secret [`CODEMAN_SALAD_API_KEY`](../security/secrets.md#salad-api-key).
+
+| When | What happens | What to do |
+| --- | --- | --- |
+| Connecting Salad | Nothing, if the key is copied. **Change API Key** makes another, and ends the jobs' | Copy the current key from Salad's portal |
+| Every day | The operator and the jobs share [240 requests a minute](../web/salad/using-the-api.md#rate-limits). Past them, a job's request to Salad may fail | Nothing: the broker sends at most 20 a minute |
+| Disconnecting Salad | The key leaves the vault, and still works for the jobs | Do not change it at Salad |
+| The vault or its password may have been stolen | The thief has the jobs' key | Change it at once, ending the previous key **Now**. Then update the secret and the vault |
+| Changing the key for any reason | The runs in progress are affected, as below | Follow the steps below |
+
+Changing the key affects the jobs even while Salad still accepts the previous one. Codeman derives the [admin token](../glossary.md#admin-token) and the [account fingerprint](../glossary.md#account-fingerprint) of its pods from it:
+
+- Until the secret is updated, new pod runs fail once the previous key ends.
+- A job with the new key cannot end a run that began with the previous one, nor read its usage, so its cost becomes an estimate.
+- The first run opened with the new key does not recognize the earlier pods, and terminates them as [orphans](../inference/pods.md#sweeping-orphans), with the runs they serve.
+
+To change it without losing a run:
+
+1. Wait until no run on `salad-pod` is in progress, and start none.
+2. In Salad's portal, choose **Change API Key**, with the previous key ending in **1 Hour**.
+3. Update `CODEMAN_SALAD_API_KEY` wherever it is set, in every organization of the pool.
+4. Replace the key in the vault.

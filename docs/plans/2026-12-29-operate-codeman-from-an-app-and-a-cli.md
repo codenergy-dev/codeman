@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-29T14:41:11-03:00
+updated_at: 2026-12-29T17:08:42-03:00
 commit: e87b134
 ---
 
@@ -290,18 +290,20 @@ Of 2026-12-29, on an Intel Mac with macOS 15.8:
 
 | To prove | Result |
 | --- | --- |
-| One operator App for two organizations; an address on this computer | Waiting for the maintainer. The trial passes against a fake GitHub, which proves only the trial |
-| An uploaded key | Waiting for the maintainer. The trial passes against a fake Google |
+| One operator App for two organizations | Proven: one sign-in saw both, with the eight read-only permissions granted in each |
+| An address on this computer | Proven, for the manifest and for the sign-in with PKCE. GitHub also accepted a port that was not registered, which the design does not rely on |
+| Renewing the sign-in | It needs the client secret, and ends the previous token at once |
+| An uploaded key | Not proven yet. Google refused to create the pool in a project made moments before (`PERMISSION_DENIED`), so the key was never tried. The trial now waits and tries again |
 | Node.js in a signed app | Proven for Node.js 24.24.0 on Intel, with one entitlement, `allow-unsigned-executable-memory`; `allow-jit` alone crashes. Not tried on Apple Silicon |
 | Notarization | Waiting: it needs a Developer ID certificate |
-| Touch ID | No other program tried could read the item: one of the same team, one signed by nobody, and the app's own Node.js with another script. That the app gets it after a finger waits for the maintainer |
+| Touch ID | Proven. No other program tried could read the item: one of the same team, one signed by nobody, and the app's own Node.js with another script. The app got it after a finger, and not after Cancel |
 
 #### What the design and the trials changed
 
 - **The vault holds the operator App's client secret.** GitHub requires it to sign in through the browser and to renew that sign-in.
 - **The App registers five fixed local addresses**, since GitHub does not accept a port chosen at random.
 - **The vault locks before the Mac sleeps only while the app is open.** Node.js gets no notice of sleep, so otherwise it locks on waking, before answering.
-- **Salad gives one key to each user.** The operator needs a second Salad user, or revoking its key would stop Codeman's runs.
+- **Salad gives one key to each user.** A second Salad user for the operator is recommended, not required. The maintainer shares the jobs' user for now, and [the design](../operator/credentials.md#sharing-the-jobs-user) says what that costs.
 - **Distributing the app also needs** an App ID and a Developer ID provisioning profile, for the keychain that Touch ID protects.
 
 **Done when** each row has a result in this plan, and what was created is deleted.
@@ -310,7 +312,10 @@ Of 2026-12-29, on an Intel Mac with macOS 15.8:
 
 Create `docs/operator/security.md` and the pages beside it, with the threat model, the classes, the proofs, the vault's file format and what is not covered. Link it from the [security overview](../security/overview.md).
 
-Written on 2026-12-29: [the operator's security](../operator/security.md). It waits for the maintainer's review.
+Written on 2026-12-29: [the operator's security](../operator/security.md). The maintainer approved it the same day, with two changes:
+
+- The password has at least 8 characters, not 15. The app and the CLI [encourage 15 or more](../operator/vault.md#encouraging-a-long-password).
+- The operator may share the Salad user of Codeman's jobs. A user of its own stays the recommendation.
 
 **Done when** the maintainer has reviewed it, before any code of step 3.
 

@@ -171,4 +171,4 @@ This guards against settings left in a shell. A program of the user can still ch
 - **Certificates.** The broker trusts only the list of certificate authorities inside Node.js, which it sets itself with [`tls.setDefaultCACertificates`](../web/nodejs/node-doc-api-tls-md-at-955266b.md). So it does not work on a network that decrypts HTTPS to inspect it, nor behind a mandatory proxy.
 - **Hosts.** Each service has a list of hosts in the code. The broker sends a credential only to the hosts of its own service, over HTTPS.
 - **Redirects** are refused: an answer that sends the broker to another address is a failure.
-- **Repeated reads.** The same safe read, asked again within 30 seconds, gets the earlier answer. The broker also holds its calls to each service under a limit of its own. Otherwise an agent could spend a rate limit that [Codeman's jobs share](credentials.md#salad).
+- **Repeated reads.** The same safe read, asked again within 30 seconds, gets the earlier answer. The broker also holds its calls to each service under a limit of its own. Otherwise an agent could spend a rate limit that [Codeman's jobs may share](credentials.md#sharing-the-jobs-user).

@@ -64,9 +64,10 @@ The checkable form of [the operator's security](security.md) and the pages besid
 | V-7 | After a change of password, the old password with an old file does not open the new one, and the Touch ID entry is gone | 3 |
 | V-8 | The file and its directories have the modes of [the table](vault.md#where-it-is). A symbolic link, another owner or a wider mode is refused | 3 |
 | V-9 | `HOME` and `XDG_DATA_HOME` do not change where the vault is | 3 |
-| V-10 | A password under 15 characters, or that breaks one of [the rules](vault.md#the-password), is refused. The same password in another Unicode form opens the vault | 3 |
+| V-10 | A password under 8 characters, or that breaks one of [the rules](vault.md#the-password), is refused. The same password in another Unicode form opens the vault | 3 |
 | V-11 | A file that does not open is never overwritten | 3 |
 | V-12 | An unlock with a lower generation than the log's last warns | 3 |
+| V-13 | A new password of 8 to 14 characters is accepted only after [the warning](vault.md#encouraging-a-long-password), in the CLI and in the app | 6, 7 |
 
 ## The broker
 
@@ -129,3 +130,4 @@ The checkable form of [the operator's security](security.md) and the pages besid
 | C-11 | The broker listens before it gives the address to open. The PKCE verifier and the client secret are in no address, answer or log | 4 |
 | C-12 | A registration that does not end tells the person to delete the App on GitHub | 4 |
 | C-13 | GitHub accepts the loopback addresses, a new App has wildcard matching off, and a manifest's code works only once | 1, by hand |
+| C-14 | The broker sends Salad at most 20 requests a minute. Connecting Salad warns not to change the key, and disconnecting or replacing it says what [a shared key](credentials.md#sharing-the-jobs-user) also stops | 4 |

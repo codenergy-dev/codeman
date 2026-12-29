@@ -22,13 +22,25 @@ The [vault](../glossary.md#vault) is one encrypted file with the credentials the
 
 ## The password
 
-- **Length.** From 15 to 256 characters, counted as Unicode code points, after NFC normalization. NIST asks for [at least 15](../web/nist/nist-special-publication-800-63b.md) when a password is the only factor.
-- **No rule on its characters.** The core refuses only the obvious: fewer than 6 different characters, or fewer than 8 characters left without "codeman", the user's name and the computer's name.
+- **Length.** From 8 to 256 characters, counted as Unicode code points, after NFC normalization. **15 or more is recommended**, which is what NIST [asks for](../web/nist/nist-special-publication-800-63b.md) when a password is the only factor.
+- **No rule on its characters.** The core refuses only the obvious, and says why:
+  - fewer than 6 different characters;
+  - fewer than 8 characters left without "codeman", the user's name and the computer's name;
+  - a run of the alphabet, of digits or of a keyboard's row, such as `12345678`;
+  - one of the most common passwords, from a short list in the code.
 - **Password managers** work: the prompt accepts pasting.
+
+### Encouraging a long password
+
+The minimum is a choice of the maintainer's, below NIST's. So the app and the CLI lead the person to a longer one, whenever a password is chosen:
+
+- Before the person types, they recommend 15 characters or more: a sentence only they would think of, or a password manager's.
+- From 8 to 14 characters, they accept the password after one warning: "Short: whoever copies the vault's file could guess it. 15 characters or more are recommended." The person can go back or keep it.
+- The app shows the length as the person types, against the 15 recommended. It never calls a password strong, since the length alone does not show it.
 
 ### Guessing the password
 
-Whoever copies the file can guess passwords on their own machines, where nothing slows them down but the cost of each guess. That cost comes from Argon2id, and the number of guesses needed comes from the password. So a weak password is the vault's weakest point.
+Whoever copies the file can guess passwords on their own machines, where nothing slows them down but the cost of each guess. That cost comes from Argon2id, and the number of guesses needed comes from the password. So a weak password is the vault's weakest point, and one under 15 characters may be weak.
 
 | Option | Memory | Passes | Lanes | Time on the Mac measured |
 | --- | --- | --- | --- | --- |
