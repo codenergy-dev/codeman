@@ -2,7 +2,7 @@
 title: Permissions required for GitHub Apps
 url: https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps
 created_at: 2026-10-13T20:48:00-03:00
-updated_at: 2026-10-21T11:22:04-03:00
+updated_at: 2026-12-29T18:29:01-03:00
 tool: docs/web/tools/github.md
 ---
 
@@ -16,6 +16,18 @@ GitHub's table of every endpoint per permission is too large to keep here (about
 - A response's `X-Accepted-GitHub-Permissions` header names the permissions an endpoint needs.
 - The permissions are needed for private resources. Some endpoints also serve public resources without them; each endpoint's own documentation says which.
 - Each table lists an endpoint, its access (`read` or `write`), the token types, and an "Additional Permissions" mark. A ✓ means the endpoint either needs more than one permission, or works with any one of a set: the endpoint then appears under each permission involved, and its own documentation gives the details. A ✗ means the listed permission alone.
+
+## What the operator App reads
+
+Each of these is at read, without additional permissions, and for both user access tokens and installation access tokens, unless the row says otherwise.
+
+| Section of the page | Endpoints |
+| --- | --- |
+| Repository permissions for "Metadata" | `GET /repos/{owner}/{repo}`. For user access tokens only: `GET /user/installations/{installation_id}/repositories` |
+| Repository permissions for "Secrets" | `GET /repos/{owner}/{repo}/actions/secrets`, `.../secrets/{secret_name}`, `.../secrets/public-key` and `GET .../actions/organization-secrets` |
+| Organization permissions for "Secrets" | `GET /orgs/{org}/actions/secrets`, `.../secrets/{secret_name}`, `.../secrets/public-key` and `.../secrets/{secret_name}/repositories` |
+| Organization permissions for "Variables" | `GET /orgs/{org}/actions/variables`, `.../variables/{name}` and `.../variables/{name}/repositories` |
+| Organization permissions for "Administration" | `GET /orgs/{org}/installations`, among many others |
 
 ## Repository permissions for "Metadata"
 

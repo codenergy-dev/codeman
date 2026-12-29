@@ -18,13 +18,16 @@ export interface Launch {
   readonly args: readonly string[];
 }
 
+/** The one file that the broker shares with Codeman's jobs: how Google trades a token. */
+export const SHARED_CODE = fileURLToPath(new URL("../store/google.ts", import.meta.url));
+
 /**
  * The user's own broker. It takes nothing: the place comes from the system's list of users, so no
  * argument, variable or file of a caller can lead a broker elsewhere.
  */
 export function ownLaunch(): Launch {
   const entry = fileURLToPath(new URL("./broker-main.ts", import.meta.url));
-  return { place: vaultPlace(), entry, code: [dirname(entry)], args: [] };
+  return { place: vaultPlace(), entry, code: [dirname(entry), SHARED_CODE], args: [] };
 }
 
 /** The options of Node.js for a broker: without them, or with any other, it does not run. */

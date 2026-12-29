@@ -6,12 +6,16 @@ import { type Form, takeForm } from "./forms.ts";
 import {
   Arguments,
   CLASSES,
+  findOperation,
   needOf,
   type Operation,
   readArguments,
   registry,
 } from "./operations.ts";
+import { SERVICE_OPERATIONS } from "./service-operations.ts";
 import { VAULT_OPERATIONS } from "./vault-operations.ts";
+
+const OPERATIONS = [...VAULT_OPERATIONS, ...SERVICE_OPERATIONS];
 
 const GOOD: Operation = {
   name: "test.good",
@@ -26,7 +30,8 @@ const refuses = (change: Record<string, unknown>, message: RegExp) =>
   assert.throws(() => registry([{ ...GOOD, ...change } as Operation]), message);
 
 test("O-1: the broker does not start with an operation that lacks something", () => {
-  assert.equal(registry([...VAULT_OPERATIONS, GOOD]).size, VAULT_OPERATIONS.length + 1);
+  const names = new Set(OPERATIONS.map(({ name }) => name));
+  assert.equal(registry([...OPERATIONS, GOOD]).size, names.size + 1);
   for (const missing of ["name", "class", "arguments", "facts", "returns", "run"]) {
     const { [missing as "name"]: _, ...rest } = GOOD;
     assert.throws(() => registry([rest as Operation]), TypeError, missing);
@@ -47,6 +52,47 @@ test("O-1: the broker does not start with an operation that lacks something", ()
   assert.throws(() => registry([GOOD, GOOD]), /declared twice/);
 });
 
+test("O-1: one name has several declarations only when a call cannot be of two", () => {
+  const fixed = (service: string, more = {}) =>
+    ({
+      ...GOOD,
+      arguments: { service: { form: { type: "choice", of: [service] } }, ...more },
+      target: { service: "service" },
+    }) as Operation;
+  const how = { how: { form: { type: "choice", of: ["code"] } } } as const;
+  const operations = registry([fixed("github", how), fixed("runpod"), fixed("salad")]);
+  const found = findOperation(operations, "test.good", { service: "runpod" });
+  assert.deepEqual(found, operations.get("test.good")?.[1]);
+  for (const given of [
+    {},
+    { service: "github" },
+    { service: "planted" },
+    { service: ["runpod"] },
+  ]) {
+    assert.throws(
+      () => findOperation(operations, "test.good", given),
+      (error: Error & { code: string }) =>
+        error.code === "bad-arguments" && !error.message.includes("planted"),
+    );
+  }
+  assert.throws(() => findOperation(operations, "__proto__", {}), { code: "unknown-operation" });
+  // Either could be meant by a call for Runpod.
+  assert.throws(() => registry([fixed("runpod"), fixed("runpod", how)]), /declared twice/);
+  // The name says what an operation needs, so all its declarations are of one class.
+  const write = { ...fixed("salad"), class: "write" } as Operation;
+  assert.throws(() => registry([fixed("runpod"), write]), /in two classes/);
+});
+
+test("L-2: a target is a service and a name in it, never a secret or a free text", () => {
+  const service = { form: { type: "choice", of: ["runpod"] } } as const;
+  const key = { form: { type: "text", max: 100 }, secret: true } as const;
+  refuses({ target: { service: "name" } }, /target that is not a service/);
+  refuses({ target: { service: "toString" } }, /target that is not a service/);
+  refuses({ target: { service: "name", more: 1 } }, /target that is not a service/);
+  const target = { service: "service", within: "key" };
+  refuses({ arguments: { service, key }, target }, /may not hold/);
+});
+
 test("O-4: an operation cannot be declared to return a secret", () => {
   for (const name of ["secret", "returns-a-secret", "returns-secret"]) {
     refuses({ class: name }, /no known class/);
@@ -57,7 +103,7 @@ test("O-4: an operation cannot be declared to return a secret", () => {
 });
 
 test("O-4: no argument takes a URL, a header or a query", () => {
-  for (const operation of VAULT_OPERATIONS) {
+  for (const operation of OPERATIONS) {
     for (const [name, { form, secret }] of Object.entries(operation.arguments)) {
       assert.doesNotMatch(name, /url|uri|host|header|query|path|body/);
       if (secret && form.type === "text") continue;
@@ -69,7 +115,7 @@ test("O-4: no argument takes a URL, a header or a query", () => {
 });
 
 test("O-3: only the operations of the security page need something else than their class", () => {
-  const needs = Object.fromEntries(VAULT_OPERATIONS.map((one) => [one.name, needOf(one)]));
+  const needs = Object.fromEntries(OPERATIONS.map((one) => [one.name, needOf(one)]));
   assert.deepEqual(needs, {
     status: "nothing",
     log: "nothing",
@@ -80,6 +126,10 @@ test("O-3: only the operations of the security page need something else than the
     "vault.add-touch-id": "password-proof",
     "vault.remove-touch-id": "proof",
     "vault.reset": "nothing",
+    "service.check": "unlocked",
+    "service.connect": "proof",
+    "service.replace": "proof",
+    "service.disconnect": "proof",
   });
   const others = CLASSES.map((one) => needOf({ name: "other", class: one }));
   assert.deepEqual(others, ["unlocked", "proof", "proof", "proof"]);
@@ -135,13 +185,20 @@ test("a form takes exactly its values", () => {
 test("V-9, O-3: the broker's own code cannot reach a test's operation or place", () => {
   const directory = new URL("./", import.meta.url);
   const main = readFileSync(new URL("broker-main.ts", directory), "utf8");
-  assert.match(main, /^await runBroker\(ownLaunch\(\), VAULT_OPERATIONS\);$/m);
+  assert.match(
+    main,
+    /^await runBroker\(ownLaunch\(\), \[\.\.\.VAULT_OPERATIONS, \.\.\.SERVICE_OPERATIONS\]\);$/m,
+  );
   assert.doesNotMatch(main, /process\.(?:argv|env)/);
   for (const name of readdirSync(directory).filter((file) => !file.endsWith(".test.ts"))) {
     const source = readFileSync(new URL(name, directory), "utf8");
     assert.doesNotMatch(source, /testing\//, name);
     // A place or a launch of one's own choice is only for tests.
     if (name !== "place.ts") assert.doesNotMatch(source, /\bplaceIn\b/, name);
+    // The real network and the real ports, unless a test gives others to the class itself.
+    if (!["broker.ts", "services.ts", "service-http.ts"].includes(name)) {
+      assert.doesNotMatch(source, /\bnetwork\s*[:,}]|\bNetwork\b/, name);
+    }
     if (name !== "client.ts") assert.doesNotMatch(source, /\bconnectTo\b/, name);
     if (name !== "self-check.ts")
       assert.doesNotMatch(source, /process\.env\.\w|process\.env\[/, name);

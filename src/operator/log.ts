@@ -23,6 +23,8 @@ export interface LogEntry {
   event: "operation" | "unlock" | "lock" | "wrong-proof" | "start" | "end";
   operation?: string | undefined;
   class?: string | undefined;
+  /** The service, with the organization or account when a proof was accepted for it. */
+  target?: string | undefined;
   /** Missing on the line that a confirmed operation leaves as it starts. */
   outcome?: Outcome | undefined;
   method?: string | undefined;
@@ -35,6 +37,11 @@ export interface LogEntry {
 }
 
 const WORD = { type: "text", max: 64, pattern: /[A-Za-z][A-Za-z0-9_.-]*/ } as const;
+const TARGET = {
+  type: "text",
+  max: 160,
+  pattern: /[a-z][a-z0-9-]*(?:\/[A-Za-z0-9._-]+)*/,
+} as const;
 const COUNT = { type: "integer", least: 0, most: Number.MAX_SAFE_INTEGER } as const;
 
 /** The form of a line, for who reads the file: any program of the user can write to it. */
@@ -46,6 +53,7 @@ export const LOG_FIELDS: Fields = {
   },
   operation: { ...WORD, optional: true },
   class: { ...WORD, optional: true },
+  target: { ...TARGET, optional: true },
   outcome: {
     type: "choice",
     of: ["done", "refused", "not-confirmed", "expired", "cancelled", "failed"],
@@ -121,7 +129,7 @@ export class Log {
    */
   writeRepeated(entry: Omit<LogEntry, "time">): boolean {
     this.flushRepeats();
-    const key = `${entry.operation} ${entry.outcome} ${entry.code}`;
+    const key = `${entry.operation} ${entry.target} ${entry.outcome} ${entry.code}`;
     const earlier = this.#repeats.get(key);
     if (earlier) {
       earlier.count += 1;

@@ -51,3 +51,45 @@ export function systemCode(error: unknown): string {
   const code = (error as { code?: unknown } | undefined)?.code;
   return typeof code === "string" ? code : "unknown error";
 }
+
+export type ServiceErrorKind =
+  /** No connection, or one that broke. */
+  | "unreachable"
+  /** No answer in time. */
+  | "slow"
+  /** The vault locked, or another attempt took the place of this one. */
+  | "cancelled"
+  /** An answer that sends the broker to another address. */
+  | "redirect"
+  /** An answer over the limit, or not in the form that the service documents. */
+  | "unreadable"
+  /** The credential is not accepted, or is not the kind that the operator needs. */
+  | "refused"
+  /** Any other failure that the service reports. */
+  | "answered";
+
+/**
+ * An error of a call to a service. Its message is this code's own: it never quotes what the
+ * service said, which may hold a credential or text that someone else wrote.
+ */
+export class ServiceError extends Error {
+  readonly kind: ServiceErrorKind;
+  /** For the log. */
+  readonly code: string;
+  readonly status: number | undefined;
+  /** What the service gave as its reason, when it is one that the call declared to know. */
+  readonly reason: string | undefined;
+
+  constructor(
+    kind: ServiceErrorKind,
+    message: string,
+    about: { status?: number; reason?: string | undefined } = {},
+  ) {
+    super(message);
+    this.name = "ServiceError";
+    this.kind = kind;
+    this.code = `service-${kind}`;
+    this.status = about.status;
+    this.reason = about.reason;
+  }
+}

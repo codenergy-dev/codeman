@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-29T18:22:52-03:00
+updated_at: 2026-12-29T18:57:34-03:00
 commit: e87b134
 ---
 
@@ -350,6 +350,13 @@ Done on 2026-12-29, in `src/operator/`, with tests on macOS and Linux. Two thing
 - a proof fails for another operation, for other arguments and on a second use.
 
 ### 4. Connect the services
+
+Built in `src/operator/`, and tested against services on the same computer and a false `gcloud`. No real account was used yet, so the step is not done. Its answers and what it leaves to the next steps:
+
+- **Permissions of a key.** Salad says that no key is read-only or for one organization. Runpod does not report what a key may do. OpenRouter says whether it is a management key ([how each is checked](../operator/credentials.md#connecting)).
+- **Roles.** The four of step 1 cover these reads, and Google's pages list only read permissions for each.
+- **For step 5.** The tokens a service gave since the unlock are already held back from every answer, whole. Replacing them, and their pieces, stays in step 5.
+- **For step 6.** `src/store/google.ts` asks for a token that reaches only Firestore. `doctor` also reads the rules, the pool and the policy, which need [a wider scope](../web/firebase/method-projects-releases-get.md).
 
 | Service | What the vault holds | Access |
 | --- | --- | --- |

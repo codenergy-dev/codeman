@@ -7,12 +7,13 @@ import { encodeBase64url } from "../operator/base64url.ts";
 import { Broker, type Caller } from "../operator/broker.ts";
 import type { MethodKeys } from "../operator/caller-keys.ts";
 import type { Clock } from "../operator/clock.ts";
-import type { Launch } from "../operator/launch.ts";
+import { type Launch, SHARED_CODE } from "../operator/launch.ts";
 import { Log, type LogEntry, type LogFiles } from "../operator/log.ts";
 import type { Operation } from "../operator/operations.ts";
 import { ensureDirectory, type Place, placeIn } from "../operator/place.ts";
 import { computeProof } from "../operator/proof.ts";
 import { type ReadRequest, readRequest } from "../operator/request-reader.ts";
+import type { Network } from "../operator/service-http.ts";
 import {
   createVault,
   newVaultId,
@@ -49,7 +50,7 @@ export function testLaunch(place: Place): Launch {
   return {
     place,
     entry: join(here, "operator-process.ts"),
-    code: [here, fileURLToPath(new URL("../operator/", import.meta.url))],
+    code: [here, fileURLToPath(new URL("../operator/", import.meta.url)), SHARED_CODE],
     args: [place.directory],
   };
 }
@@ -167,6 +168,9 @@ export interface TestBrokerOptions {
   logFiles?: LogFiles;
   /** False leaves the place without a vault. */
   vault?: boolean;
+  contents?: VaultContents;
+  /** Where the broker finds the services, in place of the real ones. */
+  network?: Network;
 }
 
 /** A broker with a vault that has both methods and a planted credential. */
@@ -187,7 +191,7 @@ export class TestBroker {
     if (setup.vault ?? true) {
       const vault = createVault(place, newVaultId(), this.password.password());
       vault.addTouchId(this.touchId.given());
-      vault.replaceContents(CONTENTS);
+      vault.replaceContents(setup.contents ?? CONTENTS);
     }
     ensureDirectory(place.directory);
     this.log = new Log(place, this.clock, setup.logFiles);
@@ -206,6 +210,7 @@ export class TestBroker {
         end();
       },
       ...(setup.options ? { options: setup.options } : {}),
+      ...(setup.network ? { network: setup.network } : {}),
     });
   }
 

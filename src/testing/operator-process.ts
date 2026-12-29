@@ -1,6 +1,7 @@
 import { userInfo } from "node:os";
 import { placeIn } from "../operator/place.ts";
 import { runBroker } from "../operator/run.ts";
+import { SERVICE_OPERATIONS } from "../operator/service-operations.ts";
 import { VAULT_OPERATIONS } from "../operator/vault-operations.ts";
 import { testLaunch } from "./operator.ts";
 import { processOperations, testOperations, World } from "./operator-operations.ts";
@@ -14,6 +15,7 @@ if (directory === "" || directory.startsWith(userInfo().homedir)) {
 const place = placeIn(directory);
 await runBroker(testLaunch(place), [
   ...VAULT_OPERATIONS,
+  ...SERVICE_OPERATIONS,
   ...testOperations(new World()),
   ...processOperations(),
 ]);

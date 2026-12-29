@@ -1,7 +1,7 @@
 import { Attempts } from "./attempts.ts";
 import { encodeBase64url } from "./base64url.ts";
 import type { Clock } from "./clock.ts";
-import { mustLock, systemCode, VaultError } from "./errors.ts";
+import { mustLock, ServiceError, systemCode, VaultError } from "./errors.ts";
 import { takeFields } from "./forms.ts";
 import type { Log, LogEntry, Outcome } from "./log.ts";
 import {
@@ -16,17 +16,22 @@ import {
 import {
   type Arguments,
   type Context,
+  findOperation,
   needOf,
   type Operation,
+  type Registry,
   readArguments,
   registry,
   secretValues,
+  targetOf,
 } from "./operations.ts";
 import type { Place } from "./place.ts";
 import { verifyProof } from "./proof.ts";
 import { Refusal, refusalFrom } from "./refusal.ts";
 import { MAX_REQUEST_BYTES, newRequestNumber, REQUEST_LIFE_MS, requestBytes } from "./request.ts";
 import { holdsSecret } from "./secrets.ts";
+import type { Network } from "./service-http.ts";
+import { Services } from "./services.ts";
 import { type OpenVault, openVault, readVaultHeader, type VaultOptions } from "./vault.ts";
 
 /**
@@ -43,6 +48,8 @@ export const SLEEP_MS = 30_000;
 /** How long a lock waits for a write or a renewal under way. */
 export const GRACE_MS = 10_000;
 export const MAX_PENDING = 16;
+/** The same safe read of a service, asked again within this time, gets the earlier answer. */
+export const REUSE_MS = 30_000;
 
 export type LockReason =
   | "idle"
@@ -68,6 +75,8 @@ export interface BrokerSetup {
   readonly clock: Clock;
   readonly log: Log;
   readonly options?: VaultOptions;
+  /** Only tests give one: `run.ts`, which starts every broker process, has no way to. */
+  readonly network?: Network;
   /** Whether the socket's path still leads to this broker. */
   readonly ownsSocket: () => boolean;
   /** Called once, when nothing is left to answer: closes the socket and ends the process. */
@@ -150,7 +159,13 @@ class Task {
 
 export class Broker {
   readonly #setup: BrokerSetup;
-  readonly #operations: ReadonlyMap<string, Operation>;
+  readonly #operations: Registry;
+  readonly #services: Services;
+  /** The answers of safe reads of services, the ones on their way included. */
+  readonly #recent = new Map<
+    string,
+    { readonly since: number; readonly value: Promise<unknown> }
+  >();
   readonly #attempts: Attempts;
   readonly #callers = new Map<Caller, CallerState>();
   readonly #tasks = new Set<Task>();
@@ -169,6 +184,7 @@ export class Broker {
     this.#setup = setup;
     this.#operations = registry(setup.operations);
     this.#attempts = new Attempts(setup.clock);
+    this.#services = new Services(setup.clock, () => this.#vault?.contents, setup.network);
     this.#lastBeat = this.#clocks();
   }
 
@@ -227,6 +243,8 @@ export class Broker {
 
   /** Each second: locks when it is time to, and drops what is too old. */
   tick(): void {
+    // Also while it locks: what must finish still has its limits of time.
+    this.#services.timers.tick();
     this.#lockIfDue();
     if (this.#closing) {
       if (this.#now() >= this.#graceEnds) for (const task of this.#tasks) task.cut();
@@ -315,10 +333,10 @@ export class Broker {
     message: OperationMessage,
     task: Task,
   ): Promise<Done> {
-    const operation = this.#operations.get(message.op);
+    let operation: Operation;
     let args: Arguments;
     try {
-      if (!operation) throw new Refusal("unknown-operation", "The broker has no such operation.");
+      operation = findOperation(this.#operations, message.op, message.args);
       this.#checkLog(operation);
       args = readArguments(operation, message.args);
       const need = needOf(operation);
@@ -342,7 +360,7 @@ export class Broker {
       state.waiting = request;
       return { body: { request: encodeBase64url(request.bytes) } };
     } catch (error) {
-      this.#logRefused(message, refusalFrom(error));
+      this.#logRefused(message, refusalFrom(error), targetOf(operation, args, false));
       throw error;
     } finally {
       state.writing = false;
@@ -399,7 +417,8 @@ export class Broker {
     state.waiting = undefined;
     const { operation, args } = waiting;
     const { method } = message;
-    const about = { operation: operation.name, class: operation.class, method };
+    const target = targetOf(operation, args, false);
+    const about = { operation: operation.name, class: operation.class, target, method };
     let olderCopy = false;
     try {
       if (this.#isOld(waiting)) throw goneError();
@@ -420,7 +439,8 @@ export class Broker {
       this.#attempts.accepted();
       if (this.#vault) this.#lastProof = this.#now();
       if (!unlock) await this.#checkFacts(waiting, task);
-      if (!this.#record({ event: "operation", ...about }, [])) throw logError();
+      const whole = targetOf(operation, args, true);
+      if (!this.#record({ event: "operation", ...about, target: whole }, [])) throw logError();
       if (!this.#vault) {
         olderCopy = opened.generation < (this.#setup.log.lastGeneration() ?? 0);
         this.#vault = opened;
@@ -508,18 +528,24 @@ export class Broker {
     olderCopy = false,
   ): Promise<Done> {
     const started = this.#now();
+    // Without a proof, any program could make lines that differ, and push the rest out.
+    const target = targetOf(operation, args, method !== undefined);
     const before = this.#vault?.generation;
     const extra: Extra = { olderCopy, written: undefined };
     let answer: AnswerBody | undefined;
     let failure: unknown;
     try {
-      const value = await task.race(() => operation.run(this.#context(task, extra), args));
+      const value = await task.race(() =>
+        operation.class === "safe-read" && operation.target
+          ? this.#reused(operation, args, task, extra)
+          : operation.run(this.#context(task, extra, operation, target), args),
+      );
       // The computer may have slept while it ran.
       this.#lockIfDue();
       if (task.signal.aborted && isRead(operation)) throw lockedError();
       answer = this.#answer(operation, args, value);
     } catch (error) {
-      failure = error;
+      failure = stoppedBy(task, error);
     }
     const after = this.#vault?.generation;
     // A password or a credential may have changed, so what the person read may not hold anymore.
@@ -532,6 +558,7 @@ export class Broker {
         event: unlocked ? "unlock" : "operation",
         operation: operation.name,
         class: operation.class,
+        target,
         method,
         outcome: refusal ? outcomeOf(refusal, task.signal.aborted) : "done",
         code: refusal && codeOf(failure),
@@ -549,6 +576,70 @@ export class Broker {
     return { body: answer, lock: operation.thenLock };
   }
 
+  /**
+   * The earlier value of the same safe read, or a new one, which calls at the same time share. A
+   * failure is not kept, and neither is what was read before the vault or a sign-in changed.
+   */
+  async #reused(operation: Operation, args: Arguments, task: Task, extra: Extra): Promise<unknown> {
+    const now = this.#now();
+    for (const [key, { since }] of this.#recent) {
+      if (now - since >= REUSE_MS) this.#recent.delete(key);
+    }
+    const values = Object.keys(operation.arguments).map((name) => args.get(name));
+    const { generation } = this.#openVault();
+    const key = JSON.stringify([operation.name, generation, this.#services.version, values]);
+    const earlier = this.#recent.get(key);
+    if (earlier) return earlier.value;
+    const value = Promise.resolve(operation.run(this.#context(task, extra), args));
+    this.#recent.set(key, { since: now, value });
+    value.catch(() => this.#recent.delete(key));
+    return value;
+  }
+
+  /**
+   * Goes on with some work of an operation that already answered. It is a task like the others, so
+   * a lock stops it, or waits for what it must finish.
+   */
+  #background(operation: Operation, target: string | undefined, work: Work): void {
+    if (this.#closing) return;
+    const task = new Task();
+    this.#tasks.add(task);
+    void this.#goOn(operation, target, work, task);
+  }
+
+  async #goOn(
+    operation: Operation,
+    target: string | undefined,
+    work: Work,
+    task: Task,
+  ): Promise<void> {
+    const started = this.#now();
+    const extra: Extra = { olderCopy: false, written: undefined };
+    let failure: unknown;
+    try {
+      await task.race(() => work(this.#context(task, extra, operation, target)));
+    } catch (error) {
+      failure = stoppedBy(task, error);
+    }
+    if (extra.written !== undefined) this.#dropAll("changed");
+    const refusal = failure === undefined ? undefined : refusalFrom(failure);
+    this.#record(
+      {
+        event: "operation",
+        operation: operation.name,
+        class: operation.class,
+        target,
+        outcome: refusal ? outcomeOf(refusal, task.signal.aborted) : "done",
+        code: refusal && codeOf(failure),
+        duration: Math.max(0, Math.round(this.#now() - started)),
+        generation: extra.written,
+      },
+      [],
+    );
+    this.#leave(task);
+    if (mustLock(failure)) this.lock("file");
+  }
+
   /** The answer with the declared fields only, once nothing of the vault was found in it. */
   #answer(operation: Operation, args: Arguments, value: unknown): AnswerBody {
     const result = takeFields(operation.returns, value);
@@ -563,17 +654,23 @@ export class Broker {
   }
 
   /**
-   * What must not leave: the vault's credentials, and the secret arguments of the operation.
-   * Step 5 adds the tokens obtained since the unlock.
+   * What must not leave: the vault's credentials, those that a service gave since the unlock, and
+   * the secret arguments of the operation.
    */
   #secrets(operation?: Operation, args?: Arguments): string[] {
     return [
       ...Object.values(this.#vault?.contents.credentials ?? {}),
+      ...this.#services.passing,
       ...(operation && args ? secretValues(operation, args) : []),
     ];
   }
 
-  #context(task: Task, extra: Partial<Extra>): Context {
+  #context(
+    task: Task,
+    extra: Partial<Extra>,
+    operation?: Operation,
+    target?: string | undefined,
+  ): Context {
     const { place, options = {}, clock, log } = this.#setup;
     const open = () => this.#openVault();
     return {
@@ -587,6 +684,11 @@ export class Broker {
       now: () => new Date(clock.wall()),
       recentLog: () => log.recent(),
       olderCopy: extra.olderCopy ?? false,
+      services: this.#services,
+      background: (work) => {
+        if (!operation) throw new TypeError("Only an operation that runs leaves work behind.");
+        this.#background(operation, target, work);
+      },
       finish: (work) => task.finish(work),
       wrote: (generation) => {
         extra.written = generation;
@@ -613,17 +715,29 @@ export class Broker {
     const { waiting } = state;
     if (!waiting) return;
     state.waiting = undefined;
-    const { name, class: ofClass } = waiting.operation;
-    this.#record({ event: "operation", operation: name, class: ofClass, outcome, code }, [], true);
+    const { operation, args } = waiting;
+    const { name, class: ofClass } = operation;
+    const target = targetOf(operation, args, false);
+    this.#record(
+      { event: "operation", operation: name, class: ofClass, target, outcome, code },
+      [],
+      true,
+    );
   }
 
-  #logRefused(message: OperationMessage | ConfirmationMessage, refusal: Refusal): void {
-    const operation = message.kind === "operation" ? this.#operations.get(message.op) : undefined;
+  #logRefused(
+    message: OperationMessage | ConfirmationMessage,
+    refusal: Refusal,
+    target?: string,
+  ): void {
+    const operation =
+      message.kind === "operation" ? this.#operations.get(message.op)?.[0] : undefined;
     this.#record(
       {
         event: "operation",
         operation: operation?.name ?? "unknown",
         class: operation?.class,
+        target,
         outcome: outcomeOf(refusal),
         code: refusal.code,
       },
@@ -697,6 +811,8 @@ interface Extra {
   written: number | undefined;
 }
 
+type Work = (context: Context) => Promise<void>;
+
 /** Wraps an error whose line is in the log already. */
 class Logged extends Error {
   constructor(cause: unknown) {
@@ -712,6 +828,12 @@ const logError = () =>
   new Refusal("failed", "The log cannot be written, so only status and vault.lock work.");
 const notConfirmedError = (message = "The proof is wrong.") =>
   new Refusal("not-confirmed", message);
+
+/** A call that a lock cut fails as the lock says, whichever of the two comes first. */
+function stoppedBy(task: Task, error: unknown): unknown {
+  const cut = error instanceof ServiceError && error.kind === "cancelled";
+  return cut && task.signal.aborted ? lockedError() : error;
+}
 
 function isRead(operation: Operation): boolean {
   return operation.class === "safe-read" || operation.class === "sensitive-read";

@@ -19,6 +19,34 @@ This page lists what [the vault](vault.md) holds for each service: what it reach
 - `service.disconnect` deletes the credential from the vault, and says what is left to do at the service. A copy taken before still works until then.
 - After a theft, revoke at the services first. Changing the vault's password does not help.
 
+## Connecting
+
+`service.connect` adds a service, `service.replace` changes the credential of one that is connected, and `service.disconnect` forgets it. Each needs [a proof](security.md#proofs). What they take depends on the service:
+
+| `service` | `how` | Other arguments | What it does |
+| --- | --- | --- | --- |
+| `github` | `register` | `owner`, `kind`, `pool` | Gives the page that [registers the App](#registering-the-app). Only `service.connect` has it |
+| `github` | `sign-in` | None | Gives the address to [sign in](#signing-in) to the App of this vault |
+| `github` | `code` | `client-id` | Gives the code of [the device flow](#the-device-flow), for the App of another vault |
+| `google` | `script` | `project` | Makes a key, and gives [the script](#the-setup-script) with its public half |
+| `google` | `finish` | `project-number` | Tries the key until Google accepts it, then puts it in use |
+| `openrouter`, `runpod` | None | `key` | Checks the key, then keeps it |
+| `salad` | None | `organization`, `key` | The same, for one organization |
+
+- **A key is checked** when it is given, before the person confirms, and again right after. One that does not work is never kept.
+- **The answer has `advice`**: what the person does next outside the operator, each with a code that an interface can translate.
+- **`service.check`** is a [safe read](security.md#classes). It calls the service, and gives a state: `missing`, `unfinished`, `waiting`, `connected`, `refused` or `unreachable`. It says when it looked, since the same check within 30 seconds [gets the earlier answer](broker.md#network).
+
+The smallest read that proves each credential works, always a `GET` for a provider's key:
+
+| Service | What the check calls | What it says of the permission |
+| --- | --- | --- |
+| GitHub | [`GET /user`](../web/github/rest-api-endpoints-for-users.md) and [`GET /user/installations`](../web/github/rest-api-endpoints-for-github-app-installations.md) | The App's own are read-only |
+| Google Cloud | The [exchange](#google-cloud) for a token of the service account | Nothing of each role, which only a read with it proves |
+| OpenRouter | [`GET /api/v1/key`](../web/openrouter/get-current-api-key.md) | Whether it is a management key. Any other is refused |
+| Runpod | [`GET /v2/account`](../web/runpod/get-your-account.md) | Nothing, so the operator says that Runpod does not report it |
+| Salad | [`GET …/organizations/{organization}/quotas`](../web/salad/get-quotas.md) | Nothing: [no key is read-only, or for one organization](../web/salad/build-with-ai-agents.md) |
+
 ## GitHub
 
 The [operator App](../glossary.md#operator-app) is a second GitHub App, one for each [pool of organizations](../glossary.md#pool-of-organizations). The [App that runs Codeman](../glossary.md#github-app) does not change, and no run uses the operator App.
@@ -60,9 +88,6 @@ http://127.0.0.1:29653/github/return
 - **Wildcard matching stays off.** The manifest has no field for it. It was off in the new App of step 1's trial.
 - **A change of the list** reaches only new Apps. An owner adds the new address to an existing one by hand.
 
-> [!IMPORTANT]
-> This was read in GitHub's documentation, and not yet tried. Step 1 of the [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#1-try-the-risky-parts) checks that GitHub accepts these addresses. If it does not, the person signs in with [a code](#the-device-flow).
-
 ### What another program can do with a port
 
 Every program on the computer can use the loopback, those of other users included.
@@ -81,13 +106,23 @@ For the last case, the broker says which account signed in, and the person check
 
 Registering uses the same ports, with `redirect_url` in [the manifest](../web/github/registering-a-github-app-from-a-manifest.md). Its return is more delicate. The code in it gives the App's private key and client secret, and neither PKCE nor a secret protects it: whoever has the code can trade it, for up to an hour.
 
+- The manifest goes to GitHub in a form, so the address to open is a page of the broker itself, on the same port. It is served once, at an address with 32 random bytes.
+- The App is public only for a [pool of organizations](../glossary.md#pool-of-organizations), since a private one [can be installed only by its owner](../web/github/making-a-github-app-public-or-private.md).
+- The person installs the App on the repositories that use Codeman, with **Only select repositories**. So a stolen sign-in does not reach the code of the others.
 - The broker trades the code before it answers the browser, and its answer sends the browser to an address without the code.
-- Step 1 checks that GitHub refuses the same code a second time.
-- If the registration does not end, the broker says so. The person deletes the App on GitHub and starts again, since another program may have received the code.
+- It refuses an App of another owner, or with a permission that is not to read.
+- If the registration does not end, the broker says so. The person deletes the App on GitHub and starts again, since another program may have received the code. The vault remembers it until then, even after a crash.
+
+### Staying signed in
+
+- The broker renews the sign-in when the access token has less than 5 minutes left. Calls at the same time share one renewal.
+- GitHub ends the earlier pair at once, so the new one is written in the vault before it is used. If the write fails, the broker keeps the pair in memory, and writes it before anything else uses it.
+- If the broker ends between GitHub's answer and the write, the pair is lost. The check then says to sign in again.
+- A new sign-in first revokes the earlier one. If it then fails, the person signs in again.
 
 ### The device flow
 
-Another person of the pool signs in with a code, which needs no client secret, once an owner ticks **Enable Device Flow**.
+Another person of the pool signs in with a code, which needs no client secret, once an owner ticks **Enable Device Flow**. The `client-id` that `service.check` shows on the first computer names the App.
 
 > [!WARNING]
 > With the device flow on, anyone who knows the App's public client ID can send a person a code, and get their sign-in if they enter it. GitHub advises [against turning it on without a reason](../web/github/best-practices-for-creating-a-github-app.md#dont-enable-device-flow-without-reason). Turn it on to add a person, and off right after.
@@ -96,9 +131,9 @@ Enter a code on GitHub only when your own computer has just shown it to you.
 
 ### Revoke
 
-1. Disconnect GitHub. The broker sends both tokens to GitHub's [revocation endpoint](../web/github/revocation.md), which does not confirm what it revoked.
+1. Disconnect GitHub. The broker sends both tokens to GitHub's [revocation endpoint](../web/github/revocation.md), which does not confirm what it revoked. The vault forgets the App's client secret too, so this computer can only go back to the same App with [a code](#the-device-flow).
 2. On GitHub, under **Settings → Applications → Authorized GitHub Apps**, revoke the operator App. [Every token](../web/github/token-expiration-and-revocation.md#token-revoked-by-the-user) of that authorization stops working.
-3. If the vault may have been stolen from the computer that registered the App, make a new client secret in the App's settings, and delete the old one.
+3. If the vault may have been stolen from the computer that registered the App, delete the App and register another, or make a new client secret in the App's settings and delete the old one. No operation puts a new secret in a vault, so that computer then signs in to the same App with [a code](#the-device-flow).
 
 ## Google Cloud
 
@@ -111,6 +146,25 @@ The vault is an identity provider of its own. It signs a short-lived token, whic
 - **One key for each vault.** The provider holds [up to 8](../web/google-cloud/configure-workload-identity-federation-with-other-identity-providers.md#oidc), each with its own `kid`. So another person or computer adds a key, and never copies one.
 - **Reach.** Reading every record of the [backend](../backend/data-layout.md), which holds no secret, its rules, the pool and the project's policy. The account's roles make it read-only, not the token.
 - **Lifetime.** The key has no end. The tokens the vault signs last 5 minutes, and the access they give at most an hour.
+
+### The setup script
+
+An owner of the project runs it in Cloud Shell, after reading it. Run again, it keeps what exists and goes on from where it stopped.
+
+| It creates | Name | Never touched |
+| --- | --- | --- |
+| A service account | `codeman-operator` | The account of Codeman's jobs, `codeman` |
+| An identity pool | `codeman-operator` | The jobs' pool, `codeman` |
+| A provider in that pool | `vault` | The jobs' provider, `github` |
+
+- **Roles.** The account gets [`datastore.viewer`](../web/firebase/identity-and-access-management-iam.md), [`firebaserules.viewer`](../web/google-cloud/firebase-security-rules-roles-and-permissions.md), [`iam.workloadIdentityPoolViewer`](../web/google-cloud/identity-and-access-management-roles-and-permissions.md) and [`browser`](../web/google-cloud/browser-roles-and-permissions.md) in the project. Only one identity of the pool may act as it.
+- **APIs.** It enables the ones that these reads need.
+- **Other vaults' keys stay.** An upload replaces every key of the provider, so the script uploads those that were there with its own, then looks again. With 8 keys already, it stops and names them.
+- **What it did not make stays.** It stops at a provider with another issuer, condition or mapping, and at a pool, a provider or an account that someone deleted or disabled.
+- **New access takes minutes.** Google may refuse it at first with `PERMISSION_DENIED`. The script waits up to 10 minutes, and `service.connect` up to 8, trying again on that refusal only.
+
+> [!NOTE]
+> Run the scripts of two vaults one after the other. `gcloud` cannot refuse an upload based on keys that changed meanwhile, so two at the same moment may lose a key. Each script looks again after its upload, and running it again puts its key back.
 
 ### The issuer
 
@@ -125,21 +179,21 @@ So the issuer is under `.invalid`, a domain that nobody can register, such as `h
 
 ## OpenRouter
 
-- **What is stored.** A management key made for the operator, not [the one of Codeman's jobs](../glossary.md#management-key).
+- **What is stored.** A management key made for the operator, not [the one of Codeman's jobs](../glossary.md#management-key). Any other kind of key is refused.
 - **Reach.** OpenRouter's recorded pages describe no read-only management key. A stolen one [creates keys without limits](../web/openrouter/create-a-new-api-key.md), and lists, changes and deletes the account's others.
 - **What holds it back.** Only the broker's code, which offers nothing but reads. Prepaid credits without automatic refill bound the loss.
 - **Revoke.** Delete the key in OpenRouter's settings, then look for keys you did not create.
 
 ## Runpod
 
-- **What is stored.** A key with the [Read Only](../web/runpod/manage-credentials.md) permission. The operator tells the person to choose it, and says that it could not check it when Runpod does not report a key's permission.
+- **What is stored.** A key with the [Read Only](../web/runpod/manage-credentials.md) permission. The operator tells the person to choose it, and says that Runpod does not report a key's permission, so it could not check it.
 - **Reach.** Reading the account: its pods, endpoints and billing. That includes the environment variables of pods and endpoints that are not Codeman's, which may hold secrets.
 - **Lifetime.** The recorded page mentions no expiry.
 - **Revoke.** Disable or delete the key in Runpod's console.
 
 ## Salad
 
-- **What is stored.** A Salad user's API key. Each user has [one key](../web/salad/using-the-api.md#authentication), which reaches every organization and project of that user, with no narrower permission in the recorded pages.
+- **What is stored.** A Salad user's API key. Each user has [one key](../web/salad/using-the-api.md#authentication), which reaches every organization and project of that user. [No key is read-only, or for one organization](../web/salad/build-with-ai-agents.md).
 - **Reach.** Everything the user can do, including creating containers that spend the credits.
 - **A user of its own is recommended**: a second Salad user, which belongs only to Codeman's organization. Its key is revoked, and its requests are counted, apart from the jobs'. It does not reach less: it can spend the same credits.
 - **Revoke.** As that user, choose **Change API Key** in Salad's portal, with the previous key ending **Now** ([refreshing](../web/salad/using-the-api.md#refreshing-api-keys)).

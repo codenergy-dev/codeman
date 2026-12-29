@@ -10,12 +10,14 @@ import { describe, type TestContext, test } from "node:test";
 import { promisify } from "node:util";
 import { passwordArguments, shortPlace, testLaunch } from "../testing/operator.ts";
 import { PLANTED } from "../testing/operator-operations.ts";
+import { visit } from "../testing/services.ts";
 import { TestKeys } from "../testing/vaults.ts";
 import { type MethodKeys, passwordKeys } from "./caller-keys.ts";
 import { type BrokerConnection, connectTo } from "./client.ts";
 import { KDF_BOUNDS, newKdf } from "./kdf.ts";
-import { nodeOptions, startBroker } from "./launch.ts";
+import { nodeOptions, SHARED_CODE, startBroker } from "./launch.ts";
 import type { LogEntry } from "./log.ts";
+import { RETURN_PORTS } from "./loopback.ts";
 import type { Place } from "./place.ts";
 import { newVaultId, openVault } from "./vault.ts";
 
@@ -158,6 +160,39 @@ describe("a broker in its own process", { concurrency: 4 }, () => {
     },
   );
 
+  test(
+    "C-4, C-10, C-11: under the broker's own permissions, it gives the script and listens",
+    LIMIT,
+    async (t) => {
+      const place = processPlace(t);
+      const { connection, keys } = await unlocked(place);
+      assert.equal(
+        (await ask(connection, "service.check", { service: "google" })).state,
+        "missing",
+      );
+      const google = { service: "google", how: "script", project: "my-project-1" };
+      const script = await prove(connection, "service.connect", google, keys.given());
+      assert.match((script as { script: string }).script, /^project='my-project-1'$/m);
+      // This broker has the real ports, and calls nobody before the browser comes back.
+      const register = {
+        ...{ service: "github", how: "register", owner: "octocat" },
+        ...{ kind: "user", pool: false },
+      };
+      const started = await prove(connection, "service.connect", register, keys.given());
+      const { port, href } = new URL((started as { address: string }).address);
+      assert.ok(RETURN_PORTS.some((known) => String(known) === port));
+      assert.match((await visit(href)).body, /github\.com\/settings\/apps\/new\?state=/);
+      assert.equal(
+        (await ask(connection, "service.check", { service: "github" })).state,
+        "waiting",
+      );
+      // A port that listens does not keep the process.
+      await ask(connection, "vault.lock");
+      while (brokersAt(place).length > 0) await new Promise((resolve) => setTimeout(resolve, 20));
+      await assert.rejects(visit(href));
+    },
+  );
+
   test("B-1: brokers started at once end as one, which every caller reaches", LIMIT, async (t) => {
     const place = processPlace(t);
     const children = [start(place), start(place), start(place)];
@@ -229,6 +264,7 @@ describe("a broker in its own process", { concurrency: 4 }, () => {
         run({}, [
           "--permission",
           `--allow-fs-read=${join(import.meta.dirname, "/")}`,
+          `--allow-fs-read=${SHARED_CODE}`,
           join(import.meta.dirname, "broker-main.ts"),
         ]),
       ]);

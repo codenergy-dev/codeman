@@ -3,7 +3,7 @@
 The [operator](../glossary.md#operator) is what a person runs on their own computer to see how Codeman is set up: a [broker](../glossary.md#broker), a CLI and a [Mac app](../glossary.md#mac-app). This page says what it protects, from whom, what it does not protect, and what each operation needs before it runs.
 
 > [!NOTE]
-> The maintainer approved this design on 2026-12-29. So far, `src/operator/` has the vault, the broker with the operations on the vault, and the client that reaches it. The services, the CLI and the app do not exist yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
+> The maintainer approved this design on 2026-12-29. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, and the client that reaches it. `doctor`, the CLI and the app do not exist yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
 
 | Page | Read it to … |
 | --- | --- |
@@ -87,13 +87,14 @@ The broker offers named [operations](../glossary.md#operation), such as `doctor`
 | Returns a secret | Returns a credential, whole or in part | It does not exist: no operation may declare it |
 
 - An operation of two classes takes the stricter one.
+- An operation may take different arguments for each service, as [`service.connect`](credentials.md#connecting) does. All its forms have the same class, and no call can be of two of them.
 - An operation without a class does not start: the broker refuses to run at all.
 - When in doubt, a read is sensitive.
 - `doctor` reads values, such as `CODEMAN_SETTINGS`, but returns only its verdict on them. It is a safe read.
 
 ### Operations on the vault
 
-The first delivery has these, besides the reads of `doctor`. Where one needs less than its class says, this table gives the reason, and no other operation may:
+The first delivery has these, besides the reads of `doctor` and [`service.check`](credentials.md#connecting). Where one needs less than its class says, this table gives the reason, and no other operation may:
 
 | Operation | Class | What it needs |
 | --- | --- | --- |

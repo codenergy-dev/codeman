@@ -1,4 +1,4 @@
-import { VaultError } from "./errors.ts";
+import { ServiceError, VaultError } from "./errors.ts";
 
 /** The codes of the broker's errors. See docs/operator/broker.md#messages. */
 export const REFUSAL_CODES = [
@@ -38,5 +38,6 @@ export function refusalFrom(error: unknown): Refusal {
   if (error instanceof VaultError) {
     return new Refusal(error.code === "bad-input" ? "bad-arguments" : "failed", error.message);
   }
+  if (error instanceof ServiceError) return new Refusal("failed", error.message);
   return new Refusal("failed", "The operation failed in the broker.");
 }

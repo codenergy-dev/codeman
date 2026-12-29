@@ -48,10 +48,13 @@ test("B-10: the options give back only the code and the vault's directory", () =
   const { place, entry, args } = ownLaunch();
   assert.deepEqual(args, []);
   const code = entry.replace(/\/broker-main\.ts$/, "");
+  // The only file outside the operator's own directory: how Google trades a token.
+  const shared = code.replace(/operator$/, "store/google.ts");
   const options = [
     "--disable-sigusr1",
     "--permission",
     `--allow-fs-read=${code}`,
+    `--allow-fs-read=${shared}`,
     `--allow-fs-read=${place.directory}`,
   ];
   const write = `--allow-fs-write=${place.directory}`;

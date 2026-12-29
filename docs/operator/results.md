@@ -75,7 +75,7 @@ The broker writes one JSON line for each call, refused ones included, in `log/br
 | `time` | When, in UTC |
 | `event` | `operation`, `unlock`, `lock`, `wrong-proof`, `start` or `end` |
 | `operation`, `class` | What was asked. An unknown name is logged as `unknown`, not copied |
-| `target` | The service, and the organization or repository, when there is one |
+| `target` | The service, such as `runpod`. Once a proof was accepted, also the organization, account or project it is for, such as `salad/acme` |
 | `outcome` | `done`, `refused`, `not-confirmed`, `expired`, `cancelled` or `failed` |
 | `method` | `password` or `touch-id`, when there was a proof |
 | `code` | The error's code, or [the reason for a lock](broker.md#when-it-locks) |
@@ -87,6 +87,7 @@ The broker writes one JSON line for each call, refused ones included, in `log/br
 - **Size.** At 5 MiB, the file becomes `broker.1.jsonl`, and the older ones move up. Four are kept, so the log takes at most 25 MiB.
 - **Unanswered.** A request for a proof that nobody answers leaves its line when it expires, or when its connection closes.
 - **Repeats.** What any program can repeat without a proof is logged at once, then once a minute with a count: the same safe read, refusal or unanswered request, with the same outcome. So an agent that asks all the time does not push the rest out. Each wrong proof keeps a line of its own, since [the broker slows them down](broker.md#wrong-proofs).
+- **After the answer.** What goes on in the background, such as waiting for a sign-in in the browser, has a line of its own when it ends.
 - **Before it acts.** The broker logs a confirmed operation as it starts, on a line without `outcome`, and as it ends. If it cannot write the log, it refuses everything but `status` and `vault.lock`.
 
 > [!NOTE]

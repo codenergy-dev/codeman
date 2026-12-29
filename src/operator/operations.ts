@@ -14,6 +14,7 @@ import type { LogEntry } from "./log.ts";
 import type { Place } from "./place.ts";
 import { proofKeyFrom } from "./proof.ts";
 import { Refusal } from "./refusal.ts";
+import type { Services } from "./services.ts";
 import type { OpenVault, VaultOptions } from "./vault.ts";
 
 /**
@@ -77,6 +78,8 @@ export interface Operation {
   readonly facts: readonly Fact[];
   /** The fields of the answer. What is not here never leaves the broker. */
   readonly returns: Fields;
+  /** For the log: the arguments with the service, and with the organization or account in it. */
+  readonly target?: { readonly service: string; readonly within?: string };
   readonly run: (context: Context, args: Arguments) => unknown;
   /** Locks the vault once it ran, with this reason in the log. */
   readonly thenLock?: "asked" | "reset";
@@ -101,6 +104,13 @@ export interface Context {
    * what cannot be cut without losing something belongs here.
    */
   readonly finish: <T>(work: () => Promise<T>) => Promise<T>;
+  /** The services' calls, limits and sign-ins, which last as long as the vault is open. */
+  readonly services: Services;
+  /**
+   * Work that goes on after the answer, such as waiting for the browser to come back. It ends when
+   * the vault locks. The log says how it ended.
+   */
+  readonly background: (work: (context: Context) => Promise<void>) => void;
   /** Tells the log which generation of the vault was written, when `vault` is not open. */
   readonly wrote: (generation: number) => void;
 }
@@ -145,24 +155,79 @@ export function needOf(operation: Pick<Operation, "name" | "class">): Need {
   return EXCEPTIONS.get(operation.name)?.[1] ?? NEED_OF_CLASS[operation.class];
 }
 
+/** One name has several declarations when what it takes depends on the service. */
+export type Registry = ReadonlyMap<string, readonly Operation[]>;
+
 /**
  * The operations by name. It throws when one lacks something, so the broker does not start: a
  * mistake in a declaration must not become an operation that asks for too little.
  */
-export function registry(operations: readonly Operation[]): ReadonlyMap<string, Operation> {
-  const byName = new Map<string, Operation>();
+export function registry(operations: readonly Operation[]): Registry {
+  const byName = new Map<string, Operation[]>();
   for (const operation of operations) {
     const problem = operationProblem(operation);
     if (problem) throw new TypeError(`The operation ${String(operation?.name)} ${problem}.`);
-    if (byName.has(operation.name)) throw new TypeError(`${operation.name} is declared twice.`);
-    byName.set(operation.name, operation);
+    const earlier = byName.get(operation.name) ?? [];
+    if (earlier.some((other) => !toldApart(other, operation))) {
+      throw new TypeError(`${operation.name} is declared twice.`);
+    }
+    if (earlier.some((other) => other.class !== operation.class)) {
+      throw new TypeError(`${operation.name} is declared in two classes.`);
+    }
+    byName.set(operation.name, [...earlier, operation]);
   }
   return byName;
 }
 
+/** The arguments with one possible value, such as the service. */
+function fixedArguments(operation: Operation): Map<string, string> {
+  return new Map(
+    Object.entries(operation.arguments).flatMap(([name, { form }]) =>
+      form.type === "choice" && form.of.length === 1 ? [[name, form.of[0] as string]] : [],
+    ),
+  );
+}
+
+/** Whether no call could be of both. */
+function toldApart(one: Operation, other: Operation): boolean {
+  const fixed = fixedArguments(other);
+  return [...fixedArguments(one)].some(
+    ([name, value]) => fixed.has(name) && fixed.get(name) !== value,
+  );
+}
+
+/** The declaration that a call is of. A name with several is told by the fixed arguments. */
+export function findOperation(
+  operations: Registry,
+  name: string,
+  given: Record<string, unknown>,
+): Operation {
+  const declared = operations.get(name) ?? [];
+  const [only] = declared;
+  if (!only) throw new Refusal("unknown-operation", "The broker has no such operation.");
+  if (declared.length === 1) return only;
+  const found = declared.find((operation) =>
+    [...fixedArguments(operation)].every(
+      ([argument, value]) => Object.hasOwn(given, argument) && given[argument] === value,
+    ),
+  );
+  if (!found) {
+    const names = [...new Set(declared.flatMap((one) => [...fixedArguments(one).keys()]))];
+    throw new Refusal("bad-arguments", `${name} has no form for that ${names.join(" and ")}.`);
+  }
+  return found;
+}
+
+/** What the log says that a call is about; undefined for an operation without a service. */
+export function targetOf({ target }: Operation, args: Arguments, whole: boolean) {
+  if (!target) return undefined;
+  const service = args.text(target.service);
+  return whole && target.within ? `${service}/${args.text(target.within)}` : service;
+}
+
 function operationProblem(operation: unknown): string | undefined {
   if (!isPlainObject(operation)) return "is not declared";
-  const { thenLock, ...rest } = operation;
+  const { thenLock, target, ...rest } = operation;
   if (!hasExactly(rest, ["name", "class", "arguments", "facts", "returns", "run"])) {
     return "does not declare exactly its name, class, arguments, facts, returned fields and code";
   }
@@ -185,6 +250,8 @@ function operationProblem(operation: unknown): string | undefined {
     const wrong = argumentProblem(argument, declaration);
     if (wrong) return `has an argument, ${argument}, which ${wrong}`;
   }
+  const wrongTarget = targetProblem(target, operation.arguments as Operation["arguments"]);
+  if (wrongTarget) return wrongTarget;
   if (!Array.isArray(facts)) return "has no facts declared";
   const names = new Set<string>();
   for (const fact of facts) {
@@ -201,6 +268,23 @@ function operationProblem(operation: unknown): string | undefined {
     return "has facts, and asks for no proof";
   }
   return undefined;
+}
+
+/** The log copies these arguments, so they must be ones that hold no secret. */
+function targetProblem(target: unknown, args: Operation["arguments"]): string | undefined {
+  if (target === undefined) return undefined;
+  if (!isPlainObject(target)) return "has a malformed target";
+  const { service, within, ...rest } = target;
+  const named = (name: unknown) =>
+    typeof name === "string" && Object.hasOwn(args, name) ? args[name] : undefined;
+  if (Object.keys(rest).length > 0 || named(service)?.form.type !== "choice") {
+    return "has a target that is not a service";
+  }
+  if (within === undefined) return undefined;
+  const inside = named(within);
+  return inside && !inside.secret && inside.form.type === "text"
+    ? undefined
+    : "has a target within something that the log may not hold";
 }
 
 function argumentProblem(name: string, declaration: unknown): string | undefined {

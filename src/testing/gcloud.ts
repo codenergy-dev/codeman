@@ -1,0 +1,190 @@
+import { execFile } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+
+/**
+ * A `gcloud` for the setup script of the operator: it keeps a project in files, and knows only the
+ * commands and the options that the script may use. It fails on any other, and on one that names
+ * the pool, the provider or the account of Codeman's jobs, which are in the project too.
+ */
+const GCLOUD = String.raw`#!/bin/bash
+set -u
+cd "$FAKE" || exit 1
+line="$*"
+printf '%s\n' "$line" >> calls
+count=$(($(cat count 2> /dev/null || echo 0) + 1))
+echo "$count" > count
+fail() { printf 'ERROR: (gcloud) %s\n' "$1" >&2; exit 1; }
+[[ \${CLOUDSDK_CORE_DISABLE_PROMPTS:-} == 1 ]] || fail "INVALID_ARGUMENT: gcloud may ask a question that nobody sees"
+[[ $count != "\${FAIL_AT:-0}" ]] || fail "\${FAIL_TEXT:-INTERNAL: planted failure}"
+
+project="" pool="" file="" format="" issuer="" condition="" mapping="" role="" member=""
+words=()
+for word in "$@"; do
+  case "$word" in
+    --project=*) project=\${word#*=} ;;
+    --workload-identity-pool=*) pool=\${word#*=} ;;
+    --jwk-json-path=*) file=\${word#*=} ;;
+    --format=*) format=\${word#*=} ;;
+    --issuer-uri=*) issuer=\${word#*=} ;;
+    --attribute-condition=*) condition=\${word#*=} ;;
+    --attribute-mapping=*) mapping=\${word#*=} ;;
+    --role=*) role=\${word#*=} ;;
+    --member=*) member=\${word#*=} ;;
+    --location=global | --condition=None | --display-name=*) ;;
+    -*) fail "INVALID_ARGUMENT: $word" ;;
+    *) words+=("$word") ;;
+  esac
+done
+set -- "\${words[@]}"
+[[ $1 == config || $project == my-project-1 || "$1 $2 \${3:-}" == "projects describe my-project-1" || "$1 $2 \${3:-}" == "projects add-iam-policy-binding my-project-1" ]] ||
+  fail "the script named another project: $line"
+[[ $pool == "" || $pool == codeman-operator ]] || fail "JOBS: $line"
+
+# A change is refused while the owner's access did not apply yet.
+changes() {
+  [[ -e $1 ]] && fail "ALREADY_EXISTS: $1"
+  may_change
+}
+may_change() {
+  local left
+  left=$(cat deny 2> /dev/null || echo 0)
+  ((left == 0)) || { echo $((left - 1)) > deny; fail "\${DENY_TEXT:-PERMISSION_DENIED: planted}"; }
+}
+exists() { [[ -e $1 ]] || fail "NOT_FOUND: $1"; }
+add_line() { grep -qxF -- "$2" "$1" 2> /dev/null || printf '%s\n' "$2" >> "$1"; }
+
+case "$1 $2 \${3:-} \${4:-}" in
+  "config get-value account ") echo owner@example.com ;;
+  "projects describe my-project-1 ") echo 123456789012 ;;
+  "services enable "*)
+    may_change
+    shift 2
+    for api in "$@"; do add_line apis "$api"; done ;;
+  "iam service-accounts describe codeman-operator@my-project-1.iam.gserviceaccount.com")
+    exists account
+    cat account ;;
+  "iam service-accounts create codeman-operator")
+    changes account
+    echo > account ;;
+  "projects add-iam-policy-binding my-project-1 ")
+    may_change
+    exists account
+    [[ $member == serviceAccount:codeman-operator@my-project-1.iam.gserviceaccount.com ]] || fail "JOBS: $line"
+    add_line roles "$role" ;;
+  "iam service-accounts add-iam-policy-binding codeman-operator@my-project-1.iam.gserviceaccount.com")
+    may_change
+    exists account
+    add_line binding "$role $member" ;;
+  "iam workload-identity-pools describe codeman-operator")
+    exists pool
+    cat pool ;;
+  "iam workload-identity-pools create codeman-operator")
+    changes pool
+    echo ACTIVE > pool ;;
+  "iam workload-identity-pools providers describe")
+    [[ $5 == vault ]] || fail "JOBS: $line"
+    exists keys
+    # Another vault's script uploads at the same moment.
+    if [[ -e race ]]; then cp race keys; rm race; fi
+    printf '{"state": "%s", "disabled": %s, "attributeCondition": "%s", "attributeMapping": {"google.subject": "%s"}, "oidc": {"issuerUri": "%s", "jwksJson": "%s"}}' \
+      "$(cat state)" "$(cat disabled)" "$(cat condition)" "$(cat mapping)" "$(cat issuer)" "$(sed 's/"/\\"/g' keys)" ;;
+  "iam workload-identity-pools providers create-oidc")
+    [[ $5 == vault ]] || fail "JOBS: $line"
+    exists pool
+    changes keys
+    cp "$file" keys
+    echo ACTIVE > state
+    echo false > disabled
+    echo "$condition" > condition
+    echo "\${mapping#google.subject=}" > mapping
+    echo "$issuer" > issuer ;;
+  "iam workload-identity-pools providers update-oidc")
+    [[ $5 == vault ]] || fail "JOBS: $line"
+    exists keys
+    may_change
+    cp "$file" keys
+    # Another vault's script uploaded what it had read before this one.
+    if [[ -e late ]]; then cp late keys; rm late; fi ;;
+  *) fail "INVALID_ARGUMENT: $line" ;;
+esac
+`.replaceAll("\\$", "$");
+
+const NOT_STATE = ["bin", "calls", "count", "deny", "home", "script.sh"];
+
+export interface ScriptRun {
+  readonly code: number;
+  readonly output: string;
+  readonly errors: string;
+}
+
+/** A Google Cloud project, on which a script runs as in Cloud Shell. */
+export class CloudShell {
+  readonly #directory: string;
+
+  constructor(t: TestContext) {
+    this.#directory = mkdtempSync(join(tmpdir(), "cm-gcloud-"));
+    t.after(() => rmSync(this.#directory, { recursive: true, force: true }));
+    mkdirSync(join(this.#directory, "bin"));
+    mkdirSync(join(this.#directory, "home"));
+    writeFileSync(join(this.#directory, "bin", "gcloud"), GCLOUD, { mode: 0o755 });
+  }
+
+  run(script: string, env: Record<string, string> = {}, answer = "y"): Promise<ScriptRun> {
+    const path = join(this.#directory, "script.sh");
+    writeFileSync(path, script);
+    this.set("count", "0");
+    return new Promise((resolve) => {
+      const child = execFile(
+        "bash",
+        [path],
+        {
+          env: {
+            PATH: `${join(this.#directory, "bin")}:${process.env.PATH}`,
+            HOME: join(this.#directory, "home"),
+            TMPDIR: join(this.#directory, "home"),
+            FAKE: this.#directory,
+            CODEMAN_PAUSE: "0",
+            ...env,
+          },
+          timeout: 20_000,
+        },
+        (error, output, errors) =>
+          resolve({ code: error ? Number(error.code ?? -1) : 0, output, errors }),
+      );
+      child.stdin?.end(`${answer}\n`);
+    });
+  }
+
+  /** What the project has, by the file that keeps it. */
+  get state(): Record<string, string> {
+    return Object.fromEntries(
+      readdirSync(this.#directory)
+        .filter((name) => !NOT_STATE.includes(name))
+        .map((name) => [name, this.get(name)]),
+    );
+  }
+
+  get keys(): Record<string, unknown>[] {
+    return JSON.parse(this.get("keys")).keys;
+  }
+
+  get calls(): string[] {
+    return this.get("calls").trim().split("\n");
+  }
+
+  /** What the script left in its own directories. */
+  get leftovers(): string[] {
+    return readdirSync(join(this.#directory, "home"));
+  }
+
+  get(name: string): string {
+    return readFileSync(join(this.#directory, name), "utf8");
+  }
+
+  set(name: string, text: string): void {
+    writeFileSync(join(this.#directory, name), text);
+  }
+}
