@@ -52,7 +52,7 @@ The app has a CLI screen of its own, which runs all of Codeman's commands. What 
 - **A screen that is not built** is in the menu of a development build only, and says so. A release has only the screens that work.
 - **The side menu** is in every screen, with the vault's state at its foot. While the vault is unlocked, it shows until when, and a button to lock it.
 - **Nothing asks by itself.** Even the first vault starts with a button. Each form for a password opens after the person presses one, and does not come back by itself after the vault locks.
-- **Without a mouse.** Tab reaches everything, with a ring around what has the focus, and Escape cancels. VoiceOver reads each control's name and state, each title, and each notice as it appears.
+- **Without a mouse.** Tab reaches everything, with a ring around what has the focus, and Escape cancels. The app gives each control, title and notice its name, role and state. [VoiceOver does not say all of them](#a-field-is-never-disabled).
 - **Contrast.** Each theme has at least the contrast of WCAG's level AA in both modes, and High contrast has that of AAA. No color tells anything alone. A test computes it.
 - **The size of the text** is chosen in the app, up to 140%, since macOS gives Flutter none.
 
@@ -72,6 +72,15 @@ The window [shows what the person confirms](security.md#what-the-person-sees) fr
 - **After 2 minutes** the request is gone. The window drops what was typed, and offers to ask again.
 - **When the vault locks meanwhile,** the confirmation closes, and says why.
 - **A new password's keys** are made by the child, so the window cannot compare their digests. It compares their names and form, and the child compares the rest.
+
+### A field is never disabled
+
+While the app waits for an answer, a field looks faded and takes no typing, but the system still sees it as a field in use.
+
+- **Why.** With VoiceOver on, or another program that uses the system's accessibility, Flutter 3.50.4 crashes when the text of a field changes at the moment that the field becomes disabled or read-only. The app clears the password at that moment. Flutter takes the field for one that can be edited, in `AccessibilityBridgeMac.mm`, when it no longer is.
+- **How it is kept.** A test fails if a field of the app can be disabled or read-only, or takes typing while it waits. No test of Flutter's runs that part of it, so [trying it by hand](mac-app-trials.md#on-any-mac) with VoiceOver on is still needed.
+
+Flutter's text fields on macOS do not give the system their labels either. So VoiceOver says that it is on a text field, and not which one. The app cannot correct that.
 
 ### Where the password goes
 

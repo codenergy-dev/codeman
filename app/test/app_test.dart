@@ -426,6 +426,60 @@ void main() {
     });
   });
 
+  testWidgets('a field that waits is still a field, and takes no typing', (
+    tester,
+  ) async {
+    // Flutter crashes on macOS, with a screen reader on, when a field is disabled or read-only at
+    // the moment that its text changes. See docs/operator/mac-app.md#a-field-is-never-disabled.
+    final handle = tester.ensureSemantics();
+    final core = FalseCore();
+    await _open(tester);
+    Future<void> check(int count) async {
+      final fields = find.byType(EditableText);
+      expect(fields, findsNWidgets(count));
+      for (var index = 0; index < count; index += 1) {
+        expect(
+          tester.getSemantics(fields.at(index)),
+          isSemantics(isTextField: true, isEnabled: true, isReadOnly: false),
+        );
+        final controller = tester
+            .widget<EditableText>(fields.at(index))
+            .controller;
+        final before = controller.text;
+        await tester.type(fields.at(index), 'typed while it waits');
+        expect(controller.text, before);
+      }
+    }
+
+    core.isSlowToCreate = true;
+    await tester.choose('Create the vault…');
+    await tester.fillNew(_right);
+    await tester.tap(find.text('Create the vault').last);
+    await tester.pump();
+    await check(2);
+    core.release();
+    await tester.tell(core, FalseCore.locked());
+    core.isSlow = true;
+    await tester.choose('Unlock');
+    await tester.confirm(_right);
+    expect(find.text('Checking…'), findsOneWidget);
+    await check(1);
+    core.release();
+    await tester.pumpAndSettle();
+    handle.dispose();
+  });
+
+  test('no field of the app is ever disabled or read-only', () {
+    final sources = Directory('lib').listSync().whereType<File>();
+    for (final file in sources) {
+      expect(
+        RegExp(r'\b(enabled|readOnly):').hasMatch(file.readAsStringSync()),
+        isFalse,
+        reason: file.path,
+      );
+    }
+  });
+
   testWidgets('every control has a name, a role and a size for a hand', (
     tester,
   ) async {

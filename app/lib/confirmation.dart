@@ -258,7 +258,7 @@ class _ConfirmationState extends State<_Confirmation> {
               label: context.say(isUnlock ? Say.password : Say.currentPassword),
               controller: _password,
               focus: _focus,
-              isEnabled: !_isBusy,
+              isHeld: _isBusy,
               autofocus: true,
               onSubmitted: _confirm,
             ),
@@ -404,12 +404,16 @@ class _PanelState extends State<Panel> {
 /// A field for a password: hidden, with no suggestion and no correction, and pasting works. What
 /// is typed leaves the memory only when Dart collects it, so whoever reads it clears the field at
 /// once. See docs/operator/mac-app.md#where-the-password-goes.
+///
+/// While it [isHeld], it takes no typing. It is never disabled or read-only: when its text changes
+/// at the same time, as it does here, Flutter 3.50.4 crashes on macOS with a screen reader on. See
+/// docs/operator/mac-app.md#a-field-is-never-disabled.
 class PasswordField extends StatelessWidget {
   const PasswordField({
     required this.label,
     required this.controller,
     this.focus,
-    this.isEnabled = true,
+    this.isHeld = false,
     this.autofocus = false,
     this.onChanged,
     this.onSubmitted,
@@ -419,7 +423,7 @@ class PasswordField extends StatelessWidget {
   final String label;
   final TextEditingController controller;
   final FocusNode? focus;
-  final bool isEnabled;
+  final bool isHeld;
   final bool autofocus;
   final ValueChanged<String>? onChanged;
   final VoidCallback? onSubmitted;
@@ -427,18 +431,23 @@ class PasswordField extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LabeledField(
     label: label,
-    child: TextField(
-      controller: controller,
-      focusNode: focus,
-      enabled: isEnabled,
-      autofocus: autofocus,
-      obscureText: true,
-      autocorrect: false,
-      enableSuggestions: false,
-      onChanged: onChanged,
-      // Enter does not take the focus away, as when the password cannot be sent yet.
-      onEditingComplete: () {},
-      onSubmitted: (_) => onSubmitted?.call(),
+    child: Opacity(
+      opacity: isHeld ? 0.5 : 1,
+      child: TextField(
+        controller: controller,
+        focusNode: focus,
+        autofocus: autofocus,
+        obscureText: true,
+        autocorrect: false,
+        enableSuggestions: false,
+        inputFormatters: [
+          if (isHeld) TextInputFormatter.withFunction((before, _) => before),
+        ],
+        onChanged: onChanged,
+        // Enter does not take the focus away, as when the password cannot be sent yet.
+        onEditingComplete: () {},
+        onSubmitted: (_) => isHeld ? null : onSubmitted?.call(),
+      ),
     ),
   );
 }

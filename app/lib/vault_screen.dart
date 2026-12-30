@@ -493,7 +493,7 @@ class _NewPasswordState extends State<NewPassword> {
           controller: _password,
           focus: _focus,
           onChanged: _typed,
-          isEnabled: !_isBusy,
+          isHeld: _isBusy,
           onSubmitted: FocusScope.of(context).nextFocus,
         ),
         _Length(_password.text.runes.length),
@@ -502,7 +502,7 @@ class _NewPasswordState extends State<NewPassword> {
           controller: _again,
           focus: _againFocus,
           onChanged: _typed,
-          isEnabled: !_isBusy,
+          isHeld: _isBusy,
           onSubmitted: _send,
         ),
         if (_isDifferent)

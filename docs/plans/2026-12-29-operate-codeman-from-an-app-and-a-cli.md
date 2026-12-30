@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T16:52:29-03:00
+updated_at: 2026-12-30T18:13:23-03:00
 commit: e87b134
 ---
 
@@ -485,6 +485,8 @@ The CLI is built, over the broker's operations, and [its page](../operator/cli.m
 The design is written, and [the base](../operator/mac-app.md) is built as [a development build](../operator/mac-app-build.md): the sandbox, the broker that lives with the app, its CLI, the signing, and [the window](../operator/mac-app.md#the-window) with its side menu, the Vault and Appearance screens, and the command that saves images of the screens. The rest is left: Integrations, Log, CLI, the first-run flow, Touch ID, the import, and [the trials](../operator/mac-app-trials.md) that need a hand, the Apple account or an Apple silicon Mac.
 
 First, write the approved design of [decision 19](#19-the-design-of-the-sandboxed-app) into [the security design](../operator/security.md) and the pages beside it, with its requirements and the trials still to do. No code of the app comes before that.
+
+The maintainer made and unlocked a false vault in the real window, by keyboard alone. With VoiceOver on, the app crashed at the unlock: [the cause](../operator/mac-app.md#a-field-is-never-disabled) is corrected. How well VoiceOver reads the screens is not a priority now.
 
 Then:
 

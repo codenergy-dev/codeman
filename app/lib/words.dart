@@ -146,7 +146,10 @@ abstract final class Say {
     'You can set this file aside, make a new vault, and connect the services again. Nothing in them is lost.',
     'Você pode guardar este arquivo à parte, criar um cofre novo e conectar os serviços de novo. Nada neles se perde.',
   );
-  static const reset = Words('Set the vault aside…', 'Começar com outro cofre…');
+  static const reset = Words(
+    'Set the vault aside…',
+    'Começar com outro cofre…',
+  );
   static const resetConfirm = Words(
     'Set the vault aside, and start again',
     'Começar com outro cofre',
