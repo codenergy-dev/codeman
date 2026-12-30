@@ -118,6 +118,7 @@ Registering uses the same ports, with `redirect_url` in [the manifest](../web/gi
 - The broker renews the sign-in when the access token has less than 5 minutes left. Calls at the same time share one renewal.
 - GitHub ends the earlier pair at once, so the new one is written in the vault before it is used. If the write fails, the broker keeps the pair in memory, and writes it before anything else uses it.
 - If the broker ends between GitHub's answer and the write, the pair is lost. The check then says to sign in again.
+- Two vaults cannot share a sign-in: the first renewal ends the other's pair. This is why [importing a vault](mac-app.md#importing-the-vault-of-a-clone) into the app will be a move.
 - A new sign-in first revokes the earlier one. If it then fails, the person signs in again.
 
 ### The device flow
@@ -247,7 +248,7 @@ The operator also works with the Salad user of Codeman's jobs. The vault then ho
 | When | What happens | What to do |
 | --- | --- | --- |
 | Connecting Salad | Nothing, if the key is copied. **Change API Key** makes another, and ends the jobs' | Copy the current key from Salad's portal |
-| Every day | The operator and the jobs share [240 requests a minute](../web/salad/using-the-api.md#rate-limits). Past them, a job's request to Salad may fail | Nothing: the broker sends at most 20 a minute |
+| Every day | The operator and the jobs share [240 requests a minute](../web/salad/using-the-api.md#rate-limits). Past them, a job's request to Salad may fail | Nothing: the broker sends at most 20 a minute, and [the app's](mac-app.md#the-app-and-a-clone-on-one-mac) will count its own |
 | Disconnecting Salad | The key leaves the vault, and still works for the jobs | Do not change it at Salad |
 | The vault or its password may have been stolen | The thief has the jobs' key | Change it at once, ending the previous key **Now**. Then update the secret and the vault |
 | Changing the key for any reason | The runs in progress are affected, as below | Follow the steps below |

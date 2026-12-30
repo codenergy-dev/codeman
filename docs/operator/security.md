@@ -3,9 +3,7 @@
 The [operator](../glossary.md#operator) is what a person runs on their own computer to see how Codeman is set up: a [broker](../glossary.md#broker), a CLI and a [Mac app](../glossary.md#mac-app). This page says what it protects, from whom, what it does not protect, and what each operation needs before it runs.
 
 > [!NOTE]
-> The maintainer approved this design on 2026-12-29. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, the layers that protect what they return, the CLI and `doctor`. The app does not exist yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
->
-> The app will come from the Mac App Store, which changes where the vault is on a Mac and who asks for the password there. These pages describe what is built today. The plan's [step 7](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#7-build-the-app) revises them before any code of the app.
+> The maintainer approved this design on 2026-12-29, and [what differs in the Mac app](mac-app.md) on 2026-12-30. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, the layers that protect what they return, the CLI and `doctor`. **The app does not exist yet:** wherever these pages speak of it or of Touch ID, they say what it will do. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
 
 | Page | Read it to … |
 | --- | --- |
@@ -15,6 +13,8 @@ The [operator](../glossary.md#operator) is what a person runs on their own compu
 | [The broker](broker.md) | Know the process that opens the vault, its socket, its messages and when it locks |
 | [What operations return](results.md) | Know how an answer is kept free of credentials, and what the log keeps |
 | [Credentials](credentials.md) | Know what is stored for each service, its reach if stolen, and how to revoke it |
+| [The Mac app](mac-app.md) | Know what will differ in the app: who may ask, where the vault is, its CLI and its entitlements |
+| [Trials of the Mac app](mac-app-trials.md) | Know what its design relies on that is not proven yet |
 | [Requirements](requirements.md) | Find the checkable form of these pages, which the tests refer to |
 
 ## What is protected
@@ -112,6 +112,8 @@ The first delivery has these, besides [the reads of `doctor`](doctor.md#operatio
 | `vault.remove-touch-id` | Write | A proof |
 | `vault.reset` | Write | The person types a word in the terminal or the app. It cannot need a proof, since it is for a forgotten password. It [moves the old file aside](vault.md#corruption), deletes nothing, and locks. `vault.create` then makes the new vault |
 | `service.connect`, `service.replace`, `service.disconnect` | Write | A proof |
+
+The app will add one, `vault.import`, for [the vault of a clone](mac-app.md#importing-the-vault-of-a-clone).
 
 **Unlocking is a confirmation too.** It lets every program of the user make safe reads until the vault [locks](broker.md#locking), 15 minutes after the last confirmation. The person sees that sentence before the password.
 
@@ -232,9 +234,9 @@ The Mac app keeps a random key of 32 bytes in the keychain, which it can read on
 - **The app's own code**, in Swift, reads the request, compares it and computes the proof. The Touch ID key never goes to Node.js. Only an unlock sends the wrap key made from it.
 
 > [!IMPORTANT]
-> The Node.js inside the app must have no keychain entitlement. Any program can start that Node.js with a script of its own, and would then be the app in the system's eyes.
+> The Node.js inside the app must have [no keychain entitlement](mac-app.md#the-entitlements). A program that made it run a script of its own would otherwise be the app in the system's eyes.
 
-The app asks for Touch ID only for what the person just did in it. A request from the CLI in a terminal, or from any other program, never makes the app ask.
+The app asks for Touch ID or the password only for what the person just did in it. A request from the CLI in a terminal, or from any other program, [never makes the app ask](mac-app.md#who-can-make-the-app-ask).
 
 ## What the person sees
 
@@ -272,6 +274,8 @@ Two files of data in `src/operator/` keep the CLI and the app the same:
 To add an operation that needs a proof, add its sentence to the first file. A test compares the sentences with the broker's declarations, and fails for one that is missing or that leaves out an argument or a fact.
 
 ## Asking for the password in a terminal
+
+This is for the CLI of a clone. The one of the app [asks for no password](mac-app.md#who-can-make-the-app-ask).
 
 An agent may be the one driving the terminal. The CLI cannot know, so these rules only keep the password from being captured by accident:
 

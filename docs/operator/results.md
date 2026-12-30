@@ -80,7 +80,7 @@ Marking helps a careful reader. It does not stop an agent from following what th
 
 ## The log
 
-The broker writes one JSON line for each call, refused ones included, in `log/broker.jsonl` ([where it is](vault.md#where-it-is)).
+The broker writes one JSON line for each call, refused ones included, in `log/broker.jsonl` ([where it is](vault.md#where-it-is), and [for the app](mac-app.md#where-things-are)).
 
 | Field | What it holds |
 | --- | --- |

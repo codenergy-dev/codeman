@@ -2,6 +2,8 @@
 
 `codeman` is the [operator](../glossary.md#operator) in a terminal, on macOS and Linux. It is a caller of [the broker](broker.md) like any other: it holds no credential, and asks you for the vault's password when an operation needs [a proof](security.md#proofs).
 
+This page is about the CLI of a clone. The Mac app does not exist yet. It will bring [a CLI of its own](mac-app.md#the-cli-of-the-app), which only reads and locks the vault.
+
 ## Start it
 
 1. Have Node.js 24.7 or later in your `PATH`. The CLI runs from a clone of this repository, without `npm ci` or a build.

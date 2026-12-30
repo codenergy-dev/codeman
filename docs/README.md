@@ -85,6 +85,8 @@ An app and a CLI that check, from your own computer, how Codeman is set up. The 
 | [What operations return](operator/results.md) | Know how answers are kept free of credentials, and what the log keeps |
 | [Sensitive fields](operator/sensitive-fields.md) | Find the fields of the services' answers that are never returned, and why |
 | [The operator's credentials](operator/credentials.md) | Know what is stored for each service, and how to revoke it |
+| [The Mac app](operator/mac-app.md) | Know how the app will differ from a clone. It is not built yet |
+| [Trials of the Mac app](operator/mac-app-trials.md) | Know what the app's design relies on that is not proven yet |
 | [Requirements](operator/requirements.md) | Find the checkable requirements the tests refer to |
 
 ## How it works

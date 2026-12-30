@@ -4,6 +4,8 @@ The [vault](../glossary.md#vault) is one encrypted file with the credentials the
 
 ## Where it is
 
+For the CLI of a clone. The app will keep its own vault [in its container](mac-app.md#where-things-are), and can [import](mac-app.md#importing-the-vault-of-a-clone) the one of a clone.
+
 | System | Directory |
 | --- | --- |
 | macOS | `~/Library/Application Support/Codeman/` |

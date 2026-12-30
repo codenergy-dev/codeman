@@ -3,6 +3,7 @@
 The checkable form of [the operator's security](security.md) and the pages beside it. Each test names the requirement it covers, such as `V-3`, and each requirement has a test or a check in the step of the [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#steps) it names.
 
 - An ID is never used again for something else. A requirement that is dropped stays, marked as dropped, with the reason.
+- What names the app is not built yet: [step 7](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#7-build-the-app) of the plan builds it, by [its design](mac-app.md).
 - A check marked "by hand" cannot be automated on CI. The step that builds it records its result.
 
 ## Operations and classes
@@ -30,7 +31,7 @@ The checkable form of [the operator's security](security.md) and the pages besid
 | P-8 | A fact that changed since the request makes the broker refuse | 3 |
 | P-9 | A proof made with the password's or the Touch ID key's proof key is accepted, and one made with a wrap key is not | 3 |
 | P-10 | Changing the password and adding Touch ID refuse a proof from Touch ID | 3 |
-| P-11 | The Touch ID item is readable by the signed app after Touch ID, and by no other program, the app's own Node.js running another script included | 1 and 7, by hand |
+| P-11 | The Touch ID item is readable by the signed app after Touch ID, and by no other program, the app's own Node.js running another script and the entry of its CLI included | 1 and 7, by hand |
 | P-12 | Two proofs in a row ask for Touch ID twice | 7, by hand |
 | P-13 | An interface computes the proof over the bytes it received. No code of the CLI or the app writes a request | 6, 7 |
 | P-14 | An interface refuses a request that is not UTF-8, not a list of pairs of strings, or whose names are not exactly the operation's, each once and in order. The same examples test TypeScript, Dart and Swift | 6, 7 |
@@ -47,9 +48,13 @@ The checkable form of [the operator's security](security.md) and the pages besid
 | T-3 | Control characters, line breaks, direction marks and characters without width are shown as codes | 6, 7 |
 | T-4 | A secret argument is shown only as hidden, with the length the request gives. Its digest is not shown | 6, 7 |
 | T-5 | Neither the CLI nor the app asks for the password or Touch ID when the request's operation or arguments differ from those it sent, a secret's length or digest and the technical arguments included | 6, 7 |
-| T-6 | The CLI reads a password or a credential only from `/dev/tty`, with the echo off, and discards earlier input. Without a terminal it fails with `needs-person` | 6 |
+| T-6 | The CLI of a clone reads a password or a credential only from `/dev/tty`, with the echo off, and discards earlier input. Without a terminal it fails with `needs-person` | 6 |
 | T-7 | No option, argument, environment variable or file of the CLI takes a password or a credential | 6 |
 | T-8 | The text of an unlock says that every program of the user may make safe reads until it locks | 6, 7 |
+| T-9 | The app asks for the password or Touch ID only after the person presses a button in its window for that operation. Opening the app, bringing it to the front or a message from the broker never does | 7 |
+| T-10 | The app declares no URL scheme, document type, service or scripting | 7 |
+| T-11 | The CLI of the app never asks for a password or a credential. What needs a proof fails with `needs-person`, and names the screen of the app. It waits for an unlock only at a terminal, and at most 2 minutes | 7 |
+| T-12 | While the vault is unlocked, every screen of the app shows until when, and a way to lock it | 7 |
 
 ## The vault
 
@@ -62,12 +67,15 @@ The checkable form of [the operator's security](security.md) and the pages besid
 | V-5 | A write stopped at any point leaves the old file or the new one, whole | 3 |
 | V-6 | A write is refused, and the vault locks, when the file on disk has another vault ID or generation | 3 |
 | V-7 | After a change of password, the old password with an old file does not open the new one, and the Touch ID entry is gone | 3 |
-| V-8 | The file and its directories have the modes of [the table](vault.md#where-it-is). A symbolic link, another owner or a wider mode is refused | 3 |
-| V-9 | `HOME` and `XDG_DATA_HOME` do not change where the vault is | 3 |
+| V-8 | The file and its directories have the modes of [the table](vault.md#where-it-is), in [the places of the app](mac-app.md#where-things-are) too. A symbolic link, another owner or a wider mode is refused | 3, 7 |
+| V-9 | `HOME` and `XDG_DATA_HOME` do not change where the vault is. The app and its CLI start nothing when the system gives another path for the group than the core computes | 3, 7 |
 | V-10 | A password under 8 characters, or that breaks one of [the rules](vault.md#the-password), is refused. The same password in another Unicode form opens the vault | 3 |
 | V-11 | A file that does not open is never overwritten | 3 |
 | V-12 | An unlock with a lower generation than the log's last warns | 3 |
 | V-13 | A new password of 8 to 14 characters is accepted only after [the warning](vault.md#encouraging-a-long-password), in the CLI and in the app | 6, 7 |
+| V-14 | The CLI of the app cannot open the vault's file or the log | 7, by hand |
+| V-15 | The CLI of a clone never opens the app's places. The app and its CLI never open the clone's, except the file the person chooses to import | 7 |
+| V-16 | `vault.import` is refused when a vault exists. It writes a new ID, salt and data key, leaves no copy, and never changes the original | 7 |
 
 ## The broker
 
@@ -79,16 +87,20 @@ The checkable form of [the operator's security](security.md) and the pages besid
 | B-4 | A message with an unknown version or field is refused, `__proto__` included | 3 |
 | B-5 | The vault locks 15 minutes after the last accepted proof, however many safe reads arrive | 3 |
 | B-6 | The vault locks before answering anything, after a gap of 30 seconds in the broker's beat | 3 |
-| B-7 | Locking ends the process, and cancels what runs, except a sign-in renewal or a write under way | 3 |
+| B-7 | Locking ends the process, and cancels what runs, except a sign-in renewal or a write under way. The end of the app locks its broker, with the reason `app` | 3, 7 |
 | B-8 | From the fifth wrong proof in a row, attempts are refused for a growing time, over any connection, and a right one ends the count | 3 |
-| B-9 | The broker ends before listening when its environment has a variable of [the table](broker.md#environment), or its command line an unexpected option | 3 |
+| B-9 | The broker ends before listening when its environment has a variable of [the table](broker.md#environment), or its command line an unexpected option. The app's also ends when its standard input is not a pipe | 3, 7 |
 | B-10 | `SIGUSR1` does not open the inspector, and the broker cannot start a program, a worker or an addon | 3 |
 | B-11 | A certificate that only an environment variable or the system trusts is refused. No request goes through a proxy | 3 |
 | B-12 | A credential is sent only over HTTPS to its own service's hosts. A redirect fails the call | 4 |
 | B-13 | An uncaught error leaves no message, stack, report or core dump | 3 |
-| B-14 | The Node.js inside the app has no `get-task-allow`, no entitlement for environment variables or unsigned libraries, and none for the keychain | 8 |
-| B-15 | The CLI does not ask for a password when it finds a variable of the table | 6 |
-| B-16 | The Mac app locks the vault before the Mac sleeps, and when it quits or crashes | 7, by hand |
+| B-14 | Each program inside the app has the hardened runtime, and exactly the entitlements of [the table](mac-app.md#the-entitlements). So its Node.js has no `get-task-allow`, no entitlement for environment variables or unsigned libraries, and none for the keychain | 7, 8 |
+| B-15 | The CLI of a clone does not ask for a password when it finds a variable of the table | 6 |
+| B-16 | The Mac app locks the vault before the Mac sleeps, and when it quits, crashes or is killed | 7, by hand |
+| B-17 | At most 15 seconds after the app quits, crashes or is killed, none of its processes runs | 7 |
+| B-18 | Only the app starts its broker. The CLI of the app starts none | 7 |
+| B-19 | The app's Node.js does not run when it is started outside a sandbox. The entry of the app's CLI lets its caller choose no script, option or variable of Node.js | 7, 8 |
+| B-20 | The path of the app's socket fits a short name of 36 bytes. A longer one is refused with a message | 7 |
 
 ## What operations return
 

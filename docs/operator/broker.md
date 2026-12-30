@@ -2,6 +2,8 @@
 
 The [broker](../glossary.md#broker) is the only process that opens [the vault](vault.md). This page describes how it starts, its socket and messages, when it locks, and what surrounds it: memory, environment variables and network. What it asks before an operation is in [the operator's security](security.md).
 
+This is the broker of a clone, which is what is built. The app's will be the same code, with [another place](mac-app.md#where-things-are) for its socket and [another life](mac-app.md#the-life-of-the-broker).
+
 ## Life
 
 ```mermaid
@@ -16,7 +18,7 @@ stateDiagram-v2
 
 ### Starting
 
-1. The CLI, or the app's child process, connects to the socket. If a broker answers, it uses that one.
+1. The CLI connects to the socket. If a broker answers, it uses that one.
 2. Otherwise it starts one, detached, through `/bin/sh`, which sets `ulimit -c 0` and replaces itself with Node.js in [a clean environment](#environment).
 3. The broker checks its own environment and [the directories](vault.md#where-it-is), then listens. Any failed check ends it with a reason.
 4. The caller waits up to 5 seconds for it to answer.
@@ -89,7 +91,7 @@ The vault locks when the first of these happens:
 - **15 minutes without use**, where only an accepted proof counts as use, the unlock's included;
 - **the computer sleeps**;
 - **a caller asks**, with `vault.lock`;
-- **the Mac app quits**, which its child process notices even after a crash;
+- **the Mac app ends**, for [the broker of the app](mac-app.md#the-life-of-the-broker);
 - **something is wrong**: the socket or the file is no longer the broker's own.
 
 ### Why safe reads do not count
@@ -114,7 +116,7 @@ Node.js gets no notice of sleep. The broker finds out in two ways:
 2. It cancels its calls to services. A renewal of the GitHub sign-in, or a write of the vault's file, gets up to 10 seconds to end, since cutting it would lose the sign-in.
 3. It answers `locked` to the operations it cancelled, closes the socket and ends.
 
-A broker that is locked already ends in the same way, so `vault.lock` always ends the process. The log has the reason: `idle`, `sleep`, `asked`, `reset`, `socket`, `file`, `signal` when the system ends the process, or `unused` after a minute without a connection.
+A broker that is locked already ends in the same way, so `vault.lock` always ends the process. The log has the reason: `idle`, `sleep`, `asked`, `reset`, `socket`, `file`, `signal` when the system ends the process, or `unused` after a minute without a connection. The app will add `app`, for when it ends.
 
 ## Wrong proofs
 
@@ -133,11 +135,9 @@ While unlocked, the broker holds the data key, the credentials and the services'
 - **Another program reading it.** On Linux, it depends on the system's settings for debuggers. On the Mac, it depends on how Node.js is signed.
 
 > [!WARNING]
-> The official Node.js for macOS is signed with `get-task-allow`, and with entitlements that let environment variables and unsigned libraries load code into it ([entitlements](../web/nodejs/node-tools-osx-entitlements-plist-at-ce7aaf1.md)). So a debugger of the same user can read a broker started from a checkout. The Node.js inside the app is signed again without them.
+> The official Node.js for macOS is signed with `get-task-allow`, and with entitlements that let environment variables and unsigned libraries load code into it ([entitlements](../web/nodejs/node-tools-osx-entitlements-plist-at-ce7aaf1.md)). So a debugger of the same user can read a broker started from a checkout. The Node.js inside the app will be signed again without them.
 
-The app's Node.js keeps only the entitlement that just-in-time compilation needs, under the [hardened runtime](../web/apple/hardened-runtime.md). [Notarization refuses](../web/apple/resolving-common-notarization-issues.md) `get-task-allow` in any case.
-
-On Intel, that entitlement is `allow-unsigned-executable-memory`, as step 1 of the [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#results) found with Node.js 24.24.0. Apple Silicon is not tried yet. `NODE_OPTIONS` still loads code into this Node.js, so [the clean environment](#environment) and the absence of a keychain entitlement are what protect it.
+What it keeps, and why, is in [the entitlements of the app](mac-app.md#the-entitlements). `NODE_OPTIONS` still loads code into that Node.js, so [the clean environment](#environment) and the absence of a keychain entitlement protect it too.
 
 ### Files that would hold memory
 
@@ -168,7 +168,7 @@ Node.js obeys environment variables that load other code, trust other certificat
 
 - **The broker** starts with an empty environment, and its options on the command line. It checks both as it starts, and ends if it finds a variable of this table, any `NODE_*` or `OPENSSL_*`, a proxy's in lower case, or an option it does not expect.
 - **The CLI** starts through a launcher of its own, a short shell script that keeps only `TERM`, `LANG`, `LC_*` and [`NO_COLOR`](cli.md#json). It also sets `ulimit -c 0` and `--disable-sigusr1`, as for the broker, since the CLI holds the password for a moment. If the CLI finds one of these variables, it does not ask for a password, and says which one.
-- **The app** starts its child process with an empty environment.
+- **The app** will start its child process with an empty environment. Its CLI will have [a signed program](mac-app.md#the-cli-of-the-app) in place of the launcher.
 
 This guards against settings left in a shell. A program of the user can still change the launcher ([what is not covered](security.md#what-is-not-covered)).
 
