@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T12:48:00-03:00
+updated_at: 2026-12-30T12:58:35-03:00
 commit: e87b134
 ---
 
@@ -351,7 +351,7 @@ Of 2026-12-30, for decision 18, on the same Mac. The trial apps were signed by n
 | A sandboxed app runs Linux | Proven, with the [virtualization entitlement](../web/apple/com-apple-security-virtualization.md). The runner's image started, and Node.js, HTTPS [through the Mac](../web/apple/vznatnetworkdeviceattachment.md) and the agent's jail worked in it. The kernel was Docker Desktop's, for the trial only |
 | It reaches neither `~/.ssh` nor Docker's socket | Proven |
 | Node.js as the broker | Proven: a Unix socket in the container, HTTPS, and a port for the GitHub sign-in |
-| Node.js as a child process | Proven, with [only the two entitlements](../web/apple/embedding-a-command-line-tool-in-a-sandboxed-app.md) that Apple gives. With others, it does not start |
+| Node.js as a child process | Proven, with [the two entitlements](../web/apple/embedding-a-command-line-tool-in-a-sandboxed-app.md) that Apple gives. Under the hardened runtime, on Intel, it also needs `allow-unsigned-executable-memory`. With a sandbox of its own instead of `inherit`, it does not start |
 | Asking for the password in a terminal | **Refused**: neither Node.js nor `stty` can turn the echo off |
 | Apple silicon | Not tried |
 
