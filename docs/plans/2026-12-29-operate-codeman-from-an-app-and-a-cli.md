@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T16:20:45-03:00
+updated_at: 2026-12-30T16:52:29-03:00
 commit: e87b134
 ---
 
@@ -482,7 +482,7 @@ The CLI is built, over the broker's operations, and [its page](../operator/cli.m
 
 ### 7. Build the app
 
-The design is written, and [the base](../operator/mac-app.md) is built as [a development build](../operator/mac-app-build.md): the sandbox, the broker that lives with the app, its CLI, the signing, and a window that shows the vault's state and locks it. The rest is left: creating and unlocking the vault, Touch ID, the screens, the import, and [the trials](../operator/mac-app-trials.md) that need a hand, the Apple account or an Apple silicon Mac.
+The design is written, and [the base](../operator/mac-app.md) is built as [a development build](../operator/mac-app-build.md): the sandbox, the broker that lives with the app, its CLI, the signing, and [the window](../operator/mac-app.md#the-window) with its side menu, the Vault and Appearance screens, and the command that saves images of the screens. The rest is left: Integrations, Log, CLI, the first-run flow, Touch ID, the import, and [the trials](../operator/mac-app-trials.md) that need a hand, the Apple account or an Apple silicon Mac.
 
 First, write the approved design of [decision 19](#19-the-design-of-the-sandboxed-app) into [the security design](../operator/security.md) and the pages beside it, with its requirements and the trials still to do. No code of the app comes before that.
 
@@ -492,7 +492,7 @@ Then:
 - Build Integrations (diagram and list), Vault, Log, CLI and Appearance, and the first-run flow that connects the services.
 - The diagram works by keyboard and with a screen reader, and the list offers all it shows.
 - The CLI screen runs Codeman's commands only, never a shell.
-- A command walks the app's flows without a window, and saves an image of each screen, in each theme and language. Whoever builds a screen looks at them, the agents included.
+- A command walks the app's flows without a window, and saves an image of each screen: in both languages with the default theme, light and dark, and in Portuguese with each other theme. Whoever builds a screen looks at them, the agents included.
 - As soon as the app unlocks the vault and shows Integrations, send a build to external testers through TestFlight, to learn early [what Apple's review says](../web/apple/app-review-guidelines.md). It uses the maintainer's Apple account, so it is asked for first.
 
 **Done when** the maintainer has used it on their own organization, and the app's tests cover each screen with no problem, with problems, and with the vault locked.
@@ -502,6 +502,7 @@ Then:
 - Add a CI job that analyzes and tests the app, and tests the core on macOS and Linux. It changes CI, so its pull request asks for approval, with the cost of macOS runners.
 - Build one app for Intel and Apple silicon, its Node.js included.
 - Sign the first releases and send them to App Store Connect from the maintainer's Mac, so the signing key does not go to CI.
+- Show the licenses of what the app includes, which no screen does yet.
 - Prepare what the store asks for: the description, the screenshots, the privacy answers, the use of encryption, and a demonstration account or mode for the reviewer, who has no Codeman of their own.
 - Updates come from the store, so the app has no notice of its own about them.
 - If App Review refuses the app and the reason cannot be corrected, record it here and ask the maintainer before using the fallback: the same app, signed with a Developer ID, [notarized](../web/apple/notarizing-macos-software-before-distribution.md) and published with its SHA-256.
@@ -511,7 +512,7 @@ Then:
 ### 9. Document and review
 
 - Add an "Operate from your computer" section to `docs/README.md`, with pages for installing, connecting, `doctor` and security. Mention it in the README and in Installation.
-- Add Flutter and the shipped Node.js to [Dependencies](../development/dependencies.md), and the new terms to the [glossary](../glossary.md).
+- Check that [Dependencies](../development/dependencies.md) and the [glossary](../glossary.md), which have the app's since step 7, are complete.
 - Review the security of the whole change against `docs/operator/security.md`.
 
 **Done when** the maintainer has the review's findings and none is open.
