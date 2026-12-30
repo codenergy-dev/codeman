@@ -26,6 +26,7 @@ export interface Check {
   readonly organizations?: readonly Untrusted[];
   readonly permission?: string;
   readonly "client-id"?: string;
+  readonly install?: string;
   readonly attempt?: { readonly state: "waiting" | "failed"; readonly problem?: string };
 }
 

@@ -3,6 +3,7 @@ import type { Form } from "./forms.ts";
 import {
   appsAddress,
   CLIENT_ID,
+  installAddress,
   LOGIN,
   type OwnerKind,
   pairIn,
@@ -199,7 +200,10 @@ const REGISTER: Operation = {
       name: "vault",
       read: ({ vault }) => {
         if (vault.contents.settings["github.client-id"] !== undefined) {
-          throw new Refusal("failed", "The vault has an operator App. Disconnect GitHub first.");
+          throw new Refusal(
+            "failed",
+            "The vault has an operator App already. To register another, disconnect GitHub first.",
+          );
         }
         return "it will hold the App's client secret, and not its private key";
       },
@@ -518,6 +522,8 @@ const CHECK: Operation = {
     permission: { type: "text", max: 200, optional: true },
     /** For another person, who signs in to the same App with a code. It is public. */
     "client-id": { type: "text", max: 60, pattern: CLIENT_ID, optional: true },
+    /** Where the App that this vault registered is installed on one more organization. */
+    install: { ...ADDRESS, optional: true },
     /** The sign-in or the registration under way, or the last one that failed. */
     attempt: {
       type: "object",
@@ -535,7 +541,7 @@ const CHECK: Operation = {
     const found = await checkService(context, service);
     const isGitHub = service === "github";
     const { attempt } = context.services.github;
-    const client = context.vault.contents.settings["github.client-id"];
+    const { "github.client-id": client, "github.app": app } = context.vault.contents.settings;
     const permission = Object.hasOwn(KEY_PERMISSIONS, service)
       ? KEY_PERMISSIONS[service as ProviderName]
       : "read only";
@@ -545,6 +551,7 @@ const CHECK: Operation = {
       ...found,
       ...(found.state === "connected" ? { permission } : {}),
       ...(isGitHub && client ? { "client-id": client } : {}),
+      ...(isGitHub && app ? { install: installAddress(app) } : {}),
       ...(isGitHub && attempt ? { attempt } : {}),
     };
   },

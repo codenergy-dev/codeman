@@ -39,6 +39,7 @@ export async function signIn({ session, options }: Invocation, verb: Verb): Prom
   await session.open();
   const found = await checkOf(session, "github");
   if (owner === undefined) refuseSignIn(found, verb, client !== undefined);
+  else if (found["client-id"] !== undefined) throw registeredAlready(found);
   const how =
     owner !== undefined
       ? { how: "register", owner, kind, pool }
@@ -57,6 +58,7 @@ export async function signIn({ session, options }: Invocation, verb: Verb): Prom
         "The operator App is registered on GitHub.",
         bullets([
           "Install it on each organization, on the repositories that use Codeman. The browser is on that page.",
+          ...(check.install ? [installMore(check.install)] : []),
           "Then sign in with `codeman connect github`.",
         ]),
       ),
@@ -76,10 +78,25 @@ export async function signIn({ session, options }: Invocation, verb: Verb): Prom
         names.length > 0
           ? `It sees the App on: ${names.join(", ")}.`
           : "It sees the App on no organization yet: install the App on each.",
+        ...(check.install ? [installMore(check.install)] : []),
         ...advice.filter(({ code }) => code !== "check-account").map(({ text }) => text),
       ]),
     ),
   };
+}
+
+/** GitHub installs an App on one organization at a time, and only in the browser. */
+const installMore = (address: string) =>
+  `GitHub installs it on one organization at a time. For another one that shares the App, open: ${shownText(address)}`;
+
+function registeredAlready({ install }: Check): Problem {
+  const next = install
+    ? `If you registered it with --pool, install it on another organization in the browser: ${shownText(install)}`
+    : "It is installed on another organization in the browser, and not with this command.";
+  return new Problem(
+    "failed",
+    `This vault has an operator App already, and one is enough for all your organizations. ${next}`,
+  );
 }
 
 /** Says before the password what the broker would refuse after it. */

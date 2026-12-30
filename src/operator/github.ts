@@ -207,7 +207,7 @@ export class GitHub {
           const app = await background.finish(() =>
             this.#convert(background, code, registration, registering),
           );
-          next = { to: `${WEB}/apps/${app}/installations/new` };
+          next = { to: installAddress(app) };
         } finally {
           reply(next);
         }
@@ -681,6 +681,11 @@ const late = () => new Refusal("expired", "Nobody came back from GitHub in 10 mi
 /** What GitHub is shown of a PKCE verifier, before it is given the verifier itself. */
 function challengeOf(verifier: string): string {
   return createHash("sha256").update(verifier).digest("base64url");
+}
+
+/** Where a person installs an App, one organization at a time, also after its registration. */
+export function installAddress(app: string): string {
+  return `${WEB}/apps/${app}/installations/new`;
 }
 
 /** The message of an error written for a person. Any other may quote anything. */

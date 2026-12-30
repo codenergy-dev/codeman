@@ -391,6 +391,7 @@ test("R-9: a name that a service gave stays marked in JSON, and is one clean lin
     organizations: [{ untrusted: text }],
     permission: text,
     "client-id": text,
+    install: text,
     problem: text,
     attempt: { state: "failed", problem: text },
   };
@@ -399,7 +400,7 @@ test("R-9: a name that a service gave stays marked in JSON, and is one clean lin
   connection.ask = async (operation) => ({ result: answers[operation] });
   const shown = await runWith(() => connection, ["connect", "runpod", "--check"]);
   const lines = shown.out.trimEnd().split("\n").slice(2);
-  assert.equal(lines.length, 6);
+  assert.equal(lines.length, 7);
   for (const line of lines) assert.match(line, /a\\u\{1b\}\[2Jb\\u\{202e\}\\u\{a\}c$/);
   const raw = await runWith(() => connection, ["connect", "runpod", "--check", "--json"]);
   assert.match(raw.out, /\\u202e/);
@@ -443,6 +444,14 @@ test("GitHub: an App is registered, then signed in to, signed in to again and di
     flat(registered.out),
     /Install it on each organization[\s\S]*`codeman connect github`/,
   );
+  // GitHub installs it on one organization at a time, so the address must be easy to find again.
+  const install = `https://github.com/apps/${github.slug}/installations/new`;
+  assert.ok(registered.out.includes(install));
+  const twice = await run(["connect", "github", "--owner", "other", "--pool"]);
+  assert.equal(twice.code, 1);
+  assert.ok(twice.errors.includes(install), twice.errors);
+  assert.deepEqual(twice.person.asked, []);
+  assert.ok((await run(["connect", "github", "--check"])).out.includes(install));
 
   const signIn = browser((address) => visit(github.signIn(address)));
   const signedIn = await run(["connect", "github"], [PASSWORD], signIn);
@@ -453,6 +462,7 @@ test("GitHub: an App is registered, then signed in to, signed in to again and di
     /connected, as octocat\.[\s\S]*Check that this account is yours/,
   );
   assert.match(flat(signedIn.out), /It sees the App on: acme\./);
+  assert.ok(signedIn.out.includes(install));
 
   const already = await run(["connect", "github"]);
   assert.match(already.errors, /--replace: it revokes the earlier sign-in first/);

@@ -150,6 +150,7 @@ test("C-9, C-11: a sign-in names the port that listens, and shows no secret", as
     organizations: [{ untrusted: "acme" }],
     permission: "read only",
     "client-id": github.client.id,
+    install: `https://github.com/apps/${github.slug}/installations/new`,
   });
   assert.equal(service, "github");
   const trade = broker.services.sent("POST github.com/login/oauth/access_token")[0];

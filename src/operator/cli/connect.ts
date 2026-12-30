@@ -119,6 +119,7 @@ export function checkText(found: Check): string {
   }
   if (permission) rows.push(["Permission", shownText(permission)]);
   if (client) rows.push(["Client ID", shownText(client)]);
+  if (found.install) rows.push(["Install it at", shownText(found.install)]);
   if (problem) rows.push(["Problem", shownText(problem)]);
   if (attempt?.problem) rows.push(["Last attempt", shownText(attempt.problem)]);
   return `${TITLES[service]}\n${table(rows)}`;

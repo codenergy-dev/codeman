@@ -40,7 +40,7 @@ What each one stores, and how to revoke it, is in [the operator's credentials](c
 
 | Service | Commands |
 | --- | --- |
-| GitHub | 1. `connect github --owner <organization>` registers the operator App, once. Add `--kind user` when a user owns it, and `--pool` when several organizations share it<br>2. Install the App on each organization, in the browser<br>3. `connect github` signs in |
+| GitHub | 1. `connect github --owner <organization>` registers the operator App, once. Add `--kind user` when a user owns it, and `--pool` when several organizations share it<br>2. Install the App on each organization, in the browser: GitHub takes one at a time, and `connect github --check` shows the address to open again<br>3. `connect github` signs in |
 | GitHub, with the App of another computer | `connect github --client-id <ID>` signs in with a code |
 | Google Cloud | 1. `connect google --project <ID>` gives a script for Cloud Shell, then waits for the number it prints<br>2. To finish later: `connect google --project-number <number>` |
 | OpenRouter, Runpod | `connect openrouter` or `connect runpod` asks for the key |
