@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T18:21:18-03:00
+updated_at: 2026-12-30T18:46:21-03:00
 commit: e87b134
 ---
 
@@ -509,7 +509,7 @@ The maintainer made and unlocked a false vault in the real window, by keyboard a
 
 Then:
 
-- Turn every dialog into a page, by [decision 21](#21-pages-instead-of-dialogs), before Integrations.
+- Every form and confirmation is [a page](../operator/mac-app.md#a-page-for-one-thing), by [decision 21](#21-pages-instead-of-dialogs). Those of the Vault screen are done.
 - Create `app/`, with the pinned Flutter, the App Sandbox, the themes and the side menu.
 - Build Integrations (diagram and list), Vault, Log, CLI and Appearance, and the first-run flow that connects the services.
 - The diagram works by keyboard and with a screen reader, and the list offers all it shows.
