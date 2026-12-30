@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T12:58:35-03:00
+updated_at: 2026-12-30T14:44:03-03:00
 commit: e87b134
 ---
 
@@ -268,7 +268,7 @@ Asked again on 2026-12-30. The first recommendation was a direct download, becau
 
 What it changes:
 
-- **The password.** The sandbox does not let a program turn off the terminal's echo. So with the app, the password or Touch ID is asked for in the app's window, also for what the CLI asks. The CLI from a clone stays as it is, for Linux and for a Mac without the app.
+- **The password.** The sandbox does not let a program turn off the terminal's echo. So with the app, the password or Touch ID is asked for only in the app's window. The CLI from a clone stays as it is, for Linux and for a Mac without the app.
 - **The vault.** The app cannot read `~/Library/Application Support/Codeman/`, so its vault is in [a container](../web/apple/accessing-files-from-the-macos-app-sandbox.md) of its own. The person creates it again, or imports the one they have.
 - **Processes.** Nothing keeps running after the person quits the app, the broker included ([rule 2.4.5](../web/apple/app-review-guidelines.md)).
 - **Local execution.** Delivery 5 uses a Linux virtual machine of the app's own on the Mac, and not Docker.
@@ -277,6 +277,19 @@ What it changes:
 > [Rules 2.4.5 and 2.5.2](../web/apple/app-review-guidelines.md) forbid downloading code that changes what the app does. To stay inside them, the Linux image would go inside the app, and a repository's code would run only in the virtual machine. Whether that is enough, only App Review can say. Apps that run Linux in a virtual machine are in the store, such as [UTM](https://apps.apple.com/app/id1538878817) and [Mini Virtual Machine](https://apps.apple.com/app/id1632354276).
 
 **Answer:** a, on 2026-12-30.
+
+#### 19. The design of the sandboxed app
+
+The maintainer approved each recommendation on 2026-12-30:
+
+| Question | Answer |
+| --- | --- |
+| How the app confirms what the CLI asks | It does not: no request goes from one to the other. The CLI that comes with the app reads and locks. To unlock, it says to do it in the app, and waits. Connecting and changing happen in the app. So [a request from another program never makes the app ask](../operator/security.md#from-touch-id) stays true, and an agent cannot open the window at will |
+| Where things are | The vault and the log in the app's container, and only the socket in the container of an [app group](../web/apple/app-groups-entitlement.md). The app needs macOS 14 or later |
+| A vault that exists | The app has a vault of its own, with its own broker. It can import the one of a clone once, into a new vault. It is a move, since GitHub's refresh token works only once |
+| How the CLI of the app is started | Through a small signed program inside the app. The person makes the link: the app installs nothing |
+| When the person quits the app | The vault locks and every process ends, also on closing the last window. The CLI of the app needs it open |
+| Entitlements | The smallest set for each of three programs, all under the hardened runtime |
 
 ## Audit
 
@@ -387,7 +400,7 @@ Done on 2026-12-29, in `src/operator/`, with tests on macOS and Linux. Two thing
 
 ### 4. Connect the services
 
-Built in `src/operator/`, and tested against services on the same computer and a false `gcloud`. With real accounts, the maintainer has registered the operator App, installed it on both organizations of a pool, signed in, disconnected GitHub and connected it again, and connected Google Cloud, Runpod, OpenRouter and Salad. All of it worked. Replacing, and disconnecting Google Cloud and the providers, are still to be tried, so the step is not done. Its answers and what it leaves to the next steps:
+Done on 2026-12-30, in `src/operator/`, tested against services on the same computer and a false `gcloud`. With real accounts, the maintainer connected and checked the five services, disconnected GitHub and Google Cloud and connected them again, and replaced the key of Google Cloud. All of it worked. Its answers and what it leaves to the next steps:
 
 - **Permissions of a key.** Salad says that no key is read-only or for one organization. Runpod does not report what a key may do. OpenRouter says whether it is a management key, and not whether it is read only ([how each is checked](../operator/credentials.md#connecting)).
 - **Roles.** The four of step 1 cover these reads, and Google's pages list only read permissions for each.
@@ -419,7 +432,7 @@ Implement the four layers of [the design](#the-design), with a table in `docs/op
 
 ### 6. Write `doctor` and the CLI
 
-The CLI is built, over the broker's operations, and [its page](../operator/cli.md) has its commands, its JSON and its exit codes. [`doctor`](../operator/doctor.md) is built too, and tested against services on the same computer. The trials with real accounts are left, which also close step 4. What the CLI settled:
+The CLI is built, over the broker's operations, and [its page](../operator/cli.md) has its commands, its JSON and its exit codes. [`doctor`](../operator/doctor.md) is built too, tested against services on the same computer and used on a real setup. The step is done. What the CLI settled:
 
 - **Starting it.** It runs from a clone through its launcher, and a link puts it in the `PATH`. `package.json` does not change.
 - **The first vault.** Creating it leaves it locked, so the person types the password a third time to open it. Using the first keys again would go against [P-17](../operator/requirements.md).
@@ -451,14 +464,7 @@ The CLI is built, over the broker's operations, and [its page](../operator/cli.m
 
 ### 7. Build the app
 
-First, revise [the security design](../operator/security.md) and the pages beside it for the sandbox, and ask the maintainer to review them. No code of the app comes before that. The revision settles:
-
-- how the app confirms what the CLI asks. Today, [a request from another program never makes the app ask](../operator/security.md#from-touch-id), so an agent cannot open the window at will;
-- where the vault, the log and the socket are, in a container that the app and its CLI share through an [app group](../web/apple/app-groups-entitlement.md);
-- how an existing vault is imported, and what happens on a Mac that has both the app and a clone;
-- how the person starts the CLI that comes in the app, which cannot install itself in a shared place;
-- how the broker ends when the person quits the app;
-- which entitlements the app and its Node.js have, on Intel and on Apple silicon.
+First, write the approved design of [decision 19](#19-the-design-of-the-sandboxed-app) into [the security design](../operator/security.md) and the pages beside it, with its requirements and the trials still to do. No code of the app comes before that.
 
 Then:
 
@@ -468,7 +474,7 @@ Then:
 - The CLI screen runs Codeman's commands only, never a shell.
 - As soon as the app unlocks the vault and shows Integrations, send a build to external testers through TestFlight, to learn early [what Apple's review says](../web/apple/app-review-guidelines.md). It uses the maintainer's Apple account, so it is asked for first.
 
-**Done when** the design's revision is approved, the maintainer has used it on their own organization, and the app's tests cover each screen with no problem, with problems, and with the vault locked.
+**Done when** the maintainer has used it on their own organization, and the app's tests cover each screen with no problem, with problems, and with the vault locked.
 
 ### 8. Check, sign and release
 
