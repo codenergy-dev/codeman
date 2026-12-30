@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { docsAddress } from "../documentation.ts";
 import type { Fields, Form } from "../forms.ts";
+import { ADDRESS, COMMAND } from "../google-setup.ts";
 import type { Text } from "../sentences.ts";
 import { SERVICES, type ServiceName } from "../service-names.ts";
 
@@ -65,6 +66,9 @@ export interface Values {
   /** How many of a list were read, and how many there are. */
   readonly read?: number;
   readonly total?: number;
+  /** What fixes it, when it is a command to paste in a shell, and where its script is read. */
+  readonly command?: string;
+  readonly source?: string;
 }
 
 export interface Finding extends Values {
@@ -133,6 +137,8 @@ const FINDING: Fields = {
   repositories: { type: "list", of: REPOSITORY, max: MOST_REPOSITORIES * 10, optional: true },
   read: { ...COUNT, optional: true },
   total: { ...COUNT, optional: true },
+  command: { ...COMMAND, optional: true },
+  source: { ...ADDRESS, optional: true },
 };
 
 export const FINDINGS: Form = { type: "list", of: { type: "object", fields: FINDING }, max: 500 };

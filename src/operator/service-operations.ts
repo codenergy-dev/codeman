@@ -12,7 +12,8 @@ import {
   USER_CODE,
   unfinishedRegistration,
 } from "./github.ts";
-import { GOOGLE_NAMES, publicJwk } from "./google.ts";
+import { DISCARDED, discarding, GOOGLE_NAMES, heldKeys, type KeyOfProject } from "./google.ts";
+import { ADDRESS, COMMAND, removalOf } from "./google-setup.ts";
 import type { Argument, Arguments, Context, Fact, Operation } from "./operations.ts";
 import { checkKey, KEY_PERMISSIONS, type ProviderName, refuseForeignKey } from "./provider-keys.ts";
 import { Refusal } from "./refusal.ts";
@@ -29,9 +30,6 @@ import type { VaultContents } from "./vault.ts";
 const only = (value: string): Argument => ({ form: { type: "choice", of: [value] } });
 const TIME: Form = { type: "text", max: 24 };
 const PROBLEM: Form = { type: "text", max: 1000 };
-const ADDRESS: Form = { type: "text", max: 2000, pattern: /https?:\/\/[\x21-\x7e]+/ };
-/** What a person pastes in a shell: one line, with nothing that they would not see. */
-const COMMAND: Form = { type: "text", max: 1000, pattern: /[\x20-\x7e]+/ };
 /** A name that a person chose at the service, or that the service gave. */
 const ACCOUNT: Form = { type: "untrusted", kind: "name", pattern: /[A-Za-z0-9_-]+/ };
 const PROJECT: Form = { type: "text", max: 30, pattern: /[a-z][a-z0-9-]{4,28}[a-z0-9]/ };
@@ -51,11 +49,19 @@ const ADVICE: Form = {
     fields: {
       code: { type: "text", max: 40, pattern: /[a-z][a-z-]*/ },
       text: { type: "text", max: 1000 },
+      /** What does it, when it is a command to paste in a shell, and where its script is read. */
+      command: { ...COMMAND, optional: true },
+      source: { ...ADDRESS, optional: true },
     },
   },
   max: 5,
 };
-type Advice = { readonly code: string; readonly text: string };
+interface Advice {
+  readonly code: string;
+  readonly text: string;
+  readonly command?: string;
+  readonly source?: string;
+}
 
 const STARTED = {
   address: ADDRESS,
@@ -95,13 +101,8 @@ function leftAt(service: ServiceName, contents: VaultContents): Advice[] {
           : []),
       ];
     }
-    case "google": {
-      const kids = ["google.key", "google.next-key"].flatMap((name) => {
-        const key = credentials[name];
-        return key ? [publicJwk(key).kid] : [];
-      });
-      return [{ code: "remove-google-key", text: removeGoogleKeys(kids) }];
-    }
+    case "google":
+      return googleKeysOf(contents).map(([project, kids]) => removeGoogleKeys(project, kids));
     case "openrouter":
       return [
         {
@@ -127,8 +128,26 @@ function leftAt(service: ServiceName, contents: VaultContents): Advice[] {
   }
 }
 
-function removeGoogleKeys(kids: readonly string[]): string {
-  return `Google still accepts the vault's key, ${kids.join(" and ")}, until an owner of the project removes it from the provider ${GOOGLE_NAMES.provider} of the identity pool ${GOOGLE_NAMES.pool}.`;
+/** The keys that the vault holds, by project: the unfinished one may be in another. */
+function googleKeysOf(contents: VaultContents): [project: string, kids: string[]][] {
+  const { used, next } = heldKeys(contents);
+  const keys = [used, next].filter((one) => one !== undefined);
+  return [...Map.groupBy(keys, ({ project }) => project)].map(([project, some]) => [
+    project,
+    some.map(({ kid }) => kid),
+  ]);
+}
+
+const stillAccepted = (project: string, kids: readonly string[]) =>
+  `Google still accepts the vault's key, ${kids.join(" and ")}, until an owner of the project ${project} removes it from the provider ${GOOGLE_NAMES.provider} of the identity pool ${GOOGLE_NAMES.pool}.`;
+
+/** What an owner runs to end keys that the vault gave up, or is about to. */
+function removeGoogleKeys(project: string, kids: readonly string[], first = ""): Advice {
+  return {
+    code: "remove-google-key",
+    text: `${first}${stillAccepted(project, kids)} The command does that: open https://shell.cloud.google.com as an owner, and paste it there. It downloads the setup script, checks it, and once you agree it removes only what is named here. It changes nothing else, and says so if that is already gone. Read the script at its address first.`,
+    ...removalOf(project, kids),
+  };
 }
 
 function githubNames(settings: Readonly<Record<string, string>>) {
@@ -145,8 +164,9 @@ function isConnected(service: ServiceName, contents: VaultContents): boolean {
 }
 
 function isKnown(service: ServiceName, { credentials, settings }: VaultContents): boolean {
-  return [...Object.keys(credentials), ...Object.keys(settings)].some((name) =>
-    belongs(service, name),
+  return [...Object.keys(credentials), ...Object.keys(settings)].some(
+    // The IDs of the keys that it gave up stay, and give access to nothing.
+    (name) => belongs(service, name) && name !== DISCARDED,
   );
 }
 
@@ -306,23 +326,44 @@ function prepareGoogle(verb: Verb): Operation {
     facts: [inVault("google", verb, "it will hold a new private key, which never leaves it")],
     returns: { command: COMMAND, source: ADDRESS, advice: ADVICE },
     target: { service: "service", within: "project" },
-    run: (context, args) => ({
-      ...context.services.google.prepare(context, args.text("project")),
-      advice: [
-        {
-          code: "about-google-script",
-          text: `The script lets this vault read the project, and touches nothing of Codeman's jobs. It creates the service account ${GOOGLE_NAMES.account}, with four read-only roles, and the identity pool ${GOOGLE_NAMES.pool}, which trusts the vault's public key. It also turns on the APIs that they need.`,
-        },
-        {
-          code: "read-google-script",
-          text: "Read the script at its address before you run it: it runs with everything that you may do in the project.",
-        },
-        {
-          code: "run-google-script",
-          text: "Open https://shell.cloud.google.com as an owner of the project, and paste the command there. It downloads the script, checks that it is the one at that address, and runs it. If it stops, run it again. Then give the project number that it prints.",
-        },
-      ],
-    }),
+    run: (context, args) => {
+      const { google } = context.services;
+      const { setup, replaced, dropped } = google.prepare(context, args.text("project"));
+      return {
+        ...setup,
+        advice: [
+          {
+            code: "about-google-script",
+            text: `The script lets this vault read the project, and touches nothing of Codeman's jobs. It creates the service account ${GOOGLE_NAMES.account}, with four read-only roles, and the identity pool ${GOOGLE_NAMES.pool}, which trusts the vault's public key. It also turns on the APIs that they need.`,
+          },
+          {
+            code: "read-google-script",
+            text: "Read the script at its address before you run it: it runs with everything that you may do in the project.",
+          },
+          {
+            code: "run-google-script",
+            text: "Open https://shell.cloud.google.com as an owner of the project, and paste the command there. It downloads the script, checks that it is the one at that address, and runs it. If it stops, run it again. Then give the project number that it prints.",
+          },
+          ...(replaced
+            ? [
+                {
+                  code: "replace-google-key",
+                  text: `Leave Cloud Shell open: after the number, the script waits there. Once this says that Google Cloud is connected, go back and answer y, to remove the earlier key, ${replaced.kid}. Until then the vault still uses it, so do not answer before.`,
+                },
+              ]
+            : []),
+          ...(dropped
+            ? [
+                removeGoogleKeys(
+                  dropped.project,
+                  [dropped.kid],
+                  `The vault gave up the unfinished key of the project ${dropped.project}. If you ran its script there: `,
+                ),
+              ]
+            : []),
+        ],
+      };
+    },
   };
 }
 
@@ -345,12 +386,18 @@ function finishGoogle(verb: Verb): Operation {
       const { google } = context.services;
       const project = google.nextProject(context);
       const earlier = await google.finish(context, args.text("project-number"));
-      const advice = earlier
-        ? [{ code: "remove-google-key", text: removeGoogleKeys([earlier]) }]
-        : [];
-      return { project, advice };
+      return { project, advice: earlier ? [endEarlier(earlier, project)] : [] };
     },
   };
+}
+
+/** The script of the same project waits to remove the key. Another project's needs a command. */
+function endEarlier({ project, kid }: KeyOfProject, next: string): Advice {
+  const first =
+    project === next
+      ? "If the script still waits in Cloud Shell, go back there and answer y: it removes the earlier key, and nothing more is left to do. Otherwise: "
+      : "";
+  return removeGoogleKeys(project, [kid], first);
 }
 
 const KEY_WARNINGS: Readonly<Record<ProviderName, string>> = {
@@ -407,6 +454,10 @@ function withKey(verb: Verb, service: ProviderName): Operation {
 }
 
 function leftText(service: ServiceName, { vault }: Context): string {
+  if (service === "google") {
+    const keys = googleKeysOf(vault.contents).map((one) => stillAccepted(...one));
+    return [...keys, "Once you confirm, Codeman gives the command that removes it."].join(" ");
+  }
   return leftAt(service, vault.contents)
     .map(({ text }) => text)
     .join(" ");
@@ -425,7 +476,8 @@ const DISCONNECT: Operation = {
         if (!waiting && !isKnown(service, vault.contents)) {
           throw new Refusal("failed", `The vault holds nothing of ${TITLES[service]}.`);
         }
-        return `everything of ${TITLES[service]} is deleted from this computer`;
+        const kept = service === "google" ? ", except the public IDs of its keys" : "";
+        return `everything of ${TITLES[service]} is deleted from this computer${kept}`;
       },
     },
     {
@@ -437,8 +489,9 @@ const DISCONNECT: Operation = {
   target: { service: "service" },
   run: async (context, args) => {
     const service = args.text("service") as ServiceName;
-    const { credentials, settings } = context.vault.contents;
-    const advice = leftAt(service, context.vault.contents);
+    const { contents } = context.vault;
+    const { credentials, settings } = contents;
+    const advice = leftAt(service, contents);
     if (service === "github") {
       const { asked } = await context.services.github.disconnect(context);
       if (!asked) {
@@ -455,9 +508,14 @@ const DISCONNECT: Operation = {
           .filter((name) => belongs(service, name))
           .map((name) => [name.slice(service.length + 1), undefined]),
       );
+    const { used, next } = heldKeys(contents);
+    const given = [used, next].filter((one) => one !== undefined);
     context.services.change(context, service, {
       credentials: forget(credentials),
-      settings: forget(settings),
+      settings: {
+        ...forget(settings),
+        ...(service === "google" ? discarding(contents, given) : {}),
+      },
     });
     return { advice };
   },

@@ -11,12 +11,15 @@ import {
 } from "../../testing/setup-world.ts";
 import { docsAddress } from "../documentation.ts";
 import { VaultError } from "../errors.ts";
+import { newPrivateKey, publicJwk } from "../google.ts";
+import { removalOf } from "../google-setup.ts";
+import type { VaultContents } from "../vault.ts";
 import { Problem } from "./problem.ts";
 import type { System } from "./session.ts";
 
 /** A world, and the CLI on its broker. No command here may ask a person for anything. */
-async function start(t: TestContext, connected?: readonly string[]) {
-  const world = await SetupWorld.start(t, connected);
+async function start(t: TestContext, connected?: readonly string[], contents?: VaultContents) {
+  const world = await SetupWorld.start(t, connected, contents);
   const { broker } = world;
   const more: Partial<System> = { pause: async (ms) => broker.pass(ms) };
   const doctor = (...args: string[]) =>
@@ -29,7 +32,7 @@ test("a setup that is right gives 0, and says what a secret's check does not", a
   const { code, out, errors, person } = await doctor();
   assert.deepEqual([code, errors, person.asked], [0, "", []]);
   assert.match(out, /^acme\n {2}1 repository with Codeman\.\n/);
-  assert.match(out, /\n0 problems, 0 warnings, 1 without an answer, 29 good\n/);
+  assert.match(out, /\n0 problems, 0 warnings, 1 without an answer, 30 good\n/);
   assert.match(flat(out), /says that a secret exists, and not that it is right/);
   assert.match(out, /docs\/installation\/setup\.md#6-check-the-setup/);
   // It proved nothing about the person, so it did nothing that needs them.
@@ -84,7 +87,7 @@ test("a warning alone, or a check without an answer, gives 0", async (t) => {
   world.credits = { total_credits: 1, total_usage: 0.5 };
   const { code, out } = await doctor();
   assert.equal(code, 4);
-  assert.match(flat(out), /Cannot tell: 6 checks The service is not connected/);
+  assert.match(flat(out), /Cannot tell: 7 checks The service is not connected/);
 
   const second = await start(t);
   second.world.credits = { total_credits: 1, total_usage: 0.5 };
@@ -92,6 +95,27 @@ test("a warning alone, or a check without an answer, gives 0", async (t) => {
   assert.equal(warned.code, 0, warned.out);
   assert.match(flat(warned.out), /Warning: Credits of the account, OpenRouter/);
   assert.doesNotMatch(warned.out, /0\.5/);
+});
+
+test("D-9: a key that the vault gave up comes with the command that removes it, whole", async (t) => {
+  const { kid, ...key } = publicJwk(newPrivateKey());
+  const settings = { "google.discarded-keys": `codeman-ops/${kid}` };
+  const { world, doctor } = await start(t, undefined, { credentials: {}, settings });
+  world.google.keys.push({ kid, ...key });
+  const { code, out } = await doctor();
+  assert.equal(code, 0);
+  assert.match(
+    flat(out),
+    /Warning: Keys of the operator's vaults at Google \(google\.keys\) Google still accepts keys that this vault gave up: 1\. .*Causes: .*Fix: https:\S+#removing-a-key Its script: https:\S+google-setup\.sh curl /,
+  );
+  const { command, source } = removalOf("codeman-ops", [kid]);
+  assert.ok(out.includes(`\n${command}\n`));
+  world.broker.pass(60_000);
+  const { json } = await doctor("--json");
+  const found = json.result.findings.find(
+    ({ check }: { check: string }) => check === "google.keys",
+  );
+  assert.deepEqual([found.command, found.source, found.total], [command, source, 1]);
 });
 
 test("one organization or one repository can be asked for, in any case", async (t) => {

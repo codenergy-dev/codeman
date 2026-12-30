@@ -1,10 +1,16 @@
 import type { Setup } from "../google-setup.ts";
 import { shownText } from "../sentences.ts";
-import { INVISIBLE } from "../untrusted.ts";
 import type { Invocation, Outcome } from "./command.ts";
-import { bullets, indented, sections } from "./output.ts";
+import { indented, sections } from "./output.ts";
 import { Problem } from "./problem.ts";
-import { type Advice, checkOf, refuseWrongVerb, type Verb } from "./services.ts";
+import {
+  type Advice,
+  adviceText,
+  checkOf,
+  copied,
+  refuseWrongVerb,
+  type Verb,
+} from "./services.ts";
 
 /** Reaching Google Cloud with a key of the vault's own: a command to run, then its number. */
 
@@ -27,10 +33,7 @@ export async function prepare(invocation: Invocation, verb: Verb): Promise<Outco
     `service.${verb}`,
     { service: "google", how: "script", project },
   );
-  // It is copied as it is, so it is shown as it is or not at all.
-  if (command.search(INVISIBLE) !== -1) {
-    throw new Problem("failed", "The command has characters that nobody would see.");
-  }
+  copied(command);
   const result = { service: "google", command, source, advice };
   if (json) return { result, text: "" };
   const said = (code: string) =>
@@ -44,7 +47,14 @@ export async function prepare(invocation: Invocation, verb: Verb): Promise<Outco
     )}\n\n`,
   );
   print(command);
-  person.write("\n");
+  // What a new key leaves to do with an earlier one.
+  const replaced = advice.find(({ code }) => code === "replace-google-key");
+  const after = sections(
+    replaced &&
+      `${style.title("Before you answer its last question")}\n${indented(shownText(replaced.text))}`,
+    adviceText(advice.filter((one) => one.command !== undefined)),
+  );
+  person.write(after === "" ? "\n" : `\n${after}\n\n`);
   const later = `codeman connect google --project-number <number>${verb === "replace" ? " --replace" : ""}`;
   for (;;) {
     const typed = await person.line("Project number, or Enter to finish later: ");
@@ -77,7 +87,7 @@ export async function finish(
     result: { service: "google", project, advice },
     text: sections(
       `Google Cloud is connected, to the project ${shownText(project)}.`,
-      bullets(advice.map(({ text }) => text)),
+      adviceText(advice),
     ),
   };
 }

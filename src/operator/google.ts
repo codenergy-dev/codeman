@@ -3,11 +3,12 @@ import { DATASTORE, type GoogleIdentity, serviceAccountTokens } from "../store/g
 import { encodeBase64url } from "./base64url.ts";
 import { drawn } from "./credential-formats.ts";
 import { ServiceError } from "./errors.ts";
-import { type Setup, setupOf } from "./google-setup.ts";
+import { KEY_ID, type Setup, setupOf } from "./google-setup.ts";
 import type { Context } from "./operations.ts";
 import { Refusal } from "./refusal.ts";
 import { failure } from "./service-http.ts";
 import type { Services } from "./services.ts";
+import type { VaultContents } from "./vault.ts";
 
 /**
  * Google Cloud, which the vault reaches as an identity provider of its own: it signs a token that
@@ -111,6 +112,52 @@ export function signedToken(privateKey: string, audience: string, now: number): 
   return `${text}.${encodeBase64url(signature)}`;
 }
 
+/** One key of the vault, in the project whose provider has it. */
+export interface KeyOfProject {
+  readonly project: string;
+  readonly kid: string;
+}
+
+/**
+ * The setting with the keys that the vault gave up, which Google accepts until an owner removes
+ * them. It has only public IDs, as `<project>/<key ID>` with spaces between them. It stays when
+ * Google Cloud is disconnected, and does not count as holding anything of it.
+ */
+export const DISCARDED = "google.discarded-keys";
+
+export function discardedKeys({ settings }: VaultContents): KeyOfProject[] {
+  return (settings[DISCARDED] ?? "").split(" ").flatMap((one) => {
+    const [project = "", kid = ""] = one.split("/");
+    return project !== "" && KEY_ID.test(kid) ? [{ project, kid }] : [];
+  });
+}
+
+/** The keys that the vault holds: the one in use, and the next one, whose script may have run. */
+export function heldKeys({ credentials, settings }: VaultContents): {
+  readonly used: KeyOfProject | undefined;
+  readonly next: KeyOfProject | undefined;
+} {
+  const of = (key: string | undefined, project: string | undefined) =>
+    key && project ? { project, kid: publicJwk(key).kid } : undefined;
+  return {
+    used: of(credentials["google.key"], settings["google.project"]),
+    next: of(credentials["google.next-key"], settings["google.next-project"]),
+  };
+}
+
+/**
+ * The setting above once the vault gives these keys up, by its name after the service's. What it
+ * has stays as it is, even in a form that a later version may write.
+ */
+export function discarding({ settings }: VaultContents, given: readonly KeyOfProject[]) {
+  const earlier = settings[DISCARDED];
+  const all = [
+    ...(earlier ? earlier.split(" ") : []),
+    ...given.map(({ project, kid }) => `${project}/${kid}`),
+  ];
+  return all.length === 0 ? {} : { "discarded-keys": [...new Set(all)].join(" ") };
+}
+
 export function operatorIdentity(project: string, projectNumber: string): GoogleIdentity {
   const { pool, provider, account } = GOOGLE_NAMES;
   return {
@@ -127,18 +174,31 @@ export class GoogleCloud {
     this.#services = services;
   }
 
-  /** The setup for a new key. Asked again for the same project, it is the same command. */
-  prepare(context: Context, project: string): Setup {
-    const { credentials, settings } = context.vault.contents;
-    let key = credentials["google.next-key"];
-    if (key === undefined || settings["google.next-project"] !== project) {
-      key = newPrivateKey();
+  /**
+   * The setup for a new key. Asked again for the same project, it is the same command. `replaced`
+   * is the key in use when it is in that project, which the script offers to remove at its end.
+   * `dropped` is the unfinished key of another project, which this one takes the place of.
+   */
+  prepare(
+    context: Context,
+    project: string,
+  ): { setup: Setup; replaced?: KeyOfProject; dropped?: KeyOfProject } {
+    const { contents } = context.vault;
+    const { used, next } = heldKeys(contents);
+    const isAgain = next?.project === project;
+    const key = isAgain ? (contents.credentials["google.next-key"] as string) : newPrivateKey();
+    if (!isAgain) {
       this.#services.change(context, "google", {
         credentials: { "next-key": key },
-        settings: { "next-project": project },
+        settings: { "next-project": project, ...discarding(contents, next ? [next] : []) },
       });
     }
-    return setupOf(project, publicPoint(key));
+    const replaced = used?.project === project ? used : undefined;
+    return {
+      setup: setupOf(project, publicPoint(key), replaced ? [replaced.kid] : []),
+      ...(replaced ? { replaced } : {}),
+      ...(next && !isAgain ? { dropped: next } : {}),
+    };
   }
 
   /** The project whose script the person ran. */
@@ -151,19 +211,24 @@ export class GoogleCloud {
   }
 
   /**
-   * Tries the next key until Google accepts it, then puts it in use. Gives the ID of the key that
-   * it replaced, which Google still accepts.
+   * Tries the next key until Google accepts it, then puts it in use. Gives the key that it
+   * replaced, which Google still accepts.
    */
-  async finish(context: Context, projectNumber: string): Promise<string | undefined> {
+  async finish(context: Context, projectNumber: string): Promise<KeyOfProject | undefined> {
     const project = this.nextProject(context);
     const key = context.vault.contents.credentials["google.next-key"] as string;
     await this.#patiently(context, () => this.#token(context, project, projectNumber, key));
-    const earlier = context.vault.contents.credentials["google.key"];
+    const earlier = heldKeys(context.vault.contents).used;
     this.#services.change(context, "google", {
       credentials: { key, "next-key": undefined },
-      settings: { project, "project-number": projectNumber, "next-project": undefined },
+      settings: {
+        project,
+        "project-number": projectNumber,
+        "next-project": undefined,
+        ...discarding(context.vault.contents, earlier ? [earlier] : []),
+      },
     });
-    return earlier && publicJwk(earlier).kid;
+    return earlier;
   }
 
   /** Makes a new exchange, which proves that Google still accepts the key. */

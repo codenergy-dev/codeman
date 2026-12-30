@@ -19,6 +19,7 @@ export const COMMIT = "a".repeat(40);
 const PROJECT = "codeman-ops";
 const NUMBER = "123456789012";
 export const PROVIDER = `projects/${NUMBER}/locations/global/workloadIdentityPools/codeman/providers/github`;
+const OPERATOR_PROVIDER = `projects/${NUMBER}/locations/global/workloadIdentityPools/codeman-operator/providers/vault`;
 const POOL = PROVIDER.replace(/\/providers\/.*/, "");
 const ACCOUNT = `codeman@${PROJECT}.iam.gserviceaccount.com`;
 export const CLIENT = "Iv23liCodemanPlanted";
@@ -157,6 +158,12 @@ export class SetupWorld {
   ];
   pool: Record<string, unknown> | undefined = { name: POOL, state: "ACTIVE" };
   provider: Record<string, unknown> | undefined;
+  /** What the operator's own provider has besides its keys, which are those of `google`. */
+  operatorProvider: Record<string, unknown> = {
+    name: OPERATOR_PROVIDER,
+    state: "ACTIVE",
+    attributeCondition: "assertion.sub == 'codeman-operator'",
+  };
   credits: Record<string, unknown> = { total_credits: 100, total_usage: 20 };
   /** What a call whose `to` starts with a text gets instead of its answer. */
   readonly failures: Record<string, ServiceReply | "cut"> = {};
@@ -349,6 +356,13 @@ export class SetupWorld {
       },
       [`GET iam.googleapis.com/v1/${POOL}`]: this.pool,
       [`GET iam.googleapis.com/v1/${PROVIDER}`]: this.provider,
+      [`GET iam.googleapis.com/v1/${OPERATOR_PROVIDER}`]: {
+        oidc: {
+          issuerUri: "https://operator.codeman.invalid",
+          jwksJson: JSON.stringify({ keys: this.google.keys }),
+        },
+        ...this.operatorProvider,
+      },
     };
     const body = answers[call.to];
     return body === undefined ? NOT_FOUND : { body };

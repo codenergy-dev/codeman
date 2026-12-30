@@ -12,6 +12,7 @@ import { TITLES } from "../service-names.ts";
 import type { Command, Invocation } from "./command.ts";
 import { indented, type Style, sections } from "./output.ts";
 import { EXIT, Problem } from "./problem.ts";
+import { copied } from "./services.ts";
 
 /** `codeman doctor`: the report of `../doctor/diagnosis.ts`, as text or as JSON. */
 
@@ -165,7 +166,7 @@ function groupsText(title: string, groups: readonly Group[], style: Style, about
 }
 
 function groupText({ finding, where }: Group, style: Style): string {
-  const { check, status, service } = finding;
+  const { check, status, service, command, source } = finding;
   const { title, causes, docs } = aboutOf(finding);
   const paint =
     status === "problem" ? style.problem : status === "warning" ? style.warning : String;
@@ -176,6 +177,10 @@ function groupText({ finding, where }: Group, style: Style): string {
     indented(filled(finding), 4),
     ...(status === "cannot-tell" ? [] : [indented(`Causes: ${causes}`, 4)]),
     indented(`${status === "cannot-tell" ? "See" : "Fix"}: ${docs}`, 4),
+    // On a line of its own, to be copied whole.
+    ...(command === undefined
+      ? []
+      : [indented(`Its script: ${shownText(source ?? "")}`, 4), copied(command)]),
   ].join("\n");
 }
 

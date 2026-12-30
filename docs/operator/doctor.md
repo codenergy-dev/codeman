@@ -42,8 +42,11 @@ Each has an ID that does not change, for `--json` and the app.
 | --- | --- | --- |
 | `github.organizations` | Where the operator App is installed | It is installed nowhere that the person sees |
 | `github.repositories` | The repositories that the operator App reaches | It reaches none, or not the one asked for |
+| `google.keys` | [The keys](../web/google-cloud/method-projects-locations-workloadidentitypools-providers-get.md) of the [operator's identity pool](../glossary.md#operators-identity-pool), against those that this vault gave up | Google still accepts one of these, which is a warning, with the command that [removes it](credentials.md#removing-a-key) |
 
-A repository without Codeman's files is listed, and is a problem only when it was asked for by name.
+- A repository without Codeman's files is listed, and is a problem only when it was asked for by name.
+- Keys that this vault never held are counted, and are no problem. They belong to other computers or to earlier vaults, and `google.keys` cannot tell which are in use.
+- `google.keys` sees only the project that is connected. It cannot tell of a key given up in another project, nor while Google Cloud is disconnected: run the command that the disconnection gives.
 
 ### Codeman's App
 
@@ -189,7 +192,7 @@ A run never leaves something out without saying it: the check of what was cut ca
 
 ## Operations
 
-`doctor` is a caller of [the broker](broker.md) like any other. It asks for these operations, one after the other, and joins their answers. All are [safe reads](security.md#classes): they return names, counts, versions, commits and the codes of this page, and never a value that they read.
+`doctor` is a caller of [the broker](broker.md) like any other. It asks for these operations, one after the other, and joins their answers. All are [safe reads](security.md#classes): they return names, counts, versions, commits, the codes of this page and [the command that removes a key](credentials.md#removing-a-key), and never a value that they read.
 
 | Operation | Arguments | What it returns besides its checks |
 | --- | --- | --- |
@@ -204,6 +207,6 @@ A run never leaves something out without saying it: the check of what was cut ca
 - **Names.** `organization` and `repository` must be ones that GitHub listed in the last 15 minutes, for this sign-in. Any other is refused, before any call.
 - **What is kept.** `doctor.backend`, `doctor.provider` and `doctor.pools` use what was read of the repositories. The broker keeps what they need in memory, for 15 minutes, until it locks or another account is connected.
 - **Calls.** Each is a `GET`, except the read of the project's policy, which Google serves [only as a `POST`](broker.md#network).
-- **Google's token.** It has [scopes](credentials.md#scopes) of its own, which no other operation asks for.
+- **Google's token.** It has [scopes](credentials.md#scopes) of its own, which no other operation asks for. One token serves every check of `doctor.backend`, `google.keys` included.
 
 Each check, its answers and its sentences are in `src/operator/doctor/catalogue.json`, for every interface. It names each page by its path in this repository, and `src/operator/documentation.ts` makes the address that is shown.

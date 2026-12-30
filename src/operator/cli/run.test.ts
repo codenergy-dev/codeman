@@ -12,10 +12,11 @@ import {
   type TestPerson,
 } from "../../testing/cli.ts";
 import { GitHubService } from "../../testing/github-service.ts";
+import { GoogleService, keyOf } from "../../testing/google-service.ts";
 import { shortPlace, TestBroker } from "../../testing/operator.ts";
 import { ServiceBroker, turn, visit } from "../../testing/services.ts";
 import { docsAddress } from "../documentation.ts";
-import { SETUP_COMMIT } from "../google-setup.ts";
+import { removalOf, SETUP_COMMIT } from "../google-setup.ts";
 import { registry } from "../operations.ts";
 import { sentences } from "../sentences.ts";
 import { SERVICE_OPERATIONS } from "../service-operations.ts";
@@ -554,6 +555,45 @@ test("Google Cloud: a command is given to copy, and the number of the script the
   assert.match(finished.person.screen, /Project number +123456789012[\s\S]*Project +my-project-1/);
   assert.deepEqual([finished.code, passwords(finished.person)], [1, 4]);
   assert.equal((await stored(broker)).credentials["google.key"], undefined);
+});
+
+test("C-15, C-16: a replaced or disconnected key of Google comes with what removes it", async (t) => {
+  const { broker, run } = await start(t);
+  const google = new GoogleService(broker);
+  const script = ["connect", "google", "--project", "my-project-1"];
+  const finish = ["connect", "google", "--project-number", "123456789012"];
+  const keyIn = (out: string) => keyOf({ command: out.split("\n")[0] });
+  google.keys = [keyIn((await run(script, [PASSWORD, ""])).out)];
+  assert.equal((await run(finish, [PASSWORD])).code, 0);
+  const { kid: first } = google.keys[0] as { kid: string };
+
+  const replaced = await run([...script, "--replace"], [PASSWORD, ""]);
+  assert.match(replaced.out, new RegExp(`^curl .* --remove ${first}\\n`));
+  // It is said before the question about the number, which comes first.
+  assert.match(
+    flat(replaced.person.screen),
+    new RegExp(
+      `Before you answer its last question Leave Cloud Shell open.*is connected, go back and answer y.*${first}.* Project number`,
+    ),
+  );
+  google.keys.push(keyIn(replaced.out));
+  const { kid: second } = google.keys[1] as { kid: string };
+  const finished = await run([...finish, "--replace"], [PASSWORD]);
+  assert.equal(finished.code, 0, finished.errors);
+  assert.match(flat(finished.out), /^Google Cloud is connected.*still waits in Cloud Shell/);
+  assert.ok(finished.out.endsWith(`\n\n${removalOf("my-project-1", [first]).command}\n`));
+
+  // Before the password it says that a command comes, and after it, the command.
+  const { code, out, person } = await run(["connect", "google", "--disconnect"], [PASSWORD]);
+  assert.equal(code, 0);
+  assert.match(
+    flat(person.screen),
+    new RegExp(`${second}.*Once you confirm, Codeman gives the command`),
+  );
+  assert.doesNotMatch(person.screen, /curl/);
+  const { command, source } = removalOf("my-project-1", [second]);
+  assert.match(flat(out), /^Google Cloud is disconnected\..*removes only what is named here/);
+  assert.ok(out.endsWith(`\n\n    ${source}\n\n${command}\n`));
 });
 
 test("a reset takes a word typed at the terminal, and says where the old file is", async (t) => {

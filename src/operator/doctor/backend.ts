@@ -9,7 +9,7 @@ import { type Backend, Records, type Setup } from "./records.ts";
 /** The backend that the variables of the repositories name, as Google Cloud says it is. */
 
 /** The most calls that a backend takes. */
-export const BACKEND_CALLS = 8;
+export const BACKEND_CALLS = 6;
 /** The most backends that one call checks: they share a project, so more than one is rare. */
 const MOST_BACKENDS = 3;
 
@@ -38,12 +38,21 @@ const BACKEND_CHECKS = Object.keys(CHECKS).filter((name) => name.startsWith("bac
 const cannotTell = (reason: string, organizations?: readonly string[]) =>
   BACKEND_CHECKS.map((check) => finding(check, reason, organizations ? { organizations } : {}));
 
-/** Checks each backend that the repositories read so far name. */
-export async function checkBackends(context: Context): Promise<Finding[]> {
+/** What reads Google Cloud with the token of this call, which its checks share. */
+export type Reader = (url: string, body?: unknown) => Promise<unknown>;
+
+/**
+ * Checks each backend that the repositories read so far name. `reader` is undefined when Google
+ * Cloud is not connected.
+ */
+export async function checkBackends(
+  context: Context,
+  reader: Reading<Reader> | undefined,
+): Promise<Finding[]> {
   const { google, http } = context.services;
   const setups = Records.of(context).setups.filter(({ backend }) => backend);
   const own = google.connected(context);
-  if (!own) return cannotTell("not-connected");
+  if (!own || !reader) return cannotTell("not-connected");
   if (setups.length === 0) return cannotTell("no-backend");
   const groups = Map.groupBy(setups, ({ backend }) => JSON.stringify(backend));
   const findings: Finding[] = [];
@@ -62,11 +71,10 @@ export async function checkBackends(context: Context): Promise<Finding[]> {
     }
     checked += 1;
     http.needRoom("google", BACKEND_CALLS);
-    const facts = await readBackend(context, backend);
     findings.push(
-      ...("reason" in facts
-        ? cannotTell(facts.reason, organizations)
-        : backendFindings(backend, facts.value, group)),
+      ...("reason" in reader
+        ? cannotTell(reader.reason, organizations)
+        : backendFindings(backend, await readBackend(reader.value, backend), group)),
     );
   }
   return findings;
@@ -92,13 +100,8 @@ export function backendFindings(
   ];
 }
 
-async function readBackend(
-  context: Context,
-  { project, provider }: Backend,
-): Promise<Reading<BackendFacts>> {
-  const reader = await reading(() => context.services.google.reader(context));
-  if ("reason" in reader) return reader;
-  const read = (url: string, body?: unknown) => reading(() => reader.value(url, body));
+async function readBackend(reader: Reader, { project, provider }: Backend): Promise<BackendFacts> {
+  const read = (url: string, body?: unknown) => reading(() => reader(url, body));
   const pool = provider.replace(/\/providers\/.*$/, "");
   const rules = async (): Promise<Reading<string | undefined>> => {
     const release = await read(`${RULES}/projects/${project}/releases/cloud.firestore`);
@@ -126,9 +129,7 @@ async function readBackend(
     read(`${IAM}/${pool}`),
     read(`${IAM}/${provider}`),
   ]);
-  return {
-    value: { database, rules: inForce, policy, pool: ofPool, provider: ofProvider },
-  };
+  return { database, rules: inForce, policy, pool: ofPool, provider: ofProvider };
 }
 
 function databaseCode(database: Reading<unknown>): string {

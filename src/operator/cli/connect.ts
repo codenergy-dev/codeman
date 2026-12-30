@@ -5,7 +5,14 @@ import { signIn } from "./github.ts";
 import { finish, prepare } from "./google.ts";
 import { bullets, sections, table } from "./output.ts";
 import { Problem } from "./problem.ts";
-import { type Advice, type Check, checkOf, refuseWrongVerb, type Verb } from "./services.ts";
+import {
+  type Advice,
+  adviceText,
+  type Check,
+  checkOf,
+  refuseWrongVerb,
+  type Verb,
+} from "./services.ts";
 
 /** Connecting the services. See docs/operator/credentials.md#connecting. */
 
@@ -158,6 +165,6 @@ async function withKey(
 function ended(service: ServiceName, text: string, advice: readonly Advice[]): Outcome {
   return {
     result: { service, advice },
-    text: sections(text, bullets(advice.map((one) => one.text))),
+    text: sections(text, adviceText(advice)),
   };
 }

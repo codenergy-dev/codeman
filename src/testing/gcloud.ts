@@ -101,8 +101,11 @@ case "$1 $2 \${3:-} \${4:-}" in
     exists keys
     # Another vault's script uploads at the same moment.
     if [[ -e race ]]; then cp race keys; rm race; fi
-    printf '{"state": "%s", "disabled": %s, "attributeCondition": "%s", "attributeMapping": {"google.subject": "%s"}, "oidc": {"issuerUri": "%s", "jwksJson": "%s"}}' \
-      "$(cat state)" "$(cat disabled)" "$(cat condition)" "$(cat mapping)" "$(cat issuer)" "$(sed 's/"/\\"/g' keys)" ;;
+    # Without uploaded keys, there is no such field.
+    jwks=""
+    if [[ -s keys ]]; then jwks=$(printf ', "jwksJson": "%s"' "$(sed 's/"/\\"/g' keys)"); fi
+    printf '{"state": "%s", "disabled": %s, "attributeCondition": "%s", "attributeMapping": {"google.subject": "%s"}, "oidc": {"issuerUri": "%s"%s}}' \
+      "$(cat state)" "$(cat disabled)" "$(cat condition)" "$(cat mapping)" "$(cat issuer)" "$jwks" ;;
   "iam workload-identity-pools providers create-oidc")
     [[ $5 == vault ]] || fail "JOBS: $line"
     exists pool
@@ -117,6 +120,13 @@ case "$1 $2 \${3:-} \${4:-}" in
     [[ $5 == vault ]] || fail "JOBS: $line"
     exists keys
     may_change
+    # By "Delete all uploaded OIDC JWKs": an empty file, with the address to fetch the keys from.
+    if [[ -s $file ]]; then
+      [[ $issuer == "" ]] || fail "INVALID_ARGUMENT: $line"
+      grep -q '"kid"' "$file" || fail "INVALID_ARGUMENT: no keys"
+    else
+      [[ $issuer == "$(cat issuer)" ]] || fail "INVALID_ARGUMENT: $line"
+    fi
     cp "$file" keys
     # Another vault's script uploaded what it had read before this one.
     if [[ -e late ]]; then cp late keys; rm late; fi ;;
@@ -170,9 +180,9 @@ export class CloudShell {
   }
 
   /** Runs a command that the person pasted, when the address that it downloads has this script. */
-  paste(command: string, served?: string): Promise<ScriptRun> {
+  paste(command: string, served?: string, answers = "y"): Promise<ScriptRun> {
     if (served !== undefined) this.set("served", served);
-    return this.#bash(["-c", command], {}, "y");
+    return this.#bash(["-c", command], {}, answers);
   }
 
   #bash(args: string[], env: Record<string, string>, answers: string): Promise<ScriptRun> {
@@ -212,7 +222,8 @@ export class CloudShell {
   }
 
   get keys(): Record<string, unknown>[] {
-    return JSON.parse(this.get("keys")).keys;
+    // An empty file is a provider without uploaded keys.
+    return JSON.parse(this.get("keys") || '{"keys": []}').keys;
   }
 
   get calls(): string[] {

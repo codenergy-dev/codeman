@@ -128,6 +128,7 @@ The checkable form of [the operator's security](security.md) and the pages besid
 | D-6 | `doctor` only reads: each call is a `GET`, except the one of the project's policy | 6 |
 | D-7 | Its operations read only the organizations and repositories that GitHub listed to this sign-in | 6 |
 | D-8 | The scopes of `doctor` are in no other token, and the token of Codeman's jobs keeps its own | 6 |
+| D-9 | While Google accepts a key that this vault gave up, `doctor` warns and gives the command that removes it. Any other key is only counted. It asks for no more permission | 6 |
 
 ## The log
 
@@ -156,3 +157,7 @@ The checkable form of [the operator's security](security.md) and the pages besid
 | C-12 | A registration that does not end tells the person to delete the App on GitHub | 4 |
 | C-13 | GitHub accepts the loopback addresses, a new App has wildcard matching off, and a manifest's code works only once | 1, by hand |
 | C-14 | The broker sends Salad at most 20 requests a minute. Connecting Salad warns not to change the key, and disconnecting or replacing it says what [a shared key](credentials.md#sharing-the-jobs-user) also stops | 4 |
+| C-15 | A command of the vault for Cloud Shell removes only keys that this vault held, by their IDs, in the project where they are. It says which, asks first, and changes nothing else. The vault gets no permission to change anything in Google | 4 |
+| C-16 | Replacing the Google key adds the new one first, and removes the earlier one last, once the person says that the new one is in use. A person who stops at any point before that keeps a key that works | 4 |
+| C-17 | Removing the last key deletes neither the provider nor the pool, and a later connection works | 4 |
+| C-18 | The vault remembers only the public IDs of the Google keys that it gave up. With nothing else, it counts as holding nothing of Google. A vault from before opens unchanged | 4 |

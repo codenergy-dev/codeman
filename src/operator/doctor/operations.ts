@@ -5,7 +5,7 @@ import { PROVIDERS, type ProviderName } from "../provider-keys.ts";
 import { Refusal } from "../refusal.ts";
 import type { ServiceName } from "../service-names.ts";
 import { checkAccount } from "./accounts.ts";
-import { checkBackends } from "./backend.ts";
+import { BACKEND_CALLS, checkBackends } from "./backend.ts";
 import {
   ACCOUNT,
   FINDINGS,
@@ -16,6 +16,7 @@ import {
   REPOSITORY,
 } from "./findings.ts";
 import { appsOf, installations, repositories } from "./github-reads.ts";
+import { checkKeys } from "./operator-keys.ts";
 import { poolFindings } from "./pools.ts";
 import { reading } from "./reasons.ts";
 import { Records } from "./records.ts";
@@ -128,10 +129,20 @@ const ONE_REPOSITORY = read("doctor.repository", "github", {
   },
 });
 
+/** The calls of `doctor.backend` before any backend: two for the token, and one for the keys. */
+export const GOOGLE_CALLS = 3;
+
 const BACKEND = read("doctor.backend", "google", {
   arguments: {},
   returns: RETURNS,
-  run: async (context) => ({ findings: await checkBackends(context) }),
+  run: async (context) => {
+    const { google, http } = context.services;
+    const isConnected = google.connected(context) !== undefined;
+    if (isConnected) http.needRoom("google", GOOGLE_CALLS + BACKEND_CALLS);
+    const reader = isConnected ? await reading(() => google.reader(context)) : undefined;
+    const backends = await checkBackends(context, reader);
+    return { findings: [...backends, ...(await checkKeys(context, reader))] };
+  },
 });
 
 const ACCOUNTS: readonly Operation[] = PROVIDERS.map((service: ProviderName) =>
