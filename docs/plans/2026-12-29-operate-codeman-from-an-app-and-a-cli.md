@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T14:44:03-03:00
+updated_at: 2026-12-30T15:25:26-03:00
 commit: e87b134
 ---
 
@@ -291,6 +291,21 @@ The maintainer approved each recommendation on 2026-12-30:
 | When the person quits the app | The vault locks and every process ends, also on closing the last window. The CLI of the app needs it open |
 | Entitlements | The smallest set for each of three programs, all under the hardened runtime |
 
+Building the base changed two details, which [the design](../operator/mac-app.md#the-life-of-the-broker) now has:
+
+- Quitting closes the pipe of the app's child process, instead of asking for the lock first. So a quit and a crash end in the same way.
+- The app's broker does not end after a minute without a connection, since the app would start another each time.
+
+#### 20. The components of the screens
+
+Asked on 2026-12-30, and **open**. Flutter 3.50 [deprecated its own Material components](../web/flutter/migrate-to-standalone-material-ui-and-cupertino-ui-packages.md), and moved them to a package on pub.dev. Decision 11 allows no package from there.
+
+- a) **Allow `material_ui` 1.14.0, pinned.** It is the same code, by Flutter's team, under BSD-3-Clause, with no known vulnerability on that day. It brings `cupertino_ui`, by the same team, and `intl`. The screens get fields, menus and dialogs that already work by keyboard and with a screen reader, and take the look of the prototype through a theme.
+- b) The deprecated components of the pinned Flutter. Nothing new enters, but Flutter will remove them, and the screens then change to a.
+- c) Components of our own, on Flutter's base. Nothing new enters, and we write and test the accessibility of every field, menu and dialog.
+
+**Recommendation:** a. No other package from pub.dev is allowed by it.
+
 ## Audit
 
 Checked on 2026-12-29, for decision 11.
@@ -439,10 +454,11 @@ The CLI is built, over the broker's operations, and [its page](../operator/cli.m
 - **On Linux,** the CLI shows the address of a sign-in, and the person opens it.
 - **What `doctor` settled.** It ends with the code 4 when it finds a problem. Its Google token has [a scope that is not read-only](../operator/credentials.md#scopes), since Google has no narrower one for the identity pools, so there the account's roles keep it to reading. It asks for no more permissions on GitHub or Google Cloud, and says ["cannot tell"](../operator/doctor.md#what-cannot-be-seen) where it would need them. The broker reads the files of Codeman's jobs that hold the rules of settings and pipelines, instead of a copy of those rules.
 - **What the first run on a real setup found.** `doctor` took the templates from before Codeman's own workflows, which work at the commit that they pin, for mistakes. It now reads both forms, and gives the older one [a warning](../operator/doctor.md#workflow-files).
-- **What the maintainer asked for after connecting GitHub and Google Cloud.** Three changes:
+- **What the maintainer asked for after connecting GitHub and Google Cloud.** Four changes:
   - the advice on disconnecting GitHub links to [the page that deletes the App](../operator/credentials.md#the-apps-pages), and not to the owner's list of Apps;
   - what the operator says of Codeman's documentation is a whole address, which a terminal opens;
-  - [the setup script](../operator/credentials.md#the-setup-script) is no longer pasted whole. One command downloads it at a pinned commit, checks its SHA-256 and runs it with the project and the public key. It is never piped into a shell, and the CLI first says what it does and where to read it.
+  - [the setup script](../operator/credentials.md#the-setup-script) also [removes the vault's old keys](../operator/credentials.md#removing-a-key), when Google Cloud is replaced or disconnected, and `doctor` warns of those left. Removing the last key is still to be tried on a real project;
+  - the setup script is no longer pasted whole. One command downloads it at a pinned commit, checks its SHA-256 and runs it with the project and the public key. It is never piped into a shell, and the CLI first says what it does and where to read it.
 - **On the real setup.** With GitHub and Google Cloud connected, on 2026-12-30, `doctor` found no problem in a pool of two organizations. It gave two warnings, both for the older workflow files.
 - **For step 7, `doctor`.** The app reuses its run and its catalogue of sentences, and adds Portuguese to them.
 - **For step 7.** The app shares [two files](../operator/security.md#the-sentences-and-the-examples): the sentences, to which it adds Portuguese, and the examples of requests, which also test Dart and Swift. The broker writes some facts and all its advice in English, so the step decides how the app shows them in Portuguese.
@@ -463,6 +479,8 @@ The CLI is built, over the broker's operations, and [its page](../operator/cli.m
 **Done when** each cause of that table that can be seen from outside has a check with a passing and a failing test, and the others are listed in the documentation.
 
 ### 7. Build the app
+
+The design is written, and [the base](../operator/mac-app.md) is built as [a development build](../operator/mac-app-build.md): the sandbox, the broker that lives with the app, its CLI, the signing, and a window that shows the vault's state and locks it. The rest is left: creating and unlocking the vault, Touch ID, the screens, the import, and [the trials](../operator/mac-app-trials.md) that need a hand, the Apple account or an Apple silicon Mac.
 
 First, write the approved design of [decision 19](#19-the-design-of-the-sandboxed-app) into [the security design](../operator/security.md) and the pages beside it, with its requirements and the trials still to do. No code of the app comes before that.
 
