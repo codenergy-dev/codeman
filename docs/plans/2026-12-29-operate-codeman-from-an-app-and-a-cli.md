@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T15:25:26-03:00
+updated_at: 2026-12-30T16:04:46-03:00
 commit: e87b134
 ---
 
@@ -298,13 +298,15 @@ Building the base changed two details, which [the design](../operator/mac-app.md
 
 #### 20. The components of the screens
 
-Asked on 2026-12-30, and **open**. Flutter 3.50 [deprecated its own Material components](../web/flutter/migrate-to-standalone-material-ui-and-cupertino-ui-packages.md), and moved them to a package on pub.dev. Decision 11 allows no package from there.
+Asked on 2026-12-30. Flutter 3.50 [deprecated its own Material components](../web/flutter/migrate-to-standalone-material-ui-and-cupertino-ui-packages.md), and moved them to a package on pub.dev. Decision 11 allows no package from there.
 
 - a) **Allow `material_ui` 1.14.0, pinned.** It is the same code, by Flutter's team, under BSD-3-Clause, with no known vulnerability on that day. It brings `cupertino_ui`, by the same team, and `intl`. The screens get fields, menus and dialogs that already work by keyboard and with a screen reader, and take the look of the prototype through a theme.
 - b) The deprecated components of the pinned Flutter. Nothing new enters, but Flutter will remove them, and the screens then change to a.
 - c) Components of our own, on Flutter's base. Nothing new enters, and we write and test the accessibility of every field, menu and dialog.
 
 **Recommendation:** a. No other package from pub.dev is allowed by it.
+
+**Answer:** a, on 2026-12-30.
 
 ## Audit
 
@@ -490,6 +492,7 @@ Then:
 - Build Integrations (diagram and list), Vault, Log, CLI and Appearance, and the first-run flow that connects the services.
 - The diagram works by keyboard and with a screen reader, and the list offers all it shows.
 - The CLI screen runs Codeman's commands only, never a shell.
+- A command walks the app's flows without a window, and saves an image of each screen, in each theme and language. Whoever builds a screen looks at them, the agents included.
 - As soon as the app unlocks the vault and shows Integrations, send a build to external testers through TestFlight, to learn early [what Apple's review says](../web/apple/app-review-guidelines.md). It uses the maintainer's Apple account, so it is asked for first.
 
 **Done when** the maintainer has used it on their own organization, and the app's tests cover each screen with no problem, with problems, and with the vault locked.
