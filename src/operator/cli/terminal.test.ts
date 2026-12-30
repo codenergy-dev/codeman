@@ -249,6 +249,8 @@ describe("the CLI at a terminal", { concurrency: 4 }, () => {
       await typed.answers("Key: ", key);
       look();
       await typed.shows("not a whole key");
+      // Before the question is back, Ctrl+C ends the program as it does any other.
+      await typed.shows("Key: ");
       typed.type("\x03");
       assert.equal(await typed.ends(), 130);
       await restored(typed);

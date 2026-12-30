@@ -196,6 +196,8 @@ export class CloudShell {
         (error, output, errors) =>
           resolve({ code: error ? Number(error.code ?? -1) : 0, output, errors }),
       );
+      // A script that stops at its arguments ends without reading any answer.
+      child.stdin?.on("error", () => {});
       child.stdin?.end(`${answers}\n`);
     });
   }
