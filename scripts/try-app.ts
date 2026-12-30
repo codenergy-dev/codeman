@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { DEVELOPMENT, identifierOf } from "../src/app-build/builds.ts";
+import { entitlementsOf, plistOf, sign } from "../src/app-build/signing.ts";
 import { appPlaceIn } from "../src/operator/app/place.ts";
 import { type BrokerConnection, connectWithin } from "../src/operator/connection.ts";
 import type { LogEntry } from "../src/operator/log.ts";
@@ -34,6 +43,16 @@ const entry = join(programs, "codeman-cli");
 const node = join(programs, "node");
 const place = appPlaceIn(homedir(), DEVELOPMENT);
 const work = mkdtempSync(join(tmpdir(), "codeman-app-"));
+
+/** What this script starts by itself, and not through the system. */
+const started: ChildProcess[] = [];
+
+/** What the app's child answers to the window. */
+interface Answer {
+  readonly result?: object;
+  readonly request?: string;
+  readonly error?: { readonly code: string };
+}
 
 interface Process {
   readonly pid: number;
@@ -128,8 +147,14 @@ async function main(): Promise<void> {
   assert.equal(processes().find(({ pid }) => pid === brokerPid())?.parent, family[1]);
   assert.equal(processes().length, 3);
   passed("the app starts its child, and the child the broker");
+  quit();
+  await gone();
 
-  await first.ask("vault.create", { vault: newVaultId(), ...passwordArguments(keys) });
+  await tryPassword();
+
+  const second = await openApp();
+  assert.equal(await stateOf(second), "missing");
+  await second.ask("vault.create", { vault: newVaultId(), ...passwordArguments(keys) });
   await tryCli(keys);
 
   // The three ends, each with an open vault.
@@ -163,6 +188,100 @@ async function main(): Promise<void> {
 
   await tryWrites(keys);
   await tryClosed();
+}
+
+/**
+ * What a person does with a password, through the app's own child process. The window cannot be
+ * driven from here without a permission over the whole Mac, and the app has no door for a trial.
+ * So this copies the app, and puts a small program in the place of the window: see
+ * app/macos/Trial/main.swift. The rest is the app's, with the same signature and sandbox.
+ */
+async function tryPassword(): Promise<void> {
+  const copy = join(work, `${DEVELOPMENT.name}.app`);
+  execFileSync("/bin/cp", ["-Rc", app, copy]);
+  const program = join(copy, "Contents", "MacOS", "Codeman");
+  const macos = fileURLToPath(new URL("../app/macos/", import.meta.url));
+  execFileSync("/usr/bin/xcrun", [
+    ...["--sdk", "macosx", "swiftc", "-o", program],
+    ...["Trial/main.swift", "Runner/Core.swift", "Shared/Places.swift"].map((file) =>
+      join(macos, file),
+    ),
+  ]);
+  const processor = process.arch === "x64" ? "x64" : "arm64";
+  const entitlements = join(work, "trial.entitlements");
+  writeFileSync(entitlements, plistOf(entitlementsOf(DEVELOPMENT, "app", processor)));
+  sign(copy, DEVELOPMENT, { identifier: DEVELOPMENT.id, entitlements, hardened: false });
+
+  const relay = spawn(program, [], { env: {}, stdio: ["pipe", "pipe", "ignore"] });
+  started.push(relay);
+  const ended = new Promise((resolve) => relay.once("close", resolve));
+  let output = "";
+  const answers = new Map<string, (answer: Answer) => void>();
+  let state: { state?: string; "locks-at"?: string } = {};
+  relay.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    const lines = (output + chunk).split("\n");
+    output = lines.pop() ?? "";
+    for (const message of lines.map((line) => JSON.parse(line))) {
+      if (message.state) state = message.state;
+      else answers.get(message.id)?.(message);
+    }
+  });
+  let count = 0;
+  const ask = (op: string, args: object = {}): Promise<Answer> => {
+    count += 1;
+    const id = `trial-${count}`;
+    relay.stdin.write(`${JSON.stringify({ v: 1, id, op, args })}\n`);
+    return new Promise((resolve) => answers.set(id, resolve));
+  };
+  const until = async (wanted: string) => {
+    const since = Date.now();
+    while (state.state !== wanted) {
+      assert.ok(Date.now() - since < LIMIT_MS, `${JSON.stringify(state)}, and not ${wanted}`);
+      await sleep(20);
+    }
+  };
+  const confirm = async (request: string | undefined, password: string) =>
+    ask("confirm", { request, password });
+
+  await until("missing");
+  const [short, long, next] = ["a7 lamps", "a sentence of the trial", "another sentence of it"];
+  const refused = await ask("vault.create", { password: short, "accepts-short": false });
+  assert.equal(refused.error?.code, "short-password");
+  const made = await ask("vault.create", { password: long, "accepts-short": false });
+  assert.deepEqual(made.result, {}, JSON.stringify(made.error));
+  await until("locked");
+
+  const first = await ask("vault.unlock");
+  const wrong = await confirm(first.request, short);
+  assert.equal(wrong.error?.code, "not-confirmed");
+  const again = await ask("again");
+  assert.notEqual(again.request, first.request);
+  const since = Date.now();
+  const opened = await confirm(again.request, long);
+  assert.ok(opened.result, JSON.stringify(opened.error));
+  const took = Date.now() - since;
+  await until("unlocked");
+  assert.ok(Date.parse(state["locks-at"] ?? "") > Date.now() + 14 * 60_000);
+  assert.equal(await stateOf(await connected()), "unlocked");
+
+  const change = await ask("vault.change-password", { password: next, "accepts-short": false });
+  const changed = await confirm(change.request, long);
+  assert.ok(changed.result, JSON.stringify(changed.error));
+  await ask("vault.lock");
+  await until("locked");
+  const old = await ask("vault.unlock");
+  assert.equal((await confirm(old.request, long)).error?.code, "not-confirmed");
+  assert.ok((await confirm((await ask("again")).request, next)).result);
+  const kept = readFileSync(join(place.log, "broker.jsonl"), "utf8");
+  for (const password of [short, long, next]) assert.ok(!kept.includes(password));
+
+  relay.stdin.end();
+  await ended;
+  assert.equal(lastLock(), "app");
+  rmSync(place.directory, { recursive: true, force: true });
+  passed(
+    `V-13, P-13: create, a wrong password, unlock in ${took} ms and a new password, by the app's child`,
+  );
 }
 
 /** Ends the app at a random moment of many writes. The next start must find a whole vault. */
@@ -317,6 +436,8 @@ try {
 } finally {
   // Only what this script started: it refuses to begin while any other runs.
   for (const { pid } of processes()) process.kill(pid, "SIGKILL");
+  // Its child and its broker find their pipes closed.
+  for (const child of started) child.kill("SIGKILL");
   rmSync(place.directory, { recursive: true, force: true });
   rmSync(work, { recursive: true, force: true });
 }

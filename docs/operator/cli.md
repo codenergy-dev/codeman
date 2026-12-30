@@ -73,7 +73,7 @@ Every command takes `--json`. The answer is one line on the standard output, suc
 - **`version`** goes up when a field goes away or changes its meaning, and not when one is added. In version 2, `connect google --project` gives `command` and `source` in place of `script`, and `docs` in `doctor` is an address.
 - **`command`** is `null` when the command line was refused.
 - **`result`** is what the operation returned, with the mark of [untrusted text](results.md#untrusted-text). Control characters and those nobody sees are escaped.
-- **`status`** gives `home`, whose vault it is: `clone`, or `app` for the CLI of the Mac app.
+- **`status`** gives `home`, whose vault it is: `clone`, or `app` for the CLI of the Mac app. The rest is [what the broker gives](broker.md#what-status-gives).
 - **`doctor`** gives `counts`, `findings`, which are not of one organization, and `organizations`, each with its own findings and those of its `repositories`. A finding has a `check` and a `status`, which is `good`, `problem`, `warning` or `cannot-tell`. It also has a `code`, a `title`, a `text`, and `causes` and `docs`, the address of the page that fixes it, when it is not good. The names between braces in `text` are fields beside it, so that text of a service keeps its mark. A fix that is a command to paste comes as `command`, with the `source` where its script is read.
 - **`advice`** in `connect` is a list of what is left to do, each with a `code` and a `text`, and with a `command` and a `source` when there is one to paste.
 - **`error.code`** is one of the CLI's own, `usage`, `needs-person`, `unsafe-environment`, `cancelled` or `failed`, or [one of the broker's](broker.md#messages) or the vault's.

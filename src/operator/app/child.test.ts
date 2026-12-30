@@ -153,7 +153,7 @@ describe("the child process of the Mac app", { concurrency: 4 }, () => {
     },
   );
 
-  test("it takes only a request to lock from the app", LIMIT, async (t) => {
+  test("it takes only what the window may ask, each in its form", LIMIT, async (t) => {
     const place = processPlace(t);
     const { window, say, quit, ended } = open(place);
     await window.shows("missing");
@@ -161,12 +161,18 @@ describe("the child process of the Mac app", { concurrency: 4 }, () => {
     say({ v: 1, id: "b", op: "vault.create", args: { planted: "planted" } });
     say({ v: 1, id: "c" });
     say("planted");
-    await window.until(() => window.answers.length === 4);
-    const codes = window.answers.map(({ id, error }) => [id, (error as { code: string }).code]);
+    say({ v: 1, id: "d", op: "confirm", args: { request: "planted" } });
+    say({ v: 1, id: "e", op: "constructor", args: {} });
+    await window.until(() => window.answers.length === 6);
+    const codes = window.answers
+      .map(({ id, error }) => [id, (error as { code: string }).code])
+      .sort(([a], [b]) => String(a).localeCompare(String(b)));
     assert.deepEqual(codes, [
       ["a", "unknown-operation"],
-      ["b", "unknown-operation"],
+      ["b", "bad-message"],
       ["c", "bad-message"],
+      ["d", "bad-message"],
+      ["e", "unknown-operation"],
       [null, "bad-message"],
     ]);
     assert.ok(!JSON.stringify(window.answers).includes("planted"));

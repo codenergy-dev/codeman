@@ -27,6 +27,21 @@ export type VaultErrorCode =
   /** The operating system or the version of Node.js. */
   | "unsupported";
 
+/** What may keep a vault from being used before anyone opens it. The app has words for each. */
+export const PLACE_CODES = [
+  "unsafe-place",
+  "unreadable",
+  "newer",
+  "write-failed",
+  "unsupported",
+] as const satisfies readonly VaultErrorCode[];
+export type PlaceCode = (typeof PLACE_CODES)[number];
+
+/** The code of an error that keeps a vault from being used; undefined for any other. */
+export function placeCode(error: unknown): PlaceCode | undefined {
+  return error instanceof VaultError ? PLACE_CODES.find((code) => code === error.code) : undefined;
+}
+
 /**
  * An error of the vault. Its message is for a person: it never quotes the file, a password, a key
  * or a credential, and it has no `cause`, since those of `JSON.parse` quote their input.

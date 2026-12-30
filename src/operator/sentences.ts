@@ -10,8 +10,10 @@ import { INVISIBLE } from "./untrusted.ts";
  * docs/operator/security.md#what-the-person-sees.
  */
 
-/** A text by its language. The CLI has English only. */
-export type Text = { readonly en: string };
+/** The languages of the app. The CLI has English only. */
+export const LANGUAGES = ["en", "pt-BR"] as const;
+export type Language = (typeof LANGUAGES)[number];
+export type Text = Readonly<Record<Language, string>>;
 
 /** One name of a request. What is neither secret nor technical is shown whole. */
 interface Pair {
@@ -34,13 +36,24 @@ export interface Sentence {
   readonly notes?: readonly Text[];
 }
 
+/**
+ * What the app says in place of an error's English message, by its code. With `detail`, that
+ * message says more than the text, such as a path, so the app shows it too.
+ */
+interface ProblemText {
+  readonly text: Text;
+  readonly detail?: true;
+}
+
 type TextName = "ending" | "hidden" | "choose-password" | "short-password" | "no-recovery";
 
-export const { texts, pairs, sentences } = JSON.parse(
+export const { texts, pairs, problems, sentences } = JSON.parse(
   readFileSync(new URL("./sentences.json", import.meta.url), "utf8"),
 ) as {
   texts: Readonly<Record<TextName, Text>>;
   pairs: Readonly<Record<string, Pair>>;
+  /** Of the vault's state, and of an answer. The codes are in `app/problems.ts`. */
+  problems: Readonly<Record<"state" | "answer", Readonly<Record<string, ProblemText>>>>;
   sentences: readonly Sentence[];
 };
 
@@ -80,7 +93,7 @@ export function sentenceOf({ operation, args }: Omit<Asked, "vault">): Sentence 
  * operation, vault or argument, or names that are not the operation's, each once and in order. Do
  * this before asking for a password.
  */
-export function shownRequest(request: ReadRequest, asked: Asked): Shown {
+export function shownRequest(request: ReadRequest, asked: Asked, language: Language = "en"): Shown {
   const sentence = sentenceOf(asked);
   if (
     request.operation !== asked.operation ||
@@ -106,21 +119,21 @@ export function shownRequest(request: ReadRequest, asked: Asked): Shown {
       const digest = next(`${name}.sha256`);
       if (typeof sent !== "string") throw different();
       if (length !== String([...sent].length) || digest !== secretDigest(sent)) throw different();
-      rows.push([(label as Text).en, texts.hidden.en.replace("{length}", length)]);
+      rows.push([(label as Text)[language], texts.hidden[language].replace("{length}", length)]);
     } else {
       const value = next(name);
       if (name.startsWith("arg.") && value !== String(asked.args[name.slice("arg.".length)])) {
         throw different();
       }
-      const known = values && Object.hasOwn(values, value) ? values[value]?.en : undefined;
-      if (kind !== "technical") rows.push([(label as Text).en, known ?? shownText(value)]);
+      const known = values && Object.hasOwn(values, value) ? values[value]?.[language] : undefined;
+      if (kind !== "technical") rows.push([(label as Text)[language], known ?? shownText(value)]);
     }
   }
   if (left.length > 0 || given.size > 0) throw different();
   return {
-    title: sentence.title.en,
+    title: sentence.title[language],
     rows,
-    notes: (sentence.notes ?? []).map(({ en }) => en),
+    notes: (sentence.notes ?? []).map((note) => note[language]),
   };
 }
 

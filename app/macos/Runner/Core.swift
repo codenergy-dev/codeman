@@ -1,19 +1,14 @@
 import Foundation
 
 /// The app's child process: Codeman's core, in the app's own Node.js. It keeps the broker running
-/// while the app is open, and ends with it. The two exchange JSON lines.
-/// See docs/operator/mac-app.md#the-apps-child-process.
+/// while the app is open, and ends with it. The window and the core exchange JSON lines, which
+/// pass through here as they are. This reads only the vault's state, and the answers to what it
+/// asked itself. See docs/operator/mac-app.md#the-apps-child-process.
 final class Core {
-  /// What the window shows of the vault, as `src/operator/app/keeper.ts` tells it.
-  struct VaultState {
-    let state: String
-    let problem: String?
-  }
-
-  /// Called on the main queue, each time that the state changes.
-  var changed: ((VaultState) -> Void)?
-  /// The latest one, for a window that opens later. Only for the main queue.
-  private(set) var latest = VaultState(state: "starting", problem: nil)
+  /// Called on the main queue with each line for the window, without its end.
+  var received: ((Data) -> Void)?
+  /// The latest state, as a line, for a window that opens later. Only for the main queue.
+  private(set) var latest = Data(#"{"v":1,"state":{"state":"starting"}}"#.utf8)
 
   private let process = Process()
   private let input = Pipe()
@@ -21,18 +16,19 @@ final class Core {
   /// What follows is only for this queue. The main one may be waiting for it.
   private let queue = DispatchQueue(label: "dev.codenergy.codeman.core")
   private var line = Data()
-  private var waiting: [String: (Bool) -> Void] = [:]
+  /// The locks that this asked for. No ID of the window's starts in this way.
+  private var waiting: [String: () -> Void] = [:]
   private var count = 0
   private var isRunning = false
   private var whenEnded: [() -> Void] = []
   private var isEnding = false
 
   func start() {
-    if let problem = Places.problem(inApp: true) { return fail(problem) }
+    if let problem = Places.problem(inApp: true) { return fail("unsupported", problem) }
     guard let node = Bundle.main.url(forAuxiliaryExecutable: "node"),
       let script = Bundle.main.url(forResource: "child", withExtension: "mjs", subdirectory: "core")
     else {
-      return fail("This app was built without Codeman's core. Build it with scripts/build-app.ts.")
+      return fail("no-core", "It was built without Codeman's core: use scripts/build-app.ts.")
     }
     process.executableURL = node
     process.arguments = ["--disable-sigusr1", script.path]
@@ -54,20 +50,28 @@ final class Core {
         try process.run()
         isRunning = true
       } catch {
-        fail("The app's Node.js does not start. Install the app again.")
+        fail("no-core", "The app's Node.js does not start.")
       }
     }
   }
 
-  /// Locks the vault. It is locked when `done` gets true, on any queue.
-  func lock(_ done: @escaping (Bool) -> Void) {
-    queue.async { self.ask("vault.lock", done) }
+  /// Gives the core a line of the window's, which may hold a password: it is not looked at, kept
+  /// or logged. `done` gets false, on any queue, when there is no core to take it.
+  func send(_ line: Data, _ done: @escaping (Bool) -> Void) {
+    queue.async { done(self.write(line)) }
   }
 
   /// Locks the vault, and blocks until it is locked or the time ends.
   func lockNow(within seconds: Double) {
     let locked = DispatchSemaphore(value: 0)
-    lock { _ in locked.signal() }
+    queue.async {
+      self.count += 1
+      let id = "native-\(self.count)"
+      self.waiting[id] = { locked.signal() }
+      let message = "{\"v\":1,\"id\":\"\(id)\",\"op\":\"vault.lock\",\"args\":{}}\n"
+      // Without a core there is no broker, and no open vault.
+      if !self.write(Data(message.utf8)) { self.waiting.removeValue(forKey: id)?() }
+    }
     _ = locked.wait(timeout: .now() + seconds)
   }
 
@@ -88,30 +92,21 @@ final class Core {
     }
   }
 
-  private func ask(_ operation: String, _ done: @escaping (Bool) -> Void) {
-    // Without a core there is no broker, and no open vault.
-    guard isRunning, !isEnding else { return done(!isRunning) }
-    count += 1
-    let id = String(count)
-    let message = "{\"v\":1,\"id\":\"\(id)\",\"op\":\"\(operation)\",\"args\":{}}\n"
-    waiting[id] = done
-    do {
-      try input.fileHandleForWriting.write(contentsOf: Data(message.utf8))
-    } catch {
-      waiting.removeValue(forKey: id)?(false)
-    }
+  private func write(_ line: Data) -> Bool {
+    guard isRunning, !isEnding else { return false }
+    return (try? input.fileHandleForWriting.write(contentsOf: line)) != nil
   }
 
   private func read(_ data: Data) {
     line.append(data)
     while let end = line.firstIndex(of: 0x0A) {
-      let message = try? JSONSerialization.jsonObject(with: line[line.startIndex..<end])
+      let one = Data(line[line.startIndex..<end])
       line = Data(line[line.index(after: end)...])
-      guard let message = message as? [String: Any], message["v"] as? Int == 1 else { continue }
-      if let state = message["state"] as? [String: Any], let name = state["state"] as? String {
-        tell(VaultState(state: name, problem: state["problem"] as? String))
-      } else if let id = message["id"] as? String {
-        waiting.removeValue(forKey: id)?(message["error"] == nil)
+      let message = try? JSONSerialization.jsonObject(with: one) as? [String: Any]
+      if let id = message?["id"] as? String, let done = waiting.removeValue(forKey: id) {
+        done()
+      } else {
+        tell(one, isState: message?["state"] != nil)
       }
     }
   }
@@ -119,21 +114,27 @@ final class Core {
   private func ended() {
     isRunning = false
     // Its broker locks once it finds that the core is gone.
-    for done in waiting.values { done(true) }
+    for done in waiting.values { done() }
     waiting.removeAll()
     for done in whenEnded { done() }
     whenEnded.removeAll()
-    if !isEnding { fail("Codeman's core ended. Quit the app, and open it again.") }
+    if !isEnding { fail("core-ended", "Codeman's core ended.") }
   }
 
-  private func fail(_ problem: String) {
-    tell(VaultState(state: "failed", problem: problem))
+  /// Shows a state that the core cannot tell. The window has words for each code.
+  private func fail(_ code: String, _ problem: String) {
+    let message: [String: Any] = [
+      "v": 1, "state": ["state": "failed", "code": code, "problem": problem],
+    ]
+    if let line = try? JSONSerialization.data(withJSONObject: message) {
+      tell(line, isState: true)
+    }
   }
 
-  private func tell(_ state: VaultState) {
+  private func tell(_ line: Data, isState: Bool) {
     DispatchQueue.main.async {
-      self.latest = state
-      self.changed?(state)
+      if isState { self.latest = line }
+      self.received?(line)
     }
   }
 }

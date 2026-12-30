@@ -1,132 +1,163 @@
 {
   "texts": {
     "ending": {
-      "en": "Only confirm this if you asked for it. Valid for 2 minutes."
+      "en": "Only confirm this if you asked for it. Valid for 2 minutes.",
+      "pt-BR": "Só confirme se foi você quem pediu. Vale por 2 minutos."
     },
     "hidden": {
-      "en": "hidden, {length} characters"
+      "en": "hidden, {length} characters",
+      "pt-BR": "oculta, {length} caracteres"
     },
     "choose-password": {
-      "en": "15 characters or more are recommended: a sentence that only you would think of, or a password manager's."
+      "en": "15 characters or more are recommended: a sentence that only you would think of, or a password manager's.",
+      "pt-BR": "Recomendamos 15 caracteres ou mais: uma frase em que só você pensaria, ou uma senha de um gerenciador de senhas."
     },
     "short-password": {
-      "en": "Short: whoever copies the vault's file could guess it. 15 characters or more are recommended."
+      "en": "Short: whoever copies the vault's file could guess it. 15 characters or more are recommended.",
+      "pt-BR": "Curta: quem copiar o arquivo do cofre pode adivinhá-la. Recomendamos 15 caracteres ou mais."
     },
     "no-recovery": {
-      "en": "Nobody can recover this password. If you forget it, you make a new vault and connect the services again."
+      "en": "Nobody can recover this password. If you forget it, you make a new vault and connect the services again.",
+      "pt-BR": "Ninguém consegue recuperar esta senha. Se você a esquecer, cria um cofre novo e conecta os serviços de novo."
     }
   },
   "pairs": {
     "arg.service": {
       "label": {
-        "en": "Service"
+        "en": "Service",
+        "pt-BR": "Serviço"
       },
       "values": {
         "github": {
-          "en": "GitHub"
+          "en": "GitHub",
+          "pt-BR": "GitHub"
         },
         "google": {
-          "en": "Google Cloud"
+          "en": "Google Cloud",
+          "pt-BR": "Google Cloud"
         },
         "openrouter": {
-          "en": "OpenRouter"
+          "en": "OpenRouter",
+          "pt-BR": "OpenRouter"
         },
         "runpod": {
-          "en": "Runpod"
+          "en": "Runpod",
+          "pt-BR": "Runpod"
         },
         "salad": {
-          "en": "Salad"
+          "en": "Salad",
+          "pt-BR": "Salad"
         }
       }
     },
     "arg.how": {
       "label": {
-        "en": "How"
+        "en": "How",
+        "pt-BR": "Como"
       },
       "values": {
         "register": {
-          "en": "a new App, which you create on GitHub"
+          "en": "a new App, which you create on GitHub",
+          "pt-BR": "um App novo, que você cria no GitHub"
         },
         "sign-in": {
-          "en": "in the browser of this computer"
+          "en": "in the browser of this computer",
+          "pt-BR": "no navegador deste computador"
         },
         "code": {
-          "en": "with a code that you enter on GitHub"
+          "en": "with a code that you enter on GitHub",
+          "pt-BR": "com um código que você digita no GitHub"
         },
         "script": {
-          "en": "with a script that you run in Cloud Shell"
+          "en": "with a script that you run in Cloud Shell",
+          "pt-BR": "com um script que você executa no Cloud Shell"
         },
         "finish": {
-          "en": "with the number that the script printed"
+          "en": "with the number that the script printed",
+          "pt-BR": "com o número que o script mostrou"
         }
       }
     },
     "arg.owner": {
       "label": {
-        "en": "Owner of the App"
+        "en": "Owner of the App",
+        "pt-BR": "Dono do App"
       }
     },
     "arg.kind": {
       "label": {
-        "en": "Kind of owner"
+        "en": "Kind of owner",
+        "pt-BR": "Tipo de dono"
       },
       "values": {
         "organization": {
-          "en": "an organization"
+          "en": "an organization",
+          "pt-BR": "uma organização"
         },
         "user": {
-          "en": "a user"
+          "en": "a user",
+          "pt-BR": "um usuário"
         }
       }
     },
     "arg.pool": {
       "label": {
-        "en": "For a pool"
+        "en": "For a pool",
+        "pt-BR": "Para um grupo"
       },
       "values": {
         "true": {
-          "en": "yes: the App is public, so that other organizations can install it"
+          "en": "yes: the App is public, so that other organizations can install it",
+          "pt-BR": "sim: o App é público, para que outras organizações possam instalá-lo"
         },
         "false": {
-          "en": "no: only its owner can install the App"
+          "en": "no: only its owner can install the App",
+          "pt-BR": "não: só o dono pode instalar o App"
         }
       }
     },
     "arg.client-id": {
       "label": {
-        "en": "Client ID of the App"
+        "en": "Client ID of the App",
+        "pt-BR": "Client ID do App"
       }
     },
     "arg.project": {
       "label": {
-        "en": "Project"
+        "en": "Project",
+        "pt-BR": "Projeto"
       }
     },
     "arg.project-number": {
       "label": {
-        "en": "Project number"
+        "en": "Project number",
+        "pt-BR": "Número do projeto"
       }
     },
     "arg.organization": {
       "label": {
-        "en": "Organization"
+        "en": "Organization",
+        "pt-BR": "Organização"
       }
     },
     "arg.key": {
       "label": {
-        "en": "Key"
+        "en": "Key",
+        "pt-BR": "Chave"
       },
       "kind": "secret"
     },
     "arg.wrap-key": {
       "label": {
-        "en": "New key that opens it"
+        "en": "New key that opens it",
+        "pt-BR": "Nova chave que o abre"
       },
       "kind": "secret"
     },
     "arg.proof-key": {
       "label": {
-        "en": "New key that confirms"
+        "en": "New key that confirms",
+        "pt-BR": "Nova chave que confirma"
       },
       "kind": "secret"
     },
@@ -144,37 +175,44 @@
     },
     "fact.vault": {
       "label": {
-        "en": "In the vault"
+        "en": "In the vault",
+        "pt-BR": "No cofre"
       }
     },
     "fact.account": {
       "label": {
-        "en": "Account"
+        "en": "Account",
+        "pt-BR": "Conta"
       }
     },
     "fact.permission": {
       "label": {
-        "en": "Permission"
+        "en": "Permission",
+        "pt-BR": "Permissão"
       }
     },
     "fact.warning": {
       "label": {
-        "en": "Check first"
+        "en": "Check first",
+        "pt-BR": "Confira antes"
       }
     },
     "fact.earlier": {
       "label": {
-        "en": "Earlier attempt"
+        "en": "Earlier attempt",
+        "pt-BR": "Tentativa anterior"
       }
     },
     "fact.project": {
       "label": {
-        "en": "Project"
+        "en": "Project",
+        "pt-BR": "Projeto"
       }
     },
     "fact.left": {
       "label": {
-        "en": "Left to do there"
+        "en": "Left to do there",
+        "pt-BR": "Falta fazer lá"
       }
     }
   },
@@ -183,15 +221,18 @@
       "operation": "vault.unlock",
       "class": "write",
       "title": {
-        "en": "Unlock the vault"
+        "en": "Unlock the vault",
+        "pt-BR": "Abrir o cofre"
       },
       "pairs": [],
       "notes": [
         {
-          "en": "Until it locks, every program of your user can make safe reads, such as how each service is, without asking you."
+          "en": "Until it locks, every program of your user can make safe reads, such as how each service is, without asking you.",
+          "pt-BR": "Até ele trancar, todo programa do seu usuário pode fazer leituras seguras, como ver o estado de cada serviço, sem perguntar a você."
         },
         {
-          "en": "It locks 15 minutes after your last confirmation, when the computer sleeps, or when you ask."
+          "en": "It locks 15 minutes after your last confirmation, when the computer sleeps, or when you ask.",
+          "pt-BR": "Ele tranca 15 minutos depois da sua última confirmação, quando o computador dorme ou quando você pedir."
         }
       ]
     },
@@ -199,7 +240,8 @@
       "operation": "vault.change-password",
       "class": "write",
       "title": {
-        "en": "Change the vault's password"
+        "en": "Change the vault's password",
+        "pt-BR": "Trocar a senha do cofre"
       },
       "pairs": [
         "arg.kdf-memory",
@@ -211,10 +253,16 @@
       ],
       "notes": [
         {
-          "en": "Touch ID stops opening the vault, until you add it again in the Mac app."
+          "en": "Both keys come from the new password, which the vault never keeps.",
+          "pt-BR": "As duas chaves vêm da nova senha, que o cofre nunca guarda."
         },
         {
-          "en": "Old copies of the vault's file, such as backups, still open with the old password."
+          "en": "If you use Touch ID, it stops opening the vault, until you add it again in the Mac app.",
+          "pt-BR": "Se você usa o Touch ID, ele deixa de abrir o cofre, até você ativá-lo de novo no aplicativo do Mac."
+        },
+        {
+          "en": "Old copies of the vault's file, such as backups, still open with the old password.",
+          "pt-BR": "Cópias antigas do arquivo do cofre, como backups, ainda abrem com a senha antiga."
         }
       ]
     },
@@ -222,12 +270,14 @@
       "operation": "vault.add-touch-id",
       "class": "write",
       "title": {
-        "en": "Open the vault with Touch ID"
+        "en": "Open the vault with Touch ID",
+        "pt-BR": "Abrir o cofre com o Touch ID"
       },
       "pairs": ["arg.wrap-key", "arg.proof-key"],
       "notes": [
         {
-          "en": "The password still works."
+          "en": "The password still works.",
+          "pt-BR": "A senha continua funcionando."
         }
       ]
     },
@@ -235,12 +285,14 @@
       "operation": "vault.remove-touch-id",
       "class": "write",
       "title": {
-        "en": "Stop opening the vault with Touch ID"
+        "en": "Stop opening the vault with Touch ID",
+        "pt-BR": "Deixar de abrir o cofre com o Touch ID"
       },
       "pairs": [],
       "notes": [
         {
-          "en": "The password still works."
+          "en": "The password still works.",
+          "pt-BR": "A senha continua funcionando."
         }
       ]
     },
@@ -252,7 +304,8 @@
       },
       "class": "write",
       "title": {
-        "en": "Register the operator App on GitHub"
+        "en": "Register the operator App on GitHub",
+        "pt-BR": "Registrar o App do operador no GitHub"
       },
       "pairs": [
         "arg.service",
@@ -266,7 +319,8 @@
       ],
       "notes": [
         {
-          "en": "GitHub shows you the App before it is created. The App that runs Codeman does not change."
+          "en": "GitHub shows you the App before it is created. The App that runs Codeman does not change.",
+          "pt-BR": "O GitHub mostra o App antes de criá-lo. O App que executa o Codeman não muda."
         }
       ]
     },
@@ -278,7 +332,8 @@
       },
       "class": "write",
       "title": {
-        "en": "Sign in to GitHub"
+        "en": "Sign in to GitHub",
+        "pt-BR": "Entrar no GitHub"
       },
       "pairs": ["arg.service", "arg.how", "fact.vault"]
     },
@@ -290,12 +345,14 @@
       },
       "class": "write",
       "title": {
-        "en": "Sign in to GitHub with a code"
+        "en": "Sign in to GitHub with a code",
+        "pt-BR": "Entrar no GitHub com um código"
       },
       "pairs": ["arg.service", "arg.how", "arg.client-id", "fact.vault"],
       "notes": [
         {
-          "en": "An owner of the App must have ticked Enable Device Flow in its settings. Enter a code on GitHub only when your own computer has just shown it to you."
+          "en": "An owner of the App must have ticked Enable Device Flow in its settings. Enter a code on GitHub only when your own computer has just shown it to you.",
+          "pt-BR": "Um dono do App precisa ter marcado Enable Device Flow nas configurações dele. Só digite no GitHub um código que o seu próprio computador acabou de mostrar."
         }
       ]
     },
@@ -307,12 +364,14 @@
       },
       "class": "write",
       "title": {
-        "en": "Make a key for Google Cloud, and its script"
+        "en": "Make a key for Google Cloud, and its script",
+        "pt-BR": "Criar uma chave para o Google Cloud, e o script dela"
       },
       "pairs": ["arg.service", "arg.how", "arg.project", "fact.vault"],
       "notes": [
         {
-          "en": "Nothing changes in Google Cloud until you run the script there."
+          "en": "Nothing changes in Google Cloud until you run the script there.",
+          "pt-BR": "Nada muda no Google Cloud até você executar o script lá."
         }
       ]
     },
@@ -324,12 +383,14 @@
       },
       "class": "write",
       "title": {
-        "en": "Finish connecting Google Cloud"
+        "en": "Finish connecting Google Cloud",
+        "pt-BR": "Concluir a conexão do Google Cloud"
       },
       "pairs": ["arg.service", "arg.how", "arg.project-number", "fact.vault", "fact.project"],
       "notes": [
         {
-          "en": "Google may take some minutes to accept a new key."
+          "en": "Google may take some minutes to accept a new key.",
+          "pt-BR": "O Google pode levar alguns minutos para aceitar uma chave nova."
         }
       ]
     },
@@ -340,7 +401,8 @@
       },
       "class": "write",
       "title": {
-        "en": "Connect OpenRouter"
+        "en": "Connect OpenRouter",
+        "pt-BR": "Conectar o OpenRouter"
       },
       "pairs": [
         "arg.service",
@@ -352,7 +414,8 @@
       ],
       "before": [
         {
-          "en": "In OpenRouter's settings, make a management key for the operator alone, not the one of Codeman's jobs. Choose the Read only access level, for the whole organization."
+          "en": "In OpenRouter's settings, make a management key for the operator alone, not the one of Codeman's jobs. Choose the Read only access level, for the whole organization.",
+          "pt-BR": "Nas configurações do OpenRouter, crie uma chave de gerenciamento só para o operador, e não use a dos jobs do Codeman. Escolha o nível de acesso Read only, para a organização inteira."
         }
       ]
     },
@@ -363,7 +426,8 @@
       },
       "class": "write",
       "title": {
-        "en": "Connect Runpod"
+        "en": "Connect Runpod",
+        "pt-BR": "Conectar o Runpod"
       },
       "pairs": [
         "arg.service",
@@ -375,7 +439,8 @@
       ],
       "before": [
         {
-          "en": "In Runpod's console, make a key for the operator alone, with the Read Only permission. Runpod does not report what a key may do, so Codeman cannot check it."
+          "en": "In Runpod's console, make a key for the operator alone, with the Read Only permission. Runpod does not report what a key may do, so Codeman cannot check it.",
+          "pt-BR": "No console do Runpod, crie uma chave só para o operador, com a permissão Read Only. O Runpod não informa o que uma chave pode fazer, então o Codeman não consegue conferir."
         }
       ]
     },
@@ -386,7 +451,8 @@
       },
       "class": "write",
       "title": {
-        "en": "Connect Salad"
+        "en": "Connect Salad",
+        "pt-BR": "Conectar o Salad"
       },
       "pairs": [
         "arg.service",
@@ -399,10 +465,12 @@
       ],
       "before": [
         {
-          "en": "In Salad's portal, copy the current key. Do not choose Change API Key: it makes another key, and ends the one that Codeman's jobs may use."
+          "en": "In Salad's portal, copy the current key. Do not choose Change API Key: it makes another key, and ends the one that Codeman's jobs may use.",
+          "pt-BR": "No portal do Salad, copie a chave atual. Não escolha Change API Key: isso cria outra chave e encerra a que os jobs do Codeman podem estar usando."
         },
         {
-          "en": "A Salad user of the operator's own is recommended. With the user of Codeman's jobs, both share one key and its limit of requests."
+          "en": "A Salad user of the operator's own is recommended. With the user of Codeman's jobs, both share one key and its limit of requests.",
+          "pt-BR": "Recomendamos um usuário do Salad só para o operador. Com o usuário dos jobs do Codeman, os dois dividem uma chave e o limite de requisições dela."
         }
       ]
     },
@@ -414,12 +482,14 @@
       },
       "class": "write",
       "title": {
-        "en": "Sign in to GitHub again"
+        "en": "Sign in to GitHub again",
+        "pt-BR": "Entrar no GitHub de novo"
       },
       "pairs": ["arg.service", "arg.how", "fact.vault"],
       "notes": [
         {
-          "en": "The earlier sign-in is revoked first. If the new one then fails, sign in once more."
+          "en": "The earlier sign-in is revoked first. If the new one then fails, sign in once more.",
+          "pt-BR": "O acesso anterior é revogado antes. Se o novo falhar em seguida, entre mais uma vez."
         }
       ]
     },
@@ -431,15 +501,18 @@
       },
       "class": "write",
       "title": {
-        "en": "Sign in to GitHub again, with a code"
+        "en": "Sign in to GitHub again, with a code",
+        "pt-BR": "Entrar no GitHub de novo, com um código"
       },
       "pairs": ["arg.service", "arg.how", "arg.client-id", "fact.vault"],
       "notes": [
         {
-          "en": "The earlier sign-in is revoked first. If the new one then fails, sign in once more."
+          "en": "The earlier sign-in is revoked first. If the new one then fails, sign in once more.",
+          "pt-BR": "O acesso anterior é revogado antes. Se o novo falhar em seguida, entre mais uma vez."
         },
         {
-          "en": "An owner of the App must have ticked Enable Device Flow in its settings. Enter a code on GitHub only when your own computer has just shown it to you."
+          "en": "An owner of the App must have ticked Enable Device Flow in its settings. Enter a code on GitHub only when your own computer has just shown it to you.",
+          "pt-BR": "Um dono do App precisa ter marcado Enable Device Flow nas configurações dele. Só digite no GitHub um código que o seu próprio computador acabou de mostrar."
         }
       ]
     },
@@ -451,12 +524,14 @@
       },
       "class": "write",
       "title": {
-        "en": "Make a new key for Google Cloud, and its script"
+        "en": "Make a new key for Google Cloud, and its script",
+        "pt-BR": "Criar uma chave nova para o Google Cloud, e o script dela"
       },
       "pairs": ["arg.service", "arg.how", "arg.project", "fact.vault"],
       "notes": [
         {
-          "en": "Nothing changes in Google Cloud until you run the script there."
+          "en": "Nothing changes in Google Cloud until you run the script there.",
+          "pt-BR": "Nada muda no Google Cloud até você executar o script lá."
         }
       ]
     },
@@ -468,12 +543,14 @@
       },
       "class": "write",
       "title": {
-        "en": "Put the new key of Google Cloud in use"
+        "en": "Put the new key of Google Cloud in use",
+        "pt-BR": "Passar a usar a chave nova do Google Cloud"
       },
       "pairs": ["arg.service", "arg.how", "arg.project-number", "fact.vault", "fact.project"],
       "notes": [
         {
-          "en": "Google may take some minutes to accept a new key."
+          "en": "Google may take some minutes to accept a new key.",
+          "pt-BR": "O Google pode levar alguns minutos para aceitar uma chave nova."
         }
       ]
     },
@@ -484,7 +561,8 @@
       },
       "class": "write",
       "title": {
-        "en": "Replace the key of OpenRouter"
+        "en": "Replace the key of OpenRouter",
+        "pt-BR": "Trocar a chave do OpenRouter"
       },
       "pairs": [
         "arg.service",
@@ -497,7 +575,8 @@
       ],
       "before": [
         {
-          "en": "In OpenRouter's settings, make a management key for the operator alone, not the one of Codeman's jobs. Choose the Read only access level, for the whole organization."
+          "en": "In OpenRouter's settings, make a management key for the operator alone, not the one of Codeman's jobs. Choose the Read only access level, for the whole organization.",
+          "pt-BR": "Nas configurações do OpenRouter, crie uma chave de gerenciamento só para o operador, e não use a dos jobs do Codeman. Escolha o nível de acesso Read only, para a organização inteira."
         }
       ]
     },
@@ -508,7 +587,8 @@
       },
       "class": "write",
       "title": {
-        "en": "Replace the key of Runpod"
+        "en": "Replace the key of Runpod",
+        "pt-BR": "Trocar a chave do Runpod"
       },
       "pairs": [
         "arg.service",
@@ -521,7 +601,8 @@
       ],
       "before": [
         {
-          "en": "In Runpod's console, make a key for the operator alone, with the Read Only permission. Runpod does not report what a key may do, so Codeman cannot check it."
+          "en": "In Runpod's console, make a key for the operator alone, with the Read Only permission. Runpod does not report what a key may do, so Codeman cannot check it.",
+          "pt-BR": "No console do Runpod, crie uma chave só para o operador, com a permissão Read Only. O Runpod não informa o que uma chave pode fazer, então o Codeman não consegue conferir."
         }
       ]
     },
@@ -532,7 +613,8 @@
       },
       "class": "write",
       "title": {
-        "en": "Replace the key of Salad"
+        "en": "Replace the key of Salad",
+        "pt-BR": "Trocar a chave do Salad"
       },
       "pairs": [
         "arg.service",
@@ -546,10 +628,12 @@
       ],
       "before": [
         {
-          "en": "In Salad's portal, copy the current key. Do not choose Change API Key: it makes another key, and ends the one that Codeman's jobs may use."
+          "en": "In Salad's portal, copy the current key. Do not choose Change API Key: it makes another key, and ends the one that Codeman's jobs may use.",
+          "pt-BR": "No portal do Salad, copie a chave atual. Não escolha Change API Key: isso cria outra chave e encerra a que os jobs do Codeman podem estar usando."
         },
         {
-          "en": "A Salad user of the operator's own is recommended. With the user of Codeman's jobs, both share one key and its limit of requests."
+          "en": "A Salad user of the operator's own is recommended. With the user of Codeman's jobs, both share one key and its limit of requests.",
+          "pt-BR": "Recomendamos um usuário do Salad só para o operador. Com o usuário dos jobs do Codeman, os dois dividem uma chave e o limite de requisições dela."
         }
       ]
     },
@@ -560,12 +644,14 @@
       },
       "class": "write",
       "title": {
-        "en": "Disconnect GitHub"
+        "en": "Disconnect GitHub",
+        "pt-BR": "Desconectar o GitHub"
       },
       "pairs": ["arg.service", "fact.vault", "fact.left"],
       "notes": [
         {
-          "en": "The vault forgets the App's client secret too. This computer can then go back to the same App only with a code."
+          "en": "The vault forgets the App's client secret too. This computer can then go back to the same App only with a code.",
+          "pt-BR": "O cofre também esquece o client secret do App. Depois disso, este computador só volta ao mesmo App com um código."
         }
       ]
     },
@@ -576,7 +662,8 @@
       },
       "class": "write",
       "title": {
-        "en": "Disconnect Google Cloud"
+        "en": "Disconnect Google Cloud",
+        "pt-BR": "Desconectar o Google Cloud"
       },
       "pairs": ["arg.service", "fact.vault", "fact.left"]
     },
@@ -587,7 +674,8 @@
       },
       "class": "write",
       "title": {
-        "en": "Disconnect OpenRouter"
+        "en": "Disconnect OpenRouter",
+        "pt-BR": "Desconectar o OpenRouter"
       },
       "pairs": ["arg.service", "fact.vault", "fact.left"]
     },
@@ -598,7 +686,8 @@
       },
       "class": "write",
       "title": {
-        "en": "Disconnect Runpod"
+        "en": "Disconnect Runpod",
+        "pt-BR": "Desconectar o Runpod"
       },
       "pairs": ["arg.service", "fact.vault", "fact.left"]
     },
@@ -609,14 +698,224 @@
       },
       "class": "write",
       "title": {
-        "en": "Disconnect Salad"
+        "en": "Disconnect Salad",
+        "pt-BR": "Desconectar o Salad"
       },
       "pairs": ["arg.service", "fact.vault", "fact.left"],
       "notes": [
         {
-          "en": "If Codeman's jobs use the same Salad user, their key is this one: do not change it at Salad."
+          "en": "If Codeman's jobs use the same Salad user, their key is this one: do not change it at Salad.",
+          "pt-BR": "Se os jobs do Codeman usam o mesmo usuário do Salad, a chave deles é esta: não a troque no Salad."
         }
       ]
     }
-  ]
+  ],
+  "problems": {
+    "state": {
+      "unsafe-place": {
+        "text": {
+          "en": "Codeman does not use its directory: other users may reach it, or it is not yours.",
+          "pt-BR": "O Codeman não usa o diretório dele: outros usuários podem alcançá-lo, ou ele não é seu."
+        },
+        "detail": true
+      },
+      "unreadable": {
+        "text": {
+          "en": "The vault's file is damaged, or is not a vault.",
+          "pt-BR": "O arquivo do cofre está danificado, ou não é um cofre."
+        },
+        "detail": true
+      },
+      "newer": {
+        "text": {
+          "en": "A newer version of Codeman wrote the vault's file. Update the app to open it.",
+          "pt-BR": "Uma versão mais nova do Codeman gravou o arquivo do cofre. Atualize o aplicativo para abri-lo."
+        }
+      },
+      "write-failed": {
+        "text": {
+          "en": "Codeman cannot write in its directory. The disk may be full.",
+          "pt-BR": "O Codeman não consegue gravar no diretório dele. O disco pode estar cheio."
+        },
+        "detail": true
+      },
+      "unsupported": {
+        "text": {
+          "en": "The vault does not work on this computer as it is.",
+          "pt-BR": "O cofre não funciona neste computador do jeito que ele está."
+        },
+        "detail": true
+      },
+      "another-copy": {
+        "text": {
+          "en": "Another copy of this app is open, or is still closing. Use only one.",
+          "pt-BR": "Outra cópia deste aplicativo está aberta, ou ainda está fechando. Use só uma."
+        }
+      },
+      "not-started": {
+        "text": {
+          "en": "The process that keeps the vault did not start. Codeman tries again by itself.",
+          "pt-BR": "O processo que guarda o cofre não iniciou. O Codeman tenta de novo sozinho."
+        },
+        "detail": true
+      },
+      "no-core": {
+        "text": {
+          "en": "This app is incomplete. Install it again.",
+          "pt-BR": "Este aplicativo está incompleto. Instale-o de novo."
+        },
+        "detail": true
+      },
+      "core-ended": {
+        "text": {
+          "en": "A part of Codeman ended, and the vault is locked. Quit the app, and open it again.",
+          "pt-BR": "Uma parte do Codeman encerrou, e o cofre está trancado. Encerre o aplicativo e abra de novo."
+        }
+      },
+      "not-understood": {
+        "text": {
+          "en": "The app does not understand its own core. Install the app again.",
+          "pt-BR": "O aplicativo não entende o próprio núcleo. Instale o aplicativo de novo."
+        }
+      }
+    },
+    "answer": {
+      "bad-message": {
+        "text": {
+          "en": "The parts of this app do not understand each other. Install it again.",
+          "pt-BR": "As partes deste aplicativo não se entendem. Instale-o de novo."
+        },
+        "detail": true
+      },
+      "unknown-operation": {
+        "text": {
+          "en": "The parts of this app do not understand each other. Install it again.",
+          "pt-BR": "As partes deste aplicativo não se entendem. Instale-o de novo."
+        },
+        "detail": true
+      },
+      "bad-arguments": {
+        "text": {
+          "en": "Something that was filled in is not accepted.",
+          "pt-BR": "Algo que foi preenchido não é aceito."
+        },
+        "detail": true
+      },
+      "locked": {
+        "text": {
+          "en": "The vault locked meanwhile, so nothing was done.",
+          "pt-BR": "O cofre trancou nesse meio-tempo, e nada foi feito."
+        }
+      },
+      "not-confirmed": {
+        "text": {
+          "en": "That is not the vault's password. Try again.",
+          "pt-BR": "Essa não é a senha do cofre. Tente de novo."
+        }
+      },
+      "expired": {
+        "text": {
+          "en": "More than 2 minutes passed, so the request is gone. This is a new one.",
+          "pt-BR": "Passaram mais de 2 minutos, e o pedido não vale mais. Este é um novo."
+        }
+      },
+      "slow-down": {
+        "text": {
+          "en": "Too many wrong passwords in a row.",
+          "pt-BR": "Muitas senhas erradas em seguida."
+        }
+      },
+      "busy": {
+        "text": {
+          "en": "Codeman is busy with another request. Try again in a moment.",
+          "pt-BR": "O Codeman está ocupado com outro pedido. Tente de novo em instantes."
+        }
+      },
+      "changed": {
+        "text": {
+          "en": "Something changed meanwhile. Look at it again.",
+          "pt-BR": "Algo mudou nesse meio-tempo. Leia de novo."
+        }
+      },
+      "failed": {
+        "text": {
+          "en": "It did not work.",
+          "pt-BR": "Não funcionou."
+        },
+        "detail": true
+      },
+      "not-text": {
+        "text": {
+          "en": "The password is not valid text.",
+          "pt-BR": "A senha não é um texto válido."
+        }
+      },
+      "too-short": {
+        "text": {
+          "en": "Use at least 8 characters.",
+          "pt-BR": "Use pelo menos 8 caracteres."
+        }
+      },
+      "too-long": {
+        "text": {
+          "en": "Use at most 256 characters.",
+          "pt-BR": "Use no máximo 256 caracteres."
+        }
+      },
+      "few-characters": {
+        "text": {
+          "en": "Use at least 6 different characters.",
+          "pt-BR": "Use pelo menos 6 caracteres diferentes."
+        }
+      },
+      "known-names": {
+        "text": {
+          "en": "Without \"codeman\", your user name and the computer's name, the password has fewer than 8 characters.",
+          "pt-BR": "Sem \"codeman\", o seu nome de usuário e o nome do computador, a senha tem menos de 8 caracteres."
+        }
+      },
+      "run": {
+        "text": {
+          "en": "The password is a run of the alphabet, of digits or of a keyboard's row. Choose another.",
+          "pt-BR": "A senha é uma sequência do alfabeto, de números ou de uma fileira do teclado. Escolha outra."
+        }
+      },
+      "common": {
+        "text": {
+          "en": "The password is one of the most common ones. Choose another.",
+          "pt-BR": "A senha é uma das mais comuns. Escolha outra."
+        }
+      },
+      "short-password": {
+        "text": {
+          "en": "Short: whoever copies the vault's file could guess it. 15 characters or more are recommended.",
+          "pt-BR": "Curta: quem copiar o arquivo do cofre pode adivinhá-la. Recomendamos 15 caracteres ou mais."
+        }
+      },
+      "exists": {
+        "text": {
+          "en": "There is a vault already.",
+          "pt-BR": "Já existe um cofre."
+        }
+      },
+      "missing": {
+        "text": {
+          "en": "There is no vault yet.",
+          "pt-BR": "Ainda não há um cofre."
+        }
+      },
+      "unanswered": {
+        "text": {
+          "en": "The vault locked before it answered, so this may have been done or not. Look at the state of the vault.",
+          "pt-BR": "O cofre trancou antes de responder, então isto pode ter sido feito ou não. Veja o estado do cofre."
+        }
+      },
+      "different": {
+        "text": {
+          "en": "What came to be confirmed is not what you asked for, so nothing was confirmed. Lock the vault, and try again.",
+          "pt-BR": "O que veio para confirmar não é o que você pediu, então nada foi confirmado. Tranque o cofre e tente de novo."
+        }
+      }
+    }
+  }
 }

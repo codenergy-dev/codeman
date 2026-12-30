@@ -40,7 +40,7 @@ The minimum is a choice of the maintainer's, below NIST's. So the app and the CL
 
 - Before the person types, they recommend 15 characters or more: a sentence only they would think of, or a password manager's.
 - From 8 to 14 characters, they accept the password after one warning: "Short: whoever copies the vault's file could guess it. 15 characters or more are recommended." The person can go back or keep it.
-- The app shows the length as the person types, against the 15 recommended. It never calls a password strong, since the length alone does not show it.
+- The app shows the length as the person types, against the 15 recommended, and starts on "Choose another" when it warns. It never calls a password strong, since the length alone does not show it.
 
 ### Guessing the password
 

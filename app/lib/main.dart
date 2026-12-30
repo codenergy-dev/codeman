@@ -1,13 +1,14 @@
-import 'dart:async';
+import 'package:material_ui/material_ui.dart';
 
-import 'package:flutter/widgets.dart';
-
+import 'app.dart';
 import 'core.dart';
-import 'vault_window.dart';
+import 'look.dart';
+import 'sentences.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final core = Core();
-  unawaited(core.begin());
-  runApp(VaultWindow(core: core));
+  final sentences = await Sentences.load();
+  final look = Look.read(await core.begin());
+  runApp(CodemanApp(core: core, sentences: sentences, look: look));
 }

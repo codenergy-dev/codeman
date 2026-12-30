@@ -186,6 +186,7 @@ export class TestBroker {
   readonly broker: Broker;
   readonly ended: Promise<void>;
   hasEnded = false;
+  changed: () => void = () => {};
   ownsSocket = true;
 
   constructor(place: Place, setup: TestBrokerOptions = {}) {
@@ -207,6 +208,7 @@ export class TestBroker {
       clock: this.clock,
       log: this.log,
       ownsSocket: () => this.ownsSocket,
+      changed: () => this.changed(),
       end: () => {
         this.hasEnded = true;
         end();

@@ -6,7 +6,10 @@ import { newRequestNumber, requestBytes } from "./request.ts";
 import { readRequest } from "./request-reader.ts";
 import {
   type Asked,
+  LANGUAGES,
+  type Language,
   pairs,
+  problems,
   type Sentence,
   sentenceOf,
   sentences,
@@ -23,7 +26,7 @@ interface Example {
   readonly asked?: Asked;
   readonly text?: string;
   readonly bytes?: string;
-  readonly shown?: { readonly title: string; readonly rows: unknown };
+  readonly shown?: Readonly<Record<Language, { readonly title: string; readonly rows: unknown }>>;
 }
 const examples = JSON.parse(
   readFileSync(new URL("./request-examples.json", import.meta.url), "utf8"),
@@ -34,8 +37,12 @@ const bytesOf = ({ text = "", bytes }: Example) =>
 
 test("P-14, T-3, T-4: the shared requests are shown as they say, or refused", () => {
   for (const example of examples.good) {
-    const { title, rows } = shownRequest(readRequest(bytesOf(example)), example.asked as Asked);
-    assert.deepEqual({ title, rows }, example.shown, example.name);
+    assert.deepEqual(Object.keys(example.shown ?? {}), LANGUAGES);
+    for (const language of LANGUAGES) {
+      const read = readRequest(bytesOf(example));
+      const { title, rows } = shownRequest(read, example.asked as Asked, language);
+      assert.deepEqual({ title, rows }, example.shown?.[language], example.name);
+    }
   }
   // Without this one, the bad requests could be refused for what they have in common.
   assert.ok(
@@ -117,6 +124,9 @@ test("T-1, T-4: each operation with a proof has a sentence with every argument a
       const asked = { vault, operation: operation.name, args };
       assert.equal(sentenceOf(asked), sentence);
       const { title, rows } = shownRequest(readRequest(bytes), asked);
+      const inPortuguese = shownRequest(readRequest(bytes), asked, "pt-BR");
+      assert.equal(inPortuguese.rows.length, rows.length);
+      assert.equal(inPortuguese.notes.length, sentence.notes?.length ?? 0);
       assert.notEqual(title, "");
       // What is left out is exactly what the operation declares as technical.
       const shown = Object.entries(operation.arguments).filter(([, one]) => !one.technical);
@@ -155,11 +165,12 @@ test("T-1: every value that Codeman chooses has words of its own, in each langua
   const languages = new Set<string>();
   const look = (value: unknown): void => {
     if (typeof value !== "object" || value === null) return;
+    if ("en" in value) for (const text of Object.values(value)) assert.notEqual(text, "");
     if ("en" in value) languages.add(Object.keys(value).sort().join());
     else for (const inner of Object.values(value)) look(inner);
   };
-  look([texts, pairs, sentences]);
-  assert.deepEqual([...languages], ["en"]);
+  look([texts, pairs, problems, sentences]);
+  assert.deepEqual([...languages], ["en,pt-BR"]);
 });
 
 test("T-2: an operation without a sentence has no text", () => {

@@ -1,5 +1,5 @@
 import * as crypto from "node:crypto";
-import { decodeBase64url } from "./base64url.ts";
+import { decodeBase64url, encodeBase64url } from "./base64url.ts";
 import { systemCode, VaultError } from "./errors.ts";
 import { type Kdf, kdfProblem } from "./kdf.ts";
 import { proofKeyFrom } from "./proof.ts";
@@ -73,6 +73,29 @@ export function methodKeys(key: Buffer, method: Method, vault: string): MethodKe
     return { wrapKey: derive("wrap"), proofKey: proofKeyFrom(derive("proof")) };
   } finally {
     key.fill(0);
+  }
+}
+
+/** The arguments that give the broker the keys of a new password, and not the password. */
+export async function newPasswordArguments(
+  password: string,
+  kdf: Kdf,
+  vault: string,
+): Promise<Record<string, string | number>> {
+  const { wrapKey, proofKey } = await passwordKeys(password, kdf, vault);
+  const proof = proofKey.export();
+  try {
+    return {
+      "kdf-memory": kdf.memory,
+      "kdf-passes": kdf.passes,
+      "kdf-lanes": kdf.lanes,
+      "kdf-salt": kdf.salt,
+      "wrap-key": encodeBase64url(wrapKey),
+      "proof-key": encodeBase64url(proof),
+    };
+  } finally {
+    wrapKey.fill(0);
+    proof.fill(0);
   }
 }
 

@@ -73,7 +73,7 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 
 ## Operate from your computer
 
-An app and a CLI that check, from your own computer, how Codeman is set up. The CLI connects the services, and `codeman doctor` checks the whole setup. The app does not exist yet.
+An app and a CLI that check, from your own computer, how Codeman is set up. The CLI connects the services, and `codeman doctor` checks the whole setup. The app is only partly built, and no release of it exists.
 
 | Page | Read it to … |
 | --- | --- |
@@ -86,7 +86,7 @@ An app and a CLI that check, from your own computer, how Codeman is set up. The 
 | [Sensitive fields](operator/sensitive-fields.md) | Find the fields of the services' answers that are never returned, and why |
 | [The operator's credentials](operator/credentials.md) | Know what is stored for each service, and how to revoke it |
 | [The Mac app](operator/mac-app.md) | Know how the app differs from a clone, and what of it is built |
-| [Building the Mac app](operator/mac-app-build.md) | Build the app from a clone, test it, and change its Node.js |
+| [Building the Mac app](operator/mac-app-build.md) | Build the app from a clone, see its screens, test it, and change its Node.js or its icons |
 | [Trials of the Mac app](operator/mac-app-trials.md) | Know what the app's design relies on that is not proven yet |
 | [Requirements](operator/requirements.md) | Find the checkable requirements the tests refer to |
 

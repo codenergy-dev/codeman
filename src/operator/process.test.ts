@@ -274,6 +274,7 @@ describe("a broker in its own process", { concurrency: 4 }, () => {
         ]),
       ]);
       assert.deepEqual(JSON.parse(proxy), {
+        code: "unsupported",
         message: "The broker does not run with the variable HTTPS_PROXY.",
       });
       assert.match(trusted, /NODE_USE_SYSTEM_CA/);

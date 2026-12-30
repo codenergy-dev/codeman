@@ -3,9 +3,9 @@
 The [Mac app](../glossary.md#mac-app) is the [operator](../glossary.md#operator) in a window, and will come from the Mac App Store. The store requires the [App Sandbox](../web/apple/app-sandbox.md), so where things are, how the CLI works and how the broker ends differ from a clone. This page describes those differences.
 
 > [!IMPORTANT]
-> **Only the base is built,** as [a development build](mac-app-build.md): the places, the app's broker and child process, the CLI, the entitlements, and a window that shows the vault's state and locks it.
+> **A first part is built,** as [a development build](mac-app-build.md): the places, the app's broker and child process, the CLI and the entitlements, and in the window [the shell](#the-window), the Vault screen and the Appearance screen.
 >
-> **Not built yet:** creating and unlocking the vault in the app, Touch ID, the screens, and the import. So the app cannot hold a real vault. The plan's [step 7](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#7-build-the-app) builds them, by [the approved design](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#19-the-design-of-the-sandboxed-app). What it relies on and nobody has proven yet is in [the trials](mac-app-trials.md).
+> **Not built yet:** the Integrations, Log and CLI screens, the first start, Touch ID and the import. No release exists, so do not put a real credential in the app. The plan's [step 7](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#7-build-the-app) builds them, by [the approved design](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#19-the-design-of-the-sandboxed-app). What it relies on and nobody has proven yet is in [the trials](mac-app-trials.md).
 
 [The operator's security](security.md) and the pages beside it hold for the app too, except for this:
 
@@ -38,6 +38,76 @@ A sandboxed program cannot turn off the terminal's echo, so the app's CLI cannot
 | Tell the person to unlock Codeman, or draw a false window | [Nothing prevents it](security.md#what-is-not-covered). While the vault is open, the app shows until when, with a button to lock it |
 
 The app has a CLI screen of its own, which runs all of Codeman's commands. What the person types there is confirmed in the app.
+
+## The window
+
+| Screen | What it does | Built |
+| --- | --- | --- |
+| Integrations | Shows what is connected, and connects the services | No |
+| Vault | Creates, unlocks and locks the vault, changes its password, and [sets it aside](vault.md#corruption) | Yes |
+| Log | Shows [the log](results.md#the-log) | No |
+| CLI | Runs Codeman's commands, and shows [the line for a terminal](#the-cli-of-the-app) | No |
+| Appearance | Chooses the colors, light or dark, the size of the text and the language | Yes |
+
+- **A screen that is not built** is in the menu of a development build only, and says so. A release has only the screens that work.
+- **The side menu** is in every screen, with the vault's state at its foot. While the vault is unlocked, it shows until when, and a button to lock it.
+- **Nothing asks by itself.** Even the first vault starts with a button. Each form for a password opens after the person presses one, and does not come back by itself after the vault locks.
+- **Without a mouse.** Tab reaches everything, with a ring around what has the focus, and Escape cancels. VoiceOver reads each control's name and state, each title, and each notice as it appears.
+- **Contrast.** Each theme has at least the contrast of WCAG's level AA in both modes, and High contrast has that of AAA. No color tells anything alone. A test computes it.
+- **The size of the text** is chosen in the app, up to 140%, since macOS gives Flutter none.
+
+The choices of the Appearance screen are one line of text in the app's preferences, in its container, with nothing else. A value that the app does not know counts as no choice.
+
+### A confirmation
+
+The window [shows what the person confirms](security.md#what-the-person-sees) from the bytes of the request, and never from what it asked for:
+
+1. The person presses a button, and the window asks the child process for that operation.
+2. The child asks the broker, compares the request with what it asked, and gives the window its bytes.
+3. The window reads the same bytes with its own reader, compares them again, and shows them. If anything differs, it asks for nothing, and says so.
+4. The person types the password. The window sends it with the bytes that it showed.
+5. The child refuses when they are not, byte for byte, the ones of the broker. It then makes the proof over the broker's.
+
+- **A wrong password** spends the request, so a new one comes, and is read and compared again. After [several in a row](broker.md#wrong-proofs), the window shows how many seconds are left.
+- **After 2 minutes** the request is gone. The window drops what was typed, and offers to ask again.
+- **When the vault locks meanwhile,** the confirmation closes, and says why.
+- **A new password's keys** are made by the child, so the window cannot compare their digests. It compares their names and form, and the child compares the rest.
+
+### Where the password goes
+
+The child process turns the password into keys, as [the CLI does](security.md#from-the-password). The window cannot: Dart and macOS have no Argon2id, and a second implementation of the vault's cryptography would be one more to trust.
+
+| Where | What it does with the password | How long it stays |
+| --- | --- | --- |
+| The field in the window | Hides it, without suggestions or corrections | Until it is sent, given up, or 2 minutes old |
+| The line to the child | Passes through the native side, which does not look at it | Dart and the child each erase their copy of its bytes once it is used |
+| The child | Makes the keys, and the proof | The keys of a new password stay while the person confirms the change. No other key is kept |
+
+It never goes in the log, an error, an argument, an environment variable or a file, and the broker never gets it.
+
+> [!WARNING]
+> **A string cannot be erased,** neither in Dart nor in JavaScript. The field, the line and the child each make strings of the password, and the system's own text input may make more. Codeman only drops them: they stay in the memory of the app or of its child until the memory is used again, or until the app quits. A program that can read that memory [is not stopped](security.md#what-is-not-covered) anyway.
+
+Touch ID will avoid this, since then there is no password.
+
+### What the core says in each language
+
+The app speaks English and Portuguese of Brazil: the system's language at first, or the one that the person chooses. Its own texts are in `app/lib/words.dart`. What the core also says is in [the shared file](security.md#the-sentences-and-the-examples), so that both use the same words:
+
+| What comes from the core | How the app shows it |
+| --- | --- |
+| The operation, its arguments and facts, in a request | By the operation's sentence, in the shared file |
+| Why something failed, or why the vault cannot be used: a `code` and a text in English | By the code, in `problems` of the shared file |
+| The core's text, when it says more than the code, such as which directory | Under the translation, marked as a detail in English |
+| A code that has no words | "It did not work", with the core's text as a detail |
+
+`src/operator/app/problems.ts` lists the codes that may reach the window. A test compares the list with the shared file, so no code is left without words in a language.
+
+For the next screens:
+
+- **Facts and results that Codeman writes** and are always the same go in the `values` of their pair, in the shared file, with the English text as the name. The app then shows the translation, and the English when there is none.
+- **Advice** has a `code` already, so it is translated as the problems are.
+- **What a service or a person wrote,** such as an account's name, is shown as it is.
 
 ## Where things are
 
@@ -130,12 +200,27 @@ The child is the app's Node.js with Codeman's core. The app starts it with an em
 
 | From | Line | Means |
 | --- | --- | --- |
-| The app | `{"v":1,"id":"1","op":"vault.lock","args":{}}` | Lock the vault. The child takes no other operation yet |
-| The child | `{"v":1,"id":"1","result":{}}`, or with `error` | The answer. Once it comes, the broker that had the vault open is gone |
-| The child | `{"v":1,"state":{"state":"locked"}}` | What the window shows. It comes again at each change |
+| The app | `{"v":1,"id":"w1","op":"vault.unlock","args":{}}` | One operation of the table below |
+| The child | `{"v":1,"id":"w1","result":{}}` | It is done |
+| The child | `{"v":1,"id":"w1","request":"…"}` | It needs a proof. These are the bytes to show, in base64url |
+| The child | `{"v":1,"id":"w1","error":{"code":"…","message":"…"}}` | It was not done. After wrong passwords, `wait` has the seconds before another is looked at |
+| The child | `{"v":1,"state":{"state":"locked","vault":"…"}}` | What the window shows. It comes again at each change |
 
-- **The states** are `starting`, `missing`, `locked`, `unlocked`, `unusable` for a file that cannot be used, and `failed` when no broker runs. The last two have a `problem`, a text for the person.
-- **How the child knows.** The broker writes an empty line on its standard output once it listens, and at each unlock or write of the vault's file. The child then asks it for `status`, as any caller.
+| Operation | Arguments | What it does |
+| --- | --- | --- |
+| `vault.lock` | None | Locks. Once the answer comes, the broker that had the vault open is gone. It waits for no other operation |
+| `vault.create` | `password`, `accepts-short` | Makes the vault, which stays locked |
+| `vault.unlock` | None | Asks for a proof |
+| `vault.change-password` | `password`, `accepts-short` | Asks for a proof, from the current password |
+| `vault.reset` | None | Moves the file aside, and gives its `path`. The person typed a word in the window |
+| `confirm` | `request`, `password` | Answers the request that waits, whose bytes must be the ones given |
+| `again` | None | Gives a new request for the same thing, after one that was spent |
+| `cancel` | None | Forgets the request that waits |
+
+- **One thing at a time.** At most one request waits for the person, and another operation that needs a proof takes its place.
+- **A short password** is refused with `short-password` until `accepts-short` is true, which the window sends only after [the warning](vault.md#encouraging-a-long-password).
+- **The states** are `starting`, `missing`, `locked`, `unlocked`, `unusable` for a file that cannot be used, and `failed` when no broker runs. The last two have a `code` and a `problem`, a text in English. `unlocked` has `locks-at`, the time of [the broker's `status`](broker.md#what-status-gives).
+- **How the child knows.** The broker writes an empty line on its standard output once it listens, at each accepted proof, and at each write of the vault's file. The child then asks it for `status`, as any caller.
 - **Neither runs alone.** The child and the broker end as they start when their standard input is not a pipe or a socket.
 
 ## The entitlements
@@ -185,7 +270,8 @@ Tried on 2026-12-30 on an Intel Mac with macOS 15.8, Node.js 24.21.0 and an app 
 | A crash, by `SIGABRT` | The same |
 | `kill -9` of the app | No process after 0.2 second. The log has `app` |
 | `kill -9` of the child alone | Its broker locked, with `app`. The window stayed, and Quit worked |
-| 10 times `kill -9`, of the app or of the broker, during 215 writes | The vault opened each time, with every write that was answered |
+| Through the app's child: a vault made, a wrong password, an unlock, and a new password | Each answer was the expected one. An unlock took 0.7 second. The log has no password |
+| 10 times `kill -9`, of the app or of the broker, during 242 writes | The vault opened each time, with every write that was answered |
 | The CLI, also through a link | It read, locked the vault, and refused the rest with the screen's name. With the app closed, it started nothing |
 | `NODE_OPTIONS`, `DYLD_INSERT_LIBRARIES`, and options of Node.js given to the CLI's entry | None had an effect |
 | The app's Node.js started from a shell | It ended as it started, by `SIGILL` |

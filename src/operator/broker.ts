@@ -84,7 +84,7 @@ export interface BrokerSetup {
   readonly ownsSocket: () => boolean;
   /** Called once, when nothing is left to answer: closes the socket and ends the process. */
   readonly end: () => void;
-  /** Called after an operation opened the vault or wrote its file. */
+  /** Called when `status` may have another answer: after an accepted proof, or a write. */
   readonly changed?: () => void;
 }
 
@@ -432,6 +432,7 @@ export class Broker {
     const target = targetOf(operation, args, false);
     const about = { operation: operation.name, class: operation.class, target, method };
     let olderCopy = false;
+    const proofBefore = this.#lastProof;
     try {
       if (this.#isOld(waiting)) throw goneError();
       const { secondsLeft } = this.#attempts;
@@ -473,6 +474,8 @@ export class Broker {
         // Wrong proofs are slowed down, so each keeps its line. What is refused meanwhile is not.
         refusal.code === "slow-down",
       );
+      // The proof was right, and something else stopped it: the vault locks later all the same.
+      if (this.#lastProof !== proofBefore) this.#setup.changed?.();
       throw error;
     }
     try {
@@ -580,7 +583,7 @@ export class Broker {
       task,
       wrote === undefined && (operation.class === "safe-read" || (!answer && !method)),
     );
-    if (unlocked || wrote !== undefined) this.#setup.changed?.();
+    if (method !== undefined || wrote !== undefined) this.#setup.changed?.();
     if (!answer) throw new Logged(failure);
     // Nothing happened yet for a read, so it can still be refused.
     if (!logged && isRead(operation) && !worksWithoutLog(operation)) {
@@ -698,6 +701,9 @@ export class Broker {
         return open();
       },
       unlocked: this.unlocked,
+      locksAt:
+        this.#vault && new Date(clock.wall() + this.#lastProof + LOCK_AFTER_MS - this.#now()),
+      wait: this.#attempts.secondsLeft,
       signal: task.signal,
       now: () => new Date(clock.wall()),
       recentLog: () => log.recent(),
