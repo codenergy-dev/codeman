@@ -1,15 +1,19 @@
+import type { Setup } from "../google-setup.ts";
 import { shownText } from "../sentences.ts";
 import { INVISIBLE } from "../untrusted.ts";
 import type { Invocation, Outcome } from "./command.ts";
-import { bullets, sections } from "./output.ts";
+import { bullets, indented, sections } from "./output.ts";
 import { Problem } from "./problem.ts";
 import { type Advice, checkOf, refuseWrongVerb, type Verb } from "./services.ts";
 
-/** Reaching Google Cloud with a key of the vault's own: a script to run, then its number. */
+/** Reaching Google Cloud with a key of the vault's own: a command to run, then its number. */
 
 const PROJECT_NUMBER = /^(?:PROJECT_NUMBER=)?([1-9]\d{5,19})$/;
 
-/** Makes the key and gives the script. For a person, it then goes on to the number. */
+/**
+ * Makes the key and gives the command that runs the setup script. For a person, it then goes on to
+ * the number.
+ */
 export async function prepare(invocation: Invocation, verb: Verb): Promise<Outcome> {
   const { session, json, print, options } = invocation;
   const { project } = options;
@@ -19,30 +23,29 @@ export async function prepare(invocation: Invocation, verb: Verb): Promise<Outco
   const { person, style } = session;
   await session.open();
   refuseWrongVerb(await checkOf(session, "google"), verb);
-  const { script, advice } = await session.confirm<{ script: string; advice: Advice[] }>(
+  const { command, source, advice } = await session.confirm<Setup & { advice: Advice[] }>(
     `service.${verb}`,
     { service: "google", how: "script", project },
   );
   // It is copied as it is, so it is shown as it is or not at all.
-  if (script.replaceAll("\n", "").search(INVISIBLE) !== -1) {
-    throw new Problem("failed", "The script has characters that nobody would see.");
+  if (command.search(INVISIBLE) !== -1) {
+    throw new Problem("failed", "The command has characters that nobody would see.");
   }
-  const result = { service: "google", script, advice };
+  const result = { service: "google", command, source, advice };
   if (json) return { result, text: "" };
-  person.write("\n");
-  print(script);
-  const later = `codeman connect google --project-number <number>${verb === "replace" ? " --replace" : ""}`;
+  const said = (code: string) =>
+    indented(shownText(advice.find((one) => one.code === code)?.text ?? ""));
   person.write(
     `\n${sections(
-      style.title("Run the script above"),
-      bullets([
-        "Read it first. It has no secret: its key is the public half.",
-        "Open https://shell.cloud.google.com as an owner of the project. There, type `cat > codeman-operator.sh`.",
-        "Paste the script, press Enter, then Ctrl+D. Then type `bash codeman-operator.sh`.",
-        "If it stops, run it again. At its end, it prints a project number.",
-      ]),
+      `${style.title("What the script does")}\n${said("about-google-script")}`,
+      `${style.title("Read it first")}\n${said("read-google-script")}`,
+      `  ${shownText(source)}`,
+      `${style.title("Then run this command")}\n${said("run-google-script")}`,
     )}\n\n`,
   );
+  print(command);
+  person.write("\n");
+  const later = `codeman connect google --project-number <number>${verb === "replace" ? " --replace" : ""}`;
   for (;;) {
     const typed = await person.line("Project number, or Enter to finish later: ");
     if (typed === "") {

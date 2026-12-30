@@ -263,7 +263,7 @@ describe("the CLI at a terminal", { concurrency: 4 }, () => {
       await redirected.answers("Vault password: ", next);
       assert.equal(await redirected.ends(), 0, redirected.screen);
       screens.push(redirected.screen);
-      assert.match(JSON.parse(fs.readFileSync(script, "utf8")).result.script, /^#!\/bin\/bash/);
+      assert.match(JSON.parse(fs.readFileSync(script, "utf8")).result.command, /^curl -fsSL -o /);
       assert.match(await session(["log"], []), /wrong-proof[\s\S]*vault\.change-password/);
       await session(["vault", "lock"], []);
 

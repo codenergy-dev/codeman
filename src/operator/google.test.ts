@@ -5,7 +5,8 @@ import { GoogleService, keyOf, part } from "../testing/google-service.ts";
 import { adviceOf, factOf, ServiceBroker, turn } from "../testing/services.ts";
 import { REUSE_MS } from "./broker.ts";
 import { findFormats } from "./credential-formats.ts";
-import { newPrivateKey, publicJwk, setupScript, signedToken } from "./google.ts";
+import { newPrivateKey, publicJwk, publicPoint, signedToken } from "./google.ts";
+import { SETUP_COMMIT, SETUP_SHA256, setupOf } from "./google-setup.ts";
 import type { VaultContents } from "./vault.ts";
 
 const PROJECT = "my-project-1";
@@ -19,7 +20,7 @@ const start = async (t: TestContext, contents?: VaultContents) => {
   return { broker, google: new GoogleService(broker) };
 };
 
-test("C-4: the broker makes the key, and only its public half leaves, in the script", async (t) => {
+test("C-4: the broker makes the key, and only its public half leaves, in the command", async (t) => {
   const { broker, google } = await start(t);
   const { result, error } = await broker.do("service.connect", SCRIPT);
   assert.ok(result, error?.message);
@@ -27,13 +28,20 @@ test("C-4: the broker makes the key, and only its public half leaves, in the scr
   assert.deepEqual(others, {});
   const jwk = keyOf(result);
   assert.deepEqual(jwk, publicJwk(secret as string));
-  // Without `d`, which is the private half, and without the fields that Google does not list.
-  assert.deepEqual(Object.keys(jwk).sort(), ["alg", "crv", "kid", "kty", "use", "x", "y"]);
-  assert.match(String(result.script), new RegExp(`^project='${PROJECT}'$`, "m"));
-  assert.doesNotMatch(String(result.script), /@(?:PROJECT|KEY)@/);
-  // Asked again, it is the same key: a script that already ran stays good.
+  // Exactly this comes out of the layers: a hash, a commit and a public key are no credential.
+  const path = "src/operator/google-setup.sh";
+  const raw = `https://raw.githubusercontent.com/codenergy-dev/codeman/${SETUP_COMMIT}/${path}`;
+  assert.equal(
+    result.command,
+    `curl -fsSL -o codeman-operator.sh ${raw} && echo '${SETUP_SHA256}  codeman-operator.sh' | sha256sum -c && bash codeman-operator.sh ${PROJECT} ${jwk.x}.${jwk.y}`,
+  );
+  assert.equal(
+    result.source,
+    `https://github.com/codenergy-dev/codeman/blob/${SETUP_COMMIT}/${path}`,
+  );
+  // Asked again, it is the same key: a command that already ran stays good.
   const again = await broker.do("service.connect", SCRIPT);
-  assert.equal(again.result?.script, result.script);
+  assert.equal(again.result?.command, result.command);
   assert.match(
     String((await broker.check("google")).problem),
     /Run the script in the project my-project-1/,
@@ -53,7 +61,7 @@ test("C-4: each vault has a key of its own", () => {
 test("C-4: a key whose public half looks like a credential is not used", () => {
   // Made for this test. Its public half has `ghr_` and 16 letters and digits.
   const unlucky = "8UJGFHebZQCC_O_g93Fz8OOggUYF-BivkPIkxNQsFMw";
-  assert.equal(findFormats(setupScript(PROJECT, unlucky)).length, 1);
+  assert.equal(findFormats(setupOf(PROJECT, publicPoint(unlucky)).command).length, 1);
   const good = newPrivateKey();
   const draws = [unlucky, good];
   assert.equal(
@@ -189,6 +197,10 @@ test("L-2: hostile answers of Google leave nothing in an answer or the log", asy
   assert.ok(!broker.visible.includes(key));
 });
 
-test("nothing leaves the single quotes of the script", () => {
-  assert.throws(() => setupScript("a'; rm -rf x; '", newPrivateKey()), TypeError);
+test("nothing that a shell reads goes in the command", () => {
+  const point = publicPoint(newPrivateKey());
+  for (const wrong of ["a'; touch x; '", "a b", "$(x)", "a\n", "a;b", "a*", "~", ""]) {
+    assert.throws(() => setupOf(wrong, point), TypeError);
+    assert.throws(() => setupOf(PROJECT, wrong), TypeError);
+  }
 });

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { docsAddress } from "../documentation.ts";
 import type { Fields, Form } from "../forms.ts";
 import type { Text } from "../sentences.ts";
 import { SERVICES, type ServiceName } from "../service-names.ts";
@@ -26,13 +27,13 @@ export interface Check {
   readonly title: Text;
   /** What happens to a run when it is not good. */
   readonly causes: Text;
-  /** The page and the section that fix it. */
+  /** The page and the section that fix it, as a path of the repository. */
   readonly docs: string;
   readonly codes: Readonly<Record<string, Code>>;
 }
 
 export const {
-  note: NOTE,
+  note: CATALOGUE_NOTE,
   reasons: REASONS,
   checks: CHECKS,
 } = JSON.parse(readFileSync(new URL("./catalogue.json", import.meta.url), "utf8")) as {
@@ -42,6 +43,9 @@ export const {
   readonly reasons: Readonly<Record<string, Text>>;
   readonly checks: Readonly<Record<string, Check>>;
 };
+
+/** What goes under every report, with the address of its page. */
+export const NOTE = { text: CATALOGUE_NOTE.text.en, docs: docsAddress(CATALOGUE_NOTE.docs) };
 
 /** What a sentence names. The texts of a service are marked as untrusted when they leave. */
 export interface Values {
@@ -81,13 +85,13 @@ export function sentenceOf({ check, code }: Pick<Finding, "check" | "code">): st
   return (CHECKS[check]?.codes[code]?.text ?? (REASONS[code] as Text)).en;
 }
 
-/** What a finding is about, what it causes and where its fix is. */
+/** What a finding is about, what it causes and the address of its fix. */
 export function aboutOf({ check, code }: Pick<Finding, "check" | "code">) {
   const { title, causes, docs, codes } = CHECKS[check] as Check;
   return {
     title: title.en,
     causes: (codes[code]?.causes ?? causes).en,
-    docs: codes[code]?.docs ?? docs,
+    docs: docsAddress(codes[code]?.docs ?? docs),
   };
 }
 

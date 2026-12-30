@@ -47,6 +47,7 @@ The broker cannot tell who calls it. The person's terminal, an agent's shell and
 | An agent that calls the broker on purpose, through the CLI or a program of its own | Yes, for anything beyond a safe read | The broker asks for a proof, which needs the password or Touch ID |
 | Text in an issue or a log that tells an agent what to do | In part | A deceived agent still needs a proof, and [the text is marked](results.md#untrusted-text). Nothing makes an agent ignore it |
 | Another user of the same computer, without administrator rights | Yes | The files and the socket are in directories only their owner can open |
+| A setup script for Google Cloud other than the one the broker knows, such as a changed download | Yes | The command that the broker gives [checks its SHA-256](credentials.md#the-setup-script) before it runs it |
 | A program running as the user that attacks the operator itself | **No** | See below |
 
 ### What is not covered

@@ -4,7 +4,7 @@ import { type TestContext, test } from "node:test";
 import { GitHubService, PEM, WEBHOOK_SECRET } from "../testing/github-service.ts";
 import { adviceOf, factOf, holdPort, ServiceBroker, turn, visit } from "../testing/services.ts";
 import { REUSE_MS } from "./broker.ts";
-import { PERMISSIONS } from "./github.ts";
+import { appAddress, PERMISSIONS } from "./github.ts";
 import { RETURN_PORTS, returnAddress } from "./loopback.ts";
 import type { Operation } from "./operations.ts";
 import type { VaultContents } from "./vault.ts";
@@ -396,9 +396,14 @@ test("C-8: disconnecting revokes both tokens, and leaves nothing in the file", a
   const { broker, github } = await withApp(t, true);
   const { access, refresh } = github.pair as { access: string; refresh: string };
   const asked = await broker.me.request("service.disconnect", { service: "github" });
-  assert.match(factOf(asked, "left"), /Authorized GitHub Apps, revoke the operator App/);
+  assert.match(factOf(asked, "left"), /Authorized GitHub Apps\) and revoke the operator App/);
+  const settings = `https://github.com/organizations/acme/settings/apps/${github.slug}`;
+  assert.ok(
+    factOf(asked, "left").includes(` open ${settings}/advanced and choose Delete GitHub App`),
+  );
   const answer = await broker.me.confirm(asked, "password", broker.password.given());
   assert.deepEqual(adviceOf(answer), ["revoke-github", "delete-github-app"]);
+  assert.ok(JSON.stringify(answer.result).includes(`${settings}/advanced `));
   assert.deepEqual(github.revoked, [access, refresh]);
   const [call] = broker.services.sent("POST api.github.com/credentials/revoke");
   assert.equal(call?.headers.authorization, undefined);
@@ -502,9 +507,39 @@ test("the device flow says why it ended, and quotes nothing", async (t) => {
     body: { error: "device_flow_disabled", error_description: "planted" },
   });
   const { error } = await broker.do("service.connect", args);
-  assert.match(String(error?.message), /turns on Enable Device Flow/);
+  // Of another computer's App, only the client ID is known.
+  assert.match(String(error?.message), /turns on Enable Device Flow in its settings on GitHub and/);
   assert.equal((await attempt(broker))?.state, undefined);
   assert.deepEqual(broker.file, { credentials: {}, settings: {} });
+});
+
+test("the device flow of the vault's own App names the page of its settings", async (t) => {
+  const { broker, github } = await withApp(t);
+  const settings = `https://github.com/organizations/acme/settings/apps/${github.slug}`;
+  const args = { service: "github", how: "code", "client-id": github.client.id };
+  const { result } = await broker.do("service.connect", args);
+  assert.ok(
+    JSON.stringify(result?.advice).includes(` opens ${settings} on GitHub, and turns off `),
+  );
+  broker.services.on("POST github.com/login/device/code", {
+    body: { error: "device_flow_disabled" },
+  });
+  const { error } = await broker.do("service.connect", args);
+  assert.ok(error?.message.includes(` turns on Enable Device Flow in ${settings} and `));
+});
+
+test("the address of an App is of its owner, and nothing in a name leaves its place", () => {
+  const of = (settings: Record<string, string>) => appAddress({ credentials: {}, settings });
+  assert.equal(
+    of({ "github.owner": "user/octocat", "github.app": "codeman-operator-abc123" }),
+    "https://github.com/settings/apps/codeman-operator-abc123",
+  );
+  assert.equal(
+    of({ "github.owner": "organization/a?b", "github.app": "../x#y" }),
+    "https://github.com/organizations/a%3Fb/settings/apps/..%2Fx%23y",
+  );
+  assert.equal(of({ "github.owner": "user/octocat" }), undefined);
+  assert.equal(of({ "github.app": "x" }), undefined);
 });
 
 test("a sign-in that never ends is refused", async (t) => {

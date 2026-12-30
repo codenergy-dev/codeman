@@ -1,26 +1,71 @@
 #!/bin/bash
-# Codeman's operator: lets the vault on your computer read this Google Cloud project, and nothing
-# more. Read this file, then run it in Cloud Shell (https://shell.cloud.google.com) as an owner of
-# the project:
+# Codeman's operator: lets the vault on your computer read one Google Cloud project, and nothing
+# more. Read this file before you run it. `codeman connect google --project <ID>` gives the command
+# that downloads it, checks it and runs it in Cloud Shell (https://shell.cloud.google.com), as an
+# owner of the project:
 #
-#   bash codeman-operator.sh
+#   bash codeman-operator.sh <project ID> <public key>
 #
-# It creates or changes only:
+# It asks for what is missing. It creates or changes only:
 #   - the service account `codeman-operator`, with four read-only roles in the project;
 #   - the identity pool `codeman-operator`, with one provider, `vault`, which trusts the public
 #     keys uploaded to it. Its identity may act as that account, and as no other;
 #   - the APIs that this access needs, which it turns on.
-# It never reads or changes the pool, the provider or the account of Codeman's jobs. It holds no
-# secret: the key below is the public half, and the private one never leaves your computer.
+# It never reads or changes the pool, the provider or the account of Codeman's jobs. It takes no
+# secret: the key is the public half, and the private one never leaves your computer.
 #
-# If it stops, run it again: it keeps what exists, and goes on. Another vault runs its own copy,
-# which adds its key and keeps the others.
+# If it stops, run it again: it keeps what exists, and goes on. Another vault runs it with its own
+# key, which is added to the others.
 set -euo pipefail
 # A question of gcloud's would wait unseen, since its output is read here. Without it, it is an error.
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1
 
-project='@PROJECT@'
-key='@KEY@'
+stop() {
+  printf '\nSTOPPED: %s\n' "$1" >&2
+  exit 1
+}
+
+# Whether a text has a form as a whole. In another locale, a range such as a-z has more letters.
+has_form() {
+  local LC_ALL=C
+  [[ $1 =~ ^($2)$ ]]
+}
+
+(($# <= 2)) || stop "This takes the project ID and the public key, and nothing else."
+project=${1:-} point=${2:-}
+if [[ -z $project ]]; then
+  read -r -p "ID of the Google Cloud project: " project || true
+fi
+has_form "$project" '[a-z][a-z0-9-]{4,28}[a-z0-9]' ||
+  stop "That is not the ID of a project. It has 6 to 30 small letters, digits and hyphens."
+if [[ -z $point ]]; then
+  echo "On your computer, \`codeman connect google --project $project\` shows a command. The key is its last part."
+  read -r -p "Public key: " point || true
+fi
+# The two numbers of the key, in base64url. A private key has only one, and nothing else fits.
+has_form "$point" '[A-Za-z0-9_-]{43}[.][A-Za-z0-9_-]{43}' ||
+  stop "That is not the vault's public key. Copy it whole, from the end of the command that \`codeman connect google\` shows."
+
+command -v python3 > /dev/null || stop "This script needs python3, which Cloud Shell has."
+# Google keeps the key as a JWK. The ID is computed from the numbers, as the vault does.
+key=$(python3 -I - "$point" <<'PYTHON'
+import base64, hashlib, json, sys
+
+x, y = sys.argv[1].split(".")
+point = [base64.urlsafe_b64decode(one + "=") for one in (x, y)]
+# The curve P-256: a key with a wrong character is not on it.
+prime = 2**256 - 2**224 + 2**192 + 2**96 - 1
+b = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+if [base64.urlsafe_b64encode(one).decode().rstrip("=") for one in point] != [x, y]:
+    sys.exit(1)
+h, v = (int.from_bytes(one, "big") for one in point)
+if max(h, v) >= prime or (v**2 - h**3 + 3 * h - b) % prime != 0:
+    sys.exit(1)
+kid = hashlib.sha256(b"\x04" + point[0] + point[1]).hexdigest()[:32]
+key = {"kty": "EC", "alg": "ES256", "use": "sig", "kid": kid, "crv": "P-256", "x": x, "y": y}
+print(json.dumps(key, separators=(",", ":")))
+PYTHON
+) || stop "A part of that public key is wrong. Copy it again, from the end of the command that \`codeman connect google\` shows."
 
 pool=codeman-operator provider=vault name=codeman-operator subject=codeman-operator
 issuer=https://operator.codeman.invalid
@@ -30,11 +75,6 @@ in_pool=(--project="$project" --location=global)
 in_provider=("${in_pool[@]}" --workload-identity-pool="$pool")
 # Google lets a provider hold this many keys.
 most_keys=8
-
-stop() {
-  printf '\nSTOPPED: %s\n' "$1" >&2
-  exit 1
-}
 
 # Google can refuse, for some minutes, the owner of a new project or a new account. Only that
 # refusal is tried again.
@@ -98,9 +138,8 @@ print("same" if own else "add")
 PYTHON
 }
 
-command -v python3 > /dev/null || stop "This script needs python3, which Cloud Shell has."
 echo "Google account: $(gcloud config get-value account 2> /dev/null)"
-echo "This lets the operator on your computer read the project $project, as described above."
+echo "This lets the operator on your computer read the project $project, as the start of this script says."
 read -r -p "Continue? [y/N] " answer
 [[ $answer == y || $answer == Y ]] || stop "Nothing was changed."
 

@@ -44,7 +44,7 @@ What each one stores, and how to revoke it, is in [the operator's credentials](c
 | --- | --- |
 | GitHub | 1. `connect github --owner <organization>` registers the operator App, once. Add `--kind user` when a user owns it, and `--pool` when several organizations share it<br>2. Install the App on each organization, in the browser: GitHub takes one at a time, and `connect github --check` shows the address to open again<br>3. `connect github` signs in |
 | GitHub, with the App of another computer | `connect github --client-id <ID>` signs in with a code |
-| Google Cloud | 1. `connect google --project <ID>` gives a script for Cloud Shell, then waits for the number it prints<br>2. To finish later: `connect google --project-number <number>` |
+| Google Cloud | 1. `connect google --project <ID>` says what [the setup script](credentials.md#the-setup-script) does and where to read it, and gives the command that runs it in Cloud Shell. It then waits for the number that the script prints<br>2. To finish later: `connect google --project-number <number>` |
 | OpenRouter, Runpod | `connect openrouter` or `connect runpod` asks for the key |
 | Salad | `connect salad --organization <name>` asks for the key |
 
@@ -63,16 +63,16 @@ They are typed in the terminal, by [these rules](security.md#asking-for-the-pass
 Every command takes `--json`. The answer is one line on the standard output, such as these, cut short:
 
 ```json
-{"version":1,"command":"status","result":{"state":"locked", …}}
-{"version":1,"command":"connect","error":{"code":"needs-person","message":"…"}}
+{"version":2,"command":"status","result":{"state":"locked", …}}
+{"version":2,"command":"connect","error":{"code":"needs-person","message":"…"}}
 ```
 
-- **`version`** goes up when a field goes away or changes its meaning, and not when one is added.
+- **`version`** goes up when a field goes away or changes its meaning, and not when one is added. In version 2, `connect google --project` gives `command` and `source` in place of `script`, and `docs` in `doctor` is an address.
 - **`command`** is `null` when the command line was refused.
 - **`result`** is what the operation returned, with the mark of [untrusted text](results.md#untrusted-text). Control characters and those nobody sees are escaped.
-- **`doctor`** gives `counts`, `findings`, which are not of one organization, and `organizations`, each with its own findings and those of its `repositories`. A finding has a `check` and a `status`, which is `good`, `problem`, `warning` or `cannot-tell`. It also has a `code`, a `title`, a `text`, and `causes` and `docs` when it is not good. The names between braces in `text` are fields beside it, so that text of a service keeps its mark.
+- **`doctor`** gives `counts`, `findings`, which are not of one organization, and `organizations`, each with its own findings and those of its `repositories`. A finding has a `check` and a `status`, which is `good`, `problem`, `warning` or `cannot-tell`. It also has a `code`, a `title`, a `text`, and `causes` and `docs`, the address of the page that fixes it, when it is not good. The names between braces in `text` are fields beside it, so that text of a service keeps its mark.
 - **`error.code`** is one of the CLI's own, `usage`, `needs-person`, `unsafe-environment`, `cancelled` or `failed`, or [one of the broker's](broker.md#messages) or the vault's.
-- **What a person must answer** is still asked in the terminal, never on the standard output. `connect google --project <ID>` ends once it gave the script.
+- **What a person must answer** is still asked in the terminal, never on the standard output. `connect google --project <ID>` ends once it gave the `command` for Cloud Shell and the `source` to read.
 
 Without `--json`, the result goes to the standard output and an error to the standard error. The text is for people, and may change at any time. Its colors only repeat what the words say, and appear only on a terminal, without [`NO_COLOR`](../web/no-color/no-color-disabling-ansi-color-output-by-default.md).
 

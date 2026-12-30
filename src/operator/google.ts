@@ -1,9 +1,9 @@
 import { createECDH, createHash, createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { DATASTORE, type GoogleIdentity, serviceAccountTokens } from "../store/google.ts";
 import { encodeBase64url } from "./base64url.ts";
 import { drawn } from "./credential-formats.ts";
 import { ServiceError } from "./errors.ts";
+import { type Setup, setupOf } from "./google-setup.ts";
 import type { Context } from "./operations.ts";
 import { Refusal } from "./refusal.ts";
 import { failure } from "./service-http.ts";
@@ -62,8 +62,8 @@ export interface PublicJwk {
 
 /** A new private key: the number alone, in base64url, from which the public half is computed. */
 export function newPrivateKey(draw: () => string = drawPrivateKey): string {
-  // The vault keeps it, so a script that came out changed would do so each time.
-  return drawn(draw, (key) => JSON.stringify(publicJwk(key)));
+  // The vault keeps it, so a command that came out changed would do so each time.
+  return drawn(draw, publicPoint);
 }
 
 function drawPrivateKey(): string {
@@ -82,6 +82,12 @@ export function publicJwk(privateKey: string): PublicJwk {
     string,
   ];
   return { kty: "EC", alg: "ES256", use: "sig", kid, crv: "P-256", x, y };
+}
+
+/** The two numbers of the public half, as the setup script takes them: it makes the same JWK. */
+export function publicPoint(privateKey: string): string {
+  const { x, y } = publicJwk(privateKey);
+  return `${x}.${y}`;
 }
 
 /** A token for one audience, signed by the vault's key. */
@@ -113,19 +119,6 @@ export function operatorIdentity(project: string, projectNumber: string): Google
   };
 }
 
-/**
- * The script that an owner of the project runs in Cloud Shell. It holds the public half of the
- * key, and nothing secret.
- */
-export function setupScript(project: string, privateKey: string): string {
-  const key = JSON.stringify(publicJwk(privateKey));
-  // Both go between single quotes in the script, where nothing but a quote has a meaning.
-  if (`${project}${key}`.includes("'")) throw new TypeError("A value of the script has a quote.");
-  return readFileSync(new URL("./google-setup.sh", import.meta.url), "utf8")
-    .replace("@PROJECT@", () => project)
-    .replace("@KEY@", () => key);
-}
-
 /** In the vault: the key in use, and the next one, whose script the person has yet to run. */
 export class GoogleCloud {
   readonly #services: Services;
@@ -134,8 +127,8 @@ export class GoogleCloud {
     this.#services = services;
   }
 
-  /** The script for a new key. Asked again for the same project, it is the same script. */
-  prepare(context: Context, project: string): string {
+  /** The setup for a new key. Asked again for the same project, it is the same command. */
+  prepare(context: Context, project: string): Setup {
     const { credentials, settings } = context.vault.contents;
     let key = credentials["google.next-key"];
     if (key === undefined || settings["google.next-project"] !== project) {
@@ -145,7 +138,7 @@ export class GoogleCloud {
         settings: { "next-project": project },
       });
     }
-    return setupScript(project, key);
+    return setupOf(project, publicPoint(key));
   }
 
   /** The project whose script the person ran. */

@@ -1,7 +1,8 @@
+import { docsAddress } from "./documentation.ts";
 import { ServiceError } from "./errors.ts";
 import type { Form } from "./forms.ts";
 import {
-  appsAddress,
+  appAddress,
   CLIENT_ID,
   installAddress,
   LOGIN,
@@ -29,6 +30,8 @@ const only = (value: string): Argument => ({ form: { type: "choice", of: [value]
 const TIME: Form = { type: "text", max: 24 };
 const PROBLEM: Form = { type: "text", max: 1000 };
 const ADDRESS: Form = { type: "text", max: 2000, pattern: /https?:\/\/[\x21-\x7e]+/ };
+/** What a person pastes in a shell: one line, with nothing that they would not see. */
+const COMMAND: Form = { type: "text", max: 1000, pattern: /[\x20-\x7e]+/ };
 /** A name that a person chose at the service, or that the service gave. */
 const ACCOUNT: Form = { type: "untrusted", kind: "name", pattern: /[A-Za-z0-9_-]+/ };
 const PROJECT: Form = { type: "text", max: 30, pattern: /[a-z][a-z0-9-]{4,28}[a-z0-9]/ };
@@ -63,26 +66,27 @@ const STARTED = {
 
 type Verb = "connect" | "replace";
 
-const SHARED_SALAD_KEY =
-  "If Codeman's jobs use this Salad user too, its key is also theirs: changing it at Salad stops their new runs once the earlier key ends, and ends the runs in progress. Follow docs/operator/credentials.md, under Sharing the jobs' user.";
+const SHARED_SALAD_KEY = `If Codeman's jobs use this Salad user too, its key is also theirs: changing it at Salad stops their new runs once the earlier key ends, and ends the runs in progress. Follow ${docsAddress("docs/operator/credentials.md#sharing-the-jobs-user")} to change it without that.`;
 const COPY_SALAD_KEY =
   "Copy the current key from Salad's portal. Do not choose Change API Key there: it would end the key that Codeman's jobs may use.";
 
 /** What is still to do at a service to end the access, once the vault has forgotten it. */
-function leftAt(service: ServiceName, { credentials, settings }: VaultContents): Advice[] {
+function leftAt(service: ServiceName, contents: VaultContents): Advice[] {
+  const { credentials, settings } = contents;
   switch (service) {
     case "github": {
-      const { owner, app, registering } = githubNames(settings);
+      const { app, registering } = githubNames(settings);
+      const address = appAddress(contents);
       return [
         {
           code: "revoke-github",
-          text: "On GitHub, under Settings, Applications, Authorized GitHub Apps, revoke the operator App. The broker also asks GitHub to end the tokens, and GitHub does not confirm it.",
+          text: "On GitHub, open https://github.com/settings/apps/authorizations (Settings, Applications, Authorized GitHub Apps) and revoke the operator App. The broker also asks GitHub to end the tokens, and GitHub does not confirm it.",
         },
-        ...(app && owner && credentials["github.client-secret"]
+        ...(address && credentials["github.client-secret"]
           ? [
               {
                 code: "delete-github-app",
-                text: `The vault forgets the App's client secret, so it cannot sign in to the App ${app} through the browser again. If nobody else uses the App, delete it in ${appsOf(owner)}.`,
+                text: `The vault forgets the App's client secret, so it cannot sign in to the App ${app} through the browser again. If nobody else uses the App, open ${address}/advanced and choose Delete GitHub App.`,
               },
             ]
           : []),
@@ -129,15 +133,9 @@ function removeGoogleKeys(kids: readonly string[]): string {
 
 function githubNames(settings: Readonly<Record<string, string>>) {
   return {
-    owner: settings["github.owner"],
     app: settings["github.app"],
     registering: settings["github.registering"],
   };
-}
-
-function appsOf(owner: string): string {
-  const [kind, name] = owner.split("/") as [OwnerKind, string];
-  return appsAddress(name, kind);
 }
 
 /** Whether the vault can use a service, whatever else it holds of it. */
@@ -279,18 +277,24 @@ function signInWithCode(verb: Verb): Operation {
     ],
     returns: STARTED,
     target: { service: "service" },
-    run: async (context, args) =>
-      started(await context.services.github.signInWithCode(context, args.text("client-id")), [
-        {
-          code: "enter-code",
-          text: "Open the address, and enter this code. Enter a code there only when your own computer has just shown it to you.",
-        },
-        CHECK_ACCOUNT,
-        {
-          code: "turn-off-device-flow",
-          text: "Once you are signed in, an owner of the App turns off Enable Device Flow in its settings.",
-        },
-      ]),
+    run: async (context, args) => {
+      // Another computer's App is known only by its client ID.
+      const settings = appAddress(context.vault.contents) ?? "its settings";
+      return started(
+        await context.services.github.signInWithCode(context, args.text("client-id")),
+        [
+          {
+            code: "enter-code",
+            text: "Open the address, and enter this code. Enter a code there only when your own computer has just shown it to you.",
+          },
+          CHECK_ACCOUNT,
+          {
+            code: "turn-off-device-flow",
+            text: `Once you are signed in, an owner of the App opens ${settings} on GitHub, and turns off Enable Device Flow.`,
+          },
+        ],
+      );
+    },
   };
 }
 
@@ -300,14 +304,22 @@ function prepareGoogle(verb: Verb): Operation {
     class: "write",
     arguments: { service: only("google"), how: only("script"), project: { form: PROJECT } },
     facts: [inVault("google", verb, "it will hold a new private key, which never leaves it")],
-    returns: { script: { type: "text", max: 40_000 }, advice: ADVICE },
+    returns: { command: COMMAND, source: ADDRESS, advice: ADVICE },
     target: { service: "service", within: "project" },
     run: (context, args) => ({
-      script: context.services.google.prepare(context, args.text("project")),
+      ...context.services.google.prepare(context, args.text("project")),
       advice: [
         {
+          code: "about-google-script",
+          text: `The script lets this vault read the project, and touches nothing of Codeman's jobs. It creates the service account ${GOOGLE_NAMES.account}, with four read-only roles, and the identity pool ${GOOGLE_NAMES.pool}, which trusts the vault's public key. It also turns on the APIs that they need.`,
+        },
+        {
+          code: "read-google-script",
+          text: "Read the script at its address before you run it: it runs with everything that you may do in the project.",
+        },
+        {
           code: "run-google-script",
-          text: "Read the script, and run it in Cloud Shell as an owner of the project. If it stops, run it again. Then give the project number that it prints.",
+          text: "Open https://shell.cloud.google.com as an owner of the project, and paste the command there. It downloads the script, checks that it is the one at that address, and runs it. If it stops, run it again. Then give the project number that it prints.",
         },
       ],
     }),

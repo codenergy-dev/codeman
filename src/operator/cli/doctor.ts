@@ -58,7 +58,7 @@ export const DOCTOR: Command = {
       scope,
     );
     return {
-      result: { ...explained(report), note: { text: NOTE.text.en, docs: NOTE.docs } },
+      result: { ...explained(report), note: NOTE },
       text: textOf(report, session.style),
       exit: report.counts.problem > 0 ? EXIT.problems : EXIT.done,
     };
@@ -112,7 +112,7 @@ function textOf(report: Report, style: Style): string {
     ...report.organizations.map((one) => organizationText(one, style)),
     groupsText("Services, backend and pools", shared, style),
     totalText(report),
-    `${indented(NOTE.text.en, 0)}\n${indented(`See ${NOTE.docs}`, 0)}`,
+    `${indented(NOTE.text, 0)}\n${indented(`See: ${NOTE.docs}`, 0)}`,
   );
 }
 

@@ -14,12 +14,14 @@ import {
 import { GitHubService } from "../../testing/github-service.ts";
 import { shortPlace, TestBroker } from "../../testing/operator.ts";
 import { ServiceBroker, turn, visit } from "../../testing/services.ts";
+import { docsAddress } from "../documentation.ts";
+import { SETUP_COMMIT } from "../google-setup.ts";
 import { registry } from "../operations.ts";
 import { sentences } from "../sentences.ts";
 import { SERVICE_OPERATIONS } from "../service-operations.ts";
 import { VAULT_OPERATIONS } from "../vault-operations.ts";
 import { COMMANDS } from "./commands.ts";
-import { indented, styleFor } from "./output.ts";
+import { bullets, indented, styleFor, table } from "./output.ts";
 import type { System } from "./session.ts";
 
 const KEY = "rpa_PLANTED0123456789ABCDEF0123456789abcdef";
@@ -79,7 +81,7 @@ test("a vault is created, unlocked, shown and locked, each with what comes next"
   const { json } = await run(["status", "--json"]);
   assert.deepEqual(
     [json.version, json.command, json.result.state, json.result.methods],
-    [1, "status", "unlocked", ["password"]],
+    [2, "status", "unlocked", ["password"]],
   );
   assert.match(
     (await run(["log"])).out,
@@ -478,6 +480,9 @@ test("GitHub: an App is registered, then signed in to, signed in to again and di
     flat(gone.person.screen),
     /forgets the App's client secret too[\s\S]*Vault password: /,
   );
+  // The page of this App, whole, before the password and after it.
+  const settings = `https://github.com/organizations/acme/settings/apps/${github.slug}/advanced`;
+  for (const text of [gone.person.screen, gone.out]) assert.ok(wordsOf(text).includes(settings));
   assert.match(flat(gone.out), /GitHub is disconnected\.[\s\S]*revoke the operator App/);
   assert.deepEqual(await stored(broker), { credentials: {}, settings: {} });
 });
@@ -514,17 +519,35 @@ test("GitHub: a code is shown with where to enter it, and a sign-in that fails s
   assert.ok(!`${wrong.errors}${wrong.person.screen}`.includes("example.com"));
 });
 
-test("Google Cloud: the script is given to copy, and its number then finishes", async (t) => {
+/** What a text has between spaces, as a terminal shows it. */
+const wordsOf = (text: string) => text.split(/\s+/);
+
+test("Google Cloud: a command is given to copy, and the number of the script then finishes", async (t) => {
   const { broker, run } = await start(t);
   const args = ["connect", "google", "--project", "my-project-1"];
   const { code, errors, out, person } = await run(args, [PASSWORD, "planted", ""]);
   assert.equal(code, 0, errors);
-  assert.match(out, /^#!\/bin\/bash\n[\s\S]*^project='my-project-1'$/m);
+  const [command = ""] = out.split("\n");
+  assert.match(
+    command,
+    /^curl .*sha256sum -c && bash codeman-operator\.sh my-project-1 [\w.-]{87}$/,
+  );
   assert.match(out, /finish with: codeman connect google --project-number <number>\n$/);
-  assert.match(person.screen, /`bash codeman-operator\.sh`/);
+  // What it creates, where to read it and how to run it, before the command and the question.
+  const source = `https://github.com/codenergy-dev/codeman/blob/${SETUP_COMMIT}/src/operator/google-setup.sh`;
+  assert.match(
+    flat(person.screen),
+    /What the script does .*four read-only roles.* Read it first .* https:.* Then run this command Open https:\/\/shell\.cloud\.google\.com as .* Project number, or/,
+  );
+  assert.ok(person.screen.includes(`\n  ${source}\n`));
   assert.match(person.screen, /not a project number/);
   const { json, person: other } = await run([...args, "--json"], [PASSWORD]);
-  assert.match(json.result.script, /^#!\/bin\/bash\n/);
+  const { command: same, source: address, advice } = json.result;
+  assert.deepEqual([same, address], [command, source]);
+  assert.deepEqual(
+    advice.map(({ code }: { code: string }) => code),
+    ["about-google-script", "read-google-script", "run-google-script"],
+  );
   assert.deepEqual(other.asked, ["Vault password: (hidden)"]);
   // The number is confirmed on its own, with the project that the script was for.
   const finished = await run(args, [PASSWORD, "PROJECT_NUMBER=123456789012", "x", "x", "x"]);
@@ -598,6 +621,21 @@ test("a long text breaks only between words, and never inside a command", () => 
   assert.equal(lines.map((line) => line.slice(4)).join(" "), text);
   assert.ok(lines.length > 1 && lines.every((line) => line.startsWith("    ")));
   assert.ok(lines.some((line) => line.includes("`codeman connect google --project-number`")));
+});
+
+test("an address stays on one line, wherever it falls, so that a terminal opens it", () => {
+  const address = docsAddress("docs/operator/credentials.md#sharing-the-jobs-user");
+  assert.equal(
+    address,
+    "https://github.com/codenergy-dev/codeman/blob/main/docs/operator/credentials.md#sharing-the-jobs-user",
+  );
+  assert.ok(address.length > 80);
+  for (let before = 0; before < 90; before += 1) {
+    const text: string = `${"w ".repeat(before)}${address} and more`;
+    for (const shown of [indented(text), bullets([text]), table([["Problem", text]])]) {
+      assert.equal(wordsOf(shown).includes(address), true, shown);
+    }
+  }
 });
 
 test("no parameters of the CLI's own are weaker than the vault's", () => {

@@ -9,6 +9,7 @@ import {
   TASK_YML,
   template,
 } from "../../testing/setup-world.ts";
+import { docsAddress } from "../documentation.ts";
 import { VaultError } from "../errors.ts";
 import { Problem } from "./problem.ts";
 import type { System } from "./session.ts";
@@ -45,7 +46,7 @@ test("a problem gives 4, with what is wrong, what it causes and where the fix is
   assert.equal(code, 4);
   assert.match(
     flat(out),
-    /Problem: Secrets that every run needs \(secrets\.present\) In app\. These secrets do not reach the repository: CODEMAN_KEY_ENCRYPTION_SECRET\. Causes: .*? Fix: docs\/installation\/setup\.md#secrets/,
+    /Problem: Secrets that every run needs \(secrets\.present\) In app\. These secrets do not reach the repository: CODEMAN_KEY_ENCRYPTION_SECRET\. Causes: .*? Fix: https:\/\/github\.com\/codenergy-dev\/codeman\/blob\/main\/docs\/installation\/setup\.md#secrets /,
   );
   assert.match(
     flat(out),
@@ -58,7 +59,9 @@ test("a problem gives 4, with what is wrong, what it causes and where the fix is
   const { counts, organizations, note } = json.result;
   // The other: the two files do not pin the same.
   assert.equal(counts.problem, 2);
-  assert.match(note.docs, /#6-check-the-setup$/);
+  assert.equal(note.docs, docsAddress("docs/installation/setup.md#6-check-the-setup"));
+  // The whole address, never cut in two lines.
+  assert.match(out, /\nSee:\nhttps:\S+\/docs\/installation\/setup\.md#6-check-the-setup\n$/);
   const [{ repository, findings }] = organizations[0].repositories;
   assert.deepEqual(repository, { untrusted: "app" });
   const problem = findings.find(({ check }: { check: string }) => check === "secrets.present");
@@ -70,7 +73,7 @@ test("a problem gives 4, with what is wrong, what it causes and where the fix is
     title: "Secrets that every run needs",
     text: "These secrets do not reach the repository: {names}.",
     causes: problem.causes,
-    docs: "docs/installation/setup.md#secrets",
+    docs: docsAddress("docs/installation/setup.md#secrets"),
   });
   assert.ok(problem.causes.length > 20);
 });

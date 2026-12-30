@@ -161,7 +161,7 @@ describe("a broker in its own process", { concurrency: 4 }, () => {
   );
 
   test(
-    "C-4, C-10, C-11: under the broker's own permissions, it gives the script and listens",
+    "C-4, C-10, C-11: under the broker's own permissions, it gives the command and listens",
     LIMIT,
     async (t) => {
       const place = processPlace(t);
@@ -171,8 +171,11 @@ describe("a broker in its own process", { concurrency: 4 }, () => {
         "missing",
       );
       const google = { service: "google", how: "script", project: "my-project-1" };
-      const script = await prove(connection, "service.connect", google, keys.given());
-      assert.match((script as { script: string }).script, /^project='my-project-1'$/m);
+      const setup = await prove(connection, "service.connect", google, keys.given());
+      assert.match(
+        (setup as { command: string }).command,
+        /^curl .* bash codeman-operator\.sh my-project-1 [\w-]{43}\.[\w-]{43}$/,
+      );
       // This broker has the real ports, and calls nobody before the browser comes back.
       const register = {
         ...{ service: "github", how: "register", owner: "octocat" },

@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T00:37:23-03:00
+updated_at: 2026-12-30T01:26:42-03:00
 commit: e87b134
 ---
 
@@ -351,7 +351,7 @@ Done on 2026-12-29, in `src/operator/`, with tests on macOS and Linux. Two thing
 
 ### 4. Connect the services
 
-Built in `src/operator/`, and tested against services on the same computer and a false `gcloud`. With real accounts, the maintainer has registered the operator App, installed it on both organizations of a pool, and signed in. The other services, and replacing and disconnecting, are still to be tried, so the step is not done. Its answers and what it leaves to the next steps:
+Built in `src/operator/`, and tested against services on the same computer and a false `gcloud`. With real accounts, the maintainer has registered the operator App, installed it on both organizations of a pool, signed in, disconnected GitHub and connected it again, and connected Google Cloud. All of it worked. The other services, replacing, and disconnecting Google Cloud are still to be tried, so the step is not done. Its answers and what it leaves to the next steps:
 
 - **Permissions of a key.** Salad says that no key is read-only or for one organization. Runpod does not report what a key may do. OpenRouter says whether it is a management key ([how each is checked](../operator/credentials.md#connecting)).
 - **Roles.** The four of step 1 cover these reads, and Google's pages list only read permissions for each.
@@ -390,6 +390,10 @@ The CLI is built, over the broker's operations, and [its page](../operator/cli.m
 - **On Linux,** the CLI shows the address of a sign-in, and the person opens it.
 - **What `doctor` settled.** It ends with the code 4 when it finds a problem. Its Google token has [a scope that is not read-only](../operator/credentials.md#scopes), since Google has no narrower one for the identity pools, so there the account's roles keep it to reading. It asks for no more permissions on GitHub or Google Cloud, and says ["cannot tell"](../operator/doctor.md#what-cannot-be-seen) where it would need them. The broker reads the files of Codeman's jobs that hold the rules of settings and pipelines, instead of a copy of those rules.
 - **What the first run on a real setup found.** `doctor` took the templates from before Codeman's own workflows, which work at the commit that they pin, for mistakes. It now reads both forms, and gives the older one [a warning](../operator/doctor.md#workflow-files).
+- **What the maintainer asked for after connecting GitHub and Google Cloud.** Three changes:
+  - the advice on disconnecting GitHub links to [the page that deletes the App](../operator/credentials.md#the-apps-pages), and not to the owner's list of Apps;
+  - what the operator says of Codeman's documentation is a whole address, which a terminal opens;
+  - [the setup script](../operator/credentials.md#the-setup-script) is no longer pasted whole. One command downloads it at a pinned commit, checks its SHA-256 and runs it with the project and the public key. It is never piped into a shell, and the CLI first says what it does and where to read it.
 - **For step 7, `doctor`.** The app reuses its run and its catalogue of sentences, and adds Portuguese to them.
 - **For step 7.** The app shares [two files](../operator/security.md#the-sentences-and-the-examples): the sentences, to which it adds Portuguese, and the examples of requests, which also test Dart and Swift. The broker writes some facts and all its advice in English, so the step decides how the app shows them in Portuguese.
 

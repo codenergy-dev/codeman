@@ -133,7 +133,7 @@ The checkable form of [the operator's security](security.md) and the pages besid
 | C-1 | The App's private key and webhook secret are never written, logged or returned | 4 |
 | C-2 | The sign-in's listener is only on `127.0.0.1`, at one of the fixed ports. It refuses another path, `Host` or `state`, a second return, and any return after 10 minutes | 4 |
 | C-3 | The new refresh token is in the vault's file before the new access token is used | 4 |
-| C-4 | The Google key is made by the broker. Only its public half leaves, in the script | 4 |
+| C-4 | The Google key is made by the broker. Only its public half leaves, in the command for Cloud Shell | 4 |
 | C-5 | The script creates nothing in the jobs' Workload Identity pool, and changes nothing of it | 4 |
 | C-6 | A token the vault signs lasts 5 minutes, for one audience | 4 |
 | C-7 | OpenRouter's and Salad's operations are reads: each uses only `GET`, which a test checks | 4 |

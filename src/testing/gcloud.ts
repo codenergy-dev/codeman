@@ -1,8 +1,20 @@
-import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+
+/** The setup script as it is in the repository. */
+export const SETUP_SCRIPT = fileURLToPath(new URL("../operator/google-setup.sh", import.meta.url));
 
 /**
  * A `gcloud` for the setup script of the operator: it keeps a project in files, and knows only the
@@ -112,7 +124,17 @@ case "$1 $2 \${3:-} \${4:-}" in
 esac
 `.replaceAll("\\$", "$");
 
-const NOT_STATE = ["bin", "calls", "count", "deny", "home", "script.sh"];
+/** A `curl` that only takes what the setup's command gives it, and gives the file `served`. */
+const CURL = `#!/bin/bash
+printf '%s\\n' "$*" >> "$FAKE/curls"
+[[ $# == 4 && $1 == -fsSL && $2 == -o && $4 == https://raw.githubusercontent.com/* ]] || exit 2
+[[ -e $FAKE/served ]] || exit 22
+cp "$FAKE/served" "$3"
+`;
+/** For a Mac, which may have only the other name of it. */
+const SHA256SUM = '#!/bin/bash\nexec shasum -a 256 "$@"\n';
+
+const NOT_STATE = ["bin", "calls", "count", "curls", "deny", "home", "served"];
 
 export interface ScriptRun {
   readonly code: number;
@@ -129,18 +151,38 @@ export class CloudShell {
     t.after(() => rmSync(this.#directory, { recursive: true, force: true }));
     mkdirSync(join(this.#directory, "bin"));
     mkdirSync(join(this.#directory, "home"));
-    writeFileSync(join(this.#directory, "bin", "gcloud"), GCLOUD, { mode: 0o755 });
+    this.#program("gcloud", GCLOUD);
+    this.#program("curl", CURL);
+    if (spawnSync("sha256sum", ["--version"]).error) this.#program("sha256sum", SHA256SUM);
   }
 
-  run(script: string, env: Record<string, string> = {}, answer = "y"): Promise<ScriptRun> {
-    const path = join(this.#directory, "script.sh");
-    writeFileSync(path, script);
+  #program(name: string, text: string): void {
+    writeFileSync(join(this.#directory, "bin", name), text, { mode: 0o755 });
+  }
+
+  /** Runs the setup script with these arguments. `answers` are the lines that the person types. */
+  run(
+    args: readonly string[],
+    env: Record<string, string> = {},
+    answers = "y",
+  ): Promise<ScriptRun> {
+    return this.#bash([SETUP_SCRIPT, ...args], env, answers);
+  }
+
+  /** Runs a command that the person pasted, when the address that it downloads has this script. */
+  paste(command: string, served?: string): Promise<ScriptRun> {
+    if (served !== undefined) this.set("served", served);
+    return this.#bash(["-c", command], {}, "y");
+  }
+
+  #bash(args: string[], env: Record<string, string>, answers: string): Promise<ScriptRun> {
     this.set("count", "0");
     return new Promise((resolve) => {
       const child = execFile(
         "bash",
-        [path],
+        args,
         {
+          cwd: join(this.#directory, "home"),
           env: {
             PATH: `${join(this.#directory, "bin")}:${process.env.PATH}`,
             HOME: join(this.#directory, "home"),
@@ -154,7 +196,7 @@ export class CloudShell {
         (error, output, errors) =>
           resolve({ code: error ? Number(error.code ?? -1) : 0, output, errors }),
       );
-      child.stdin?.end(`${answer}\n`);
+      child.stdin?.end(`${answers}\n`);
     });
   }
 
@@ -172,7 +214,17 @@ export class CloudShell {
   }
 
   get calls(): string[] {
-    return this.get("calls").trim().split("\n");
+    return this.#lines("calls");
+  }
+
+  /** What each call of `curl` was given. */
+  get curls(): string[] {
+    return this.#lines("curls");
+  }
+
+  #lines(name: string): string[] {
+    const has = existsSync(join(this.#directory, name));
+    return has ? this.get(name).trim().split("\n") : [];
   }
 
   /** What the script left in its own directories. */
@@ -182,6 +234,10 @@ export class CloudShell {
 
   get(name: string): string {
     return readFileSync(join(this.#directory, name), "utf8");
+  }
+
+  remove(name: string): void {
+    rmSync(join(this.#directory, name));
   }
 
   set(name: string, text: string): void {

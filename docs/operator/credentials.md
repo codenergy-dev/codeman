@@ -28,7 +28,7 @@ This page lists what [the vault](vault.md) holds for each service: what it reach
 | `github` | `register` | `owner`, `kind`, `pool` | Gives the page that [registers the App](#registering-the-app). Only `service.connect` has it |
 | `github` | `sign-in` | None | Gives the address to [sign in](#signing-in) to the App of this vault |
 | `github` | `code` | `client-id` | Gives the code of [the device flow](#the-device-flow), for the App of another vault |
-| `google` | `script` | `project` | Makes a key, and gives [the script](#the-setup-script) with its public half |
+| `google` | `script` | `project` | Makes a key, and gives the `command` that runs [the setup script](#the-setup-script) with its public half, and the `source` where the script is read |
 | `google` | `finish` | `project-number` | Tries the key until Google accepts it, then puts it in use |
 | `openrouter`, `runpod` | None | `key` | Checks the key, then keeps it |
 | `salad` | None | `organization`, `key` | The same, for one organization |
@@ -122,18 +122,30 @@ Registering uses the same ports, with `redirect_url` in [the manifest](../web/gi
 
 ### The device flow
 
-Another person of the pool signs in with a code, which needs no client secret, once an owner ticks **Enable Device Flow**. The `client-id` that `service.check` shows on the first computer names the App.
+Another person of the pool signs in with a code, which needs no client secret, once an owner ticks **Enable Device Flow** in [the App's settings](#the-apps-pages). The `client-id` that `service.check` shows on the first computer names the App.
 
 > [!WARNING]
 > With the device flow on, anyone who knows the App's public client ID can send a person a code, and get their sign-in if they enter it. GitHub advises [against turning it on without a reason](../web/github/best-practices-for-creating-a-github-app.md#dont-enable-device-flow-without-reason). Turn it on to add a person, and off right after.
 
 Enter a code on GitHub only when your own computer has just shown it to you.
 
+### The App's pages
+
+The vault that registered the App knows its owner and its slug, so its advice links to the App's own pages:
+
+| Owner | Settings, with **Enable Device Flow** | Deletion |
+| --- | --- | --- |
+| Organization | `https://github.com/organizations/<owner>/settings/apps/<slug>` | The same, with `/advanced` |
+| User | `https://github.com/settings/apps/<slug>` | The same, with `/advanced` |
+
+- GitHub documents how to reach [the settings](../web/github/modifying-a-github-app-registration.md#navigating-to-your-github-app-settings) and [the deletion](../web/github/deleting-a-github-app.md#deleting-a-github-app-1), and not these addresses.
+- A registration that did not end has only a name, which the person may have changed on GitHub. Its advice links to the owner's list of Apps.
+
 ### Revoke
 
 1. Disconnect GitHub. The broker sends both tokens to GitHub's [revocation endpoint](../web/github/revocation.md), which does not confirm what it revoked. The vault forgets the App's client secret too, so this computer can only go back to the same App with [a code](#the-device-flow).
-2. On GitHub, under **Settings → Applications → Authorized GitHub Apps**, revoke the operator App. [Every token](../web/github/token-expiration-and-revocation.md#token-revoked-by-the-user) of that authorization stops working.
-3. If the vault may have been stolen from the computer that registered the App, delete the App and register another, or make a new client secret in the App's settings and delete the old one. No operation puts a new secret in a vault, so that computer then signs in to the same App with [a code](#the-device-flow).
+2. On GitHub, under **Settings → Applications → [Authorized GitHub Apps](https://github.com/settings/apps/authorizations)**, revoke the operator App. [Every token](../web/github/token-expiration-and-revocation.md#token-revoked-by-the-user) of that authorization stops working.
+3. If the vault may have been stolen from the computer that registered the App, [delete the App](#the-apps-pages) and register another, or make a new client secret in the App's settings and delete the old one. No operation puts a new secret in a vault, so that computer then signs in to the same App with [a code](#the-device-flow).
 
 ## Google Cloud
 
@@ -142,7 +154,7 @@ The vault is an identity provider of its own. It signs a short-lived token, whic
 > [!WARNING]
 > The [operator's identity pool](../glossary.md#operators-identity-pool) is separate from the [Workload Identity pool](../glossary.md#workload-identity-pool) of Codeman's jobs. Every identity of the jobs' pool may act as [Codeman's service account](../installation/backend-maintenance.md), which writes to the backend. Never add the operator's provider or keys to it.
 
-- **What is stored.** A private key, made by the broker and never written elsewhere. Only its public half leaves the computer, in the script the person runs in Cloud Shell. No Google credential reaches the computer.
+- **What is stored.** A private key, made by the broker and never written elsewhere. Only its public half leaves the computer, in the command the person runs in Cloud Shell. No Google credential reaches the computer.
 - **One key for each vault.** The provider holds [up to 8](../web/google-cloud/configure-workload-identity-federation-with-other-identity-providers.md#oidc), each with its own `kid`. So another person or computer adds a key, and never copies one.
 - **Reach.** Reading every record of the [backend](../backend/data-layout.md), which holds no secret, its rules, the pool and the project's policy. The account's roles make it read-only, not the token.
 - **Lifetime.** The key has no end. The tokens the vault signs last 5 minutes, and the access they give at most an hour.
@@ -160,7 +172,17 @@ Google lists no read-only scope for Firestore's data or [the identity pools](../
 
 ### The setup script
 
-An owner of the project runs it in Cloud Shell, after reading it. Run again, it keeps what exists and goes on from where it stopped.
+An owner of the project runs [`google-setup.sh`](../../src/operator/google-setup.sh) in Cloud Shell, after reading it. Run again, it keeps what exists and goes on from where it stopped.
+
+The broker gives one command to paste there. It downloads the script to a file, checks the file's SHA-256, and runs it only if that is right:
+
+```sh
+curl -fsSL -o codeman-operator.sh https://raw.githubusercontent.com/codenergy-dev/codeman/<commit>/src/operator/google-setup.sh && echo '<SHA-256>  codeman-operator.sh' | sha256sum -c && bash codeman-operator.sh <project ID> <public key>
+```
+
+- **Pinned.** The commit and the SHA-256 are constants of the broker's code, in [`google-setup.ts`](../../src/operator/google-setup.ts). So the script that runs is the one at the address given to read, whatever `main` has by then. Cloud Shell runs [Debian-based Linux](../web/google-cloud/how-cloud-shell-works.md), where `sha256sum` checks it.
+- **The arguments.** The public key is its two numbers in base64url, joined by a dot, which no shell needs quoted. The script asks for an argument that is missing. It refuses a project that is not an ID, and a key that is not a point of the curve P-256, such as a private one.
+- **Without the download.** In Cloud Shell, choose **More → Upload** to [send the file](../web/google-cloud/manage-files-with-cloud-shell.md) from your clone, then run `bash google-setup.sh`.
 
 | It creates | Name | Never touched |
 | --- | --- | --- |
@@ -174,8 +196,15 @@ An owner of the project runs it in Cloud Shell, after reading it. Run again, it 
 - **What it did not make stays.** It stops at a provider with another issuer, condition or mapping, and at a pool, a provider or an account that someone deleted or disabled.
 - **New access takes minutes.** Google may refuse it at first with `PERMISSION_DENIED`. The script waits up to 10 minutes, and `service.connect` up to 8, trying again on that refusal only.
 
+To change the script:
+
+1. Set `SETUP_SHA256` to its new hash and `SETUP_COMMIT` to 40 zeros, and commit both with the script.
+2. Set `SETUP_COMMIT` to the full SHA of that commit, and commit again. Push the two together, without squashing them.
+
+A test fails until the script, its hash and its commit agree.
+
 > [!NOTE]
-> Run the scripts of two vaults one after the other. `gcloud` cannot refuse an upload based on keys that changed meanwhile, so two at the same moment may lose a key. Each script looks again after its upload, and running it again puts its key back.
+> Run the script for two vaults one after the other. `gcloud` cannot refuse an upload based on keys that changed meanwhile, so two at the same moment may lose a key. The script looks again after its upload, and running it again puts its key back.
 
 ### The issuer
 

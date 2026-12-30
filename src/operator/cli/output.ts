@@ -4,7 +4,7 @@ import { INVISIBLE } from "../untrusted.ts";
 /** How the CLI writes: for a person, or as JSON. See docs/operator/cli.md#json. */
 
 /** Goes up when a field changes its meaning or goes away, and not when one is added. */
-export const JSON_VERSION = 1;
+export const JSON_VERSION = 2;
 const WIDTH = 80;
 
 /** Emphasis, which never says something that the words do not. */
@@ -26,7 +26,8 @@ export function styleFor(isTerminal: boolean, { NO_COLOR, TERM }: Environment): 
 
 /**
  * Text at an indent, broken only at spaces, so that no word of it is changed. What is between
- * backticks stays on one line, since it is a command to copy.
+ * backticks stays on one line, since it is a command to copy. So does an address, which has no
+ * space, or a terminal would open only a part of it.
  */
 export function indented(text: string, indent = 2, first = indent): string {
   const lines: string[] = [];

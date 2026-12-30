@@ -14,6 +14,7 @@ import {
   TASK_YML,
   template,
 } from "../../testing/setup-world.ts";
+import { docsAddress } from "../documentation.ts";
 import { aboutOf, CHECKS, NOTE, REASONS, type Status, sentenceOf } from "./findings.ts";
 
 /**
@@ -771,7 +772,9 @@ test("each check names a section of the documentation that exists, and words of 
     }
   }
   for (const { en } of Object.values(REASONS)) assertNames(en);
-  sectionOf(NOTE.docs);
+  const [start, path = ""] = NOTE.docs.split(/(?=docs\/)/);
+  assert.equal(start, "https://github.com/codenergy-dev/codeman/blob/main/");
+  sectionOf(path);
   function assertNames(text: string) {
     for (const [, name = ""] of text.matchAll(/\{([^}]*)\}/g)) {
       assert.ok(names.split(" ").includes(name), text);
@@ -807,7 +810,7 @@ test("older files that are right give one warning, which says how to upgrade", a
   );
   const { causes, docs } = aboutOf({ check: "workflow.select", code: "older-files" });
   assert.match(causes, /^Nothing fails now/);
-  assert.equal(docs, "docs/installation/upgrading.md#how-to-upgrade");
+  assert.equal(docs, docsAddress("docs/installation/upgrading.md#how-to-upgrade"));
   assert.match(aboutOf({ check: "workflow.select", code: "not-codeman" }).docs, /setup\.md/);
 });
 

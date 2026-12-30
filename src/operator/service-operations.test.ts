@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import { adviceOf, factOf, type Handler, ServiceBroker } from "../testing/services.ts";
 import { REUSE_MS } from "./broker.ts";
+import { docsAddress } from "./documentation.ts";
 import type { Operation } from "./operations.ts";
 import { PROVIDERS, type ProviderName } from "./provider-keys.ts";
 import { SERVICES } from "./service-names.ts";
@@ -174,6 +175,8 @@ test("C-14: connecting Salad warns not to change the key; the rest says what it 
   const replace = await broker.me.request("service.replace", ARGS.salad);
   assert.match(factOf(replace, "warning"), copy);
   assert.match(factOf(replace, "left"), shared);
+  const steps = docsAddress("docs/operator/credentials.md#sharing-the-jobs-user");
+  assert.ok(factOf(replace, "left").includes(` Follow ${steps} to change it`));
   const replaced = await broker.me.confirm(replace, "password", broker.password.given());
   assert.deepEqual(adviceOf(replaced), ["change-salad-key", "shared-salad-key"]);
   const disconnect = await broker.me.request("service.disconnect", { service: "salad" });

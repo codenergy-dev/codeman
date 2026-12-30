@@ -113,11 +113,22 @@ export function manifest(name: string, { owner, pool }: Registration, redirect: 
   };
 }
 
-/** Where an owner of the App finds it, to delete it or to change it. */
+/** Where an owner finds all their Apps. */
 export function appsAddress(owner: string, kind: OwnerKind): string {
   return kind === "user"
     ? `${WEB}/settings/apps`
     : `${WEB}/organizations/${encodeURIComponent(owner)}/settings/apps`;
+}
+
+/**
+ * The settings of the App that this vault registered, where an owner changes it; undefined when it
+ * registered none. No page of GitHub's documentation gives the address.
+ */
+export function appAddress({ settings }: VaultContents): string | undefined {
+  const { "github.owner": owner, "github.app": app } = settings;
+  if (!owner || !app) return undefined;
+  const [kind, name] = owner.split("/") as [OwnerKind, string];
+  return `${appsAddress(name, kind)}/${encodeURIComponent(app)}`;
 }
 
 /** What is said of a registration that did not end, since another program may have its code. */
@@ -282,7 +293,7 @@ export class GitHub {
     const attempt = this.#begin();
     const { code, device, interval, lasts } = await this.#orForget(
       attempt,
-      this.#deviceCode(client),
+      this.#deviceCode(client, appAddress(context.vault.contents)),
     );
     let seconds = Math.max(5, interval);
     this.#run(context, attempt, async (background, signal) => {
@@ -312,9 +323,11 @@ export class GitHub {
     return { address: DEVICE_ADDRESS, code, until: attempt.shown.until };
   }
 
-  async #deviceCode(client: string) {
+  async #deviceCode(client: string, settings: string | undefined) {
     const answer = await this.#form(`${WEB}/login/device/code`, { client_id: client });
-    if (isPlainObject(answer) && answer.error !== undefined) throw refusedTrade(answer.error);
+    if (isPlainObject(answer) && answer.error !== undefined) {
+      throw refusedTrade(answer.error, settings);
+    }
     const device = textIn(answer, "device_code", DEVICE_CODE);
     this.#services.keep("github", "device-code", device);
     return {
@@ -686,13 +699,13 @@ function secondsIn(value: unknown, name: string): number {
   return Math.floor(seconds);
 }
 
-function refusedTrade(error: unknown): Error {
+/** `settings` is the address of the App's, when it is known. */
+function refusedTrade(error: unknown, settings = "its settings on GitHub"): Error {
   // Only these are known by name; any other text of GitHub's stays here.
   const known: Readonly<Record<string, string>> = {
     access_denied: "The sign-in was cancelled on GitHub.",
     expired_token: "The code was not typed in time. Sign in again.",
-    device_flow_disabled:
-      "The App does not take codes. One of its owners turns on Enable Device Flow in its settings on GitHub, and turns it off once you are signed in.",
+    device_flow_disabled: `The App does not take codes. One of its owners turns on Enable Device Flow in ${settings} and turns it off once you are signed in.`,
     bad_refresh_token: ENDED,
     incorrect_client_credentials:
       "GitHub does not accept the App's client ID or client secret. The App may have been deleted, or its secret changed.",

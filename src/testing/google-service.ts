@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createPublicKey, verify } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { newPrivateKey, type publicJwk } from "../operator/google.ts";
 import type { ServiceBroker, ServiceRequest } from "./services.ts";
 
@@ -68,8 +68,13 @@ export class GoogleService {
   }
 }
 
-/** The public key of a script, as the person's Cloud Shell gets it. */
+/** The public key of a setup, as the script makes it from the end of the command. */
 export function keyOf(answer: Record<string, unknown> | undefined) {
-  const [, key] = /^key='(.*)'$/m.exec(String(answer?.script)) ?? [];
-  return JSON.parse(key as string) as ReturnType<typeof publicJwk>;
+  const [, x = "", y = ""] = / ([\w-]{43})\.([\w-]{43})$/.exec(String(answer?.command)) ?? [];
+  const point = [x, y].map((one) => Buffer.from(one, "base64url"));
+  const hash = createHash("sha256").update(Buffer.concat([Buffer.of(4), ...point]));
+  const kid = hash.digest("hex").slice(0, 32);
+  return { kty: "EC", alg: "ES256", use: "sig", kid, crv: "P-256", x, y } as ReturnType<
+    typeof publicJwk
+  >;
 }

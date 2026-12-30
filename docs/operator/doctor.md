@@ -6,7 +6,7 @@
 
 1. [Connect](cli.md#connecting-each-service) the services that Codeman uses. A service that is not connected leaves its own checks without an answer, and stops no other.
 2. Run `codeman doctor`. To check less, add `--organization <name>` or `--repository <organization>/<name>`.
-3. For each problem, read what it causes, and follow the section that it names.
+3. For each problem, read what it causes, and open the address after **Fix**.
 4. Do a [manual run](../installation/setup.md#6-check-the-setup), which proves what `doctor` cannot see.
 
 It only reads. It starts no run, changes nothing at a service, and spends nothing.
@@ -206,4 +206,4 @@ A run never leaves something out without saying it: the check of what was cut ca
 - **Calls.** Each is a `GET`, except the read of the project's policy, which Google serves [only as a `POST`](broker.md#network).
 - **Google's token.** It has [scopes](credentials.md#scopes) of its own, which no other operation asks for.
 
-Each check, its answers and its sentences are in `src/operator/doctor/catalogue.json`, for every interface.
+Each check, its answers and its sentences are in `src/operator/doctor/catalogue.json`, for every interface. It names each page by its path in this repository, and `src/operator/documentation.ts` makes the address that is shown.
