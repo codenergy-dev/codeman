@@ -50,13 +50,43 @@ The app has a CLI screen of its own, which runs all of Codeman's commands. What 
 | Appearance | Chooses the colors, light or dark, the size of the text and the language | Yes |
 
 - **A screen that is not built** is in the menu of a development build only, and says so. A release has only the screens that work.
-- **The side menu** is in every screen, with the vault's state at its foot. While the vault is unlocked, it shows until when, and a button to lock it.
+- **The side menu** is in every screen, with the vault's state at its foot. While the vault is unlocked, it shows until when, and a button to lock it. [A page](#a-page-for-one-thing) has no menu, and shows both at its top.
 - **Nothing asks by itself.** Even the first vault starts with a button. Each form for a password opens after the person presses one, and does not come back by itself after the vault locks.
-- **Without a mouse.** Tab reaches everything, with a ring around what has the focus, and Escape cancels. The app gives each control, title and notice its name, role and state. [VoiceOver does not say all of them](#a-field-is-never-disabled).
+- **Without a mouse.** Tab reaches everything, with a ring around what has the focus. In a page, Escape cancels, and Page Up and Page Down move the text. The app gives each control, title and notice its name, role and state. [VoiceOver does not say all of them](#a-field-is-never-disabled).
 - **Contrast.** Each theme has at least the contrast of WCAG's level AA in both modes, and High contrast has that of AAA. No color tells anything alone. A test computes it.
 - **The size of the text** is chosen in the app, up to 140%, since macOS gives Flutter none.
 
 The choices of the Appearance screen are one line of text in the app's preferences, in its container, with nothing else. A value that the app does not know counts as no choice.
+
+### A page for one thing
+
+Each form and each confirmation takes the whole window, so the person has one thing to read and answer. Nothing in the app opens over something else.
+
+| Part | What is there |
+| --- | --- |
+| The top | An arrow to go back, and "Step 1 of 2" when the flow has more than one page. While the vault is unlocked, until when, and a button to lock it |
+| The middle | A title, what will change and where, and the fields |
+| The end | Short notices, such as a wrong password, then the main button, with Cancel beside it |
+
+| What the person does | In the first page, or the only one | In a later page |
+| --- | --- | --- |
+| Arrow | Leaves the flow | Goes to the page before, with its password fields empty |
+| Cancel, or Escape | Leaves the flow | Leaves the flow |
+
+- **Leaving a confirmation,** in any of these ways, also cancels its request in the core. While the core checks a password, none of them works.
+- **When the vault changes,** a page that needs it as it was closes, with the rest of its flow, and the screen says why. Locking it from the page does the same.
+- **At the end,** the person is back on the screen, which says what was done.
+- **Where not everything fits,** the title, the buttons and the notices stay in sight, and the rest scrolls. The page opens at the top of its text.
+
+To make another one:
+
+1. Build it with `FlowPage`, of `app/lib/page.dart`, and open it with `openPage`. They keep the rules above, and one press opens or closes one page.
+2. Write in it what will change, and where: the screen before is out of sight. For an operation that needs a proof, use `confirmed` instead, which writes only what the request says.
+3. Give it the state of the vault that it needs, and its step when there are more.
+4. Put its only field in `foot`, which stays in sight. Several fields go in `children`, with the text.
+5. Add it to [the images](mac-app-build.md#see-the-screens), and look at them.
+
+Pages change with no movement, so there is none to turn off for Reduce Motion. Tests fail when something of the app opens over a page, or opens one in another way.
 
 ### A confirmation
 
@@ -68,7 +98,7 @@ The window [shows what the person confirms](security.md#what-the-person-sees) fr
 4. The person types the password. The window sends it with the bytes that it showed.
 5. The child refuses when they are not, byte for byte, the ones of the broker. It then makes the proof over the broker's.
 
-- **A wrong password** spends the request, so a new one comes, and is read and compared again. After [several in a row](broker.md#wrong-proofs), the window shows how many seconds are left.
+- **A wrong password** spends the request, so a new one comes, and is read and compared again. After [several in a row](broker.md#wrong-proofs), the main button shows how many seconds are left.
 - **After 2 minutes** the request is gone. The window drops what was typed, and offers to ask again.
 - **When the vault locks meanwhile,** the confirmation closes, and says why.
 - **A new password's keys** are made by the child, so the window cannot compare their digests. It compares their names and form, and the child compares the rest.

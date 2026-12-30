@@ -61,4 +61,27 @@ void main() {
       }
     }
   });
+
+  test('nothing of the app opens over a page', () {
+    // Forms and confirmations are pages: docs/operator/mac-app.md#a-page-for-one-thing.
+    final ways = RegExp(
+      r'show\w*(Dialog|Sheet|Menu|Banner|SnackBar)\b|\w*(Dialog|BottomSheet|Popup\w*)\(|'
+      r'\bPanel\b|ModalBarrier|OverlayEntry|OverlayPortal|opaque: false',
+    );
+    for (final file in _files('lib', '.dart')) {
+      final found = ways.stringMatch(file.readAsStringSync());
+      expect(found, isNull, reason: file.path);
+    }
+  });
+
+  test('every page opens and closes in one place, which does it once', () {
+    for (final file in _files('lib', '.dart')) {
+      if (file.path.endsWith('/page.dart')) continue;
+      expect(
+        file.readAsStringSync().contains('Navigator'),
+        isFalse,
+        reason: file.path,
+      );
+    }
+  });
 }

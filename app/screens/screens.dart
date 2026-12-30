@@ -133,6 +133,12 @@ Future<void> _vault(WidgetTester tester, String name, Look look) async {
   await walk.type('outra frase que só eu diria');
   await walk.enter();
   await walk.photograph('change-asks');
+  await walk.back();
+  await walk.photograph('change-back-empty');
+  await walk.type('outra frase que só eu diria');
+  await walk.tab();
+  await walk.type('outra frase que só eu diria');
+  await walk.enter();
   await walk.type(core.password);
   await walk.enter();
   await walk.photograph('changed');
@@ -220,8 +226,6 @@ Future<void> _short(
   await walk.tab();
   await walk.type('maçã42lua');
   await walk.enter();
-  await tester.ensureVisible(find.text(walk.say(Say.keepShort)));
-  await tester.pumpAndSettle();
   await walk.photograph('short-password');
   await walk.tap(Say.keepShort);
   await walk.photograph('created');
@@ -239,11 +243,14 @@ Future<void> _short(
   await walk.enter();
   await walk.photograph('unlocked');
   await walk.tap(Say.change);
+  await walk.photograph('change');
   await walk.type('outra frase que só eu diria');
   await walk.tab();
   await walk.type('outra frase que só eu diria');
   await walk.enter();
   await walk.photograph('change-asks');
+  await walk.back();
+  await walk.photograph('change-back-empty');
   await walk.press(LogicalKeyboardKey.escape);
   await walk.tell({
     'state': 'unusable',

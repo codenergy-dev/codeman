@@ -72,7 +72,7 @@ To change the version:
 1. Run it, with a part of a walk's name to see only some, such as `node scripts/app-screens.ts pt-BR-dark`.
 2. Open `app/build/screens/index.html`, or the `sheet.png` of each walk, which has all its steps in one image.
 
-- **What it shows.** Tests in `app/screens/` build the real widgets with a [false core](../../app/test/support/false_core.dart), then tap, type and press keys as a person would. Each step is an image, in both languages, light and dark, each theme, the smallest window and the largest text.
+- **What it shows.** Tests in `app/screens/` build the real widgets with a [false core](../../app/test/support/false_core.dart), then tap, type and press keys as a person would. Each step is an image, in both languages, light and dark, each theme, the smallest window and the largest text. The walk of a flow goes back from its second page to the first.
 - **What fails it.** Text that is cut, or a widget that does not fit. Nothing compares the images with earlier ones: whoever changes a screen looks at them.
 - **What it does not show.** The window's title bar, the Mac's own drawing of text, and VoiceOver. Look at those in [the built app](#build-it).
 

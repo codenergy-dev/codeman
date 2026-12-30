@@ -6,6 +6,7 @@ abstract final class Symbols {
   static const _family = 'Material Symbols';
 
   static const accountTree = IconData(0xe97a, fontFamily: _family);
+  static const arrowBack = IconData(0xe5c4, fontFamily: _family);
   static const checkCircle = IconData(0xf0be, fontFamily: _family);
   static const contrast = IconData(0xeb37, fontFamily: _family);
   static const darkMode = IconData(0xe51c, fontFamily: _family);

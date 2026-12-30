@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:codeman/app.dart';
 import 'package:codeman/confirmation.dart';
 import 'package:codeman/look.dart';
+import 'package:codeman/page.dart';
 import 'package:codeman/sentences.dart';
+import 'package:codeman/symbols.dart';
 import 'package:codeman/words.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +50,18 @@ extension on WidgetTester {
     await pumpAndSettle();
   }
 
+  Future<void> escape() async {
+    await sendKeyEvent(LogicalKeyboardKey.escape);
+    await pumpAndSettle();
+  }
+
+  Future<void> cancel() => choose('Cancel');
+
+  Future<void> back() async {
+    await tap(find.widgetWithIcon(TextButton, Symbols.arrowBack));
+    await pumpAndSettle();
+  }
+
   Future<void> tell(FalseCore core, Map<String, Object?> state) async {
     await core.tell(state);
     await pumpAndSettle();
@@ -80,7 +94,7 @@ void main() {
       for (final state in states) {
         await tester.tell(core, state);
         expect(find.byType(EditableText), findsNothing);
-        expect(find.byType(Dialog), findsNothing);
+        expect(find.byType(FlowPage), findsNothing);
       }
       expect(core.asked, isEmpty);
     });
@@ -99,7 +113,7 @@ void main() {
       );
       expect(find.byType(TextField), findsOneWidget);
       await tester.confirm(_right);
-      expect(find.byType(Dialog), findsNothing);
+      expect(find.byType(FlowPage), findsNothing);
       expect(find.text('The vault is unlocked until 2:32 PM'), findsOneWidget);
     });
 
@@ -148,6 +162,23 @@ void main() {
         expect(find.text('Until 2:32 PM'), findsOneWidget);
         expect(find.widgetWithText(OutlinedButton, 'Lock'), findsOneWidget);
       }
+      await tester.choose('Vault');
+      void checkPage() {
+        expect(find.byType(FlowPage), findsOneWidget);
+        expect(find.text('Vault unlocked until 2:32 PM'), findsOneWidget);
+        expect(find.widgetWithText(OutlinedButton, 'Lock'), findsOneWidget);
+      }
+
+      await tester.choose('Set the vault aside…');
+      checkPage();
+      await tester.choose('Cancel');
+      await tester.choose('Change password…');
+      checkPage();
+      await tester.fillNew('a sentence of the tests');
+      await tester.choose('Continue');
+      checkPage();
+      await tester.choose('Cancel');
+      core.asked.clear();
       await tester.choose('Lock');
       expect(core.operations, ['vault.lock']);
       expect(find.text('Vault locked'), findsOneWidget);
@@ -213,7 +244,7 @@ void main() {
         expect(find.textContaining("not the vault's password"), findsOne);
       }
       await tester.confirm('wrong');
-      expect(find.text('Try again in 1 s.'), findsOneWidget);
+      expect(find.text('Try again in 1 s'), findsOneWidget);
       // What is typed meanwhile is kept, and not sent.
       await tester.confirm(_right);
       expect(core.passwords, ['wrong', 'wrong', 'wrong']);
@@ -244,16 +275,99 @@ void main() {
       expect(find.text('Vault unlocked'), findsOneWidget);
     });
 
-    testWidgets('Escape gives up, and the core forgets the request', (
+    testWidgets('each way out gives up, and the core forgets the request', (
+      tester,
+    ) async {
+      final core = FalseCore(state: FalseCore.locked());
+      await _open(tester);
+      for (final leave in [tester.escape, tester.back, tester.cancel]) {
+        core.asked.clear();
+        await tester.choose('Unlock');
+        expect(find.byType(FlowPage), findsOneWidget);
+        await leave();
+        expect(find.byType(FlowPage), findsNothing);
+        expect(core.operations, ['vault.unlock', 'cancel']);
+      }
+    });
+
+    testWidgets('Escape works after a click outside the field', (tester) async {
+      FalseCore(state: FalseCore.locked());
+      await _open(tester);
+      await tester.choose('Unlock');
+      await tester.tapAt(const Offset(5, 1000));
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      await tester.escape();
+      expect(find.byType(FlowPage), findsNothing);
+    });
+
+    testWidgets('nothing leaves it while the core checks a password', (
       tester,
     ) async {
       final core = FalseCore(state: FalseCore.locked());
       await _open(tester);
       await tester.choose('Unlock');
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      core.isSlow = true;
+      await tester.confirm(_right);
+      for (final leave in [tester.escape, tester.back, tester.cancel]) {
+        await leave();
+        expect(find.text('Checking…'), findsOneWidget);
+      }
+      expect(core.operations, ['vault.unlock', 'confirm']);
+      core.release();
       await tester.pumpAndSettle();
-      expect(find.byType(Dialog), findsNothing);
+      expect(find.byType(FlowPage), findsNothing);
+    });
+
+    testWidgets('two presses open one page, and close one', (tester) async {
+      final core = FalseCore(state: FalseCore.unlocked());
+      await _open(tester);
+      final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+      for (final button in ['Change password…', 'Set the vault aside…']) {
+        final open = tester
+            .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, button))
+            .onPressed!;
+        open();
+        open();
+        await tester.pumpAndSettle();
+        final cancel = tester
+            .widget<OutlinedButton>(
+              find.widgetWithText(OutlinedButton, 'Cancel'),
+            )
+            .onPressed!;
+        cancel();
+        cancel();
+        await tester.pumpAndSettle();
+        expect(find.byType(FlowPage), findsNothing);
+        expect(navigator.canPop(), isFalse);
+        expect(find.text(button), findsOneWidget);
+      }
+      expect(core.asked, isEmpty);
+    });
+
+    testWidgets('it does not open after the person went to another screen', (
+      tester,
+    ) async {
+      final core = FalseCore(state: FalseCore.locked());
+      await _open(tester);
+      core.isSlowToAsk = true;
+      await tester.choose('Unlock');
+      await tester.choose('Appearance');
+      core.release();
+      await tester.pumpAndSettle();
+      expect(find.byType(FlowPage), findsNothing);
       expect(core.operations, ['vault.unlock', 'cancel']);
+    });
+
+    testWidgets('it covers the whole window, with no movement', (tester) async {
+      FalseCore(state: FalseCore.locked());
+      await _open(tester);
+      await tester.tap(find.text('Unlock'));
+      await tester.pump();
+      await tester.pump();
+      expect(tester.getSize(find.byType(FlowPage)), const Size(1080, 1400));
+      expect(find.text('Appearance'), findsNothing);
+      expect(find.text('Unlock the vault').hitTestable(), findsOneWidget);
     });
 
     testWidgets('it closes when the vault locks meanwhile', (tester) async {
@@ -262,13 +376,82 @@ void main() {
       await tester.choose('Change password…');
       await tester.fillNew('a sentence of the tests');
       await tester.choose('Continue');
-      expect(find.byType(Dialog), findsOneWidget);
+      expect(find.byType(FlowPage), findsOneWidget);
       await tester.tell(core, FalseCore.locked());
-      expect(find.byType(Dialog), findsNothing);
+      expect(find.byType(FlowPage), findsNothing);
       expect(find.textContaining('locked meanwhile'), findsOneWidget);
+      expect(core.operations.last, 'cancel');
       // The form does not come back by itself.
       await tester.tell(core, FalseCore.unlocked());
       expect(find.byType(EditableText), findsNothing);
+    });
+  });
+
+  group('a flow of two pages', () {
+    Future<FalseCore> toStepTwo(WidgetTester tester) async {
+      final core = FalseCore(state: FalseCore.unlocked());
+      await _open(tester);
+      await tester.choose('Change password…');
+      expect(find.text('Step 1 of 2'), findsOneWidget);
+      await tester.fillNew('a sentence of the tests');
+      await tester.choose('Continue');
+      expect(find.text('Step 2 of 2'), findsOneWidget);
+      return core;
+    }
+
+    testWidgets('the arrow goes back to the first one, which is empty', (
+      tester,
+    ) async {
+      final core = await toStepTwo(tester);
+      await tester.type(find.byType(TextField), 'half a password');
+      await tester.back();
+      expect(core.operations, ['vault.change-password', 'cancel']);
+      expect(find.text('Step 1 of 2'), findsOneWidget);
+      final fields = tester.widgetList<EditableText>(find.byType(EditableText));
+      expect(fields, hasLength(2));
+      expect(fields.every((field) => field.controller.text == ''), isTrue);
+      expect(fields.first.focusNode.hasFocus, isTrue);
+      // It works again from there, and then the arrow leaves.
+      await tester.fillNew('another sentence of the tests');
+      await tester.choose('Continue');
+      expect(find.text('Step 2 of 2'), findsOneWidget);
+      await tester.back();
+      await tester.back();
+      expect(find.byType(FlowPage), findsNothing);
+    });
+
+    testWidgets('Cancel and Escape leave both', (tester) async {
+      for (final leave in [tester.cancel, tester.escape]) {
+        final core = await toStepTwo(tester);
+        await leave();
+        expect(find.byType(FlowPage), findsNothing);
+        expect(find.byType(EditableText), findsNothing);
+        expect(core.operations, ['vault.change-password', 'cancel']);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('T-12: Lock leaves both, and says why', (tester) async {
+      final core = await toStepTwo(tester);
+      await tester.choose('Lock');
+      expect(core.operations, [
+        'vault.change-password',
+        'vault.lock',
+        'cancel',
+      ]);
+      expect(find.byType(FlowPage), findsNothing);
+      expect(find.textContaining('locked meanwhile'), findsOneWidget);
+    });
+
+    testWidgets('the first page closes too when the vault locks', (
+      tester,
+    ) async {
+      final core = FalseCore(state: FalseCore.unlocked());
+      await _open(tester);
+      await tester.choose('Change password…');
+      await tester.tell(core, FalseCore.locked());
+      expect(find.byType(FlowPage), findsNothing);
+      expect(find.textContaining('locked meanwhile'), findsOneWidget);
     });
   });
 
@@ -334,7 +517,7 @@ void main() {
       Iterable<EditableText> fields() => tester.widgetList<EditableText>(
         find.byType(EditableText, skipOffstage: false),
       );
-      // The two of the new one, behind the question for the current one.
+      // The two of the new one, on the page before the one of the current one.
       expect(fields(), hasLength(3));
       for (final field in fields()) {
         expect(field.controller.text, isEmpty);
@@ -480,6 +663,73 @@ void main() {
     }
   });
 
+  testWidgets('a page fits the smallest window with the largest text', (
+    tester,
+  ) async {
+    final core = FalseCore(state: FalseCore.locked());
+    await _open(
+      tester,
+      look: const Look(language: Language.portuguese, textPercent: 140),
+    );
+    tester.view.physicalSize = const Size(760, 560);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Abrir'));
+    await tester.choose('Abrir');
+    for (final text in ['Abrir o cofre', 'Abrir', 'Cancelar']) {
+      expect(find.text(text).hitTestable(), findsOneWidget);
+    }
+    final ending = find.textContaining('Só confirme');
+    final before = tester.getTopLeft(ending).dy;
+    // Without a mouse, and with the focus in the field.
+    await tester.sendKeyEvent(LogicalKeyboardKey.pageDown);
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(ending).dy, lessThan(before));
+    for (var wrong = 0; wrong < 3; wrong += 1) {
+      await tester.confirm('wrong');
+    }
+    expect(find.text('Cancelar').hitTestable(), findsOneWidget);
+    expect(core.passwords, hasLength(3));
+    await tester.pump(const Duration(seconds: 1));
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('Tab follows the page, also to what is scrolled out of sight', (
+    tester,
+  ) async {
+    FalseCore(state: FalseCore.unlocked());
+    await _open(
+      tester,
+      look: const Look(language: Language.english, textPercent: 140),
+    );
+    tester.view.physicalSize = const Size(760, 560);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Change password…'));
+    await tester.choose('Change password…');
+    // The text comes first, so the page does not go to the field by itself.
+    expect(find.textContaining('This changes').hitTestable(), findsOneWidget);
+    expect(tester.testTextInput.hasAnyClients, isFalse);
+    await tester.enterText(find.byType(TextField).first, 'one');
+    await tester.enterText(find.byType(TextField).last, 'two');
+    await tester.pumpAndSettle();
+    await tester.showKeyboard(find.byType(TextField).first);
+    bool isOn(Finder finder) => switch (tester.widget(finder)) {
+      EditableText(:final focusNode) => focusNode.hasPrimaryFocus,
+      _ => Focus.of(tester.element(finder)).hasPrimaryFocus,
+    };
+    for (final next in [
+      find.byType(EditableText).last,
+      find.text('Continue'),
+      find.text('Cancel'),
+      find.byIcon(Symbols.arrowBack),
+      find.text('Lock'),
+      find.byType(EditableText).first,
+    ]) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pumpAndSettle();
+      expect(isOn(next), isTrue, reason: '$next');
+      expect(next.hitTestable(), findsOneWidget);
+    }
+  });
+
   testWidgets('every control has a name, a role and a size for a hand', (
     tester,
   ) async {
@@ -501,6 +751,13 @@ void main() {
     );
     await tester.tell(core, FalseCore.locked());
     await tester.choose('Unlock');
+    await check();
+    expect(
+      tester.getSemantics(find.widgetWithIcon(TextButton, Symbols.arrowBack)),
+      isSemantics(isButton: true, label: 'Back'),
+    );
+    await tester.confirm(_right);
+    await tester.choose('Change password…');
     await check();
     await tester.choose('Cancel');
     await tester.choose('Appearance');

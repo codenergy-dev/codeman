@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:codeman/app.dart';
 import 'package:codeman/look.dart';
 import 'package:codeman/sentences.dart';
+import 'package:codeman/symbols.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -79,7 +80,7 @@ class Walk {
     await tester.pumpAndSettle();
   }
 
-  /// Presses the last thing with these words: a dialog is over what is behind it.
+  /// Presses the last thing with these words, which is a button when a title has them too.
   Future<void> tap(Words words) async {
     final found = find.text(say(words)).last;
     await tester.ensureVisible(found);
@@ -88,8 +89,17 @@ class Walk {
     await tester.pumpAndSettle();
   }
 
-  /// Types in the field that has the focus.
+  /// Presses the arrow at the top of a page.
+  Future<void> back() async {
+    await tester.tap(find.widgetWithIcon(TextButton, Symbols.arrowBack));
+    await tester.pumpAndSettle();
+  }
+
+  /// Types in the field that has the focus, or in the next one.
   Future<void> type(String text) async {
+    while (!tester.testTextInput.hasAnyClients) {
+      await tab();
+    }
     tester.testTextInput.enterText(text);
     await tester.pumpAndSettle();
   }

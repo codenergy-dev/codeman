@@ -69,6 +69,9 @@ class FalseCore {
 
   /// While this is true, a new vault gets no answer. The test tells its state.
   bool isSlowToCreate = false;
+
+  /// While this is true, an unlock gets no request.
+  bool isSlowToAsk = false;
   void Function()? _held;
 
   Map<String, Object?> _state;
@@ -135,7 +138,8 @@ class FalseCore {
         });
       case 'vault.unlock':
         _waiting = {'op': operation};
-        reply({'request': _request()});
+        void ask() => reply({'request': _request()});
+        isSlowToAsk ? _held = ask : ask();
       case 'vault.change-password':
         if (_refusesNew(args, reply)) return;
         _waiting = {'op': operation, 'next': args['password']};

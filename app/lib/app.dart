@@ -9,6 +9,7 @@ import 'scope.dart';
 import 'sentences.dart';
 import 'symbols.dart';
 import 'vault_screen.dart';
+import 'vault_sign.dart';
 import 'words.dart';
 
 /// The screens of this delivery, in the order of the side menu.
@@ -81,7 +82,7 @@ class _CodemanAppState extends State<CodemanApp> {
       darkTheme: themeOf(_look.theme.dark, Brightness.dark),
       themeMode: _look.mode,
       themeAnimationDuration: Duration.zero,
-      // Over the navigator, so that the dialogs have it too.
+      // Over the navigator, so that the pages that open have it too.
       builder: (context, child) => Scope(
         core: widget.core,
         sentences: widget.sentences,
@@ -241,7 +242,7 @@ class _Side extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(horizontal: 12),
                       child: ValueListenableBuilder(
                         valueListenable: core,
-                        builder: (context, state, _) => _Foot(state),
+                        builder: (context, state, _) => VaultSign(state),
                       ),
                     ),
                   ],
@@ -299,112 +300,6 @@ class _Item extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-/// The state of the vault, in every screen: until when it is unlocked, and a button to lock it.
-class _Foot extends StatefulWidget {
-  const _Foot(this.state);
-
-  final VaultState state;
-
-  @override
-  State<_Foot> createState() => _FootState();
-}
-
-class _FootState extends State<_Foot> {
-  bool _isBusy = false;
-  bool _failed = false;
-
-  @override
-  void didUpdateWidget(_Foot old) {
-    super.didUpdateWidget(old);
-    if (widget.state.status != VaultStatus.unlocked) _failed = false;
-  }
-
-  Future<void> _lock() async {
-    setState(() => _isBusy = true);
-    final answer = await Scope.of(context).core.ask('vault.lock');
-    if (!mounted) return;
-    setState(() {
-      _isBusy = false;
-      _failed = answer is! Done;
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.palette;
-    final VaultState(:status, :locksAt) = widget.state;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      spacing: 8,
-      children: [
-        Semantics(
-          container: true,
-          liveRegion: true,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 2,
-            children: [
-              switch (status) {
-                VaultStatus.starting => Sign(
-                  Symbols.progress,
-                  context.say(Say.starting),
-                  palette.soft,
-                ),
-                VaultStatus.missing => Sign(
-                  Symbols.removeCircle,
-                  context.say(Say.noVault),
-                  palette.soft,
-                ),
-                VaultStatus.locked => Sign(
-                  Symbols.lock,
-                  context.say(Say.vaultLocked),
-                  palette.soft,
-                ),
-                VaultStatus.unlocked => Sign(
-                  Symbols.lockOpen,
-                  context.say(Say.vaultUnlocked),
-                  palette.accent,
-                ),
-                VaultStatus.unusable => Sign(
-                  Symbols.error,
-                  context.say(Say.vaultUnusable),
-                  palette.problem,
-                ),
-                VaultStatus.failed => Sign(
-                  Symbols.error,
-                  context.say(Say.notWorking),
-                  palette.problem,
-                ),
-              },
-              if (status == VaultStatus.unlocked && locksAt != null)
-                Padding(
-                  padding: const EdgeInsets.only(left: 26),
-                  child: Text(
-                    context.say(Say.until.put('time', context.hourOf(locksAt))),
-                    style: context.texts.bodySmall,
-                  ),
-                ),
-            ],
-          ),
-        ),
-        if (status == VaultStatus.unlocked) ...[
-          if (_failed)
-            Text(
-              context.say(Say.didNotLock),
-              style: context.texts.labelMedium!.copyWith(
-                color: palette.problem,
-              ),
-            ),
-          OutlinedButton(
-            onPressed: _isBusy ? null : _lock,
-            child: Text(context.say(Say.lock)),
-          ),
-        ],
-      ],
     );
   }
 }

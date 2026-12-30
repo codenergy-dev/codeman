@@ -22,7 +22,7 @@ class Palette {
   /// Behind everything, and behind the current item of the menu.
   final Color background;
 
-  /// The side menu, the boxes and the dialogs.
+  /// The side menu, the boxes and the bar at the top of a page.
   final Color card;
   final Color field;
   final Color ink;
@@ -451,14 +451,9 @@ ThemeData themeOf(Palette palette, Brightness brightness) {
       cursorColor: ink,
       selectionColor: accent.withValues(alpha: 0.3),
     ),
-    dialogTheme: DialogThemeData(
-      backgroundColor: card,
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: corners,
-        side: BorderSide(color: line),
-      ),
-      barrierColor: const Color(0xaa000000),
+    tooltipTheme: TooltipThemeData(
+      decoration: BoxDecoration(color: ink, borderRadius: corners),
+      textStyle: text.copyWith(fontSize: 14, color: palette.background),
     ),
     extensions: [Colorful(palette)],
   );

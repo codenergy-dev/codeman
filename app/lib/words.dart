@@ -42,6 +42,10 @@ abstract final class Say {
 
   /// `{time}` is the hour, such as 14:32.
   static const until = Words('Until {time}', 'Até {time}');
+  static const vaultUnlockedUntil = Words(
+    'Vault unlocked until {time}',
+    'Cofre aberto até {time}',
+  );
   static const lock = Words('Lock', 'Trancar');
   static const lockTheVault = Words('Lock the vault', 'Trancar o cofre');
   static const didNotLock = Words(
@@ -49,6 +53,15 @@ abstract final class Say {
     'Ele não trancou. Encerre o aplicativo, o que tranca o cofre.',
   );
   static const detail = Words('Detail', 'Detalhe, em inglês');
+
+  // The bar at the top of a page.
+  static const back = Words('Back', 'Voltar');
+
+  /// `{number}` is this page, and `{all}` how many the flow has.
+  static const step = Words(
+    'Step {number} of {all}',
+    'Etapa {number} de {all}',
+  );
 
   // The Vault screen.
   static const whatItIs = Words(
@@ -66,8 +79,8 @@ abstract final class Say {
   static const create = Words('Create the vault…', 'Criar o cofre…');
   static const createTitle = Words('Create the vault', 'Criar o cofre');
   static const createAbout = Words(
-    'Choose the password that opens it. The app never shows a credential again, not even to you.',
-    'Escolha a senha que o abre. O aplicativo nunca mostra uma credencial de novo, nem para você.',
+    "This makes a vault on this Mac, for the services' credentials. Choose the password that opens it. The app never shows a credential again, not even to you.",
+    'Isto cria um cofre neste Mac, para as credenciais dos serviços. Escolha a senha que o abre. O aplicativo nunca mostra uma credencial de novo, nem para você.',
   );
   static const newPassword = Words('New password', 'Nova senha');
   static const sameAgain = Words(
@@ -122,6 +135,14 @@ abstract final class Say {
     'Você escolhe a nova, e confirma com a atual.',
   );
   static const change = Words('Change password…', 'Trocar senha…');
+  static const changePageTitle = Words(
+    "The vault's new password",
+    'Nova senha do cofre',
+  );
+  static const changePageAbout = Words(
+    "This changes the password of this Mac's vault. Nothing changes until you confirm with the current one, in the next step.",
+    'Isto troca a senha do cofre deste Mac. Nada muda até você confirmar com a atual, na próxima etapa.',
+  );
   static const goOn = Words('Continue', 'Continuar');
   static const changed = Words(
     'The vault has a new password. Old copies of its file, such as backups, still open with the old one. If someone may know it, also revoke the credentials at their services.',
@@ -153,6 +174,10 @@ abstract final class Say {
   static const resetConfirm = Words(
     'Set the vault aside, and start again',
     'Começar com outro cofre',
+  );
+  static const resetPageAbout = Words(
+    'The app stops using the vault that is on this Mac. You then create another one here, and connect the services again.',
+    'O aplicativo deixa de usar o cofre que está neste Mac. Depois você cria outro aqui, e conecta os serviços de novo.',
   );
   static const resetNotes = [
     Words(
@@ -192,8 +217,8 @@ abstract final class Say {
 
   /// `{seconds}` is what is left.
   static const waitFor = Words(
-    'Try again in {seconds} s.',
-    'Tente de novo em {seconds} s.',
+    'Try again in {seconds} s',
+    'Tente de novo em {seconds} s',
   );
   static const askAgain = Words('Ask again', 'Pedir de novo');
   static const requestGone = Words(

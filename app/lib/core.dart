@@ -81,7 +81,7 @@ class VaultState {
   int get hashCode => Object.hash(status, vault, locksAt, code, problem);
 }
 
-/// What the core answers to the window.
+/// What the core answers to the window, or why it does not.
 sealed class Answer {
   const Answer();
 }
@@ -115,6 +115,13 @@ class Refused extends Answer {
   /// Whether the vault is not as it was when the person started, so trying again makes no sense.
   bool get isTheEnd =>
       const {'locked', 'unanswered', 'exists', 'missing'}.contains(code);
+}
+
+/// No answer: the person left the page before one, for the page before it or out of the whole flow.
+class GaveUp extends Answer {
+  const GaveUp({this.isBack = false});
+
+  final bool isBack;
 }
 
 /// The way to the core: lines of JSON, which the native side of the app only passes on. See

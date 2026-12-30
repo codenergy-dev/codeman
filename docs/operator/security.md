@@ -254,7 +254,7 @@ Only confirm this if you asked for it. Valid for 2 minutes.
 Vault password:
 ```
 
-- **Who shows it.** The CLI in the terminal, and the Mac app in a window of its own. The system's Touch ID panel shows a short form, with the operation and its target.
+- **Who shows it.** The CLI in the terminal, and the Mac app in [a page of its window](mac-app.md#a-page-for-one-thing). The system's Touch ID panel shows a short form, with the operation and its target.
 - **Nothing hidden.** Each argument is shown whole. The declarations limit their length to 200 characters, so none needs to be cut.
 - **Secrets.** A credential among the arguments is shown as "hidden", with its number of characters. The proof still covers its value, [by its digest](#secrets-in-a-request).
 - **No trick with characters.** Control characters, line breaks and characters that change the direction of text or have no width are shown as codes, such as `\u{202e}`.
