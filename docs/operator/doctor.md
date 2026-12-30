@@ -186,7 +186,7 @@ A run never leaves something out without saying it: the check of what was cut ca
 | Calls to GitHub, Google Cloud and OpenRouter | [60 a minute each](broker.md#network). A repository starts only when 20 of GitHub's are free |
 | Calls to Salad | 20 a minute |
 
-- **Over a minute's limit,** the broker answers `busy`, and `doctor` waits 5 seconds and asks again. So a run of many repositories takes minutes. A terminal shows which repository it is reading, and the result comes at the end.
+- **Over a minute's limit,** the broker answers `busy`, and `doctor` waits 5 seconds and asks again. So a run of many repositories takes minutes. A terminal and [the Mac app](mac-app.md#the-integrations-screen) show which repository is being read, and the result comes at the end.
 - **When a service asks for a pause,** its checks cannot tell, and nothing is asked again.
 - **For more repositories,** ask for one organization at a time, or for one repository.
 
@@ -209,4 +209,4 @@ A run never leaves something out without saying it: the check of what was cut ca
 - **Calls.** Each is a `GET`, except the read of the project's policy, which Google serves [only as a `POST`](broker.md#network).
 - **Google's token.** It has [scopes](credentials.md#scopes) of its own, which no other operation asks for. One token serves every check of `doctor.backend`, `google.keys` included.
 
-Each check, its answers and its sentences are in `src/operator/doctor/catalogue.json`, for every interface. It names each page by its path in this repository, and `src/operator/documentation.ts` makes the address that is shown.
+Each check, its answers and its sentences are in `src/operator/doctor/catalogue.json`, for every interface, in English and Portuguese of Brazil. The CLI uses the English. It names each page by its path in this repository, and `src/operator/documentation.ts` makes the address that is shown.

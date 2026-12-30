@@ -18,6 +18,7 @@ import {
 import { docsAddress } from "../documentation.ts";
 import { newPrivateKey, publicJwk } from "../google.ts";
 import { removalOf } from "../google-setup.ts";
+import { LANGUAGES, type Text } from "../sentences.ts";
 import { aboutOf, CHECKS, NOTE, REASONS, type Status, sentenceOf } from "./findings.ts";
 
 /**
@@ -896,4 +897,29 @@ test("a setup that is right has no problem and no warning, and says what nobody 
     ["backend.impersonation"],
   );
   assert.deepEqual(report.counts, { good: 30, problem: 0, warning: 0, "cannot-tell": 1 });
+});
+
+test("every text of the catalogue is in each language, and names the same values", () => {
+  const { note } = JSON.parse(readFileSync("src/operator/doctor/catalogue.json", "utf8"));
+  const all: [name: string, text: Text | undefined][] = [
+    ["note", note.text],
+    ...Object.entries(REASONS),
+    ...Object.entries(CHECKS).flatMap(([check, { title, causes, codes }]) => [
+      [check, title] as [string, Text],
+      [`${check} causes`, causes] as [string, Text],
+      ...Object.entries(codes).flatMap(([code, one]): [string, Text][] => [
+        [`${check} ${code}`, one.text],
+        ...(one.causes ? ([[`${check} ${code} causes`, one.causes]] as [string, Text][]) : []),
+      ]),
+    ]),
+  ];
+  const names = (text: string) => [...text.matchAll(/\{[^}]*\}/g)].map(String).sort();
+  for (const [name, text] of all) {
+    assert.deepEqual(Object.keys(text ?? {}), LANGUAGES, name);
+    for (const language of LANGUAGES) {
+      const one = text?.[language] ?? "";
+      assert.ok(one.trim() !== "", `${name} has no ${language}`);
+      assert.deepEqual(names(one), names(text?.en ?? ""), `${name} in ${language}`);
+    }
+  }
 });

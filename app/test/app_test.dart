@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:codeman/app.dart';
+import 'package:codeman/catalogue.dart';
 import 'package:codeman/confirmation.dart';
 import 'package:codeman/look.dart';
 import 'package:codeman/page.dart';
@@ -16,6 +17,7 @@ import 'support/false_core.dart';
 const _right = 'right password of the tests';
 
 final _sentences = Sentences(File('assets/sentences.json').readAsStringSync());
+final _catalogue = Catalogue(File('assets/catalogue.json').readAsStringSync());
 
 Future<void> _open(
   WidgetTester tester, {
@@ -27,7 +29,12 @@ Future<void> _open(
   final (core, _) = await begun();
   addTearDown(core.dispose);
   await tester.pumpWidget(
-    CodemanApp(core: core, sentences: _sentences, look: look),
+    CodemanApp(
+      core: core,
+      sentences: _sentences,
+      catalogue: _catalogue,
+      look: look,
+    ),
   );
   await tester.pumpAndSettle();
 }
@@ -205,7 +212,7 @@ void main() {
       FalseCore();
       await _open(tester);
       final built = Screen.values.where((screen) => screen.isBuilt);
-      expect(built, [Screen.vault, Screen.appearance]);
+      expect(built, [Screen.integrations, Screen.vault, Screen.appearance]);
       for (final screen in Screen.values) {
         expect(
           find.text(screen.title.english),

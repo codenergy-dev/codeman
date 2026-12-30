@@ -6,7 +6,7 @@ What [the design of the Mac app](mac-app.md) relies on, and nobody has proven ye
 
 | Trial | Passes when |
 | --- | --- |
-| The Vault screen in the real window, by hand, with VoiceOver on: a false vault unlocked, and its password changed | The app does not [crash](mac-app.md#a-field-is-never-disabled), and each button, title and notice is read with its name |
+| The Vault and Integrations screens in the real window, by hand, with VoiceOver on | Each button, title, notice and unit of the diagram is read with its name, in an order that makes sense. [The walk](mac-app-build.md#walk-the-app-with-the-accessibility-on) shows only that the app does not crash |
 | The Mac sleeps with the vault open, by hand | The log has `lock` with `asked` before the sleep ([B-16](requirements.md#the-broker)) |
 | The app opens an address in the browser | The browser opens it, and the loopback gets the return |
 | The app imports a file through the system's panel | It reads the chosen file, and not another in the same directory |

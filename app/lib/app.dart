@@ -3,10 +3,15 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'appearance_screen.dart';
+import 'catalogue.dart';
+import 'checkup.dart';
 import 'core.dart';
+import 'integrations_screen.dart';
 import 'look.dart';
+import 'news.dart';
 import 'scope.dart';
 import 'sentences.dart';
+import 'steady_focus.dart';
 import 'symbols.dart';
 import 'vault_screen.dart';
 import 'vault_sign.dart';
@@ -14,7 +19,7 @@ import 'words.dart';
 
 /// The screens of this delivery, in the order of the side menu.
 enum Screen {
-  integrations(Say.integrations, Symbols.accountTree, isBuilt: false),
+  integrations(Say.integrations, Symbols.accountTree),
   vault(Say.vault, Symbols.encrypted),
   log(Say.log, Symbols.receipt, isBuilt: false),
   cli(Say.cli, Symbols.terminal, isBuilt: false),
@@ -34,12 +39,14 @@ class CodemanApp extends StatefulWidget {
   const CodemanApp({
     required this.core,
     required this.sentences,
+    required this.catalogue,
     this.look = const Look(),
     super.key,
   });
 
   final Core core;
   final Sentences sentences;
+  final Catalogue catalogue;
   final Look look;
 
   @override
@@ -50,9 +57,11 @@ class _CodemanAppState extends State<CodemanApp> {
   late Look _look = widget.look;
   Screen _screen = Screen.vault;
   final _news = ValueNotifier<News?>(null);
+  late final _checkup = Checkup(widget.core);
 
   @override
   void dispose() {
+    _checkup.dispose();
     _news.dispose();
     super.dispose();
   }
@@ -86,6 +95,8 @@ class _CodemanAppState extends State<CodemanApp> {
       builder: (context, child) => Scope(
         core: widget.core,
         sentences: widget.sentences,
+        catalogue: widget.catalogue,
+        checkup: _checkup,
         language: language,
         look: _look,
         setLook: _setLook,
@@ -121,19 +132,25 @@ class _Shell extends StatelessWidget {
       children: [
         _Side(screen: screen, go: go),
         Expanded(
-          child: FocusTraversalGroup(
-            child: SingleChildScrollView(
-              key: PageStorageKey(screen),
-              padding: const EdgeInsets.fromLTRB(36, 32, 36, 48),
-              child: Align(
-                alignment: Alignment.topLeft,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 1100),
-                  child: switch (screen) {
-                    Screen.vault => VaultScreen(news: news),
-                    Screen.appearance => const AppearanceScreen(),
-                    _ => _NotBuilt(screen),
-                  },
+          child: SteadyFocus(
+            child: FocusTraversalGroup(
+              child: SingleChildScrollView(
+                key: PageStorageKey(screen),
+                padding: const EdgeInsets.fromLTRB(36, 32, 36, 48),
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1100),
+                    child: switch (screen) {
+                      Screen.integrations => IntegrationsScreen(
+                        news: news,
+                        goToVault: () => go(Screen.vault),
+                      ),
+                      Screen.vault => VaultScreen(news: news),
+                      Screen.appearance => const AppearanceScreen(),
+                      _ => _NotBuilt(screen),
+                    },
+                  ),
                 ),
               ),
             ),

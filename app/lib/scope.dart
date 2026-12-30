@@ -1,6 +1,8 @@
 import 'package:flutter/semantics.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'catalogue.dart';
+import 'checkup.dart';
 import 'core.dart';
 import 'look.dart';
 import 'sentences.dart';
@@ -12,6 +14,8 @@ class Scope extends InheritedWidget {
   const Scope({
     required this.core,
     required this.sentences,
+    required this.catalogue,
+    required this.checkup,
     required this.language,
     required this.look,
     required this.setLook,
@@ -21,6 +25,8 @@ class Scope extends InheritedWidget {
 
   final Core core;
   final Sentences sentences;
+  final Catalogue catalogue;
+  final Checkup checkup;
 
   /// The one that the app speaks, chosen by the person or by the system.
   final Language language;
@@ -48,6 +54,32 @@ extension Speaking on BuildContext {
         TimeOfDay.fromDateTime(moment.toLocal()),
         alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(this),
       );
+}
+
+/// When a result was read, with the day once it is not today.
+class CheckedAt extends StatelessWidget {
+  const CheckedAt(this.moment, {super.key});
+
+  final DateTime moment;
+
+  @override
+  Widget build(BuildContext context) {
+    final time = context.hourOf(moment);
+    final day = moment.toLocal();
+    return Text(
+      context.say(
+        DateUtils.isSameDay(day, DateTime.now())
+            ? Say.checkedAt.put('time', time)
+            : Say.checkedOn
+                  .put(
+                    'date',
+                    MaterialLocalizations.of(context).formatMediumDate(day),
+                  )
+                  .put('time', time),
+      ),
+      style: context.texts.bodySmall,
+    );
+  }
 }
 
 /// A title, which a screen reader can jump to.
@@ -86,6 +118,22 @@ class Prose extends StatelessWidget {
       text,
       style: isSoft ? TextStyle(color: context.palette.soft) : null,
     ),
+  );
+}
+
+/// Text with an address or a name, which may go on in the next line after any of its signs.
+/// Flutter breaks a line only at a space or a hyphen, and then in the middle of a word.
+class PathText extends StatelessWidget {
+  const PathText(this.text, {this.style, super.key});
+
+  final String text;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    text.replaceAllMapped(RegExp('[-/._?=&]'), (match) => '${match[0]}\u200b'),
+    semanticsLabel: text,
+    style: style,
   );
 }
 

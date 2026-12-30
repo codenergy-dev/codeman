@@ -22,6 +22,7 @@ dev_dependencies:
 flutter:
   assets:
     # Links to the core's own files, which it shares with the app.
+    - assets/catalogue.json
     - assets/sentences.json
   fonts:
     - family: Libre Franklin

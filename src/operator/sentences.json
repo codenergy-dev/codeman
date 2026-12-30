@@ -910,6 +910,12 @@
           "pt-BR": "O cofre trancou antes de responder, então isto pode ter sido feito ou não. Veja o estado do cofre."
         }
       },
+      "stopped": {
+        "text": {
+          "en": "The check was stopped, so it gives no result.",
+          "pt-BR": "A verificação foi interrompida, e não dá resultado."
+        }
+      },
       "different": {
         "text": {
           "en": "What came to be confirmed is not what you asked for, so nothing was confirmed. Lock the vault, and try again.",

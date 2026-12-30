@@ -227,6 +227,277 @@ abstract final class Say {
   );
   static const unknownProblem = Words('It did not work.', 'Não funcionou.');
 
+  // The Integrations screen.
+  static const checkAbout = Words(
+    'Codeman asks each service how it is set up, and says what to fix. It only reads. Many repositories take some minutes.',
+    'O Codeman pergunta a cada serviço como ele está configurado, e diz o que consertar. Ele só lê. Muitos repositórios levam alguns minutos.',
+  );
+  static const notCheckedTitle = Words(
+    'Is everything right?',
+    'Está tudo certo?',
+  );
+  static const check = Words('Check now', 'Verificar agora');
+  static const checkAgain = Words('Check again', 'Verificar de novo');
+  static const checkingTitle = Words('Checking…', 'Verificando…');
+  static const checkingStart = Words(
+    'Asking the services',
+    'Perguntando aos serviços',
+  );
+  static const checkingRepository = Words(
+    '{organization}: repository {number} of {all}',
+    '{organization}: repositório {number} de {all}',
+  );
+  static const checkingSlow = Words(
+    'It goes slowly to stay within what the services allow. You can use the other screens meanwhile.',
+    'Ele vai devagar para respeitar os limites dos serviços. Você pode usar as outras telas enquanto isso.',
+  );
+  static const stop = Words('Stop', 'Parar');
+
+  /// `{time}` is the hour, such as 14:32.
+  static const checkedAt = Words('Checked at {time}', 'Verificado às {time}');
+
+  /// For a check of another day. `{date}` is such as Wed, Dec 30.
+  static const checkedOn = Words(
+    'Checked on {date} at {time}',
+    'Verificado em {date}, às {time}',
+  );
+  static const readBefore = Words(
+    'The vault is locked. This is what was read then.',
+    'O cofre está trancado. Isto é o que foi lido naquela hora.',
+  );
+  static const lockedMeanwhile = Words(
+    'The vault locked before the check ended.',
+    'O cofre trancou antes de a verificação terminar.',
+  );
+  static const earlierBelow = Words(
+    'Below is the earlier result.',
+    'Abaixo está o resultado anterior.',
+  );
+  static const checkFailed = Words(
+    'The check did not end',
+    'A verificação não terminou',
+  );
+  static const tryAgain = Words('Try again', 'Tentar de novo');
+  static const missingForCheck = Words(
+    'Create one first, in the Vault screen. Then the services connect to it, and this screen shows how they are.',
+    'Crie um primeiro, na tela Cofre. Depois os serviços se conectam a ele, e esta tela mostra como eles estão.',
+  );
+  static const lockedForCheck = Words(
+    'Unlock it to check how everything is set up. While it is locked, nothing can use the credentials in it.',
+    'Abra-o para verificar como tudo está configurado. Enquanto ele está trancado, nada usa as credenciais guardadas.',
+  );
+  static const unusableForCheck = Words(
+    'The Vault screen says why, and what to do.',
+    'A tela Cofre diz por quê, e o que fazer.',
+  );
+  static const goToVault = Words('Go to the vault', 'Ir para o cofre');
+  static const nothingConnected = Words(
+    'Nothing is connected yet',
+    'Nada está conectado ainda',
+  );
+  static const nothingConnectedAbout = Words(
+    'This vault has no credential of any service, so there is nothing to check. This version of the app cannot connect them yet.',
+    'Este cofre não tem a credencial de nenhum serviço, então não há o que verificar. Esta versão do aplicativo ainda não os conecta.',
+  );
+  static const noProblem = Words('No problem found', 'Nenhum problema');
+  static const oneToFix = Words('1 thing to fix', '1 coisa para consertar');
+  static const manyToFix = Words(
+    '{count} things to fix',
+    '{count} coisas para consertar',
+  );
+  static const startHere = Words('Start here', 'Comece por aqui');
+  static const deservesALook = Words(
+    'It works, but deserves a look',
+    'Funciona, mas merece atenção',
+  );
+  static const howToFix = Words('See how to fix it', 'Ver como consertar');
+  static const showAs = Words('Show as', 'Mostrar como');
+  static const diagram = Words('Diagram', 'Diagrama');
+  static const list = Words('List', 'Lista');
+  static const highlight = Words('Highlight', 'Destacar');
+  static const lensProblems = Words('Problems', 'Problemas');
+  static const lensRun = Words("A run's path", 'Caminho de uma execução');
+  static const lensCredentials = Words('Credentials', 'Credenciais');
+  static const everyRepository = Words(
+    'Show every repository',
+    'Mostrar cada repositório',
+  );
+  static const fewerRepositories = Words(
+    'Group the repositories',
+    'Agrupar os repositórios',
+  );
+
+  // How a unit is.
+  static const good = Words('Good', 'Certo');
+  static const problem = Words('Problem', 'Problema');
+  static const warning = Words('Warning', 'Aviso');
+  static const oneProblem = Words('1 problem', '1 problema');
+  static const manyProblems = Words('{count} problems', '{count} problemas');
+  static const oneWarning = Words('1 warning', '1 aviso');
+  static const manyWarnings = Words('{count} warnings', '{count} avisos');
+  static const untold = Words(
+    '{count} without an answer',
+    '{count} sem resposta',
+  );
+  static const cannotTell = Words('Cannot tell', 'Sem resposta');
+  static const waits = Words('Own files are right', 'Arquivos certos');
+  static const notConnected = Words('Not connected', 'Não conectado');
+  static const notConnectedNames = Words(
+    'Not connected: {names}',
+    'Não conectado: {names}',
+  );
+  static const nothingToCheck = Words('Nothing to check', 'Nada a verificar');
+
+  /// `{number}` is its place in the path of a run.
+  static const stepOf = Words('Step {number}', 'Etapa {number}');
+
+  // The units.
+  static const repositories = Words('Repositories', 'Repositórios');
+  static const aboutRepository = Words(
+    'The workflow files and the settings in this repository, from which Codeman runs.',
+    'Os arquivos de workflow e as configurações deste repositório, com que o Codeman executa.',
+  );
+  static const codemansApp = Words("Codeman's App", 'App do Codeman');
+  static const aboutApp = Words(
+    'The GitHub App that Codeman uses to comment, to open pull requests and to start runs.',
+    'O GitHub App que o Codeman usa para comentar, abrir pull requests e iniciar execuções.',
+  );
+  static const credentials = Words(
+    'Secrets and variables',
+    'Segredos e variáveis',
+  );
+  static const aboutCredentials = Words(
+    'What GitHub gives to each run: the keys, and where to find the backend.',
+    'O que o GitHub entrega a cada execução: as chaves, e onde fica o backend.',
+  );
+  static const settings = Words(
+    'Organization settings',
+    'Configurações da organização',
+  );
+  static const aboutSettings = Words(
+    'What the organization chooses for all its repositories, in the variable CODEMAN_SETTINGS.',
+    'O que a organização escolhe para todos os seus repositórios, na variável CODEMAN_SETTINGS.',
+  );
+  static const pool = Words('Pool of organizations', 'Grupo de organizações');
+  static const aboutPool = Words(
+    'Organizations that run their tasks together, so their setups must match.',
+    'Organizações que executam as tarefas juntas, então as configurações precisam combinar.',
+  );
+  static const reach = Words("Operator's access", 'Acesso do operador');
+  static const aboutReach = Words(
+    'What this Mac sees of GitHub, with the sign-in that is in the vault. No run depends on it.',
+    'O que este Mac vê do GitHub, com o acesso que está no cofre. Nenhuma execução depende dele.',
+  );
+  static const identity = Words('Identity provider', 'Provedor de identidade');
+  static const aboutIdentity = Words(
+    "Where Google decides which of GitHub's jobs may enter.",
+    'Onde o Google decide quais jobs do GitHub podem entrar.',
+  );
+  static const serviceAccount = Words('Service account', 'Conta de serviço');
+  static const aboutServiceAccount = Words(
+    'The account of Google Cloud that a job uses, once it may enter.',
+    'A conta do Google Cloud que um job usa, depois que pode entrar.',
+  );
+  static const database = Words('Firestore', 'Firestore');
+  static const aboutDatabase = Words(
+    'The database where Codeman keeps its records.',
+    'O banco de dados onde o Codeman guarda os registros dele.',
+  );
+  static const keys = Words("Operator's keys", 'Chaves do operador');
+  static const aboutKeys = Words(
+    'The keys with which vaults like this one read the project. No run depends on them.',
+    'As chaves com que cofres como este leem o projeto. Nenhuma execução depende delas.',
+  );
+  static const account = Words('Account', 'Conta');
+  static const aboutAccount = Words(
+    "The account that pays for the models. The check uses the operator's own key, and cannot see the one of the runs.",
+    'A conta que paga pelos modelos. A verificação usa a chave do próprio operador, e não vê a das execuções.',
+  );
+  static const connection = Words('Connection', 'Conexão');
+  static const aboutConnection = Words(
+    'This vault has no credential of this service, so nothing of it was checked.',
+    'Este cofre não tem a credencial deste serviço, então nada dele foi verificado.',
+  );
+
+  // Groups of repositories. `{count}` is how many.
+  static const flagged = Words(
+    '{count} repositories that need something',
+    '{count} repositórios que precisam de algo',
+  );
+  static const moreFlagged = Words(
+    '{count} more that need something',
+    'Mais {count} que precisam de algo',
+  );
+  static const aboutFlagged = Words(
+    'Their workflow files or their settings need something.',
+    'Os arquivos de workflow ou as configurações deles precisam de algo.',
+  );
+  static const waiting = Words(
+    '{count} waiting for another fix',
+    '{count} à espera de outro conserto',
+  );
+  static const aboutWaiting = Words(
+    'Their own files and settings are right, but they need something shared that is not. Fix that, and they are ready.',
+    'Os arquivos e as configurações deles estão certos, mas eles precisam de algo compartilhado que não está. Conserte isso, e eles ficam prontos.',
+  );
+  static const unsure = Words(
+    '{count} without an answer',
+    '{count} sem resposta',
+  );
+  static const aboutUnsure = Words(
+    'Something in their files or settings could not be told.',
+    'Não foi possível saber algo dos arquivos ou das configurações deles.',
+  );
+  static const fine = Words('{count} up to date', '{count} em dia');
+  static const aboutFine = Words(
+    'Their workflow files and their settings are right.',
+    'Os arquivos de workflow e as configurações deles estão certos.',
+  );
+  static const without = Words(
+    '{count} without Codeman',
+    '{count} sem o Codeman',
+  );
+  static const aboutWithout = Words(
+    "They have none of Codeman's files, which is no problem.",
+    'Eles não têm nenhum arquivo do Codeman, o que não é um problema.',
+  );
+  static const unread = Words('{count} not read', '{count} sem leitura');
+  static const aboutUnread = Words(
+    'The check could not read them, or reached its limit of 10 minutes or 100 repositories. For one organization, use a terminal: codeman doctor --organization <name>',
+    'A verificação não conseguiu lê-los, ou chegou ao limite de 10 minutos ou 100 repositórios. Para uma organização só, use um terminal: codeman doctor --organization <nome>',
+  );
+
+  // The page of a unit.
+  static const whatNobodySees = Words(
+    'A secret that exists may still be wrong: nobody can read one. A manual run proves the whole setup, and changes nothing.',
+    'Um segredo que existe ainda pode estar errado: ninguém consegue ler um. Uma execução manual prova a configuração inteira, e não muda nada.',
+  );
+  static const where = Words('Where', 'Onde');
+  static const whatItCauses = Words('What it causes', 'O que isso causa');
+  static const fix = Words('How to fix it', 'Como consertar');
+  static const copyAddress = Words('Copy the address', 'Copiar o endereço');
+  static const copyCommand = Words('Copy the command', 'Copiar o comando');
+  static const copied = Words('Copied', 'Copiado');
+  static const command = Words(
+    'The command, for Cloud Shell',
+    'O comando, para o Cloud Shell',
+  );
+  static const script = Words(
+    'Read its script first',
+    'Leia o script dele antes',
+  );
+  static const whatIsGood = Words('What is good', 'O que está certo');
+  static const dependsOn = Words('It depends on', 'Depende de');
+  static const neededBy = Words('What depends on it', 'O que depende disto');
+  static const whichOnes = Words('Which ones', 'Quais são');
+
+  /// `{names}` are the first ones, and `{count}` how many more there are.
+  static const andMore = Words(
+    '{names} and {count} more',
+    '{names} e mais {count}',
+  );
+  static const notNamed = Words('one that is not named', 'um sem nome');
+
   // The Appearance screen.
   static const colors = Words('Colors', 'Cores');
   static const mode = Words('Light or dark', 'Claro ou escuro');

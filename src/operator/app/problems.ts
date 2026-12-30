@@ -27,6 +27,8 @@ const OWN_CODES = [
   "unanswered",
   /** What came to be confirmed is not what was asked. */
   "different",
+  /** The person stopped a check. */
+  "stopped",
 ] as const;
 export const ANSWER_CODES = [...REFUSAL_CODES, ...PASSWORD_PROBLEM_CODES, ...OWN_CODES] as const;
 export type AnswerCode = (typeof ANSWER_CODES)[number];

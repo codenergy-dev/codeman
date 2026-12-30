@@ -3,9 +3,9 @@
 The [Mac app](../glossary.md#mac-app) is the [operator](../glossary.md#operator) in a window, and will come from the Mac App Store. The store requires the [App Sandbox](../web/apple/app-sandbox.md), so where things are, how the CLI works and how the broker ends differ from a clone. This page describes those differences.
 
 > [!IMPORTANT]
-> **A first part is built,** as [a development build](mac-app-build.md): the places, the app's broker and child process, the CLI and the entitlements, and in the window [the shell](#the-window), the Vault screen and the Appearance screen.
+> **A first part is built,** as [a development build](mac-app-build.md): the places, the app's broker and child process, the CLI and the entitlements, and in the window [the shell](#the-window), the Vault and Appearance screens, and [the Integrations screen](#the-integrations-screen), which only reads.
 >
-> **Not built yet:** the Integrations, Log and CLI screens, the first start, Touch ID and the import. No release exists, so do not put a real credential in the app. The plan's [step 7](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#7-build-the-app) builds them, by [the approved design](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#19-the-design-of-the-sandboxed-app). What it relies on and nobody has proven yet is in [the trials](mac-app-trials.md).
+> **Not built yet:** connecting the services from the app, the Log and CLI screens, the first start, Touch ID and the import. No release exists, so do not put a real credential in the app. The plan's [step 7](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#7-build-the-app) builds them, by [the approved design](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#19-the-design-of-the-sandboxed-app). What it relies on and nobody has proven yet is in [the trials](mac-app-trials.md).
 
 [The operator's security](security.md) and the pages beside it hold for the app too, except for this:
 
@@ -43,7 +43,7 @@ The app has a CLI screen of its own, which runs all of Codeman's commands. What 
 
 | Screen | What it does | Built |
 | --- | --- | --- |
-| Integrations | Shows what is connected, and connects the services | No |
+| Integrations | [Shows how everything is set up](#the-integrations-screen), and what to fix. It will also connect the services | Reads only |
 | Vault | Creates, unlocks and locks the vault, changes its password, and [sets it aside](vault.md#corruption) | Yes |
 | Log | Shows [the log](results.md#the-log) | No |
 | CLI | Runs Codeman's commands, and shows [the line for a terminal](#the-cli-of-the-app) | No |
@@ -53,10 +53,108 @@ The app has a CLI screen of its own, which runs all of Codeman's commands. What 
 - **The side menu** is in every screen, with the vault's state at its foot. While the vault is unlocked, it shows until when, and a button to lock it. [A page](#a-page-for-one-thing) has no menu, and shows both at its top.
 - **Nothing asks by itself.** Even the first vault starts with a button. Each form for a password opens after the person presses one, and does not come back by itself after the vault locks.
 - **Without a mouse.** Tab reaches everything, with a ring around what has the focus. In a page, Escape cancels, and Page Up and Page Down move the text. The app gives each control, title and notice its name, role and state. [VoiceOver does not say all of them](#a-field-is-never-disabled).
+- **The focus** goes to the first control in sight of the screen when the one that had it goes away, as a button that did its work. By itself, Flutter would give it back to an item of the menu.
 - **Contrast.** Each theme has at least the contrast of WCAG's level AA in both modes, and High contrast has that of AAA. No color tells anything alone. A test computes it.
 - **The size of the text** is chosen in the app, up to 140%, since macOS gives Flutter none.
 
-The choices of the Appearance screen are one line of text in the app's preferences, in its container, with nothing else. A value that the app does not know counts as no choice.
+The choices of the Appearance screen, and the one between [diagram and list](#diagram-and-list), are one line of text in the app's preferences, in its container, with nothing else. A value that the app does not know counts as no choice.
+
+### The Integrations screen
+
+It answers one question first: is everything right, and if not, what is the first thing to do? It shows the report of [`codeman doctor`](doctor.md), from the same code and with the same words, and changes nothing.
+
+From the top:
+
+1. **The answer:** how many things there are to fix, or that no problem was found. Under it are the warnings, the checks without an answer, and the services that are not connected. Beside it are the time of the check, and a button to check again.
+2. **Start here:** the first problem, with a button to its page. What everything depends on comes before what one repository has, and problems come before warnings.
+3. **The whole setup,** as a diagram or as a list.
+
+#### When it checks
+
+Only after the person presses a button, as [nothing asks by itself](#the-window). The check calls the services with the vault's credentials, and may take minutes.
+
+| State | What the screen shows |
+| --- | --- |
+| No vault, or one that cannot be used | A button to the Vault screen |
+| Locked, with no result | A button that opens [the page of an unlock](#a-confirmation) |
+| Locked, with a result | The result, that the vault is locked, and that this is what was read then. **Check again** opens the page of an unlock, and checks once the person confirms it |
+| Unlocked, and not checked | What a check does, and a button to start it |
+| Checking | The repository that is being read, and a button to stop. An earlier result stays in sight, with its time |
+| Checked | The result, with what could not be told |
+| Nothing connected | That there is nothing to check yet |
+| It did not work | Why, a button to try again, and the earlier result if there was one |
+| Stopped by the person | What was there before the check |
+
+- **Another screen** does not stop a check, nor lose its result.
+- **A check that did not end** gives no result, since a part of one could be taken for the whole. When the vault locks meanwhile, the check ends, and the screen says why.
+
+#### The result of a check
+
+It stays when the vault locks, on the screen and in an open page of a unit, since fixing things takes longer than the vault stays open. The time of the check is always beside it, with the day once it is not today's.
+
+- **What stays in memory** is what the screen shows: names, counts, commits, the codes of the checks and the command that removes a key. No credential, and [no value that a check read](doctor.md#operations).
+- **It is only in the window's memory,** and never in a file.
+- **It goes,** and its pages close, when the app quits, when the vault is set aside, missing, another one or cannot be used, and when a newer result takes its place. A page that is open keeps the result that it shows until the person leaves it.
+
+#### What is in it
+
+One block for each service that Codeman uses, with these units. Each check of `doctor` belongs to one unit:
+
+| Block | Unit | Checks |
+| --- | --- | --- |
+| GitHub | Each repository, or a group of them | `workflow.*`, `settings.repository`, `settings.model` |
+| | Codeman's App | `app.*` |
+| | Secrets and variables | `secrets.*`, `variables.*`, `credentials.plan` |
+| | Organization settings | `settings.organization`, `settings.pool` |
+| | Pool of organizations, when one is declared | `pool.*` |
+| | Operator's access | `github.*` |
+| Google Cloud | Identity provider | `backend.provider`, `backend.condition` |
+| | Service account | `backend.role`, `backend.impersonation` |
+| | Firestore | `backend.database`, `backend.rules` |
+| | Operator's keys | `google.keys` |
+| OpenRouter, Runpod, Salad | Account | `provider.*` |
+
+- **Its state** is that of its worst check: problem, warning, cannot tell, then good. Each has an icon, words and a color. "Cannot tell" never looks good, and is common: some checks [can never tell](doctor.md#what-cannot-be-seen).
+- **The same finding** in many repositories is one thing to fix, with the places where it is.
+- **A service that is not connected** is one unit, which says so.
+- **With more than one organization,** a unit joins them, and each finding says where it is.
+
+**Repositories** are shown one by one only when their own files or settings need something, up to 3. The rest are in groups, except where a group would have only one:
+
+| Group | What it has |
+| --- | --- |
+| More with a problem | What passes the first 3 |
+| Waiting for another fix | Their own files are right, but a secret or another shared part that they need is not |
+| Without an answer | Something in their files could not be told |
+| Up to date | Their files and settings are right |
+| Without Codeman | They have none of its files, which is no problem |
+| Not read | The check [reached a limit](doctor.md#limits), or could not read them |
+
+#### Diagram and list
+
+Both have the same units, states and links. The person chooses, and the app keeps the choice.
+
+- **The diagram** draws a line from each unit to what it depends on. It needs 748 points beside the menu, which the window has as it first opens, and more with larger text.
+- **Without a choice,** the app shows the diagram where it fits, and the list elsewhere, as in the smallest window. A diagram that was chosen and does not fit scrolls sideways.
+- **The list** can also show every repository on a line of its own.
+- **Highlight** changes what stands out: the problems, the path of a run, in numbered steps, or what holds a credential. In the list, these come first, in the same order.
+- **By keyboard,** Tab and the arrows go from unit to unit, and Enter opens one. The lines of the unit with the focus stand out. A screen reader gets each unit with its state and what it depends on, block by block.
+
+#### The page of a unit
+
+A unit opens [a page](#a-page-for-one-thing), and not an area beside the diagram: that would leave less room for both, and would not fit the smallest window. The page says:
+
+1. what the unit is, and its state;
+2. each problem and warning: what was found, where, what it causes, and how to fix it;
+3. what could not be told, joined by the reason;
+4. which checks are good, by name;
+5. what it depends on, and what depends on it, with buttons to those pages.
+
+It asks for nothing, so it has the arrow and no Cancel. Escape goes back too. Under its state is the time of the check, and that the vault is locked, once it is.
+
+**A fix** is the address of a page of this documentation. The app shows it as text, with a button to copy it, and opens no browser. For a key to remove at Google, it also gives [the command](credentials.md#removing-a-key) to copy whole, and where to read its script.
+
+**Text from the services,** such as the names of organizations and repositories, comes [marked and cleaned](results.md#untrusted-text) by the broker. The window shows it as plain text, with codes in the place of any character that nobody sees, and never as an address or a command.
 
 ### A page for one thing
 
@@ -108,7 +206,7 @@ The window [shows what the person confirms](security.md#what-the-person-sees) fr
 While the app waits for an answer, a field looks faded and takes no typing, but the system still sees it as a field in use.
 
 - **Why.** With VoiceOver on, or another program that uses the system's accessibility, Flutter 3.50.4 crashes when the text of a field changes at the moment that the field becomes disabled or read-only. The app clears the password at that moment. Flutter takes the field for one that can be edited, in `AccessibilityBridgeMac.mm`, when it no longer is.
-- **How it is kept.** A test fails if a field of the app can be disabled or read-only, or takes typing while it waits. No test of Flutter's runs that part of it, so [trying it by hand](mac-app-trials.md#on-any-mac) with VoiceOver on is still needed.
+- **How it is kept.** A test fails if a field of the app can be disabled or read-only, or takes typing while it waits. No test of Flutter's runs the part that crashes, so [a walk of the real window](mac-app-build.md#walk-the-app-with-the-accessibility-on) goes through every page with the system's accessibility on.
 
 Flutter's text fields on macOS do not give the system their labels either. So VoiceOver says that it is on a text field, and not which one. The app cannot correct that.
 
@@ -139,8 +237,9 @@ The app speaks English and Portuguese of Brazil: the system's language at first,
 | Why something failed, or why the vault cannot be used: a `code` and a text in English | By the code, in `problems` of the shared file |
 | The core's text, when it says more than the code, such as which directory | Under the translation, marked as a detail in English |
 | A code that has no words | "It did not work", with the core's text as a detail |
+| What a check found: its ID, a code and values | By [the catalogue of `doctor`](doctor.md#operations), `src/operator/doctor/catalogue.json`, which has every check, cause and reason in both languages |
 
-`src/operator/app/problems.ts` lists the codes that may reach the window. A test compares the list with the shared file, so no code is left without words in a language.
+`src/operator/app/problems.ts` lists the codes that may reach the window. A test compares the list with the shared file, so no code is left without words in a language. Another does the same for each text of the catalogue, and for the names between braces in it.
 
 For the next screens:
 
@@ -243,6 +342,7 @@ The child is the app's Node.js with Codeman's core. The app starts it with an em
 | The child | `{"v":1,"id":"w1","result":{}}` | It is done |
 | The child | `{"v":1,"id":"w1","request":"…"}` | It needs a proof. These are the bytes to show, in base64url |
 | The child | `{"v":1,"id":"w1","error":{"code":"…","message":"…"}}` | It was not done. After wrong passwords, `wait` has the seconds before another is looked at |
+| The child | `{"v":1,"id":"w1","progress":{…}}` | How far a check went. The answer comes later |
 | The child | `{"v":1,"state":{"state":"locked","vault":"…"}}` | What the window shows. It comes again at each change |
 
 | Operation | Arguments | What it does |
@@ -255,12 +355,24 @@ The child is the app's Node.js with Codeman's core. The app starts it with an em
 | `confirm` | `request`, `password` | Answers the request that waits, whose bytes must be the ones given |
 | `again` | None | Gives a new request for the same thing, after one that was spent |
 | `cancel` | None | Forgets the request that waits |
+| `doctor.check` | None | Makes [a run of `doctor`](#a-check) over every organization |
+| `doctor.stop` | None | Ends that run. Its answer is then the error `stopped` |
 
 - **One thing at a time.** At most one request waits for the person, and another operation that needs a proof takes its place.
 - **A short password** is refused with `short-password` until `accepts-short` is true, which the window sends only after [the warning](vault.md#encouraging-a-long-password).
 - **The states** are `starting`, `missing`, `locked`, `unlocked`, `unusable` for a file that cannot be used, and `failed` when no broker runs. The last two have a `code` and a `problem`, a text in English. `unlocked` has `locks-at`, the time of [the broker's `status`](broker.md#what-status-gives).
 - **How the child knows.** The broker writes an empty line on its standard output once it listens, at each accepted proof, and at each write of the vault's file. The child then asks it for `status`, as any caller.
 - **Neither runs alone.** The child and the broker end as they start when their standard input is not a pipe or a socket.
+
+#### A check
+
+`doctor.check` runs [the code of `codeman doctor`](doctor.md#operations) in the child, on a connection of its own, and only with its safe reads. The window gets no credential, and no value that a check read.
+
+- **While it runs,** the child tells each repository before it is read: `{"organization":{"untrusted":"acme-corp"},"repository":3,"of":40}`.
+- **The result** has `checked`, the time when it ended, and `report`: the findings of `codeman doctor --json`, without their sentences. The window has those in both languages. The names from the services keep [their mark](results.md#untrusted-text).
+- **It waits for nothing, and nothing waits for it:** the person can unlock, lock or change the password meanwhile. Another check at the same time is refused with `busy`.
+- **When the vault locks,** the answer is the error `locked`, without what was read until then.
+- **Its limits** are [those of `doctor`](doctor.md#limits): 10 minutes and 100 repositories. An answer has at most 4 MiB, and a larger one is an error. One of 100 repositories has about 0.3 MiB.
 
 ## The entitlements
 

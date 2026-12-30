@@ -3,27 +3,11 @@ import 'package:material_ui/material_ui.dart';
 import 'confirmation.dart';
 import 'core.dart';
 import 'new_password.dart';
+import 'news.dart';
 import 'page.dart';
 import 'scope.dart';
 import 'sentences.dart';
 import 'words.dart';
-
-/// What the screen tells after something was done, until the person dismisses it. The app keeps
-/// it, so that going to another screen does not lose it.
-@immutable
-class News {
-  const News(this.words, {this.kind = NoticeKind.good, this.path})
-    : refused = null;
-  const News.refused(Refused this.refused)
-    : words = null,
-      kind = NoticeKind.problem,
-      path = null;
-
-  final Words? words;
-  final NoticeKind kind;
-  final String? path;
-  final Refused? refused;
-}
 
 /// The Vault screen: the vault's state, and all that a person does with it.
 class VaultScreen extends StatefulWidget {
@@ -60,7 +44,7 @@ class _VaultScreenState extends State<VaultScreen> {
         send: (_, args, _) => core.ask('vault.create', args),
       ),
     );
-    return _newsOf(answer, Say.created);
+    return newsOf(answer, Say.created);
   }
 
   Future<News?> _change() async {
@@ -95,23 +79,8 @@ class _VaultScreenState extends State<VaultScreen> {
         ),
       ),
     );
-    return _newsOf(answer, Say.changed);
+    return newsOf(answer, Say.changed);
   }
-
-  Future<News?> _unlock() async =>
-      switch (await confirmed(context, 'vault.unlock')) {
-        Done(result: {'older': true}) => const News(
-          Say.older,
-          kind: NoticeKind.warning,
-        ),
-        final answer => _newsOf(answer),
-      };
-
-  News? _newsOf(Answer? answer, [Words? done]) => switch (answer) {
-    Done() when done != null => News(done),
-    final Refused refused => News.refused(refused),
-    _ => null,
-  };
 
   Future<News?> _lock() async =>
       switch (await Scope.of(context).core.ask('vault.lock')) {
@@ -128,7 +97,7 @@ class _VaultScreenState extends State<VaultScreen> {
         kind: NoticeKind.warning,
         path: path,
       ),
-      final answer => _newsOf(answer),
+      final answer => newsOf(answer),
     };
   }
 
@@ -147,7 +116,7 @@ class _VaultScreenState extends State<VaultScreen> {
             children: [
               Heading(context.say(Say.vault), level: 1),
               if (news != null)
-                _NewsNotice(news, dismiss: () => widget.news.value = null),
+                NewsNotice(news, dismiss: () => widget.news.value = null),
             ],
           ),
         ),
@@ -176,7 +145,7 @@ class _VaultScreenState extends State<VaultScreen> {
                   about: context.say(Say.lockedAbout),
                   children: [
                     FilledButton(
-                      onPressed: () => _do(_unlock),
+                      onPressed: () => _do(() => unlocked(context)),
                       child: Text(context.say(Say.unlock)),
                     ),
                   ],
@@ -282,52 +251,6 @@ class _Part extends StatelessWidget {
         Padding(padding: const EdgeInsets.only(top: 4), child: child),
     ],
   );
-}
-
-class _NewsNotice extends StatefulWidget {
-  _NewsNotice(this.news, {required this.dismiss}) : super(key: ObjectKey(news));
-
-  final News news;
-  final VoidCallback dismiss;
-
-  @override
-  State<_NewsNotice> createState() => _NewsNoticeState();
-}
-
-class _NewsNoticeState extends State<_NewsNotice> {
-  @override
-  void initState() {
-    super.initState();
-    // What was done may have been further down.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) Scrollable.maybeOf(context)?.position.jumpTo(0);
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final news = widget.news;
-    final actions = [
-      OutlinedButton(
-        onPressed: widget.dismiss,
-        child: Text(context.say(Say.dismiss)),
-      ),
-    ];
-    if (news.refused case final refused?) {
-      return problemNotice(
-        context,
-        Scope.of(context).sentences.ofAnswer(refused.code),
-        message: refused.message,
-        actions: actions,
-      );
-    }
-    return Notice(
-      context.say(news.words!),
-      kind: news.kind,
-      selectable: news.path,
-      actions: actions,
-    );
-  }
 }
 
 /// The page that sets the vault aside. For a forgotten password no proof can be asked, so the

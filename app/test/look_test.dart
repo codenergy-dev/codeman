@@ -32,6 +32,7 @@ void main() {
           ('the text of a button', onAccent, accent, text),
           ('the text of a problem', problem, card, text),
           // Icons, borders that tell something and the ring of the focus.
+          ('soft', soft, field, 3.0),
           for (final behind in [background, card, field]) ...[
             ('accent', accent, behind, 3.0),
             ('problem', problem, behind, 3.0),
@@ -63,10 +64,13 @@ void main() {
       mode: ThemeMode.dark,
       language: Language.portuguese,
       textPercent: 140,
+      view: SetupView.list,
     );
     final read = Look.read(look.text);
     expect(read.text, look.text);
     expect(read.theme, ColorTheme.olive);
+    expect(read.view, SetupView.list);
+    expect(read.withLanguage(null).view, SetupView.list);
     expect(Look.read(look.withLanguage(null).text).language, isNull);
   });
 
@@ -77,7 +81,7 @@ void main() {
       '',
       'null',
       '[]',
-      '{"theme":"planted","mode":1,"language":"fr","text":900}',
+      '{"theme":"planted","mode":1,"language":"fr","text":900,"view":"x"}',
     ]) {
       expect(Look.read(wrong).text, first);
     }

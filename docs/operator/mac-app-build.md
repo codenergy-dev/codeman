@@ -1,6 +1,6 @@
 # Building the Mac app
 
-How to build [the Mac app](mac-app.md) from a clone, run its tests and try it. [What it has so far](mac-app.md#the-window) is the window's shell, the Vault and Appearance screens, and [the CLI of the app](mac-app.md#the-cli-of-the-app).
+How to build [the Mac app](mac-app.md) from a clone, run its tests and try it. [What it has so far](mac-app.md#the-window) is the window's shell, the Vault and Appearance screens, the Integrations screen, which only reads, and [the CLI of the app](mac-app.md#the-cli-of-the-app).
 
 > [!WARNING]
 > A development build is for false vaults only. [Nobody signs it](#what-a-development-build-does-differently), so do not put a real credential in it.
@@ -63,21 +63,36 @@ To change the version:
 | `node --test "src/operator/**/*.test.ts" "src/app-build/*.test.ts"` | The core, its child process, the entitlements and the bundle, without the app |
 | `flutter analyze` and `flutter test`, in `app/` | The window |
 | `node scripts/app-screens.ts` | [How the screens look](#see-the-screens), by images for a person to read |
-| `node scripts/try-app.ts` | The built app, as below |
+| `node scripts/app-accessibility.ts` | [That no page crashes](#walk-the-app-with-the-accessibility-on) with the system's accessibility on |
+| `node scripts/try-app.ts` | The built app, [its processes and its CLI](#try-it) |
 
 ### See the screens
 
-`node scripts/app-screens.ts` writes images of the app in `app/build/screens/`, outside git, in about a minute. No window opens, and macOS asks for no permission.
+`node scripts/app-screens.ts` writes images of the app in `app/build/screens/`, outside git, in about 2 minutes. No window opens, and macOS asks for no permission.
 
 1. Run it, with a part of a walk's name to see only some, such as `node scripts/app-screens.ts pt-BR-dark`.
 2. Open `app/build/screens/index.html`, or the `sheet.png` of each walk, which has all its steps in one image.
 
-- **What it shows.** Tests in `app/screens/` build the real widgets with a [false core](../../app/test/support/false_core.dart), then tap, type and press keys as a person would. Each step is an image, in both languages, light and dark, each theme, the smallest window and the largest text. The walk of a flow goes back from its second page to the first.
+- **What it shows.** Tests in `app/screens/` build the real widgets with a [false core](../../app/test/support/false_core.dart), then tap, type and press keys as a person would. Each step is an image, in both languages, light and dark, each theme, the smallest window and the largest text. The walk of a flow goes back from its second page to the first. For the Integrations screen, [invented reports](../../app/test/support/false_report.dart) have 1, 5 and 200 repositories, 3 organizations, and each state.
 - **What fails it.** Text that is cut, or a widget that does not fit. Nothing compares the images with earlier ones: whoever changes a screen looks at them.
 - **What it does not show.** The window's title bar, the Mac's own drawing of text, and VoiceOver. Look at those in [the built app](#build-it).
 
 > [!IMPORTANT]
 > No code of the app may export what its window shows, since the window can show what a person keeps to themselves. The images come only from Flutter's test tool, which no build has. A test looks for such code in `app/lib/` and `app/macos/`.
+
+### Walk the app with the accessibility on
+
+`node scripts/app-accessibility.ts` presses the buttons of every page in a real window, as it is with a screen reader on, and fails if the app crashes. [That crash](mac-app.md#a-field-is-never-disabled) is one that `flutter test` cannot see. It takes about 2 minutes: one to build, and one with a window that opens, works by itself and closes.
+
+- **It never touches the app or a vault.** It builds a copy in a temporary directory, with another identifier and without the core, the sandbox and the broker, and deletes it at the end. No account or permission is needed.
+- **What it walks.** `app/accessibility/walk.dart` goes through the flows of the Vault screen, with wrong and right passwords, and the Integrations screen: a check that is stopped, one that ends, diagram, list, the page of each unit, a vault that locks under a page and under a check, and a check that unlocks it first. The core and the reports are false.
+- **What fails it.** A crash, an error in Dart, a button that is not there, the accessibility not being on, or 3 minutes. It prints the last buttons pressed.
+- **What it does not show.** [What VoiceOver says](mac-app-trials.md#on-any-mac). It reads no name, and presses by code instead of by the keyboard.
+
+Whoever adds a page adds it to the walk. No build of the app has any of this: a build starts at `app/lib/main.dart`, and the change that turns the accessibility on is made only in the copy.
+
+> [!NOTE]
+> After a crash, macOS keeps a report in `~/Library/Logs/DiagnosticReports`, and may show a message.
 
 ### Try it
 
@@ -93,7 +108,7 @@ What needs a hand: a password typed in the real window, and [sleep](mac-app-tria
 ## The Flutter project
 
 - **One package from pub.dev,** `material_ui`, at an exact version. Flutter 3.50 [deprecated its own Material](../web/flutter/migrate-to-standalone-material-ui-and-cupertino-ui-packages.md) in its favor. `pubspec.lock` pins the two that it brings. [Their audit](../development/dependencies.md#the-mac-app) comes before any change. The rules of the analyzer are written in `analysis_options.yaml`.
-- **Files shared with the core.** `app/assets/sentences.json` is a link to the one in `src/operator/`, and the build puts a copy in the app.
+- **Files shared with the core.** `sentences.json` and `catalogue.json`, in `app/assets/`, are links to the ones in `src/operator/` and `src/operator/doctor/`. The build puts a copy of each in the app.
 - **What Xcode builds alone** has the development identifier. Only the script gives a release its own.
 
 ### The fonts

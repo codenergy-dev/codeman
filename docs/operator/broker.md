@@ -112,7 +112,7 @@ The vault locks when the first of these happens:
 
 The broker cannot tell the person's reads from an agent's. If a safe read counted, an agent that asks every minute would keep the vault open for days. A proof is the only sign that the person is there.
 
-So a person who only looks at the app sees it lock 15 minutes after the last confirmation. The app keeps what it already showed, says when it was read, and asks for Touch ID to refresh it.
+So a person who only looks at the app sees it lock 15 minutes after the last confirmation. The app keeps what it already showed, says when it was read, and asks for a proof to refresh it.
 
 ### Sleep
 

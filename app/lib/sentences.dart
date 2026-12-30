@@ -81,7 +81,7 @@ class Sentences {
       _data[name]! as Map<String, Object?>;
 
   /// One of the texts about passwords and confirmations.
-  Words text(String name) => _words(_part('texts')[name]);
+  Words text(String name) => wordsOf(_part('texts')[name]);
 
   /// The words for the code of a vault's state; null for one that nobody declared.
   ProblemWords? ofState(String? code) => _problem('state', code);
@@ -94,7 +94,7 @@ class Sentences {
     final problem = all[code] as Map<String, Object?>?;
     if (problem == null) return null;
     return ProblemWords(
-      _words(problem['text']),
+      wordsOf(problem['text']),
       hasDetail: problem['detail'] == true,
     );
   }
@@ -139,7 +139,7 @@ class Sentences {
         if (!isRight) throw const DifferentRequest();
         final hidden = text('hidden').of(language);
         rows.add((
-          _words(pair['label']).of(language),
+          wordsOf(pair['label']).of(language),
           hidden.replaceFirst('{length}', length),
         ));
         continue;
@@ -151,16 +151,16 @@ class Sentences {
       if (pair['kind'] == 'technical') continue;
       final known = (pair['values'] as Map<String, Object?>?)?[value];
       rows.add((
-        _words(pair['label']).of(language),
-        known == null ? shownText(value) : _words(known).of(language),
+        wordsOf(pair['label']).of(language),
+        known == null ? shownText(value) : wordsOf(known).of(language),
       ));
     }
     if (left.moveNext() || given.isNotEmpty) throw const DifferentRequest();
     final notes = sentence['notes'] as List<Object?>? ?? const [];
     return Shown(
-      title: _words(sentence['title']).of(language),
+      title: wordsOf(sentence['title']).of(language),
       rows: rows,
-      notes: [for (final note in notes) _words(note).of(language)],
+      notes: [for (final note in notes) wordsOf(note).of(language)],
     );
   }
 
@@ -177,7 +177,8 @@ class Sentences {
   }
 }
 
-Words _words(Object? text) {
+/// The text of a shared file, in each language.
+Words wordsOf(Object? text) {
   final byLanguage = text! as Map<String, Object?>;
   return Words(
     byLanguage[Language.english.code]! as String,

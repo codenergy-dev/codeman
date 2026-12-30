@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:codeman/app.dart';
+import 'package:codeman/catalogue.dart';
 import 'package:codeman/look.dart';
 import 'package:codeman/sentences.dart';
 import 'package:codeman/symbols.dart';
@@ -70,7 +71,12 @@ class Walk {
       File('assets/sentences.json').readAsStringSync(),
     );
     await tester.pumpWidget(
-      CodemanApp(core: made, sentences: sentences, look: look),
+      CodemanApp(
+        core: made,
+        sentences: sentences,
+        catalogue: Catalogue(File('assets/catalogue.json').readAsStringSync()),
+        look: look,
+      ),
     );
     await tester.pumpAndSettle();
   }
@@ -140,6 +146,8 @@ class Walk {
     for (final paragraph
         in tester.allRenderObjects.whereType<RenderParagraph>()) {
       if (paragraph.overflow == TextOverflow.ellipsis) continue;
+      // Flutter measures a `PathText` as one word, though it breaks after any of its signs.
+      if (paragraph.text.toPlainText().contains('\u200b')) continue;
       expect(
         paragraph.didExceedMaxLines ||
             paragraph.size.width + 0.5 <

@@ -70,9 +70,19 @@ class FalseCore {
   /// While this is true, a new vault gets no answer. The test tells its state.
   bool isSlowToCreate = false;
 
+  /// While this is true, the answer of a confirmation comes before the state that it changed.
+  bool tellsLate = false;
+
   /// While this is true, an unlock gets no request.
   bool isSlowToAsk = false;
   void Function()? _held;
+
+  /// What a check gives: see `false_report.dart`.
+  Map<String, Object?> report = const {};
+
+  /// While this is true, a check goes on until it is stopped or released.
+  bool isSlowToCheck = false;
+  Object? _checking;
 
   Map<String, Object?> _state;
   Map<String, Object?>? _waiting;
@@ -92,9 +102,20 @@ class FalseCore {
     return _tell({'state': state});
   }
 
-  /// Lets a held confirmation go on.
+  /// Tells how far the check that runs went.
+  Future<void> progress(String organization, int repository, int of) => _tell({
+    'id': _checking,
+    'progress': {
+      'organization': {'untrusted': organization},
+      'repository': repository,
+      'of': of,
+    },
+  });
+
+  /// Lets a held confirmation or check go on.
   void release() {
     isSlow = false;
+    isSlowToCheck = false;
     _held?.call();
     _held = null;
   }
@@ -144,6 +165,21 @@ class FalseCore {
         if (_refusesNew(args, reply)) return;
         _waiting = {'op': operation, 'next': args['password']};
         reply({'request': _request()});
+      case 'doctor.check':
+        if (_state['state'] != 'unlocked') {
+          return reply({
+            'error': {'code': 'locked', 'message': 'The vault is locked.'},
+          });
+        }
+        if (!isSlowToCheck) return reply({'result': report});
+        _checking = message['id'];
+        _held = () => reply({'result': report});
+      case 'doctor.stop':
+        _tell({
+          'id': _checking,
+          'error': {'code': 'stopped', 'message': 'The check was stopped.'},
+        });
+        reply({'result': <String, Object?>{}});
       case 'again':
         reply({'request': _request()});
       case 'cancel':
@@ -192,10 +228,12 @@ class FalseCore {
     _wrong = 0;
     if (_waiting?['next'] case final String next) password = next;
     _waiting = null;
-    tell(unlocked());
+    _state = unlocked();
+    if (!tellsLate) tell(_state);
     reply({
       'result': {'generation': 1, 'older': false},
     });
+    if (tellsLate) tell(_state);
   }
 
   String _request() {

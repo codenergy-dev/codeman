@@ -37,6 +37,9 @@ class Palette {
   final Color problem;
 }
 
+/// How the Integrations screen shows the setup.
+enum SetupView { diagram, list }
+
 enum ColorTheme {
   mesa(
     Words('Mesa', 'Mesa'),
@@ -229,6 +232,7 @@ class Look {
     this.mode = ThemeMode.system,
     this.language,
     this.textPercent = 100,
+    this.view,
   });
 
   /// Reads what was kept. Each part that is not one is left as it is at first.
@@ -249,6 +253,7 @@ class Look {
       textPercent: percent is int && textPercents.contains(percent)
           ? percent
           : first.textPercent,
+      view: SetupView.values.asNameMap()[value['view']],
     );
   }
 
@@ -261,18 +266,28 @@ class Look {
   final Language? language;
   final int textPercent;
 
+  /// Null is the one that fits the window.
+  final SetupView? view;
+
   String get text => jsonEncode({
     'theme': theme.name,
     'mode': mode.name,
     'language': ?language?.name,
     'text': textPercent,
+    'view': ?view?.name,
   });
 
-  Look copyWith({ColorTheme? theme, ThemeMode? mode, int? textPercent}) => Look(
+  Look copyWith({
+    ColorTheme? theme,
+    ThemeMode? mode,
+    int? textPercent,
+    SetupView? view,
+  }) => Look(
     theme: theme ?? this.theme,
     mode: mode ?? this.mode,
     language: language,
     textPercent: textPercent ?? this.textPercent,
+    view: view ?? this.view,
   );
 
   Look withLanguage(Language? language) => Look(
@@ -280,6 +295,7 @@ class Look {
     mode: mode,
     language: language,
     textPercent: textPercent,
+    view: view,
   );
 }
 

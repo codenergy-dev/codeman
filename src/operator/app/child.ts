@@ -4,7 +4,8 @@ import { type Kdf, newKdf } from "../kdf.ts";
 import type { Launch } from "../launch.ts";
 import { LineReader, MAX_LINE_BYTES, PROTOCOL, readMessage } from "../messages.ts";
 import { Refusal, refusalFrom } from "../refusal.ts";
-import { Desk } from "./desk.ts";
+import { Checkup, type Progress } from "./checkup.ts";
+import { connected, Desk } from "./desk.ts";
 import { Keeper } from "./keeper.ts";
 import { type AnswerCode, AppProblem } from "./problems.ts";
 
@@ -28,7 +29,11 @@ const OPERATIONS: Readonly<Record<string, Readonly<Record<string, "string" | "bo
   confirm: { request: "string", password: "string" },
   again: {},
   cancel: {},
+  "doctor.check": {},
+  "doctor.stop": {},
 };
+/** What waits for nothing, and nothing waits for. */
+const AT_ONCE: readonly string[] = ["vault.lock", "doctor.check", "doctor.stop"];
 
 /** Serves the app until the input ends. When this is done, no broker of it runs. */
 export async function serveApp(
@@ -43,8 +48,13 @@ export async function serveApp(
     output.write(`${JSON.stringify({ v: PROTOCOL, ...message })}\n`);
   const keeper = new Keeper(launch, (state) => send({ state }));
   const desk = new Desk(launch.place, kdf);
+  const checkup = new Checkup({ connect: () => connected(launch.place) });
 
-  const run = async (op: string, args: Record<string, unknown>): Promise<Body> => {
+  const run = async (
+    op: string,
+    args: Record<string, unknown>,
+    progress: (progress: Progress) => void,
+  ): Promise<Body> => {
     const form = Object.hasOwn(OPERATIONS, op) ? OPERATIONS[op] : undefined;
     if (!form) throw new Refusal("unknown-operation", "The app cannot ask for that.");
     const isRight = Object.entries(form).every(([name, type]) => typeof args[name] === type);
@@ -76,13 +86,18 @@ export async function serveApp(
         return { result: await desk.confirm(request, password) };
       case "again":
         return { request: await desk.again() };
+      case "doctor.check":
+        return { result: await checkup.run(progress) };
+      case "doctor.stop":
+        await checkup.stop();
+        return { result: {} };
       default:
         desk.cancel();
         return { result: {} };
     }
   };
 
-  /** What went before, but a lock, which waits for nothing. */
+  /** What went before, but what is done at once. */
   let before: Promise<unknown> = Promise.resolve();
   const answer = async (line: Buffer) => {
     const message = readMessage(line);
@@ -95,8 +110,10 @@ export async function serveApp(
         throw new Refusal("unknown-operation", "The app cannot ask for that.");
       }
       const { op, args } = message;
-      const work = op === "vault.lock" ? run(op, args) : before.then(() => run(op, args));
-      if (op !== "vault.lock") before = work.catch(() => {});
+      const isAtOnce = AT_ONCE.includes(op);
+      const start = () => run(op, args, (progress) => send({ id: message.id, progress }));
+      const work = isAtOnce ? start() : before.then(start);
+      if (!isAtOnce) before = work.catch(() => {});
       body = await work;
     } catch (error) {
       const { code, message: text } = error instanceof AppProblem ? error : refusalFrom(error);
@@ -121,6 +138,7 @@ export async function serveApp(
   const running = keeper.run();
   await left;
   desk.cancel();
+  await checkup.stop();
   await keeper.end();
   await running;
 }

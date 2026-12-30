@@ -61,6 +61,7 @@ class Window {
     for (const line of chunk.toString("utf8").trim().split("\n")) {
       const message = JSON.parse(line);
       if ("state" in message) this.states.push(message.state);
+      else if ("progress" in message) continue;
       else this.answers.push(message);
     }
     for (const again of this.#waiting.splice(0)) again();
@@ -176,6 +177,32 @@ describe("the child process of the Mac app", { concurrency: 4 }, () => {
       [null, "bad-message"],
     ]);
     assert.ok(!JSON.stringify(window.answers).includes("planted"));
+    quit();
+    await ended;
+    assert.deepEqual(processesAt(place), []);
+  });
+
+  test("a check answers with a report, or why there is none", LIMIT, async (t) => {
+    const place = processPlace(t);
+    const { window, say, quit, ended } = open(place);
+    await window.shows("missing");
+    const answered = async (id: string, op: string, args = {}) => {
+      say({ v: 1, id, op, args });
+      await window.until(() => window.answers.some((one) => one.id === id));
+      return window.answers.find((one) => one.id === id) as Record<string, unknown>;
+    };
+    const codeOf = ({ error }: Record<string, unknown>) => (error as { code: string }).code;
+    assert.equal(codeOf(await answered("b", "doctor.check", { organization: "x" })), "bad-message");
+    assert.deepEqual((await answered("c", "doctor.stop")).result, {});
+
+    // The broker of these tests has no operation of doctor, so nothing can be told.
+    const { checked, report } = (await answered("d", "doctor.check")).result as {
+      checked: string;
+      report: { counts: Record<string, number>; organizations: unknown[] };
+    };
+    assert.ok(Date.parse(checked) > 0);
+    assert.deepEqual(report.organizations, []);
+    assert.equal(report.counts.good, 0);
     quit();
     await ended;
     assert.deepEqual(processesAt(place), []);

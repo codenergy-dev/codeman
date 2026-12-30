@@ -134,7 +134,7 @@ export class Desk {
 
   async #ask(operation: string, argsFor: (vault: string) => Args | Promise<Args>): Promise<string> {
     this.cancel();
-    const connection = await this.#connect();
+    const connection = await connected(this.#place);
     try {
       const { state, vault = "", kdf } = await statusOf(connection);
       if (!kdf) {
@@ -165,20 +165,21 @@ export class Desk {
     return this.#waiting;
   }
 
-  async #connect(): Promise<BrokerConnection> {
-    const connection = await connectWithin(this.#place, PATIENCE_MS);
-    if (!connection) throw new AppProblem("busy", "No broker answers yet.");
-    return connection;
-  }
-
   async #with<Result>(use: (connection: BrokerConnection) => Promise<Result>): Promise<Result> {
-    const connection = await this.#connect();
+    const connection = await connected(this.#place);
     try {
       return await use(connection);
     } finally {
       connection.close();
     }
   }
+}
+
+/** A connection to the broker, once one answers. */
+export async function connected(place: Place): Promise<BrokerConnection> {
+  const connection = await connectWithin(place, PATIENCE_MS);
+  if (!connection) throw new AppProblem("busy", "No broker answers yet.");
+  return connection;
 }
 
 /** The rules of docs/operator/vault.md#the-password, for a password that the person chose. */

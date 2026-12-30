@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'report.dart';
 import 'request.dart';
 
 /// What the vault is, as the core of Codeman tells it.
@@ -124,6 +125,16 @@ class GaveUp extends Answer {
   final bool isBack;
 }
 
+/// How far a check went: the repository that is being read, of an organization.
+@immutable
+class CheckProgress {
+  const CheckProgress(this.organization, this.repository, this.of);
+
+  final String organization;
+  final int repository;
+  final int of;
+}
+
 /// The way to the core: lines of JSON, which the native side of the app only passes on. See
 /// docs/operator/mac-app.md#the-apps-child-process.
 class Core extends ValueNotifier<VaultState> {
@@ -141,6 +152,7 @@ class Core extends ValueNotifier<VaultState> {
 
   final MethodChannel _channel;
   final Map<String, Completer<Answer>> _waiting = {};
+  final Map<String, ValueChanged<CheckProgress>> _hearing = {};
   int _count = 0;
   bool _wasTold = false;
 
@@ -172,12 +184,16 @@ class Core extends ValueNotifier<VaultState> {
 
   /// Asks the core for something. A password may only be in [args]: it goes nowhere else, and the
   /// line that has it is erased here. See docs/operator/mac-app.md#where-the-password-goes.
+  ///
+  /// [onProgress] hears how far a check went, until its answer.
   Future<Answer> ask(
     String operation, [
     Map<String, Object> args = const {},
+    ValueChanged<CheckProgress>? onProgress,
   ]) async {
     _count += 1;
     final id = 'w$_count';
+    if (onProgress != null) _hearing[id] = onProgress;
     final answer = _waiting[id] = Completer<Answer>();
     final line = utf8.encode(
       '${jsonEncode({'v': 1, 'id': id, 'op': operation, 'args': args})}\n',
@@ -194,8 +210,10 @@ class Core extends ValueNotifier<VaultState> {
     return answer.future;
   }
 
-  void _finish(String id, Answer answer) =>
-      _waiting.remove(id)?.complete(answer);
+  void _finish(String id, Answer answer) {
+    _hearing.remove(id);
+    _waiting.remove(id)?.complete(answer);
+  }
 
   void _read(Uint8List line) {
     Object? message;
@@ -203,6 +221,18 @@ class Core extends ValueNotifier<VaultState> {
       message = jsonDecode(utf8.decode(line));
     } on FormatException {
       // As below: it is not a line of the core's.
+    }
+    if (message case {
+      'v': 1,
+      'id': final String id,
+      'progress': {
+        'organization': final Object organization,
+        'repository': final int repository,
+        'of': final int of,
+      },
+    }) {
+      _hearing[id]?.call(CheckProgress(nameOf(organization), repository, of));
+      return;
     }
     if (message case {'v': 1, 'id': final String id}) {
       _finish(id, switch (message) {

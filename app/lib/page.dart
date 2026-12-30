@@ -3,8 +3,10 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'checkup.dart';
 import 'core.dart';
 import 'scope.dart';
+import 'steady_focus.dart';
 import 'symbols.dart';
 import 'vault_sign.dart';
 import 'words.dart';
@@ -28,6 +30,10 @@ Future<T?> openPage<T>(BuildContext context, Widget page) async {
 void leavePage<T>(BuildContext context, [T? answer]) {
   if (isInSight(context)) Navigator.of(context).pop(answer);
 }
+
+/// Leaves every page, for the screen under them.
+void leaveAllPages(BuildContext context) =>
+    Navigator.of(context).popUntil((route) => route.isFirst);
 
 /// Whether the page of [context] is the one that the person sees.
 bool isInSight(BuildContext context) => ModalRoute.isCurrentOf(context) ?? true;
@@ -142,16 +148,6 @@ class _FlowPageState extends State<FlowPage> {
     widget.leave(GaveUp(isBack: (widget.step?.$1 ?? 1) > 1));
   }
 
-  void _scroll(int way) {
-    final position = PrimaryScrollController.of(context).position;
-    position.jumpTo(
-      (position.pixels + way * 0.8 * position.viewportDimension).clamp(
-        position.minScrollExtent,
-        position.maxScrollExtent,
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final isHeld = widget.isHeld();
@@ -159,17 +155,140 @@ class _FlowPageState extends State<FlowPage> {
     // More room above the title in a taller window.
     final spare = ((height - 560) * 0.1).clamp(0.0, 56.0);
     const side = EdgeInsets.symmetric(horizontal: 32);
+    return _Frame(
+      bar: _Bar(step: widget.step, back: isHeld ? null : _back),
+      leave: _cancel,
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 664),
+          child: CustomMultiChildLayout(
+            delegate: _Rows(),
+            children: [
+              LayoutId(
+                id: _Row.title,
+                child: Padding(
+                  padding: side.copyWith(top: 16 + spare, bottom: 14),
+                  child: Semantics(
+                    namesRoute: true,
+                    child: Heading(widget.title, level: 1),
+                  ),
+                ),
+              ),
+              LayoutId(
+                id: _Row.content,
+                child: _Turn(1, _Scrolling(widget.children)),
+              ),
+              LayoutId(id: _Row.foot, child: _Turn(2, _Foot(widget.foot))),
+              LayoutId(
+                id: _Row.actions,
+                child: _Turn(
+                  3,
+                  Padding(
+                    padding: side.copyWith(top: 18, bottom: 20),
+                    child: Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        ...widget.actions,
+                        OutlinedButton(
+                          onPressed: isHeld ? null : _cancel,
+                          child: Text(context.say(Say.cancel)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A page to read, with nothing to confirm: the arrow at its top, and Escape, go back to the page
+/// before. It is about the result of a check, and closes with all the others once that is dropped.
+class ReadPage extends StatefulWidget {
+  const ReadPage({required this.title, required this.children, super.key});
+
+  final String title;
+  final List<Widget> children;
+
+  @override
+  State<ReadPage> createState() => _ReadPageState();
+}
+
+class _ReadPageState extends State<ReadPage> {
+  Checkup? _checkup;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_checkup == null) {
+      (_checkup = Scope.of(context).checkup).addListener(_look);
+    }
+  }
+
+  @override
+  void dispose() {
+    _checkup?.removeListener(_look);
+    super.dispose();
+  }
+
+  void _look() {
+    if (_checkup!.setup == null) leaveAllPages(context);
+  }
+
+  void _leave() => leavePage<void>(context);
+
+  @override
+  Widget build(BuildContext context) => SteadyFocus(
+    child: _Frame(
+      bar: _Bar(step: null, back: _leave),
+      leave: _leave,
+      child: _Scrolling([
+        const SizedBox(height: 12),
+        Semantics(namesRoute: true, child: Heading(widget.title, level: 1)),
+        ...widget.children,
+        const SizedBox(height: 32),
+      ], maxWidth: 680),
+    ),
+  );
+}
+
+/// What every page has: the bar at its top, and the keys that leave it and that move its text.
+class _Frame extends StatelessWidget {
+  const _Frame({required this.bar, required this.leave, required this.child});
+
+  final Widget bar;
+  final VoidCallback leave;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    void scroll(int way) {
+      final position = PrimaryScrollController.of(context).position;
+      position.jumpTo(
+        (position.pixels + way * 0.8 * position.viewportDimension).clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ),
+      );
+    }
+
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _cancel();
+        if (!didPop) leave();
       },
       child: CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.escape): _cancel,
+          const SingleActivator(LogicalKeyboardKey.escape): leave,
           // A field keeps these keys to itself, and there may be nothing else to focus.
-          const SingleActivator(LogicalKeyboardKey.pageUp): () => _scroll(-1),
-          const SingleActivator(LogicalKeyboardKey.pageDown): () => _scroll(1),
+          const SingleActivator(LogicalKeyboardKey.pageUp): () => scroll(-1),
+          const SingleActivator(LogicalKeyboardKey.pageDown): () => scroll(1),
         },
         // Its own scope, so that Escape works when no field or button has the focus.
         child: FocusScope(
@@ -183,61 +302,13 @@ class _FlowPageState extends State<FlowPage> {
                 body: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _Turn(
-                      0,
-                      _Bar(step: widget.step, back: isHeld ? null : _back),
-                    ),
+                    _Turn(0, bar),
                     Expanded(
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 664),
-                          child: CustomMultiChildLayout(
-                            delegate: _Rows(),
-                            children: [
-                              LayoutId(
-                                id: _Row.title,
-                                child: Padding(
-                                  padding: side.copyWith(
-                                    top: 16 + spare,
-                                    bottom: 14,
-                                  ),
-                                  child: Semantics(
-                                    namesRoute: true,
-                                    child: Heading(widget.title, level: 1),
-                                  ),
-                                ),
-                              ),
-                              LayoutId(
-                                id: _Row.content,
-                                child: _Turn(1, _Scrolling(widget.children)),
-                              ),
-                              LayoutId(
-                                id: _Row.foot,
-                                child: _Turn(2, _Foot(widget.foot)),
-                              ),
-                              LayoutId(
-                                id: _Row.actions,
-                                child: _Turn(
-                                  3,
-                                  Padding(
-                                    padding: side.copyWith(top: 18, bottom: 20),
-                                    child: Wrap(
-                                      spacing: 12,
-                                      runSpacing: 12,
-                                      children: [
-                                        ...widget.actions,
-                                        OutlinedButton(
-                                          onPressed: isHeld ? null : _cancel,
-                                          child: Text(context.say(Say.cancel)),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
+                      child: FocusTraversalOrder(
+                        order: const NumericFocusOrder(1),
+                        child: FocusTraversalGroup(
+                          policy: OrderedTraversalPolicy(),
+                          child: child,
                         ),
                       ),
                     ),
@@ -374,9 +445,10 @@ class _Bar extends StatelessWidget {
 
 /// What may not fit, with a bar that says so.
 class _Scrolling extends StatelessWidget {
-  const _Scrolling(this.children);
+  const _Scrolling(this.children, {this.maxWidth = double.infinity});
 
   final List<Widget> children;
+  final double maxWidth;
 
   @override
   Widget build(BuildContext context) => Scrollbar(
@@ -387,10 +459,19 @@ class _Scrolling extends StatelessWidget {
       child: SingleChildScrollView(
         primary: true,
         padding: const EdgeInsets.symmetric(horizontal: 32),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          spacing: 14,
-          children: children,
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: maxWidth),
+            child: SizedBox(
+              width: double.infinity,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 14,
+                children: children,
+              ),
+            ),
+          ),
         ),
       ),
     ),
