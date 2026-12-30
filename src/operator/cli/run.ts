@@ -25,6 +25,14 @@ export async function runCli(
 ): Promise<number> {
   const json = args.includes("--json");
   const session = new Session(system);
+  // One line that is written over, only where a person sees it: never in what a program reads.
+  const isSeen = stderr.isTTY === true && system.environment.TERM !== "dumb";
+  let hasLine = false;
+  const progress = (line: string) => {
+    if (!isSeen || (line === "" && !hasLine)) return;
+    hasLine = line !== "";
+    stderr.write(`\r\x1b[K${line.slice(0, 79)}`);
+  };
   let name: string | null = null;
   try {
     const { command, words, options } = read(args);
@@ -33,14 +41,16 @@ export async function runCli(
     const outcome: Outcome =
       !command || options.help
         ? helpOf(COMMANDS, command)
-        : await command.run({ session, json, print, words, options });
+        : await command.run({ session, json, print, progress, words, options });
+    progress("");
     if (json) {
       stdout.write(jsonLine({ version: JSON_VERSION, command: name, result: outcome.result }));
     } else {
       print(outcome.text);
     }
-    return EXIT.done;
+    return outcome.exit ?? EXIT.done;
   } catch (error) {
+    progress("");
     const { code, message, exit } = problemOf(error);
     if (json) {
       stdout.write(jsonLine({ version: JSON_VERSION, command: name, error: { code, message } }));

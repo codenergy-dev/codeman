@@ -20,6 +20,8 @@
 | Command | What it does | Needs |
 | --- | --- | --- |
 | `status` | Says whether the vault exists, and whether it is locked | Nothing |
+| `doctor` | Checks how Codeman is set up, and says how to fix what is wrong ([doctor](doctor.md)) | An unlocked vault |
+| `doctor --organization <name>`, `doctor --repository <organization>/<name>` | Checks only that part | An unlocked vault |
 | `connect --check` | Says how each service is, or one: `connect <service> --check` | An unlocked vault |
 | `connect <service>` | Connects a service | The password |
 | `connect <service> --replace` | Changes what is connected | The password |
@@ -68,6 +70,7 @@ Every command takes `--json`. The answer is one line on the standard output, suc
 - **`version`** goes up when a field goes away or changes its meaning, and not when one is added.
 - **`command`** is `null` when the command line was refused.
 - **`result`** is what the operation returned, with the mark of [untrusted text](results.md#untrusted-text). Control characters and those nobody sees are escaped.
+- **`doctor`** gives `counts`, `findings`, which are not of one organization, and `organizations`, each with its own findings and those of its `repositories`. A finding has a `check` and a `status`, which is `good`, `problem`, `warning` or `cannot-tell`. It also has a `code`, a `title`, a `text`, and `causes` and `docs` when it is not good. The names between braces in `text` are fields beside it, so that text of a service keeps its mark.
 - **`error.code`** is one of the CLI's own, `usage`, `needs-person`, `unsafe-environment`, `cancelled` or `failed`, or [one of the broker's](broker.md#messages) or the vault's.
 - **What a person must answer** is still asked in the terminal, never on the standard output. `connect google --project <ID>` ends once it gave the script.
 
@@ -81,6 +84,7 @@ Without `--json`, the result goes to the standard output and an error to the sta
 | 1 | It failed, and the message says why |
 | 2 | The command line is wrong, or has something that the command does not take |
 | 3 | It needs a person at a terminal |
+| 4 | `doctor` did its work, and found a problem. Warnings and checks without an answer alone give 0: read `counts` |
 | 130 | Cancelled, by Ctrl+C or by an answer |
 
 A signal that ends the CLI, such as SIGTERM, gives the shell's usual code for it.

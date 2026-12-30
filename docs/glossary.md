@@ -134,6 +134,10 @@ The random key that encrypts the body of the [vault's](#vault) file. The file ho
 
 A typed value a stage's [contract](#contract) declares, which its agent writes in `output.json`'s `outputs`, and which its node records and gives in its `result`. See [declared outputs](tasks/stage-instructions.md#declared-outputs).
 
+### Doctor
+
+The [operator's](#operator) check of a whole setup, `codeman doctor`. Its checks are not the [pipeline's](tasks/checks-and-hooks.md): they run on a person's computer, and only read. See [doctor](operator/doctor.md).
+
 ## E
 
 ### Engine

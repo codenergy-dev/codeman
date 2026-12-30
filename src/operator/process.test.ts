@@ -264,7 +264,7 @@ describe("a broker in its own process", { concurrency: 4 }, () => {
         run({}, [
           "--permission",
           `--allow-fs-read=${join(import.meta.dirname, "/")}`,
-          `--allow-fs-read=${SHARED_CODE}`,
+          ...SHARED_CODE.map((path) => `--allow-fs-read=${path}`),
           join(import.meta.dirname, "broker-main.ts"),
         ]),
       ]);

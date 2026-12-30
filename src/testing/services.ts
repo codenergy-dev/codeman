@@ -4,6 +4,7 @@ import { createServer, type IncomingHttpHeaders, request } from "node:http";
 import { type AddressInfo, createServer as createTcpServer } from "node:net";
 import { dirname } from "node:path";
 import type { TestContext } from "node:test";
+import { DOCTOR_OPERATIONS } from "../operator/doctor/operations.ts";
 import type { Operation } from "../operator/operations.ts";
 import type { Network } from "../operator/service-http.ts";
 import { SERVICE_OPERATIONS } from "../operator/service-operations.ts";
@@ -133,7 +134,7 @@ export class ServiceBroker extends TestBroker {
     more: { options?: VaultOptions },
   ) {
     super(shortPlace(t), {
-      operations: [...VAULT_OPERATIONS, ...SERVICE_OPERATIONS, ...operations],
+      operations: [...VAULT_OPERATIONS, ...SERVICE_OPERATIONS, ...DOCTOR_OPERATIONS, ...operations],
       network: services.network,
       contents,
       ...more,

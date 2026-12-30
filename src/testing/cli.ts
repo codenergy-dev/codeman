@@ -145,6 +145,7 @@ export async function runWith(
   args: readonly string[],
   answers: readonly string[] = [],
   more: Partial<System> = {},
+  { isTTY = false } = {},
 ): Promise<Ran> {
   const person = new TestPerson(answers);
   let out = "";
@@ -163,7 +164,7 @@ export async function runWith(
       ...more,
     },
     { write: (text) => (out += text) },
-    { write: (text) => (errors += text) },
+    { write: (text) => (errors += text), isTTY },
   );
   const json = args.includes("--json") ? JSON.parse(out) : undefined;
   return { code, out, errors, person, json };

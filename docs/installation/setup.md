@@ -429,7 +429,7 @@ A manual run with no labeled issue checks the commit, the templates, the App and
    Found 0 open issue(s) labeled "codeman".
    ```
 
-If **Codeman / Select tasks** fails, or the run fails at its start, its log names the problem:
+If **Codeman / Select tasks** fails, or the run fails at its start, its log names the problem. From your own computer, [`codeman doctor`](../operator/doctor.md) finds most of these causes before a run:
 
 | The log says | Cause | Fix |
 | --- | --- | --- |

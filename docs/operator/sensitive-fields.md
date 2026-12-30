@@ -4,7 +4,7 @@ This page lists the fields of the services' answers that hold a credential, or m
 
 - **What happens to them.** An operation may declare such a field only to say whether it exists. Its value comes out as `[hidden]`, and the broker does not start with an operation that declares it in another form.
 - **By name.** The name counts in any spelling, `accessToken` or `access-token`, and whichever service it came from. A field that an operation returns under a new name is not seen here; the next layers look at its value.
-- **What it covers.** The answers that the operator reads: those behind [connecting and checking each service](credentials.md), and those that `doctor` will read. An operation that reads another answer adds its fields here and in `src/operator/sensitive-fields.ts`; a test compares the two.
+- **What it covers.** The answers that the operator reads: those behind [connecting and checking each service](credentials.md), and those that [`doctor`](doctor.md) reads. An operation that reads another answer adds its fields here and in `src/operator/sensitive-fields.ts`; a test compares the two.
 
 ## GitHub
 
@@ -58,6 +58,9 @@ This page lists the fields of the services' answers that hold a credential, or m
 | --- | --- |
 | Actions secrets | GitHub returns their names and dates, and [never a value](../web/github/rest-api-endpoints-for-github-actions-secrets.md) |
 | Actions variables | GitHub [calls what they hold non-sensitive](../web/github/variables.md). Someone may still put a credential in one, so the last two layers look at each `value` |
+| [The Apps of an organization](../web/github/rest-api-endpoints-for-organizations.md) | Their IDs, permissions and addresses. A token of an installation is made elsewhere, and only by its App |
+| [What a comparison of commits says](../web/github/rest-api-endpoints-for-commits.md) | Commits of Codeman's own repository, which is public |
+| [The credits of an account](../web/openrouter/get-remaining-credits.md) | Two amounts. `doctor` returns neither |
 | The contents of a workflow file | `content` is the file in base64, and no field of its own. A file should have no credential, and the last two layers look at what is returned of it |
 | [The database](../web/google-cloud/rest-resource-projects-databases.md), and [its documents](../web/google-cloud/rest-resource-projects-databases-documents.md) | The database's page describes no credential. A document's fields are Codeman's own |
 | [The identity pool](../web/google-cloud/rest-resource-projects-locations-workloadidentitypools.md) and [its providers](../web/google-cloud/rest-resource-projects-locations-workloadidentitypools-providers.md) | A provider's `jwksJson` holds public keys |

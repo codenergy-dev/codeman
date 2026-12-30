@@ -31,10 +31,19 @@ export const RULES: Readonly<Record<ServiceName, Rules>> = {
     perMinute: 60,
   },
   google: {
-    hosts: ["sts.googleapis.com", "iamcredentials.googleapis.com"],
+    hosts: [
+      "sts.googleapis.com",
+      "iamcredentials.googleapis.com",
+      "firestore.googleapis.com",
+      "firebaserules.googleapis.com",
+      "iam.googleapis.com",
+      "cloudresourcemanager.googleapis.com",
+    ],
     posts: [
       /^sts\.googleapis\.com\/v1\/token$/,
       /^iamcredentials\.googleapis\.com\/v1\/projects\/-\/serviceAccounts\/[^/]+:generateAccessToken$/,
+      // A read, which Google serves only as a POST.
+      /^cloudresourcemanager\.googleapis\.com\/v3\/projects\/[a-z0-9-]+:getIamPolicy$/,
     ],
     perMinute: 60,
   },
@@ -121,8 +130,7 @@ export class ServiceHttp {
       if (response.ok) return bytes;
       const about = { status: response.status, reason: reasonIn(bytes, reasons) };
       bytes.fill(0);
-      const denied = response.status === 401 || response.status === 403;
-      throw failure(service, denied ? "refused" : "answered", about);
+      throw failure(service, kindOf(response), about);
     } catch (error) {
       if (error instanceof ServiceError) throw error;
       // The message and the cause of `fetch`'s own errors may quote an address.
@@ -171,21 +179,44 @@ export class ServiceHttp {
     }
   }
 
+  /**
+   * Refuses work that makes many calls when the minute has no room for them, so that it does not
+   * stop in the middle and make the first ones again.
+   */
+  needRoom(service: ServiceName, calls: number): void {
+    const { perMinute } = RULES[service];
+    const recent = this.#recent(service);
+    const over = recent.length + calls - perMinute;
+    if (over > 0) throw this.#busy(service, recent[over - 1] as number);
+  }
+
   /** Counts a call, or refuses it when the last minute had as many as the service may get. */
   #count(service: ServiceName): void {
-    const now = this.#clock.monotonic();
-    const { perMinute } = RULES[service];
-    const recent = (this.#calls.get(service) ?? []).filter((at) => now - at < MINUTE_MS);
-    if (recent.length >= perMinute) {
-      const seconds = Math.ceil(((recent[0] as number) + MINUTE_MS - now) / 1000);
-      throw new Refusal(
-        "busy",
-        `The operator calls ${TITLES[service]} at most ${perMinute} times a minute. Try again in ${seconds} s.`,
-      );
-    }
-    recent.push(now);
-    this.#calls.set(service, recent);
+    this.needRoom(service, 1);
+    this.#calls.set(service, [...this.#recent(service), this.#clock.monotonic()]);
   }
+
+  /** When each call of the last minute was made. */
+  #recent(service: ServiceName): number[] {
+    const now = this.#clock.monotonic();
+    return (this.#calls.get(service) ?? []).filter((at) => now - at < MINUTE_MS);
+  }
+
+  /** There is room once this call is a minute old. */
+  #busy(service: ServiceName, at: number): Refusal {
+    const seconds = Math.ceil((at + MINUTE_MS - this.#clock.monotonic()) / 1000);
+    return new Refusal(
+      "busy",
+      `The operator calls ${TITLES[service]} at most ${RULES[service].perMinute} times a minute. Try again in ${seconds} s.`,
+    );
+  }
+}
+
+/** See docs/web/github/rate-limits-for-the-rest-api.md#exceeding-the-rate-limit. */
+function kindOf({ status, headers }: Response): ServiceErrorKind {
+  const paused = headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0";
+  if (status === 429 || (status === 403 && paused)) return "limited";
+  return status === 401 || status === 403 ? "refused" : "answered";
 }
 
 async function read(service: ServiceName, response: Response): Promise<Buffer> {
@@ -231,6 +262,7 @@ export function failure(
     redirect: `${title} sent the broker to another address, which it does not follow.`,
     unreadable: `${title} answered something that the broker cannot read.`,
     refused: `${title} refused the credential${about.status ? ` (status ${about.status})` : ""}.`,
+    limited: `${title} asks for a pause, after too many calls. Try again in a few minutes.`,
     answered: `${title} answered with the status ${about.status}.`,
   };
   return new ServiceError(kind, messages[kind], about);

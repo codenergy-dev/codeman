@@ -234,17 +234,22 @@ test("printing a proof key shows none of it", () => {
 
 test("the broker's side cannot reach the code that takes a password", () => {
   const reached = new Set<string>();
-  const follow = (file: string) => {
+  const here = new URL("./", import.meta.url).href;
+  const follow = (path: string, from = here) => {
+    const { href } = new URL(path, from);
+    const file = href.startsWith(here) ? `./${href.slice(here.length)}` : href;
     if (reached.has(file)) return;
     reached.add(file);
-    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    const source = readFileSync(new URL(href), "utf8");
     // An import of types only is erased, and brings no code.
-    for (const match of source.matchAll(/^(?:import|export)\s(?!type\b)[^;]*?"(\.[^"]+)"/gm)) {
-      follow(match[1] ?? "");
+    for (const match of source.matchAll(
+      /^(?:import|export)\s(?!type\b)(?:[^;]*?\sfrom\s)?"(\.[^"]+)"/gm,
+    )) {
+      follow(match[1] ?? "", href);
     }
   };
   follow("./broker-main.ts");
-  for (const file of ["run", "broker", "vault", "storage", "proof"]) {
+  for (const file of ["run", "broker", "vault", "storage", "proof", "doctor/operations"]) {
     assert.ok(reached.has(`./${file}.ts`), [...reached].join());
   }
   // Nor the interfaces' side, which computes proofs.

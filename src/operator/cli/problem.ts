@@ -2,7 +2,15 @@ import { VaultError } from "../errors.ts";
 import { Refusal } from "../refusal.ts";
 
 /** Exit codes. See docs/operator/cli.md#exit-codes. */
-export const EXIT = { done: 0, failed: 1, usage: 2, needsPerson: 3, interrupted: 130 } as const;
+export const EXIT = {
+  done: 0,
+  failed: 1,
+  usage: 2,
+  needsPerson: 3,
+  /** `doctor` did its work, and found a problem. */
+  problems: 4,
+  interrupted: 130,
+} as const;
 
 /** Why the CLI itself stopped. The broker's and the vault's errors have codes of their own. */
 export type ProblemCode =

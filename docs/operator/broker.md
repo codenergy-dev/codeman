@@ -151,7 +151,7 @@ On Intel, that entitlement is `allow-unsigned-executable-memory`, as step 1 of t
 A program that opens Node.js's inspector in the broker reads everything in it:
 
 - The broker starts with `--disable-sigusr1`. Without it, [a signal](../web/nodejs/node-doc-api-cli-md-at-ce7aaf1.md) from any program of the user opens the inspector.
-- It starts with `--permission`, which keeps the process from opening its own inspector, and gives back only what it needs: reading its code, which includes one file it shares with Codeman's jobs, and reading and writing its directory. It cannot start a program, a worker or a native addon.
+- It starts with `--permission`, which keeps the process from opening its own inspector, and gives back only what it needs: reading its code, which includes the files it shares with Codeman's jobs, and reading and writing its directory. It cannot start a program, a worker or a native addon.
 - Node.js calls that model a [seat belt](../web/nodejs/node-doc-api-permissions-md-at-ce7aaf1.md). It limits mistakes in the broker's own code, not malicious code.
 
 ## Environment
@@ -176,8 +176,9 @@ This guards against settings left in a shell. A program of the user can still ch
 
 - **Certificates.** The broker trusts only the list of certificate authorities inside Node.js, which it sets itself with [`tls.setDefaultCACertificates`](../web/nodejs/node-doc-api-tls-md-at-955266b.md). So it does not work on a network that decrypts HTTPS to inspect it, nor behind a mandatory proxy.
 - **Hosts.** Each service has a list of hosts in the code. The broker sends a credential only to the hosts of its own service, over HTTPS. It also refuses to send anything that holds a credential of another service.
-- **Methods.** Everything is a `GET`, except a short list of addresses of GitHub and Google Cloud that give or revoke tokens.
+- **Methods.** Everything is a `GET`, except a short list of addresses of GitHub and Google Cloud. They give or revoke tokens, except one, a read that Google serves only as a `POST`: [the project's policy](../web/google-cloud/method-projects-getiampolicy.md).
 - **Redirects** are refused: an answer that sends the broker to another address is a failure.
-- **Limits.** A service has 8 seconds to answer, and at most 1 MiB. The broker calls Salad at most 20 times a minute, and each other service at most 60. Past that, the operation gets `busy`.
+- **Limits.** A service has 8 seconds to answer, and at most 1 MiB. The broker calls Salad at most 20 times a minute, and each other service at most 60. Past that, the operation gets `busy`. An operation of several calls asks for room for them all before the first.
+- **A pause that a service asks for** fails the call, and the broker does not try it again. GitHub [asks for one](../web/github/rate-limits-for-the-rest-api.md) with a `403` or a `429`, which the broker tells apart from a refused credential.
 - **Errors** are in the broker's own words. What a service said is never repeated.
 - **Repeated reads.** The same safe read of a service, asked again within 30 seconds, gets the earlier answer, unless the vault changed. Without this and the limits, an agent could spend a rate limit that [Codeman's jobs may share](credentials.md#sharing-the-jobs-user).

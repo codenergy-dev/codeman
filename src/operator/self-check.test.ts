@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { testLaunch } from "../testing/operator.ts";
-import { nodeOptions, ownLaunch } from "./launch.ts";
+import { nodeOptions, ownLaunch, SHARED_CODE } from "./launch.ts";
 import { placeIn } from "./place.ts";
 import { checkProcess, refusedVariable } from "./self-check.ts";
 
@@ -48,13 +50,11 @@ test("B-10: the options give back only the code and the vault's directory", () =
   const { place, entry, args } = ownLaunch();
   assert.deepEqual(args, []);
   const code = entry.replace(/\/broker-main\.ts$/, "");
-  // The only file outside the operator's own directory: how Google trades a token.
-  const shared = code.replace(/operator$/, "store/google.ts");
   const options = [
     "--disable-sigusr1",
     "--permission",
     `--allow-fs-read=${code}`,
-    `--allow-fs-read=${shared}`,
+    ...SHARED_CODE.map((path) => `--allow-fs-read=${path}`),
     `--allow-fs-read=${place.directory}`,
   ];
   const write = `--allow-fs-write=${place.directory}`;
@@ -65,4 +65,25 @@ test("B-10: the options give back only the code and the vault's directory", () =
     write,
   ]);
   assert.throws(() => nodeOptions(testLaunch(placeIn("/tmp/a*b"))), /asterisk/);
+});
+
+test("B-10: the files that the broker shares with the jobs are those that it loads", () => {
+  const { entry } = ownLaunch();
+  const loaded = new Set<string>();
+  const load = (file: string) => {
+    if (loaded.has(file)) return;
+    loaded.add(file);
+    const code = readFileSync(file, "utf8");
+    // An import of types alone loads nothing.
+    for (const [, name = ""] of code.matchAll(
+      /^(?:import|export)\s(?!type\s)(?:[^;"]*\sfrom\s)?"([^"]+)";/gm,
+    )) {
+      if (name.startsWith(".")) load(resolve(dirname(file), name));
+      else assert.match(name, /^node:/, file);
+    }
+  };
+  load(entry);
+  const own = dirname(entry);
+  const shared = [...loaded].filter((file) => relative(own, file).startsWith(".."));
+  assert.deepEqual([...SHARED_CODE].sort(), shared.sort());
 });

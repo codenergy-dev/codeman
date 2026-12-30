@@ -18,6 +18,8 @@ export class GoogleService {
   refusals = 0;
   readonly signed: string[] = [];
   readonly given: string[] = [];
+  /** What each token of the service account was asked for. */
+  readonly scopes: string[][] = [];
 
   constructor(broker: ServiceBroker, project = "my-project-1") {
     const account = `codeman-operator@${project}.iam.gserviceaccount.com`;
@@ -30,7 +32,8 @@ export class GoogleService {
       const path = decodeURIComponent(to);
       assert.ok(path.endsWith(`/v1/projects/-/serviceAccounts/${account}:generateAccessToken`), to);
       if (headers.authorization !== `Bearer ${this.given.at(-1)}`) return { status: 401 };
-      const { lifetime } = JSON.parse(body);
+      const { lifetime, scope } = JSON.parse(body);
+      this.scopes.push(scope);
       assert.match(lifetime, /^\d+s$/);
       const expireTime = new Date(broker.clock.wall() + 3_600_000).toISOString();
       return { body: { accessToken: this.#give("ya29.access"), expireTime } };

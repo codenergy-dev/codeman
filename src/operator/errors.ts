@@ -65,6 +65,8 @@ export type ServiceErrorKind =
   | "unreadable"
   /** The credential is not accepted, or is not the kind that the operator needs. */
   | "refused"
+  /** Too many calls: the service asks for a pause. */
+  | "limited"
   /** Any other failure that the service reports. */
   | "answered";
 

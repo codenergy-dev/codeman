@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { Fetch } from "../budget.ts";
 import { identityProblem, serviceAccountTokens } from "./google.ts";
@@ -76,6 +77,22 @@ test("exchanges the job's OIDC token for the service account's, and keeps it unt
   now = Date.parse("2026-10-07T12:56:00Z");
   assert.equal(await token(), "access-2", "renewed within 5 minutes of its expiry");
   assert.equal(calls.length, 4);
+});
+
+test("D-8: only who asks for other scopes gets them, and the jobs ask for none", async () => {
+  const scopeOf = async (more: { scopes?: string[] }) => {
+    const { fetch, calls } = fakeFetch([
+      sts("federated"),
+      account("access", "2026-10-07T13:00:00Z"),
+    ]);
+    const options = { idToken: async () => "oidc", mask: () => {}, fetch };
+    await serviceAccountTokens(identity, { ...options, ...more })();
+    return calls[1]?.body.scope;
+  };
+  assert.deepEqual(await scopeOf({}), ["https://www.googleapis.com/auth/datastore"]);
+  assert.deepEqual(await scopeOf({ scopes: ["a", "b"] }), ["a", "b"]);
+  // The step of a job, which is the only other caller, gives no scope.
+  assert.doesNotMatch(readFileSync("src/store/backend.ts", "utf8"), /scopes/);
 });
 
 test("a refusal says which service refused and why, without any token", async () => {

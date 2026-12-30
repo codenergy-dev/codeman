@@ -9,7 +9,10 @@ import { keyArguments, type Message, passwordArguments, TestBroker } from "../te
 import { PLANTED } from "../testing/operator-operations.ts";
 import { holdsPiece, SPELLINGS, SPLITTERS, split } from "../testing/planted.ts";
 import { ServiceBroker, type ServiceReply, visit } from "../testing/services.ts";
+import { SetupWorld } from "../testing/setup-world.ts";
 import { TestKeys, temporaryPlace } from "../testing/vaults.ts";
+import { REASONS } from "./doctor/findings.ts";
+import { DOCTOR_OPERATIONS } from "./doctor/operations.ts";
 import { ServiceError, VaultError } from "./errors.ts";
 import type { Form, Value } from "./forms.ts";
 import type { Operation } from "./operations.ts";
@@ -24,7 +27,11 @@ import { VAULT_OPERATIONS } from "./vault-operations.ts";
  * added without a run of its own here fails the first test.
  */
 
-const OPERATIONS: readonly Operation[] = [...VAULT_OPERATIONS, ...SERVICE_OPERATIONS];
+const OPERATIONS: readonly Operation[] = [
+  ...VAULT_OPERATIONS,
+  ...SERVICE_OPERATIONS,
+  ...DOCTOR_OPERATIONS,
+];
 
 const KEYS = {
   openrouter: `sk-or-v1-planted${"0a1b2c3d".repeat(6)}`,
@@ -52,16 +59,10 @@ class Stage {
   readonly pages: string[] = [];
   readonly #held = new Set<string>();
 
-  private constructor(broker: ServiceBroker) {
+  private constructor(broker: ServiceBroker, github: GitHubService, google: GoogleService) {
     this.broker = broker;
-    this.github = new GitHubService(broker.services);
-    this.google = new GoogleService(broker, PROJECT);
-    const { services } = broker;
-    services.on("GET openrouter.ai/api/v1/key", {
-      body: { data: { label: "a key", is_management_key: true, usage: 12.5 } },
-    });
-    services.on("GET api.runpod.io/v2/account", { body: { id: "user_2abc123", email: "a@b.c" } });
-    services.on("GET api.salad.com/", { body: { container_groups_quotas: { used: 1 } } });
+    this.github = github;
+    this.google = google;
   }
 
   static async open(
@@ -69,7 +70,20 @@ class Stage {
     contents: VaultContents,
     operations: readonly Operation[] = [],
   ): Promise<Stage> {
-    return new Stage(await ServiceBroker.start(t, { contents, operations }));
+    const broker = await ServiceBroker.start(t, { contents, operations });
+    const { services } = broker;
+    services.on("GET openrouter.ai/api/v1/key", {
+      body: { data: { label: "a key", is_management_key: true, usage: 12.5 } },
+    });
+    services.on("GET api.runpod.io/v2/account", { body: { id: "user_2abc123", email: "a@b.c" } });
+    services.on("GET api.salad.com/", { body: { container_groups_quotas: { used: 1 } } });
+    return new Stage(broker, new GitHubService(services), new GoogleService(broker, PROJECT));
+  }
+
+  /** One where every service is connected, and where Codeman is set up. */
+  static async setUp(t: TestContext, contents: VaultContents): Promise<Stage> {
+    const { broker, github, google } = await SetupWorld.start(t, undefined, contents);
+    return new Stage(broker, github, google);
   }
 
   /** Every value that must not come out, those of a moment ago included. */
@@ -158,6 +172,8 @@ const connectWith = (service: keyof typeof KEYS, keys = KEYS) => ({
 });
 
 interface Run {
+  /** Whether it starts with Codeman set up, and every service connected. */
+  readonly isSetUp?: true;
   /** Makes the vault as the operation needs it, before anything is planted. */
   readonly before?: (stage: Stage) => Promise<unknown>;
   /** Uses the operation. It works even when what is planted is only in unknown fields. */
@@ -175,6 +191,24 @@ const check =
 const withPassword = (op: string, args: () => Record<string, unknown> = () => ({})): Run => ({
   run: (stage) => stage.do(op, args()),
 });
+
+/** A read of `doctor`, where no check may lack its answer because of what was planted. */
+const read =
+  (op: string, args: Record<string, unknown> = {}) =>
+  async ({ broker }: Stage) => {
+    const { result, error } = await broker.me.ask(op, args);
+    assert.ok(result, error?.message);
+    const findings = result.findings as { status: string; code: string }[];
+    const isRight = findings.every(({ status, code }) => status !== "problem" && !REASONS[code]);
+    assert.ok(isRight, JSON.stringify(findings));
+  };
+const ACME = { service: "github", organization: "acme" };
+const APP = { ...ACME, repository: "app" };
+/** Each one reads what the ones before it listed. */
+const listing = async (stage: Stage) => {
+  await read("doctor.organizations", { service: "github" })(stage);
+  await read("doctor.organization", ACME)(stage);
+};
 
 /** By `keyOfRun`: the operation, with its service and its way when it has them. */
 const RUNS: Readonly<Record<string, Run>> = {
@@ -311,6 +345,36 @@ const RUNS: Readonly<Record<string, Run>> = {
     before: (stage) => stage.connectGoogle(),
     run: (stage) => stage.do("service.disconnect", { service: "google" }),
   },
+
+  "doctor.organizations github": {
+    isSetUp: true,
+    run: read("doctor.organizations", { service: "github" }),
+  },
+  "doctor.organization github": {
+    isSetUp: true,
+    before: read("doctor.organizations", { service: "github" }),
+    run: read("doctor.organization", ACME),
+  },
+  "doctor.repository github": {
+    isSetUp: true,
+    before: listing,
+    run: read("doctor.repository", APP),
+  },
+  "doctor.backend google": {
+    isSetUp: true,
+    before: async (stage) => {
+      await listing(stage);
+      await read("doctor.repository", APP)(stage);
+    },
+    run: read("doctor.backend", { service: "google" }),
+  },
+  ...Object.fromEntries(
+    PROVIDERS.map((service): [string, Run] => [
+      `doctor.provider ${service}`,
+      { isSetUp: true, run: read("doctor.provider", { service }) },
+    ]),
+  ),
+  "doctor.pools": { isSetUp: true, before: listing, run: read("doctor.pools") },
 };
 
 /** One key for each service and each way that the declarations of an operation take. */
@@ -431,15 +495,16 @@ test("R-1, R-3, R-5: every operation has a run here", () => {
   assert.deepEqual(Object.keys(RUNS).sort(), OPERATIONS.flatMap(keysOfRuns).sort());
 });
 
-for (const [name, { before, run }] of Object.entries(RUNS)) {
+for (const [name, { isSetUp, before, run }] of Object.entries(RUNS)) {
   test(`R-1, R-3, R-5, L-2: ${name} lets nothing out of hostile answers`, async (t) => {
     await Promise.all(
       Object.entries(PLANTS).map(async ([where, plant]) => {
         // A vault that also holds what the operation has nothing to do with.
-        const stage = await Stage.open(t, {
+        const contents = {
           credentials: { planted: PLANTED, "other.key": randomBytes(48).toString("base64") },
           settings: {},
-        });
+        };
+        const stage = await (isSetUp ? Stage.setUp(t, contents) : Stage.open(t, contents));
         await before?.(stage);
         const { services } = stage.broker;
         const calls = services.requests.length;
@@ -543,6 +608,7 @@ const SAMPLES = [
   "WDJB-MJHT",
   "my-project-1",
   "Iv23liPLANTEDclient1",
+  "0a1b2c3d".repeat(5),
 ];
 
 function sampleOf(form: Form): Value {

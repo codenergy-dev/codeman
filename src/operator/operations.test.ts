@@ -189,7 +189,7 @@ test("V-9, O-3: the broker's own code cannot reach a test's operation or place",
   const main = readFileSync(new URL("broker-main.ts", directory), "utf8");
   assert.match(
     main,
-    /^await runBroker\(ownLaunch\(\), \[\.\.\.VAULT_OPERATIONS, \.\.\.SERVICE_OPERATIONS\]\);$/m,
+    /^await runBroker\(ownLaunch\(\), \[\s*\.\.\.VAULT_OPERATIONS,\s*\.\.\.SERVICE_OPERATIONS,\s*\.\.\.DOCTOR_OPERATIONS,?\s*\]\);$/m,
   );
   assert.doesNotMatch(main, /process\.(?:argv|env)/);
   const files = readdirSync(directory, { recursive: true, withFileTypes: true })

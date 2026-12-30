@@ -147,6 +147,17 @@ The vault is an identity provider of its own. It signs a short-lived token, whic
 - **Reach.** Reading every record of the [backend](../backend/data-layout.md), which holds no secret, its rules, the pool and the project's policy. The account's roles make it read-only, not the token.
 - **Lifetime.** The key has no end. The tokens the vault signs last 5 minutes, and the access they give at most an hour.
 
+### Scopes
+
+Each token asks for the narrowest [scope](../web/google-cloud/method-projects-serviceaccounts-generateaccesstoken.md) that the documentation lists for its reads:
+
+| Token | Scopes |
+| --- | --- |
+| Of `service.check` and `service.connect`, and of Codeman's jobs | `datastore` |
+| Of [`doctor`](doctor.md) | `datastore`, `firebase.readonly`, `cloudplatformprojects.readonly` and `iam` |
+
+Google lists no read-only scope for Firestore's data or [the identity pools](../web/google-cloud/method-projects-locations-workloadidentitypools-get.md). There, only the account's roles keep the token to reading.
+
 ### The setup script
 
 An owner of the project runs it in Cloud Shell, after reading it. Run again, it keeps what exists and goes on from where it stopped.

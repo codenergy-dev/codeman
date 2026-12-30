@@ -15,6 +15,8 @@ export class GitHubService {
   owner = "acme";
   login = "octocat";
   organizations = ["acme"];
+  /** Those of them that are a person's account. */
+  users: string[] = [];
   permissions: Record<string, string> = { metadata: "read", contents: "read" };
   /** The pair that works now. Any other was replaced or revoked. */
   pair: { access: string; refresh: string } | undefined;
@@ -72,9 +74,7 @@ export class GitHubService {
       return { status: 202, body: {} };
     });
     const signedIn = (read: () => unknown) => (call: ServiceRequest) =>
-      this.pair && call.headers.authorization === `Bearer ${this.pair.access}`
-        ? { body: read() }
-        : { status: 401, body: { message: `Bad credentials ${call.headers.authorization}` } };
+      this.refusal(call) ?? { body: read() };
     services.on(
       "GET api.github.com/user",
       signedIn(() => ({ login: this.login, email: "planted@example.com" })),
@@ -83,9 +83,19 @@ export class GitHubService {
       "GET api.github.com/user/installations",
       signedIn(() => ({
         total_count: this.organizations.length,
-        installations: this.organizations.map((login) => ({ account: { login } })),
+        installations: this.organizations.map((login, at) => ({
+          id: at + 1,
+          account: { login, type: this.users.includes(login) ? "User" : "Organization" },
+        })),
       })),
     );
+  }
+
+  /** What a call without the token that works now gets. */
+  refusal({ headers }: ServiceRequest): ServiceReply | undefined {
+    return this.pair && headers.authorization === `Bearer ${this.pair.access}`
+      ? undefined
+      : { status: 401, body: { message: `Bad credentials ${headers.authorization}` } };
   }
 
   /** The person creates the App. Gives where the browser goes back to. */

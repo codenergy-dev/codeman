@@ -18,8 +18,37 @@ export interface Launch {
   readonly args: readonly string[];
 }
 
-/** The one file that the broker shares with Codeman's jobs: how Google trades a token. */
-export const SHARED_CODE = fileURLToPath(new URL("../store/google.ts", import.meta.url));
+/**
+ * The files that the broker shares with Codeman's jobs: how Google trades a token, and how
+ * `doctor` reads settings, pipelines and variables by the jobs' own rules. A file that one of
+ * these imports is here too, which a test checks. Each only defines things when it is loaded.
+ */
+export const SHARED_CODE: readonly string[] = [
+  "action.ts",
+  "e2e.ts",
+  "gateway/bootstrap.ts",
+  "inference/engine.ts",
+  "inference/engines.ts",
+  "inference/gpu.ts",
+  "inference/images.ts",
+  "inference/ollama.ts",
+  "inference/providers.ts",
+  "inference/runpod.ts",
+  "inference/salad.ts",
+  "inference/vllm.ts",
+  "instructions.ts",
+  "kinds.ts",
+  "pipeline.ts",
+  "pool.ts",
+  "settings.ts",
+  "stages.ts",
+  "state.ts",
+  "store/backend.ts",
+  "store/firestore.ts",
+  "store/google.ts",
+  "store/store.ts",
+  "yaml.ts",
+].map((name) => fileURLToPath(new URL(`../${name}`, import.meta.url)));
 
 /**
  * The user's own broker. It takes nothing: the place comes from the system's list of users, so no
@@ -27,7 +56,7 @@ export const SHARED_CODE = fileURLToPath(new URL("../store/google.ts", import.me
  */
 export function ownLaunch(): Launch {
   const entry = fileURLToPath(new URL("./broker-main.ts", import.meta.url));
-  return { place: vaultPlace(), entry, code: [dirname(entry), SHARED_CODE], args: [] };
+  return { place: vaultPlace(), entry, code: [dirname(entry), ...SHARED_CODE], args: [] };
 }
 
 /** The options of Node.js for a broker: without them, or with any other, it does not run. */

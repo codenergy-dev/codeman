@@ -28,7 +28,14 @@ test("B-12: each service has its own whole hosts, and no two share one", () => {
   const hosts = Object.fromEntries(SERVICES.map((name) => [name, RULES[name].hosts]));
   assert.deepEqual(hosts, {
     github: ["github.com", "api.github.com"],
-    google: ["sts.googleapis.com", "iamcredentials.googleapis.com"],
+    google: [
+      "sts.googleapis.com",
+      "iamcredentials.googleapis.com",
+      "firestore.googleapis.com",
+      "firebaserules.googleapis.com",
+      "iam.googleapis.com",
+      "cloudresourcemanager.googleapis.com",
+    ],
     openrouter: ["openrouter.ai"],
     runpod: ["api.runpod.io"],
     salad: ["api.salad.com"],
@@ -104,6 +111,13 @@ test("C-7: only the listed addresses take a POST, and none of OpenRouter, Runpod
     ["github", "https://api.github.com/login/oauth/access_token"],
     ["github", "https://api.github.com/app-manifests/a/b/conversions"],
     ["google", "https://sts.googleapis.com/v1/token/more"],
+    ["google", "https://cloudresourcemanager.googleapis.com/v3/projects/a-project:setIamPolicy"],
+    ["google", "https://cloudresourcemanager.googleapis.com/v3/folders/1:getIamPolicy"],
+    [
+      "google",
+      "https://firestore.googleapis.com/v1/projects/a/databases/(default)/documents:commit",
+    ],
+    ["google", "https://iam.googleapis.com/v1/projects/a/serviceAccounts"],
     ["google", "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/a@b:signBlob"],
   ];
   for (const [service, url] of wrong) {
@@ -147,6 +161,40 @@ test("C-14: Salad gets at most 20 requests in any minute, the failed ones includ
   // One service at its limit does not stop the others.
   services.on("GET api.runpod.io", { body: {} });
   await http.json("runpod", RUNPOD);
+});
+
+test("C-14: work of many calls does not start when the minute has no room for them", async (t) => {
+  const { services, clock, http } = await start(t);
+  services.on("GET api.salad.com", { body: {} });
+  const call = () => http.json("salad", "https://api.salad.com/");
+  for (let done = 0; done < 15; done += 1) {
+    await call();
+    clock.pass(1000);
+  }
+  http.needRoom("salad", 5);
+  // The first call is 15 seconds old, and the third one 13.
+  assert.throws(() => http.needRoom("salad", 6), { code: "busy", message: /in 45 s/ });
+  assert.throws(() => http.needRoom("salad", 8), { code: "busy", message: /in 47 s/ });
+  http.needRoom("runpod", 60);
+  clock.pass(47_000);
+  http.needRoom("salad", 8);
+  assert.equal(services.requests.length, 15);
+});
+
+test("a service that asks for a pause is not one that refuses the credential", async (t) => {
+  const { services, http } = await start(t);
+  const cases: [number, Record<string, string>, string][] = [
+    [429, {}, "limited"],
+    [403, { "x-ratelimit-remaining": "0" }, "limited"],
+    [403, { "retry-after": "60" }, "limited"],
+    [403, { "x-ratelimit-remaining": "12" }, "refused"],
+    [401, { "retry-after": "60" }, "refused"],
+    [503, { "retry-after": "60" }, "answered"],
+  ];
+  for (const [status, headers, expected] of cases) {
+    services.on("GET api.runpod.io", { status, headers, body: "planted" });
+    await assert.rejects(http.json("runpod", RUNPOD), kind(expected), `${status}`);
+  }
 });
 
 test("L-2: a failure says what happened in this code's own words", async (t) => {

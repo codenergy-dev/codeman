@@ -611,6 +611,35 @@ export class GitHub {
     return textIn(await this.#read(context, token, "/user"), "login", LOGIN);
   }
 
+  /**
+   * The JSON at a path of the API, for `doctor/`. Its callers write the path: no argument of an
+   * operation gives one.
+   */
+  async read(context: Context, path: string): Promise<unknown> {
+    return this.#read(context, await this.token(context), path);
+  }
+
+  /** A file of a repository as it is; undefined when there is none. */
+  async file(context: Context, path: string): Promise<string | undefined> {
+    const token = await this.token(context);
+    const headers = {
+      ...apiHeaders(),
+      Accept: "application/vnd.github.raw+json",
+      Authorization: `Bearer ${token}`,
+    };
+    const { http } = this.#services;
+    try {
+      const bytes = await http.bytes("github", `${API}${path}`, {
+        headers,
+        signal: context.signal,
+      });
+      return bytes.toString("utf8");
+    } catch (error) {
+      if (error instanceof ServiceError && error.status === 404) return undefined;
+      throw error;
+    }
+  }
+
   #read({ signal }: Context, token: string, path: string): Promise<unknown> {
     return this.#services.http.json("github", `${API}${path}`, {
       headers: { ...apiHeaders(), Authorization: `Bearer ${token}` },

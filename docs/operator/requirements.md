@@ -104,6 +104,19 @@ The checkable form of [the operator's security](security.md) and the pages besid
 | R-8 | An error in a layer fails the operation, and returns nothing of the answer | 5 |
 | R-9 | Text that Codeman did not write is marked as untrusted, cleaned and limited | 5 |
 
+## Doctor
+
+| ID | Requirement | Step |
+| --- | --- | --- |
+| D-1 | Every check and every answer of the catalogue has a case that gives it, and [the page](doctor.md#the-checks) lists the same checks | 6 |
+| D-2 | A check that was not read, or shows nothing certain, says "cannot tell" and why. It is never good, even when the vault locks in the middle | 6 |
+| D-3 | A service that is not connected changes no answer of the other checks | 6 |
+| D-4 | A list that was cut, and what a run had no time for, is said with its count or its names | 6 |
+| D-5 | No value that `doctor` reads leaves the broker: neither a variable, a setting, a condition nor a balance | 6 |
+| D-6 | `doctor` only reads: each call is a `GET`, except the one of the project's policy | 6 |
+| D-7 | Its operations read only the organizations and repositories that GitHub listed to this sign-in | 6 |
+| D-8 | The scopes of `doctor` are in no other token, and the token of Codeman's jobs keeps its own | 6 |
+
 ## The log
 
 | ID | Requirement | Step |

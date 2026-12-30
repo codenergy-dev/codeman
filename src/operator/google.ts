@@ -1,6 +1,6 @@
 import { createECDH, createHash, createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { type GoogleIdentity, serviceAccountTokens } from "../store/google.ts";
+import { DATASTORE, type GoogleIdentity, serviceAccountTokens } from "../store/google.ts";
 import { encodeBase64url } from "./base64url.ts";
 import { drawn } from "./credential-formats.ts";
 import { ServiceError } from "./errors.ts";
@@ -30,6 +30,17 @@ export const GOOGLE_NAMES = {
 
 /** The whole life of a token that the vault signs. */
 const TOKEN_SECONDS = 5 * 60;
+/**
+ * What `doctor` may do with its token, the narrowest that docs/web/ lists for each read: the
+ * database, the rules, the project's policy, and the pool. The last has no read-only form, so the
+ * service account's roles are what keeps it to reading.
+ */
+export const DOCTOR_SCOPES = [
+  DATASTORE,
+  "https://www.googleapis.com/auth/firebase.readonly",
+  "https://www.googleapis.com/auth/cloudplatformprojects.readonly",
+  "https://www.googleapis.com/auth/iam",
+] as const;
 /** Google's clock may be behind this one. */
 const EARLY_SECONDS = 30;
 /** How long new access may take to apply, and the pause between tries. */
@@ -171,8 +182,44 @@ export class GoogleCloud {
     return { project };
   }
 
+  /** The project that the vault reaches; undefined when Google Cloud is not connected. */
+  connected({ vault }: Context): { project: string; number: string } | undefined {
+    const { credentials, settings } = vault.contents;
+    const project = settings["google.project"];
+    const number = settings["google.project-number"];
+    return credentials["google.key"] && project && number ? { project, number } : undefined;
+  }
+
+  /**
+   * What reads addresses of Google Cloud for `doctor/`, with one token for them all. The callers
+   * write the addresses. A `POST` is for the one read that has no other form.
+   */
+  async reader(context: Context): Promise<(url: string, body?: unknown) => Promise<unknown>> {
+    const { project, number } = this.connected(context) ?? { project: "", number: "" };
+    const key = context.vault.contents.credentials["google.key"] as string;
+    const token = await this.#token(context, project, number, key, DOCTOR_SCOPES);
+    const { http } = this.#services;
+    const { signal } = context;
+    return (url, body) => {
+      const headers = { Authorization: `Bearer ${token}` };
+      if (body === undefined) return http.json("google", url, { headers, signal });
+      return http.json("google", url, {
+        method: "POST",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+      });
+    };
+  }
+
   /** The same exchange as the jobs' own, with a token that the vault signs in GitHub's place. */
-  async #token(context: Context, project: string, number: string, key: string): Promise<string> {
+  async #token(
+    context: Context,
+    project: string,
+    number: string,
+    key: string,
+    scopes?: readonly string[],
+  ): Promise<string> {
     const { http, clock } = this.#services;
     const keep = (token: string) => this.#services.keep("google", "token", token);
     const tokens = serviceAccountTokens(operatorIdentity(project, number), {
@@ -182,6 +229,7 @@ export class GoogleCloud {
         return token;
       },
       mask: keep,
+      ...(scopes ? { scopes } : {}),
       fetch: http.fetchFor("google", { signal: context.signal, reasons: [DENIED, ...UNKNOWN] }),
       now: () => clock.wall(),
     });

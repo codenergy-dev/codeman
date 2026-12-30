@@ -50,7 +50,7 @@ export function testLaunch(place: Place): Launch {
   return {
     place,
     entry: join(here, "operator-process.ts"),
-    code: [here, fileURLToPath(new URL("../operator/", import.meta.url)), SHARED_CODE],
+    code: [here, fileURLToPath(new URL("../operator/", import.meta.url)), ...SHARED_CODE],
     args: [place.directory],
   };
 }

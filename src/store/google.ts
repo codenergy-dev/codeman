@@ -6,8 +6,8 @@ const STS = "https://sts.googleapis.com/v1/token";
 const IAM_CREDENTIALS = "https://iamcredentials.googleapis.com/v1";
 /** What the federated token may do: impersonate the service account, which IAM checks. */
 const CLOUD_PLATFORM = "https://www.googleapis.com/auth/cloud-platform";
-/** What the service account's token may do: Firestore only. */
-const DATASTORE = "https://www.googleapis.com/auth/datastore";
+/** What the token of Codeman's jobs may do: Firestore only. */
+export const DATASTORE = "https://www.googleapis.com/auth/datastore";
 /** A token is renewed this long before it expires. */
 const MARGIN_MS = 5 * 60_000;
 
@@ -39,12 +39,14 @@ export interface TokenOptions {
   idToken: (audience: string) => Promise<string>;
   /** Keeps each token out of the logs. */
   mask: (secret: string) => void;
+  /** What the token may do. The jobs never give it: only the operator, which reads more. */
+  scopes?: readonly string[];
   fetch?: Fetch;
   now?: () => number;
 }
 
 /**
- * Access tokens for Firestore, as the service account, with no key stored anywhere (decision 3
+ * Access tokens for Firestore, unless others are asked, as the service account, with no key stored anywhere (decision 3
  * of the backend plan): the job's OIDC token from GitHub is exchanged at Google's STS for a
  * federated token, which the provider's attribute condition admits only for the organization's
  * repositories; with it, IAM Credentials gives a token of the service account. A token is kept
@@ -58,6 +60,7 @@ export function serviceAccountTokens(
   if (problem) throw new Error(problem);
   const fetchFn = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
+  const scope = options.scopes ?? [DATASTORE];
   let current: { token: string; expires: number } | undefined;
   let pending: Promise<string> | undefined;
   const renew = async (): Promise<string> => {
@@ -79,7 +82,7 @@ export function serviceAccountTokens(
       fetchFn,
       `${IAM_CREDENTIALS}/projects/-/serviceAccounts/${encodeURIComponent(identity.serviceAccount)}:generateAccessToken`,
       "IAM Credentials",
-      { scope: [DATASTORE], lifetime: "3600s" },
+      { scope, lifetime: "3600s" },
       federated.access_token,
     )) as { accessToken?: unknown; expireTime?: unknown };
     const expires = typeof account.expireTime === "string" ? Date.parse(account.expireTime) : NaN;

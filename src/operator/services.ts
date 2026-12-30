@@ -1,4 +1,5 @@
 import type { Clock } from "./clock.ts";
+import { Records } from "./doctor/records.ts";
 import { GitHub } from "./github.ts";
 import { GoogleCloud } from "./google.ts";
 import { RETURN_PORTS } from "./loopback.ts";
@@ -28,6 +29,8 @@ export class Services {
   readonly ports: readonly number[];
   readonly github: GitHub;
   readonly google: GoogleCloud;
+  /** What `doctor` read, for the checks that compare repositories. */
+  readonly records: Records;
   readonly #contents: () => VaultContents | undefined;
   /** What a service gave, or the vault held, since the unlock, by its value. */
   readonly #passing = new Map<string, { readonly service: ServiceName; readonly name: string }>();
@@ -46,6 +49,7 @@ export class Services {
     this.http = new ServiceHttp(fetch, clock, this.timers, (service) => this.#foreign(service));
     this.github = new GitHub(this);
     this.google = new GoogleCloud(this);
+    this.records = new Records(clock);
   }
 
   /** The tokens and the credentials of a moment ago, which no answer may hold either. */

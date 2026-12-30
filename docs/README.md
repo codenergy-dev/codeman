@@ -73,12 +73,13 @@ New to Codeman? Read the [README](../README.md), then follow [Installation](inst
 
 ## Operate from your computer
 
-An app and a CLI that check, from your own computer, how Codeman is set up. The CLI connects the services and shows how each one is. The app, and the check of the whole setup, do not exist yet.
+An app and a CLI that check, from your own computer, how Codeman is set up. The CLI connects the services, and `codeman doctor` checks the whole setup. The app does not exist yet.
 
 | Page | Read it to … |
 | --- | --- |
 | [The operator's security](operator/security.md) | Know what the app and the CLI protect, what they do not, and what each operation asks of you |
 | [The CLI](operator/cli.md) | Start `codeman`, connect each service, and use its commands in a script |
+| [Doctor](operator/doctor.md) | Find what is wrong in a setup, know what each check reads, and what none can see |
 | [The vault](operator/vault.md) | Know the encrypted file that holds the credentials, and its password |
 | [The broker](operator/broker.md) | Know the process that opens the vault, and when it locks |
 | [What operations return](operator/results.md) | Know how answers are kept free of credentials, and what the log keeps |

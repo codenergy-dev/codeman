@@ -1,0 +1,1185 @@
+{
+  "note": {
+    "text": {
+      "en": "doctor says that a secret exists, and not that it is right: nobody can read one. A manual run proves the whole setup, and changes nothing."
+    },
+    "docs": "docs/installation/setup.md#6-check-the-setup"
+  },
+  "reasons": {
+    "locked": {
+      "en": "The vault locked before this was read. Run doctor again."
+    },
+    "not-connected": {
+      "en": "The service is not connected to the operator. Connect it to check this."
+    },
+    "no-permission": {
+      "en": "The operator may not read this. The person signed in must be an owner of the organization, and the operator's App or account must have its permissions."
+    },
+    "refused": {
+      "en": "The service refused the operator's credential. Connect it again."
+    },
+    "limited": {
+      "en": "The service asked for a pause, after too many calls. Try again in a few minutes."
+    },
+    "unreachable": {
+      "en": "The service could not be reached, or did not answer in time."
+    },
+    "not-found": {
+      "en": "The service says that there is no such thing, or that the operator may not see it."
+    },
+    "unexpected": {
+      "en": "The service answered something that the operator does not know."
+    },
+    "not-checked": {
+      "en": "The run reached its limit before this. Ask for one organization or repository."
+    },
+    "cut": {
+      "en": "Only {read} of {total} were read, the most that the operator reads."
+    },
+    "settings-wrong": {
+      "en": "It depends on the settings, which could not be used."
+    },
+    "files-wrong": {
+      "en": "It depends on the workflow files, which are missing or could not be used."
+    },
+    "variables-missing": {
+      "en": "It depends on variables that are missing."
+    },
+    "other-project": {
+      "en": "The variables of the backend name another project than the one connected to the operator."
+    },
+    "no-backend": {
+      "en": "No repository that was read has the three variables of the backend in their right form."
+    },
+    "no-commit": {
+      "en": "No full commit of Codeman that exists is pinned."
+    },
+    "other-version": {
+      "en": "The repository runs a Codeman with templates of version {version}, and this operator knows version {expected}. Run the operator from the same commit."
+    }
+  },
+  "checks": {
+    "github.organizations": {
+      "title": {
+        "en": "Organizations of the operator's App"
+      },
+      "causes": {
+        "en": "Nothing on GitHub is checked."
+      },
+      "docs": "docs/operator/credentials.md#github",
+      "codes": {
+        "listed": {
+          "status": "good",
+          "text": {
+            "en": "The operator's App reaches {total} organizations or accounts."
+          }
+        },
+        "none": {
+          "status": "warning",
+          "text": {
+            "en": "The operator's App is installed nowhere that you may see."
+          }
+        },
+        "cut": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "Only {read} of {total} organizations were listed."
+          }
+        }
+      }
+    },
+    "github.repositories": {
+      "title": {
+        "en": "Repositories of the operator's App"
+      },
+      "causes": {
+        "en": "The repositories that are not listed are not checked."
+      },
+      "docs": "docs/operator/credentials.md#github",
+      "codes": {
+        "listed": {
+          "status": "good",
+          "text": {
+            "en": "The operator's App reaches {total} repositories."
+          }
+        },
+        "none": {
+          "status": "warning",
+          "text": {
+            "en": "The operator's App reaches no repository that you may see."
+          }
+        },
+        "cut": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "Only {read} of {total} repositories were listed."
+          }
+        },
+        "unseen-organization": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The operator's App does not reach {organizations}. Install it there, or check the name."
+          }
+        },
+        "unseen-repository": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The operator's App does not reach {repositories}. Give it that repository, or check the name."
+          }
+        }
+      }
+    },
+    "app.installed": {
+      "title": {
+        "en": "Codeman's App on the organization"
+      },
+      "causes": {
+        "en": "The step Run actions/create-github-app-token fails."
+      },
+      "docs": "docs/installation/setup.md#1-register-the-github-app",
+      "codes": {
+        "installed": {
+          "status": "good",
+          "text": {
+            "en": "The App is installed on every repository of the organization."
+          }
+        },
+        "not-installed": {
+          "status": "problem",
+          "text": {
+            "en": "The App that CODEMAN_GITHUB_APP_CLIENT_ID names is not installed on the organization."
+          }
+        },
+        "suspended": {
+          "status": "problem",
+          "text": {
+            "en": "The App's installation is suspended."
+          }
+        },
+        "selected": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The App is installed on selected repositories, and GitHub tells only the App which ones. Look at its installation in the organization's settings."
+          }
+        },
+        "user-account": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "GitHub lists the Apps of an organization, and not those of a person's account."
+          }
+        }
+      }
+    },
+    "app.permissions": {
+      "title": {
+        "en": "Permissions of Codeman's App"
+      },
+      "causes": {
+        "en": "A job fails when it asks for a token, or cannot write its result."
+      },
+      "docs": "docs/installation/setup.md#1-register-the-github-app",
+      "codes": {
+        "enough": {
+          "status": "good",
+          "text": {
+            "en": "The installation has every permission that Codeman uses."
+          }
+        },
+        "lacking": {
+          "status": "problem",
+          "text": {
+            "en": "The installation lacks these permissions, or has them only to read: {names}."
+          }
+        },
+        "no-app": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The App is not installed."
+          }
+        },
+        "user-account": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "GitHub lists the Apps of an organization, and not those of a person's account."
+          }
+        }
+      }
+    },
+    "secrets.present": {
+      "title": {
+        "en": "Secrets that every run needs"
+      },
+      "causes": {
+        "en": "The step Run actions/create-github-app-token fails, or a key cannot be encrypted."
+      },
+      "docs": "docs/installation/setup.md#secrets",
+      "codes": {
+        "present": {
+          "status": "good",
+          "text": {
+            "en": "These secrets exist. Nobody can read whether they are right: {names}."
+          }
+        },
+        "missing": {
+          "status": "problem",
+          "text": {
+            "en": "These secrets do not reach the repository: {names}."
+          }
+        }
+      }
+    },
+    "secrets.provider": {
+      "title": {
+        "en": "Secrets of the providers"
+      },
+      "causes": {
+        "en": "The jobs that open and close a run's key fail."
+      },
+      "docs": "docs/installation/setup.md#secrets",
+      "codes": {
+        "present": {
+          "status": "good",
+          "text": {
+            "en": "These secrets exist. Nobody can read whether they are right: {names}."
+          }
+        },
+        "missing": {
+          "status": "problem",
+          "text": {
+            "en": "The settings use providers whose secrets do not reach the repository: {names}."
+          }
+        }
+      }
+    },
+    "variables.present": {
+      "title": {
+        "en": "Variables that every run needs"
+      },
+      "causes": {
+        "en": "The run fails in select, and starts no task."
+      },
+      "docs": "docs/installation/setup.md#variables",
+      "codes": {
+        "present": {
+          "status": "good",
+          "text": {
+            "en": "These variables have a value: {names}."
+          }
+        },
+        "missing": {
+          "status": "problem",
+          "text": {
+            "en": "These variables are missing or empty: {names}."
+          }
+        }
+      }
+    },
+    "variables.provider": {
+      "title": {
+        "en": "Variables of the providers"
+      },
+      "causes": {
+        "en": "No pod can be created."
+      },
+      "docs": "docs/installation/setup.md#variables",
+      "codes": {
+        "present": {
+          "status": "good",
+          "text": {
+            "en": "These variables have a value: {names}."
+          }
+        },
+        "none-needed": {
+          "status": "good",
+          "text": {
+            "en": "The settings use no provider that needs a variable."
+          }
+        },
+        "missing": {
+          "status": "problem",
+          "text": {
+            "en": "The settings use Salad, whose variables are missing or empty: {names}."
+          }
+        }
+      }
+    },
+    "variables.form": {
+      "title": {
+        "en": "Form of the variables"
+      },
+      "causes": {
+        "en": "The run fails in select, and starts no task."
+      },
+      "docs": "docs/installation/setup.md#steps",
+      "codes": {
+        "well-formed": {
+          "status": "good",
+          "text": {
+            "en": "The variables that exist have the form that Codeman asks for."
+          }
+        },
+        "malformed": {
+          "status": "problem",
+          "text": {
+            "en": "These variables do not have the form that Codeman asks for: {names}."
+          }
+        }
+      }
+    },
+    "credentials.plan": {
+      "title": {
+        "en": "Credentials of the organization in a private repository"
+      },
+      "causes": {
+        "en": "A run finds no secret or variable, although the organization has it."
+      },
+      "docs": "docs/installation/setup.md#3-add-the-credentials",
+      "codes": {
+        "not-affected": {
+          "status": "good",
+          "text": {
+            "en": "The plan of the organization does not matter: the repository is public, or has what it needs."
+          }
+        },
+        "plan-unknown": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The repository is private and gets these from the organization, which GitHub Free does not allow. The operator does not see the plan: {names}."
+          }
+        }
+      }
+    },
+    "workflow.files": {
+      "title": {
+        "en": "Workflow files"
+      },
+      "causes": {
+        "en": "Codeman does not run in this repository."
+      },
+      "docs": "docs/installation/setup.md#add-the-workflow-files",
+      "codes": {
+        "present": {
+          "status": "good",
+          "text": {
+            "en": "The default branch has both workflow files."
+          }
+        },
+        "missing": {
+          "status": "problem",
+          "text": {
+            "en": "The default branch lacks {file}."
+          }
+        },
+        "missing-both": {
+          "status": "problem",
+          "text": {
+            "en": "The default branch has none of the two workflow files."
+          }
+        }
+      }
+    },
+    "workflow.select": {
+      "title": {
+        "en": "Call to Codeman in codeman.yml"
+      },
+      "causes": {
+        "en": "The run fails in select, and starts no task."
+      },
+      "docs": "docs/installation/setup.md#add-the-workflow-files",
+      "codes": {
+        "calls-codeman": {
+          "status": "good",
+          "text": {
+            "en": "codeman.yml calls the select.yml of codenergy-dev/codeman."
+          }
+        },
+        "not-codeman": {
+          "status": "problem",
+          "text": {
+            "en": "No job of codeman.yml calls the select.yml of codenergy-dev/codeman."
+          }
+        },
+        "malformed": {
+          "status": "problem",
+          "text": {
+            "en": "{file} cannot be read from line {line} on."
+          }
+        }
+      }
+    },
+    "workflow.pin": {
+      "title": {
+        "en": "Commit of Codeman that the files pin"
+      },
+      "causes": {
+        "en": "The run fails at its start, or the code that holds your secrets can change without you."
+      },
+      "docs": "docs/installation/setup.md#add-the-workflow-files",
+      "codes": {
+        "commit": {
+          "status": "good",
+          "text": {
+            "en": "Both files pin a full commit."
+          }
+        },
+        "placeholder": {
+          "status": "problem",
+          "text": {
+            "en": "{file}, line {line}, still has the placeholder of the template instead of a commit."
+          }
+        },
+        "pipeline-ref": {
+          "status": "problem",
+          "text": {
+            "en": "{file}, line {line}, pins {ref}, which is not a full commit. Codeman refuses that in the pipeline."
+          }
+        },
+        "ref": {
+          "status": "warning",
+          "text": {
+            "en": "{file}, line {line}, pins {ref}, which is not a full commit."
+          }
+        }
+      }
+    },
+    "workflow.same-commit": {
+      "title": {
+        "en": "Same commit in both files"
+      },
+      "causes": {
+        "en": "The run fails after select: one run has one commit of Codeman."
+      },
+      "docs": "docs/installation/setup.md#add-the-workflow-files",
+      "codes": {
+        "same": {
+          "status": "good",
+          "text": {
+            "en": "Both files pin the same commit."
+          }
+        },
+        "different": {
+          "status": "problem",
+          "text": {
+            "en": "The workflow files pin different commits of Codeman."
+          }
+        },
+        "elsewhere": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The pipeline is in another repository, which the operator does not read."
+          }
+        }
+      }
+    },
+    "workflow.on-main": {
+      "title": {
+        "en": "Commit on Codeman's main branch"
+      },
+      "causes": {
+        "en": "The run fails at its start or in select."
+      },
+      "docs": "docs/installation/setup.md#choose-codemans-commit",
+      "codes": {
+        "on-main": {
+          "status": "good",
+          "text": {
+            "en": "The commit {commit} is on the main branch of codenergy-dev/codeman."
+          }
+        },
+        "not-on-main": {
+          "status": "problem",
+          "text": {
+            "en": "The commit {commit} is not on the main branch of codenergy-dev/codeman."
+          }
+        },
+        "not-found": {
+          "status": "problem",
+          "text": {
+            "en": "codenergy-dev/codeman has no commit {commit}."
+          }
+        }
+      }
+    },
+    "workflow.template": {
+      "title": {
+        "en": "Version of the templates"
+      },
+      "causes": {
+        "en": "The run fails in select, and starts no task."
+      },
+      "docs": "docs/installation/setup.md#move-to-another-version",
+      "codes": {
+        "same": {
+          "status": "good",
+          "text": {
+            "en": "The files are of the version {version}, which the commit expects."
+          }
+        },
+        "different": {
+          "status": "problem",
+          "text": {
+            "en": "The files are of the version {version} of the templates, and the commit expects {expected}."
+          }
+        },
+        "no-version": {
+          "status": "problem",
+          "text": {
+            "en": "codeman.yml gives no template-version, and the commit expects {expected}."
+          }
+        }
+      }
+    },
+    "workflow.token": {
+      "title": {
+        "en": "Permission to ask for GitHub's OIDC token"
+      },
+      "causes": {
+        "en": "No job reaches the backend, so the run fails in select."
+      },
+      "docs": "docs/installation/setup.md#add-the-workflow-files",
+      "codes": {
+        "asked": {
+          "status": "good",
+          "text": {
+            "en": "The jobs that reach the backend have id-token: write."
+          }
+        },
+        "not-asked": {
+          "status": "problem",
+          "text": {
+            "en": "{file}: the job of line {line} does not have id-token: write."
+          }
+        }
+      }
+    },
+    "workflow.pipeline": {
+      "title": {
+        "en": "Pipeline"
+      },
+      "causes": {
+        "en": "No task runs, and each gets a comment about the pipeline."
+      },
+      "docs": "docs/tasks/pipeline.md#what-codeman-enforces-and-what-it-teaches",
+      "codes": {
+        "valid": {
+          "status": "good",
+          "text": {
+            "en": "The pipeline follows what Codeman enforces."
+          }
+        },
+        "invalid": {
+          "status": "problem",
+          "text": {
+            "en": "{file} does not follow what Codeman enforces. The first problem is at line {line}."
+          }
+        },
+        "not-called": {
+          "status": "problem",
+          "text": {
+            "en": "{file} does not call one pipeline as Codeman needs. See line {line}."
+          }
+        },
+        "elsewhere": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The pipeline is in another repository, which the operator does not read."
+          }
+        }
+      }
+    },
+    "settings.organization": {
+      "title": {
+        "en": "Settings of the organization"
+      },
+      "causes": {
+        "en": "The run fails in select, and starts no task."
+      },
+      "docs": "docs/installation/shared-settings.md#create-the-variable",
+      "codes": {
+        "valid": {
+          "status": "good",
+          "text": {
+            "en": "CODEMAN_SETTINGS can be read."
+          }
+        },
+        "none": {
+          "status": "good",
+          "text": {
+            "en": "There is no CODEMAN_SETTINGS, which is optional."
+          }
+        },
+        "malformed": {
+          "status": "problem",
+          "text": {
+            "en": "CODEMAN_SETTINGS has a mistake at line {line}."
+          }
+        }
+      }
+    },
+    "settings.repository": {
+      "title": {
+        "en": "Settings of the repository"
+      },
+      "causes": {
+        "en": "The run fails in select, and starts no task."
+      },
+      "docs": "docs/installation/setup.md#add-the-settings",
+      "codes": {
+        "valid": {
+          "status": "good",
+          "text": {
+            "en": ".codeman/settings.yml can be read."
+          }
+        },
+        "none": {
+          "status": "good",
+          "text": {
+            "en": "There is no .codeman/settings.yml, which is optional."
+          }
+        },
+        "malformed": {
+          "status": "problem",
+          "text": {
+            "en": ".codeman/settings.yml has a mistake at line {line}."
+          }
+        }
+      }
+    },
+    "settings.model": {
+      "title": {
+        "en": "Model and provider of the settings"
+      },
+      "causes": {
+        "en": "The task is blocked, with a comment about the settings."
+      },
+      "docs": "docs/installation/setup.md#add-the-settings",
+      "codes": {
+        "complete": {
+          "status": "good",
+          "text": {
+            "en": "The settings give a model, and fit their providers."
+          }
+        },
+        "no-model": {
+          "status": "problem",
+          "text": {
+            "en": "No settings give a model, so no agent can run."
+          }
+        },
+        "do-not-fit": {
+          "status": "problem",
+          "text": {
+            "en": "The organization's and the repository's settings do not fit each other or their provider."
+          }
+        }
+      }
+    },
+    "settings.pool": {
+      "title": {
+        "en": "Pool of the settings"
+      },
+      "causes": {
+        "en": "The run fails in select, and starts no task."
+      },
+      "docs": "docs/installation/shared-settings.md#settings-only-the-organization-sets",
+      "codes": {
+        "valid": {
+          "status": "good",
+          "text": {
+            "en": "The organization is in the pool that it declares, or is alone."
+          }
+        },
+        "itself-missing": {
+          "status": "problem",
+          "text": {
+            "en": "The pool of CODEMAN_SETTINGS does not include the organization itself."
+          }
+        }
+      }
+    },
+    "backend.database": {
+      "title": {
+        "en": "Database of the backend"
+      },
+      "causes": {
+        "en": "The run fails in select: Firestore refuses the read."
+      },
+      "docs": "docs/installation/setup.md#steps",
+      "codes": {
+        "ready": {
+          "status": "good",
+          "text": {
+            "en": "The project has a (default) database of Firestore, in native mode."
+          }
+        },
+        "missing": {
+          "status": "problem",
+          "text": {
+            "en": "The project has no database called (default)."
+          }
+        },
+        "not-native": {
+          "status": "problem",
+          "text": {
+            "en": "The (default) database is not in Firestore's native mode."
+          }
+        },
+        "other-edition": {
+          "status": "warning",
+          "text": {
+            "en": "The (default) database is not of the Standard edition, which is the one that Codeman is made for."
+          }
+        }
+      }
+    },
+    "backend.rules": {
+      "title": {
+        "en": "Rules of the database"
+      },
+      "causes": {
+        "en": "Anyone with the address of the database may read or change Codeman's records."
+      },
+      "docs": "docs/installation/backend-maintenance.md#rules",
+      "codes": {
+        "closed": {
+          "status": "good",
+          "text": {
+            "en": "The rules let no client in."
+          }
+        },
+        "open": {
+          "status": "problem",
+          "text": {
+            "en": "The rules have a statement that may let a client in."
+          }
+        },
+        "none": {
+          "status": "warning",
+          "text": {
+            "en": "No rules are published for the (default) database. Publish Codeman's, which let no client in."
+          }
+        }
+      }
+    },
+    "backend.role": {
+      "title": {
+        "en": "Role of the service account"
+      },
+      "causes": {
+        "en": "The run fails in select: Firestore refuses the read."
+      },
+      "docs": "docs/installation/backend-maintenance.md#its-role-on-the-project",
+      "codes": {
+        "only-needed": {
+          "status": "good",
+          "text": {
+            "en": "The service account has the role Cloud Datastore User on the project, and no other."
+          }
+        },
+        "more-roles": {
+          "status": "warning",
+          "text": {
+            "en": "The service account has more roles on the project than Cloud Datastore User, the one it needs."
+          }
+        },
+        "missing": {
+          "status": "problem",
+          "text": {
+            "en": "The service account has no role on the project."
+          }
+        },
+        "other-roles": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The service account has other roles, or one with a condition, and the operator cannot say whether they are enough."
+          }
+        }
+      }
+    },
+    "backend.provider": {
+      "title": {
+        "en": "Identity provider"
+      },
+      "causes": {
+        "en": "The run fails in select: Google's STS refuses the token."
+      },
+      "docs": "docs/installation/backend-maintenance.md#the-provider",
+      "codes": {
+        "ready": {
+          "status": "good",
+          "text": {
+            "en": "The pool and its provider are active, and accept GitHub's tokens."
+          }
+        },
+        "missing": {
+          "status": "problem",
+          "text": {
+            "en": "The pool or the provider that CODEMAN_WORKLOAD_IDENTITY_PROVIDER names does not exist."
+          }
+        },
+        "disabled": {
+          "status": "problem",
+          "text": {
+            "en": "The pool or its provider is disabled or deleted."
+          }
+        },
+        "other-issuer": {
+          "status": "problem",
+          "text": {
+            "en": "The provider accepts the tokens of another issuer, and not GitHub's."
+          }
+        },
+        "other-audience": {
+          "status": "problem",
+          "text": {
+            "en": "The provider accepts only other audiences than the one that Codeman's jobs ask for."
+          }
+        }
+      }
+    },
+    "backend.condition": {
+      "title": {
+        "en": "Condition of the identity provider"
+      },
+      "causes": {
+        "en": "The run fails in select: Google's STS refuses the token. A condition that admits too much lets others reach the backend."
+      },
+      "docs": "docs/installation/setup.md#choose-the-attribute-condition",
+      "codes": {
+        "admits": {
+          "status": "good",
+          "text": {
+            "en": "The condition admits Codeman's jobs of {repositories}."
+          }
+        },
+        "none": {
+          "status": "problem",
+          "text": {
+            "en": "The provider has no condition, so any repository of GitHub reaches the backend."
+          }
+        },
+        "admits-anyone": {
+          "status": "problem",
+          "text": {
+            "en": "The condition also admits repositories of owners that it does not name."
+          }
+        },
+        "admits-other-jobs": {
+          "status": "warning",
+          "text": {
+            "en": "The condition also admits other workflows or other jobs of the repositories than Codeman's own."
+          }
+        },
+        "refuses-owner": {
+          "status": "problem",
+          "text": {
+            "en": "The condition does not have the owner's ID of {repositories}."
+          }
+        },
+        "refuses-repository": {
+          "status": "problem",
+          "text": {
+            "en": "The condition does not have the ID of {repositories}."
+          }
+        },
+        "refuses-workflow": {
+          "status": "problem",
+          "text": {
+            "en": "The condition refuses codeman.yml on the default branch of {repositories}."
+          }
+        },
+        "refuses-job": {
+          "status": "problem",
+          "text": {
+            "en": "The condition refuses the workflows of Codeman that {repositories} calls."
+          }
+        },
+        "refuses": {
+          "status": "problem",
+          "text": {
+            "en": "The condition refuses Codeman's jobs of {repositories}."
+          }
+        },
+        "unknown-form": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The condition has a form that the operator does not evaluate. Compare it with the documented ones."
+          }
+        }
+      }
+    },
+    "backend.impersonation": {
+      "title": {
+        "en": "Access of the pool to the service account"
+      },
+      "causes": {
+        "en": "The run fails in select: IAM Credentials refuses the request."
+      },
+      "docs": "docs/installation/backend-maintenance.md#who-may-act-as-it",
+      "codes": {
+        "needs-role": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "It is in the service account's own policy, which none of the operator's roles reads. The command in the documentation shows it."
+          }
+        }
+      }
+    },
+    "provider.key": {
+      "title": {
+        "en": "The operator's key"
+      },
+      "causes": {
+        "en": "The operator sees nothing of the account. If Codeman has the same key, its runs fail too."
+      },
+      "docs": "docs/operator/credentials.md#connecting",
+      "codes": {
+        "accepted": {
+          "status": "good",
+          "text": {
+            "en": "The provider accepts the operator's own key. Nobody can read whether Codeman's works."
+          }
+        },
+        "refused": {
+          "status": "warning",
+          "text": {
+            "en": "The provider refuses the operator's own key. Connect it again."
+          }
+        },
+        "other-account": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The repositories use another Salad organization than the one of the operator's key."
+          }
+        }
+      }
+    },
+    "provider.credits": {
+      "title": {
+        "en": "Credits of the account"
+      },
+      "causes": {
+        "en": "A run stops, or no pod is created."
+      },
+      "docs": "docs/installation/setup.md#2-prepare-openrouter",
+      "codes": {
+        "left": {
+          "status": "good",
+          "text": {
+            "en": "The account has credits left."
+          }
+        },
+        "low": {
+          "status": "warning",
+          "text": {
+            "en": "The account has less than 1 USD left."
+          }
+        },
+        "none": {
+          "status": "problem",
+          "text": {
+            "en": "The account has no credits left."
+          }
+        },
+        "other-account": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The repositories use another Salad organization than the one of the operator's key."
+          }
+        },
+        "not-visible": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The provider has no documented way to read the balance with this key. Look at its console."
+          }
+        }
+      }
+    },
+    "pool.list": {
+      "title": {
+        "en": "Pool that the members declare"
+      },
+      "causes": {
+        "en": "The organizations do not batch their tasks together."
+      },
+      "docs": "docs/installation/pool.md#add-an-organization",
+      "codes": {
+        "same": {
+          "status": "good",
+          "text": {
+            "en": "The organizations declare the same pool."
+          }
+        },
+        "different": {
+          "status": "problem",
+          "text": {
+            "en": "These organizations do not declare the same pool: {organizations}."
+          }
+        },
+        "not-seen": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The operator read no repository of these organizations that uses Codeman: {organizations}."
+          }
+        }
+      }
+    },
+    "pool.app": {
+      "title": {
+        "en": "App of the members"
+      },
+      "causes": {
+        "en": "A run cannot start another member's run."
+      },
+      "docs": "docs/installation/pool.md#add-an-organization",
+      "codes": {
+        "same": {
+          "status": "good",
+          "text": {
+            "en": "The organizations use the same App, which is public, since it is installed on each."
+          }
+        },
+        "different": {
+          "status": "problem",
+          "text": {
+            "en": "These organizations use different Apps: {organizations}."
+          }
+        },
+        "not-seen": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The operator read no repository of these organizations that uses Codeman: {organizations}."
+          }
+        },
+        "not-everywhere": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "Those that have it have the same, and some repository lacks it."
+          }
+        }
+      }
+    },
+    "pool.backend": {
+      "title": {
+        "en": "Backend of the members"
+      },
+      "causes": {
+        "en": "The organizations do not batch their tasks together."
+      },
+      "docs": "docs/installation/pool.md#add-an-organization",
+      "codes": {
+        "same": {
+          "status": "good",
+          "text": {
+            "en": "The organizations use the same project, provider and service account."
+          }
+        },
+        "different": {
+          "status": "problem",
+          "text": {
+            "en": "These organizations use different backends: {organizations}."
+          }
+        },
+        "not-seen": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The operator read no repository of these organizations that uses Codeman: {organizations}."
+          }
+        },
+        "not-everywhere": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "Those that have it have the same, and some repository lacks it."
+          }
+        }
+      }
+    },
+    "pool.commit": {
+      "title": {
+        "en": "Commit of Codeman of the members"
+      },
+      "causes": {
+        "en": "Their runs share records whose format a version may change."
+      },
+      "docs": "docs/installation/pool.md#add-an-organization",
+      "codes": {
+        "same": {
+          "status": "good",
+          "text": {
+            "en": "The organizations pin the same commit of Codeman."
+          }
+        },
+        "different": {
+          "status": "problem",
+          "text": {
+            "en": "These organizations pin different commits of Codeman: {organizations}."
+          }
+        },
+        "not-seen": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The operator read no repository of these organizations that uses Codeman: {organizations}."
+          }
+        },
+        "not-everywhere": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "Those that have it have the same, and some repository lacks it."
+          }
+        }
+      }
+    },
+    "pool.salad": {
+      "title": {
+        "en": "Salad project of the members"
+      },
+      "causes": {
+        "en": "They do not share pods."
+      },
+      "docs": "docs/installation/pool.md#add-an-organization",
+      "codes": {
+        "same": {
+          "status": "good",
+          "text": {
+            "en": "The organizations use the same Salad organization and project."
+          }
+        },
+        "different": {
+          "status": "problem",
+          "text": {
+            "en": "These organizations use different Salad organizations or projects: {organizations}."
+          }
+        },
+        "not-seen": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The operator read no repository of these organizations that uses Codeman: {organizations}."
+          }
+        },
+        "not-everywhere": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "Those that have it have the same, and some repository lacks it."
+          }
+        }
+      }
+    },
+    "pool.keys": {
+      "title": {
+        "en": "Keys of the members"
+      },
+      "causes": {
+        "en": "Their runs fail, or do not share pods."
+      },
+      "docs": "docs/installation/pool.md#add-an-organization",
+      "codes": {
+        "not-visible": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "The App's private key and the GPU account's key must be the same in each organization, and nobody can read them: {organizations}."
+          }
+        }
+      }
+    }
+  }
+}
