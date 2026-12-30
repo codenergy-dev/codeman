@@ -93,6 +93,10 @@ export interface Context {
   /** The open vault. Reading it throws while the vault is locked. */
   readonly vault: OpenVault;
   readonly unlocked: boolean;
+  /** When the vault locks if no other proof comes; undefined while it is locked. */
+  readonly locksAt: Date | undefined;
+  /** The whole seconds left before another proof is looked at, after wrong ones in a row. */
+  readonly wait: number;
   /** Aborted when the vault locks: give it to each call to a service. */
   readonly signal: AbortSignal;
   readonly now: () => Date;

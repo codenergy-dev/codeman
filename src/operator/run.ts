@@ -2,7 +2,7 @@ import { fstatSync } from "node:fs";
 import { rootCertificates, setDefaultCACertificates } from "node:tls";
 import { Broker } from "./broker.ts";
 import { systemClock } from "./clock.ts";
-import { systemCode, VaultError } from "./errors.ts";
+import { placeCode, systemCode, VaultError } from "./errors.ts";
 import { type Launch, nodeOptions } from "./launch.ts";
 import { Log } from "./log.ts";
 import type { Operation } from "./operations.ts";
@@ -85,7 +85,9 @@ export async function runBroker(launch: Launch, operations: readonly Operation[]
     if (error instanceof AnotherBroker) leave(0);
     const message =
       error instanceof VaultError ? error.message : `The broker failed (${systemCode(error)}).`;
-    process.stderr.write(`${JSON.stringify({ message })}\n`, () => leave(1));
+    process.stderr.write(`${JSON.stringify({ code: placeCode(error), message })}\n`, () =>
+      leave(1),
+    );
   }
 }
 

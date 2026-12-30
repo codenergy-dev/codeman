@@ -1,6 +1,6 @@
 # Building the Mac app
 
-How to build [the Mac app](mac-app.md) from a clone, run its tests and try it. Its first part is built: a window that says whether the vault is missing, locked or unlocked, with a button to lock it, and [the CLI of the app](mac-app.md#the-cli-of-the-app).
+How to build [the Mac app](mac-app.md) from a clone, run its tests and try it. [What it has so far](mac-app.md#the-window) is the window's shell, the Vault and Appearance screens, and [the CLI of the app](mac-app.md#the-cli-of-the-app).
 
 > [!WARNING]
 > A development build is for false vaults only. [Nobody signs it](#what-a-development-build-does-differently), so do not put a real credential in it.
@@ -62,20 +62,52 @@ To change the version:
 | --- | --- |
 | `node --test "src/operator/**/*.test.ts" "src/app-build/*.test.ts"` | The core, its child process, the entitlements and the bundle, without the app |
 | `flutter analyze` and `flutter test`, in `app/` | The window |
+| `node scripts/app-screens.ts` | [How the screens look](#see-the-screens), by images for a person to read |
 | `node scripts/try-app.ts` | The built app, as below |
+
+### See the screens
+
+`node scripts/app-screens.ts` writes images of the app in `app/build/screens/`, outside git, in about a minute. No window opens, and macOS asks for no permission.
+
+1. Run it, with a part of a walk's name to see only some, such as `node scripts/app-screens.ts pt-BR-dark`.
+2. Open `app/build/screens/index.html`, or the `sheet.png` of each walk, which has all its steps in one image.
+
+- **What it shows.** Tests in `app/screens/` build the real widgets with a [false core](../../app/test/support/false_core.dart), then tap, type and press keys as a person would. Each step is an image, in both languages, light and dark, each theme, the smallest window and the largest text.
+- **What fails it.** Text that is cut, or a widget that does not fit. Nothing compares the images with earlier ones: whoever changes a screen looks at them.
+- **What it does not show.** The window's title bar, the Mac's own drawing of text, and VoiceOver. Look at those in [the built app](#build-it).
+
+> [!IMPORTANT]
+> No code of the app may export what its window shows, since the window can show what a person keeps to themselves. The images come only from Flutter's test tool, which no build has. A test looks for such code in `app/lib/` and `app/macos/`.
 
 ### Try it
 
-`scripts/try-app.ts` opens the development build and checks [its processes, its broker and its CLI](mac-app-trials.md). It takes about 20 seconds, during which the app opens and closes many times.
+`scripts/try-app.ts` opens the development build and checks [its processes, its broker and its CLI](mac-app.md#what-the-trials-of-the-base-showed). It takes about 40 seconds, during which the app opens and closes many times.
 
 - It makes a false vault in the development build's container, and deletes it with the log at the end. It does not start if a vault is there, or if the app is open.
+- It creates a vault, types a wrong password, unlocks and changes the password in the app's own child process. Nothing outside the app can drive its window, so a copy of the app gets a small program in the window's place, `app/macos/Trial/main.swift`. The rest of the copy is the app's, in the same sandbox.
 - It ends the app by a crash once, and starts its Node.js where it cannot run. So macOS may show a message, and keeps a report of each in `~/Library/Logs/DiagnosticReports`.
 - Two containers stay in `~/Library/Containers`, `dev.codenergy.codeman.development` and the same with `.cli`. Only the Finder can delete them.
 
-What needs a hand: [sleep](mac-app-trials.md#on-any-mac), and closing the last window, which quits the app.
+What needs a hand: a password typed in the real window, [sleep](mac-app-trials.md#on-any-mac), and closing the last window, which quits the app.
 
 ## The Flutter project
 
-- **No package from pub.dev,** by [decision 11](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#11-adding-flutter). `pubspec.lock` lists only what Flutter's SDK itself brings. The rules of the analyzer are written in `analysis_options.yaml`.
-- **Only `widgets.dart`.** Flutter 3.50 [deprecated its own Material and Cupertino](../web/flutter/migrate-to-standalone-material-ui-and-cupertino-ui-packages.md) in favor of packages on pub.dev.
+- **One package from pub.dev,** `material_ui`, at an exact version. Flutter 3.50 [deprecated its own Material](../web/flutter/migrate-to-standalone-material-ui-and-cupertino-ui-packages.md) in its favor. `pubspec.lock` pins the two that it brings. [Their audit](../development/dependencies.md#the-mac-app) comes before any change. The rules of the analyzer are written in `analysis_options.yaml`.
+- **Files shared with the core.** `app/assets/sentences.json` is a link to the one in `src/operator/`, and the build puts a copy in the app.
 - **What Xcode builds alone** has the development identifier. Only the script gives a release its own.
+
+### The fonts
+
+Both are files in `app/fonts/`, with their licenses, which the build adds to the app's list of licenses.
+
+| File | What it is |
+| --- | --- |
+| `LibreFranklin.ttf` | Libre Franklin, as [Google Fonts has it](../web/google-fonts/fonts-ofl-librefranklin-at-e2332cf.md), under another file name |
+| `MaterialSymbols.ttf` | A part of [Material Symbols](../web/google-fonts/material-design-icons-readme-md-at-10ecc14.md), outlined, with only the icons that `app/lib/symbols.dart` names |
+
+To add an icon:
+
+1. Find it in [Google's list](https://fonts.google.com/icons), and add its name and code to `app/lib/symbols.dart`.
+2. Run `node scripts/app-symbols.ts`. It downloads the whole font at a pinned commit, checks its SHA-256, and cuts it with `font-subset`, the tool that Flutter has for this. The same icons always give the same bytes.
+
+A test fails when the file and the list differ.

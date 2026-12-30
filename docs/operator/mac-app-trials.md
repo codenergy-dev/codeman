@@ -6,6 +6,7 @@ What [the design of the Mac app](mac-app.md) relies on, and nobody has proven ye
 
 | Trial | Passes when |
 | --- | --- |
+| The Vault screen in the real window, by hand: a false vault made, unlocked with the keyboard alone, and read by VoiceOver | Each field, button, title and notice is read with its name. [The images](mac-app-build.md#see-the-screens) and the tests cover the rest |
 | The Mac sleeps with the vault open, by hand | The log has `lock` with `asked` before the sleep ([B-16](requirements.md#the-broker)) |
 | The person closes the last window, by hand | The app quits, and none of its processes runs |
 | The app opens an address in the browser | The browser opens it, and the loopback gets the return |

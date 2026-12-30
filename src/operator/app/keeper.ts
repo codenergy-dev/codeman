@@ -1,10 +1,11 @@
 import type { ChildProcess } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { connectWithin } from "../connection.ts";
-import { VaultError } from "../errors.ts";
+import { placeCode, VaultError } from "../errors.ts";
 import { type Launch, reasonIn, startBroker } from "../launch.ts";
 import { ensureDirectory, rootsOf } from "../place.ts";
 import { Refusal } from "../refusal.ts";
+import type { StateCode } from "./problems.ts";
 
 /**
  * Keeps a broker running while the Mac app is open: when the vault locks, which ends the broker,
@@ -14,9 +15,19 @@ import { Refusal } from "../refusal.ts";
 /** What the app's window shows of the vault. */
 export interface VaultState {
   readonly state: "starting" | "missing" | "locked" | "unlocked" | "unusable" | "failed";
-  /** For a person: why the vault cannot be used, or why no broker runs. */
+  /** Which vault it is, to compare with what the person confirms. */
+  readonly vault?: string;
+  /** When it locks if the person confirms nothing else. */
+  readonly "locks-at"?: string;
+  /** For a person, in English: why the vault cannot be used, or why no broker runs. */
   readonly problem?: string;
+  /** The same reason, for the window to say in its language. */
+  readonly code?: StateCode;
 }
+
+type Problem = Pick<VaultState, "problem" | "code">;
+/** What the window gets of a broker's status. */
+const SHOWN = ["state", "vault", "locks-at", "code", "problem"] as const;
 
 /** How long a broker has to start and answer. */
 const PATIENCE_MS = 5_000;
@@ -49,7 +60,7 @@ export class Keeper {
       const since = Date.now();
       const problem = await this.#serve();
       if (signal.aborted) return;
-      if (problem !== undefined) this.#say({ state: "failed", problem });
+      if (problem !== undefined) this.#say({ state: "failed", ...problem });
       const pause = problem !== undefined ? RETRY_MS : Date.now() - since < TOO_SOON_MS ? 1_000 : 0;
       if (pause > 0) await sleep(pause, undefined, { signal }).catch(() => {});
     }
@@ -79,12 +90,14 @@ export class Keeper {
   }
 
   /** One broker, from its start to its end. Gives the reason when it could not run. */
-  async #serve(): Promise<string | undefined> {
+  async #serve(): Promise<Problem | undefined> {
     try {
       // The broker may write only in directories that exist when it starts.
       for (const directory of rootsOf(this.#launch.place)) ensureDirectory(directory);
     } catch (error) {
-      return error instanceof VaultError ? error.message : "The app's directory cannot be used.";
+      const problem =
+        error instanceof VaultError ? error.message : "The app's directory cannot be used.";
+      return { code: placeCode(error) ?? "not-started", problem };
     }
     const broker = startBroker(this.#launch);
     let errors = "";
@@ -110,8 +123,11 @@ export class Keeper {
         const answer = await connection?.ask("status");
         if (ended || !answer || !("result" in answer)) return;
         answered = true;
-        const { state, problem } = answer.result as VaultState;
-        this.#say({ state, ...(problem === undefined ? {} : { problem }) });
+        const status = answer.result as VaultState;
+        const known = SHOWN.filter((name) => status[name] !== undefined);
+        this.#say(
+          Object.fromEntries(known.map((name) => [name, status[name]])) as unknown as VaultState,
+        );
       } catch {
         // It ended meanwhile, which `gone` tells.
       } finally {
@@ -123,9 +139,12 @@ export class Keeper {
     const code = await gone;
     this.#broker = undefined;
     if (answered || this.#ending.signal.aborted) return undefined;
-    return code === 0
-      ? "Another copy of this app is open, or is still closing. Use only one."
-      : reasonIn(errors);
+    if (code === 0) {
+      const problem = "Another copy of this app is open, or is still closing. Use only one.";
+      return { code: "another-copy", problem };
+    }
+    const reason = reasonIn(errors);
+    return { code: reason.code ?? "not-started", problem: reason.message };
   }
 
   /** A broker that does not end in its time is killed, which locks the vault as well. */

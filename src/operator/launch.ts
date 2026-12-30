@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { VaultError } from "./errors.ts";
+import { PLACE_CODES, type PlaceCode, VaultError } from "./errors.ts";
 import { type Place, rootsOf } from "./place.ts";
 import { CORE_PATTERN } from "./vault-operations.ts";
 
@@ -63,13 +63,21 @@ export function startBroker(launch: Launch): ChildProcess {
   return child;
 }
 
+/** Why a broker ended as it started, for a person. The code is there when it is a known one. */
+export interface Reason {
+  readonly code?: PlaceCode;
+  readonly message: string;
+}
+
 /** The reason that a broker gave on its standard error when it ended as it started. */
-export function reasonIn(text: string): string {
+export function reasonIn(text: string): Reason {
   try {
-    const { message } = JSON.parse(text);
-    if (typeof message === "string") return message;
+    const { code, message } = JSON.parse(text);
+    if (typeof message === "string") {
+      return PLACE_CODES.includes(code) ? { code, message } : { message };
+    }
   } catch {
     // Node.js or the shell wrote something else, which is not for a person.
   }
-  return "The broker ended as it started, without a reason.";
+  return { message: "The broker ended as it started, without a reason." };
 }

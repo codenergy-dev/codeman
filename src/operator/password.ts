@@ -6,14 +6,16 @@ export const RECOMMENDED_PASSWORD_LENGTH = 15;
 export const MAX_PASSWORD_LENGTH = 256;
 const MIN_DIFFERENT = 6;
 
-export type PasswordProblemCode =
-  | "not-text"
-  | "too-short"
-  | "too-long"
-  | "few-characters"
-  | "known-names"
-  | "run"
-  | "common";
+export const PASSWORD_PROBLEM_CODES = [
+  "not-text",
+  "too-short",
+  "too-long",
+  "few-characters",
+  "known-names",
+  "run",
+  "common",
+] as const;
+export type PasswordProblemCode = (typeof PASSWORD_PROBLEM_CODES)[number];
 
 export interface PasswordProblem {
   code: PasswordProblemCode;

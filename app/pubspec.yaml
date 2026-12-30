@@ -8,11 +8,28 @@ environment:
   # The pinned version: see docs/operator/mac-app-build.md.
   flutter: 3.50.4
 
-# No package from pub.dev: only what the Flutter SDK itself brings, which pubspec.lock pins.
+# The only package from pub.dev is material_ui, at one exact version. pubspec.lock pins what it
+# brings. See docs/development/dependencies.md#the-mac-app.
 dependencies:
   flutter:
     sdk: flutter
+  material_ui: 1.14.0
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
+
+flutter:
+  assets:
+    # Links to the core's own files, which it shares with the app.
+    - assets/sentences.json
+  fonts:
+    - family: Libre Franklin
+      fonts:
+        - asset: fonts/LibreFranklin.ttf
+    - family: Material Symbols
+      fonts:
+        - asset: fonts/MaterialSymbols.ttf
+  licenses:
+    - fonts/LibreFranklin-OFL.txt
+    - fonts/MaterialSymbols-LICENSE.txt

@@ -67,7 +67,7 @@ function watchedBroker(launch: Launch) {
   });
   child.on("close", (code) => {
     state.ended = true;
-    if (code !== 0) state.problem = reasonIn(text);
+    if (code !== 0) state.problem = reasonIn(text).message;
   });
   return state;
 }

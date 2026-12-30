@@ -16,6 +16,7 @@ import {
 import { buildCore } from "./core.ts";
 import { NODE_SHA256, NODE_VERSION } from "./nodejs.ts";
 import { entitlementsOf, isHardened, plistOf } from "./signing.ts";
+import { charactersOf, symbolsOf } from "./symbols.ts";
 
 const RELEASE = releaseBuild("A signing identity", "A1B2C3D4E5", "/a/profile");
 const repository = fileURLToPath(new URL("../../", import.meta.url));
@@ -131,4 +132,11 @@ test("V-15, B-18: the app's core has nothing of a clone's, and its CLI starts no
   });
   assert.match(help, /codeman vault lock/);
   assert.doesNotMatch(help, /codeman vault create/);
+});
+
+test("the app's font of icons has exactly the icons that the app names", () => {
+  const font = readFileSync(join(repository, "app", "fonts", "MaterialSymbols.ttf"));
+  const named = symbolsOf(read("app/lib/symbols.dart"));
+  assert.ok(named.length > 0);
+  assert.deepEqual(charactersOf(font), named);
 });

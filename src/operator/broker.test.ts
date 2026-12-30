@@ -70,6 +70,50 @@ test("status says that there is no vault, or that it cannot be used", async (t) 
   const { result } = await caller.ask("status");
   assert.equal(result?.state, "unusable");
   assert.match(String(result?.problem), /cannot be read/);
+  assert.equal(result?.code, "unreadable");
+  fs.chmodSync(operator.place.vault, 0o644);
+  assert.equal((await caller.ask("status")).result?.code, "unsafe-place");
+});
+
+test("T-12: status says when the vault locks, and only a proof makes it later", async (t) => {
+  const operator = start(t);
+  let changes = 0;
+  operator.changed = () => {
+    changes += 1;
+  };
+  const caller = await operator.unlocked();
+  const locksAt = async () => (await caller.ask("status")).result?.["locks-at"];
+  assert.equal(await locksAt(), "2027-01-04T12:15:00Z");
+  operator.pass(5 * MINUTE + 300);
+  await caller.ask("test.safe");
+  assert.equal(await locksAt(), "2027-01-04T12:15:00Z");
+  assert.equal(changes, 1);
+  // It wrote nothing, and yet the app has another time to show.
+  await caller.run("test.read", READ, operator.password.given());
+  assert.equal(await locksAt(), "2027-01-04T12:20:00Z");
+  assert.equal(changes, 2);
+  operator.pass(15 * MINUTE - 1000);
+  assert.equal(operator.hasEnded, false);
+  operator.pass(1000);
+  await operator.ended;
+});
+
+test("B-8: status says how long to wait after wrong proofs", async (t) => {
+  const operator = start(t);
+  const caller = operator.caller();
+  const wait = async () => (await caller.ask("status")).result?.wait;
+  for (let tries = 0; tries < 4; tries += 1) {
+    await caller.unlock("password", new TestKeys().given());
+    assert.equal(await wait(), undefined);
+  }
+  for (const seconds of [1, 2, 4]) {
+    await caller.unlock("password", new TestKeys().given());
+    assert.equal(await wait(), seconds);
+    operator.pass(seconds * 1000);
+    assert.equal(await wait(), undefined);
+  }
+  await caller.unlock("password", operator.password.given());
+  assert.equal(await wait(), undefined);
 });
 
 test("status knows when Linux gives core dumps to a program", () => {

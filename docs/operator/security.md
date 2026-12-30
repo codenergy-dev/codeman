@@ -3,7 +3,7 @@
 The [operator](../glossary.md#operator) is what a person runs on their own computer to see how Codeman is set up: a [broker](../glossary.md#broker), a CLI and a [Mac app](../glossary.md#mac-app). This page says what it protects, from whom, what it does not protect, and what each operation needs before it runs.
 
 > [!NOTE]
-> The maintainer approved this design on 2026-12-29, and [what differs in the Mac app](mac-app.md) on 2026-12-30. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, the layers that protect what they return, the CLI and `doctor`. **Only [the base of the app](mac-app.md) exists:** wherever these pages speak of its screens, of what it asks or of Touch ID, they say what it will do. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
+> The maintainer approved this design on 2026-12-29, and [what differs in the Mac app](mac-app.md) on 2026-12-30. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, the layers that protect what they return, the CLI and `doctor`. **Of the app, [only a part](mac-app.md) exists:** its Vault screen asks for the password and shows confirmations as these pages say. Wherever they speak of its other screens or of Touch ID, they say what it will do. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
 
 | Page | Read it to … |
 | --- | --- |
@@ -14,7 +14,7 @@ The [operator](../glossary.md#operator) is what a person runs on their own compu
 | [What operations return](results.md) | Know how an answer is kept free of credentials, and what the log keeps |
 | [Credentials](credentials.md) | Know what is stored for each service, its reach if stolen, and how to revoke it |
 | [The Mac app](mac-app.md) | Know what differs in the app: who may ask, where the vault is, its CLI and its entitlements |
-| [Building the Mac app](mac-app-build.md) | Build it from a clone, test it, and change its Node.js |
+| [Building the Mac app](mac-app-build.md) | Build it from a clone, see its screens, test it, and change its Node.js or its icons |
 | [Trials of the Mac app](mac-app-trials.md) | Know what its design relies on that is not proven yet |
 | [Requirements](requirements.md) | Find the checkable form of these pages, which the tests refer to |
 
@@ -221,7 +221,7 @@ A digest lets whoever sees it test guesses. The request goes only to the connect
 
 ### From the password
 
-The CLI, or the app's child process, turns the password into the two [keys](vault.md#keys) itself, and forgets it. The same program reads the request, compares it and computes the proof. The password never crosses the socket, and the broker never sees it. For one confirmation, only the proof is sent. For an unlock, the wrap key goes with it: the broker opens the file with that key, then checks the proof with the copy inside.
+The CLI, or the app's child process, turns the password into the two [keys](vault.md#keys) itself, and forgets it. The same program reads the request, compares it and computes the proof. In the app, the window also [reads and compares it](mac-app.md#a-confirmation), and [passes the password on](mac-app.md#where-the-password-goes). The password never crosses the socket, and the broker never sees it. For one confirmation, only the proof is sent. For an unlock, the wrap key goes with it: the broker opens the file with that key, then checks the proof with the copy inside.
 
 When the vault is locked and the operation also needs a proof, the person confirms twice: the unlock, then the operation. The broker can only write the second request once the vault is open. The program forgets the keys after each proof.
 
@@ -260,7 +260,7 @@ Vault password:
 - **No trick with characters.** Control characters, line breaks and characters that change the direction of text or have no width are shown as codes, such as `\u{202e}`.
 - **The interface compares.** Neither the CLI nor the app asks for the password or Touch ID when the request's operation or arguments are not those it sent, secrets included. The vault's ID and the class are compared too.
 - **An unknown operation** has no sentence, so the interface refuses to confirm it.
-- **Two languages.** The app has the same sentences in Portuguese, and a test checks that each one names the same arguments.
+- **Two languages.** The app has the same sentences in Portuguese, from the same file. The CLI speaks English.
 - **No claim about who asked.** The text says to confirm only what the person asked for.
 
 ### The sentences and the examples
@@ -269,10 +269,10 @@ Two files of data in `src/operator/` keep the CLI and the app the same:
 
 | File | What it has |
 | --- | --- |
-| `sentences.json` | The sentence of each operation, the label of each argument and fact, the words for the values Codeman chooses, and the texts about passwords. Each text is by language: `en` now, and `pt-BR` with the app |
-| `request-examples.json` | Requests with the text each one gives, and requests to refuse. It tests the reader in TypeScript, and those in Dart and Swift once the app exists |
+| `sentences.json` | The sentence of each operation, the label of each argument and fact, the words for the values Codeman chooses, the texts about passwords, and [the words for the core's codes](mac-app.md#what-the-core-says-in-each-language). Each text is in `en` and `pt-BR` |
+| `request-examples.json` | Requests with the text each one gives, and requests to refuse. The text is in both languages. It tests the readers in TypeScript and in Dart, and will test the one in Swift, which comes with Touch ID |
 
-To add an operation that needs a proof, add its sentence to the first file. A test compares the sentences with the broker's declarations, and fails for one that is missing or that leaves out an argument or a fact.
+To add an operation that needs a proof, add its sentence to the first file. A test compares the sentences with the broker's declarations, and fails for one that is missing, that leaves out an argument or a fact, or that has no text in a language.
 
 ## Asking for the password in a terminal
 

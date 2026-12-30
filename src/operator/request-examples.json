@@ -1,5 +1,5 @@
 {
-  "about": "Requests, as docs/operator/security.md#the-request says. Each language that reads one is tested with these: it shows exactly `shown`, or refuses the request when there is none. `text` has the bytes as UTF-8, and `bytes` has them in base64url. `asked` is what the interface sent.",
+  "about": "Requests, as docs/operator/security.md#the-request says. Each language that reads one is tested with these: it shows exactly `shown`, in each language it has, or refuses the request when there is none. `text` has the bytes as UTF-8, and `bytes` has them in base64url. `asked` is what the interface sent.",
   "asked": {
     "vault": "AQEBAQEBAQEBAQEBAQEBAQ",
     "operation": "service.connect",
@@ -18,8 +18,14 @@
       },
       "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"vault.unlock\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"]]",
       "shown": {
-        "title": "Unlock the vault",
-        "rows": []
+        "en": {
+          "title": "Unlock the vault",
+          "rows": []
+        },
+        "pt-BR": {
+          "title": "Abrir o cofre",
+          "rows": []
+        }
       }
     },
     {
@@ -34,15 +40,28 @@
       },
       "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]",
       "shown": {
-        "title": "Connect Runpod",
-        "rows": [
-          ["Service", "Runpod"],
-          ["Key", "hidden, 38 characters"],
-          ["In the vault", "it will hold the key"],
-          ["Account", "user_2abc123"],
-          ["Permission", "not reported by Runpod"],
-          ["Check first", "give the key the Read Only permission"]
-        ]
+        "en": {
+          "title": "Connect Runpod",
+          "rows": [
+            ["Service", "Runpod"],
+            ["Key", "hidden, 38 characters"],
+            ["In the vault", "it will hold the key"],
+            ["Account", "user_2abc123"],
+            ["Permission", "not reported by Runpod"],
+            ["Check first", "give the key the Read Only permission"]
+          ]
+        },
+        "pt-BR": {
+          "title": "Conectar o Runpod",
+          "rows": [
+            ["Serviço", "Runpod"],
+            ["Chave", "oculta, 38 caracteres"],
+            ["No cofre", "it will hold the key"],
+            ["Conta", "user_2abc123"],
+            ["Permissão", "not reported by Runpod"],
+            ["Confira antes", "give the key the Read Only permission"]
+          ]
+        }
       }
     },
     {
@@ -61,11 +80,20 @@
       },
       "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"vault.change-password\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.kdf-memory\",\"524288\"],[\"arg.kdf-passes\",\"3\"],[\"arg.kdf-lanes\",\"4\"],[\"arg.kdf-salt\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"arg.wrap-key.length\",\"43\"],[\"arg.wrap-key.sha256\",\"g77gcvvTQj90gfwWOCFjatjPtz-u8N0FgfOXnqDHMbk\"],[\"arg.proof-key.length\",\"43\"],[\"arg.proof-key.sha256\",\"T2o7tabHLReFa-FfYudH74jfgTnww4QRyFARZMHBvdg\"]]",
       "shown": {
-        "title": "Change the vault's password",
-        "rows": [
-          ["New key that opens it", "hidden, 43 characters"],
-          ["New key that confirms", "hidden, 43 characters"]
-        ]
+        "en": {
+          "title": "Change the vault's password",
+          "rows": [
+            ["New key that opens it", "hidden, 43 characters"],
+            ["New key that confirms", "hidden, 43 characters"]
+          ]
+        },
+        "pt-BR": {
+          "title": "Trocar a senha do cofre",
+          "rows": [
+            ["Nova chave que o abre", "oculta, 43 caracteres"],
+            ["Nova chave que confirma", "oculta, 43 caracteres"]
+          ]
+        }
       }
     },
     {
@@ -83,17 +111,35 @@
       },
       "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"github\"],[\"arg.how\",\"register\"],[\"arg.owner\",\"acme\"],[\"arg.kind\",\"organization\"],[\"arg.pool\",\"true\"],[\"fact.vault\",\"it will hold the App's client secret\"],[\"fact.permission\",\"reads only\"],[\"fact.earlier\",\"none\"]]",
       "shown": {
-        "title": "Register the operator App on GitHub",
-        "rows": [
-          ["Service", "GitHub"],
-          ["How", "a new App, which you create on GitHub"],
-          ["Owner of the App", "acme"],
-          ["Kind of owner", "an organization"],
-          ["For a pool", "yes: the App is public, so that other organizations can install it"],
-          ["In the vault", "it will hold the App's client secret"],
-          ["Permission", "reads only"],
-          ["Earlier attempt", "none"]
-        ]
+        "en": {
+          "title": "Register the operator App on GitHub",
+          "rows": [
+            ["Service", "GitHub"],
+            ["How", "a new App, which you create on GitHub"],
+            ["Owner of the App", "acme"],
+            ["Kind of owner", "an organization"],
+            ["For a pool", "yes: the App is public, so that other organizations can install it"],
+            ["In the vault", "it will hold the App's client secret"],
+            ["Permission", "reads only"],
+            ["Earlier attempt", "none"]
+          ]
+        },
+        "pt-BR": {
+          "title": "Registrar o App do operador no GitHub",
+          "rows": [
+            ["Serviço", "GitHub"],
+            ["Como", "um App novo, que você cria no GitHub"],
+            ["Dono do App", "acme"],
+            ["Tipo de dono", "uma organização"],
+            [
+              "Para um grupo",
+              "sim: o App é público, para que outras organizações possam instalá-lo"
+            ],
+            ["No cofre", "it will hold the App's client secret"],
+            ["Permissão", "reads only"],
+            ["Tentativa anterior", "none"]
+          ]
+        }
       }
     },
     {
@@ -108,18 +154,34 @@
       },
       "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"a‮gpj.exe​­\\ttwo\\nlines\\u001b[2J󠁁é😀\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]",
       "shown": {
-        "title": "Connect Runpod",
-        "rows": [
-          ["Service", "Runpod"],
-          ["Key", "hidden, 38 characters"],
-          ["In the vault", "it will hold the key"],
-          [
-            "Account",
-            "a\\u{202e}gpj.exe\\u{200b}\\u{ad}\\u{9}two\\u{a}lines\\u{1b}[2J\\u{e0041}é😀"
-          ],
-          ["Permission", "not reported by Runpod"],
-          ["Check first", "give the key the Read Only permission"]
-        ]
+        "en": {
+          "title": "Connect Runpod",
+          "rows": [
+            ["Service", "Runpod"],
+            ["Key", "hidden, 38 characters"],
+            ["In the vault", "it will hold the key"],
+            [
+              "Account",
+              "a\\u{202e}gpj.exe\\u{200b}\\u{ad}\\u{9}two\\u{a}lines\\u{1b}[2J\\u{e0041}é😀"
+            ],
+            ["Permission", "not reported by Runpod"],
+            ["Check first", "give the key the Read Only permission"]
+          ]
+        },
+        "pt-BR": {
+          "title": "Conectar o Runpod",
+          "rows": [
+            ["Serviço", "Runpod"],
+            ["Chave", "oculta, 38 caracteres"],
+            ["No cofre", "it will hold the key"],
+            [
+              "Conta",
+              "a\\u{202e}gpj.exe\\u{200b}\\u{ad}\\u{9}two\\u{a}lines\\u{1b}[2J\\u{e0041}é😀"
+            ],
+            ["Permissão", "not reported by Runpod"],
+            ["Confira antes", "give the key the Read Only permission"]
+          ]
+        }
       }
     },
     {
@@ -134,15 +196,28 @@
       },
       "text": " [[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"] ,\n[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"\\u0072unpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]] ",
       "shown": {
-        "title": "Connect Runpod",
-        "rows": [
-          ["Service", "Runpod"],
-          ["Key", "hidden, 38 characters"],
-          ["In the vault", "it will hold the key"],
-          ["Account", "user_2abc123"],
-          ["Permission", "not reported by Runpod"],
-          ["Check first", "give the key the Read Only permission"]
-        ]
+        "en": {
+          "title": "Connect Runpod",
+          "rows": [
+            ["Service", "Runpod"],
+            ["Key", "hidden, 38 characters"],
+            ["In the vault", "it will hold the key"],
+            ["Account", "user_2abc123"],
+            ["Permission", "not reported by Runpod"],
+            ["Check first", "give the key the Read Only permission"]
+          ]
+        },
+        "pt-BR": {
+          "title": "Conectar o Runpod",
+          "rows": [
+            ["Serviço", "Runpod"],
+            ["Chave", "oculta, 38 caracteres"],
+            ["No cofre", "it will hold the key"],
+            ["Conta", "user_2abc123"],
+            ["Permissão", "not reported by Runpod"],
+            ["Confira antes", "give the key the Read Only permission"]
+          ]
+        }
       }
     }
   ],

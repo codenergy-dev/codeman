@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { VaultError } from "./errors.ts";
+import { PLACE_CODES, placeCode, VaultError } from "./errors.ts";
 import type { Form } from "./forms.ts";
 import { KDF_BOUNDS, type Kdf, SALT_BYTES } from "./kdf.ts";
 import { LOG_FIELDS, RECENT_LINES } from "./log.ts";
@@ -17,6 +17,8 @@ export const CORE_PATTERN = "/proc/sys/kernel/core_pattern";
 
 const GENERATION: Form = { type: "integer", least: 1, most: Number.MAX_SAFE_INTEGER };
 const ID: Form = { type: "bytes", length: VAULT_ID_BYTES };
+/** Without the fraction, so what a person reads is never later than the lock. */
+const TIME: Form = { type: "text", max: 20, pattern: /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/ };
 const SALT: Form = { type: "bytes", length: SALT_BYTES };
 const KEY: Form = { type: "bytes", length: PROOF_KEY_BYTES };
 const bounds = (name: keyof typeof KDF_BOUNDS): Form => {
@@ -55,7 +57,7 @@ function givenPassword(args: Arguments): GivenPassword {
 }
 
 /** What an interface needs to make its keys, and what a person sees before unlocking. */
-function status({ place, options, unlocked }: Context) {
+function status({ place, options, unlocked, locksAt, wait }: Context) {
   const dumps = pipesCoreDumps();
   try {
     const header = readVaultHeader(place, options);
@@ -67,12 +69,15 @@ function status({ place, options, unlocked }: Context) {
       generation,
       kdf: keys[0].kdf,
       methods: keys.map(({ method }) => method),
+      ...(locksAt && { "locks-at": locksAt.toISOString().replace(/\.\d+/, "") }),
+      ...(wait > 0 && { wait }),
       dumps,
     };
   } catch (error) {
     // A damaged file, or one in an unsafe place, is a state too: the person must hear of it.
     if (!(error instanceof VaultError)) throw error;
-    return { state: "unusable", problem: error.message, dumps };
+    const code = placeCode(error);
+    return { state: "unusable", ...(code && { code }), problem: error.message, dumps };
   }
 }
 
@@ -98,6 +103,7 @@ export const VAULT_OPERATIONS: readonly Operation[] = [
     facts: [],
     returns: {
       state: { type: "choice", of: ["missing", "locked", "unlocked", "unusable"] },
+      code: { type: "choice", of: PLACE_CODES, optional: true },
       problem: { type: "text", max: 2000, optional: true },
       vault: { ...ID, optional: true },
       generation: { ...GENERATION, optional: true },
@@ -118,6 +124,8 @@ export const VAULT_OPERATIONS: readonly Operation[] = [
         max: 2,
         optional: true,
       },
+      "locks-at": { ...TIME, optional: true },
+      wait: { type: "integer", least: 1, most: 60, optional: true },
       dumps: { type: "boolean" },
     },
     run: status,

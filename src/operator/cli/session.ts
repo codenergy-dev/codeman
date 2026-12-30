@@ -1,5 +1,4 @@
-import { encodeBase64url } from "../base64url.ts";
-import { type MethodKeys, passwordKeys } from "../caller-keys.ts";
+import { newPasswordArguments, passwordKeys } from "../caller-keys.ts";
 import type { BrokerConnection } from "../connection.ts";
 import type { Kdf } from "../kdf.ts";
 import { isUnderRecommended, passwordProblem } from "../password.ts";
@@ -43,6 +42,8 @@ export interface Status {
   readonly generation?: number;
   readonly kdf?: Kdf;
   readonly methods?: readonly string[];
+  readonly "locks-at"?: string;
+  readonly wait?: number;
   readonly dumps: boolean;
 }
 
@@ -245,16 +246,7 @@ export class Session {
 
   /** The arguments that give the broker a new password's keys, and not the password. */
   async newPasswordArguments(vault: string): Promise<Record<string, string | number>> {
-    const password = await this.newPassword();
-    const kdf = this.system.newKdf();
-    const keys = await passwordKeys(password, kdf, vault);
-    return {
-      "kdf-memory": kdf.memory,
-      "kdf-passes": kdf.passes,
-      "kdf-lanes": kdf.lanes,
-      "kdf-salt": kdf.salt,
-      ...keyArguments(keys),
-    };
+    return newPasswordArguments(await this.newPassword(), this.system.newKdf(), vault);
   }
 
   /** A connection that is open. The broker ends one that nobody used for a minute. */
@@ -272,16 +264,6 @@ export class Session {
       texts.ending.en,
     );
     return `\n${text}\n`;
-  }
-}
-
-function keyArguments({ wrapKey, proofKey }: MethodKeys): Record<string, string> {
-  const proof = proofKey.export();
-  try {
-    return { "wrap-key": encodeBase64url(wrapKey), "proof-key": encodeBase64url(proof) };
-  } finally {
-    wrapKey.fill(0);
-    proof.fill(0);
   }
 }
 
