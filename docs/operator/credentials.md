@@ -244,7 +244,7 @@ To replace a key:
 
 The provider, the pool and the account always stay, so a later `codeman connect google` only adds a key. Nothing is deleted, since [a deleted ID cannot be used again](../web/google-cloud/manage-workload-identity-pools-and-providers.md) for 30 days.
 
-To remove every uploaded key, Google's documentation says to [upload an empty file, with the issuer](../web/google-cloud/configure-workload-identity-federation-with-other-identity-providers.md#delete-all-uploaded-oidc-jwks). Google then fetches the keys from [the issuer](#the-issuer), which nobody can register, so it accepts no token. No trial with a real project has confirmed this yet. If Google refuses the empty file, the script stops and the key stays: [disable the account](#revoke-1) instead.
+To remove every uploaded key, Google's documentation says to [upload an empty file, with the issuer](../web/google-cloud/configure-workload-identity-federation-with-other-identity-providers.md#delete-all-uploaded-oidc-jwks). Google then fetches the keys from [the issuer](#the-issuer), which nobody can register, so it accepts no token. On 2026-12-30, a real project took the empty file, and a later connection worked. If Google refuses it, the script stops and the key stays: [disable the account](#revoke-1) instead.
 
 ### The issuer
 

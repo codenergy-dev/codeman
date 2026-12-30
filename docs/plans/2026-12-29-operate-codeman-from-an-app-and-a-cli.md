@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T16:04:46-03:00
+updated_at: 2026-12-30T16:20:45-03:00
 commit: e87b134
 ---
 
@@ -459,7 +459,7 @@ The CLI is built, over the broker's operations, and [its page](../operator/cli.m
 - **What the maintainer asked for after connecting GitHub and Google Cloud.** Four changes:
   - the advice on disconnecting GitHub links to [the page that deletes the App](../operator/credentials.md#the-apps-pages), and not to the owner's list of Apps;
   - what the operator says of Codeman's documentation is a whole address, which a terminal opens;
-  - [the setup script](../operator/credentials.md#the-setup-script) also [removes the vault's old keys](../operator/credentials.md#removing-a-key), when Google Cloud is replaced or disconnected, and `doctor` warns of those left. Removing the last key is still to be tried on a real project;
+  - [the setup script](../operator/credentials.md#the-setup-script) also [removes the vault's old keys](../operator/credentials.md#removing-a-key), when Google Cloud is replaced or disconnected, and `doctor` warns of those left. The maintainer replaced a key, removed the last one and connected again on a real project, on 2026-12-30;
   - the setup script is no longer pasted whole. One command downloads it at a pinned commit, checks its SHA-256 and runs it with the project and the public key. It is never piped into a shell, and the CLI first says what it does and where to read it.
 - **On the real setup.** With GitHub and Google Cloud connected, on 2026-12-30, `doctor` found no problem in a pool of two organizations. It gave two warnings, both for the older workflow files.
 - **For step 7, `doctor`.** The app reuses its run and its catalogue of sentences, and adds Portuguese to them.

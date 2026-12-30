@@ -181,6 +181,7 @@ Tried on 2026-12-30 on an Intel Mac with macOS 15.8, Node.js 24.21.0 and an app 
 | Trial | Result |
 | --- | --- |
 | Quit | No process after 0.1 second. The log has `app` |
+| Closing the last window, by hand | The app quit, and none of its processes was left |
 | A crash, by `SIGABRT` | The same |
 | `kill -9` of the app | No process after 0.2 second. The log has `app` |
 | `kill -9` of the child alone | Its broker locked, with `app`. The window stayed, and Quit worked |

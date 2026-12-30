@@ -72,7 +72,7 @@ To change the version:
 - It ends the app by a crash once, and starts its Node.js where it cannot run. So macOS may show a message, and keeps a report of each in `~/Library/Logs/DiagnosticReports`.
 - Two containers stay in `~/Library/Containers`, `dev.codenergy.codeman.development` and the same with `.cli`. Only the Finder can delete them.
 
-What needs a hand: [sleep](mac-app-trials.md#on-any-mac), and closing the last window, which quits the app.
+What needs a hand is [sleep](mac-app-trials.md#on-any-mac).
 
 ## The Flutter project
 
