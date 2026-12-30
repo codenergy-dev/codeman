@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T18:13:23-03:00
+updated_at: 2026-12-30T18:21:18-03:00
 commit: e87b134
 ---
 
@@ -308,6 +308,25 @@ Asked on 2026-12-30. Flutter 3.50 [deprecated its own Material components](../we
 
 **Answer:** a, on 2026-12-30.
 
+#### 21. Pages instead of dialogs
+
+Asked on 2026-12-30, after the maintainer used the Vault screen. A dialog over a page mixes two things to read, and gets worse as both get longer, as Integrations will.
+
+- a) **Pages.** Each confirmation and each form takes the whole window.
+- b) Dialogs over the page, as first built. The person still sees where they were.
+
+**Recommendation:** a, with these rules for the whole app:
+
+1. Nothing covers anything. A confirmation or a form takes the whole window, without the side menu, in one column at the center.
+2. The way out is always the same: an arrow at the top to go back, and Cancel beside the main button. Escape does what Cancel does.
+3. Going back cancels the request. The page before comes back with its password fields empty.
+4. A flow of several pages says which step it is on.
+5. Short notices, such as a wrong password, stay in the page.
+
+The page before is out of sight, so each page says by itself what will change, and where.
+
+**Answer:** a, with the five rules, on 2026-12-30.
+
 ## Audit
 
 Checked on 2026-12-29, for decision 11.
@@ -490,6 +509,7 @@ The maintainer made and unlocked a false vault in the real window, by keyboard a
 
 Then:
 
+- Turn every dialog into a page, by [decision 21](#21-pages-instead-of-dialogs), before Integrations.
 - Create `app/`, with the pinned Flutter, the App Sandbox, the themes and the side menu.
 - Build Integrations (diagram and list), Vault, Log, CLI and Appearance, and the first-run flow that connects the services.
 - The diagram works by keyboard and with a screen reader, and the list offers all it shows.
