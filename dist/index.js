@@ -51117,6 +51117,7 @@ function serviceAccountTokens(identity, options) {
   if (problem2) throw new Error(problem2);
   const fetchFn = options.fetch ?? fetch;
   const now = options.now ?? Date.now;
+  const scope = options.scopes ?? [DATASTORE];
   let current;
   let pending;
   const renew = async () => {
@@ -51137,7 +51138,7 @@ function serviceAccountTokens(identity, options) {
       fetchFn,
       `${IAM_CREDENTIALS}/projects/-/serviceAccounts/${encodeURIComponent(identity.serviceAccount)}:generateAccessToken`,
       "IAM Credentials",
-      { scope: [DATASTORE], lifetime: "3600s" },
+      { scope, lifetime: "3600s" },
       federated.access_token
     );
     const expires = typeof account.expireTime === "string" ? Date.parse(account.expireTime) : NaN;
