@@ -207,10 +207,14 @@ function conditionFindings(provider: Reading<unknown>, setups: readonly Setup[])
 }
 
 function conditionCode(condition: Condition, setup: Setup): string {
-  const { workflows } = setup;
+  const { workflows, isOlder } = setup;
+  if (workflows.length === 0) return "files-wrong";
   const own = workflows.map((workflow) => claimsOf(setup, workflow));
   const refused = own.find((claims) => verdictOf(condition, claims) === "refuses");
-  if (refused) return whatRefuses(refusedBy(condition, refused));
+  if (refused) {
+    const code = whatRefuses(refusedBy(condition, refused));
+    return isOlder && code === "refuses-job" ? "refuses-older-files" : code;
+  }
   if (own.some((claims) => verdictOf(condition, claims) !== "admits")) return "unknown-form";
   const [claims = {}] = own;
   // The numbers of nobody: a condition that admits them admits anyone.
@@ -224,14 +228,15 @@ function conditionCode(condition: Condition, setup: Setup): string {
     ...claims,
     job_workflow_ref: `${claims.repository}/.github/workflows/other.yml@refs/heads/other`,
   };
-  return [branch, job].some((one) => verdictOf(condition, one) !== "refuses")
+  // The condition can ask for Codeman's own workflows only once no repository has older files.
+  return (isOlder ? [branch] : [branch, job]).some((one) => verdictOf(condition, one) !== "refuses")
     ? "admits-other-jobs"
     : "admits";
 }
 
 /** The token of the jobs of a repository, by docs/web/github/openid-connect-reference.md. */
 function claimsOf(setup: Setup, workflow: string): Claims {
-  const { organization, name, id, ownerId, branch, commit } = setup;
+  const { organization, name, id, ownerId, branch, commit, isOlder } = setup;
   const repository = `${organization}/${name}`;
   const ref = `refs/heads/${branch}`;
   return {
@@ -243,7 +248,9 @@ function claimsOf(setup: Setup, workflow: string): Claims {
     ref,
     ref_type: "branch",
     workflow_ref: `${repository}/.github/workflows/codeman.yml@${ref}`,
-    job_workflow_ref: `${CODEMAN_REPOSITORY}/.github/workflows/${workflow}@${commit ?? "main"}`,
+    job_workflow_ref: isOlder
+      ? `${repository}/${workflow}@${ref}`
+      : `${CODEMAN_REPOSITORY}/.github/workflows/${workflow}@${commit ?? "main"}`,
   };
 }
 

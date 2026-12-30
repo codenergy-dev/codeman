@@ -16,6 +16,9 @@ interface Code {
   readonly status: Status;
   /** A sentence with the names of the finding's values between braces. */
   readonly text: Text;
+  /** In place of the check's own, when this one has another effect or another fix. */
+  readonly causes?: Text;
+  readonly docs?: string;
 }
 
 export interface Check {
@@ -76,6 +79,16 @@ export function finding(check: string, code: string, values: Values = {}): Findi
 /** The sentence of a finding, with its names between braces. */
 export function sentenceOf({ check, code }: Pick<Finding, "check" | "code">): string {
   return (CHECKS[check]?.codes[code]?.text ?? (REASONS[code] as Text)).en;
+}
+
+/** What a finding is about, what it causes and where its fix is. */
+export function aboutOf({ check, code }: Pick<Finding, "check" | "code">) {
+  const { title, causes, docs, codes } = CHECKS[check] as Check;
+  return {
+    title: title.en,
+    causes: (codes[code]?.causes ?? causes).en,
+    docs: codes[code]?.docs ?? docs,
+  };
 }
 
 /** The most repositories of one organization that are listed. */

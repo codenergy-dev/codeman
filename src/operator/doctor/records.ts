@@ -58,7 +58,9 @@ export interface Setup extends Repository {
   readonly uses?: readonly ServiceName[] | undefined;
   readonly pool?: readonly string[] | undefined;
   readonly commit?: string | undefined;
+  /** Whose jobs reach the backend: Codeman's own workflows, or the repository's when older. */
   readonly workflows: readonly string[];
+  readonly isOlder: boolean;
 }
 
 /** What GitHub says of a commit of Codeman that a repository pins. */

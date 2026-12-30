@@ -25,6 +25,7 @@ import {
   type Pipeline,
   pipelineOf,
   readWorkflows,
+  type Variable,
   type WorkflowFacts,
 } from "./workflows.ts";
 
@@ -146,7 +147,9 @@ export async function repositoryFindings(
   const shared: Reading<string | undefined> =
     value(SETTINGS) !== undefined || !("reason" in listed) ? { value: value(SETTINGS) } : listed;
 
-  const workflows = codeman === undefined ? undefined : readWorkflows(codeman, pipeline);
+  const lookup: Variable = (name) =>
+    value(name) === undefined && "reason" in listed ? listed : { value: value(name) };
+  const workflows = codeman === undefined ? undefined : readWorkflows(codeman, pipeline, lookup);
   const commit = workflows?.commit;
   const pinned = commit === undefined ? undefined : await facts.commitOf(commit);
   const expected = pinned && "value" in pinned ? pinned.value.version : undefined;
@@ -178,6 +181,7 @@ export async function repositoryFindings(
     pool: settings.pool,
     commit,
     workflows: workflows?.workflows ?? [],
+    isOlder: workflows?.isOlder ?? false,
   };
   return { findings, setup };
 }
@@ -340,6 +344,10 @@ function workflowFindings(
   const { version } = workflows;
   const template = () => {
     if (place === "not-found") return finding("workflow.template", "no-commit");
+    // The first templates had no version, and neither did the commits of their time.
+    if (workflows.isOlder && version === undefined && expected === undefined) {
+      return finding("workflow.template", "older-files");
+    }
     if (expected === undefined) return finding("workflow.template", "unexpected");
     if (version === undefined) return finding("workflow.template", "no-version", { expected });
     const code = version === expected ? "same" : "different";

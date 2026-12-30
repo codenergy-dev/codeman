@@ -30,7 +30,7 @@ Any check may answer "cannot tell" for one of these reasons:
 - **The service:** it could not be reached, asked for a pause, or answered something unknown.
 - **Another check:** what this one depends on is missing or wrong, such as the variables or the settings.
 - **A limit:** a list was cut, or the run ended before this ([limits](#limits)).
-- **Another version:** the repository runs a Codeman with other templates than this clone's, so its settings may be right there.
+- **Another version:** the workflow files are older templates, or the repository runs a Codeman with other templates than this clone's, so its settings may be right there.
 
 ## The checks
 
@@ -69,11 +69,13 @@ Only an owner of the organization may list its Apps. A person's own account has 
 
 They are read on the default branch.
 
+Files from before Codeman's own workflows, up to template version 5, check Codeman out at the commit in `CODEMAN_COMMIT_SHA`, or in the files themselves. They are right for that commit, so they give one warning, in `workflow.select`, that says how to [upgrade](../installation/upgrading.md#how-to-upgrade). Their commit and template version are checked in the same way, and `workflow.token` and `workflow.pipeline` cannot tell.
+
 | ID | What it reads | What is not good |
 | --- | --- | --- |
 | `workflow.files` | `codeman.yml`, and the pipeline that it names | One is missing |
 | `workflow.select` | The job of `codeman.yml` that calls Codeman | There is none, or the file cannot be read |
-| `workflow.pin` | What each `uses:` of Codeman pins | A placeholder, a tag or a branch |
+| `workflow.pin` | What each `uses:` of Codeman pins | A placeholder, a tag or a branch, or a variable that is missing or has no commit |
 | `workflow.same-commit` | The commits of both files | They differ |
 | `workflow.on-main` | The commit, in Codeman's repository | It does not exist, or is not on `main` |
 | `workflow.template` | The version of the templates, in the file and at the commit | They differ |

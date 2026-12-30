@@ -6,7 +6,7 @@ import {
   type Scope,
   type Untrusted,
 } from "../doctor/diagnosis.ts";
-import { CHECKS, type Check, NOTE, type Status, sentenceOf } from "../doctor/findings.ts";
+import { aboutOf, NOTE, type Status, sentenceOf } from "../doctor/findings.ts";
 import { shownText } from "../sentences.ts";
 import { TITLES } from "../service-names.ts";
 import type { Command, Invocation } from "./command.ts";
@@ -87,10 +87,10 @@ function scopeOf({ organization, repository }: Invocation["options"]): Scope {
 function explained(report: Report) {
   const all = (findings: readonly Received[]) =>
     findings.map((finding) => {
-      const { title, causes, docs } = CHECKS[finding.check] as Check;
-      const more = finding.status === "good" ? {} : { causes: causes.en, docs };
+      const { title, ...about } = aboutOf(finding);
+      const more = finding.status === "good" ? {} : about;
       // The names between braces stay, so that no text of a service is outside its mark.
-      return { ...finding, title: title.en, text: sentenceOf(finding), ...more };
+      return { ...finding, title, text: sentenceOf(finding), ...more };
     });
   return {
     ...report,
@@ -166,15 +166,15 @@ function groupsText(title: string, groups: readonly Group[], style: Style, about
 
 function groupText({ finding, where }: Group, style: Style): string {
   const { check, status, service } = finding;
-  const { title, causes, docs } = CHECKS[check] as Check;
+  const { title, causes, docs } = aboutOf(finding);
   const paint =
     status === "problem" ? style.problem : status === "warning" ? style.warning : String;
-  const label = `${paint(`${LABELS[status]}:`)} ${title.en}${service ? `, ${TITLES[service]}` : ""}`;
+  const label = `${paint(`${LABELS[status]}:`)} ${title}${service ? `, ${TITLES[service]}` : ""}`;
   return [
     `  ${label} (${check})`,
     ...(where.length > 0 ? [indented(`In ${listText(where)}.`, 4)] : []),
     indented(filled(finding), 4),
-    ...(status === "cannot-tell" ? [] : [indented(`Causes: ${causes.en}`, 4)]),
+    ...(status === "cannot-tell" ? [] : [indented(`Causes: ${causes}`, 4)]),
     indented(`${status === "cannot-tell" ? "See" : "Fix"}: ${docs}`, 4),
   ].join("\n");
 }

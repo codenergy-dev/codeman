@@ -33,6 +33,38 @@ export const CODEMAN_YML = ".github/workflows/codeman.yml";
 export const TASK_YML = ".github/workflows/codeman-task.yml";
 const SETTINGS_YML = ".codeman/settings.yml";
 
+/**
+ * The two files as Codeman's templates were before its own workflows, cut to what `doctor` reads:
+ * their jobs check Codeman out at a commit, which a variable has.
+ */
+export function olderFiles(
+  version: number | undefined = 4,
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: an expression of GitHub Actions.
+  ref = "${{ vars.CODEMAN_COMMIT_SHA }}",
+) {
+  const steps = [
+    "    steps:",
+    "      - uses: actions/checkout@v7",
+    "        with:",
+    "          repository: codenergy-dev/codeman",
+    `          ref: ${ref}`,
+    "      - uses: ./.codeman/action",
+    "        with:",
+    "          step: select",
+    ...(version === undefined ? [] : [`          template-version: ${version}`]),
+  ];
+  const codeman = ["name: Codeman", "jobs:", "  select:", "    runs-on: ubuntu-26.04", ...steps];
+  codeman.push("  task:", "    needs: select", `    uses: ./${TASK_YML}`, "    secrets: inherit");
+  const task = [
+    "name: Codeman task",
+    "jobs:",
+    "  open-key:",
+    "    runs-on: ubuntu-26.04",
+    ...steps,
+  ];
+  return { [CODEMAN_YML]: codeman.join("\n"), [TASK_YML]: task.join("\n") };
+}
+
 export interface FakeRepository {
   id: number;
   isPrivate: boolean;

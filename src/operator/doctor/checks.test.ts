@@ -6,6 +6,7 @@ import {
   COMMIT,
   diagnosisOf,
   findingsOf,
+  olderFiles,
   organizationWith,
   PROVIDER,
   repositoryWith,
@@ -13,7 +14,7 @@ import {
   TASK_YML,
   template,
 } from "../../testing/setup-world.ts";
-import { CHECKS, NOTE, REASONS, type Status, sentenceOf } from "./findings.ts";
+import { aboutOf, CHECKS, NOTE, REASONS, type Status, sentenceOf } from "./findings.ts";
 
 /**
  * Each row changes one thing of a setup that is right, and names what a check says then. The
@@ -98,6 +99,19 @@ const pool =
     condition(world.conditionFor("assertion.repository_owner_id in ['100', '200']"))?.(world);
     change(world);
   };
+/** A setup from before Codeman's own workflows, which is right too. */
+const older =
+  (change: (world: SetupWorld) => void = () => {}): Row["change"] =>
+  (world) => {
+    Object.assign(world.app.files, olderFiles());
+    world.acme.variables.CODEMAN_COMMIT_SHA = COMMIT;
+    world.commits[COMMIT] = { status: "behind", template: olderFiles()[CODEMAN_YML] as string };
+    condition(OLDER_CONDITION)?.(world);
+    change(world);
+  };
+const OLDER_CONDITION = `assertion.repository_owner_id == '100' && assertion.workflow_ref == assertion.repository + '/${CODEMAN_YML}@refs/heads/main'`;
+const olderRef = (ref: string, version?: number) =>
+  older(({ app }) => void Object.assign(app.files, olderFiles(version, ref)));
 const beta = (world: SetupWorld) => world.organizations.beta as SetupWorld["acme"];
 const marked = (...names: string[]) => names.map((untrusted) => ({ untrusted }));
 const SALAD = 'provider: salad-pod\ngpu: "RTX 4090 (24 GB)"\nhosts: community\nmodel: qwen3:30b\n';
@@ -277,6 +291,59 @@ const ROWS: readonly Row[] = [
   row("workflow.select", "calls-codeman"),
   row("workflow.select", "not-codeman", edit(CODEMAN_YML, "codenergy-dev/codeman/", "acme/copy/")),
   row("workflow.select", "malformed", edit(CODEMAN_YML, "name: Codeman\n", "name: [Codeman\n")),
+  row("workflow.select", "older-files", older()),
+  row("workflow.select", "older-files", olderRef(COMMIT)),
+  row("workflow.pin", "commit", older()),
+  row(
+    "workflow.pin",
+    "no-variable",
+    older(({ acme }) => void delete acme.variables.CODEMAN_COMMIT_SHA),
+    { names: ["CODEMAN_COMMIT_SHA"] },
+  ),
+  row("workflow.pin", "variable-ref", older(variable("CODEMAN_COMMIT_SHA", "main"))),
+  row("workflow.pin", "ref", olderRef("main"), { ref: { untrusted: "main" } }),
+  row(
+    "workflow.pin",
+    "no-permission",
+    older((world) => {
+      delete world.acme.variables.CODEMAN_COMMIT_SHA;
+      fails(`${REPO}/actions/organization-variables`, 403)?.(world);
+    }),
+  ),
+  row("workflow.same-commit", "same", older()),
+  row(
+    "workflow.same-commit",
+    "different",
+    older(({ app }) => {
+      app.files[TASK_YML] = olderFiles(4, OTHER)[TASK_YML] as string;
+    }),
+  ),
+  row("workflow.on-main", "on-main", older(), { commit: COMMIT }),
+  row("workflow.template", "same", older(), { version: 4, expected: 4 }),
+  row(
+    "workflow.template",
+    "different",
+    older(({ commits }) => {
+      commits[COMMIT] = { status: "behind", template: template("codeman.yml") };
+    }),
+    { version: 4, expected: 7 },
+  ),
+  row(
+    "workflow.template",
+    "older-files",
+    older(({ app, commits }) => {
+      const files = Object.fromEntries(
+        Object.entries(olderFiles()).map(([name, text]) => [
+          name,
+          text.replace(/\n +template-version: 4/, ""),
+        ]),
+      );
+      Object.assign(app.files, files);
+      commits[COMMIT] = { status: "behind", template: files[CODEMAN_YML] as string };
+    }),
+  ),
+  row("workflow.token", "older-files", older()),
+  row("workflow.pipeline", "older-files", older()),
   row("workflow.select", "files-wrong", ({ app }) => void delete app.files[CODEMAN_YML]),
   row("workflow.pin", "commit"),
   row("workflow.pin", "placeholder", edit(TASK_YML, COMMIT, "<codeman-commit-sha>")),
@@ -494,6 +561,20 @@ const ROWS: readonly Row[] = [
       "assertion.repository_owner_id == '100' && assertion.job_workflow_ref.startsWith('acme/')",
     ),
   ),
+  row("backend.condition", "admits", older()),
+  row(
+    "backend.condition",
+    "admits-other-jobs",
+    older(condition("assertion.repository_owner_id == '100'")),
+  ),
+  row(
+    "backend.condition",
+    "refuses-older-files",
+    older((world) => {
+      condition(world.conditionFor("assertion.repository_owner_id == '100'"))?.(world);
+    }),
+  ),
+  row("backend.condition", "files-wrong", ({ app }) => void delete app.files[CODEMAN_YML]),
   row("backend.condition", "refuses", condition("assertion.iss == 'https://other'")),
   row("backend.condition", "unknown-form", condition("assertion.sub.matches('repo:acme/.*')")),
   row("backend.impersonation", "needs-role"),
@@ -683,7 +764,11 @@ test("each check names a section of the documentation that exists, and words of 
   for (const [check, { docs, codes, title, causes }] of Object.entries(CHECKS)) {
     sectionOf(docs);
     assert.ok(title.en && causes.en.endsWith("."), check);
-    for (const { text } of Object.values(codes)) assertNames(text.en);
+    for (const one of Object.values(codes)) {
+      assertNames(one.text.en);
+      if (one.docs) sectionOf(one.docs);
+      assert.ok(one.causes?.en.endsWith(".") ?? true, check);
+    }
   }
   for (const { en } of Object.values(REASONS)) assertNames(en);
   sectionOf(NOTE.docs);
@@ -705,6 +790,26 @@ function sectionOf(docs: string): void {
   );
   assert.ok(headings.includes(anchor ?? ""), docs);
 }
+
+test("older files that are right give one warning, which says how to upgrade", async (t) => {
+  const world = await SetupWorld.start(t);
+  older()?.(world);
+  const { counts, ...report } = await diagnosisOf(world);
+  const others = findingsOf({ counts, ...report }).filter(({ status }) => status !== "good");
+  assert.deepEqual(
+    others.map(({ check, status }) => `${check} ${status}`),
+    [
+      "backend.impersonation cannot-tell",
+      "workflow.select warning",
+      "workflow.token cannot-tell",
+      "workflow.pipeline cannot-tell",
+    ],
+  );
+  const { causes, docs } = aboutOf({ check: "workflow.select", code: "older-files" });
+  assert.match(causes, /^Nothing fails now/);
+  assert.equal(docs, "docs/installation/upgrading.md#how-to-upgrade");
+  assert.match(aboutOf({ check: "workflow.select", code: "not-codeman" }).docs, /setup\.md/);
+});
 
 test("a setup that is right has no problem and no warning, and says what nobody can see", async (t) => {
   const report = await diagnosisOf(await SetupWorld.start(t));

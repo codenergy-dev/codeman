@@ -56,6 +56,9 @@
     },
     "other-version": {
       "en": "The repository runs a Codeman with templates of version {version}, and this operator knows version {expected}. Run the operator from the same commit."
+    },
+    "older-files": {
+      "en": "The workflow files are Codeman's older templates, whose rules this operator does not know. A manual run checks them."
     }
   },
   "checks": {
@@ -393,6 +396,16 @@
             "en": "codeman.yml calls the select.yml of codenergy-dev/codeman."
           }
         },
+        "older-files": {
+          "status": "warning",
+          "text": {
+            "en": "The files are Codeman's older templates, from before its jobs moved to its own repository. They go on working with the commit that they pin."
+          },
+          "causes": {
+            "en": "Nothing fails now. The repository stays without what came later, and a newer commit needs the current templates."
+          },
+          "docs": "docs/installation/upgrading.md#how-to-upgrade"
+        },
         "not-codeman": {
           "status": "problem",
           "text": {
@@ -439,6 +452,20 @@
           "text": {
             "en": "{file}, line {line}, pins {ref}, which is not a full commit."
           }
+        },
+        "no-variable": {
+          "status": "problem",
+          "text": {
+            "en": "The files take the commit from the variable {names}, which does not reach the repository."
+          },
+          "docs": "docs/installation/upgrading.md#codemans-commit-from-a-variable"
+        },
+        "variable-ref": {
+          "status": "problem",
+          "text": {
+            "en": "The files take the commit from the variable {names}, which does not have a full commit."
+          },
+          "docs": "docs/installation/upgrading.md#codemans-commit-from-a-variable"
         }
       }
     },
@@ -893,6 +920,13 @@
           "text": {
             "en": "The condition refuses the workflows of Codeman that {repositories} calls."
           }
+        },
+        "refuses-older-files": {
+          "status": "problem",
+          "text": {
+            "en": "The condition admits only the workflows of Codeman's own repository, and the files of {repositories} are from before those."
+          },
+          "docs": "docs/installation/upgrading.md#codemans-workflows-pinned-by-sha"
         },
         "refuses": {
           "status": "problem",

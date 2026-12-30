@@ -1,7 +1,8 @@
-import { COMMIT_PLACEHOLDER } from "../../action.ts";
+import { CODEMAN_REPOSITORY, COMMIT_PLACEHOLDER } from "../../action.ts";
 import { CODEMAN_WORKFLOWS, pipelineCall, readPipeline } from "../../pipeline.ts";
 import { parseYaml, type YamlMap, type YamlNode } from "../../yaml.ts";
 import { type Finding, finding } from "./findings.ts";
+import type { Reading } from "./reasons.ts";
 
 /** The two workflow files of a repository, compared with what Codeman's own workflows need. */
 
@@ -11,6 +12,9 @@ export const PIPELINE_FILE = `${WORKFLOWS}codeman-task.yml`;
 const FULL_SHA = /^[0-9a-f]{40}$/;
 /** A call to Codeman, whose ref gives way to a commit so that the rest of the file is checked. */
 const CALL = /(uses:\s*["']?codenergy-dev\/codeman\/\.github\/workflows\/[^@\s]+@)[^\s"'#]+/gi;
+
+/** In the older templates: the variable that has the commit, or the step that has it. */
+const VARIABLE = /^\$\{\{\s*vars\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$/;
 
 /** The pipeline's file: its text, or only its name when it is missing or cannot be read. */
 export interface Pipeline {
@@ -38,9 +42,17 @@ export interface WorkflowFacts {
   readonly commit?: string;
   /** What `codeman.yml` says that its template's version is. */
   readonly version?: number;
-  /** The workflows of Codeman whose jobs reach the backend, such as `stage.yml`. */
+  /**
+   * The workflows whose jobs reach the backend, such as `stage.yml` of Codeman. With `isOlder`,
+   * they are the repository's own.
+   */
   readonly workflows: readonly string[];
+  /** Whether they are templates from before Codeman's own workflows, which check Codeman out. */
+  readonly isOlder?: true;
 }
+
+/** Gives the value of a variable, or why it cannot be said that there is none. */
+export type Variable = (name: string) => Reading<string | undefined>;
 
 /** Where the pipeline is, as `codeman.yml` calls it. */
 export function pipelineOf(codeman: string): Pipeline {
@@ -50,7 +62,11 @@ export function pipelineOf(codeman: string): Pipeline {
   return { file: call.value.path };
 }
 
-export function readWorkflows(codeman: string, pipeline: Pipeline): WorkflowFacts {
+export function readWorkflows(
+  codeman: string,
+  pipeline: Pipeline,
+  variable: Variable,
+): WorkflowFacts {
   const findings: Finding[] = [];
   const add = (...args: Parameters<typeof finding>) => void findings.push(finding(...args));
   const own = callsIn(codeman, CODEMAN_FILE);
@@ -58,6 +74,8 @@ export function readWorkflows(codeman: string, pipeline: Pipeline): WorkflowFact
 
   const selects = own.calls.filter(({ workflow }) => workflow === "select.yml");
   const [select] = selects;
+  const older = stepsIn(codeman, CODEMAN_FILE);
+  if (!select && older.length > 0) return olderWorkflows(older, pipeline, variable);
   if (own.wrong !== undefined) add("workflow.select", "malformed", at(CODEMAN_FILE, own.wrong));
   else add("workflow.select", select ? "calls-codeman" : "not-codeman");
 
@@ -100,7 +118,60 @@ export function templateVersion(template: string): number | undefined {
   const select = callsIn(template, CODEMAN_FILE).calls.find(({ workflow }) => {
     return workflow === "select.yml";
   });
-  return /^\d{1,5}$/.test(select?.version ?? "") ? Number(select?.version) : undefined;
+  return versionOf(select ? [select] : stepsIn(template, CODEMAN_FILE));
+}
+
+function versionOf(some: readonly { readonly version: string | undefined }[]): number | undefined {
+  const version = some.find((one) => one.version !== undefined)?.version;
+  return /^\d{1,5}$/.test(version ?? "") ? Number(version) : undefined;
+}
+
+/**
+ * Files from before Codeman's own workflows, which are right for the commit that they pin. Only
+ * the pin is checked: the rest has the rules of that commit. See
+ * docs/installation/upgrading.md#find-your-version.
+ */
+function olderWorkflows(
+  own: readonly Step[],
+  pipeline: Pipeline,
+  variable: Variable,
+): WorkflowFacts {
+  const steps = [...own, ...(pipeline.text ? stepsIn(pipeline.text, pipeline.file) : [])];
+  const refs = new Set<string>();
+  let pin: Finding | undefined;
+  for (const { ref, file, line } of steps) {
+    if (ref === undefined) continue;
+    const name = VARIABLE.exec(ref)?.[1];
+    if (name === undefined) {
+      refs.add(ref);
+      if (!FULL_SHA.test(ref)) pin ??= finding("workflow.pin", "ref", { ...at(file, line), ref });
+      continue;
+    }
+    const read = variable(name);
+    const names = [name];
+    if ("reason" in read) pin ??= finding("workflow.pin", read.reason);
+    else if (read.value === undefined) pin ??= finding("workflow.pin", "no-variable", { names });
+    else if (!FULL_SHA.test(read.value)) {
+      pin ??= finding("workflow.pin", "variable-ref", { names });
+    } else refs.add(read.value);
+  }
+  const [commit] = refs;
+  const isOne = !pin && refs.size === 1;
+  const same = isOne ? "same" : refs.size > 1 ? "different" : "no-commit";
+  const version = versionOf(own);
+  return {
+    findings: [
+      finding("workflow.select", "older-files"),
+      pin ?? finding("workflow.pin", "commit"),
+      finding("workflow.same-commit", same),
+      finding("workflow.token", "older-files"),
+      finding("workflow.pipeline", "older-files"),
+    ],
+    ...(isOne && commit ? { commit } : {}),
+    ...(version === undefined ? {} : { version }),
+    workflows: [CODEMAN_FILE, pipeline.file],
+    isOlder: true,
+  };
 }
 
 /** By the rules that `select` applies, except the pins, which have a check of their own. */
@@ -147,6 +218,40 @@ function callsIn(text: string, file: string): { calls: Call[]; wrong?: number } 
     ];
   });
   return { calls };
+}
+
+/** A step of an older file that checks Codeman out, or that runs it. */
+interface Step {
+  readonly file: string;
+  readonly line: number;
+  /** The commit that it takes, or the expression that gives it. */
+  readonly ref: string | undefined;
+  readonly version: string | undefined;
+}
+
+function stepsIn(text: string, file: string): Step[] {
+  const parsed = parseYaml(text);
+  if (!parsed.ok) return [];
+  const steps = (mapOf(field(parsed.value, "jobs"))?.entries ?? []).flatMap(({ value }) => {
+    const list = field(mapOf(value), "steps");
+    return list?.kind === "list" ? list.items : [];
+  });
+  const found = steps.flatMap((node): Step[] => {
+    const step = mapOf(node);
+    const uses = textOf(field(step, "uses")) ?? "";
+    const given = mapOf(field(step, "with"));
+    const version = textOf(field(given, "template-version"));
+    const [, action, ref] = /^([^@]*)@(.*)$/.exec(uses) ?? [];
+    const isCodeman = (name: string | undefined) => name?.toLowerCase() === CODEMAN_REPOSITORY;
+    const about = { file, line: node.line, version };
+    if (isCodeman(action)) return [{ ...about, ref }];
+    if (isCodeman(textOf(field(given, "repository")))) {
+      return [{ ...about, ref: textOf(field(given, "ref")) ?? "" }];
+    }
+    return version === undefined ? [] : [{ ...about, ref: undefined }];
+  });
+  // A step with a version alone may be of anything.
+  return found.some(({ ref }) => ref !== undefined) ? found : [];
 }
 
 /** Whether `codeman.yml` lets the pipeline ask for the token. */

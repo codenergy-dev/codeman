@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-29T21:51:09-03:00
+updated_at: 2026-12-30T00:37:23-03:00
 commit: e87b134
 ---
 
@@ -389,6 +389,7 @@ The CLI is built, over the broker's operations, and [its page](../operator/cli.m
 - **The first vault.** Creating it leaves it locked, so the person types the password a third time to open it. Using the first keys again would go against [P-17](../operator/requirements.md).
 - **On Linux,** the CLI shows the address of a sign-in, and the person opens it.
 - **What `doctor` settled.** It ends with the code 4 when it finds a problem. Its Google token has [a scope that is not read-only](../operator/credentials.md#scopes), since Google has no narrower one for the identity pools, so there the account's roles keep it to reading. It asks for no more permissions on GitHub or Google Cloud, and says ["cannot tell"](../operator/doctor.md#what-cannot-be-seen) where it would need them. The broker reads the files of Codeman's jobs that hold the rules of settings and pipelines, instead of a copy of those rules.
+- **What the first run on a real setup found.** `doctor` took the templates from before Codeman's own workflows, which work at the commit that they pin, for mistakes. It now reads both forms, and gives the older one [a warning](../operator/doctor.md#workflow-files).
 - **For step 7, `doctor`.** The app reuses its run and its catalogue of sentences, and adds Portuguese to them.
 - **For step 7.** The app shares [two files](../operator/security.md#the-sentences-and-the-examples): the sentences, to which it adds Portuguese, and the examples of requests, which also test Dart and Swift. The broker writes some facts and all its advice in English, so the step decides how the app shows them in Portuguese.
 
