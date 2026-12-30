@@ -3,7 +3,7 @@
 The checkable form of [the operator's security](security.md) and the pages beside it. Each test names the requirement it covers, such as `V-3`, and each requirement has a test or a check in the step of the [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#steps) it names.
 
 - An ID is never used again for something else. A requirement that is dropped stays, marked as dropped, with the reason.
-- What names the app is not built yet: [step 7](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#7-build-the-app) of the plan builds it, by [its design](mac-app.md).
+- What names the app is only [partly built](mac-app.md): [step 7](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#7-build-the-app) of the plan builds the rest. For the app, tests or trials cover B-7, B-9, B-14, B-17 to B-20, T-11, V-8 and V-15, and B-16 without the sleep.
 - A check marked "by hand" cannot be automated on CI. The step that builds it records its result.
 
 ## Operations and classes

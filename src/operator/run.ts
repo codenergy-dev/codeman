@@ -1,3 +1,4 @@
+import { fstatSync } from "node:fs";
 import { rootCertificates, setDefaultCACertificates } from "node:tls";
 import { Broker } from "./broker.ts";
 import { systemClock } from "./clock.ts";
@@ -6,7 +7,7 @@ import { type Launch, nodeOptions } from "./launch.ts";
 import { Log } from "./log.ts";
 import type { Operation } from "./operations.ts";
 import { ensureDirectory } from "./place.ts";
-import { checkProcess } from "./self-check.ts";
+import { checkProcess, checkTied } from "./self-check.ts";
 import { AnotherBroker, type OwnSocket, ownSocket, SocketServer } from "./socket.ts";
 import { removeLeftovers } from "./storage.ts";
 
@@ -48,12 +49,13 @@ export async function runBroker(launch: Launch, operations: readonly Operation[]
       { options: process.execArgv, args: process.argv.slice(2) },
       { options: nodeOptions(launch), args: launch.args },
     );
+    if (launch.tied) checkTied(fstatSync(0));
     setDefaultCACertificates(rootCertificates);
     const { place } = launch;
     for (const directory of [place.directory, place.run, place.log]) ensureDirectory(directory);
 
     const ownLog = new Log(place, systemClock);
-    const sockets = new SocketServer(systemClock);
+    const sockets = new SocketServer(systemClock, launch.tied);
     const broker = new Broker({
       place,
       operations,
@@ -61,13 +63,16 @@ export async function runBroker(launch: Launch, operations: readonly Operation[]
       log: ownLog,
       ownsSocket: () => own?.isOwn() ?? false,
       end: () => void sockets.close().finally(() => leave(0)),
+      ...(launch.tied ? { changed: tellStarter } : {}),
     });
     sockets.serve(broker);
+    if (launch.tied) whenStarterEnds(() => broker.lock("app"));
     own = await ownSocket(place, sockets.server);
     log = ownLog;
     // Only now: before, the file could be another broker's write.
     removeLeftovers(place);
     log.write({ event: "start" });
+    if (launch.tied) tellStarter();
     for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
       process.on(signal, () => broker.lock("signal"));
     }
@@ -82,4 +87,18 @@ export async function runBroker(launch: Launch, operations: readonly Operation[]
       error instanceof VaultError ? error.message : `The broker failed (${systemCode(error)}).`;
     process.stderr.write(`${JSON.stringify({ message })}\n`, () => leave(1));
   }
+}
+
+/** Says to the program that started this one that it listens, or that the vault changed. */
+function tellStarter(): void {
+  process.stdout.write("\n");
+}
+
+/** Calls back once the pipe from the program that started this one closes. */
+function whenStarterEnds(end: () => void): void {
+  // It may be gone already, and then there is nobody to tell anything.
+  process.stdout.on("error", () => {});
+  process.stdin.on("error", end).on("close", end).on("end", end);
+  // Nothing is said through it. It is read only to see its end.
+  process.stdin.resume();
 }

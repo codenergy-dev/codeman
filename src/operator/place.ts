@@ -1,6 +1,5 @@
 import { lstatSync, mkdirSync, type Stats } from "node:fs";
-import { userInfo } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { systemCode, VaultError } from "./errors.ts";
 
 /** Where the operator keeps what is its own. See docs/operator/vault.md#where-it-is. */
@@ -14,25 +13,7 @@ export interface Place {
   readonly log: string;
 }
 
-/**
- * The place of this user. The home directory comes from the system's list of users, so neither
- * `HOME` nor `XDG_DATA_HOME` can point the CLI at another vault.
- */
-export function vaultPlace(): Place {
-  return placeIn(directoryFor(process.platform, userInfo().homedir));
-}
-
-/** The operator's directory in a home directory, on the systems of this delivery. */
-export function directoryFor(platform: NodeJS.Platform, home: string): string {
-  if (!isAbsolute(home)) {
-    throw new VaultError("unsupported", "The system gives this user no home directory.");
-  }
-  if (platform === "darwin") return join(home, "Library", "Application Support", "Codeman");
-  if (platform === "linux") return join(home, ".local", "share", "codeman");
-  throw new VaultError("unsupported", "The vault works on macOS and Linux only.");
-}
-
-/** The place inside a given directory. Outside tests, use `vaultPlace`. */
+/** The place inside a given directory. Outside tests, use `vaultPlace` of `clone.ts`. */
 export function placeIn(directory: string): Place {
   const run = join(directory, "run");
   return {
@@ -42,6 +23,11 @@ export function placeIn(directory: string): Place {
     socket: join(run, "broker.sock"),
     log: join(directory, "log"),
   };
+}
+
+/** The directories that hold a place: its own, and the socket's when that one is apart. */
+export function rootsOf({ directory, run }: Place): readonly string[] {
+  return run.startsWith(`${directory}/`) ? [directory] : [directory, run];
 }
 
 /** Refuses a directory that is missing, a symbolic link, someone else's or open to others. */

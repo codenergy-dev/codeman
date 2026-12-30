@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { encodeBase64url } from "../operator/base64url.ts";
 import { passwordKeys } from "../operator/caller-keys.ts";
+import { COMMANDS } from "../operator/cli/commands.ts";
+import { CLONE } from "../operator/cli/home.ts";
 import { runCli } from "../operator/cli/run.ts";
 import type { Connection, System } from "../operator/cli/session.ts";
 import type { Person } from "../operator/cli/terminal.ts";
-import type { Answer, ProofRequest } from "../operator/client.ts";
+import type { Answer, ProofRequest } from "../operator/connection.ts";
 import { KDF_BOUNDS, type Kdf, newKdf } from "../operator/kdf.ts";
 import { computeProof } from "../operator/proof.ts";
 import { Refusal, type RefusalCode } from "../operator/refusal.ts";
@@ -145,7 +147,7 @@ export async function runWith(
   args: readonly string[],
   answers: readonly string[] = [],
   more: Partial<System> = {},
-  { isTTY = false } = {},
+  { isTTY = false, commands = COMMANDS } = {},
 ): Promise<Ran> {
   const person = new TestPerson(answers);
   let out = "";
@@ -153,6 +155,7 @@ export async function runWith(
   const code = await runCli(
     args,
     {
+      home: CLONE,
       environment: { NO_COLOR: "1" },
       connect: async () => connect(),
       directory: "/the/vault",
@@ -165,6 +168,7 @@ export async function runWith(
     },
     { write: (text) => (out += text) },
     { write: (text) => (errors += text), isTTY },
+    commands,
   );
   const json = args.includes("--json") ? JSON.parse(out) : undefined;
   return { code, out, errors, person, json };

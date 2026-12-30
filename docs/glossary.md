@@ -302,7 +302,7 @@ The nodes a trigger starts: its [entry](#entry) node, then the nodes after it in
 
 ### Mac app
 
-The [operator's](#operator) app for macOS, not built yet: only an interface, which asks a [broker](#broker) of its own through a child process. It has its own [vault](#vault), apart from the one of a clone. Not a GitHub App. See [the Mac app](operator/mac-app.md).
+The [operator's](#operator) app for macOS, of which only the base is built: only an interface, which asks a [broker](#broker) of its own through a child process. It has its own [vault](#vault), apart from the one of a clone. Not a GitHub App. See [the Mac app](operator/mac-app.md).
 
 ### Maintainer
 

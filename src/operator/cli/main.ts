@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { connectBroker } from "../client.ts";
+import { vaultPlace } from "../clone.ts";
 import { newKdf } from "../kdf.ts";
-import { vaultPlace } from "../place.ts";
+import { CLONE } from "./home.ts";
 import { runCli } from "./run.ts";
 import { Terminal } from "./terminal.ts";
 
@@ -26,6 +27,7 @@ process.stdout.on("error", () => {});
 process.exitCode = await runCli(
   process.argv.slice(2),
   {
+    home: CLONE,
     environment: process.env,
     connect: connectBroker,
     get directory() {

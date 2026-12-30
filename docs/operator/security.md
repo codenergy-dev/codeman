@@ -3,7 +3,7 @@
 The [operator](../glossary.md#operator) is what a person runs on their own computer to see how Codeman is set up: a [broker](../glossary.md#broker), a CLI and a [Mac app](../glossary.md#mac-app). This page says what it protects, from whom, what it does not protect, and what each operation needs before it runs.
 
 > [!NOTE]
-> The maintainer approved this design on 2026-12-29, and [what differs in the Mac app](mac-app.md) on 2026-12-30. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, the layers that protect what they return, the CLI and `doctor`. **The app does not exist yet:** wherever these pages speak of it or of Touch ID, they say what it will do. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
+> The maintainer approved this design on 2026-12-29, and [what differs in the Mac app](mac-app.md) on 2026-12-30. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, the layers that protect what they return, the CLI and `doctor`. **Only [the base of the app](mac-app.md) exists:** wherever these pages speak of its screens, of what it asks or of Touch ID, they say what it will do. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
 
 | Page | Read it to … |
 | --- | --- |
@@ -13,7 +13,8 @@ The [operator](../glossary.md#operator) is what a person runs on their own compu
 | [The broker](broker.md) | Know the process that opens the vault, its socket, its messages and when it locks |
 | [What operations return](results.md) | Know how an answer is kept free of credentials, and what the log keeps |
 | [Credentials](credentials.md) | Know what is stored for each service, its reach if stolen, and how to revoke it |
-| [The Mac app](mac-app.md) | Know what will differ in the app: who may ask, where the vault is, its CLI and its entitlements |
+| [The Mac app](mac-app.md) | Know what differs in the app: who may ask, where the vault is, its CLI and its entitlements |
+| [Building the Mac app](mac-app-build.md) | Build it from a clone, test it, and change its Node.js |
 | [Trials of the Mac app](mac-app-trials.md) | Know what its design relies on that is not proven yet |
 | [Requirements](requirements.md) | Find the checkable form of these pages, which the tests refer to |
 

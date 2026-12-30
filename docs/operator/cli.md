@@ -2,7 +2,7 @@
 
 `codeman` is the [operator](../glossary.md#operator) in a terminal, on macOS and Linux. It is a caller of [the broker](broker.md) like any other: it holds no credential, and asks you for the vault's password when an operation needs [a proof](security.md#proofs).
 
-This page is about the CLI of a clone. The Mac app does not exist yet. It will bring [a CLI of its own](mac-app.md#the-cli-of-the-app), which only reads and locks the vault.
+This page is about the CLI of a clone. The Mac app has [a CLI of its own](mac-app.md#the-cli-of-the-app), which only reads and locks the vault.
 
 ## Start it
 
@@ -72,6 +72,7 @@ Every command takes `--json`. The answer is one line on the standard output, suc
 - **`version`** goes up when a field goes away or changes its meaning, and not when one is added. In version 2, `connect google --project` gives `command` and `source` in place of `script`, and `docs` in `doctor` is an address.
 - **`command`** is `null` when the command line was refused.
 - **`result`** is what the operation returned, with the mark of [untrusted text](results.md#untrusted-text). Control characters and those nobody sees are escaped.
+- **`status`** gives `home`, whose vault it is: `clone`, or `app` for the CLI of the Mac app.
 - **`doctor`** gives `counts`, `findings`, which are not of one organization, and `organizations`, each with its own findings and those of its `repositories`. A finding has a `check` and a `status`, which is `good`, `problem`, `warning` or `cannot-tell`. It also has a `code`, a `title`, a `text`, and `causes` and `docs`, the address of the page that fixes it, when it is not good. The names between braces in `text` are fields beside it, so that text of a service keeps its mark.
 - **`error.code`** is one of the CLI's own, `usage`, `needs-person`, `unsafe-environment`, `cancelled` or `failed`, or [one of the broker's](broker.md#messages) or the vault's.
 - **What a person must answer** is still asked in the terminal, never on the standard output. `connect google --project <ID>` ends once it gave the `command` for Cloud Shell and the `source` to read.

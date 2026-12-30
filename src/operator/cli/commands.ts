@@ -6,22 +6,29 @@ import { LOG } from "./log.ts";
 import { STATUS } from "./status.ts";
 import { VAULT } from "./vault.ts";
 
-const HELP: Command = {
-  name: "help",
-  summary: "Say how to use Codeman, or one command",
-  usage: [
-    ["codeman help", "All the commands"],
-    ["codeman help <command>", "How to use one"],
-  ],
-  get words() {
-    return COMMANDS.map(({ name }) => name);
-  },
-  run: ({ words }) => helpOf(COMMANDS, commandNamed(words[0])),
-};
+/** Commands with `help`, which explains them, in the order in which it shows them. */
+export function withHelp(commands: readonly Command[]): readonly Command[] {
+  const help: Command = {
+    name: "help",
+    summary: "Say how to use Codeman, or one command",
+    usage: [
+      ["codeman help", "All the commands"],
+      ["codeman help <command>", "How to use one"],
+    ],
+    get words() {
+      return all.map(({ name }) => name);
+    },
+    run: ({ session, words }) => helpOf(all, session.system.home.rule, commandNamed(all, words[0])),
+  };
+  const all = [...commands, help];
+  return all;
+}
 
-/** In the order in which `help` shows them. */
-export const COMMANDS: readonly Command[] = [STATUS, DOCTOR, CONNECT, VAULT, LOG, HELP];
+export const COMMANDS = withHelp([STATUS, DOCTOR, CONNECT, VAULT, LOG]);
 
-export function commandNamed(name: string | undefined): Command | undefined {
-  return COMMANDS.find((command) => command.name === name);
+export function commandNamed(
+  commands: readonly Command[],
+  name: string | undefined,
+): Command | undefined {
+  return commands.find((command) => command.name === name);
 }

@@ -22,9 +22,11 @@ export async function runCli(
   system: System,
   stdout: Output,
   stderr: Output,
+  commands: readonly Command[] = COMMANDS,
 ): Promise<number> {
   const json = args.includes("--json");
-  const session = new Session(system);
+  const isRead = stderr.isTTY === true && !json;
+  const session = new Session(system, isRead ? (text) => stderr.write(`${text}\n`) : undefined);
   // One line that is written over, only where a person sees it: never in what a program reads.
   const isSeen = stderr.isTTY === true && system.environment.TERM !== "dumb";
   let hasLine = false;
@@ -35,12 +37,12 @@ export async function runCli(
   };
   let name: string | null = null;
   try {
-    const { command, words, options } = read(args);
+    const { command, words, options } = read(args, commands);
     name = command?.name ?? "help";
     const print = (text: string) => void stdout.write(`${text.trimEnd()}\n`);
     const outcome: Outcome =
       !command || options.help
-        ? helpOf(COMMANDS, command)
+        ? helpOf(commands, system.home.rule, command)
         : await command.run({ session, json, print, progress, words, options });
     progress("");
     if (json) {
@@ -68,7 +70,7 @@ export async function runCli(
  * Reads a command line. What it refuses, it does not repeat: a person may have put a password or
  * a key there, and an error is often copied into a chat or an issue.
  */
-function read(args: readonly string[]): CommandLine {
+function read(args: readonly string[], commands: readonly Command[]): CommandLine {
   if (args.some((arg) => findFormats(arg).length > 0)) {
     throw new Problem(
       "usage",
@@ -76,7 +78,7 @@ function read(args: readonly string[]): CommandLine {
     );
   }
   const at = args.findIndex((arg) => !arg.startsWith("-"));
-  const command = commandNamed(args[at]);
+  const command = commandNamed(commands, args[at]);
   if (at !== -1 && !command) {
     throw new Problem("usage", "There is no such command. See them all with: codeman help");
   }

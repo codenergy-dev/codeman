@@ -1,5 +1,5 @@
+import { ownLaunch } from "./clone.ts";
 import { DOCTOR_OPERATIONS } from "./doctor/operations.ts";
-import { ownLaunch } from "./launch.ts";
 import { runBroker } from "./run.ts";
 import { SERVICE_OPERATIONS } from "./service-operations.ts";
 import { VAULT_OPERATIONS } from "./vault-operations.ts";

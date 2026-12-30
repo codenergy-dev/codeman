@@ -5,14 +5,8 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { temporaryPlace } from "../testing/vaults.ts";
-import {
-  checkDirectory,
-  directoryFor,
-  ensureDirectory,
-  placeIn,
-  placeProblem,
-  userId,
-} from "./place.ts";
+import { directoryFor } from "./clone.ts";
+import { checkDirectory, ensureDirectory, placeIn, placeProblem, userId } from "./place.ts";
 
 test("V-8: each system has its directory, and the files their names", () => {
   assert.equal(directoryFor("darwin", "/Users/a"), "/Users/a/Library/Application Support/Codeman");
@@ -32,7 +26,7 @@ test("V-9: HOME and XDG_DATA_HOME do not change where the vault is", (t) => {
   if (process.platform !== "darwin" && process.platform !== "linux") return t.skip("no place");
   const elsewhere = temporaryPlace(t).directory;
   // Another process, which only computes the path.
-  const module = new URL("./place.ts", import.meta.url).href;
+  const module = new URL("./clone.ts", import.meta.url).href;
   const script = `const { vaultPlace } = await import(${JSON.stringify(module)});
     process.stdout.write(vaultPlace().vault);`;
   const vault = execFileSync(process.execPath, ["--input-type=module", "-e", script], {

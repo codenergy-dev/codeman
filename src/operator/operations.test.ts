@@ -192,6 +192,10 @@ test("V-9, O-3: the broker's own code cannot reach a test's operation or place",
     /^await runBroker\(ownLaunch\(\), \[\s*\.\.\.VAULT_OPERATIONS,\s*\.\.\.SERVICE_OPERATIONS,\s*\.\.\.DOCTOR_OPERATIONS,?\s*\]\);$/m,
   );
   assert.doesNotMatch(main, /process\.(?:argv|env)/);
+  // The Mac app's broker is the same, but for where it is.
+  const app = readFileSync(new URL("app/broker-main.ts", directory), "utf8");
+  const run = /^await runBroker\([\s\S]*$/m;
+  assert.equal(app.match(run)?.[0], main.match(run)?.[0].replace("ownLaunch", "appLaunch"));
   const files = readdirSync(directory, { recursive: true, withFileTypes: true })
     .filter((file) => file.isFile() && !file.name.endsWith(".test.ts"))
     .map(({ parentPath, name }) => relative(fileURLToPath(directory), join(parentPath, name)));
@@ -200,7 +204,9 @@ test("V-9, O-3: the broker's own code cannot reach a test's operation or place",
     const source = readFileSync(new URL(name, directory), "utf8");
     assert.doesNotMatch(source, /testing\//, name);
     // A place or a launch of one's own choice is only for tests.
-    if (name !== "place.ts") assert.doesNotMatch(source, /\bplaceIn\b/, name);
+    if (!["place.ts", "clone.ts", "app/place.ts"].includes(name)) {
+      assert.doesNotMatch(source, /\b(?:placeIn|appPlaceIn)\b/, name);
+    }
     // The real network and the real ports, unless a test gives others to the class itself.
     if (!["broker.ts", "services.ts", "service-http.ts"].includes(name)) {
       assert.doesNotMatch(source, /\bnetwork\s*[:,}]|\bNetwork\b/, name);

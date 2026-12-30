@@ -7,7 +7,8 @@ import { encodeBase64url } from "../operator/base64url.ts";
 import { Broker, type Caller } from "../operator/broker.ts";
 import type { MethodKeys } from "../operator/caller-keys.ts";
 import type { Clock } from "../operator/clock.ts";
-import { type Launch, SHARED_CODE } from "../operator/launch.ts";
+import { SHARED_CODE } from "../operator/clone.ts";
+import type { Launch } from "../operator/launch.ts";
 import { Log, type LogEntry, type LogFiles } from "../operator/log.ts";
 import type { Operation } from "../operator/operations.ts";
 import { ensureDirectory, type Place, placeIn } from "../operator/place.ts";
@@ -45,13 +46,14 @@ function shortest(): string {
 }
 
 /** What starts `operator-process.ts` for a place. No code of `src/operator/` can make one. */
-export function testLaunch(place: Place): Launch {
+export function testLaunch(place: Place, tied = false): Launch {
   const here = fileURLToPath(new URL(".", import.meta.url));
   return {
     place,
     entry: join(here, "operator-process.ts"),
     code: [here, fileURLToPath(new URL("../operator/", import.meta.url)), ...SHARED_CODE],
-    args: [place.directory],
+    args: [place.directory, ...(tied ? ["tied"] : [])],
+    tied,
   };
 }
 

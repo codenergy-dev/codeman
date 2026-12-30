@@ -173,7 +173,7 @@ test("P-13: the proof is over the bytes as they came, however they are spelled",
   const files = readdirSync(new URL("./", import.meta.url))
     .filter((name) => !name.endsWith(".test.ts"))
     .map((name) => `./${name}`);
-  for (const name of [...files, "../sentences.ts", "../client.ts", "../request-reader.ts"]) {
+  for (const name of [...files, "../sentences.ts", "../connection.ts", "../request-reader.ts"]) {
     const source = readFileSync(new URL(name, import.meta.url), "utf8");
     assert.doesNotMatch(source, /\brequestBytes\b|computeProof\([^)]*(?:Buffer|JSON)/, name);
   }

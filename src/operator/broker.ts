@@ -60,6 +60,8 @@ export type LockReason =
   | "socket"
   | "file"
   | "signal"
+  /** The Mac app ended, or its child process did. */
+  | "app"
   /** Locked, and with no connection for a minute. */
   | "unused";
 
@@ -82,6 +84,8 @@ export interface BrokerSetup {
   readonly ownsSocket: () => boolean;
   /** Called once, when nothing is left to answer: closes the socket and ends the process. */
   readonly end: () => void;
+  /** Called after an operation opened the vault or wrote its file. */
+  readonly changed?: () => void;
 }
 
 /** A request that waits for its proof, with what will run if one comes. */
@@ -576,6 +580,7 @@ export class Broker {
       task,
       wrote === undefined && (operation.class === "safe-read" || (!answer && !method)),
     );
+    if (unlocked || wrote !== undefined) this.#setup.changed?.();
     if (!answer) throw new Logged(failure);
     // Nothing happened yet for a read, so it can still be refused.
     if (!logged && isRead(operation) && !worksWithoutLog(operation)) {
@@ -644,6 +649,7 @@ export class Broker {
       },
       task,
     );
+    if (extra.written !== undefined) this.#setup.changed?.();
     this.#leave(task);
     if (mustLock(failure)) this.lock("file");
   }

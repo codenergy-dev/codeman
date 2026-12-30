@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, relative } from "node:path";
 import { test } from "node:test";
+import { loadedBy } from "../testing/modules.ts";
 import { testLaunch } from "../testing/operator.ts";
-import { nodeOptions, ownLaunch, SHARED_CODE } from "./launch.ts";
+import { ownLaunch, SHARED_CODE } from "./clone.ts";
+import { nodeOptions } from "./launch.ts";
 import { placeIn } from "./place.ts";
-import { checkProcess, refusedVariable } from "./self-check.ts";
+import { checkProcess, checkTied, refusedVariable } from "./self-check.ts";
 
 test("B-9: each variable of the broker page is refused, by its name only", () => {
   const refused = [
@@ -69,21 +70,19 @@ test("B-10: the options give back only the code and the vault's directory", () =
 
 test("B-10: the files that the broker shares with the jobs are those that it loads", () => {
   const { entry } = ownLaunch();
-  const loaded = new Set<string>();
-  const load = (file: string) => {
-    if (loaded.has(file)) return;
-    loaded.add(file);
-    const code = readFileSync(file, "utf8");
-    // An import of types alone loads nothing.
-    for (const [, name = ""] of code.matchAll(
-      /^(?:import|export)\s(?!type\s)(?:[^;"]*\sfrom\s)?"([^"]+)";/gm,
-    )) {
-      if (name.startsWith(".")) load(resolve(dirname(file), name));
-      else assert.match(name, /^node:/, file);
-    }
-  };
-  load(entry);
+  const loaded = loadedBy(entry);
   const own = dirname(entry);
   const shared = [...loaded].filter((file) => relative(own, file).startsWith(".."));
   assert.deepEqual([...SHARED_CODE].sort(), shared.sort());
+});
+
+test("B-9: the app's broker takes a pipe as its standard input, and nothing else", () => {
+  const input = (kind: "pipe" | "socket" | "other") => ({
+    isFIFO: () => kind === "pipe",
+    isSocket: () => kind === "socket",
+  });
+  checkTied(input("pipe"));
+  // Node.js makes its pipes between processes with these.
+  checkTied(input("socket"));
+  assert.throws(() => checkTied(input("other")), /only inside the Mac app/);
 });

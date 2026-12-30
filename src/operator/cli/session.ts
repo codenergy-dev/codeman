@@ -1,11 +1,12 @@
 import { encodeBase64url } from "../base64url.ts";
 import { type MethodKeys, passwordKeys } from "../caller-keys.ts";
-import type { BrokerConnection } from "../client.ts";
+import type { BrokerConnection } from "../connection.ts";
 import type { Kdf } from "../kdf.ts";
 import { isUnderRecommended, passwordProblem } from "../password.ts";
 import { Refusal } from "../refusal.ts";
 import { refusedVariable } from "../self-check.ts";
 import { type Shown, sentenceOf, shownRequest, shownText, texts } from "../sentences.ts";
+import type { Home } from "./home.ts";
 import {
   bullets,
   type Environment,
@@ -22,6 +23,7 @@ export type Connection = Pick<BrokerConnection, "ask" | "confirm" | "close" | "c
 
 /** What the CLI has of the computer. `main.ts` gives the real one, and tests another. */
 export interface System {
+  readonly home: Home;
   readonly environment: Environment;
   readonly connect: () => Promise<Connection>;
   /** Where the vault is, to say it. */
@@ -48,6 +50,9 @@ type Args = Readonly<Record<string, unknown>>;
 
 /** How many times a confirmation is asked again before the command gives up. */
 const TRIES = 3;
+/** How long the CLI of the Mac app waits for the person to unlock the vault in the app. */
+const UNLOCK_MS = 2 * 60_000;
+const LOOK_MS = 1_000;
 /** The refusals after which the person may look at a new request, and what they read. */
 const AGAIN: Readonly<Record<string, string>> = {
   "not-confirmed": "That is not the vault's password. Try again.",
@@ -60,11 +65,14 @@ export class Session {
   readonly system: System;
   /** For what the person reads in the terminal. */
   readonly style: Style;
+  /** Says something at once, where a person reads it; undefined when nobody does. */
+  readonly #say: ((text: string) => void) | undefined;
   #connection: Connection | undefined;
   #person: Person | undefined;
 
-  constructor(system: System) {
+  constructor(system: System, say?: (text: string) => void) {
     this.system = system;
+    this.#say = say;
     this.style = styleFor(true, system.environment);
   }
 
@@ -112,12 +120,14 @@ export class Session {
 
   /** Makes sure that the vault is open, which may take the person's password. */
   async open(): Promise<void> {
+    const { home } = this.system;
     const { state, problem = "" } = await this.status();
     if (state === "missing") {
-      throw new Problem("failed", "There is no vault yet. Create one with: codeman vault create");
+      throw new Problem("failed", `There is no vault yet. ${home.create}`);
     }
-    if (state === "unusable") throw new Problem("failed", unusable(problem));
+    if (state === "unusable") throw new Problem("failed", unusable(problem, home));
     if (state === "unlocked") return;
+    if (home.name === "app") return this.#waitForUnlock();
     try {
       this.needPerson();
     } catch (error) {
@@ -128,6 +138,24 @@ export class Session {
       );
     }
     await this.unlock();
+  }
+
+  /**
+   * Watches whether the vault opens. It asks the app for nothing: a window that opened on the
+   * request of a program would teach people to trust any that appears.
+   */
+  async #waitForUnlock(): Promise<void> {
+    const { home, pause } = this.system;
+    const locked = `The vault is locked. ${home.unlock}`;
+    if (!this.#say) throw new Problem("needs-person", `${locked} Then run this again.`);
+    this.#say(`${locked} Waiting for up to 2 minutes.`);
+    const since = performance.now();
+    for (let looks = UNLOCK_MS / LOOK_MS; looks > 0; looks -= 1) {
+      await pause(LOOK_MS);
+      if ((await this.status()).state === "unlocked") return;
+      if (performance.now() - since >= UNLOCK_MS) break;
+    }
+    throw new Problem("needs-person", "Nobody unlocked the vault in 2 minutes. Run this again.");
   }
 
   /** The result of a safe read, once the vault is open. */
@@ -258,8 +286,8 @@ function keyArguments({ wrapKey, proofKey }: MethodKeys): Record<string, string>
 }
 
 /** What to do about a file that the broker cannot open. It says why in its own words. */
-export function unusable(problem: string): string {
-  return `${shownText(problem)} If the file is damaged, move it aside with: codeman vault reset`;
+export function unusable(problem: string, { reset }: Home): string {
+  return `${shownText(problem)} ${reset}`;
 }
 
 const unexpected = () =>

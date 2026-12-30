@@ -1,9 +1,11 @@
 # The Mac app
 
-The [Mac app](../glossary.md#mac-app) will be the [operator](../glossary.md#operator) in a window, from the Mac App Store. The store requires the [App Sandbox](../web/apple/app-sandbox.md), so where things are, how the CLI works and how the broker ends differ from a clone. This page is the design of those differences.
+The [Mac app](../glossary.md#mac-app) is the [operator](../glossary.md#operator) in a window, and will come from the Mac App Store. The store requires the [App Sandbox](../web/apple/app-sandbox.md), so where things are, how the CLI works and how the broker ends differ from a clone. This page describes those differences.
 
 > [!IMPORTANT]
-> **None of this is built.** The maintainer approved it on 2026-12-30 ([decision 19](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#19-the-design-of-the-sandboxed-app)), and the plan's [step 7](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#7-build-the-app) builds it. What it relies on and nobody has proven yet is in [the trials](mac-app-trials.md).
+> **Only the base is built,** as [a development build](mac-app-build.md): the places, the app's broker and child process, the CLI, the entitlements, and a window that shows the vault's state and locks it.
+>
+> **Not built yet:** creating and unlocking the vault in the app, Touch ID, the screens, and the import. So the app cannot hold a real vault. The plan's [step 7](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#7-build-the-app) builds them, by [the approved design](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#19-the-design-of-the-sandboxed-app). What it relies on and nobody has proven yet is in [the trials](mac-app-trials.md).
 
 [The operator's security](security.md) and the pages beside it hold for the app too, except for this:
 
@@ -44,9 +46,11 @@ The app has a CLI screen of its own, which runs all of Codeman's commands. What 
 | `vault.json` and `log/` | `~/Library/Containers/<the app's ID>/Data/Library/Application Support/Codeman/` |
 | `run/broker.sock` | `~/Library/Group Containers/<team's ID>.codeman/run/` |
 
+This is a release. [A development build](mac-app-build.md#what-a-development-build-does-differently) has no group, so its socket is in its container.
+
 - **Apart,** so that the sandbox of the CLI reaches the broker, and neither the vault's file nor the log.
 - **The group's name** starts with the identifier of the team that signs the app. Such a group [needs no registration, and gives no access to the keychain](../web/apple/accessing-app-group-containers-in-your-existing-macos-app.md).
-- **At the root of the group's container,** since [a socket's path](broker.md#the-socket) has at most 103 bytes. This leaves 36 for the user's short name. A longer name is refused with a message.
+- **At the root of the group's container,** since [a socket's path](broker.md#the-socket) has at most 103 bytes. This leaves 36 for the user's short name. With a longer one, the broker does not start, and the window says why.
 - **The path of the group** has to come from [the system's method](../web/apple/macos-sequoia-15-release-notes.md). The app and the CLI's entry call it, and start nothing when it differs from the path the core computes from the list of users. So no variable or argument leads elsewhere, as in a clone.
 - **After the app is deleted,** macOS keeps both containers. The person deletes them in the Finder.
 
@@ -103,17 +107,36 @@ On a Mac that also has a clone, it suggests another name for the link, `codeman-
 - It does the work of [the clone's launcher](broker.md#environment): no core dumps, and the same clean environment. It also fixes the script and the options of Node.js, so its caller chooses neither. A shell script could not do this, because the app's Node.js [does not start outside a sandbox](#what-the-entitlements-rely-on).
 - It is in `Contents/MacOS`. From `Contents/Helpers`, its sandbox reached neither the app's Node.js nor its resources.
 - Its name is not `codeman`, which most Macs take for the same name as the app's own `Codeman`.
-- It has an identifier of its own, in an `Info.plist` inside the file.
+- It has an identifier of its own, in an `Info.plist` inside the file. So the system gives it a container that is not the app's. In [a trial](#what-the-trials-of-the-base-showed), it could not list the app's.
+
+While the vault locks, one broker ends and another starts. So the CLI looks for a broker for 3 seconds before it says that the app is closed.
 
 ## The life of the broker
 
 Nothing may [keep running after the person quits](../web/apple/app-review-guidelines.md) the app. So its broker is not detached, as [a clone's](broker.md#starting) is:
 
-- **Starting.** The app starts its Node.js child, and the child starts the broker with a pipe as its standard input. The app's CLI never starts one.
-- **The app ends,** also by a crash or by force. The pipe closes, and the broker [locks and ends](broker.md#when-it-locks), with the reason `app` in the log.
-- **The person quits.** The app asks for the lock first, and [delays its own end](../web/apple/applicationshouldterminate.md) until the broker is gone. Closing the last window quits the app, so no vault stays open without a window.
+- **Starting.** The app starts its Node.js child, and the child starts the broker, each with a pipe as its standard input. The app's CLI never starts one.
+- **The app ends,** also by a crash or by force. The pipes close, and the broker [locks and ends](broker.md#when-it-locks), with the reason `app` in the log.
+- **The person quits.** The app closes the same pipe, and [delays its own end](../web/apple/applicationshouldterminate.md) until its child and the broker are gone. After 14 seconds, it ends the child by force. Closing the last window quits the app, so no vault stays open without a window.
+- **The Mac sleeps.** The app [asks for the lock](broker.md#sleep), and holds the sleep until it is done, for up to 20 seconds.
 - **The vault locks for another reason.** The child starts a new broker, locked. So a caller can tell "locked" from "the app is closed".
+- **Nobody connects.** The broker stays, unlike [a clone's](broker.md#life), since the app keeps it.
+- **Another copy of the app** finds the first one's broker, and its window says that another copy is open. It does not use that broker.
 - **The app is closed.** The CLI fails with `needs-person`, and says to open the app. It does not open it, so that an agent cannot bring it up through Codeman.
+
+### The app's child process
+
+The child is the app's Node.js with Codeman's core. The app starts it with an empty environment, and the two exchange JSON lines, in [the broker's form](broker.md#messages), over its standard input and output:
+
+| From | Line | Means |
+| --- | --- | --- |
+| The app | `{"v":1,"id":"1","op":"vault.lock","args":{}}` | Lock the vault. The child takes no other operation yet |
+| The child | `{"v":1,"id":"1","result":{}}`, or with `error` | The answer. Once it comes, the broker that had the vault open is gone |
+| The child | `{"v":1,"state":{"state":"locked"}}` | What the window shows. It comes again at each change |
+
+- **The states** are `starting`, `missing`, `locked`, `unlocked`, `unusable` for a file that cannot be used, and `failed` when no broker runs. The last two have a `problem`, a text for the person.
+- **How the child knows.** The broker writes an empty line on its standard output once it listens, and at each unlock or write of the vault's file. The child then asks it for `status`, as any caller.
+- **Neither runs alone.** The child and the broker end as they start when their standard input is not a pipe or a socket.
 
 ## The entitlements
 
@@ -150,3 +173,22 @@ Tried on 2026-12-30 on an Intel Mac with macOS 15.8, Node.js 24.21.0 and an app 
 - **The hardened runtime is needed.** Without it, a library named in `DYLD_INSERT_LIBRARIES` was loaded into the entry. With it, the library was not.
 - **Apple's page** says that a tool with more than `app-sandbox` and `inherit` [may crash](../web/apple/embedding-a-command-line-tool-in-a-sandboxed-app.md). So this is tried again with each new version of macOS or Node.js.
 - **If Apple refuses it,** Node.js can go without the hardened runtime and the two `cs.` entitlements. That gives up the runtime's protection of its memory, so it is asked for first.
+
+### What the trials of the base showed
+
+`node scripts/try-app.ts` tried [the development build](mac-app-build.md#try-it) on 2026-12-30, on an Intel Mac with macOS 15.8 and Node.js 24.24.0. The vault was open in each of the first four:
+
+| Trial | Result |
+| --- | --- |
+| Quit | No process after 0.1 second. The log has `app` |
+| A crash, by `SIGABRT` | The same |
+| `kill -9` of the app | No process after 0.2 second. The log has `app` |
+| `kill -9` of the child alone | Its broker locked, with `app`. The window stayed, and Quit worked |
+| 10 times `kill -9`, of the app or of the broker, during 215 writes | The vault opened each time, with every write that was answered |
+| The CLI, also through a link | It read, locked the vault, and refused the rest with the screen's name. With the app closed, it started nothing |
+| `NODE_OPTIONS`, `DYLD_INSERT_LIBRARIES`, and options of Node.js given to the CLI's entry | None had an effect |
+| The app's Node.js started from a shell | It ended as it started, by `SIGILL` |
+| The CLI's entry, looking at the app's container | It has one of its own, and could not list the app's |
+| Node.js as one file for both processors | The signature is valid, and each part has its own entitlements. Only the Intel part ran |
+
+A program outside the sandbox connected to the socket and made the false vault, without any question from the system. So [the containers' protection](#the-containers-protection-is-not-counted-on) again showed nothing for an app signed by nobody.

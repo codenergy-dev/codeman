@@ -1,0 +1,6 @@
+// The app's settings. What `flutter run` and `flutter build` make by themselves is a development
+// build. Only scripts/build-app.ts gives an app the identifier of a release, so nothing else can
+// touch a release's containers. See docs/operator/mac-app-build.md.
+PRODUCT_NAME = Codeman
+PRODUCT_BUNDLE_IDENTIFIER = dev.codenergy.codeman.development
+PRODUCT_COPYRIGHT = Codeman, under the MIT License.

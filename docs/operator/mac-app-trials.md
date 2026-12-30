@@ -6,12 +6,12 @@ What [the design of the Mac app](mac-app.md) relies on, and nobody has proven ye
 
 | Trial | Passes when |
 | --- | --- |
-| The app, its child and the broker, ended by Quit, by a crash and by `kill -9` | [B-17](requirements.md#the-broker) holds, and a write under way leaves a whole file |
-| The CLI's entry with an identifier of its own | It gets a container that is not the app's |
+| The Mac sleeps with the vault open, by hand | The log has `lock` with `asked` before the sleep ([B-16](requirements.md#the-broker)) |
+| The person closes the last window, by hand | The app quits, and none of its processes runs |
 | The app opens an address in the browser | The browser opens it, and the loopback gets the return |
 | The app imports a file through the system's panel | It reads the chosen file, and not another in the same directory |
 
-On 2026-12-30, the broker's part of the first one passed: tied to its parent by a pipe, it ended when the parent was killed. Started as a clone's, it went on running.
+[`scripts/try-app.ts`](mac-app-build.md#try-it) tries what needs no hand. [Its results](mac-app.md#what-the-trials-of-the-base-showed) are on the design's page.
 
 > [!NOTE]
 > Each identifier leaves a directory in `~/Library/Containers`, which macOS lets only the Finder delete.
@@ -35,7 +35,7 @@ Each needs the maintainer's authorization first.
 | --- | --- |
 | Node.js with the hardened runtime, `inherit` and `cs.allow-jit` | Argon2id, a Unix socket, HTTPS and the loopback work |
 | The same with both `cs.` entitlements | They work too, so that both processors can be signed alike |
-| One file for both processors | Each part has its entitlements, and the app's signature is valid |
+| The part for Apple silicon, in [the one file for both processors](mac-app.md#what-the-trials-of-the-base-showed) | It runs with its own entitlements |
 | That Node.js started from a shell | It ends as it starts |
 
 ## Tried without an answer

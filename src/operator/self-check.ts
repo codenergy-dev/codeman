@@ -1,3 +1,4 @@
+import type { Stats } from "node:fs";
 import { VaultError } from "./errors.ts";
 
 /**
@@ -44,6 +45,16 @@ export function checkProcess(
   }
   if (!isSame(actual.args, expected.args)) {
     throw new VaultError("unsupported", "The broker takes no argument.");
+  }
+}
+
+/**
+ * Throws unless the standard input is a pipe, whose end tells that the program that started this
+ * one is gone. Node.js makes its pipes between processes as pairs of sockets.
+ */
+export function checkTied(input: Pick<Stats, "isFIFO" | "isSocket">): void {
+  if (!input.isFIFO() && !input.isSocket()) {
+    throw new VaultError("unsupported", "This broker runs only inside the Mac app.");
   }
 }
 

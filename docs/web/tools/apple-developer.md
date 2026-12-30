@@ -2,7 +2,7 @@
 title: Apple Developer
 url: https://developer.apple.com/documentation
 created_at: 2026-12-29T13:45:51-03:00
-updated_at: 2026-12-30T12:30:28-03:00
+updated_at: 2026-12-30T15:19:19-03:00
 ---
 
 # Apple Developer
@@ -19,5 +19,7 @@ curl -fsS https://developer.apple.com/tutorials/data/documentation/security/nota
 ```
 
 The [App Review Guidelines](../apple/app-review-guidelines.md) are outside the documentation: their text is in the HTML of `https://developer.apple.com/app-store/review/guidelines/`, and the title is that of the page. The same license rule applies.
+
+The documentation archive, under `developer.apple.com/library/archive/`, is plain HTML too, and its title is that of the page. The same license rule applies.
 
 Then follow [Fetch Markdown](fetch-markdown.md) from step 3, for a page in your own words.

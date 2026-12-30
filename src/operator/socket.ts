@@ -205,12 +205,16 @@ function probe(path: string): Promise<"answered" | "closed" | "nobody"> {
 export class SocketServer {
   readonly server: net.Server;
   readonly #clock: Clock;
+  /** Whether the broker lives on without a connection. */
+  readonly #stays: boolean;
   readonly #connections = new Set<Connection>();
   #broker: Broker | undefined;
   #unusedSince: number;
 
-  constructor(clock: Clock) {
+  /** The Mac app's broker stays: it is what tells the app's CLI that the vault is locked. */
+  constructor(clock: Clock, stays = false) {
     this.#clock = clock;
+    this.#stays = stays;
     this.#unusedSince = clock.monotonic();
     this.server = net.createServer((socket) => this.#accept(socket));
   }
@@ -223,7 +227,7 @@ export class SocketServer {
   /** Each second: closes what is unfinished or idle. */
   tick(): void {
     for (const connection of this.#connections) connection.tick();
-    if (this.#connections.size > 0 || this.#broker?.unlocked) {
+    if (this.#stays || this.#connections.size > 0 || this.#broker?.unlocked) {
       this.#unusedSince = this.#clock.monotonic();
     } else if (this.#clock.monotonic() - this.#unusedSince >= UNUSED_BROKER_MS) {
       this.#broker?.lock("unused");

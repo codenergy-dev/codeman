@@ -24,10 +24,10 @@ const LIMIT = { timeout: 20_000 };
 const mode = (path: string) => fs.lstatSync(path).mode & 0o777;
 
 /** A broker at a real socket, with a clock of the test's. */
-async function serve(t: TestContext) {
+async function serve(t: TestContext, stays = false) {
   const operator = new TestBroker(shortPlace(t));
   ensureDirectory(operator.place.run);
-  const sockets = new SocketServer(operator.clock);
+  const sockets = new SocketServer(operator.clock, stays);
   sockets.serve(operator.broker);
   const own = await ownSocket(operator.place, sockets.server);
   t.after(() => sockets.close());
@@ -351,6 +351,12 @@ test(
     open.pass(5 * UNUSED_BROKER_MS);
     await new Promise(setImmediate);
     assert.equal(open.operator.hasEnded, false);
+
+    // The Mac app's stays, or its CLI could not tell that the vault is locked.
+    const app = await serve(t, true);
+    app.pass(5 * UNUSED_BROKER_MS);
+    await new Promise(setImmediate);
+    assert.equal(app.operator.hasEnded, false);
   },
 );
 

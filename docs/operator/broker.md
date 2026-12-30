@@ -2,7 +2,7 @@
 
 The [broker](../glossary.md#broker) is the only process that opens [the vault](vault.md). This page describes how it starts, its socket and messages, when it locks, and what surrounds it: memory, environment variables and network. What it asks before an operation is in [the operator's security](security.md).
 
-This is the broker of a clone, which is what is built. The app's will be the same code, with [another place](mac-app.md#where-things-are) for its socket and [another life](mac-app.md#the-life-of-the-broker).
+This is the broker of a clone. The app's is the same code, with [another place](mac-app.md#where-things-are) for its socket and [another life](mac-app.md#the-life-of-the-broker).
 
 ## Life
 
@@ -23,7 +23,7 @@ stateDiagram-v2
 3. The broker checks its own environment and [the directories](vault.md#where-it-is), then listens. Any failed check ends it with a reason.
 4. The caller waits up to 5 seconds for it to answer.
 
-The app talks to its child process in JSON lines over standard input and output ([decision 12](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#12-how-the-app-talks-to-the-core)). That child is not the broker: it is a caller like the CLI, which connects to the same socket.
+The app talks to [its child process](mac-app.md#the-apps-child-process) in JSON lines over standard input and output. That child is not the broker: it starts it, and is a caller like the CLI, which connects to the same socket.
 
 ### A single instance
 
@@ -116,7 +116,7 @@ Node.js gets no notice of sleep. The broker finds out in two ways:
 2. It cancels its calls to services. A renewal of the GitHub sign-in, or a write of the vault's file, gets up to 10 seconds to end, since cutting it would lose the sign-in.
 3. It answers `locked` to the operations it cancelled, closes the socket and ends.
 
-A broker that is locked already ends in the same way, so `vault.lock` always ends the process. The log has the reason: `idle`, `sleep`, `asked`, `reset`, `socket`, `file`, `signal` when the system ends the process, or `unused` after a minute without a connection. The app will add `app`, for when it ends.
+A broker that is locked already ends in the same way, so `vault.lock` always ends the process. The log has the reason: `idle`, `sleep`, `asked`, `reset`, `socket`, `file`, `signal` when the system ends the process, `unused` after a minute without a connection, or `app` when the Mac app ends. A clone's broker never gives `app`, nor the app's `unused`.
 
 ## Wrong proofs
 
@@ -135,7 +135,7 @@ While unlocked, the broker holds the data key, the credentials and the services'
 - **Another program reading it.** On Linux, it depends on the system's settings for debuggers. On the Mac, it depends on how Node.js is signed.
 
 > [!WARNING]
-> The official Node.js for macOS is signed with `get-task-allow`, and with entitlements that let environment variables and unsigned libraries load code into it ([entitlements](../web/nodejs/node-tools-osx-entitlements-plist-at-ce7aaf1.md)). So a debugger of the same user can read a broker started from a checkout. The Node.js inside the app will be signed again without them.
+> The official Node.js for macOS is signed with `get-task-allow`, and with entitlements that let environment variables and unsigned libraries load code into it ([entitlements](../web/nodejs/node-tools-osx-entitlements-plist-at-ce7aaf1.md)). So a debugger of the same user can read a broker started from a checkout. The Node.js inside the app is signed again without them.
 
 What it keeps, and why, is in [the entitlements of the app](mac-app.md#the-entitlements). `NODE_OPTIONS` still loads code into that Node.js, so [the clean environment](#environment) and the absence of a keychain entitlement protect it too.
 
@@ -168,7 +168,7 @@ Node.js obeys environment variables that load other code, trust other certificat
 
 - **The broker** starts with an empty environment, and its options on the command line. It checks both as it starts, and ends if it finds a variable of this table, any `NODE_*` or `OPENSSL_*`, a proxy's in lower case, or an option it does not expect.
 - **The CLI** starts through a launcher of its own, a short shell script that keeps only `TERM`, `LANG`, `LC_*` and [`NO_COLOR`](cli.md#json). It also sets `ulimit -c 0` and `--disable-sigusr1`, as for the broker, since the CLI holds the password for a moment. If the CLI finds one of these variables, it does not ask for a password, and says which one.
-- **The app** will start its child process with an empty environment. Its CLI will have [a signed program](mac-app.md#the-cli-of-the-app) in place of the launcher.
+- **The app** starts its child process with an empty environment. Its CLI has [a signed program](mac-app.md#the-cli-of-the-app) in place of the launcher.
 
 This guards against settings left in a shell. A program of the user can still change the launcher ([what is not covered](security.md#what-is-not-covered)).
 

@@ -2,6 +2,7 @@ import { appendFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { CLONE } from "../operator/cli/home.ts";
 import { runCli } from "../operator/cli/run.ts";
 import { Terminal } from "../operator/cli/terminal.ts";
 import { connectTo } from "../operator/client.ts";
@@ -18,6 +19,7 @@ if (directory === "" || directory.startsWith(userInfo().homedir)) {
 process.exitCode = await runCli(
   args,
   {
+    home: CLONE,
     environment: process.env,
     connect: () => connectTo(testLaunch(placeIn(directory)), 15_000),
     directory,
