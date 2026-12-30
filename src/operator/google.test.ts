@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createPublicKey } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
 import { GoogleService, keyOf, part } from "../testing/google-service.ts";
 import { adviceOf, factOf, ServiceBroker, turn } from "../testing/services.ts";
 import { REUSE_MS } from "./broker.ts";
 import { findFormats } from "./credential-formats.ts";
-import { newPrivateKey, publicJwk, publicPoint, signedToken } from "./google.ts";
-import { SETUP_COMMIT, SETUP_SHA256, setupOf } from "./google-setup.ts";
+import { discardedKeys, newPrivateKey, publicJwk, publicPoint, signedToken } from "./google.ts";
+import { removalOf, SETUP_COMMIT, SETUP_SHA256, setupOf } from "./google-setup.ts";
 import type { VaultContents } from "./vault.ts";
 
 const PROJECT = "my-project-1";
@@ -168,7 +169,133 @@ test("C-8: a new key takes the place of the earlier one, which is named for its 
   assert.match(factOf(asked, "left"), new RegExp(`${kid}.*pool codeman-operator`));
   const gone = await broker.me.confirm(asked, "password", broker.password.given());
   assert.deepEqual(adviceOf(gone), ["remove-google-key"]);
-  assert.deepEqual(broker.file, { credentials: {}, settings: {} });
+  // Of the keys, only their public IDs stay.
+  assert.deepEqual(broker.file, {
+    credentials: {},
+    settings: { "google.discarded-keys": `${PROJECT}/${earlier} ${PROJECT}/${kid}` },
+  });
+});
+
+/** What an answer advises about keys to remove, with its command. */
+function removals({ result }: { result?: Record<string, unknown> }) {
+  const all = (result?.advice ?? []) as {
+    code: string;
+    text: string;
+    command?: string;
+    source?: string;
+  }[];
+  return all.filter(({ code }) => code === "remove-google-key");
+}
+
+test("C-16: a new key of the same project comes with the removal of the earlier one", async (t) => {
+  const { broker, google } = await start(t);
+  const first = await broker.do("service.connect", SCRIPT);
+  assert.doesNotMatch(String(first.result?.command), /--remove/);
+  google.keys = [keyOf(first.result)];
+  await broker.do("service.connect", FINISH);
+  const { kid } = google.keys[0] as { kid: string };
+  const { result } = await broker.do("service.replace", SCRIPT);
+  assert.match(String(result?.command), new RegExp(` --remove ${kid}$`));
+  const advice = result?.advice as { code: string; text: string }[];
+  const last = advice.find(({ code }) => code === "replace-google-key");
+  assert.match(String(last?.text), new RegExp(`${kid}.*do not answer before`));
+  // It is given up only once the new key works, and in the same write.
+  assert.deepEqual(discardedKeys(broker.file), []);
+  google.keys.push(keyOf(result));
+  const generation = broker.saved().generation;
+  const [removal] = removals(await broker.do("service.replace", FINISH));
+  assert.equal(broker.saved().generation, generation + 1);
+  assert.deepEqual(discardedKeys(broker.file), [{ project: PROJECT, kid }]);
+  const { command, source } = removalOf(PROJECT, [kid]);
+  assert.deepEqual([removal?.command, removal?.source], [command, source]);
+  assert.match(String(removal?.text), /still waits in Cloud Shell, go back there and answer y/);
+});
+
+test("C-15: each command names only keys that this vault gave up, in their own project", async (t) => {
+  const { broker, google } = await start(t);
+  google.keys = [keyOf((await broker.do("service.connect", SCRIPT)).result)];
+  await broker.do("service.connect", FINISH);
+  const used = google.keys[0]?.kid as string;
+  const script = (project: string) => broker.do("service.replace", { ...SCRIPT, project });
+  // Another project's script has nothing to remove there.
+  const other = await script("my-project-2");
+  assert.doesNotMatch(String(other.result?.command), /--remove/);
+  assert.deepEqual(removals(other), []);
+  const second = keyOf(other.result).kid;
+  // The unfinished key gives its place to one of a third project, and may be at Google.
+  const third = await script("my-project-3");
+  const [dropped] = removals(third);
+  assert.equal(dropped?.command, removalOf("my-project-2", [second]).command);
+  assert.match(String(dropped?.text), /gave up the unfinished key of the project my-project-2/);
+  assert.deepEqual(removals(await script("my-project-3")), []);
+  const unfinished = keyOf(third.result).kid;
+  // Disconnecting ends both keys that it holds, each where it is.
+  const asked = await broker.me.request("service.disconnect", { service: "google" });
+  assert.match(factOf(asked, "vault"), /deleted from this computer, except the public IDs/);
+  const left = factOf(asked, "left");
+  assert.match(
+    left,
+    new RegExp(`${used}.*project ${PROJECT} .*${unfinished}.*project my-project-3 `),
+  );
+  assert.match(left, /Once you confirm, Codeman gives the command/);
+  const gone = await broker.me.confirm(asked, "password", broker.password.given());
+  assert.deepEqual(
+    removals(gone).map(({ command }) => command),
+    [removalOf(PROJECT, [used]).command, removalOf("my-project-3", [unfinished]).command],
+  );
+  assert.deepEqual(discardedKeys(broker.file), [
+    { project: "my-project-2", kid: second },
+    { project: PROJECT, kid: used },
+    { project: "my-project-3", kid: unfinished },
+  ]);
+  // Of one project, both are in one command.
+  google.keys = [keyOf((await broker.do("service.connect", SCRIPT)).result)];
+  await broker.do("service.connect", FINISH);
+  const next = keyOf((await broker.do("service.replace", SCRIPT)).result).kid;
+  const both = removals(await broker.do("service.disconnect", { service: "google" }));
+  assert.deepEqual(
+    both.map(({ command }) => command),
+    [removalOf(PROJECT, [google.keys[0]?.kid as string, next]).command],
+  );
+});
+
+test("C-18: with only the IDs of what it gave up, the vault holds nothing of Google", async (t) => {
+  const { broker, google } = await start(t);
+  google.keys = [keyOf((await broker.do("service.connect", SCRIPT)).result)];
+  await broker.do("service.connect", FINISH);
+  const secret = broker.file.credentials["google.key"] as string;
+  await broker.do("service.disconnect", { service: "google" });
+  assert.equal((await broker.check("google")).state, "missing");
+  const again = await broker.me.ask("service.disconnect", { service: "google" });
+  assert.match(String(again.error?.message), /holds nothing of Google Cloud/);
+  assert.ok(!JSON.stringify(broker.file).includes(secret));
+  // Connecting again is the first time, and it forgets no earlier key.
+  google.keys = [keyOf((await broker.do("service.connect", SCRIPT)).result)];
+  assert.ok((await broker.do("service.connect", FINISH)).result);
+  assert.equal(discardedKeys(broker.file).length, 1);
+});
+
+test("C-18: a vault from before opens as it is, and what it does not know in the list stays", async (t) => {
+  const key = newPrivateKey();
+  const settings = { "google.project": PROJECT, "google.project-number": NUMBER };
+  const old = await start(t, { credentials: { "google.key": key }, settings });
+  old.google.keys = [publicJwk(key)];
+  const bytes = readFileSync(old.broker.place.vault);
+  assert.equal((await old.broker.check("google")).state, "connected");
+  await old.broker.me.ask("doctor.backend", { service: "google" });
+  assert.deepEqual(readFileSync(old.broker.place.vault), bytes);
+  assert.deepEqual(old.broker.file.settings, settings);
+
+  const odd = `later:form ${PROJECT}/planted;x`;
+  const { broker } = await start(t, {
+    credentials: { "google.key": key },
+    settings: { ...settings, "google.discarded-keys": odd },
+  });
+  assert.deepEqual(discardedKeys(broker.file), []);
+  await broker.do("service.disconnect", { service: "google" });
+  const { kid } = publicJwk(key);
+  assert.equal(broker.file.settings["google.discarded-keys"], `${odd} ${PROJECT}/${kid}`);
+  assert.deepEqual(discardedKeys(broker.file), [{ project: PROJECT, kid }]);
 });
 
 test("L-2: hostile answers of Google leave nothing in an answer or the log", async (t) => {

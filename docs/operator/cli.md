@@ -46,10 +46,11 @@ What each one stores, and how to revoke it, is in [the operator's credentials](c
 | --- | --- |
 | GitHub | 1. `connect github --owner <organization>` registers the operator App, once. Add `--kind user` when a user owns it, and `--pool` when several organizations share it<br>2. Install the App on each organization, in the browser: GitHub takes one at a time, and `connect github --check` shows the address to open again<br>3. `connect github` signs in |
 | GitHub, with the App of another computer | `connect github --client-id <ID>` signs in with a code |
-| Google Cloud | 1. `connect google --project <ID>` says what [the setup script](credentials.md#the-setup-script) does and where to read it, and gives the command that runs it in Cloud Shell. It then waits for the number that the script prints<br>2. To finish later: `connect google --project-number <number>` |
+| Google Cloud | 1. `connect google --project <ID>` says what [the setup script](credentials.md#the-setup-script) does and where to read it, and gives the command that runs it in Cloud Shell. It then waits for the number that the script prints<br>2. To finish later: `connect google --project-number <number>`<br>3. To change the key, add `--replace` to both. The script then waits in Cloud Shell, and removes the earlier key once you answer `y` there |
 | OpenRouter, Runpod | `connect openrouter` or `connect runpod` asks for the key |
 | Salad | `connect salad --organization <name>` asks for the key |
 
+- **Google's earlier keys.** After `connect google --replace` finished, and after `connect google --disconnect`, the CLI shows the command that [removes the key](credentials.md#removing-a-key) that the vault gave up, and where to read its script. `doctor` shows it again while Google accepts that key.
 - **The browser.** The CLI shows the address, and accepts only GitHub's or the broker's own page. On a Mac it also opens it, with `/usr/bin/open` and no shell. On Linux you open it: `xdg-open` is a shell script that needs variables the launcher leaves out.
 - **Stopping the wait.** Ctrl+C ends the CLI's waiting, and not the sign-in. `connect github --check` says how it went.
 
@@ -73,7 +74,8 @@ Every command takes `--json`. The answer is one line on the standard output, suc
 - **`command`** is `null` when the command line was refused.
 - **`result`** is what the operation returned, with the mark of [untrusted text](results.md#untrusted-text). Control characters and those nobody sees are escaped.
 - **`status`** gives `home`, whose vault it is: `clone`, or `app` for the CLI of the Mac app.
-- **`doctor`** gives `counts`, `findings`, which are not of one organization, and `organizations`, each with its own findings and those of its `repositories`. A finding has a `check` and a `status`, which is `good`, `problem`, `warning` or `cannot-tell`. It also has a `code`, a `title`, a `text`, and `causes` and `docs`, the address of the page that fixes it, when it is not good. The names between braces in `text` are fields beside it, so that text of a service keeps its mark.
+- **`doctor`** gives `counts`, `findings`, which are not of one organization, and `organizations`, each with its own findings and those of its `repositories`. A finding has a `check` and a `status`, which is `good`, `problem`, `warning` or `cannot-tell`. It also has a `code`, a `title`, a `text`, and `causes` and `docs`, the address of the page that fixes it, when it is not good. The names between braces in `text` are fields beside it, so that text of a service keeps its mark. A fix that is a command to paste comes as `command`, with the `source` where its script is read.
+- **`advice`** in `connect` is a list of what is left to do, each with a `code` and a `text`, and with a `command` and a `source` when there is one to paste.
 - **`error.code`** is one of the CLI's own, `usage`, `needs-person`, `unsafe-environment`, `cancelled` or `failed`, or [one of the broker's](broker.md#messages) or the vault's.
 - **What a person must answer** is still asked in the terminal, never on the standard output. `connect google --project <ID>` ends once it gave the `command` for Cloud Shell and the `source` to read.
 

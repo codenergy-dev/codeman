@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { keyOf } from "../../testing/google-service.ts";
 import {
   CODEMAN_YML,
   COMMIT,
@@ -15,6 +16,8 @@ import {
   template,
 } from "../../testing/setup-world.ts";
 import { docsAddress } from "../documentation.ts";
+import { newPrivateKey, publicJwk } from "../google.ts";
+import { removalOf } from "../google-setup.ts";
 import { aboutOf, CHECKS, NOTE, REASONS, type Status, sentenceOf } from "./findings.ts";
 
 /**
@@ -134,6 +137,24 @@ const poolInSalad = (change?: (world: SetupWorld) => void) =>
     (repositories.site as SetupWorld["app"]).files[".codeman/settings.yml"] = SALAD;
     change?.(world);
   });
+
+/** A key that the vault of each world gave up, and those of other computers. */
+const [GIVEN_UP, STRANGER, STRANGER_TOO] = [1, 2, 3].map(() => publicJwk(newPrivateKey())) as [
+  ReturnType<typeof publicJwk>,
+  ReturnType<typeof publicJwk>,
+  ReturnType<typeof publicJwk>,
+];
+const DISCARDED = {
+  credentials: {},
+  settings: {
+    // The second is in a project that nothing here reads.
+    "google.discarded-keys": `codeman-ops/${GIVEN_UP.kid} another-project/${STRANGER.kid}`,
+  },
+};
+const accepting =
+  (keys: ReturnType<typeof publicJwk>[]): Row["change"] =>
+  ({ google }) =>
+    void google.keys.push(...keys);
 
 const ROWS: readonly Row[] = [
   row("github.organizations", "listed", undefined, { read: 1, total: 1 }),
@@ -580,6 +601,22 @@ const ROWS: readonly Row[] = [
   row("backend.condition", "unknown-form", condition("assertion.sub.matches('repo:acme/.*')")),
   row("backend.impersonation", "needs-role"),
 
+  row("google.keys", "only-own"),
+  row("google.keys", "given-up", accepting([GIVEN_UP]), {
+    total: 1,
+    ...removalOf("codeman-ops", [GIVEN_UP.kid]),
+  }),
+  row("google.keys", "others", accepting([STRANGER, STRANGER_TOO]), { total: 2 }),
+  row("google.keys", "others", accepting([GIVEN_UP, STRANGER]), { total: 1 }),
+  row("google.keys", "not-connected", undefined, {}, { connected: ["github"] }),
+  row("google.keys", "refused", ({ google }) => void google.keys.pop()),
+  row("google.keys", "no-permission", fails("GET iam.googleapis.com", 403)),
+  row(
+    "google.keys",
+    "unexpected",
+    ({ operatorProvider }) => void Object.assign(operatorProvider, { oidc: {} }),
+  ),
+
   row("provider.key", "accepted", undefined, { service: "openrouter" }),
   row("provider.key", "refused", ({ broker }) => {
     broker.services.on("GET openrouter.ai/api/v1/key", { status: 401 });
@@ -697,7 +734,7 @@ for (const { check, code, change, values = {}, connected = ALL, scope } of ROWS)
   const at = ROWS.filter((one) => one.check === check && one.code === code);
   const which = at.length > 1 ? `, ${at.findIndex((one) => one.change === change) + 1}` : "";
   test(`${check}: ${code}${which}`, async (t) => {
-    const world = await SetupWorld.start(t, connected);
+    const world = await SetupWorld.start(t, connected, DISCARDED);
     change?.(world);
     const report = await diagnosisOf(world, scope);
     const found = findingsOf(report).filter((one) => one.check === check);
@@ -814,6 +851,43 @@ test("older files that are right give one warning, which says how to upgrade", a
   assert.match(aboutOf({ check: "workflow.select", code: "not-codeman" }).docs, /setup\.md/);
 });
 
+test("D-9: a key that this vault gave up is a warning until it is gone, and no other key is", async (t) => {
+  const world = await SetupWorld.start(t, undefined, DISCARDED);
+  const { google, broker } = world;
+  const check = async () => {
+    broker.pass(60_000);
+    const { result } = await broker.me.ask("doctor.backend", { service: "google" });
+    const found = result?.findings as { check: string; code: string; status: string }[];
+    return found.filter((one) => one.check === "google.keys");
+  };
+  google.keys.push(GIVEN_UP, STRANGER);
+  const [warning, others, ...more] = await check();
+  assert.deepEqual([warning?.status, warning?.code, more], ["warning", "given-up", []]);
+  assert.deepEqual(others, {
+    check: "google.keys",
+    status: "cannot-tell",
+    code: "others",
+    total: 1,
+  });
+  // It names no key that the vault never held, and asks Google for nothing but one more read.
+  assert.ok(!broker.visible.includes(STRANGER.kid));
+  assert.equal(world.google.scopes.length, 1);
+  assert.equal(world.google.scopes[0]?.length, 4);
+  google.keys.splice(1);
+  assert.deepEqual(
+    (await check()).map(({ status, code }) => `${status} ${code}`),
+    ["good only-own"],
+  );
+  // The unfinished key is the vault's own too.
+  const asked = { service: "google", how: "script", project: "codeman-ops" };
+  const { result } = await broker.do("service.replace", asked);
+  google.keys.push(keyOf(result));
+  assert.deepEqual(
+    (await check()).map(({ code }) => code),
+    ["only-own"],
+  );
+});
+
 test("a setup that is right has no problem and no warning, and says what nobody can see", async (t) => {
   const report = await diagnosisOf(await SetupWorld.start(t));
   const others = findingsOf(report).filter(({ status }) => status !== "good");
@@ -821,5 +895,5 @@ test("a setup that is right has no problem and no warning, and says what nobody 
     others.map(({ check }) => check),
     ["backend.impersonation"],
   );
-  assert.deepEqual(report.counts, { good: 29, problem: 0, warning: 0, "cannot-tell": 1 });
+  assert.deepEqual(report.counts, { good: 30, problem: 0, warning: 0, "cannot-tell": 1 });
 });

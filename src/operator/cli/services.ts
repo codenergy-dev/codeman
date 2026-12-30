@@ -1,4 +1,7 @@
+import { shownText } from "../sentences.ts";
 import { type ServiceName, TITLES } from "../service-names.ts";
+import { INVISIBLE } from "../untrusted.ts";
+import { bullets, sections } from "./output.ts";
 import { Problem } from "./problem.ts";
 import type { Session } from "./session.ts";
 
@@ -10,6 +13,30 @@ export type Verb = "connect" | "replace";
 export interface Advice {
   readonly code: string;
   readonly text: string;
+  /** What does it, when it is a command to paste in a shell, and where its script is read. */
+  readonly command?: string;
+  readonly source?: string;
+}
+
+/** A command to copy, on a line of its own. It is shown as it is or not at all. */
+export function copied(command: string): string {
+  if (command.search(INVISIBLE) !== -1) {
+    throw new Problem("failed", "The command has characters that nobody would see.");
+  }
+  return command;
+}
+
+/** Each advice, and after it the address of its script and its command. */
+export function adviceText(advice: readonly Advice[]): string {
+  const plain = advice.filter(({ command }) => command === undefined);
+  return sections(
+    bullets(plain.map(({ text }) => text)),
+    ...advice.flatMap(({ text, command, source }) =>
+      command === undefined
+        ? []
+        : [bullets([text]), `    ${shownText(source ?? "")}`, copied(command)],
+    ),
+  );
 }
 
 /** Text that the service gave, and that anyone may have written. `--json` keeps the mark. */

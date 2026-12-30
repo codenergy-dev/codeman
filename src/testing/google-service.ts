@@ -68,9 +68,10 @@ export class GoogleService {
   }
 }
 
-/** The public key of a setup, as the script makes it from the end of the command. */
+/** The public key of a setup, as the script makes it from the command. */
 export function keyOf(answer: Record<string, unknown> | undefined) {
-  const [, x = "", y = ""] = / ([\w-]{43})\.([\w-]{43})$/.exec(String(answer?.command)) ?? [];
+  const [, x = "", y = ""] =
+    / ([\w-]{43})\.([\w-]{43})(?: --remove [\da-f ]+)?$/.exec(String(answer?.command)) ?? [];
   const point = [x, y].map((one) => Buffer.from(one, "base64url"));
   const hash = createHash("sha256").update(Buffer.concat([Buffer.of(4), ...point]));
   const kid = hash.digest("hex").slice(0, 32);

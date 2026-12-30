@@ -28,13 +28,13 @@ This page lists what [the vault](vault.md) holds for each service: what it reach
 | `github` | `register` | `owner`, `kind`, `pool` | Gives the page that [registers the App](#registering-the-app). Only `service.connect` has it |
 | `github` | `sign-in` | None | Gives the address to [sign in](#signing-in) to the App of this vault |
 | `github` | `code` | `client-id` | Gives the code of [the device flow](#the-device-flow), for the App of another vault |
-| `google` | `script` | `project` | Makes a key, and gives the `command` that runs [the setup script](#the-setup-script) with its public half, and the `source` where the script is read |
+| `google` | `script` | `project` | Makes a key, and gives the `command` that runs [the setup script](#the-setup-script) with its public half, and the `source` where the script is read. With `service.replace`, the command also [removes the earlier key](#removing-a-key), at its end |
 | `google` | `finish` | `project-number` | Tries the key until Google accepts it, then puts it in use |
 | `openrouter`, `runpod` | None | `key` | Checks the key, then keeps it |
 | `salad` | None | `organization`, `key` | The same, for one organization |
 
 - **A key is checked** when it is given, before the person confirms, and again right after. One that does not work is never kept.
-- **The answer has `advice`**: what the person does next outside the operator, each with a code that an interface can translate.
+- **The answer has `advice`**: what the person does next outside the operator, each with a code that an interface can translate. One that is a command to paste also has the `command`, and the `source` where its script is read.
 - **`service.check`** is a [safe read](security.md#classes). It calls the service, and gives a state: `missing`, `unfinished`, `waiting`, `connected`, `refused` or `unreachable`. It says when it looked, since the same check within 30 seconds [gets the earlier answer](broker.md#network).
 
 The smallest read that proves each credential works, always a `GET` for a provider's key:
@@ -156,6 +156,7 @@ The vault is an identity provider of its own. It signs a short-lived token, whic
 > The [operator's identity pool](../glossary.md#operators-identity-pool) is separate from the [Workload Identity pool](../glossary.md#workload-identity-pool) of Codeman's jobs. Every identity of the jobs' pool may act as [Codeman's service account](../installation/backend-maintenance.md), which writes to the backend. Never add the operator's provider or keys to it.
 
 - **What is stored.** A private key, made by the broker and never written elsewhere. Only its public half leaves the computer, in the command the person runs in Cloud Shell. No Google credential reaches the computer.
+- **What stays.** The public IDs of the keys that the vault gave up, each with its project, so that `doctor` can [look for them](#removing-a-key). They give access to nothing, and are all that stays after Google Cloud is disconnected.
 - **One key for each vault.** The provider holds [up to 8](../web/google-cloud/configure-workload-identity-federation-with-other-identity-providers.md#oidc), each with its own `kid`. So another person or computer adds a key, and never copies one.
 - **Reach.** Reading every record of the [backend](../backend/data-layout.md), which holds no secret, its rules, the pool and the project's policy. The account's roles make it read-only, not the token.
 - **Lifetime.** The key has no end. The tokens the vault signs last 5 minutes, and the access they give at most an hour.
@@ -182,7 +183,7 @@ curl -fsSL -o codeman-operator.sh https://raw.githubusercontent.com/codenergy-de
 ```
 
 - **Pinned.** The commit and the SHA-256 are constants of the broker's code, in [`google-setup.ts`](../../src/operator/google-setup.ts). So the script that runs is the one at the address given to read, whatever `main` has by then. Cloud Shell runs [Debian-based Linux](../web/google-cloud/how-cloud-shell-works.md), where `sha256sum` checks it.
-- **The arguments.** The public key is its two numbers in base64url, joined by a dot, which no shell needs quoted. The script asks for an argument that is missing. It refuses a project that is not an ID, and a key that is not a point of the curve P-256, such as a private one.
+- **The arguments.** The public key is its two numbers in base64url, joined by a dot, which no shell needs quoted. The script asks for an argument that is missing. It refuses a project that is not an ID, and a key that is not a point of the curve P-256, such as a private one. After `--remove`, it takes only [IDs of keys](#removing-a-key), of 32 hexadecimal characters.
 - **Without the download.** In Cloud Shell, choose **More → Upload** to [send the file](../web/google-cloud/manage-files-with-cloud-shell.md) from your clone, then run `bash google-setup.sh`.
 
 | It creates | Name | Never touched |
@@ -193,7 +194,7 @@ curl -fsSL -o codeman-operator.sh https://raw.githubusercontent.com/codenergy-de
 
 - **Roles.** The account gets [`datastore.viewer`](../web/firebase/identity-and-access-management-iam.md), [`firebaserules.viewer`](../web/google-cloud/firebase-security-rules-roles-and-permissions.md), [`iam.workloadIdentityPoolViewer`](../web/google-cloud/identity-and-access-management-roles-and-permissions.md) and [`browser`](../web/google-cloud/browser-roles-and-permissions.md) in the project. Only one identity of the pool may act as it.
 - **APIs.** It enables the ones that these reads need.
-- **Other vaults' keys stay.** An upload replaces every key of the provider, so the script uploads those that were there with its own, then looks again. With 8 keys already, it stops and names them.
+- **Other vaults' keys stay.** An upload replaces every key of the provider, so the script uploads those that were there with its own, then looks again. With 8 keys already, it stops and names them, even when it replaces one: making room first would end the key in use.
 - **What it did not make stays.** It stops at a provider with another issuer, condition or mapping, and at a pool, a provider or an account that someone deleted or disabled.
 - **New access takes minutes.** Google may refuse it at first with `PERMISSION_DENIED`. The script waits up to 10 minutes, and `service.connect` up to 8, trying again on that refusal only.
 
@@ -207,15 +208,53 @@ A test fails until the script, its hash and its commit agree.
 > [!NOTE]
 > Run the script for two vaults one after the other. `gcloud` cannot refuse an upload based on keys that changed meanwhile, so two at the same moment may lose a key. The script looks again after its upload, and running it again puts its key back.
 
+### Removing a key
+
+A key that a vault gave up reads the backend for whoever has a copy of it, such as in an old backup of the vault, until an owner removes its public half. The vault cannot do it, since its roles only read. The [setup script](#the-setup-script) does, with the commands that the vault gives:
+
+| When | The command | What it does |
+| --- | --- | --- |
+| Replacing the key | `bash codeman-operator.sh <project ID> <public key> --remove <key ID>` | Adds the new key, then removes the earlier one once you agree |
+| Disconnecting Google Cloud, or later, from `doctor` | `bash codeman-operator.sh <project ID> --remove <key ID>…` | Only removes the keys |
+
+Each has the same download and check before it. It names only keys that this vault held, in the project where they are, and an unfinished one too. The keys of other vaults stay.
+
+To replace a key:
+
+1. Run `codeman connect google --project <ID> --replace`, and paste the command in Cloud Shell. The script adds the new key, prints the project number, and waits. Both keys work now.
+2. Give the number on your computer. The vault changes to the new key only once Google accepts it.
+3. When it says that Google Cloud is connected, answer `y` in Cloud Shell. The script removes the earlier key.
+
+- **Why the removal is last.** Until step 2 ends, the vault uses the earlier key. Whoever stops before it keeps a connection that works, and at worst two keys.
+- **If Cloud Shell closed meanwhile,** paste the command that step 2 gives. It only removes.
+- **If you answered `y` too early,** the vault's key is refused. Finish step 2, which uses the new one.
+- **Run again,** the script says that a key is already gone, and changes nothing.
+- **The access already given** lasts up to an hour more.
+
+`codeman doctor` warns while the connected project [still accepts a key that this vault gave up](doctor.md#the-operators-reach), and gives the command again. It says how many keys of other computers or earlier vaults there are, without calling them a problem.
+
+> [!TIP]
+> To remove a key of a computer or a vault that is gone, find its ID in the provider, and run the second command with it:
+>
+> ```sh
+> gcloud iam workload-identity-pools providers describe vault --workload-identity-pool=codeman-operator --location=global --project=<project ID> --format='value(oidc.jwksJson)'
+> ```
+
+#### The last key
+
+The provider, the pool and the account always stay, so a later `codeman connect google` only adds a key. Nothing is deleted, since [a deleted ID cannot be used again](../web/google-cloud/manage-workload-identity-pools-and-providers.md) for 30 days.
+
+To remove every uploaded key, Google's documentation says to [upload an empty file, with the issuer](../web/google-cloud/configure-workload-identity-federation-with-other-identity-providers.md#delete-all-uploaded-oidc-jwks). Google then fetches the keys from [the issuer](#the-issuer), which nobody can register, so it accepts no token. No trial with a real project has confirmed this yet. If Google refuses the empty file, the script stops and the key stays: [disable the account](#revoke-1) instead.
+
 ### The issuer
 
-The provider names an issuer, an address that identifies who signs. While keys are uploaded, Google does not visit it. If someone [deletes the uploaded keys](../web/google-cloud/configure-workload-identity-federation-with-other-identity-providers.md#delete-all-uploaded-oidc-jwks), Google fetches the keys from that address. Whoever controls it would then be accepted as the vault.
+The provider names an issuer, an address that identifies who signs. While keys are uploaded, Google does not visit it. If the uploaded keys [are all deleted](../web/google-cloud/configure-workload-identity-federation-with-other-identity-providers.md#delete-all-uploaded-oidc-jwks), as [for the last one](#the-last-key), Google fetches the keys from that address. Whoever controls it would then be accepted as the vault.
 
 So the issuer is under `.invalid`, a domain that nobody can register, such as `https://operator.codeman.invalid`. Google accepted it in step 1's trial.
 
 ### Revoke
 
-- **One vault:** upload the provider's keys again [without that one](../web/google-cloud/configure-workload-identity-federation-with-other-identity-providers.md#update-oidc-jwks). An access already given lasts up to an hour more.
+- **One vault:** disconnect Google Cloud in it, and run [the command that it gives](#removing-a-key). Without that vault, find the ID of its key as that section says.
 - **At once, for every vault:** disable the operator's service account, which [refuses the tokens it already gave](../installation/backend-maintenance.md#emergency-stop). Codeman's jobs use another account, and go on.
 
 ## OpenRouter

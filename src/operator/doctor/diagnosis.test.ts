@@ -17,7 +17,7 @@ import { SERVICES, type ServiceName } from "../service-names.ts";
 import { BACKEND_CALLS } from "./backend.ts";
 import { diagnose, MOST_CHECKED, RUN_MS } from "./diagnosis.ts";
 import { CHECKS, MOST_ORGANIZATIONS, MOST_REPOSITORIES } from "./findings.ts";
-import { DOCTOR_OPERATIONS } from "./operations.ts";
+import { DOCTOR_OPERATIONS, GOOGLE_CALLS } from "./operations.ts";
 import { Records } from "./records.ts";
 import { REPOSITORY_CALLS } from "./repository.ts";
 
@@ -37,12 +37,12 @@ test("D-3: a service that is not connected leaves the checks of the others as th
   for (const without of ["google", "openrouter", "runpod", "salad"] as const) {
     const connected = all.filter((name) => name !== without);
     const found = findingsOf(await diagnosisOf(await SetupWorld.start(t, connected)));
-    const prefix = { google: "backend.", openrouter: "provider.", runpod: "-", salad: "-" }[
-      without
-    ];
-    const others = (some: typeof found) => some.filter(({ check }) => !check.startsWith(prefix));
+    const prefix = { google: /^(?:backend|google)\./, openrouter: /^provider\./ };
+    const isAbout = ({ check }: { check: string }) =>
+      without in prefix && prefix[without as keyof typeof prefix].test(check);
+    const others = (some: typeof found) => some.filter((one) => !isAbout(one));
     assert.deepEqual(others(found), others(whole), without);
-    for (const { status, code } of found.filter(({ check }) => check.startsWith(prefix))) {
+    for (const { status, code } of found.filter(isAbout)) {
       assert.deepEqual([status, code], ["cannot-tell", "not-connected"]);
     }
   }
@@ -287,7 +287,7 @@ test("D-7: what one sign-in saw is gone with it, and after a while", () => {
 });
 
 test("a read that has no room for all its calls makes none of them", async (t) => {
-  const wanted = RULES.google.perMinute - BACKEND_CALLS + 1;
+  const wanted = RULES.google.perMinute - (GOOGLE_CALLS + BACKEND_CALLS) + 1;
   const spend: Operation = {
     name: "test.spend",
     class: "safe-read",

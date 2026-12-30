@@ -959,6 +959,35 @@
         }
       }
     },
+    "google.keys": {
+      "title": {
+        "en": "Keys of the operator's vaults at Google"
+      },
+      "causes": {
+        "en": "No run fails. Whoever has a copy of such a key, as in an old backup of the vault, can still read the backend."
+      },
+      "docs": "docs/operator/credentials.md#removing-a-key",
+      "codes": {
+        "only-own": {
+          "status": "good",
+          "text": {
+            "en": "Google accepts only keys that this vault holds."
+          }
+        },
+        "given-up": {
+          "status": "warning",
+          "text": {
+            "en": "Google still accepts keys that this vault gave up: {total}. An owner of the project removes them by pasting the command below in Cloud Shell, https://shell.cloud.google.com."
+          }
+        },
+        "others": {
+          "status": "cannot-tell",
+          "text": {
+            "en": "Google also accepts keys that this vault never held: {total}. They belong to other computers, or to earlier vaults. That is right while those are in use, which only you know."
+          }
+        }
+      }
+    },
     "provider.key": {
       "title": {
         "en": "The operator's key"
