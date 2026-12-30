@@ -352,7 +352,7 @@
       ],
       "before": [
         {
-          "en": "In OpenRouter's settings, make a management key for the operator alone, not the one of Codeman's jobs. Keep automatic refill off."
+          "en": "In OpenRouter's settings, make a management key for the operator alone, not the one of Codeman's jobs. Choose the Read only access level, for the whole organization."
         }
       ]
     },
@@ -497,7 +497,7 @@
       ],
       "before": [
         {
-          "en": "In OpenRouter's settings, make a management key for the operator alone, not the one of Codeman's jobs. Keep automatic refill off."
+          "en": "In OpenRouter's settings, make a management key for the operator alone, not the one of Codeman's jobs. Choose the Read only access level, for the whole organization."
         }
       ]
     },

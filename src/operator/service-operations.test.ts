@@ -88,10 +88,10 @@ test("C-7: what a key may do is said as far as its provider says it", async (t) 
     const asked = await caller.request("service.connect", ARGS[service]);
     return [factOf(asked, "account"), factOf(asked, "permission"), factOf(asked, "warning")];
   };
-  const [none, manages, refill] = await facts("openrouter");
+  const [none, unsaid, level] = await facts("openrouter");
   assert.deepEqual([none], ["not reported"]);
-  assert.match(String(manages), /management key, which also creates/);
-  assert.match(String(refill), /automatic refill off/);
+  assert.match(String(unsaid), /does not report whether it is read only/);
+  assert.match(String(level), /Read only access level, for the whole organization/);
   const [account, unknown, readOnly] = await facts("runpod");
   assert.deepEqual([account, unknown], ["user_2abc123", "not reported by Runpod"]);
   assert.match(String(readOnly), /Read Only/);

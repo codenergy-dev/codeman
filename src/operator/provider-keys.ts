@@ -12,7 +12,7 @@ export type ProviderName = (typeof PROVIDERS)[number];
 
 /** What a key may do, as far as its provider says. */
 export const KEY_PERMISSIONS: Readonly<Record<ProviderName, string>> = {
-  openrouter: "a management key, which also creates, changes and deletes keys",
+  openrouter: "a management key; OpenRouter does not report whether it is read only",
   runpod: "not reported by Runpod",
   salad: "everything that its Salad user can do, spending credits included",
 };

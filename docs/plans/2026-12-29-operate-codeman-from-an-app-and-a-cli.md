@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T12:30:28-03:00
+updated_at: 2026-12-30T12:48:00-03:00
 commit: e87b134
 ---
 
@@ -387,9 +387,9 @@ Done on 2026-12-29, in `src/operator/`, with tests on macOS and Linux. Two thing
 
 ### 4. Connect the services
 
-Built in `src/operator/`, and tested against services on the same computer and a false `gcloud`. With real accounts, the maintainer has registered the operator App, installed it on both organizations of a pool, signed in, disconnected GitHub and connected it again, and connected Google Cloud. All of it worked. The other services, replacing, and disconnecting Google Cloud are still to be tried, so the step is not done. Its answers and what it leaves to the next steps:
+Built in `src/operator/`, and tested against services on the same computer and a false `gcloud`. With real accounts, the maintainer has registered the operator App, installed it on both organizations of a pool, signed in, disconnected GitHub and connected it again, and connected Google Cloud, Runpod, OpenRouter and Salad. All of it worked. Replacing, and disconnecting Google Cloud and the providers, are still to be tried, so the step is not done. Its answers and what it leaves to the next steps:
 
-- **Permissions of a key.** Salad says that no key is read-only or for one organization. Runpod does not report what a key may do. OpenRouter says whether it is a management key ([how each is checked](../operator/credentials.md#connecting)).
+- **Permissions of a key.** Salad says that no key is read-only or for one organization. Runpod does not report what a key may do. OpenRouter says whether it is a management key, and not whether it is read only ([how each is checked](../operator/credentials.md#connecting)).
 - **Roles.** The four of step 1 cover these reads, and Google's pages list only read permissions for each.
 - **For step 6.** `src/store/google.ts` asks for a token that reaches only Firestore. `doctor` also reads the rules, the pool and the policy, which need [a wider scope](../web/firebase/method-projects-releases-get.md).
 
@@ -397,7 +397,7 @@ Built in `src/operator/`, and tested against services on the same computer and a
 | --- | --- | --- |
 | GitHub | The operator App's sign-in (decision 8) | Read-only: metadata, contents, Actions, variables, the names of secrets, and the organization's installations |
 | Google Cloud | The vault's private key (decision 9) | Read-only: Firestore, its rules, the pool and the project's policy. The step finds the smallest set of roles |
-| OpenRouter | A management key for the operator only | OpenRouter's recorded pages describe no read-only management key. The broker offers only reads, and the page says so |
+| OpenRouter | A management key for the operator only | [Read-only](../web/openrouter/management-api-keys.md), for the whole organization. The first version of this plan did not know of this level, which the maintainer pointed out on 2026-12-30 |
 | Runpod | A key with the [Read Only](../web/runpod/manage-credentials.md) permission | Read-only |
 | Salad | An API key | The recorded pages describe no permissions for a key. The step checks, and records the answer |
 

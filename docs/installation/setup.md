@@ -126,7 +126,7 @@ After creating it:
 
 Codeman creates one OpenRouter key per [agent run](../glossary.md#agent-run), capped at what remains of the task's budget: the [task key](../glossary.md#task-key). To do that it needs a **management key**.
 
-1. In OpenRouter, create a management key under **Settings → Management keys**. It goes in a secret in step 3.
+1. In OpenRouter, create a management key under **Settings → Management keys**. If it asks for an [access level](../web/openrouter/management-api-keys.md), choose **Read/write**, since a read-only key cannot create the task keys. It goes in a secret in step 3.
 2. Add credits to the account. Each run's key spends from them.
 
 > [!WARNING]

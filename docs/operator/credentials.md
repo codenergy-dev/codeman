@@ -11,7 +11,7 @@ This page lists what [the vault](vault.md) holds for each service: what it reach
 | --- | --- | --- | --- |
 | [GitHub](#github) | A person's sign-in to the operator App, and the App's client secret | Reading what both the person and the App can, the code of private repositories included | 8 hours for the access token, 6 months for the refresh token |
 | [Google Cloud](#google-cloud) | A private key of the vault's own | Reading the backend and the project's setup | Until its public half is removed |
-| [OpenRouter](#openrouter) | A management key of the operator's own | Creating keys that spend the account's credits, and changing the others | Until it is deleted |
+| [OpenRouter](#openrouter) | A read-only management key of the operator's own | Reading the account: its keys' names and limits, its use and its credits | Until it is deleted, or expires |
 | [Runpod](#runpod) | A key with the Read Only permission | Reading the account | Until it is deleted |
 | [Salad](#salad) | The API key of a Salad user | Everything that user can do, spending included | Until it is changed |
 
@@ -43,7 +43,7 @@ The smallest read that proves each credential works, always a `GET` for a provid
 | --- | --- | --- |
 | GitHub | [`GET /user`](../web/github/rest-api-endpoints-for-users.md) and [`GET /user/installations`](../web/github/rest-api-endpoints-for-github-app-installations.md) | The App's own are read-only |
 | Google Cloud | The [exchange](#google-cloud) for a token of the service account | Nothing of each role, which only a read with it proves |
-| OpenRouter | [`GET /api/v1/key`](../web/openrouter/get-current-api-key.md) | Whether it is a management key. Any other is refused |
+| OpenRouter | [`GET /api/v1/key`](../web/openrouter/get-current-api-key.md) | Whether it is a management key. Any other is refused. It does not say whether the key is read only |
 | Runpod | [`GET /v2/account`](../web/runpod/get-your-account.md) | Nothing, so the operator says that Runpod does not report it |
 | Salad | [`GET …/organizations/{organization}/quotas`](../web/salad/get-quotas.md) | Nothing: [no key is read-only, or for one organization](../web/salad/build-with-ai-agents.md) |
 
@@ -220,9 +220,11 @@ So the issuer is under `.invalid`, a domain that nobody can register, such as `h
 ## OpenRouter
 
 - **What is stored.** A management key made for the operator, not [the one of Codeman's jobs](../glossary.md#management-key). Any other kind of key is refused.
-- **Reach.** OpenRouter's recorded pages describe no read-only management key. A stolen one [creates keys without limits](../web/openrouter/create-a-new-api-key.md), and lists, changes and deletes the account's others.
-- **What holds it back.** Only the broker's code, which offers nothing but reads. Prepaid credits without automatic refill bound the loss.
-- **Revoke.** Delete the key in OpenRouter's settings, then look for keys you did not create.
+- **How to make it.** Choose the [**Read only** access level](../web/openrouter/management-api-keys.md), for the whole organization: a key of one workspace cannot read the credits. The operator asks for this, and says that OpenRouter does not report a key's level, so it could not check it.
+- **Reach.** Reading the account. It creates, changes and deletes nothing, and calls no model.
+- **With Read/write instead,** a stolen key [creates keys without limits](../web/openrouter/create-a-new-api-key.md), and changes and deletes the account's others. Only the broker's code, which offers nothing but reads, holds it back. Prepaid credits without automatic refill bound the loss.
+- **Lifetime.** The expiration chosen when it is made. An expired key is refused, and `codeman doctor` says so.
+- **Revoke.** Delete the key in OpenRouter's settings. If it was Read/write, look for keys you did not create.
 
 ## Runpod
 

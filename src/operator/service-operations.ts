@@ -355,7 +355,7 @@ function finishGoogle(verb: Verb): Operation {
 
 const KEY_WARNINGS: Readonly<Record<ProviderName, string>> = {
   openrouter:
-    "make a management key for the operator alone, and keep automatic refill off: whoever steals the key can spend the credits",
+    "give the key the Read only access level, for the whole organization, since OpenRouter does not say it. With Read/write, whoever steals the key can spend the credits",
   runpod: "give the key the Read Only permission in Runpod's console, since Runpod does not say it",
   salad: `${COPY_SALAD_KEY} A Salad user of the operator's own is better`,
 };

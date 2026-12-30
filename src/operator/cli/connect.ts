@@ -41,7 +41,7 @@ export const CONNECT: Command = {
     ["codeman connect github --client-id <ID>", "Sign in to another computer's App, with a code"],
     ["codeman connect google --project <ID>", "Make a key, and give the command for Cloud Shell"],
     ["codeman connect google --project-number <number>", "Finish, once the script ran"],
-    ["codeman connect openrouter", "Give a management key"],
+    ["codeman connect openrouter", "Give a read-only management key"],
     ["codeman connect runpod", "Give a key with the Read Only permission"],
     ["codeman connect salad --organization <name>", "Give the key of a Salad user"],
     ["codeman connect <service> … --replace", "Change what is connected"],
