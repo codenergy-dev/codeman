@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T18:46:21-03:00
+updated_at: 2026-12-30T19:55:31-03:00
 commit: e87b134
 ---
 
@@ -501,7 +501,7 @@ The CLI is built, over the broker's operations, and [its page](../operator/cli.m
 
 ### 7. Build the app
 
-The design is written, and [the base](../operator/mac-app.md) is built as [a development build](../operator/mac-app-build.md): the sandbox, the broker that lives with the app, its CLI, the signing, and [the window](../operator/mac-app.md#the-window) with its side menu, the Vault and Appearance screens, and the command that saves images of the screens. The rest is left: Integrations, Log, CLI, the first-run flow, Touch ID, the import, and [the trials](../operator/mac-app-trials.md) that need a hand, the Apple account or an Apple silicon Mac.
+The design is written, and [the base](../operator/mac-app.md) is built as [a development build](../operator/mac-app-build.md): the sandbox, the broker that lives with the app, its CLI, the signing, and [the window](../operator/mac-app.md#the-window) with its side menu, the Vault and Appearance screens, [Integrations](../operator/mac-app.md#the-integrations-screen) to read, and the commands that save images of the screens and [walk them with the accessibility on](../operator/mac-app-build.md#walk-the-app-with-the-accessibility-on). The rest is left: connecting the services, Log, CLI, the first-run flow, Touch ID, the import, and [the trials](../operator/mac-app-trials.md) that need a hand, the Apple account or an Apple silicon Mac.
 
 First, write the approved design of [decision 19](#19-the-design-of-the-sandboxed-app) into [the security design](../operator/security.md) and the pages beside it, with its requirements and the trials still to do. No code of the app comes before that.
 
@@ -511,7 +511,7 @@ Then:
 
 - Every form and confirmation is [a page](../operator/mac-app.md#a-page-for-one-thing), by [decision 21](#21-pages-instead-of-dialogs). Those of the Vault screen are done.
 - Create `app/`, with the pinned Flutter, the App Sandbox, the themes and the side menu.
-- Build Integrations (diagram and list), Vault, Log, CLI and Appearance, and the first-run flow that connects the services.
+- Build Integrations (diagram and list), Vault, Log, CLI and Appearance. A block of Integrations opens a page, and the list is what the app shows first where the diagram does not fit. Then build the first-run flow that connects the services.
 - The diagram works by keyboard and with a screen reader, and the list offers all it shows.
 - The CLI screen runs Codeman's commands only, never a shell.
 - A command walks the app's flows without a window, and saves an image of each screen: in both languages with the default theme, light and dark, and in Portuguese with each other theme. Whoever builds a screen looks at them, the agents included.
