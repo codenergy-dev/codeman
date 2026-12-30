@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-29T21:04:41-03:00
+updated_at: 2026-12-29T21:31:26-03:00
 commit: e87b134
 ---
 
@@ -351,7 +351,7 @@ Done on 2026-12-29, in `src/operator/`, with tests on macOS and Linux. Two thing
 
 ### 4. Connect the services
 
-Built in `src/operator/`, and tested against services on the same computer and a false `gcloud`. No real account was used yet, so the step is not done. Its answers and what it leaves to the next steps:
+Built in `src/operator/`, and tested against services on the same computer and a false `gcloud`. With real accounts, the maintainer has registered the operator App, installed it on both organizations of a pool, and signed in. The other services, and replacing and disconnecting, are still to be tried, so the step is not done. Its answers and what it leaves to the next steps:
 
 - **Permissions of a key.** Salad says that no key is read-only or for one organization. Runpod does not report what a key may do. OpenRouter says whether it is a management key ([how each is checked](../operator/credentials.md#connecting)).
 - **Roles.** The four of step 1 cover these reads, and Google's pages list only read permissions for each.
