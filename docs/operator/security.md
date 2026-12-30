@@ -3,10 +3,11 @@
 The [operator](../glossary.md#operator) is what a person runs on their own computer to see how Codeman is set up: a [broker](../glossary.md#broker), a CLI and a [Mac app](../glossary.md#mac-app). This page says what it protects, from whom, what it does not protect, and what each operation needs before it runs.
 
 > [!NOTE]
-> The maintainer approved this design on 2026-12-29. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, the layers that protect what they return, and the client that reaches it. `doctor`, the CLI and the app do not exist yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
+> The maintainer approved this design on 2026-12-29. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, the layers that protect what they return, and the CLI. `doctor` and the app do not exist yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
 
 | Page | Read it to … |
 | --- | --- |
+| [The CLI](cli.md) | Start it, and know its commands, its JSON and its exit codes |
 | [The vault](vault.md) | Know the file that holds the credentials, its encryption and its password |
 | [The broker](broker.md) | Know the process that opens the vault, its socket, its messages and when it locks |
 | [What operations return](results.md) | Know how an answer is kept free of credentials, and what the log keeps |
@@ -233,7 +234,7 @@ The app asks for Touch ID only for what the person just did in it. A request fro
 
 ## What the person sees
 
-The interface builds the text only by reading the bytes the proof covers. Each operation has one fixed sentence in the code, which names every argument and fact but the [technical ones](#secrets-in-a-request).
+The interface builds the text only by reading the bytes the proof covers. Each operation has a fixed sentence, one for each form of its arguments, which names every argument and fact but the [technical ones](#secrets-in-a-request).
 
 ```text
 Disconnect Runpod
@@ -250,10 +251,21 @@ Vault password:
 - **Nothing hidden.** Each argument is shown whole. The declarations limit their length to 200 characters, so none needs to be cut.
 - **Secrets.** A credential among the arguments is shown as "hidden", with its number of characters. The proof still covers its value, [by its digest](#secrets-in-a-request).
 - **No trick with characters.** Control characters, line breaks and characters that change the direction of text or have no width are shown as codes, such as `\u{202e}`.
-- **The interface compares.** Neither the CLI nor the app asks for the password or Touch ID when the request's operation or arguments are not those it sent, secrets included.
+- **The interface compares.** Neither the CLI nor the app asks for the password or Touch ID when the request's operation or arguments are not those it sent, secrets included. The vault's ID and the class are compared too.
 - **An unknown operation** has no sentence, so the interface refuses to confirm it.
 - **Two languages.** The app has the same sentences in Portuguese, and a test checks that each one names the same arguments.
 - **No claim about who asked.** The text says to confirm only what the person asked for.
+
+### The sentences and the examples
+
+Two files of data in `src/operator/` keep the CLI and the app the same:
+
+| File | What it has |
+| --- | --- |
+| `sentences.json` | The sentence of each operation, the label of each argument and fact, the words for the values Codeman chooses, and the texts about passwords. Each text is by language: `en` now, and `pt-BR` with the app |
+| `request-examples.json` | Requests with the text each one gives, and requests to refuse. It tests the reader in TypeScript, and those in Dart and Swift once the app exists |
+
+To add an operation that needs a proof, add its sentence to the first file. A test compares the sentences with the broker's declarations, and fails for one that is missing or that leaves out an argument or a fact.
 
 ## Asking for the password in a terminal
 
@@ -263,6 +275,9 @@ An agent may be the one driving the terminal. The CLI cannot know, so these rule
 - It never takes the password from an argument, an environment variable, a file or its standard input. No option exists for it.
 - Without a terminal, it fails with `needs-person`, and says to run the command in a terminal or to use the app.
 - It takes a new credential, such as a provider's key, by the same rules.
+- It puts the terminal back as it was on every way out, Ctrl+C and the signals that end a program included. Only SIGKILL leaves the echo off, which no program can prevent: `stty sane` turns it on.
+- It takes Ctrl+\ and SIGQUIT as Ctrl+C, since the system's own answer to them may write the process's memory to a file.
+- It turns the echo off through Node.js's [raw mode](../web/nodejs/node-doc-api-tty-md-at-ce7aaf1.md), in which Ctrl+C is a character that the CLI reads.
 
 An agent that opens a terminal of its own gains nothing: it gets the prompt, not the password. The real danger is a person who types the password where an agent listens.
 

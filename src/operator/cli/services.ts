@@ -1,0 +1,51 @@
+import { type ServiceName, TITLES } from "../service-names.ts";
+import { Problem } from "./problem.ts";
+import type { Session } from "./session.ts";
+
+/** What the broker answers about the services. See docs/operator/credentials.md#connecting. */
+
+export type Verb = "connect" | "replace";
+
+/** What the person does next, outside Codeman. */
+export interface Advice {
+  readonly code: string;
+  readonly text: string;
+}
+
+/** Text that the service gave, and that anyone may have written. `--json` keeps the mark. */
+interface Untrusted {
+  readonly untrusted: string;
+}
+
+export interface Check {
+  readonly service: ServiceName;
+  readonly state: "missing" | "unfinished" | "waiting" | "connected" | "refused" | "unreachable";
+  readonly checked: string;
+  readonly problem?: string;
+  readonly account?: Untrusted;
+  readonly organizations?: readonly Untrusted[];
+  readonly permission?: string;
+  readonly "client-id"?: string;
+  readonly attempt?: { readonly state: "waiting" | "failed"; readonly problem?: string };
+}
+
+export function checkOf(session: Session, service: ServiceName): Promise<Check> {
+  return session.result<Check>("service.check", { service });
+}
+
+/** Whether the vault holds a credential of the service, whatever the service says of it. */
+export function isConnected({ state }: Check): boolean {
+  return state === "connected" || state === "refused" || state === "unreachable";
+}
+
+/** Says it before the person looks for a key or a password, and not after. The broker checks it again. */
+export function refuseWrongVerb(found: Check, verb: Verb): void {
+  const { service } = found;
+  if (isConnected(found) === (verb === "replace")) return;
+  throw new Problem(
+    "failed",
+    verb === "connect"
+      ? `${TITLES[service]} is connected already. To change its key, add --replace.`
+      : `${TITLES[service]} is not connected, so there is nothing to replace. Leave --replace out.`,
+  );
+}

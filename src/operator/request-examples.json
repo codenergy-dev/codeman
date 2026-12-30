@@ -1,0 +1,291 @@
+{
+  "about": "Requests, as docs/operator/security.md#the-request says. Each language that reads one is tested with these: it shows exactly `shown`, or refuses the request when there is none. `text` has the bytes as UTF-8, and `bytes` has them in base64url. `asked` is what the interface sent.",
+  "asked": {
+    "vault": "AQEBAQEBAQEBAQEBAQEBAQ",
+    "operation": "service.connect",
+    "args": {
+      "service": "runpod",
+      "key": "planted-key-of-the-examples-0123456789"
+    }
+  },
+  "good": [
+    {
+      "name": "no argument",
+      "asked": {
+        "vault": "AQEBAQEBAQEBAQEBAQEBAQ",
+        "operation": "vault.unlock",
+        "args": {}
+      },
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"vault.unlock\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"]]",
+      "shown": {
+        "title": "Unlock the vault",
+        "rows": []
+      }
+    },
+    {
+      "name": "a secret argument, by its length and digest",
+      "asked": {
+        "vault": "AQEBAQEBAQEBAQEBAQEBAQ",
+        "operation": "service.connect",
+        "args": {
+          "service": "runpod",
+          "key": "planted-key-of-the-examples-0123456789"
+        }
+      },
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]",
+      "shown": {
+        "title": "Connect Runpod",
+        "rows": [
+          ["Service", "Runpod"],
+          ["Key", "hidden, 38 characters"],
+          ["In the vault", "it will hold the key"],
+          ["Account", "user_2abc123"],
+          ["Permission", "not reported by Runpod"],
+          ["Check first", "give the key the Read Only permission"]
+        ]
+      }
+    },
+    {
+      "name": "integers, and technical arguments that are not shown",
+      "asked": {
+        "vault": "AQEBAQEBAQEBAQEBAQEBAQ",
+        "operation": "vault.change-password",
+        "args": {
+          "kdf-memory": 524288,
+          "kdf-passes": 3,
+          "kdf-lanes": 4,
+          "kdf-salt": "AQEBAQEBAQEBAQEBAQEBAQ",
+          "wrap-key": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+          "proof-key": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ"
+        }
+      },
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"vault.change-password\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.kdf-memory\",\"524288\"],[\"arg.kdf-passes\",\"3\"],[\"arg.kdf-lanes\",\"4\"],[\"arg.kdf-salt\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"arg.wrap-key.length\",\"43\"],[\"arg.wrap-key.sha256\",\"g77gcvvTQj90gfwWOCFjatjPtz-u8N0FgfOXnqDHMbk\"],[\"arg.proof-key.length\",\"43\"],[\"arg.proof-key.sha256\",\"T2o7tabHLReFa-FfYudH74jfgTnww4QRyFARZMHBvdg\"]]",
+      "shown": {
+        "title": "Change the vault's password",
+        "rows": [
+          ["New key that opens it", "hidden, 43 characters"],
+          ["New key that confirms", "hidden, 43 characters"]
+        ]
+      }
+    },
+    {
+      "name": "a boolean",
+      "asked": {
+        "vault": "AQEBAQEBAQEBAQEBAQEBAQ",
+        "operation": "service.connect",
+        "args": {
+          "service": "github",
+          "how": "register",
+          "owner": "acme",
+          "kind": "organization",
+          "pool": true
+        }
+      },
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"github\"],[\"arg.how\",\"register\"],[\"arg.owner\",\"acme\"],[\"arg.kind\",\"organization\"],[\"arg.pool\",\"true\"],[\"fact.vault\",\"it will hold the App's client secret\"],[\"fact.permission\",\"reads only\"],[\"fact.earlier\",\"none\"]]",
+      "shown": {
+        "title": "Register the operator App on GitHub",
+        "rows": [
+          ["Service", "GitHub"],
+          ["How", "a new App, which you create on GitHub"],
+          ["Owner of the App", "acme"],
+          ["Kind of owner", "an organization"],
+          ["For a pool", "yes: the App is public, so that other organizations can install it"],
+          ["In the vault", "it will hold the App's client secret"],
+          ["Permission", "reads only"],
+          ["Earlier attempt", "none"]
+        ]
+      }
+    },
+    {
+      "name": "characters that a terminal obeys or nobody sees",
+      "asked": {
+        "vault": "AQEBAQEBAQEBAQEBAQEBAQ",
+        "operation": "service.connect",
+        "args": {
+          "service": "runpod",
+          "key": "planted-key-of-the-examples-0123456789"
+        }
+      },
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"a‮gpj.exe​­\\ttwo\\nlines\\u001b[2J󠁁é😀\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]",
+      "shown": {
+        "title": "Connect Runpod",
+        "rows": [
+          ["Service", "Runpod"],
+          ["Key", "hidden, 38 characters"],
+          ["In the vault", "it will hold the key"],
+          [
+            "Account",
+            "a\\u{202e}gpj.exe\\u{200b}\\u{ad}\\u{9}two\\u{a}lines\\u{1b}[2J\\u{e0041}é😀"
+          ],
+          ["Permission", "not reported by Runpod"],
+          ["Check first", "give the key the Read Only permission"]
+        ]
+      }
+    },
+    {
+      "name": "the same pairs, spelled in another way",
+      "asked": {
+        "vault": "AQEBAQEBAQEBAQEBAQEBAQ",
+        "operation": "service.connect",
+        "args": {
+          "service": "runpod",
+          "key": "planted-key-of-the-examples-0123456789"
+        }
+      },
+      "text": " [[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"] ,\n[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"\\u0072unpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]] ",
+      "shown": {
+        "title": "Connect Runpod",
+        "rows": [
+          ["Service", "Runpod"],
+          ["Key", "hidden, 38 characters"],
+          ["In the vault", "it will hold the key"],
+          ["Account", "user_2abc123"],
+          ["Permission", "not reported by Runpod"],
+          ["Check first", "give the key the Read Only permission"]
+        ]
+      }
+    }
+  ],
+  "bad": [
+    {
+      "name": "not UTF-8",
+      "bytes": "W1sidmF1bHQiLCJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRIl0sWyJyZXF1ZXN0IiwiQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSSJdLFsib3BlcmF0aW9uIiwic2VydmljZS5jb25uZWN0Il0sWyJjbGFzcyIsIndyaXRlIl0sWyJleHBpcmVzIiwiMjAyNy0wMS0wNFQxMjowMjowMFoiXSxbImFyZy5zZXJ2aWNlIiwicnVucG9kIl0sWyJhcmcua2V5Lmxlbmd0aCIsIjM4Il0sWyJhcmcua2V5LnNoYTI1NiIsIkI4SlB3OFpLOUNjVXBOcDhVSzYwRUJfUHk1VzU5Mk1NNURiQ0ozcUk0clUiXSxbImZhY3QudmF1bHQiLCJpdCB3aWxsIGhvbGQgdGhlIGtleSJdLFsiZmFjdC5hY2NvdW50IiwidXNlcl8yYWJjMTIzIl0sWyJmYWN0LnBlcm1pc3Npb24iLCJub3QgcmVwb3J0ZWQgYnkgUnVucG9kIl0sWyJmYWN0Lndhcm5pbmciLCJnaXZlIHRoZSBrZXkgdGhlIFJlYWQgT25seSBwZXJtaXNzaW9u_yJdXQ"
+    },
+    {
+      "name": "a surrogate in UTF-8",
+      "bytes": "W1sidmF1bHQiLCJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRIl0sWyJyZXF1ZXN0IiwiQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSSJdLFsib3BlcmF0aW9uIiwic2VydmljZS5jb25uZWN0Il0sWyJjbGFzcyIsIndyaXRlIl0sWyJleHBpcmVzIiwiMjAyNy0wMS0wNFQxMjowMjowMFoiXSxbImFyZy5zZXJ2aWNlIiwicnVucG9kIl0sWyJhcmcua2V5Lmxlbmd0aCIsIjM4Il0sWyJhcmcua2V5LnNoYTI1NiIsIkI4SlB3OFpLOUNjVXBOcDhVSzYwRUJfUHk1VzU5Mk1NNURiQ0ozcUk0clUiXSxbImZhY3QudmF1bHQiLCJpdCB3aWxsIGhvbGQgdGhlIGtleSJdLFsiZmFjdC5hY2NvdW50IiwidXNlcl8yYWJjMTIzIl0sWyJmYWN0LnBlcm1pc3Npb24iLCJub3QgcmVwb3J0ZWQgYnkgUnVucG9kIl0sWyJmYWN0Lndhcm5pbmciLCJnaXZlIHRoZSBrZXkgdGhlIFJlYWQgT25seSBwZXJtaXNzaW9u7aCAIl1d"
+    },
+    {
+      "name": "a mark of byte order",
+      "bytes": "77u_W1sidmF1bHQiLCJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRIl0sWyJyZXF1ZXN0IiwiQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnSSJdLFsib3BlcmF0aW9uIiwic2VydmljZS5jb25uZWN0Il0sWyJjbGFzcyIsIndyaXRlIl0sWyJleHBpcmVzIiwiMjAyNy0wMS0wNFQxMjowMjowMFoiXSxbImFyZy5zZXJ2aWNlIiwicnVucG9kIl0sWyJhcmcua2V5Lmxlbmd0aCIsIjM4Il0sWyJhcmcua2V5LnNoYTI1NiIsIkI4SlB3OFpLOUNjVXBOcDhVSzYwRUJfUHk1VzU5Mk1NNURiQ0ozcUk0clUiXSxbImZhY3QudmF1bHQiLCJpdCB3aWxsIGhvbGQgdGhlIGtleSJdLFsiZmFjdC5hY2NvdW50IiwidXNlcl8yYWJjMTIzIl0sWyJmYWN0LnBlcm1pc3Npb24iLCJub3QgcmVwb3J0ZWQgYnkgUnVucG9kIl0sWyJmYWN0Lndhcm5pbmciLCJnaXZlIHRoZSBrZXkgdGhlIFJlYWQgT25seSBwZXJtaXNzaW9uIl1d"
+    },
+    {
+      "name": "empty",
+      "text": ""
+    },
+    {
+      "name": "not JSON",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]"
+    },
+    {
+      "name": "something after the list",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]] []"
+    },
+    {
+      "name": "an object",
+      "text": "{\"vault\":\"AQEBAQEBAQEBAQEBAQEBAQ\",\"request\":\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\",\"operation\":\"service.connect\",\"class\":\"write\",\"expires\":\"2027-01-04T12:02:00Z\",\"arg.service\":\"runpod\",\"arg.key.length\":\"38\",\"arg.key.sha256\":\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\",\"fact.vault\":\"it will hold the key\",\"fact.account\":\"user_2abc123\",\"fact.permission\":\"not reported by Runpod\",\"fact.warning\":\"give the key the Read Only permission\"}"
+    },
+    {
+      "name": "an empty list",
+      "text": "[]"
+    },
+    {
+      "name": "a number as a value",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",1],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "null as a value",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",null],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "three items in a pair",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\",\"x\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "one item in a pair",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "a text in the place of a pair",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],\"arg.service\",[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "a pair inside a pair",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",[\"runpod\"]],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "half of a surrogate pair",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"\\ud800\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "a name twice",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "a name twice, with another value",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.service\",\"salad\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "a missing argument",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "a missing fact",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "a missing digest",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "an argument that the operation does not have",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"],[\"arg.organization\",\"acme\"]]"
+    },
+    {
+      "name": "a fact that the operation does not have",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"],[\"fact.most\",\"2 USD\"]]"
+    },
+    {
+      "name": "a name that is neither an argument nor a fact",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"],[\"note\",\"x\"]]"
+    },
+    {
+      "name": "facts in another order",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.account\",\"user_2abc123\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "a fact before the arguments",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"fact.vault\",\"it will hold the key\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "the first names in another order",
+      "text": "[[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "a name with another case",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"Arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "another vault",
+      "text": "[[\"vault\",\"CQkJCQkJCQkJCQkJCQkJCQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "a vault that is not 16 bytes",
+      "text": "[[\"vault\",\"AAAA\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "a number of the request that is not 32 bytes",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AAAA\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "another operation",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.replace\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "another class",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"safe-read\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "another argument",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"salad\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "another length of the secret",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"39\"],[\"arg.key.sha256\",\"B8JPw8ZK9CcUpNp8UK60EB_Py5W592MM5DbCJ3qI4rU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    },
+    {
+      "name": "another digest of the secret",
+      "text": "[[\"vault\",\"AQEBAQEBAQEBAQEBAQEBAQ\"],[\"request\",\"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI\"],[\"operation\",\"service.connect\"],[\"class\",\"write\"],[\"expires\",\"2027-01-04T12:02:00Z\"],[\"arg.service\",\"runpod\"],[\"arg.key.length\",\"38\"],[\"arg.key.sha256\",\"BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU\"],[\"fact.vault\",\"it will hold the key\"],[\"fact.account\",\"user_2abc123\"],[\"fact.permission\",\"not reported by Runpod\"],[\"fact.warning\",\"give the key the Read Only permission\"]]"
+    }
+  ]
+}

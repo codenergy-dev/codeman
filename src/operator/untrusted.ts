@@ -13,7 +13,7 @@ const MOST_CHARACTERS: Readonly<Record<UntrustedKind, number>> = { name: 200, te
 /** What is read of a longer text. The rest could not be in the answer. */
 const READ_TIMES = 10;
 
-const INVISIBLE =
+export const INVISIBLE =
   /[\p{Cc}\p{Default_Ignorable_Code_Point}\p{Bidi_Control}\p{Noncharacter_Code_Point}\ufff9-\ufffb]/gu;
 
 /**

@@ -286,10 +286,11 @@ test("R-7: the pages of the services come out unchanged, except for their exampl
 test("R-7: Codeman's own answers and texts come out unchanged", () => {
   const protection = protectionOf({ name: "token", value: TOKEN });
   for (const directory of ["operator", "../src/operator"]) {
-    for (const file of readdirSync(join(DOCS, directory))) {
-      if (/\.test\.ts$/.test(file)) continue;
-      const text = readFileSync(join(DOCS, directory, file), "utf8");
-      assert.deepEqual(protection.value({ text }), { text }, file);
+    const entries = readdirSync(join(DOCS, directory), { recursive: true, withFileTypes: true });
+    for (const { name, parentPath } of entries.filter((one) => one.isFile())) {
+      if (/\.test\.ts$/.test(name)) continue;
+      const text = readFileSync(join(parentPath, name), "utf8");
+      assert.deepEqual(protection.value({ text }), { text }, name);
     }
   }
 });

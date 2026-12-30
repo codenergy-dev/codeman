@@ -114,7 +114,9 @@ test("C-7: only the listed addresses take a POST, and none of OpenRouter, Runpod
 
 test("C-7: no other code of the operator calls the network, nor names another method", () => {
   const directory = new URL("./", import.meta.url);
-  const code = readdirSync(directory).filter((name) => /(?<!\.test)\.ts$/.test(name));
+  const code = readdirSync(directory, { recursive: true, encoding: "utf8" }).filter((name) =>
+    /(?<!\.test)\.ts$/.test(name),
+  );
   for (const name of code) {
     const source = readFileSync(new URL(name, directory), "utf8");
     assert.doesNotMatch(source, /"(?:PUT|PATCH|DELETE)"/, name);

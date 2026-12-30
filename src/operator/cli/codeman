@@ -1,0 +1,41 @@
+#!/bin/sh
+# Starts Codeman's CLI with a clean environment, so that no setting left in the shell loads code
+# into the process that reads the vault's password. See docs/operator/broker.md#environment.
+set -eu
+
+# This file may be reached through a link, such as one in ~/.local/bin.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+here=$(CDPATH='' cd -P "$(dirname "$self")" && pwd)
+
+# The program itself, since a version manager may put a script of its own in the PATH, which does
+# not work without the environment.
+node=$(NODE_OPTIONS='' node -p process.execPath) || {
+  echo "Codeman needs Node.js 24.7 or later, and there is no node in the PATH that runs." >&2
+  exit 1
+}
+version=$(/usr/bin/env -i "$node" --version)
+case $version in
+  v24.[7-9].* | v24.[1-9][0-9]*.* | v2[5-9].* | v[3-9][0-9].*) ;;
+  *)
+    echo "Codeman needs Node.js 24.7 or later, and the PATH has $version." >&2
+    exit 1
+    ;;
+esac
+
+# The arguments go last, after what this puts before them, from the last to the first.
+set -- "$node" --disable-sigusr1 "$here/main.ts" "$@"
+for name in TERM LANG LC_ALL LC_COLLATE LC_CTYPE LC_MESSAGES LC_MONETARY LC_NUMERIC LC_TIME NO_COLOR; do
+  eval "value=\${$name-}"
+  [ -z "$value" ] || set -- "$name=$value" "$@"
+done
+
+# No core dump may hold what the person types.
+ulimit -c 0
+exec /usr/bin/env -i "$@"

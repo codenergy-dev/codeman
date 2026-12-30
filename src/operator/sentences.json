@@ -1,0 +1,622 @@
+{
+  "texts": {
+    "ending": {
+      "en": "Only confirm this if you asked for it. Valid for 2 minutes."
+    },
+    "hidden": {
+      "en": "hidden, {length} characters"
+    },
+    "choose-password": {
+      "en": "15 characters or more are recommended: a sentence that only you would think of, or a password manager's."
+    },
+    "short-password": {
+      "en": "Short: whoever copies the vault's file could guess it. 15 characters or more are recommended."
+    },
+    "no-recovery": {
+      "en": "Nobody can recover this password. If you forget it, you make a new vault and connect the services again."
+    }
+  },
+  "pairs": {
+    "arg.service": {
+      "label": {
+        "en": "Service"
+      },
+      "values": {
+        "github": {
+          "en": "GitHub"
+        },
+        "google": {
+          "en": "Google Cloud"
+        },
+        "openrouter": {
+          "en": "OpenRouter"
+        },
+        "runpod": {
+          "en": "Runpod"
+        },
+        "salad": {
+          "en": "Salad"
+        }
+      }
+    },
+    "arg.how": {
+      "label": {
+        "en": "How"
+      },
+      "values": {
+        "register": {
+          "en": "a new App, which you create on GitHub"
+        },
+        "sign-in": {
+          "en": "in the browser of this computer"
+        },
+        "code": {
+          "en": "with a code that you enter on GitHub"
+        },
+        "script": {
+          "en": "with a script that you run in Cloud Shell"
+        },
+        "finish": {
+          "en": "with the number that the script printed"
+        }
+      }
+    },
+    "arg.owner": {
+      "label": {
+        "en": "Owner of the App"
+      }
+    },
+    "arg.kind": {
+      "label": {
+        "en": "Kind of owner"
+      },
+      "values": {
+        "organization": {
+          "en": "an organization"
+        },
+        "user": {
+          "en": "a user"
+        }
+      }
+    },
+    "arg.pool": {
+      "label": {
+        "en": "For a pool"
+      },
+      "values": {
+        "true": {
+          "en": "yes: the App is public, so that other organizations can install it"
+        },
+        "false": {
+          "en": "no: only its owner can install the App"
+        }
+      }
+    },
+    "arg.client-id": {
+      "label": {
+        "en": "Client ID of the App"
+      }
+    },
+    "arg.project": {
+      "label": {
+        "en": "Project"
+      }
+    },
+    "arg.project-number": {
+      "label": {
+        "en": "Project number"
+      }
+    },
+    "arg.organization": {
+      "label": {
+        "en": "Organization"
+      }
+    },
+    "arg.key": {
+      "label": {
+        "en": "Key"
+      },
+      "kind": "secret"
+    },
+    "arg.wrap-key": {
+      "label": {
+        "en": "New key that opens it"
+      },
+      "kind": "secret"
+    },
+    "arg.proof-key": {
+      "label": {
+        "en": "New key that confirms"
+      },
+      "kind": "secret"
+    },
+    "arg.kdf-memory": {
+      "kind": "technical"
+    },
+    "arg.kdf-passes": {
+      "kind": "technical"
+    },
+    "arg.kdf-lanes": {
+      "kind": "technical"
+    },
+    "arg.kdf-salt": {
+      "kind": "technical"
+    },
+    "fact.vault": {
+      "label": {
+        "en": "In the vault"
+      }
+    },
+    "fact.account": {
+      "label": {
+        "en": "Account"
+      }
+    },
+    "fact.permission": {
+      "label": {
+        "en": "Permission"
+      }
+    },
+    "fact.warning": {
+      "label": {
+        "en": "Check first"
+      }
+    },
+    "fact.earlier": {
+      "label": {
+        "en": "Earlier attempt"
+      }
+    },
+    "fact.project": {
+      "label": {
+        "en": "Project"
+      }
+    },
+    "fact.left": {
+      "label": {
+        "en": "Left to do there"
+      }
+    }
+  },
+  "sentences": [
+    {
+      "operation": "vault.unlock",
+      "class": "write",
+      "title": {
+        "en": "Unlock the vault"
+      },
+      "pairs": [],
+      "notes": [
+        {
+          "en": "Until it locks, every program of your user can make safe reads, such as how each service is, without asking you."
+        },
+        {
+          "en": "It locks 15 minutes after your last confirmation, when the computer sleeps, or when you ask."
+        }
+      ]
+    },
+    {
+      "operation": "vault.change-password",
+      "class": "write",
+      "title": {
+        "en": "Change the vault's password"
+      },
+      "pairs": [
+        "arg.kdf-memory",
+        "arg.kdf-passes",
+        "arg.kdf-lanes",
+        "arg.kdf-salt",
+        "arg.wrap-key",
+        "arg.proof-key"
+      ],
+      "notes": [
+        {
+          "en": "Touch ID stops opening the vault, until you add it again in the Mac app."
+        },
+        {
+          "en": "Old copies of the vault's file, such as backups, still open with the old password."
+        }
+      ]
+    },
+    {
+      "operation": "vault.add-touch-id",
+      "class": "write",
+      "title": {
+        "en": "Open the vault with Touch ID"
+      },
+      "pairs": ["arg.wrap-key", "arg.proof-key"],
+      "notes": [
+        {
+          "en": "The password still works."
+        }
+      ]
+    },
+    {
+      "operation": "vault.remove-touch-id",
+      "class": "write",
+      "title": {
+        "en": "Stop opening the vault with Touch ID"
+      },
+      "pairs": [],
+      "notes": [
+        {
+          "en": "The password still works."
+        }
+      ]
+    },
+    {
+      "operation": "service.connect",
+      "when": {
+        "service": "github",
+        "how": "register"
+      },
+      "class": "write",
+      "title": {
+        "en": "Register the operator App on GitHub"
+      },
+      "pairs": [
+        "arg.service",
+        "arg.how",
+        "arg.owner",
+        "arg.kind",
+        "arg.pool",
+        "fact.vault",
+        "fact.permission",
+        "fact.earlier"
+      ],
+      "notes": [
+        {
+          "en": "GitHub shows you the App before it is created. The App that runs Codeman does not change."
+        }
+      ]
+    },
+    {
+      "operation": "service.connect",
+      "when": {
+        "service": "github",
+        "how": "sign-in"
+      },
+      "class": "write",
+      "title": {
+        "en": "Sign in to GitHub"
+      },
+      "pairs": ["arg.service", "arg.how", "fact.vault"]
+    },
+    {
+      "operation": "service.connect",
+      "when": {
+        "service": "github",
+        "how": "code"
+      },
+      "class": "write",
+      "title": {
+        "en": "Sign in to GitHub with a code"
+      },
+      "pairs": ["arg.service", "arg.how", "arg.client-id", "fact.vault"],
+      "notes": [
+        {
+          "en": "An owner of the App must have ticked Enable Device Flow in its settings. Enter a code on GitHub only when your own computer has just shown it to you."
+        }
+      ]
+    },
+    {
+      "operation": "service.connect",
+      "when": {
+        "service": "google",
+        "how": "script"
+      },
+      "class": "write",
+      "title": {
+        "en": "Make a key for Google Cloud, and its script"
+      },
+      "pairs": ["arg.service", "arg.how", "arg.project", "fact.vault"],
+      "notes": [
+        {
+          "en": "Nothing changes in Google Cloud until you run the script there."
+        }
+      ]
+    },
+    {
+      "operation": "service.connect",
+      "when": {
+        "service": "google",
+        "how": "finish"
+      },
+      "class": "write",
+      "title": {
+        "en": "Finish connecting Google Cloud"
+      },
+      "pairs": ["arg.service", "arg.how", "arg.project-number", "fact.vault", "fact.project"],
+      "notes": [
+        {
+          "en": "Google may take some minutes to accept a new key."
+        }
+      ]
+    },
+    {
+      "operation": "service.connect",
+      "when": {
+        "service": "openrouter"
+      },
+      "class": "write",
+      "title": {
+        "en": "Connect OpenRouter"
+      },
+      "pairs": [
+        "arg.service",
+        "arg.key",
+        "fact.vault",
+        "fact.account",
+        "fact.permission",
+        "fact.warning"
+      ],
+      "before": [
+        {
+          "en": "In OpenRouter's settings, make a management key for the operator alone, not the one of Codeman's jobs. Keep automatic refill off."
+        }
+      ]
+    },
+    {
+      "operation": "service.connect",
+      "when": {
+        "service": "runpod"
+      },
+      "class": "write",
+      "title": {
+        "en": "Connect Runpod"
+      },
+      "pairs": [
+        "arg.service",
+        "arg.key",
+        "fact.vault",
+        "fact.account",
+        "fact.permission",
+        "fact.warning"
+      ],
+      "before": [
+        {
+          "en": "In Runpod's console, make a key for the operator alone, with the Read Only permission. Runpod does not report what a key may do, so Codeman cannot check it."
+        }
+      ]
+    },
+    {
+      "operation": "service.connect",
+      "when": {
+        "service": "salad"
+      },
+      "class": "write",
+      "title": {
+        "en": "Connect Salad"
+      },
+      "pairs": [
+        "arg.service",
+        "arg.organization",
+        "arg.key",
+        "fact.vault",
+        "fact.account",
+        "fact.permission",
+        "fact.warning"
+      ],
+      "before": [
+        {
+          "en": "In Salad's portal, copy the current key. Do not choose Change API Key: it makes another key, and ends the one that Codeman's jobs may use."
+        },
+        {
+          "en": "A Salad user of the operator's own is recommended. With the user of Codeman's jobs, both share one key and its limit of requests."
+        }
+      ]
+    },
+    {
+      "operation": "service.replace",
+      "when": {
+        "service": "github",
+        "how": "sign-in"
+      },
+      "class": "write",
+      "title": {
+        "en": "Sign in to GitHub again"
+      },
+      "pairs": ["arg.service", "arg.how", "fact.vault"],
+      "notes": [
+        {
+          "en": "The earlier sign-in is revoked first. If the new one then fails, sign in once more."
+        }
+      ]
+    },
+    {
+      "operation": "service.replace",
+      "when": {
+        "service": "github",
+        "how": "code"
+      },
+      "class": "write",
+      "title": {
+        "en": "Sign in to GitHub again, with a code"
+      },
+      "pairs": ["arg.service", "arg.how", "arg.client-id", "fact.vault"],
+      "notes": [
+        {
+          "en": "The earlier sign-in is revoked first. If the new one then fails, sign in once more."
+        },
+        {
+          "en": "An owner of the App must have ticked Enable Device Flow in its settings. Enter a code on GitHub only when your own computer has just shown it to you."
+        }
+      ]
+    },
+    {
+      "operation": "service.replace",
+      "when": {
+        "service": "google",
+        "how": "script"
+      },
+      "class": "write",
+      "title": {
+        "en": "Make a new key for Google Cloud, and its script"
+      },
+      "pairs": ["arg.service", "arg.how", "arg.project", "fact.vault"],
+      "notes": [
+        {
+          "en": "Nothing changes in Google Cloud until you run the script there."
+        }
+      ]
+    },
+    {
+      "operation": "service.replace",
+      "when": {
+        "service": "google",
+        "how": "finish"
+      },
+      "class": "write",
+      "title": {
+        "en": "Put the new key of Google Cloud in use"
+      },
+      "pairs": ["arg.service", "arg.how", "arg.project-number", "fact.vault", "fact.project"],
+      "notes": [
+        {
+          "en": "Google may take some minutes to accept a new key."
+        }
+      ]
+    },
+    {
+      "operation": "service.replace",
+      "when": {
+        "service": "openrouter"
+      },
+      "class": "write",
+      "title": {
+        "en": "Replace the key of OpenRouter"
+      },
+      "pairs": [
+        "arg.service",
+        "arg.key",
+        "fact.vault",
+        "fact.account",
+        "fact.permission",
+        "fact.warning",
+        "fact.left"
+      ],
+      "before": [
+        {
+          "en": "In OpenRouter's settings, make a management key for the operator alone, not the one of Codeman's jobs. Keep automatic refill off."
+        }
+      ]
+    },
+    {
+      "operation": "service.replace",
+      "when": {
+        "service": "runpod"
+      },
+      "class": "write",
+      "title": {
+        "en": "Replace the key of Runpod"
+      },
+      "pairs": [
+        "arg.service",
+        "arg.key",
+        "fact.vault",
+        "fact.account",
+        "fact.permission",
+        "fact.warning",
+        "fact.left"
+      ],
+      "before": [
+        {
+          "en": "In Runpod's console, make a key for the operator alone, with the Read Only permission. Runpod does not report what a key may do, so Codeman cannot check it."
+        }
+      ]
+    },
+    {
+      "operation": "service.replace",
+      "when": {
+        "service": "salad"
+      },
+      "class": "write",
+      "title": {
+        "en": "Replace the key of Salad"
+      },
+      "pairs": [
+        "arg.service",
+        "arg.organization",
+        "arg.key",
+        "fact.vault",
+        "fact.account",
+        "fact.permission",
+        "fact.warning",
+        "fact.left"
+      ],
+      "before": [
+        {
+          "en": "In Salad's portal, copy the current key. Do not choose Change API Key: it makes another key, and ends the one that Codeman's jobs may use."
+        },
+        {
+          "en": "A Salad user of the operator's own is recommended. With the user of Codeman's jobs, both share one key and its limit of requests."
+        }
+      ]
+    },
+    {
+      "operation": "service.disconnect",
+      "when": {
+        "service": "github"
+      },
+      "class": "write",
+      "title": {
+        "en": "Disconnect GitHub"
+      },
+      "pairs": ["arg.service", "fact.vault", "fact.left"],
+      "notes": [
+        {
+          "en": "The vault forgets the App's client secret too. This computer can then go back to the same App only with a code."
+        }
+      ]
+    },
+    {
+      "operation": "service.disconnect",
+      "when": {
+        "service": "google"
+      },
+      "class": "write",
+      "title": {
+        "en": "Disconnect Google Cloud"
+      },
+      "pairs": ["arg.service", "fact.vault", "fact.left"]
+    },
+    {
+      "operation": "service.disconnect",
+      "when": {
+        "service": "openrouter"
+      },
+      "class": "write",
+      "title": {
+        "en": "Disconnect OpenRouter"
+      },
+      "pairs": ["arg.service", "fact.vault", "fact.left"]
+    },
+    {
+      "operation": "service.disconnect",
+      "when": {
+        "service": "runpod"
+      },
+      "class": "write",
+      "title": {
+        "en": "Disconnect Runpod"
+      },
+      "pairs": ["arg.service", "fact.vault", "fact.left"]
+    },
+    {
+      "operation": "service.disconnect",
+      "when": {
+        "service": "salad"
+      },
+      "class": "write",
+      "title": {
+        "en": "Disconnect Salad"
+      },
+      "pairs": ["arg.service", "fact.vault", "fact.left"],
+      "notes": [
+        {
+          "en": "If Codeman's jobs use the same Salad user, their key is this one: do not change it at Salad."
+        }
+      ]
+    }
+  ]
+}

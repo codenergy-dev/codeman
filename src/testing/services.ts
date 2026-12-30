@@ -1,6 +1,8 @@
 import { once } from "node:events";
+import { rmSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, request } from "node:http";
 import { type AddressInfo, createServer as createTcpServer } from "node:net";
+import { dirname } from "node:path";
 import type { TestContext } from "node:test";
 import type { Operation } from "../operator/operations.ts";
 import type { Network } from "../operator/service-http.ts";
@@ -158,6 +160,8 @@ export class ServiceBroker extends TestBroker {
         broker.pass(1000);
         await turn();
       }
+      // The log's last line came after the place was removed, and made its directory again.
+      rmSync(dirname(broker.place.directory), { recursive: true, force: true });
     });
     return broker;
   }

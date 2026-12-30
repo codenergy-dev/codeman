@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { testOperations, World } from "../testing/operator-operations.ts";
 import { type Form, takeForm } from "./forms.ts";
 import {
@@ -190,7 +192,11 @@ test("V-9, O-3: the broker's own code cannot reach a test's operation or place",
     /^await runBroker\(ownLaunch\(\), \[\.\.\.VAULT_OPERATIONS, \.\.\.SERVICE_OPERATIONS\]\);$/m,
   );
   assert.doesNotMatch(main, /process\.(?:argv|env)/);
-  for (const name of readdirSync(directory).filter((file) => !file.endsWith(".test.ts"))) {
+  const files = readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((file) => file.isFile() && !file.name.endsWith(".test.ts"))
+    .map(({ parentPath, name }) => relative(fileURLToPath(directory), join(parentPath, name)));
+  assert.ok(files.includes("cli/main.ts"));
+  for (const name of files) {
     const source = readFileSync(new URL(name, directory), "utf8");
     assert.doesNotMatch(source, /testing\//, name);
     // A place or a launch of one's own choice is only for tests.

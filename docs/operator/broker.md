@@ -167,7 +167,7 @@ Node.js obeys environment variables that load other code, trust other certificat
 | `NODE_USE_ENV_PROXY`, `HTTP_PROXY`, `HTTPS_PROXY` | Send requests through a proxy |
 
 - **The broker** starts with an empty environment, and its options on the command line. It checks both as it starts, and ends if it finds a variable of this table, any `NODE_*` or `OPENSSL_*`, a proxy's in lower case, or an option it does not expect.
-- **The CLI** starts through a launcher of its own, a short shell script that keeps only `TERM`, `LANG` and `LC_*`. If the CLI finds one of these variables, it does not ask for a password, and says which one.
+- **The CLI** starts through a launcher of its own, a short shell script that keeps only `TERM`, `LANG`, `LC_*` and [`NO_COLOR`](cli.md#json). It also sets `ulimit -c 0` and `--disable-sigusr1`, as for the broker, since the CLI holds the password for a moment. If the CLI finds one of these variables, it does not ask for a password, and says which one.
 - **The app** starts its child process with an empty environment.
 
 This guards against settings left in a shell. A program of the user can still change the launcher ([what is not covered](security.md#what-is-not-covered)).

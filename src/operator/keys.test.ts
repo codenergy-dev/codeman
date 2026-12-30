@@ -251,4 +251,5 @@ test("the broker's side cannot reach the code that takes a password", () => {
   for (const file of ["caller-keys", "password", "client", "request-reader"]) {
     assert.ok(!reached.has(`./${file}.ts`), file);
   }
+  assert.ok(![...reached].some((file) => file.includes("cli/") || file.includes("sentences")));
 });
