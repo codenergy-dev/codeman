@@ -1,7 +1,7 @@
 ---
 status: in progress
 created_at: 2026-12-29T13:47:56-03:00
-updated_at: 2026-12-30T01:26:42-03:00
+updated_at: 2026-12-30T12:30:28-03:00
 commit: e87b134
 ---
 
@@ -129,7 +129,7 @@ The maintainer answered these on 2026-12-29:
 2. **Threat model.** **Answer:** protect against credential-stealing malware and accidental reads. An attacker already active as the user is out of scope, and the documentation says so.
 3. **App framework.** **Answer:** Flutter, for several platforms.
 4. **Core language.** **Answer:** TypeScript on Node.js for the broker, the CLI and the MCP server, reusing `src/`. Flutter is only the interface.
-5. **Distribution.** **Answer:** on the Mac, a direct download signed with a Developer ID and notarized, outside the App Store. Phones get a companion app, after the desktop.
+5. **Distribution.** **Answer:** on the Mac, the Mac App Store, since 2026-12-30 ([decision 18](#18-the-mac-app-store-or-a-direct-download)). The first answer was a direct download, signed with a Developer ID and notarized. Phones get a companion app, after the desktop.
 6. **Order.** **Answer:** the vault, the diagnosis and Integrations first; then MCP, fixes and upgrades; local execution last.
 
 ### Asked in this plan
@@ -257,6 +257,27 @@ Found in step 3. The design asks for both, and Node.js refuses it: with [`--perm
 
 **Answer:** a, on 2026-12-29.
 
+#### 18. The Mac App Store, or a direct download
+
+Asked again on 2026-12-30. The first recommendation was a direct download, because the App Sandbox keeps an app from the Docker installed on the Mac, which local execution would need. It did not consider a virtual machine of the app's own, which [works in the sandbox](#the-app-sandbox).
+
+- a) **The Mac App Store, with the direct download as the fallback.** The app is [sandboxed](../web/apple/app-sandbox.md) from its first version, so one app serves both ways. The store signs and updates it. App Review decides whether it is accepted.
+- b) Only the direct download. No review, and no sandbox required. The person has to trust a file from a page, and follow its updates.
+
+**Recommendation:** a.
+
+What it changes:
+
+- **The password.** The sandbox does not let a program turn off the terminal's echo. So with the app, the password or Touch ID is asked for in the app's window, also for what the CLI asks. The CLI from a clone stays as it is, for Linux and for a Mac without the app.
+- **The vault.** The app cannot read `~/Library/Application Support/Codeman/`, so its vault is in [a container](../web/apple/accessing-files-from-the-macos-app-sandbox.md) of its own. The person creates it again, or imports the one they have.
+- **Processes.** Nothing keeps running after the person quits the app, the broker included ([rule 2.4.5](../web/apple/app-review-guidelines.md)).
+- **Local execution.** Delivery 5 uses a Linux virtual machine of the app's own on the Mac, and not Docker.
+
+> [!WARNING]
+> [Rules 2.4.5 and 2.5.2](../web/apple/app-review-guidelines.md) forbid downloading code that changes what the app does. To stay inside them, the Linux image would go inside the app, and a repository's code would run only in the virtual machine. Whether that is enough, only App Review can say. Apps that run Linux in a virtual machine are in the store, such as [UTM](https://apps.apple.com/app/id1538878817) and [Mini Virtual Machine](https://apps.apple.com/app/id1632354276).
+
+**Answer:** a, on 2026-12-30.
+
 ## Audit
 
 Checked on 2026-12-29, for decision 11.
@@ -307,7 +328,7 @@ Of 2026-12-29, on an Intel Mac with macOS 15.8:
 | An uploaded key | Proven, with an ES256 key and the issuer `https://operator.codeman.invalid`. Another subject, another key and an expired token were refused |
 | The four read-only roles | Proven: they read Firestore, its rules, the pool, its provider and the project's policy, and could not write to Firestore |
 | Node.js in a signed app | Proven for Node.js 24.24.0 on Intel, with one entitlement, `allow-unsigned-executable-memory`; `allow-jit` alone crashes. Not tried on Apple Silicon |
-| Notarization | Waiting: it needs a Developer ID certificate |
+| Notarization | Not tried: it needs a Developer ID certificate, and only the fallback of [decision 18](#18-the-mac-app-store-or-a-direct-download) uses it |
 | Touch ID | Proven. No other program tried could read the item: one of the same team, one signed by nobody, and the app's own Node.js with another script. The app got it after a finger, and not after Cancel |
 
 #### What the design and the trials changed
@@ -317,9 +338,24 @@ Of 2026-12-29, on an Intel Mac with macOS 15.8:
 - **The vault locks before the Mac sleeps only while the app is open.** Node.js gets no notice of sleep, so otherwise it locks on waking, before answering.
 - **Salad gives one key to each user.** A second Salad user for the operator is recommended, not required. The maintainer shares the jobs' user for now, and [the design](../operator/credentials.md#sharing-the-jobs-user) says what that costs.
 - **Google's permissions take minutes to apply.** It refused the owner of a new project the creation of the pool, which worked later, and refused the first exchanges of a new account. The setup script and `service.connect` wait and try again on that refusal only.
-- **Distributing the app also needs** an App ID and a Developer ID provisioning profile, for the keychain that Touch ID protects.
+- **Distributing the app also needs** an App ID and a provisioning profile, for the keychain that Touch ID protects.
 
-The trials' GitHub App, Google project and keychain item were deleted on 2026-12-29. Only notarization has no result yet, and step 8 needs it.
+The trials' GitHub App, Google project and keychain item were deleted on 2026-12-29. Only notarization has no result, and the Mac App Store does not need it.
+
+#### The App Sandbox
+
+Of 2026-12-30, for decision 18, on the same Mac. The trial apps were signed by nobody, so Apple's own signing and review are not covered.
+
+| To prove | Result |
+| --- | --- |
+| A sandboxed app runs Linux | Proven, with the [virtualization entitlement](../web/apple/com-apple-security-virtualization.md). The runner's image started, and Node.js, HTTPS [through the Mac](../web/apple/vznatnetworkdeviceattachment.md) and the agent's jail worked in it. The kernel was Docker Desktop's, for the trial only |
+| It reaches neither `~/.ssh` nor Docker's socket | Proven |
+| Node.js as the broker | Proven: a Unix socket in the container, HTTPS, and a port for the GitHub sign-in |
+| Node.js as a child process | Proven, with [only the two entitlements](../web/apple/embedding-a-command-line-tool-in-a-sandboxed-app.md) that Apple gives. With others, it does not start |
+| Asking for the password in a terminal | **Refused**: neither Node.js nor `stty` can turn the echo off |
+| Apple silicon | Not tried |
+
+Apple's [Containerization](https://github.com/apple/containerization) package needs Apple silicon and macOS 26, so the trial used the Virtualization framework itself, which [runs on both processors](../web/apple/creating-and-running-a-linux-virtual-machine.md).
 
 **Done when** each row has a result in this plan, and what was created is deleted.
 
@@ -394,6 +430,7 @@ The CLI is built, over the broker's operations, and [its page](../operator/cli.m
   - the advice on disconnecting GitHub links to [the page that deletes the App](../operator/credentials.md#the-apps-pages), and not to the owner's list of Apps;
   - what the operator says of Codeman's documentation is a whole address, which a terminal opens;
   - [the setup script](../operator/credentials.md#the-setup-script) is no longer pasted whole. One command downloads it at a pinned commit, checks its SHA-256 and runs it with the project and the public key. It is never piped into a shell, and the CLI first says what it does and where to read it.
+- **On the real setup.** With GitHub and Google Cloud connected, on 2026-12-30, `doctor` found no problem in a pool of two organizations. It gave two warnings, both for the older workflow files.
 - **For step 7, `doctor`.** The app reuses its run and its catalogue of sentences, and adds Portuguese to them.
 - **For step 7.** The app shares [two files](../operator/security.md#the-sentences-and-the-examples): the sentences, to which it adds Portuguese, and the examples of requests, which also test Dart and Swift. The broker writes some facts and all its advice in English, so the step decides how the app shows them in Portuguese.
 
@@ -414,20 +451,35 @@ The CLI is built, over the broker's operations, and [its page](../operator/cli.m
 
 ### 7. Build the app
 
-- Create `app/`, with the pinned Flutter, the themes and the side menu.
+First, revise [the security design](../operator/security.md) and the pages beside it for the sandbox, and ask the maintainer to review them. No code of the app comes before that. The revision settles:
+
+- how the app confirms what the CLI asks. Today, [a request from another program never makes the app ask](../operator/security.md#from-touch-id), so an agent cannot open the window at will;
+- where the vault, the log and the socket are, in a container that the app and its CLI share through an [app group](../web/apple/app-groups-entitlement.md);
+- how an existing vault is imported, and what happens on a Mac that has both the app and a clone;
+- how the person starts the CLI that comes in the app, which cannot install itself in a shared place;
+- how the broker ends when the person quits the app;
+- which entitlements the app and its Node.js have, on Intel and on Apple silicon.
+
+Then:
+
+- Create `app/`, with the pinned Flutter, the App Sandbox, the themes and the side menu.
 - Build Integrations (diagram and list), Vault, Log, CLI and Appearance, and the first-run flow that connects the services.
 - The diagram works by keyboard and with a screen reader, and the list offers all it shows.
 - The CLI screen runs Codeman's commands only, never a shell.
+- As soon as the app unlocks the vault and shows Integrations, send a build to external testers through TestFlight, to learn early [what Apple's review says](../web/apple/app-review-guidelines.md). It uses the maintainer's Apple account, so it is asked for first.
 
-**Done when** the maintainer has used it on their own organization, and the app's tests cover each screen with no problem, with problems, and with the vault locked.
+**Done when** the design's revision is approved, the maintainer has used it on their own organization, and the app's tests cover each screen with no problem, with problems, and with the vault locked.
 
 ### 8. Check, sign and release
 
 - Add a CI job that analyzes and tests the app, and tests the core on macOS and Linux. It changes CI, so its pull request asks for approval, with the cost of macOS runners.
-- Sign and notarize the first releases on the maintainer's Mac, so the signing key does not go to CI.
-- Publish the app with its SHA-256. The app says when there is a new version, and does not update itself.
+- Build one app for Intel and Apple silicon, its Node.js included.
+- Sign the first releases and send them to App Store Connect from the maintainer's Mac, so the signing key does not go to CI.
+- Prepare what the store asks for: the description, the screenshots, the privacy answers, the use of encryption, and a demonstration account or mode for the reviewer, who has no Codeman of their own.
+- Updates come from the store, so the app has no notice of its own about them.
+- If App Review refuses the app and the reason cannot be corrected, record it here and ask the maintainer before using the fallback: the same app, signed with a Developer ID, [notarized](../web/apple/notarizing-macos-software-before-distribution.md) and published with its SHA-256.
 
-**Done when** a downloaded release opens on another Mac without a warning, and its steps are in `docs/operator/`.
+**Done when** the app is in the Mac App Store and opens on another Mac, and the steps of a release are in `docs/operator/`.
 
 ### 9. Document and review
 
@@ -446,7 +498,7 @@ Each gets its own plan, and its own decisions.
 | 2. Agents | The MCP server; off, ask or on for each tool and agent; the Agents screen | Only safe reads are on at first. Text from issues and logs is marked as untrusted |
 | 3. Fixes, setup and upgrades | The full guided setup; fixes for what `doctor` finds; upgrades by pull request; the Versions and Spend screens | Each entry of Upgrading needs a form that a program can read. Changes to a repository always go through a pull request. Encrypting secrets needs `libsodium-wrappers` or code of our own |
 | 4. More platforms | The app on Windows and Linux; the phone companion, to approve requests and follow runs | [Signing on Windows](../web/microsoft/code-signing-options-for-windows-app-developers.md) is free through the Store as MSIX; outside it, it has a cost and depends on the country. How a phone reaches the computer is not designed |
-| 5. Local execution | The agent's job on the person's machine first, then a whole run; the Execution screen | [Another runtime](../development/platforms.md#adding-a-runtime) needs a new security review. A runner of one's own is not for public repositories ([GitHub](../web/github/secure-use-reference.md)) |
+| 5. Local execution | The agent's job on the person's machine first, then a whole run; the Execution screen | On the Mac, a Linux virtual machine [works in the sandbox](#the-app-sandbox); it needs a kernel of our own, and its license met. A build with it goes to TestFlight's review before the rest is built. [Another runtime](../development/platforms.md#adding-a-runtime) needs a new security review. A runner of one's own is not for public repositories ([GitHub](../web/github/secure-use-reference.md)) |
 
 To keep delivery 5 possible, the core refers to runs through the existing `Runtime` and `Platform` interfaces, and never assumes that a run is on GitHub Actions.
 

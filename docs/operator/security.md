@@ -4,6 +4,8 @@ The [operator](../glossary.md#operator) is what a person runs on their own compu
 
 > [!NOTE]
 > The maintainer approved this design on 2026-12-29. So far, `src/operator/` has the vault, the broker with the operations on the vault and on the services, the layers that protect what they return, the CLI and `doctor`. The app does not exist yet. The [plan](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md) says what each step builds.
+>
+> The app will come from the Mac App Store, which changes where the vault is on a Mac and who asks for the password there. These pages describe what is built today. The plan's [step 7](../plans/2026-12-29-operate-codeman-from-an-app-and-a-cli.md#7-build-the-app) revises them before any code of the app.
 
 | Page | Read it to … |
 | --- | --- |
