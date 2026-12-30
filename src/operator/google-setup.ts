@@ -9,7 +9,7 @@ import { fileAddress } from "./documentation.ts";
 
 const PATH = "src/operator/google-setup.sh";
 /** What pins the script. The page above says how to change it, and a test compares both. */
-export const SETUP_COMMIT = "0000000000000000000000000000000000000000";
+export const SETUP_COMMIT = "5e8bcaa645eb4c050da085156c6982951dcc1e63";
 export const SETUP_SHA256 = "67f6319a8127af64706636b7e69155cae2897539279dccd574f7fb12514430af";
 /** The name that the script has in Cloud Shell. */
 const FILE = "codeman-operator.sh";
