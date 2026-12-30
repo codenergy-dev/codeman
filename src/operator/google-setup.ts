@@ -10,7 +10,7 @@ import type { Form } from "./forms.ts";
 
 const PATH = "src/operator/google-setup.sh";
 /** What pins the script. The page above says how to change it, and a test compares both. */
-export const SETUP_COMMIT = "0000000000000000000000000000000000000000";
+export const SETUP_COMMIT = "65c868c118f7631e7adb14fdf1078507f4abd076";
 export const SETUP_SHA256 = "af324f4e46bdc7d13a0161f22d6e102357d92c0954e6ed4b1265e27b007dbbe8";
 /** The name that the script has in Cloud Shell. */
 const FILE = "codeman-operator.sh";
